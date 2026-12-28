@@ -113,6 +113,23 @@ class TestStoreMove(Moves, StoreBase):
     def copy_key(self, st):
         return util.read_text(os.path.join(st._tree(), store.COPY_KEY)).strip()
 
+    def test_a_rekey_leaves_a_key_put_in_while_making_the_new_one(self):
+        self.init()
+        st = store.Store(self.tmp)
+        sid = st.store_id()
+        old, other = store.keyring_get(sid), store.keygen()[0]
+        before, new, recovery = util.read_bytes(st.file), store.keygen(), store.keygen()[0]
+
+        def meanwhile(pq):
+            store.keyring_put(sid, other)
+            return new
+        # Only the keyring matters here. Use two keys this computer's age can make, also with age before 1.3.
+        with mock.patch.object(store, "keygen", meanwhile), mock.patch.object(store, "makes_pq", return_value=True), \
+                mock.patch.object(store, "is_pq", lambda k: k in (new[0], recovery)), self.assertRaisesRegex(KiwiError, "keyring"):
+            cli.move_here(self.f.path, st, None, None, recovery, old)
+        self.assertEqual(store.keyring_get(sid), other)
+        self.assertEqual(util.read_bytes(st.file), before)
+
     def test_every_way_opens_it_with_its_new_key_and_the_old_ones_no_longer(self):
         self.needs_pq()
         self.addCleanup(setattr, store.Store, "password_given", None)
@@ -413,11 +430,11 @@ class TestStoreMove(Moves, StoreBase):
         self.assertIsNone(store.keyring_get(sid + store.BEFORE))
         self.assertFalse(st.pq())
         # the same on a joined computer whose node said no: the note and the key of before stay until it is back
-        util.write_text(os.path.join(self.tmp, controlsync.MOVE_PENDING), '{"id": "%s", "key": "k"}' % ("ab" * 16), 0o600)
+        util.write_text(os.path.join(self.tmp, controlsync.MOVE_PENDING), json.dumps(dict(store.move_items(held, new), id="ab" * 16, key="k")), 0o600)
         store.keyring_put(sid + store.BEFORE, held)
         store.keyring_put(sid, new)
         util.write_text(refuse, "", 0o600)
-        with self.assertRaisesRegex(KiwiError, "both controller keys are kept"):
+        with self.assertRaisesRegex(KiwiError, "both keys are kept"):
             controlsync._not_moved(self.tmp, sid)
         self.assertEqual((store.keyring_get(sid), store.keyring_get(sid + store.BEFORE)), (new, held))
         self.assertIsNotNone(controlsync.move_pending(self.tmp))
@@ -445,9 +462,9 @@ class TestStoreMove(Moves, StoreBase):
                 raise AssertionError("locking never came to the store's lock")
             return real_encrypt(*a, **kw)
 
-        def dir_lock(d):                # locking, at the store's lock: held by someone? (tried and given back at once)
-            if threading.get_ident() == me and os.path.realpath(d) == ram and not locking.is_set():
-                fd = os.open(os.path.join(d, ".kiwi-lock"), os.O_RDWR)
+        def dir_lock(d, name=".kiwi-lock", **kw):      # closing waits at the disk lock, before reaching the open folder
+            if threading.get_ident() == me and name == ".push.lock" and not locking.is_set():
+                fd = os.open(os.path.join(ram, ".kiwi-lock"), os.O_RDWR)
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     saw.append("free")
@@ -456,7 +473,7 @@ class TestStoreMove(Moves, StoreBase):
                 finally:
                     os.close(fd)
                 locking.set()
-            return real_dir_lock(d)
+            return real_dir_lock(d, name, **kw)
 
         def move():
             try:
@@ -1292,6 +1309,19 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         begun.join(30)
         self.assertEqual(went, [None])
 
+    def test_a_rekey_whose_end_cannot_be_read_now_is_asked_about_again(self):
+        """It counted as running until the control node started anew, and the computer asked for nothing."""
+        self.needs_pq()
+        move_id, secret = "ab" * 16, store.keygen(True)[0]
+        public = store.public_of(secret)
+        self.c.keys_move_begin(move_id, "desktop")
+        with mock.patch.object(self.c, "_keys_move", side_effect=KiwiError("the disk failed")), \
+                mock.patch.object(self.c, "_moved_with", side_effect=KiwiError("Cannot read the list of controller keys. Try again")), \
+                self.assertRaisesRegex(KiwiError, "the disk failed"):
+            self.c.keys_move(PW, "desktop", recovery=store.keygen(True)[1], stay={"desktop": public}, move_id=move_id)
+        self.assertIsNone(self.c.keys_move_state(move_id))
+        self.assertEqual(self.c.keys_move_state(move_id, public)["state"], "cancelled")     # (read again: it did not happen)
+
     def test_a_late_request_changes_nothing_once_its_id_was_given_up(self):
         self.needs_pq()
         move_id, public = "ab" * 16, store.keygen(True)[1]
@@ -1356,6 +1386,102 @@ class TestListOfKeys(TestMoveThroughTheNode):
         self.c.lock_store()
         self.c.failures.clear()             # (the tries before are no guesses)
         return [p for p in passwords if self.c.login(p)]
+
+    def test_rotation_waits_to_send_to_both_nodes(self):
+        self.c.has_accounts = lambda: True
+        self.c._roles_put({"anna": ["admins"]})
+        self.c.set_person("desktop", "anna")
+        self.cli_ok("control", "pull", self.pc_fleet)
+        self.c.lock_store()
+        self.c.spare_knows = mock.Mock(return_value={"machine": "spare", "why": ""})
+        before = controlsync._stamp(self.pc)
+        path = os.path.join(self.pc_store.link, "deep", "key")
+        util.write_text(path, "new secret", 0o600)
+        self.changed("send this too")
+        with self.assertRaises(util.NamedError) as refused:
+            cli.spread(self.pc_fleet)
+        self.assertEqual(util.error_name(refused.exception), "push-closed")
+        self.c.spare_knows.assert_not_called()
+        self.assertEqual(controlsync._stamp(self.pc), before)
+        self.assertEqual(self.c.revision(), before[1])
+        self.assertIsNone(controlsync.pull_api(self.pc, "fleet.yaml"))
+        with mock.patch.dict(os.environ, KIWI_NAMES="1"):     # the app's Sync now runs pull, then push
+            rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
+            self.assertEqual(rc, 1, out + err)
+            self.assertTrue(util.told(err, err, "push-closed"), err)
+            self.assertIn("send", str(util.said(err)))
+        self.assertEqual(controlsync._stamp(self.pc), before)
+        self.assertEqual(util.read_text(path), "new secret")
+        self.assertIn("send this too", util.read_text(self.pc_fleet))
+        self.assertTrue(self.c.login(PW))
+        self.assertTrue(cli.spread(self.pc_fleet))
+        self.c.spare_knows.assert_called_once()
+        self.assertEqual(util.read_text(os.path.join(self.c.store.link, "deep", "key")), "new secret")
+        self.assertIn("send this too", util.read_text(self.c.fleet_path))
+        self.assertEqual(controlsync._stamp(self.pc), (controlsync.here_digest(self.pc, "fleet.yaml"), self.c.revision()))
+
+    def test_a_replacement_key_with_no_person(self):
+        secret, public = store.keygen(False)
+        self.pc_store.replace("desktop", public)
+        self.push()                                   # the old controller key still opens the challenge
+        self.assertTrue(store.keyring_put(self.sid, secret))
+        self.changed("with the new controller key")
+        self.push()
+        self.assertIn("with the new controller key", util.read_text(self.c.fleet_path))
+        self.assertEqual(dict(self.c.controllers())["desktop"], public)
+
+    def test_join_again_after_losing_a_keyring(self):
+        self.assertTrue(store.keyring_clear(self.sid))
+        public = self.pc_store.join()
+        self.assertTrue(store.keyring_put(self.sid, self.held))
+        self.pc_store.remove("laptop")
+        self.pc_store.add("laptop", public)
+        self.push()
+        self.assertEqual(dict(self.c.controllers())["laptop"], public)
+        self.assertTrue(self.c.challenge("laptop"))
+
+    def test_a_fresh_invite_after_losing_a_keyring(self):
+        self.pc_store.lock()
+        self.assertTrue(store.keyring_clear(self.sid))
+        here = os.path.join(self.tmp, "joined")
+        with mock.patch.object(self.c, "ca_pem", return_value="the network's CA"):
+            self.assertEqual(controlsync.join(here, self.c.new_invite(self.url), "desktop"), "desktop-2")
+        self.assertEqual(dict(self.c.controllers())["desktop"], store.public_of(self.held))
+        self.assertEqual(dict(self.c.controllers())["desktop-2"], store.public_of(store.keyring_get(self.sid)))
+        with open(os.path.join(here, "fleet.yaml"), "a") as f:
+            f.write("# after joining again\n")
+        self.assertGreater(controlsync.push_api(here, "fleet.yaml"), 0)
+        self.assertIn("after joining again", util.read_text(self.c.fleet_path))
+
+    def test_a_restored_controller_pushes_with_the_recovery_key(self):
+        self.assertTrue(store.keyring_clear(self.sid))
+        self.pc_store.lock()
+        self.pc_store.unlock(self.recovery)
+        name, why = cli.keyring_way(self.pc_store, "desktop")
+        self.assertEqual((name, why), ("desktop-2", None))
+        before = dict(self.c.controllers())["desktop"]
+        api = controlsync.Api(self.url)
+        api.login("recovery", self.recovery, self.pc)
+        controlsync._push_api(self.pc, "fleet.yaml", False, self.recovery, None, api=api)
+        self.assertEqual(dict(self.c.controllers())["desktop"], before)
+        self.assertEqual(dict(self.c.controllers())[name], store.public_of(store.keyring_get(self.sid)))
+        self.assertTrue(store.decrypt_file(self.recovery, self.c.store.file))
+
+    def test_push_before_and_after_a_hybrid_rekey(self):
+        self.needs_pq()
+        self.c.has_accounts = lambda: True
+        self.c._roles_put({"anna": ["admins"]})
+        self.c.set_person("desktop", "anna")
+        self.cli_ok("control", "pull", self.pc_fleet)
+        self.changed("before rekey")
+        rc, out, err = self.move(store.keygen(True)[0])
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("before rekey", util.read_text(self.c.fleet_path))
+        self.assertTrue(store.is_pq(dict(self.c.controllers())["desktop"]))
+        self.changed("after rekey")
+        self.push()
+        self.assertIn("after rekey", util.read_text(self.c.fleet_path))
+        self.assertEqual(self.c.controller_persons()["desktop"], "anna")
 
     def test_removed_after_a_sync_whose_answer_was_lost(self):
         call = controlsync.Api.call
@@ -1784,6 +1910,7 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
     def test_a_store_that_could_not_be_written_leaves_nothing_behind(self):
         """A disk that is really full fails in the middle of the file: its half would keep the old list of keys from being
         written back."""
+        self.assertTrue(self.c.login(self.PW))
         st, before = self.c.store, util.read_bytes(self.c.store.file)
         for where in ("settle", "fdopen"):
             wrong = OSError(28, "No space left on device")

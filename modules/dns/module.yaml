@@ -4,7 +4,7 @@ module:
   name: dns
   title: DNS server (Pi-hole)
   summary: "DNS server that blocks ads and trackers"
-  version: 1.6.0
+  version: 1.6.1
   description: "Pi-hole v6 — the DNS server for the VPN or the LAN, which blocks ads, forwarding to the VPN client's DNS-over-TLS; serves the network's own names and, optionally, the Mullvad SOCKS5 proxies'"
   category: core
 
@@ -15,8 +15,8 @@ dependencies:
 # Pi-hole's web server listens on web_port_effective; in a shared namespace
 # the reverse proxy owns 80 and 443, so the effective port moves to 8081
 derived:
-  shares_proxy_namespace: "{{ 'yes' if network_mode and module_config.get('reverse-proxy', {}).get('network_mode') == network_mode else '' }}"
-  web_port_effective: "{{ web_port or (8081 if (network_mode and module_config.get('reverse-proxy', {}).get('network_mode') == network_mode) else 80) }}"
+  shares_proxy_namespace: "{{ 'yes' if network_mode and running.get('reverse-proxy', {}).get('network_mode') == network_mode else '' }}"
+  web_port_effective: "{{ web_port or (8081 if shares_proxy_namespace else 80) }}"
   federation_ask: "{{ 'yes' if node_type == 'master' and (module_config.get('vpn-server') or {}).get('federation') else '' }}"
   # a node's way to the names of the Internet: the masters' Pi-holes in order while one answers (master_ips:
   # the second master's too with the mesh app), the fallbacks (over TLS) while none does, switched by a small
@@ -41,8 +41,10 @@ firewall:
   rules: []
 
 validate:
+  - when: "web_port < 0 or web_port > 65535"
+    error: "Choose a web_port from 1 to 65535 or leave it at 0 for the usual port."
   # a partner's name ending and DNS address come from its card and go into Pi-hole's lines as they are
-  - when: "((module_config.get('vpn-server') or {}).get('federation') or {}).values() | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list or ((module_config.get('vpn-server') or {}).get('federation') or {}).values() | selectattr('dns') | map(attribute='dns') | reject('whole', '[][0-9A-Fa-f.:]+') | list or ((module_config.get('vpn-server') or {}).get('federation') or {}).values() | selectattr('mesh') | map(attribute='mesh') | reject('whole', '[0-9A-Fa-f.:/]+') | list or ((module_config.get('vpn-server') or {}).get('federation') or {}).values() | selectattr('seen_as') | map(attribute='seen_as') | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list"
+  - when: "(((module_config.get('vpn-server') or {}).get('federation') or {}) if ((module_config.get('vpn-server') or {}).get('federation') or {}) is mapping else {}).values() | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list or (((module_config.get('vpn-server') or {}).get('federation') or {}) if ((module_config.get('vpn-server') or {}).get('federation') or {}) is mapping else {}).values() | selectattr('dns') | map(attribute='dns') | reject('whole', '[][0-9A-Fa-f.:]+') | list or (((module_config.get('vpn-server') or {}).get('federation') or {}) if ((module_config.get('vpn-server') or {}).get('federation') or {}) is mapping else {}).values() | selectattr('mesh') | map(attribute='mesh') | reject('whole', '[0-9A-Fa-f.:/]+') | list or (((module_config.get('vpn-server') or {}).get('federation') or {}) if ((module_config.get('vpn-server') or {}).get('federation') or {}) is mapping else {}).values() | selectattr('seen_as') | map(attribute='seen_as') | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list"
     error: "federation.yaml: a partner's name, endpoint, public_key, mesh, domain or dns holds a character that is not its own (an address or a name, and nothing behind it)"
   - when: "mullvad_socks and not mullvad_socks_url"
     error: "mullvad_socks_url is required while mullvad_socks is on"
@@ -107,7 +109,9 @@ host_integration:
   disable_resolved_stub: true
 
 urls:
-  - "Pi-hole admin: https://{{ pihole_hostname or 'pihole.' ~ hostname }}/admin (through the reverse proxy){% if expose_web_ui %}, http://{{ web_ui_bind or '<this machine>' }}:{{ web_ui_port }}/admin{% endif %}"
+  - "{% if has_reverse_proxy %}Pi-hole admin: https://{{ pihole_hostname or 'pihole.' ~ hostname }}/admin (through the reverse proxy){% endif %}"
+  - "{% if expose_web_ui and not network_mode %}Pi-hole admin: http://{{ web_ui_bind or listen or '<this machine>' }}:{{ web_ui_port }}/admin{% endif %}"
+  - "{% if expose_web_ui and network_mode == 'vpn-server' and has_vpn_server %}Pi-hole admin: http://127.0.0.1:8080/admin on the master{% endif %}"
 
 logins:
   - label: DNS server (Pi-hole)
@@ -170,16 +174,16 @@ settings:
   - key: expose_web_ui
     type: bool
     label: Publish the admin page on a port
-    help: "Plain HTTP on web_ui_bind:web_ui_port. The reverse proxy serves the admin page over TLS at pihole.<hostname> anyway."
+    help: "Plain HTTP on web_ui_bind:web_ui_port when Pi-hole has its own address. When it shares the VPN server's network, the admin page is always on 127.0.0.1:8080 on the master. With a reverse proxy, the page also has an HTTPS address."
     default: false
   - key: web_ui_bind
     label: Admin page listen address
-    help: "127.0.0.1 (reach it with ssh -L), or 0.0.0.0 for the whole LAN."
+    help: "When Pi-hole has its own address, use 127.0.0.1 to reach it with ssh -L or 0.0.0.0 for the whole LAN."
     default: 127.0.0.1
   - key: web_ui_port
     group: Advanced
     type: int
-    help: "The machine's port of the admin page while expose_web_ui is on: http://<web_ui_bind>:<this port>/admin."
+    help: "The machine's port for the admin page when Pi-hole has its own address and expose_web_ui is on."
     default: 8080
   - key: web_port
     type: int

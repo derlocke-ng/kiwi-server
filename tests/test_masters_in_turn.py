@@ -2,23 +2,26 @@
 has its turn only when the first is back (its VPN server, its Pi-hole, its peers, its report), and a master is left alone
 while the other is away or not well. Never both away at once."""
 import contextlib
+import functools
 import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, remote, util  # noqa: E402
+from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, remote, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_careful import host  # noqa: E402
 from test_kiwiserver import Base, StoreBase, apart, eventually, have  # noqa: E402
 
 A, B = "k" * 43 + "=", "p" * 42 + "/="            # two peers' public keys
+BOOT = "eb9b11cf-e322-4bbd-8171-d7f7391ff027"
 
 
 def answers(*outs):
@@ -188,6 +191,7 @@ class TestUpdateTakesThemInTurn(Base):
             "gate": {"role": "master", "master": self.master()},
             "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
         self.away, self.events, self.back, self.agent = set(), [], {}, None
+        self.images = 0         # what the update of the container images returns
         self.asked, self.said, self.prints = ([], False), (lambda *a, **k: []), b""
 
     def run_cli(self, *args):
@@ -202,6 +206,8 @@ class TestUpdateTakesThemInTurn(Base):
         def role(tgt, script, prefix="", **k):
             name = tgt.split("@")[-1].split(".")[0]
             self.events.append(("update " if script == cli.UPDATE_IMAGES else "role ") + name)
+            if script == cli.UPDATE_IMAGES and self.images:
+                return self.images
             if self.agent:
                 self.agent(name)
             return 0
@@ -231,6 +237,212 @@ class TestUpdateTakesThemInTurn(Base):
         # the first one is asked again before the second's turn: well when its turn ended is not well now (a review, 27 Dec 2026)
         self.assertEqual(self.events, ["look gate-b", "role gate", "back gate", "look gate", "role gate-b", "back gate-b"])
         self.assertIn("gate: its VPN server and its Pi-hole are back, 1 peer shook hands with it", out)
+
+    def test_a_missing_role_is_not_a_request_for_one_master(self):
+        script = cli.Renderer.script
+
+        def render(renderer, h):
+            if h.name == "gate":
+                raise KiwiError("cannot make its role")
+            return script(renderer, h)
+        self.back["gate"] = ["its VPN server is not up"]
+        with mock.patch.object(cli.Renderer, "script", render):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+        self.assertIn("cannot make its role", err)
+        self.assertEqual((rc, self.events), (1, ["look gate"]), out + err)
+
+    def test_a_named_master_and_a_changed_one_whose_role_cannot_be_made(self):
+        script = cli.Renderer.script
+
+        def render(renderer, h):
+            if h.name == "gate":
+                raise KiwiError("cannot make its role")
+            return script(renderer, h)
+        self.back["gate"] = ["its VPN server is not up"]
+        with mock.patch.object(cli.Renderer, "script", render), mock.patch.object(cli, "changed_since_apply", side_effect=[["gate"], []]):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--changed", "gate-b")
+        self.assertIn("cannot make its role", err)
+        self.assertEqual((rc, self.events), (1, ["look gate"]), out + err)
+
+    def test_update_network_did_not_ask_for_the_only_master_set_up(self):
+        listed = {"hosts": [{"name": "gate", "phase": "applied"}, {"name": "gate-b", "phase": "install"}]}
+        c = controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram"))
+        c.fleet_info = lambda: listed
+        self.back["gate-b"] = ["its VPN server is not up"]
+        with mock.patch.object(cli, "cmd_list", lambda args: print(json.dumps(listed))), \
+                mock.patch.object(careful, "needs_restart", return_value=(False, BOOT)):
+            for names in ([], ["gate"]):
+                for args in (["update", self.f.path] + names, c.argv("update", names)[len(c.kiwi):]):
+                    with self.subTest(args=args):
+                        self.events = []
+                        rc, out, err = self.run_cli(*args)
+                        self.assertEqual((rc, self.events), (0, ["role gate", "update gate", "back gate"]) if names else (1, ["look gate-b"]), out + err)
+                        self.assertIn("Updating gate" if names else "Updating the network", out)
+
+    def test_skip_and_retry_keep_the_first_updates_choice_of_machines(self):
+        c = controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram"))
+        c.locked, c.controllers, c.audit = lambda: False, lambda: [], mock.Mock()
+        c.fleet_info = lambda: {"hosts": [{"name": h, "phase": "applied"} for h in ("gate", "gate-b")]}
+        commands = {}
+        c._run = lambda meta, argv, secret: commands.update({meta["id"]: argv[len(c.kiwi):]})
+        c.start = functools.partial(c.start, wait=True)
+        self.back["gate"] = ["its VPN server is not up"]
+        with mock.patch.object(careful, "needs_restart", return_value=(False, BOOT)):
+            first = c.start("update", ["gate", "gate-b"])
+            rc, out, err = self.run_cli(*commands[first])
+        steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")
+        self.assertEqual((rc, steps["left"]), (1, ["gate-b"]), out + err)
+        c._write(dict(c.job(first), state="failed", ended=1, summary=steps))
+        skipped = c.again(first, skip=True)
+        for how in ("skip", "retry", "automatic", "missing", "named"):
+            with self.subTest(how=how):
+                job = skipped
+                if how in ("automatic", "missing", "named"):
+                    job = c.start("update", ["gate-b"], user="control" if how == "automatic" else "admin")
+                if how != "skip":
+                    meta = c.job(job)
+                    if how == "missing":
+                        meta = {k: meta[k] for k in ("id", "hosts", "action", "ask", "user")}
+                    c._write(dict(meta, state="failed", ended=1, summary={"steps": [{"name": "gate-b", "state": "failed"}]}))
+                    job = c.again(job)
+                self.events = []
+                with mock.patch.object(careful, "needs_restart", return_value=(True, BOOT)), \
+                        mock.patch.object(careful, "kept_from_restart", return_value=""), mock.patch.object(careful, "restart_and_wait") as restart, \
+                        mock.patch.object(careful, "unwell", return_value=[]):
+                    rc, out, err = self.run_cli(*commands[job])
+                self.assertEqual((rc, restart.call_count), (0, 1) if how == "named" else (1, 0), out + err)
+                if how != "named":
+                    self.assertEqual(self.events, ["look gate"])
+
+    def test_the_other_master_goes_away_during_the_role(self):
+        self.agent = lambda name: self.back.update({"gate-b": ["its VPN server is not up"]})
+        with mock.patch.object(careful, "needs_restart", return_value=(True, BOOT)), \
+                mock.patch.object(careful, "kept_from_restart", return_value=""), mock.patch.object(careful, "restart_and_wait") as restart, \
+                mock.patch.object(cli, "self_unlock_for_update", return_value=True), mock.patch.object(cli, "self_unlock_over") as over, \
+                mock.patch.object(cli, "planned_open", return_value=True), mock.patch.object(cli, "planned_over") as closed:
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--reboot", "gate", "gate-b")
+        restart.assert_not_called()
+        over.assert_called_once()
+        closed.assert_called_once()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("gate-b is not well", out + err)
+
+    def test_the_last_look_can_call_off_the_reboot(self):
+        second = "721b3293-7abf-4dc7-b836-133ad2ac431d"
+        for boot in (BOOT, second):
+            with self.subTest(boot=boot), mock.patch.object(careful, "needs_restart", side_effect=[(True, BOOT), (False, boot)]), \
+                    mock.patch.object(careful, "kept_from_restart", return_value=""), mock.patch.object(careful, "restart_and_wait") as restart, \
+                    mock.patch.object(cli, "self_unlock_for_update", return_value=True), mock.patch.object(cli, "self_unlock_over") as over, \
+                    mock.patch.object(cli, "planned_open", return_value=True), mock.patch.object(cli, "planned_over") as closed, \
+                    mock.patch.object(careful, "unwell", return_value=[]):
+                rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate")
+                self.assertEqual(rc, 0, out + err)
+                restart.assert_not_called()
+                over.assert_called_once()
+                closed.assert_called_once()
+
+    def stopped_update(self, needs):
+        """An update of gate that stops at its last look, with `needs` as careful.needs_restart: the calls that end its minutes."""
+        from kiwiserver import tangkeys
+        with mock.patch.object(careful, "needs_restart", needs), mock.patch.object(careful, "kept_from_restart", return_value=""), \
+                mock.patch.object(tangkeys, "acts", return_value="planned"), mock.patch.object(unlock, "wanted", return_value=True), \
+                mock.patch.object(unlock, "waiting_place", return_value=None), mock.patch.object(unlock, "ring_servers", return_value={}), \
+                mock.patch.object(tangkeys, "let", return_value={"gate": ["lime"]}), mock.patch.object(tangkeys, "shut", return_value={}) as close:
+            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate")
+        self.assertEqual(rc, 1, out + err)
+        return [c.kwargs["until"] for c in close.call_args_list]
+
+    def test_a_stopped_update_leaves_a_persons_unlock_window(self):
+        """Unlock disk pressed while the update still checks the machine."""
+        windows = []
+
+        def needs(h, tgt):
+            if not windows:
+                windows.append(None)
+                return True, BOOT
+            windows[0] = cli.fleet_state(self.f)["unlock_planned"][h.name]
+            cli.unlock_disks(self.f, {}, [h.name], minutes=60)
+            windows.append(cli.fleet_state(self.f)["unlock_windows"][h.name])
+            raise KiwiError("no boot ID")
+        self.assertEqual(self.stopped_update(needs), [windows[0]])      # (the update's own minutes at its Tang servers, by their name)
+        self.assertGreater(windows[1], windows[0])
+        self.assertEqual(unlock.minutes_until(cli.fleet_state(self.f), "gate"), windows[1])
+
+    def test_a_window_from_before_the_update_stays(self):
+        """An hour of Unlock disk, or its last five minutes, and then the update's minutes: only those end with it."""
+        for left in (3600, 300, -5):
+            with self.subTest(left=left):
+                had, looked = time.time() + left, []
+                cli.change_state(self.f, lambda st: st.setdefault("unlock_windows", {}).__setitem__("gate", had))
+
+                def needs(h, tgt):
+                    looked.append(unlock.minutes_until(cli.fleet_state(self.f), h.name))
+                    if len(looked) > 1:
+                        raise KiwiError("no boot ID")
+                    return True, BOOT
+                ended = self.stopped_update(needs)
+                self.assertEqual(len(ended), 1)
+                self.assertNotEqual(ended, [had])
+                self.assertEqual(looked[1], max(had, ended[0]))
+                self.assertEqual(unlock.minutes_until(cli.fleet_state(self.f), "gate"), had)
+                self.assertFalse(cli.fleet_state(self.f).get("unlock_planned"))
+
+    def test_a_new_boot_needs_its_own_unlock_checks(self):
+        second = "721b3293-7abf-4dc7-b836-133ad2ac431d"
+        with mock.patch.object(careful, "needs_restart", side_effect=[(True, BOOT), (True, second)]), \
+                mock.patch.object(careful, "kept_from_restart", side_effect=["", careful.PERSON]), \
+                mock.patch.object(cli, "self_unlock_for_update", side_effect=[True, False]) as arm, \
+                mock.patch.object(cli, "self_unlock_over") as over, mock.patch.object(careful, "restart_and_wait") as restart, \
+                mock.patch.object(careful, "unwell", return_value=[]):
+            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate")
+        restart.assert_not_called()
+        self.assertEqual((rc, arm.call_count), (1, 2), out + err)
+        over.assert_called_once()
+
+    def test_the_update_measures_its_reboot_after_the_last_master_check(self):
+        second = "721b3293-7abf-4dc7-b836-133ad2ac431d"
+
+        def needs(h, tgt):
+            return h.name == "gate", second if self.events.count("look gate-b") >= 2 else BOOT
+        with mock.patch.object(careful, "needs_restart", needs), mock.patch.object(careful, "kept_from_restart", return_value=""), \
+                mock.patch.object(careful, "restart_and_wait") as restart, mock.patch.object(careful, "unwell", return_value=[]):
+            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate", "gate-b")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(restart.call_args.args[2], second)
+
+    def test_one_changed_master_was_not_asked_for_by_name(self):
+        self.back["gate"] = ["its VPN server is not up"]
+        with mock.patch.object(cli, "changed_since_apply", side_effect=[["gate-b"], []]):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--changed")
+        self.assertEqual((rc, self.events), (1, ["look gate"]), out + err)
+
+    def test_a_failed_image_update_stops_before_the_second_master(self):
+        self.images = 1
+        with mock.patch.object(cli, "record_backup_clients", wraps=cli.record_backup_clients) as kept:
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--update", "gate", "gate-b")
+        self.assertEqual((rc, self.events), (1, ["look gate-b", "role gate", "update gate"]), out + err)
+        self.assertIn("the container images were not updated", err)
+        self.assertEqual(kept.call_args.args[1].name, "gate")
+        steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")["steps"]
+        self.assertEqual([s["state"] for s in steps], ["failed", "left"])
+
+    def test_a_missing_disk_check_holds_the_reboot_and_fails_the_job(self):
+        guard = careful.kept_from_restart
+        with mock.patch.object(careful, "needs_restart", return_value=(True, BOOT)), \
+                mock.patch.object(careful, "kept_from_restart", lambda h, tgt, **kw: guard(h, tgt, run=answers(""), **kw)), \
+                mock.patch.object(careful, "restart_and_wait") as restart:
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--reboot", "gate")
+        restart.assert_not_called()
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(jobsummary.summarize(["gate"], (out + err).splitlines(), "failed")["steps"][0]["state"], "failed")
+
+    def test_a_missing_boot_id_stops_the_update_at_that_master(self):
+        needs = careful.needs_restart
+        with mock.patch.object(careful, "needs_restart", lambda h, tgt: needs(h, tgt, run=answers("fine"))):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--reboot", "gate", "gate-b")
+        self.assertEqual((rc, self.events), (1, ["look gate-b", "role gate"]), out + err)
+        steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")["steps"]
+        self.assertEqual([s["state"] for s in steps], ["failed", "left"])
 
     def test_a_first_one_that_is_not_back_stops_it_before_the_second(self):
         self.back["gate"] = ["its VPN server is not up", "its Pi-hole does not answer"]
@@ -303,6 +515,11 @@ class TestUpdateTakesThemInTurn(Base):
             self.assertEqual((rc, ran, still), (1, ["gate"], True), said)
         self.assertEqual(go("--careful", *every, away=["gate"])[:3], (1, [], True))
         self.assertEqual(go("gate-b", away=["gate"])[:3], (0, ["gate-b"], False))
+        for words in ([], ["--careful"]):
+            with self.subTest(words=words), mock.patch.object(cli, "changed_since_apply", side_effect=[["gate-b"], []]), \
+                    mock.patch.dict(os.environ, KIWI_CONTROL_OWN="1"):
+                rc, ran, still, said = go("--changed", *words, back={"gate": ["its VPN server is not up"]})
+                self.assertEqual((rc, ran, still), (1, [], True), said)
 
     def test_what_it_says_of_the_networks_services(self):
         """22 Dec 2026: "the network's services answer through it" was said also when nobody had been asked: no Pi-hole ran."""
@@ -405,7 +622,7 @@ class TestUpdateTakesThemInTurn(Base):
         cli.mark_off(f, "lime", True)
         cli.mark_off(f, "pear", True)         # back before the watchdog saw it
         self.away.add("lime")
-        with mock.patch.object(careful, "needs_restart", return_value=(False, "")):
+        with mock.patch.object(careful, "needs_restart", return_value=(False, BOOT)):
             rc, out, err = self.run_cli("apply", f.path, "--update", "--careful", "--reboot", "lime", "pear")
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.events, ["role pear", "update pear"])
@@ -439,6 +656,44 @@ class TestUpdateTakesThemInTurn(Base):
         self.events.clear()
         rc, out, err = self.run_cli("apply", f.path, "lime")
         self.assertEqual((rc, self.events), (0, ["role lime"]), err)
+
+    def test_the_missed_update_waits_until_its_container_images_are_updated(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"lime": {}}})
+        cli.mark_off(f, "lime", True)
+        self.away.add("lime")
+        self.assertEqual(self.run_cli("apply", f.path, "--update", "--careful", "lime")[0], 0)
+        self.away.clear()
+        cli.mark_off(f, "lime", False)
+        for self.images in (1, 0):
+            self.events.clear()
+            rc, out, err = self.run_cli("apply", f.path, "lime")
+            self.assertEqual((rc, self.events), (self.images, ["role lime", "update lime"]), out + err)
+            self.assertEqual(cli.fleet_state(f)["apply_waiting"], {"lime": "update"} if self.images else {})
+
+    def test_an_update_waits_past_the_role_until_the_reboot_and_checks_are_done(self):
+        c = controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram"))
+        names = ["gate", "gate-b"]
+        c.fleet_info = lambda: {"hosts": [{"name": n} for n in names]}
+        c._write_waiting({n: {"action": "update", "tries": 0} for n in names})
+        boot = "\n" + BOOT
+        needs = careful.needs_restart
+        for reply, waiting in (("fine", names), ("needs" + boot, ["gate"]), ("fine" + boot, [])):
+            def probe(h, tgt):
+                return needs(h, tgt, run=answers(reply if h.name == "gate" else "fine" + boot))
+            with mock.patch.object(careful, "needs_restart", probe), mock.patch.object(careful, "kept_from_restart", return_value=careful.PERSON):
+                rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", *names)
+            self.assertEqual(rc, int(bool(waiting)), out + err)
+            util.write_text(c._log_path("job"), out + err)
+            c._note_applied({"id": "job", "hosts": names, "action": "update", "user": "control"})
+            self.assertEqual(sorted(c.waiting()), waiting, out + err)
+
+    def test_a_local_update_still_waits_when_its_reboot_check_failed(self):
+        cli.change_state(self.f, lambda state: state.update(apply_waiting={"gate": "update"}))
+        for answer, waiting in ((KiwiError("no boot ID"), {"gate": "update"}), ((False, BOOT), {})):
+            with mock.patch.object(careful, "needs_restart", side_effect=[answer]):
+                rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate")
+            self.assertEqual(rc, int(bool(waiting)), out + err)
+            self.assertEqual(cli.fleet_state(self.f)["apply_waiting"], waiting)
 
     def test_apply_all_leaves_a_switched_off_machine_for_its_next_apply(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"lime": {}, "pear": {}}})
@@ -547,7 +802,7 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
             self.assertIsNone(c._apply_who_is_back(row(**{"gate": "down", "gate-b": "ok", "sh3": "ok"})))
         self.assertEqual(len(c.jobs()), 1)
         # the control node restarted meanwhile: the book is on its disk, and it still waits
-        c = self.control("import sys\nfor h in sys.argv[sys.argv.index('--reboot') + 1:]: print(':: %s: applied' % h)")
+        c = self.control("import sys\nfor h in sys.argv[sys.argv.index('--reboot') + 1:]: print(':: %s: update complete' % h)")
         self.assertEqual(sorted(c.waiting()), ["gate", "gate-b"])
         self.assertIsNone(c._apply_who_is_back(row(**{"gate": "down", "gate-b": "ok"})))
         # back: both in one job, one after the other (as an update takes them)
@@ -561,15 +816,17 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
         c = self.control("print(':: sh3 is switched off: skipped, nothing changed there (it takes the update when it is back)')")
         c.start("apply", ["sh3"], wait=True)
         self.assertEqual(c.waiting()["sh3"]["action"], "apply")
-        c.start("update", ["sh3"], wait=True)
+        jid = c.start("update", ["sh3"], wait=True)
         self.assertEqual(c.waiting()["sh3"]["action"], "update")
+        job = eventually(lambda: c.job(jid), lambda j: j["state"] not in ("waiting", "running"))
+        self.assertEqual((job["state"], job["said"]), ("ok", "Skipped, because switched off: sh3. The next check that finds it on applies it."))
         self.assertIsNone(c._apply_who_is_back({"sh3": {"state": "down"}}))
         c.start("update", ["sh3"], user="control", wait=True)
         self.assertEqual(c.waiting()["sh3"]["tries"], 0)    # a look while it was shutting down still had it up
         c = self.control("print(':: sh3: applied')")
         c.start("apply", ["sh3"], wait=True)
         self.assertEqual(c.waiting()["sh3"]["action"], "update")
-        c = self.control("import sys\nif '--update' in sys.argv: print(':: sh3: applied')")
+        c = self.control("import sys\nif '--update' in sys.argv: print(':: sh3: update complete')")
         jid = c._apply_who_is_back({"sh3": {"state": "ok"}})
         job = eventually(lambda: c.job(jid), lambda j: j["state"] not in ("waiting", "running"))
         self.assertEqual((job["action"], job["hosts"], job["user"], job["state"]), ("update", ["sh3"], "control", "ok"))
@@ -579,6 +836,22 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
         c = self.control("print(':: sh3 is switched off: skipped, nothing changed there (it takes the update when it is back)')")
         c.start("update", user="control", wait=True)
         self.assertEqual({n: (e["action"], e["tries"]) for n, e in c.waiting().items()}, {"sh3": ("update", 0)})
+
+    def test_a_machine_the_job_never_reached_keeps_its_tries_and_its_apply(self):
+        c = self.control("print('kiwi-server: error: gate is applied, and its VPN server is not up. Stopped here. Not touched: gate-b, sh3')\n"
+                         "raise SystemExit(1)")
+        c._write_waiting({n: {"since": 1, "tries": 1, "user": "admin", "action": "apply"} for n in ("gate", "sh3")})
+        c.start("update", user="control", wait=True)
+        got = c.waiting()
+        self.assertEqual((got["sh3"]["action"], got["sh3"]["tries"]), ("apply", 1))
+        self.assertEqual((got["gate"]["action"], got["gate"]["tries"]), ("update", 2))
+        self.assertNotIn("gate-b", got)
+
+    def test_an_automatic_update_waits_for_a_master_left_alone(self):
+        c = self.control("print('warning: gate-b is the only master left: skipped, nothing changed there (gate is not well "
+                         "(its VPN server is not up); it gets its update when gate is back and well)')")
+        c.start("update", user="control", wait=True)
+        self.assertEqual({n: (e["action"], e["tries"]) for n, e in c.waiting().items()}, {"gate-b": ("update", 0)})
 
     def test_any_other_machine_does_not_wait_for_a_master(self):
         c = self.control(":")

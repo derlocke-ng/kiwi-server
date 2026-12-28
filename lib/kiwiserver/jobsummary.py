@@ -12,6 +12,9 @@ from . import facts, util
 
 _PREFIX = re.compile(r"^(?:::\s+|warning:\s+|error:\s+)")
 _ORDER = re.compile(r"^one after the other, each asked before the next: (.+)$")
+_UPDATING = re.compile(r"^Updating (?:the network|[a-z0-9-]+(?:, [a-z0-9-]+)*)$")
+_COMPLETE = re.compile(r"^([a-z0-9-]+): (?:update complete$|it has no service to ask now: it applies itself)")     # (the control node, last)
+_BEHIND = re.compile(r"^([a-z0-9-]+): (.+) \(OS image update postponed\)$")
 _SENDING = re.compile(r"^([a-z0-9-]+): sending the role script")
 _OK = re.compile(r"^([a-z0-9-]+): (?:its \d+ services? answers?|it has no service to ask|back from its reboot|not waited for)")
 _POSTPONED = re.compile(r"^([a-z0-9-]+): its OS update waits for a reboot, but (.+): not rebooted")
@@ -22,7 +25,6 @@ _STOPPED = re.compile(r"^([a-z0-9-]+) (failed|is applied, and|is back from its r
                       re.I)
 _FAILED_LIST = re.compile(r"failed: ([a-z0-9, -]+)\s*$")
 _NOT_TOLD = re.compile(r"^warning: ([a-z0-9-]+): its VPN server gets the new peers with its next update \(not reached now: (.+)\)$")
-_STANDBY = re.compile(r"^warning: ([a-z0-9-]+) \(standby master\) not reached: it has the master's devices as of before \((.+)\); ")
 
 # Power on (wake.power_on, backlog 459): its packet out, then how it came up, or why not
 _WOKE_SENT = re.compile(r"^([a-z0-9-]+): packet sent from ")
@@ -30,7 +32,7 @@ _WOKE = re.compile(r"^([a-z0-9-]+): is on( already)?( and waits for unlock)?(?:$
 _WOKE_NOT = re.compile(r"^([a-z0-9-]+): ((?:not woken|did not come up)\b.*)$")
 
 # (the book of waiting applies reads these: control._note_applied)
-_APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)")
+_APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|update complete\s*$|applying itself, detached\b|it is applying itself already\b)")
 
 STEP = {"running": "applying", "rebooting": "rebooting"}
 
@@ -40,8 +42,8 @@ def counts(line):
     restarted, skipped, the stop), the ones the book of waiting applies reads (applied), and a command's words as JSON
     (a move's record, what an erase or an export did)."""
     text = _PREFIX.sub("", line.strip())
-    return line.startswith('{"') or bool(_NOT_TOLD.match(line) or _STANDBY.match(line)) or any(
-        p.match(text) for p in (_ORDER, _SENDING, _POSTPONED, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED,
+    return line.startswith('{"') or bool(_NOT_TOLD.match(line)) or any(
+        p.match(text) for p in (_ORDER, _UPDATING, _SENDING, _POSTPONED, _BEHIND, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED,
                                 _WOKE_SENT, _WOKE, _WOKE_NOT))
 
 
@@ -99,6 +101,7 @@ def summarize(hosts, lines, state="running"):
     order = [h for h in hosts if not h.startswith("-")]
     steps = {h: {"name": h, "state": "waiting", "step": "", "error": ""} for h in order}
     stopped, left = "", []
+    updating = False
 
     def at(name):
         if name not in steps:
@@ -107,6 +110,9 @@ def summarize(hosts, lines, state="running"):
         return steps[name]
     for raw in lines:
         line = _PREFIX.sub("", raw.strip())
+        if _UPDATING.match(line):
+            updating = True
+            continue
         m = _ORDER.match(line)
         if m:
             named = [x.strip() for x in m.group(1).split(",") if x.strip()]
@@ -118,7 +124,7 @@ def summarize(hosts, lines, state="running"):
             if s["state"] in ("waiting", "running"):
                 s.update(state="running", step=STEP["running"])
             continue
-        m = _POSTPONED.match(line) or _KEPT.match(line)
+        m = _POSTPONED.match(line) or _KEPT.match(line) or _BEHIND.match(line)
         if m:
             at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2)))
             continue
@@ -126,7 +132,8 @@ def summarize(hosts, lines, state="running"):
         if m:
             at(m.group(1)).update(state="running", step=STEP["rebooting"])
             continue
-        m = _OK.match(line)
+        # A master's services can answer before the change of its OS image even begins.
+        m = _COMPLETE.match(line) if updating else _OK.match(line)
         if m:
             at(m.group(1)).update(state="ok", step="")
             continue
@@ -140,6 +147,10 @@ def summarize(hosts, lines, state="running"):
                                   **({"next": "unlock"} if m.group(3) else {}))
             continue
         m = _WOKE_NOT.match(line)
+        if m and len(hosts) > 1 and m.group(2).startswith("not woken: "):      # (one of several: the others go on)
+            why = m.group(2)[len("not woken: "):]
+            at(m.group(1)).update(state="skipped", step="", said="not woken", error=_one_line(why[:1].upper() + why[1:]))
+            continue
         if m:
             at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2)))
             continue
@@ -188,11 +199,11 @@ _STORE_PATH = re.compile(r"\s*\((?:secrets|control|output)/[^()\s]*\)")     # wh
 
 
 def not_told(lines, other=None):
-    """{master: why} from enroll (wgplain.push_all, cli.keep_identity). A master that took the file but has not loaded
+    """{master: why} from enroll (wgplain.push_all). A master that took the file but has not loaded
     it yet says ready false too: only a failed push says it was not told. `other` takes the rest of stderr when asked."""
     out = {}
     for line in lines:
-        m = _NOT_TOLD.match(line) or _STANDBY.match(line)
+        m = _NOT_TOLD.match(line)
         if m:
             name, why = m.groups()
             out[name] = why

@@ -60,5 +60,5 @@ next run must finish. The same holds when the spare control node takes over at a
   Make them again before you use them. The control page shows them as *Outdated*. When one was installed from old media
   all the same, reach it over the LAN and apply.
 - **Skip** leaves a machine as it is. When it was told of its new key already, its masters keep both.
-- **Not covered:** a machine in RAM (its boot medium brings its key), a master that still runs wg-easy, and the
+- **Not covered:** a machine in RAM (its boot medium brings its key), and the
   WireGuard keys of desktops and devices (a phone with Kiwi makes its own).

@@ -215,14 +215,15 @@ class TestTheRotation(unittest.TestCase):
 
 class TestTheControlNode(t.Base):
     def test_after_a_planned_restart_its_password_is_no_longer_sent_by_itself(self):
-        """Finding 20: the planned minutes stayed in unlock_windows after the restart, so the watchdog would send the LUKS
+        """Finding 20: the planned minutes stayed open after the restart, so the watchdog would send the LUKS
         password at a second, unplanned restart within them."""
         f = us.network(self)
-        cli.change_state(f, lambda st: st.setdefault("unlock_windows", {}).__setitem__("lychee", 4e9))
+        cli.change_state(f, lambda st: st.setdefault("unlock_planned", {}).__setitem__("lychee", 4e9))
+        self.assertEqual(unlock.minutes_until(cli.fleet_state(f), "lychee"), 4e9)
         with mock.patch.object(unlock, "ring_servers", lambda fleet, resolve: {}), \
-                mock.patch.object(tangkeys, "shut", lambda fleet, servers, names: {}):
+                mock.patch.object(tangkeys, "shut", lambda fleet, servers, names, until: {}):
             cli.planned_over(f, {}, {}, f.hosts["lychee"])
-        self.assertNotIn("lychee", cli.fleet_state(f).get("unlock_windows") or {})
+        self.assertEqual(unlock.minutes_until(cli.fleet_state(f), "lychee"), 0)
 
     def test_its_own_unlock_beside_other_jobs_opens_no_emergency_key_and_sends_no_password(self):
         """Finding 21: the control node's own Unlock disk beside a running job took a person's way: emergency key, password."""

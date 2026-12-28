@@ -5,6 +5,7 @@ the installed app and in the Flatpak (its permission: org.freedesktop.UDisks2 on
 Only a whole drive on USB (or one the system calls removable) is written, never a partition and never a disk the
 system runs from; its file systems are unmounted first (UDisks2 refuses to open a drive in use for writing). The drive
 written is the one that was asked about: a stick pulled and another one plugged in under its name is refused."""
+import hashlib
 import os
 import re
 import subprocess
@@ -150,13 +151,22 @@ def _runs_the_system(objects, drive):
     return ""
 
 
+def which(objects, path):
+    """What tells the drive of this block object from the next one plugged in under its name, a stick of the same make without a
+    serial number too: its drive, its size, and since when it (its card, in a reader) is there."""
+    b = (objects.get(path) or {}).get(BLOCK) or {}
+    drive = (objects.get(b.get("Drive")) or {}).get(DRIVE) or {}
+    said = [b.get("Drive"), b.get("Size"), drive.get("TimeDetected"), drive.get("TimeMediaDetected")]
+    return hashlib.sha256(repr(said).encode()).hexdigest()[:16]
+
+
 def pin(objects, device):
-    """(the drive's object path, the device's stable name, its /dev name): the stable name (/dev/disk/by-id/…) is
+    """(which drive it is, the device's stable name, its /dev name): the stable name (/dev/disk/by-id/…) is
     the stick's own, not the next one's that gets its /dev/sdX."""
-    _path, b, _drive = _drive_of(objects, device)
+    path, b, _drive = _drive_of(objects, device)
     links = sorted(_text(s) for s in b.get("Symlinks") or [] if _text(s).startswith("/dev/disk/by-id/"))
     stable = ([s for s in links if "/usb-" in s] or links or [device])[0]
-    return b.get("Drive"), stable, _text(b.get("Device")) or device
+    return which(objects, path), stable, _text(b.get("Device")) or device
 
 
 def not_removable(objects, device):
@@ -169,8 +179,8 @@ def not_removable(objects, device):
 
 
 def about(devices, bus=None):
-    """{/dev/sdX: (its stable name, its not_removable line)} of these devices, as UDisks2 has them now; {} where it
-    cannot say."""
+    """{/dev/sdX: (its stable name, its not_removable line, which drive it is)} of these devices, as UDisks2 has them now;
+    {} where it cannot say."""
     try:
         objects = (bus or Bus()).objects()
     except KiwiError:
@@ -178,7 +188,8 @@ def about(devices, bus=None):
     out = {}
     for d in devices:
         try:
-            out[d] = (pin(objects, d)[1], not_removable(objects, d))
+            drive, stable, _shown = pin(objects, d)
+            out[d] = (stable, not_removable(objects, d), drive)
         except KiwiError:
             pass
     return out
@@ -195,43 +206,77 @@ def mounted_on(objects, block_path):
     return out
 
 
+def _source(image, sha256=None):
+    src = open(image, "rb")
+    try:
+        verify(src, sha256)
+        return src
+    except BaseException:
+        src.close()
+        raise
+
+
+def verify(src, sha256=None):
+    """The open file is what its build record, or `sha256`, says: read once, and back at its start."""
+    from . import install
+    image = src.name
+    # A starter stick or a file downloaded on its own has no build record. Never lose the sum the app sent.
+    if image.endswith(".iso") and os.path.exists(image + ".install"):
+        rec = install.built(image)
+        if not rec or sha256 is not None and sha256 != rec["sha256"]:
+            raise KiwiError(install.MAKE_AGAIN)
+        sha256 = rec["sha256"]
+    if sha256 is not None:
+        src.seek(0)
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: src.read(CHUNK), b""):
+            digest.update(chunk)
+        if digest.hexdigest() != sha256.lower():
+            raise KiwiError(install.MAKE_AGAIN)
+        src.seek(0)
+
+
 def write(image, device, bus=None, progress=None, drive=None):
     """`image` onto the USB stick `device` (/dev/sdX): everything on it is erased. `progress(done, total)` now and
     then. `drive`: the drive (pin) the person was asked about; another one under that name is refused. Returns the
     bytes written."""
-    total = os.path.getsize(image)
+    with _source(image) as src:
+        return write_open(src, device, bus, progress, drive)
+
+
+def write_open(src, device, bus=None, progress=None, drive=None):
+    # The size check and the write must use the same file, even across the password dialog.
+    image, total = src.name, os.fstat(src.fileno()).st_size
     if not total:
         raise KiwiError("%s is empty: nothing written" % image)
     bus = bus or Bus()
     objects = bus.objects()
     path = check(objects, device, total)
-    drive = drive or objects[path][BLOCK].get("Drive")
+    drive = which(objects, path) if drive is None else drive
     changed = KiwiError("%s is another drive now than the one asked about (a stick was changed): nothing written" % device)
-    if objects[path][BLOCK].get("Drive") != drive:
+    if which(objects, path) != drive:
         raise changed
     for fs in mounted_on(objects, path):
         bus.unmount(fs)
     fd = bus.open_for_writing(path)
     done, step = 0, max(total // 10, CHUNK)
     try:
-        # polkit's dialog was open while the drive was opened: still the same drive under that name, after it
-        if (bus.objects().get(path) or {}).get(BLOCK, {}).get("Drive") != drive:
+        if which(bus.objects(), path) != drive:
             raise changed
-        with open(image, "rb") as src:
-            while done < total:
-                chunk = src.read(min(CHUNK, total - done))
-                if not chunk:
-                    break
-                view = memoryview(chunk)
-                while view:
-                    n = os.write(fd, view)
-                    view = view[n:]
-                before, done = done, done + len(chunk)
-                if progress and (done // step != before // step or done == total):
-                    progress(done, total)
-            if done != total or os.fstat(src.fileno()).st_size != total:
-                raise KiwiError("%s changed while it was written (%d of %d MB): the stick is not usable; write it "
-                                "again" % (image, done // 10 ** 6, total // 10 ** 6))
+        while done < total:
+            chunk = src.read(min(CHUNK, total - done))
+            if not chunk:
+                break
+            view = memoryview(chunk)
+            while view:
+                n = os.write(fd, view)
+                view = view[n:]
+            before, done = done, done + len(chunk)
+            if progress and (done // step != before // step or done == total):
+                progress(done, total)
+        if done != total or os.fstat(src.fileno()).st_size != total:
+            raise KiwiError("%s changed while it was written (%d of %d MB): the stick is not usable; write it "
+                            "again" % (image, done // 10 ** 6, total // 10 ** 6))
         os.fsync(fd)        # on the stick, not in the computer's cache, before it is said to be done
     finally:
         os.close(fd)

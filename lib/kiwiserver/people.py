@@ -90,7 +90,8 @@ def over(kept, names, now, key="ended"):
     ended = kept.setdefault(key, {})
     for n in [n for n, at in ended.items() if at < now - 8 * 86400]:
         del ended[n]
-    ended.update({n: int(now) for n in names})
+    for n in names:           # two changes in the same second can have a login between them
+        ended[n] = max(int(now), ended.get(n, 0) + 1)
 
 
 def play_group(hosts):

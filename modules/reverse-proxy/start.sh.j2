@@ -2,13 +2,19 @@
 # nginx for {{ hostname }}: it will not start without a certificate for each
 # public name, and Let's Encrypt can only be asked once nginx is answering. So
 # a name with no certificate yet starts on the fleet's, and acme.sh replaces it.
+stand_in() {
+    mkdir -p "/etc/nginx/acme/$1"
+    cp /etc/nginx/fullchain.pem "/etc/nginx/acme/$1/fullchain.pem"
+    cp /etc/nginx/privkey.pem "/etc/nginx/acme/$1/privkey.pem"
+}
 for name in {{ public_names | join(' ') }}; do
-    d=/etc/nginx/acme/$name
-    if [ ! -f "$d/fullchain.pem" ]; then
-        mkdir -p "$d"
-        cp /etc/nginx/fullchain.pem "$d/fullchain.pem"
-        cp /etc/nginx/privkey.pem "$d/privkey.pem"
-    fi
+    { [ -f "/etc/nginx/acme/$name/fullchain.pem" ] && [ -f "/etc/nginx/acme/$name/privkey.pem" ]; } || stand_in "$name"
+done
+# a power cut while a renewed pair was put there: the key is not the certificate's, and nginx names the first it meets
+for name in {{ public_names | join(' ') }}; do
+    bad=$(nginx -t 2>&1 | sed -n 's|.*PrivateKey("/etc/nginx/acme/\([^/"]*\)/privkey.pem").*key values mismatch.*|\1|p' | head -n 1)
+    [ -n "$bad" ] || break
+    stand_in "$bad"
 done
 # asked before an apply (module.yaml preflight): the same stand-ins, then only the test
 [ -z "${KIWI_CHECK:-}" ] || exec nginx -t

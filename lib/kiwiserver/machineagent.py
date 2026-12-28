@@ -701,13 +701,8 @@ rot_says() {
         [ -s "$f" ] && nx=$(awk '{printf " %s", $3}' "$f")
     fi
     echo "kiwi-engine next$nx"
-    f="$STACK_DIR/${STACK_PREFIX:-km}-vpn-server/wg0.json"
-    # plain WireGuard (docs/design/wireguard-plain.md): kiwi-server's wg0.conf names its public key (wg-easy's does not,
-    # and a wg0.json wg-easy left behind is old then)
-    k=$(sed -n 's/^# PublicKey = \([A-Za-z0-9+/=]*\)$/\1/p' "${f%.json}.conf" 2>/dev/null | head -n 1)
-    if [ -z "$k" ] && [ -s "$f" ]; then
-        k=$(sed -n '/"server"/,/}/s/.*"publicKey"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9+/=]*\)".*/\1/p' "$f" | head -n 1)
-    fi
+    f="$STACK_DIR/${STACK_PREFIX:-km}-vpn-server/wg0.conf"
+    k=$(sed -n 's/^# PublicKey = \([A-Za-z0-9+/=]*\)$/\1/p' "$f" 2>/dev/null | head -n 1)
     if [ -n "$k" ]; then echo "kiwi-engine server $k"; fi
 }
 # ---- who logged in by SSH since the last report, and the programs they ran with sudo at a terminal (sshlogins.py), from the
@@ -1021,7 +1016,7 @@ def check_netboot_fetch(key_text, name, when, sign, mac, now):
         return "no time"
     if abs(now - t) > SKEW:
         return "its clock and this one's are more than 5 minutes apart"
-    if not hmac.compare_digest(netboot_fetch_signature(key_text, name, when, mac), str(sign or "").strip().lower()):
+    if not util.same_mark(netboot_fetch_signature(key_text, name, when, mac), str(sign or "").strip().lower()):
         return "the signature is not this machine's"
     return None
 
@@ -1078,7 +1073,7 @@ def check_first_key(key_text, name, when, boot, media, sign, now=None):
         return "no time"
     if abs((time.time() if now is None else now) - t) > SKEW:
         return "its clock is off by more than %d seconds" % SKEW
-    if not hmac.compare_digest(first_key_signature(key_text, name, when, boot, media), str(sign or "").strip().lower()):
+    if not util.same_mark(first_key_signature(key_text, name, when, boot, media), str(sign or "").strip().lower()):
         return "not signed with its install media's key"
     return None
 
@@ -1107,7 +1102,7 @@ def check(key_text, name, when, boot, sign, body, now=None):
         return "its clock and this one's are more than %d minutes apart" % (SKEW // 60)
     if len(body) > LIMIT:
         return "too big"
-    if not hmac.compare_digest(signature(key_text, name, when, boot, body), str(sign or "").strip().lower()):
+    if not util.same_mark(signature(key_text, name, when, boot, body), str(sign or "").strip().lower()):
         return "the signature is not this machine's"
     return None
 

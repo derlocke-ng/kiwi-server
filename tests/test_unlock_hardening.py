@@ -1014,6 +1014,7 @@ class TestEachBootSystemIsAsSaid(Machine, unittest.TestCase):
         for r in runs:                          # both have their keys at once (communicate fed the second after the first ended)
             r.stdin.write(b"no-pty ssh-ed25519 AAAAunlock kiwi\n")
             r.stdin.close()
+            r.stdin = None                       # communicate would flush the closed pipe before it waits
         outs = [r.communicate(timeout=60) for r in runs]
         self.assertEqual([r.returncode for r in runs], [0, 0], outs)
         self.assertFalse(m.exists("state", "clash"), open(m.path("state", "clash")).read() if m.exists("state", "clash") else "")

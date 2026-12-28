@@ -421,13 +421,11 @@ the key to its keyslot from the password, so it needs the password to
 create or open one, and a stored KDF output would itself open the disk.
 Replacing a keyslot also keeps the volume key: anyone who copied the LUKS
 header while the one-time LUKS password was valid can still decrypt the disk.
-For lost install media that does not matter, the header on the disk no longer
-has that slot. On a rented machine the hosting provider holds the install
-media and the disk during the
-install, so the role also runs `cryptsetup reencrypt` for a new volume key,
-a per-machine setting that defaults on for a master. It runs before the role's
-secrets reach the disk: a server snapshot from before it would still expose
-them.
+The Debian installer alone has no copy of that header. The hosting provider
+can copy it during the install, and a [board's disk image](../boards.md#the-disks-volume-key)
+already includes it. When replacing the one-time password, `apply` can also
+run `cryptsetup reencrypt` for a new volume key before the role's secrets
+reach the disk. This defaults on for a master.
 
 **The fleet file** ends up with no secrets in it, so it stays readable and
 diffable:
@@ -436,7 +434,7 @@ diffable:
 |---|---|
 | the admin's console `password` | `password_hash`, which exists |
 | Vaultwarden's admin token | stays empty, which keeps the admin page off; when set, an Argon2 hash works |
-| `wg_password` (`enroll` logs in to wg-easy with it), Pi-hole's, Portainer's, Nextcloud's and the other service secrets | generated from the seed (`generate: true`, as the secrets of the cloud app already are), printed on request by `kiwi-server secrets show <fleet> <host> <setting>` |
+| Pi-hole's, Portainer's, Nextcloud's and the other service secrets | generated from the seed (`generate: true`, as the secrets of the cloud app already are), printed on request by `kiwi-server secrets show <fleet> <host> <setting>` |
 | the Debian LUKS password (`passphrase`) | the one-time LUKS password above |
 | the commercial VPN provider's WireGuard key, `wireguard_config` files | the secret store: these are keys, nothing can replace them |
 

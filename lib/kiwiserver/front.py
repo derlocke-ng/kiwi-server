@@ -44,7 +44,7 @@ NOUNS = {
         ("remove", "<machine>", "it leaves the network for good", "remove"),
         ("restart", "<machine>...", "reboot it, or several one after the other", "power … restart"),
         ("off", "<machine>", "power it off", "power … off"),
-        ("wake", "<machine>", "Wake-on-LAN", "wake"),
+        ("wake", "<machine>...", "Wake-on-LAN", "wake"),
         ("history", "<machine>", "what it remembers: applies, updates, backups", "history"),
     ),
     "data": (
@@ -256,7 +256,7 @@ READS = {
     "renumber": lambda g, d: True,                  # a preview only
     "render": lambda g, d: True,                    # role scripts into the output folder here, no machine touched
     "script": lambda g, d: True,                    # prints a machine's script
-    "next": lambda g, d: "dry_run" in d or "yes" not in d,          # without --yes it asks before each step itself
+    "next": lambda g, d: "dry_run" in d or not d & {"yes", "install_again"},    # a reinstall needs the right network too
     "ssh-config": lambda g, d: "write" not in d,    # prints; --write writes ~/.ssh/config.d
     "mtu": lambda g, d: "write" not in d,           # measures; --write changes the fleet file
     "backups": lambda g, d: not d & {"now", "new", "to", "restore", "start_anyway", "from_offsite"},   # the snapshots' list

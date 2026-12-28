@@ -57,8 +57,9 @@ today is in the [documentation](../README.md).
 | [Services for the public](public-services.md) | accounts, sign-up, landing page, status |
 | [Two accounts apps](two-accounts.md) | staff on the VPN only, strangers in a second app of their own. Decided, being built |
 | [A public website](website.md) | the front page from a pinned repository of pages |
-| [The master's VPN server without wg-easy](wireguard-plain.md) | plain WireGuard as an option per master. Built |
+| [The master's VPN server](wireguard-plain.md) | WireGuard peers in the network data. Built |
 | [AmneziaWG as an option](amneziawg.md) | WireGuard that a network cannot recognise and block: what it takes on the master, phones, desktops (proposal) |
 | [One look](look.md) | one look for Kiwi Server, the control page and Kiwi. Decided, brought to it place by place |
 | [The security baseline of a server](debian-baseline.md) | kernel settings on every server, and the firewall and SSH guard on Debian, Armbian and Fedora CoreOS |
 | [IPv6 in the network](ipv6.md) | one ULA prefix per network, an IPv4 and an IPv6 address per machine, masters reached over both, IPv6 to the Internet through the master. Proposal, not built |
+| [Moving to another PC](handover.md) | one mechanism per kind of data, and a handover the control node knows of: leaving waits until everything is sent, arriving says who has not finished (proposal, not built) |

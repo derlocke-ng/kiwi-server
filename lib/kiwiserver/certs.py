@@ -151,24 +151,34 @@ def _ensure_ca(ca_dir, days=DAYS, name_constraints=(), key_type=None):
     has = util.there(key), util.there(pem)
     if all(has):
         return key, pem
+    # A first render can stop after publishing the CA certificate. Only its own staged key can finish it.
+    if has == (False, True) and util.there(key + ".new") and _matches(key + ".new", util.read_text(pem)):
+        util.settle(key + ".new", key)
+        return key, pem
     if any(has):
         raise KiwiError("%s: only one of kiwiCA.key / kiwiCA.pem exists — restore the other or remove both" % ca_dir)
     util.guard_store_dir(ca_dir)        # a locked store: no new CA in a folder on disk (23 Nov 2026)
     kind, domains = ca_key_kind(key_type), constraint_domains(name_constraints)        # refused before a key is made
     os.makedirs(ca_dir, mode=0o700, exist_ok=True)
     util.say("creating the network's CA in %s (keep kiwiCA.key private, import kiwiCA.pem on your devices)" % ca_dir)
-    _new_key(key, kind)
-    _openssl(_ca_argv(key, CA_SUBJECT, days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else []) + ["-out", pem])
+    _new_key(key + ".new", kind)
+    argv = _ca_argv(key + ".new", CA_SUBJECT, days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else [])
+    util.write_text(pem, _openssl(argv).stdout, 0o644)
+    util.settle(key + ".new", key)
     return key, pem
 
 
 def chain(ca_dir):
     """What follows a machine's certificate in its fullchain: the cross certificate while a rotation is
     under way (a client that trusts only the old CA follows it there), else the CA's own."""
-    cross = os.path.join(ca_dir, CROSS)
-    if os.path.isfile(cross):
-        return util.read_text(cross)
-    return first_cert(util.read_text(os.path.join(ca_dir, "kiwiCA.pem")))
+    # Trust changes before the machines do. CROSS itself goes into place last at begin and goes away
+    # last at finish or undo, so it alone cannot say which chain to write.
+    trusted, cross = util.read_text(os.path.join(ca_dir, "kiwiCA.pem")), os.path.join(ca_dir, CROSS)
+    if len(certificates(trusted)) > 1:              # (or a CA of one's own with what signed it: its chain is not the cross certificate)
+        for path in (cross, cross + ".new"):
+            if os.path.isfile(path) and public_key(util.read_text(path)) == public_key(first_cert(trusted)):
+                return util.read_text(path)
+    return first_cert(trusted)
 
 
 def issued_by(cert_path, ca_pem_path):
@@ -338,48 +348,60 @@ def kept(pem_path, days=RENEW_DAYS, now=None):
     return life[1] - (clock() if now is None else now) > renew_window(life[0], life[1], days)
 
 
-def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), aliases=(), names=()):
+def _usable(ca_dir, key, full, crt):
+    """A cut between files can leave a good certificate beside another one's chain or private key."""
+    if not (os.path.isfile(key) and os.path.isfile(full) and kept(crt)):
+        return False
+    return (util.read_bytes(full) == util.read_bytes(crt) + chain(ca_dir).encode()
+            and loads(util.read_text(full), key) and issued_by(crt, os.path.join(ca_dir, "kiwiCA.pem")))
+
+
+def _issue(ca_dir, key, full, crt, cn, sans, days, new_key=False):
+    """Sign before replacing anything. The key goes last, when both files for it are there."""
+    ca_key, ca_pem = os.path.join(ca_dir, "kiwiCA.key"), os.path.join(ca_dir, "kiwiCA.pem")
+    signing = key + ".tmp" if new_key else key
+    ext = os.path.join(os.path.dirname(key), "ext.cnf")
+    if new_key:
+        _openssl(["genrsa", "-out", signing, "4096"])
+        os.chmod(signing, 0o600)
+    csr = _openssl(["req", "-new", "-key", signing, "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % cn]).stdout
+    util.write_text(ext, "authorityKeyIdentifier=keyid,issuer\nbasicConstraints=CA:FALSE\n"
+                         "keyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
+                         "subjectAltName=%s\n" % ",".join(sans))
+    try:
+        leaf = _openssl(["x509", "-req", "-CA", ca_pem, "-CAkey", ca_key, "-CAcreateserial",
+                         "-days", str(days)] + _digest(ca_key) + ["-extfile", ext], input=csr).stdout
+    finally:
+        os.unlink(ext)
+    util.write_text(full, leaf + chain(ca_dir), 0o644)
+    util.write_text(crt, leaf, 0o644)
+    if new_key:
+        util.settle(signing, key)
+
+
+def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), aliases=(), names=(), key_type=None):
     """(privkey.pem, fullchain.pem) for hostname and *.hostname, reused while
     they exist, cover the names and are not to be renewed yet (kept). `aliases`: other names of the
     machine (and *. of each), the name a linked network with the same domain gives it. `names`:
     names of its parts that are not under its own name (a part named by service, vault.home, or one
     that moved here and kept its name, vault.quince.home): each as it is."""
-    ca_key, ca_pem = _ensure_ca(ca_dir, ca_days, name_constraints)
+    _ensure_ca(ca_dir, ca_days, name_constraints, key_type)
     d = os.path.join(ca_dir, "hosts", hostname)
     key = os.path.join(d, "privkey.pem")
     full = os.path.join(d, "fullchain.pem")
     crt = os.path.join(d, "cert.pem")
     names = sorted(set(names) - {hostname})
-    want = {hostname, "*." + hostname} | {n for a in aliases for n in (a, "*." + a)} | set(names)
-    if os.path.isfile(key) and os.path.isfile(full) and os.path.isfile(crt) \
-            and kept(crt) and set(cert_names(crt)) >= want and issued_by(crt, ca_pem):
+    want = [hostname, "*." + hostname] + [n for a in aliases for n in (a, "*." + a)] + names
+    if _usable(ca_dir, key, full, crt) and set(cert_names(crt)) >= set(want):
         return key, full
     os.makedirs(d, mode=0o700, exist_ok=True)
     util.say("issuing a certificate for %s and *.%s%s" % (hostname, hostname, "".join(" and %s" % a for a in list(aliases) + names)))
-    csr = os.path.join(d, "request.csr")
-    ext = os.path.join(d, "ext.cnf")
-    util.write_text(ext, "authorityKeyIdentifier=keyid,issuer\nbasicConstraints=CA:FALSE\n"
-                         "keyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
-                         "subjectAltName=%s\n" % ",".join("DNS:%s" % n for n in [hostname, "*." + hostname] +
-                                                            [n for a in aliases for n in (a, "*." + a)] + names))
-    # issued again (new names, close to its end): the key stays, so what a partner's CA signed for
-    # it (alias-*.pem, federation) still fits; a new key only when there is none
-    if not os.path.isfile(key):
-        _openssl(["genrsa", "-out", key + ".tmp", "4096"])
-        os.chmod(key + ".tmp", 0o600)
-        util.settle(key + ".tmp", key)
-    _openssl(["req", "-new", "-key", key, "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % hostname,
-              "-out", csr])
-    _openssl(["x509", "-req", "-in", csr, "-CA", ca_pem, "-CAkey", ca_key, "-CAcreateserial",
-              "-days", str(days)] + _digest(ca_key) + ["-extfile", ext, "-out", crt])
-    util.write_text(full, util.read_text(crt) + chain(ca_dir), 0o644)
-    for f in (csr, ext):
-        if os.path.exists(f):
-            os.unlink(f)
+    # The key stays, so what a partner's CA signed for it (alias-*.pem, federation) still fits.
+    _issue(ca_dir, key, full, crt, hostname, ["DNS:%s" % n for n in want], days, new_key=not os.path.isfile(key))
     return key, full
 
 
-def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), own=False):
+def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), own=False, key_type=None):
     """(privkey.pem, fullchain.pem) for exactly these names, kept under hosts/<label>: reused
     while they exist, cover the names and are not to be renewed yet (kept). For names that are
     not a machine's own, like the addresses of its hidden services, or an IP address (the
@@ -389,40 +411,27 @@ def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_
     if not names:
         raise KiwiError("a certificate needs a name")
     d = os.path.join(ca_dir, "hosts", label)
+    key, full, crt = os.path.join(d, "privkey.pem"), os.path.join(d, "fullchain.pem"), os.path.join(d, "cert.pem")
     if own:
-        key, full = os.path.join(d, "privkey.pem"), os.path.join(d, "fullchain.pem")
-        if os.path.isfile(key) and os.path.isfile(full) and kept(full) and set(cert_names(full)) == set(names):
+        if not os.path.isfile(crt) and os.path.isfile(key) and kept(full) and loads(util.read_text(full), key) and set(cert_names(full)) == set(names):
             return key, full
         os.makedirs(d, mode=0o700, exist_ok=True)
         util.say("making a certificate of its own for %s" % ", ".join(names))
-        _openssl(["req", "-x509", "-newkey", "rsa:4096", "-nodes", "-days", str(max(days, 3650)), "-sha256",
-                  "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % label,
-                  "-addext", "subjectAltName=%s" % ",".join(_san(n) for n in names),
-                  "-keyout", key + ".tmp", "-out", full])
+        leaf = _openssl(["req", "-x509", "-newkey", "rsa:4096", "-nodes", "-days", str(max(days, 3650)), "-sha256",
+                         "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % label,
+                         "-addext", "subjectAltName=%s" % ",".join(_san(n) for n in names), "-keyout", key + ".tmp"]).stdout
         os.chmod(key + ".tmp", 0o600)
+        util.write_text(full, leaf, 0o644)
         util.settle(key + ".tmp", key)
+        if os.path.isfile(crt):        # the CA used to sign it: a rotation must leave it alone now
+            os.unlink(crt)
         return key, full
-    ca_key, ca_pem = _ensure_ca(ca_dir, ca_days, name_constraints)
-    key, full, crt = os.path.join(d, "privkey.pem"), os.path.join(d, "fullchain.pem"), os.path.join(d, "cert.pem")
-    if os.path.isfile(key) and os.path.isfile(full) and os.path.isfile(crt) \
-            and kept(crt) and set(cert_names(crt)) == set(names) and issued_by(crt, ca_pem):
+    _ensure_ca(ca_dir, ca_days, name_constraints, key_type)
+    if _usable(ca_dir, key, full, crt) and set(cert_names(crt)) == set(names):
         return key, full
     os.makedirs(d, mode=0o700, exist_ok=True)
     util.say("issuing a certificate for %s" % ", ".join(names))
-    csr, ext = os.path.join(d, "request.csr"), os.path.join(d, "ext.cnf")
-    util.write_text(ext, "authorityKeyIdentifier=keyid,issuer\nbasicConstraints=CA:FALSE\n"
-                         "keyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
-                         "subjectAltName=%s\n" % ",".join(_san(n) for n in names))
-    _openssl(["genrsa", "-out", key + ".tmp", "4096"])
-    os.chmod(key + ".tmp", 0o600)
-    util.settle(key + ".tmp", key)
-    _openssl(["req", "-new", "-key", key, "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % label, "-out", csr])
-    _openssl(["x509", "-req", "-in", csr, "-CA", ca_pem, "-CAkey", ca_key, "-CAcreateserial",
-              "-days", str(days)] + _digest(ca_key) + ["-extfile", ext, "-out", crt])
-    util.write_text(full, util.read_text(crt) + chain(ca_dir), 0o644)
-    for f in (csr, ext):
-        if os.path.exists(f):
-            os.unlink(f)
+    _issue(ca_dir, key, full, crt, label, [_san(n) for n in names], days, new_key=True)
     return key, full
 
 
@@ -432,17 +441,17 @@ def ensure_ca(ca_dir, days=DAYS, name_constraints=(), key_type=None):
         return _ensure_ca(ca_dir, days, name_constraints, key_type)
 
 
-def ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), aliases=(), names=()):
+def ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), aliases=(), names=(), key_type=None):
     """A machine's certificate (_ensure_host_cert), one command at a time per CA folder: two at once
-    could keep the key of one with the certificate of the other."""
+    could keep the key of one with the certificate of the other. `key_type`: tls.ca_key, for a CA that is made with it."""
     with util.dir_lock(ca_dir):
-        return _ensure_host_cert(ca_dir, hostname, days, ca_days, name_constraints, tuple(aliases), tuple(names))
+        return _ensure_host_cert(ca_dir, hostname, days, ca_days, name_constraints, tuple(aliases), tuple(names), key_type)
 
 
-def ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), own=False):
+def ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), own=False, key_type=None):
     """A certificate for these names (_ensure_names_cert), one command at a time per CA folder."""
     with util.dir_lock(ca_dir):
-        return _ensure_names_cert(ca_dir, label, names, days, ca_days, name_constraints, own)
+        return _ensure_names_cert(ca_dir, label, names, days, ca_days, name_constraints, own, key_type)
 
 
 # ---- rotating the CA (docs/design/rotate-ca-vpn.md) ---------------------------------------
@@ -478,25 +487,11 @@ def _reissue(ca_dir, label):
     key, crt, full = (os.path.join(d, n) for n in ("privkey.pem", "cert.pem", "fullchain.pem"))
     if not (os.path.isfile(key) and os.path.isfile(crt)):
         return False
-    ca_key, ca_pem = os.path.join(ca_dir, "kiwiCA.key"), os.path.join(ca_dir, "kiwiCA.pem")
     names = cert_names(crt)
     life = lifetime(crt)
     days = max(1, int(round((life[1] - life[0]) / 86400))) if life else CERT_DAYS
     cn = _openssl(["x509", "-in", crt, "-noout", "-subject", "-nameopt", "RFC2253"]).stdout.split("CN=", 1)[-1].split(",")[0].strip()
-    csr, ext = os.path.join(d, "request.csr"), os.path.join(d, "ext.cnf")
-    util.write_text(ext, "authorityKeyIdentifier=keyid,issuer\nbasicConstraints=CA:FALSE\n"
-                         "keyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
-                         "subjectAltName=%s\n" % ",".join(_san(n) for n in names))
-    try:
-        _openssl(["req", "-new", "-key", key, "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % (cn or label), "-out", csr])
-        _openssl(["x509", "-req", "-in", csr, "-CA", ca_pem, "-CAkey", ca_key, "-CAcreateserial",
-                  "-days", str(days)] + _digest(ca_key) + ["-extfile", ext, "-out", crt + ".new"])
-        util.settle(crt + ".new", crt)
-        util.write_text(full, util.read_text(crt) + chain(ca_dir), 0o644)
-    finally:
-        for f in (csr, ext, crt + ".new"):
-            if os.path.exists(f):
-                os.unlink(f)
+    _issue(ca_dir, key, full, crt, cn or label, [_san(n) for n in names], days)
     return True
 
 
@@ -511,12 +506,17 @@ def reissue_all(ca_dir):
 
 
 def _rechain(ca_dir):
-    """Every machine's fullchain made again from its certificate and the chain of now (no new signature)."""
+    """Every machine's fullchain made again, keeping its certificate if it still fits the key."""
     hosts = os.path.join(ca_dir, "hosts")
     for label in sorted(os.listdir(hosts)) if os.path.isdir(hosts) else []:
         crt, full = os.path.join(hosts, label, "cert.pem"), os.path.join(hosts, label, "fullchain.pem")
-        if os.path.isfile(crt) and os.path.isfile(full):
-            util.write_text(full, util.read_text(crt) + chain(ca_dir), 0o644)
+        key = os.path.join(hosts, label, "privkey.pem")
+        if os.path.isfile(crt) and os.path.isfile(key):
+            text = util.read_text(crt) + chain(ca_dir)
+            if loads(text, key):
+                util.write_text(full, text, 0o644)
+            else:
+                _reissue(ca_dir, label)
 
 
 def ca_subject(when=None):
@@ -535,24 +535,44 @@ def begin_rotation(ca_dir, key_type=None, days=DAYS, name_constraints=()):
             raise KiwiError("%s: this network has no CA yet: nothing to rotate" % ca_dir)
         if under_way(ca_dir):
             raise KiwiError("a rotation of the CA is under way already: finish it, or undo it")
-        old_pem = first_cert(util.read_text(pem))
-        if not _matches(key, old_pem):
-            raise KiwiError("%s: kiwiCA.key is not the key of kiwiCA.pem: restore them as they were" % ca_dir)
         kind, domains = ca_key_kind(key_type), constraint_domains(name_constraints)
-        nxt_key, nxt_pem = os.path.join(ca_dir, "kiwiCA.next.key"), os.path.join(ca_dir, "kiwiCA.next.pem")
-        _new_key(nxt_key, kind)
-        _openssl(_ca_argv(nxt_key, ca_subject(), days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else []) + ["-out", nxt_pem])
-        old_only = os.path.join(ca_dir, OLD_PEM)
-        util.write_text(old_only, old_pem, 0o644)
-        util.write_bytes(os.path.join(ca_dir, OLD_KEY), util.read_bytes(key), 0o600)
-        _sign_ca_key(key, old_only, util.read_text(nxt_pem), nxt_key, domains, days, os.path.join(ca_dir, CROSS + ".new"))
-        util.settle(os.path.join(ca_dir, CROSS + ".new"), os.path.join(ca_dir, CROSS))
-        # the trust first, then the key that signs: a crash between leaves both CAs trusted and the old one
-        # signing, as before (the next begin says the rotation is under way; undo puts it straight)
-        util.write_text(pem, util.read_text(nxt_pem) + old_pem, 0o644)
-        util.settle(nxt_key, key)
-        os.unlink(nxt_pem)
-        return reissue_all(ca_dir)
+        old_only, nxt_key, cross = (os.path.join(ca_dir, n) for n in (OLD_PEM, "kiwiCA.next.key", CROSS))
+        before = util.read_text(pem)
+        trusted = certificates(before)
+        # Until both are trusted we can start over. After that keep the very CA another machine
+        # may already trust, even if the cut came before its key took the old one's place.
+        cut = (len(trusted) > 1 and os.path.isfile(cross + ".new") and os.path.isfile(old_only)
+               and trusted[1:] == certificates(util.read_text(old_only)))
+        if cut and not _matches(nxt_key if os.path.isfile(nxt_key) else key, trusted[0]):
+            raise KiwiError("%s: restore the CA certificate and its private key from a network backup" % ca_dir)
+        if not cut:
+            if not _matches(key, before):
+                raise KiwiError("%s: kiwiCA.key is not the key of kiwiCA.pem: restore them as they were" % ca_dir)
+            util.write_text(old_only, before, 0o644)        # (a CA of one's own: with what signed it)
+            util.write_bytes(os.path.join(ca_dir, OLD_KEY), util.read_bytes(key), 0o600)
+            _new_key(nxt_key, kind)
+            new = _openssl(_ca_argv(nxt_key, ca_subject(), days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else [])).stdout
+            _sign_ca_key(key, old_only, new, nxt_key, domains, days, cross + ".tmp")
+            util.settle(cross + ".tmp", cross + ".new")
+            util.write_text(pem, new + before, 0o644)
+        if os.path.isfile(nxt_key):
+            util.settle(nxt_key, key)
+        labels = reissue_all(ca_dir)
+        util.settle(cross + ".new", cross)
+        return labels
+
+
+def _end_rotation(ca_dir):
+    # A killed write_bytes cannot clean up its temporary copy of the old CA's key.
+    for n in os.listdir(ca_dir):
+        if n != OLD_KEY and util.NEXT.sub("", n) == OLD_KEY:
+            os.unlink(os.path.join(ca_dir, n))
+    # OLD_PEM is the first file of begin, even before there is a cross certificate to undo.
+    for n in ("kiwiCA.next.key.tmp", "kiwiCA.next.key", "kiwiCA.next.pem", CROSS + ".tmp", CROSS + ".new",
+              "kiwiCA.old.srl", OLD_PEM, OLD_KEY, CROSS):
+        path = os.path.join(ca_dir, n)
+        if os.path.isfile(path):
+            os.unlink(path)
 
 
 def finish_rotation(ca_dir):
@@ -560,14 +580,13 @@ def finish_rotation(ca_dir):
     with util.dir_lock(ca_dir):
         if not under_way(ca_dir):
             raise KiwiError("no rotation of the CA is under way")
-        pem = os.path.join(ca_dir, "kiwiCA.pem")
+        key, pem = os.path.join(ca_dir, "kiwiCA.key"), os.path.join(ca_dir, "kiwiCA.pem")
+        # (undo puts the old CA's key back first: the new one's is gone then, and its certificate must not stay alone)
+        if not (_matches(key, util.read_text(os.path.join(ca_dir, CROSS))) and _matches(key, util.read_text(pem))):
+            raise KiwiError("undoing the rotation of the CA was cut off: undo it again")
         util.write_text(pem, first_cert(util.read_text(pem)), 0o644)
-        # the cross certificate last: while it is there the rotation is under way, and finishing again takes the rest
-        for n in (OLD_KEY, OLD_PEM, "kiwiCA.old.srl", CROSS):
-            p = os.path.join(ca_dir, n)
-            if os.path.isfile(p):
-                os.unlink(p)
         _rechain(ca_dir)
+        _end_rotation(ca_dir)
 
 
 def undo_rotation(ca_dir):
@@ -575,14 +594,22 @@ def undo_rotation(ca_dir):
     every machine's certificate is issued again by it (the same keys). The labels issued again."""
     with util.dir_lock(ca_dir):
         old_key, old_pem = os.path.join(ca_dir, OLD_KEY), os.path.join(ca_dir, OLD_PEM)
-        if not (under_way(ca_dir) and os.path.isfile(old_key) and os.path.isfile(old_pem)):
-            raise KiwiError("no rotation of the CA is under way: nothing to undo")
         key, pem = os.path.join(ca_dir, "kiwiCA.key"), os.path.join(ca_dir, "kiwiCA.pem")
-        util.write_bytes(key + ".tmp", util.read_bytes(old_key), 0o600)
-        util.write_text(pem, util.read_text(old_pem), 0o644)
-        util.settle(key + ".tmp", key)
-        os.unlink(os.path.join(ca_dir, CROSS))
-        for p in (old_key, old_pem, os.path.join(ca_dir, "kiwiCA.old.srl")):
-            if os.path.isfile(p):
-                os.unlink(p)
-        return reissue_all(ca_dir)
+        if not os.path.isfile(old_pem):
+            # A cut at the very last unlink of undo. At the same point of finish the cross
+            # certificate belongs to the key we kept, and the old one cannot be brought back.
+            if under_way(ca_dir) and not _matches(key, util.read_text(os.path.join(ca_dir, CROSS))) and _matches(key, util.read_text(pem)):
+                os.unlink(os.path.join(ca_dir, CROSS))
+                return []
+            if under_way(ca_dir):
+                raise KiwiError("finishing the rotation of the CA was cut off, and the old CA is gone: finish it again")
+            raise KiwiError("no rotation of the CA is under way: nothing to undo")
+        old = util.read_text(old_pem)
+        if not _matches(key, old):
+            if not os.path.isfile(old_key) or not _matches(old_key, old):
+                raise KiwiError("%s: restore the old CA's private key from a network backup" % ca_dir)
+            util.settle(old_key, key)
+        util.write_text(pem, old, 0o644)
+        labels = reissue_all(ca_dir)
+        _end_rotation(ca_dir)
+        return labels

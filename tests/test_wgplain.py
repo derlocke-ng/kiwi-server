@@ -1,19 +1,19 @@
-"""The master's VPN server without wg-easy (docs/design/wireguard-plain.md): the peers in the network's data, the calls
-of wg-easy's API on them, the master's wg0.conf rendered from them, and what wg-easy needed by hand (keys given back,
-a copy kept, the one-time place's end) done as a change of that data."""
+"""The peers in the network data, the master's wg0.conf and the end of a one-time place."""
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import types
 import unittest
 from unittest import mock
 
-from kiwiserver import backup, wgeasy, wgplain
-from kiwiserver.util import KiwiError
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+from kiwiserver import backup, wgconf, wgplain  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 
 
 class Fleet:
@@ -35,11 +35,11 @@ class Fleet:
     defaults = {}
 
 
-def master(fleet, name="gate", wg_easy=False, **vs):
+def master(fleet, name="gate", **vs):
     h = types.SimpleNamespace(name=name, modules=["vpn-client", "vpn-server"], standby_of=None, fleet=fleet,
                               role_settings={"docker_dir": "/home/core/docker"},
-                              module_settings={"vpn-server": dict({"wg_easy": wg_easy, "wg_host": "vpn.example.org",
-                                                                   "wg_port": 51820, "server_ip": "10.8.0.1"}, **vs)})
+                              module_settings={"vpn-server": dict({"wg_host": "vpn.example.org", "wg_port": 51820,
+                                                                   "server_ip": "10.8.0.1"}, **vs)})
     fleet.hosts[name] = h
     return h
 
@@ -49,34 +49,26 @@ class PeersTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.standby = types.SimpleNamespace(name="gate-b", standby_of="gate", modules=["vpn-server"], fleet=None,
-                                             module_settings={"vpn-server": {"wg_easy": False}}, role_settings={})
+                                             module_settings={}, role_settings={})
         self.fleet = Fleet(self.tmp, [self.standby])
         self.standby.fleet = self.fleet
         self.m = master(self.fleet)
 
-    def test_plain_is_only_a_vpn_server_with_wg_easy_off(self):
-        self.assertTrue(wgplain.plain(self.m))
-        self.assertFalse(wgplain.plain(master(Fleet(self.tmp), wg_easy=True)))
-        self.assertTrue(wgplain.plain(master(Fleet(self.tmp), wg_easy=None)))      # (not set: plain WireGuard)
-        node = types.SimpleNamespace(name="n", modules=["vpn-client"], module_settings={"vpn-server": {"wg_easy": False}})
-        self.assertFalse(wgplain.plain(node))
+    def test_a_master_gets_its_own_key_and_peers(self):
         self.assertEqual(wgplain.owner(self.standby), "gate")
-
-    def test_a_master_that_never_ran_wg_easy_gets_its_own_key_and_peers_as_wg_easy_gave_them(self):
         p = wgplain.Peers(self.fleet, self.m)
         a = p.create("papaya.home")
         b = p.create("annas-phone")
         self.assertEqual((a["address"], b["address"]), ("10.8.0.2", "10.8.0.3"))
-        self.assertNotIn("privateKey", a)                   # (as the API lists them)
+        self.assertNotIn("privateKey", a)
         with self.assertRaisesRegex(KiwiError, "on its VPN already"):
             p.create("annas-phone")
         conf = p.configuration(b["id"])
-        priv = wgeasy.private_key(conf)
-        self.assertTrue(wgeasy.is_public_key(wgeasy.public_key(priv)))
+        priv = wgconf.private_key(conf)
+        self.assertTrue(wgconf.is_public_key(wgconf.public_key(priv)))
         self.assertIn("Address = 10.8.0.3/24\nDNS = 10.8.0.1\n", conf)
         self.assertIn("AllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\nEndpoint = vpn.example.org:51820\n", conf)
         self.assertIn("PublicKey = %s\n" % p.state["server"]["publicKey"], conf)
-        # kept in the network's data, in wg-easy's shape: a master that switches has nothing to convert
         st = json.loads(open(wgplain.state_path(self.fleet, "gate")).read())
         self.assertEqual(sorted(c["name"] for c in st["clients"].values()), ["annas-phone", "papaya.home"])
         self.assertEqual(oct(os.stat(wgplain.state_path(self.fleet, "gate")).st_mode & 0o777), "0o600")
@@ -87,7 +79,7 @@ class PeersTest(unittest.TestCase):
                       "PostUp = bash /etc/wireguard/start.sh\n" % p.state["server"]["privateKey"], server)
         self.assertIn("# PublicKey = %s\n" % p.state["server"]["publicKey"], server)     # (the agent reports it)
         self.assertEqual(re.findall(r"AllowedIPs = (\S+)", server), ["10.8.0.2/32", "10.8.0.3/32"])
-        self.assertIn("PublicKey = %s\n" % wgeasy.public_key(priv), server)
+        self.assertIn("PublicKey = %s\n" % wgconf.public_key(priv), server)
 
     def test_a_group_address_a_removal_and_a_key_made_on_the_phone(self):
         p = wgplain.Peers(self.fleet, self.m)
@@ -97,7 +89,7 @@ class PeersTest(unittest.TestCase):
         other = p.create("bert")
         with self.assertRaisesRegex(KiwiError, "another VPN peer"):
             p.set_address(other["id"], "10.8.3.2")
-        own = wgeasy.public_key(wgplain.new_key()[0])
+        own = wgconf.public_key(wgplain.new_key()[0])
         self.assertEqual(p.give_key("annas-phone", "", own), "given")
         self.assertIsNone(p.give_key("annas-phone", "", own))        # (had it)
         self.assertIn("PrivateKey = \n", p.configuration(c["id"]))  # (the phone fills it in)
@@ -119,17 +111,16 @@ class PeersTest(unittest.TestCase):
     def test_the_masters_key_changes_and_every_peer_keeps_its_own(self):
         p = wgplain.Peers(self.fleet, self.m)
         c = p.create("papaya.home")
-        mine = wgeasy.private_key(p.configuration(c["id"]))
+        mine = wgconf.private_key(p.configuration(c["id"]))
         new = wgplain.new_key()[0]
         p.set_server_key(new)
         conf = p.configuration(c["id"])
-        self.assertEqual(wgeasy.private_key(conf), mine)
-        self.assertIn("PublicKey = %s\n" % wgeasy.public_key(new), conf)
+        self.assertEqual(wgconf.private_key(conf), mine)
+        self.assertIn("PublicKey = %s\n" % wgconf.public_key(new), conf)
         self.assertIn("PrivateKey = %s\n" % new, open(wgplain.conf_path(self.fleet, "gate")).read())
 
 
-class WithoutWgEasyTest(unittest.TestCase):
-    """What wg-easy needed by hand is nothing, or a change of the network's data, for a plain master."""
+class MasterTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -145,29 +136,23 @@ class WithoutWgEasyTest(unittest.TestCase):
         backup.remote.run = wgplain.remote.run = run
         self.addCleanup(setattr, backup.remote, "run", orig)
 
-    def test_no_copy_to_keep_or_put_back_and_no_keys_held(self):
-        self.assertFalse(backup.keep_wireguard(self.m, "t"))
-        self.assertFalse(backup.put_back_wireguard(self.m, "t"))
-        self.assertEqual(backup.keys_pending(self.m, "t", []), {})
-        self.assertEqual(self.ran, [])
-
-    def test_an_old_wg_easy_copy_stays_off_a_plain_master(self):
-        path = self.fleet.resolve_path("secrets/wg-easy/gate.json")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            json.dump({"clients": {}}, f)
-        self.assertFalse(backup.put_back_wireguard(self.m, "t"))
-        self.assertEqual(self.ran, [])
+    def test_only_the_conf_goes_to_the_master(self):
+        peers = wgplain.Peers(self.fleet, self.m)
+        phone = peers.create("phone")
+        wgplain.push(self.m, "t")
+        with open(wgplain.conf_path(self.fleet, "gate"), "rb") as f:
+            self.assertEqual(self.ran[-1][1], f.read())
+        self.assertNotIn(wgconf.private_key(peers.configuration(phone["id"])).encode(), self.ran[-1][1])
 
     def test_a_peer_cannot_take_anothers_key_even_when_the_push_is_deferred(self):
         peers = wgplain.Peers(self.fleet, self.m)
         phone = peers.create("phone")
         laptop = peers.create("laptop")
         with self.assertRaisesRegex(KiwiError, "something else"):
-            backup.give_key(self.m, None, "phone", "", laptop["publicKey"])
+            peers.give_key("phone", "", laptop["publicKey"])
         self.assertEqual(wgplain.Peers(self.fleet, self.m).client("phone"), phone)
         own = wgplain.new_key()[1]
-        self.assertEqual(backup.give_key(self.m, None, "phone", "", own), "kept")
+        self.assertEqual(peers.give_key("phone", "", own), "given")
         self.assertEqual(wgplain.Peers(self.fleet, self.m).client("phone")["publicKey"], own)
         self.assertEqual(self.ran, [])
 
@@ -179,15 +164,16 @@ class WithoutWgEasyTest(unittest.TestCase):
     def test_a_key_given_is_a_change_of_the_data_put_onto_the_master(self):
         p = wgplain.Peers(self.fleet, self.m)
         p.create("annas-phone")
-        own = wgeasy.public_key(wgplain.new_key()[0])
-        self.assertEqual(backup.give_key(self.m, "t", "annas-phone", "", own), "live")
+        own = wgconf.public_key(wgplain.new_key()[0])
+        p.give_key("annas-phone", "", own)
+        self.assertTrue(wgplain.push(self.m, "t"))
         script, data = self.ran[-1]
         self.assertIn("/home/core/docker/km-vpn-server/wg0.conf", script)
         self.assertIn(("PublicKey = %s" % own).encode(), data)
-        self.assertFalse(backup.give_key(self.m, "t", "annas-phone", "", own))
+        self.assertIsNone(p.give_key("annas-phone", "", own))
 
     def test_an_expiry_with_no_configuration_leaves_no_empty_replacement(self):
-        pub = wgeasy.public_key(wgplain.new_key()[0])
+        pub = wgconf.public_key(wgplain.new_key()[0])
         backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)
         script = self.ran[-1][0]
         edit = script.split('ex wg set wg0 peer "$k" remove || exit 1\n')[1].split("systemctl stop")[0]
@@ -198,30 +184,28 @@ class WithoutWgEasyTest(unittest.TestCase):
 
     @unittest.skipUnless(os.path.exists("/dev/full") and shutil.which("awk"), "needs /dev/full and awk")
     def test_a_full_disk_leaves_the_other_peers_in_place_when_one_expires(self):
-        pub = wgeasy.public_key(wgplain.new_key()[0])
+        pub = wgconf.public_key(wgplain.new_key()[0])
         backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)
         script = self.ran[-1][0]
         # Just the edit of wg0.conf, after removing the live peer.
-        edit = script[script.index('[ -f "$f" ] && awk'):script.index("systemctl stop")]
+        edit = script[script.index('if [ -f "$f" ]; then awk'):script.index("systemctl stop")] + "echo done\n"
         path = os.path.join(self.tmp, "wg0.conf")
         text = "[Interface]\nPrivateKey = x\n\n[Peer]\nPublicKey = FIG=\n"
         with open(path, "w") as fh:
             fh.write(text)
         os.symlink("/dev/full", path + ".new")
         r = subprocess.run(["sh", "-uc", edit], env=dict(os.environ, f=path), capture_output=True)
-        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual((r.returncode, r.stdout), (1, b""))        # (the timer stays, and the service tries again)
         self.assertFalse(os.path.islink(path))
         with open(path) as fh:
             self.assertEqual(fh.read(), text)
 
-    def test_a_one_time_place_ends_on_the_master_without_wg_easys_api(self):
-        pub = wgeasy.public_key(wgplain.new_key()[0])
+    def test_a_one_time_place_ends_on_the_master(self):
+        pub = wgconf.public_key(wgplain.new_key()[0])
         backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)
         script = self.ran[-1][0]
         self.assertIn("\nk=%s\nf=/home/core/docker/km-vpn-server/wg0.conf\n" % pub, script)
         self.assertLess(script.index("cut-keys"), script.index('ex wg set wg0 peer "$k" remove'))      # (what is not loaded again)
-        self.assertNotIn("node -e", script)
-        self.assertNotIn("51821", script)
         # the script itself, on a master whose wg0.conf names it and one more
         d = os.path.join(self.tmp, "km-vpn-server")
         os.makedirs(d)
@@ -237,6 +221,11 @@ class WithoutWgEasyTest(unittest.TestCase):
             conf = fh.read()
         self.assertIn("FIG=", conf)
         self.assertNotIn(pub, conf)
+        # what it writes is for root only, whatever the service's umask: the server's private key stands in it
+        self.assertLess(script.index("\numask 077\n"), script.index("ex()"))
+        # the list of what is never loaded could not be written: tried again, not done
+        r = subprocess.run(["sh", "-uc", "ex() { :; }\nbad=1\n" + inner + "echo done\n"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
 
 
 

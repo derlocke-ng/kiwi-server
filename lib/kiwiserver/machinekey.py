@@ -16,7 +16,7 @@ import os
 import shlex
 import time
 
-from . import remote, util, wgeasy, wgplain
+from . import remote, util, wgconf, wgplain
 from .util import KiwiError
 
 WHAT = "machine_key"
@@ -82,14 +82,14 @@ def _reads(fleet, host, path):
 
 
 def tunnels(fleet, host):
-    """The masters this machine has a tunnel to with a key of its own there: a config, and a peer on a master with plain
-    WireGuard. [] for a machine in RAM: it forgets its key at each boot, and its boot medium brings the one it has."""
+    """The masters this machine has a tunnel to with a key of its own there: a config, and a peer on that master.
+    [] for a machine in RAM: it forgets its key at each boot, and its boot medium brings the one it has."""
     from . import unlock
     if unlock._way(host) == "in RAM":
         return []
     out = []
     for m in fleet.masters():
-        if m.name != host.name and wgplain.plain(m) and os.path.isfile(_conf(fleet, m, host)) \
+        if m.name != host.name and os.path.isfile(_conf(fleet, m, host)) \
                 and _reads(fleet, host, _conf(fleet, m, host)) and _client(wgplain.Peers(fleet, m), host):
             out.append(m)
     return out
@@ -203,7 +203,7 @@ class Rotation:
             said = remote.run(self.reach(host), MAKE).decode(errors="replace").split()
         except KiwiError as e:
             raise KiwiError("%s made no WireGuard key: %s" % (host.name, str(e).splitlines()[-1][:160]))
-        if not said or not wgeasy.is_public_key(said[-1]):
+        if not said or not wgconf.is_public_key(said[-1]):
             raise KiwiError("%s made no WireGuard key: what came back is none" % host.name)
         return "", said[-1]
 
@@ -255,8 +255,8 @@ class Rotation:
             self._gate(m)
         path = _conf(self.fleet, master, host)
         text = util.read_text(path)
-        if wgeasy.config_public(text) != e["new"]:
-            util.write_text(path, wgeasy.with_own_key(text, e["new"], psk, e.get("private") or ""), 0o600)
+        if wgconf.config_public(text) != e["new"]:
+            util.write_text(path, wgconf.with_own_key(text, e["new"], psk, e.get("private") or ""), 0o600)
             self.state[WHAT].setdefault("named", {})[host.name] = _now()    # (install media from before: rotate.media_outdated)
         if not e.get("given"):
             e["given"] = _now()
@@ -360,14 +360,14 @@ def lost(fleet, hosts, reach=None):
     """[(machine, master)]: the machines whose config names a key that was made on them and that they do not hold: they
     were installed anew. One that is not reached now is not among them (its apply says so)."""
     import concurrent.futures
-    ask = [(h, m) for h in hosts for m in tunnels(fleet, h) if wgeasy.own_key(util.read_text(_conf(fleet, m, h)))]
+    ask = [(h, m) for h in hosts for m in tunnels(fleet, h) if wgconf.own_key(util.read_text(_conf(fleet, m, h)))]
     if not ask:
         return []
     r = Rotation(fleet, reach=reach)
 
     def gone(pair):
         try:
-            return not r._holds(pair[0], wgeasy.config_public(util.read_text(_conf(fleet, pair[1], pair[0]))))
+            return not r._holds(pair[0], wgconf.config_public(util.read_text(_conf(fleet, pair[1], pair[0]))))
         except KiwiError:
             return False
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(ask))) as pool:
@@ -391,7 +391,7 @@ def for_media(fleet, host, keep=lambda: None, reach=None, say=util.say):
     """Install media wipe the machine and the keys it made: they bring one made here. The machine runs meanwhile, maybe
     with a key it is just getting: not before its master heard that one."""
     for m in tunnels(fleet, host):
-        if not wgeasy.own_key(util.read_text(_conf(fleet, m, host))):
+        if not wgconf.own_key(util.read_text(_conf(fleet, m, host))):
             continue
         r = Rotation(fleet, keep, reach, say)
         e = ((under_way(r.state).get(host.name) or {}).get("at") or {}).get(m.name)

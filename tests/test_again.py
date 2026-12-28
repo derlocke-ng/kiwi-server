@@ -125,10 +125,10 @@ class TestTheNewestOfThatDay(tk.Base):
         old, new = ("vault", "2026-12-20T03:00:00Z"), ("vault", "2026-12-21T03:00:00Z")
         proxy = ("reverse-proxy", "2026-12-20T03:00:00Z")
         self.assertEqual(self.ran("vault", snaps=[old, new])[:2], (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
-        self.assertEqual(self.ran("vault", snaps=[old])[:2], (0, ["kiwi-stack restore vault"]))
+        # (the time also for one with nothing newer: a backup can come in between)
+        self.assertEqual(self.ran("vault", snaps=[old])[:2], (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
         self.assertEqual(self.ran(snaps=[old, new, proxy])[:2],
-                         (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy",
-                              "KIWI_RESTORE_ALL=1 kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
+                         (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore --at 2026-12-20T06:00:00Z reverse-proxy vault"]))
 
     def test_an_app_whose_first_backup_came_since(self):
         new, proxy = ("vault", "2026-12-21T03:00:00Z"), ("reverse-proxy", "2026-12-20T03:00:00Z")
@@ -136,7 +136,7 @@ class TestTheNewestOfThatDay(tk.Base):
         self.assertEqual((rc, ran), (1, []))
         self.assertIn("papaya: no backup from ", said)
         rc, ran, said = self.ran(snaps=[new, proxy])
-        self.assertEqual((rc, ran), (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"]))
+        self.assertEqual((rc, ran), (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore --at 2026-12-20T06:00:00Z reverse-proxy"]))
         self.assertIn("papaya: not restored: vault (no backup from ", said)
 
     def test_it_goes_with_no_other_time(self):
@@ -256,6 +256,19 @@ class TestTheRoutes(tk.WebBase):
             self.assertEqual(self.api(dict(body, again=False)), (200, {"job": "j1"}))
             self.assertEqual(self.api(body), (200, {"job": "j1"}))
         self.assertEqual(started, [("setup", [name], "", True)] * 2 + [("setup", [name], "", False)] * 3)
+
+    def test_only_takes_a_boolean(self):
+        body = {"action": "setup", "hosts": [sorted(self.f.hosts)[0]]}
+        with mock.patch.object(self.c, "start", return_value="j1") as start, \
+                mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
+            for value in ("false", "true", 1, 0, None, [], {}):
+                code, got = self.api(dict(body, only=value))
+                self.assertEqual(code, 400, value)
+                self.assertIn("only", got["error"])
+            start.assert_not_called()
+            for asked in (dict(body, only=True), dict(body, only=False), body):
+                self.assertEqual(self.api(asked), (200, {"job": "j1"}))
+            self.assertEqual([c.kwargs["only"] for c in start.call_args_list], [True, False, False])
 
     def test_a_wrong_again_makes_nothing(self):
         """Control.start: the group of a one-time VPN key was made for the media before the job was refused."""

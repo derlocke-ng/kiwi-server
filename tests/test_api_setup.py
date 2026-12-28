@@ -241,7 +241,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual([n for n, _k in self.c.store.ways()], ["recovery", "control", "phone"])
         self.assertEqual(dict(self.c.store.ways())["phone"], public)
         self.assertFalse(self.c.store.pq())
-        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
+        on_disk = sorted(n for n in os.listdir(self.dir) if n != ".push.lock" and not os.path.islink(os.path.join(self.dir, n)))
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         # the phone's key opens the secret store and the fleet file: it manages the network at once
         self.assertIn(b"hosts:", store.decrypt_file(secret, os.path.join(self.dir, "fleet.yaml.age")))
@@ -331,6 +331,12 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(self.call("GET", "/api/setup")[1]["code_state"], "waiting")
         self.assertEqual(self.setup(None, public)[0], 200)
 
+    def test_first_run_waits_for_the_login_address(self):
+        ready = {"state": "signing-in", "url": "https://login.example/x", "user_code": "WDJB-MJHT"}
+        with mock.patch.object(self.c, "hoster_start", return_value="mine"), mock.patch.object(self.c, "hoster_state", side_effect=[{"state": "starting"}, ready]):
+            st, out, _h = self.call("POST", "/api/setup/hoster", {"code": self.c.setup_code(), "hoster": "netcup"})
+        self.assertEqual((st, out), (200, dict(ready, handle="mine", error="")))
+
     @needs_setup_keys
     def test_the_hosting_provider_from_the_app(self):
         _secret, public = store.keygen(False)
@@ -347,7 +353,7 @@ class TestFirstRunApi(StoreBase):
             st, out, headers = self.call("POST", "/api/setup/hoster", {"code": self.c.setup_code(), "hoster": "netcup"})
             self.assertEqual(st, 200, out)
             self.assertEqual(headers.get("Cache-Control"), "no-store")
-            self.assertEqual((out["url"], out["user_code"], out["state"]), ("https://login.example/x", "WDJB-MJHT", "signing-in"))
+            self.assertEqual((out["url"], out["user_code"]), ("https://login.example/x", "WDJB-MJHT"))
             handle = out["handle"]
             for _ in range(200):
                 st, s, _h = self.call("GET", "/api/setup/hoster/" + handle)
@@ -355,6 +361,7 @@ class TestFirstRunApi(StoreBase):
                     break
                 time.sleep(0.1)
         self.assertEqual((s["state"], s["error"]), ("listed", ""), s)
+        self.assertEqual((s["url"], s["user_code"]), ("https://login.example/x", "WDJB-MJHT"))
         self.assertEqual(s["servers"], [{"id": 7, "name": "crumble", "address": "203.0.113.9"}])
         self.assertNotIn("token", json.dumps(s))                                  # the login stays on the machine
         self.assertNotIn(self.c.setup_code(), json.dumps(s))

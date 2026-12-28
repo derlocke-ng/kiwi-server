@@ -20,7 +20,7 @@
     seed: seed                      # 32 random bytes: generated secrets derive from it (optional)
 
 Paths are relative to the file. Generated secrets (database passwords and the
-like) need the seed; without one every secret-typed setting must be given.
+like) need the seed; without one give the secrets for the parts turned on.
 """
 import hashlib
 import hmac
@@ -71,8 +71,7 @@ class Secrets:
 
     def seed(self):
         if not self.has_seed():
-            raise KiwiError("a generated secret is needed and there is no seed: give every secret, "
-                            "or `seed: <file>` with 32 random bytes (head -c 32 /dev/urandom > seed)")
+            raise KiwiError("There is no seed. Give the secrets for the parts you turn on or set `seed` to a file with 32 random bytes.")
         data = read_bytes(self.resolve_path(self.seed_path))
         if len(data) < 16:
             raise KiwiError("%s is too short to be a seed" % self.seed_path)
@@ -83,6 +82,19 @@ class Secrets:
 
     def derive_secret(self, *parts, length=32):
         return derive_secret(self.seed(), *parts, length=length)
+
+
+def name_records(records):
+    # Check before converting to strings. Two letters or the two keys of a mapping used to count as a record.
+    error = "In dns_records give an address and a name, optionally followed by machine or page."
+    try:
+        rows = list(records or [])
+    except TypeError:
+        raise KiwiError(error)
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or not (len(row) == 2 or (len(row) == 3 and row[2] in ("machine", "page"))):
+            raise KiwiError(error)
+    return rows
 
 
 class Machine:
@@ -101,7 +113,7 @@ class Machine:
         self.role_settings, self.role_files, self.modules, self.module_settings, self.module_files = {}, {}, [], {}, {}
         self.warnings = []
         self.secrets = Secrets(directory, data.get("seed"))
-        self.dns_records = [(str(ip), str(n)) for ip, n in (data.get("dns_records") or [])]
+        self.dns_records = [tuple(map(str, record)) for record in name_records(data.get("dns_records"))]
         self.lan_addresses = {str(k): str(v) for k, v in (data.get("lan_addresses") or {}).items()}
         self.mesh_only = [str(n) for n in data.get("mesh_only") or []]
         self.master_ip = str(data.get("master_ip") or "")

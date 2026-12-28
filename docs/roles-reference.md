@@ -35,7 +35,7 @@ What spans machines comes from the network data:
 
 - every Pi-hole answers for every machine and app of the network, with its VPN address
 - every machine trusts the network's CA, and each reverse proxy gets its certificate from it (`kiwi-server ca fleet.yaml` shows it)
-- a machine's WireGuard config comes from the master's VPN server: `kiwi-server enroll <host>` fetches one into
+- `kiwi-server enroll fleet.yaml <host>` writes a machine's WireGuard config to
   `secrets/<hostname>.conf`, or point `mesh.config_a` at another file
 
 [Modules](modules.md) is the module reference: the context a template sees,

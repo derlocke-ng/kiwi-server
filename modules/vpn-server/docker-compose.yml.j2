@@ -1,5 +1,4 @@
-# vpn-server — the entry point; start.sh (wg0's PostUp) sets the double hop and the isolation rules. wg-easy, or plain
-# WireGuard (wg_easy off): run.sh brings up the wg0.conf kiwi-server renders, with the image's wg-quick and iptables
+# vpn-server — run.sh brings up wg0. Its PostUp runs start.sh for the double hop and the isolation rules.
 services:
   {{ container_prefix }}-vpn-server:
     image: {{ image }}
@@ -7,26 +6,10 @@ services:
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
-{% if not wg_easy %}
     entrypoint: /bin/bash
     command: ["/etc/wireguard/run.sh"]
-{% endif %}
     environment:
-{% if wg_easy %}
-      - WG_HOST={{ wg_host }}
-      - PASSWORD={{ wg_password }}
-      - WG_PORT={{ wg_port }}
-      - WG_POST_UP=bash /etc/wireguard/start.sh
-      - WG_POST_DOWN=true
-      - WG_PERSISTENT_KEEPALIVE=25
-      - UI_TRAFFIC_STATS={{ 'true' if ui_traffic_stats else 'false' }}
-{# a second master with a range for phones: a device asks it there, and gets answers in that range #}
-      - WG_DEFAULT_DNS={{ phones_ip or server_ip }}
-      - WG_DEFAULT_ADDRESS={{ wg_default_address }}
-      - WG_MTU={{ wg_mtu }}
-{% else %}
       - KIWI_WG=plain
-{% endif %}
 {% for k, v in extra_env.items() %}
       - {{ k }}={{ v }}
 {% endfor %}
@@ -35,9 +18,6 @@ services:
         ipv4_address: {{ container_ip }}
     ports:
       - "{{ public_ip ~ ':' if public_ip else '' }}{{ wg_port }}:51820/udp"
-{% if wg_easy %}
-      - "127.0.0.1:51821:51821/tcp"
-{% endif %}
 {% if federation %}
       - "{{ public_ip ~ ':' if public_ip else '' }}{{ federation_port }}:{{ federation_port }}/udp"
 {% endif %}
@@ -67,8 +47,8 @@ services:
 {% for p in (exposed or {}).get('ports', []) %}
       - "{{ public_ip ~ ':' if public_ip else '' }}{{ p.port }}:{{ p.port }}/{{ p.proto or 'tcp' }}"
 {% endfor %}
-{% if has_dns and module_config.get('dns', {}).get('network_mode') == 'vpn-server' %}
-      - "127.0.0.1:8080:{{ module_config.get('dns', {}).get('web_port') or 8081 }}/tcp"
+{% if has_dns and running.get('dns', {}).get('network_mode') == 'vpn-server' %}
+      - "127.0.0.1:8080:{{ running.dns.get('web_port') or (8081 if running.get('reverse-proxy', {}).get('network_mode') == 'vpn-server' else 80) }}/tcp"
 {% endif %}
     sysctls:
       - net.ipv4.ip_forward=1
@@ -82,15 +62,12 @@ services:
       - net.ipv4.ip_nonlocal_bind=1
 {% endif %}
     restart: unless-stopped
-{% if not wg_easy %}
-    # an update that leaves it unwell goes back to the image it had (kiwi-stack): plain WireGuard keeps no data to
-    # migrate (wg0.conf is kiwi-server's); wg-easy keeps its peers in its own file, and does not
+    # kiwi-stack can go back to the previous image. The server reads wg0.conf and has no database to migrate.
     labels:
       kiwi.update.go-back: "true"
-{% endif %}
     # the network's spine: the last the kernel stops when memory runs out (a greedy app goes first)
     oom_score_adj: -500
-    # the WireGuard interface is up (the image's own check)
+    # the WireGuard interface is up
     healthcheck:
       test: ["CMD-SHELL", "wg show wg0 | grep -q interface"]
       interval: 60s

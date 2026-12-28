@@ -28,7 +28,7 @@ mkdir ~/kiwi && cd ~/kiwi && kiwi-server init fleet.yaml --domain home
 
 Fill in the master (the VPS: `target: debian`, `role: master`, `wg_host` the
 VPS's public IP address, a WireGuard key from Mullvad or another VPN provider
-for the exit, `pihole_password`, `wg_password`) and one node.
+for the exit, `pihole_password`) and one node.
 `kiwi-server validate fleet.yaml` must pass.
 
 ## 2. Apply the master onto the installed VPS
@@ -44,7 +44,7 @@ On the VPS: `sudo kiwi-stack verify`, `podman ps` with every container Up,
 `ls -l /etc/containers/systemd` all 0600, `grep -c PASSWORD
 /etc/containers/systemd/*.container` = 0, `/home/user/docker/kiwi/env/`
 root-only. Pi-hole answers on 10.8.0.1 from a device on the VPN;
-`https://pihole.gate.home` and `https://wg.gate.home` open from the VPN
+`https://pihole.gate.home` opens from the VPN
 with the network's CA certificate imported.
 
 Bad, and what it means: "cannot pull" = the machine has no Internet or the
@@ -114,16 +114,16 @@ The kernel option `kiwi.reinstall` skips this check.
   and gone from `podman ps`, its ports free.
 - Set `runtime: docker` (or back), `apply`: the old stack stops before the new
   one starts; no port conflict.
-- Change `wg_mtu` on a running master, `apply`: wg-easy is recreated (its
-  `WG_MTU` changed), and Pi-hole, Tor and nginx, which live in its network
+- Change `wg_mtu` on a running master and apply it. When the VPN server is
+  recreated, Pi-hole, Tor and nginx, which live in its network
   namespace, must follow — a re-apply restarts the whole stack (problem 55),
   and so does `kiwi-stack restart`; by hand,
   never `docker compose up --no-deps` them (compose 2.21 gave them the literal
   network mode `service:kmvpn-server` and docker refused to start them: the
   v1 master's Pi-hole, the DNS server of every device on the VPN, was down ten
   minutes); `docker rm` them and `docker compose up -d`. WireGuard configs
-  already issued keep their old `MTU =` until they are downloaded again from wg-easy (or the
-  line edited); apply the nodes too, their tunnels take `wg_mtu` from their
+  already issued keep their old `MTU =` until you get them again with `enroll --existing` or
+  edit that line. Apply the nodes too. Their tunnels take `wg_mtu` from their
   own stack, and re-run `kiwi-server openwrt` for a router.
 - Fragmentation check, per network namespace, around a 50 MB download and a
   15 MB upload through the whole chain: `FragOKs`, `FragCreates`, `ReasmOKs`

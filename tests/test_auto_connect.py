@@ -1707,6 +1707,28 @@ class TestTheAgent(Harness):
         self.assertIn(self.read("ks-asked").count("asked"), (2, 3))
         self.assertIn("mode own\n", self.read("run/kiwi-client/connect"))
 
+    def test_a_word_cut_in_two_as_a_wait_ends_is_one_word(self):
+        """Bash's read -t can end in the middle of NetworkManager's word. The half one was taken for a bus that is gone: the kill
+        switch was asked with every look, and both monitors started again (CI, 28 Dec 2026)."""
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.monitor(every=0.8)
+        halves = """read() {
+    local rc
+    if [ -n "${HALF:-}" ]; then what=m HALF=; return 0; fi
+    builtin read "$@"; rc=$?
+    case "$*:$rc:${what:-}" in *" -u "*:0:nm) what=n HALF=1; echo cut >> %s/cut; return 142 ;; esac
+    return $rc
+}
+""" % self.t
+        self.assertEqual(self.script.count("\nwatch() {"), 1)
+        self.w("bin/kiwi-client-agent", self.script.replace("\nwatch() {", "\n" + halves + "watch() {"), 0o755)
+        self.w("ks-asked", "")
+        self.watching(4, until=lambda: self.read("cut").count("cut") >= 3 and self.read("nm").count("connection show --active") >= 3)
+        self.assertGreaterEqual(self.read("cut").count("cut"), 3)
+        self.assertEqual(self.read("ks-asked").count("asked"), 1)
+        self.assertEqual(self.read("bus").count("--system monitor"), 1)
+
     def test_the_watch_asks_with_every_look_while_it_gets_no_signals(self):
         self.apply()
         self.w("active", "kiwi-home\nkiwi-home-b\n")

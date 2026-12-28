@@ -23,6 +23,10 @@ firewall:
   scope: self
   rules: []
 
+validate:
+  - when: "socks_bind and ((socks_bind | string) is not whole('[^\\n]*') or not 0 <= socks_bind | socks_port <= 65535)"
+    error: "Choose a port from 1 to 65535 in socks_bind or use 0 to turn it off."
+
 templates:
   compose: docker-compose.yml.j2
   torrc: torrc.j2
@@ -36,7 +40,7 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-tor/var", type: dir, required: true }
 
 urls:
-  - "Tor SOCKS5 for the VPN: {{ vpn_ip or 'this machine' }}:9050"
+  - "{% if tor_taken %}Tor's SOCKS is off until tor.socks_bind names another port.{% else %}Tor SOCKS5 for the VPN: {{ vpn_ip or 'this machine' }}:9050{% endif %}"
 
 backup:
   paths: ["${DOCKERDIR}/{{ container_prefix }}-tor/var"]

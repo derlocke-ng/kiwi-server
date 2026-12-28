@@ -23,7 +23,7 @@ import time
 
 import yaml
 
-from . import access as accessmod, config, federation as fedmod, fleettext, form as formmod, setup as setupmod, util
+from . import access as accessmod, config, federation as fedmod, fleettext, form as formmod, setup as setupmod, util, wgplain
 from .util import KiwiError
 
 # a first master's VPN server settings a second master does not take: the links to other networks and the Tang servers
@@ -294,12 +294,11 @@ def in_use(fleet, name, subnet=""):
     """The standby master `name` made a second master in use, written into the fleet file (_change says what changes). One that was
     on its way back stays one: before its first master carried the network alone only the mark goes; after that, until its next
     apply, it still runs with the keys it had, and the network's data still has them (left_behind), so it keeps them."""
-    from . import wgplain
     text, after, done = _change(fleet, name, subnet)
     util.write_text(os.path.realpath(fleet.path), text, 0o600)
     if os.path.isfile(wgplain.conf_path(fleet, name)):      # (until now its first master's: the pieces its agent fetches carry it)
         if _peers(fleet, name) is None:
-            wgplain.Peers(after, after.hosts[name]).save()      # its own key and address, no peer yet
+            wgplain.Peers(after, after.hosts[name], new=True).save()      # its own key and address, no peer yet
         else:
             wgplain.write_confs(after, after.hosts[name])
     return done
@@ -336,8 +335,7 @@ def _change(fleet, name, subnet=""):
     out of its first master's `standby:` to a machine of its own (role master) with the settings it ran with, but its
     own name (hostname), its own VPN server at its standby address (vpn-server.wg_host), its own address in the VPN
     subnet (free_address), and a range of its own for phones (master.mesh_subnet): `subnet`, else the next free /16
-    (free_subnet). The first master's settings of the VPN subnet stay as they are; VPN groups in the first master's own block go to the defaults, so both masters have them. Its VPN server keys are made
-    at its next apply (backup.put_back_wireguard takes the first master's state off it).
+    (free_subnet). The first master's settings of the VPN subnet stay as they are; VPN groups in the first master's own block go to the defaults, so both masters have them. Its VPN server gets its own keys and peers.
 
     Refused: no such machine; not a standby master; the network has two masters in use already (the design is for
     two); no address of its own (its devices would reach the first master). The first master's other standby
@@ -430,12 +428,12 @@ def device_files(fleet):
 
 def _led_by(fleet, text):
     """The master whose peer comes first in a device's one config (its Internet goes there), None for a config with one peer."""
-    from . import wgeasy
+    from . import wgconf
     every = fleet.masters()
     if len(every) < 2 or text.count("[Peer]") < 2:
         return None
     meshes = [fleet.mesh_of(m) for m in every]
-    return next((m for m in every if wgeasy.exit_first(text, meshes, fleet.mesh_of(m)) == text), None)
+    return next((m for m in every if wgconf.exit_first(text, meshes, fleet.mesh_of(m)) == text), None)
 
 
 def exit_note(fleet, device, master):
@@ -505,10 +503,10 @@ def left_behind(fleet, name):
 def settle(fleet, name):
     """The network's data after the fleet file has `name` as a standby master again: the devices' configs without it, and its
     first master's peers for it."""
-    from . import wgeasy, wgplain
+    from . import wgconf
     for n, path in device_files(fleet):
         text = util.read_text(path)
-        alone = wgeasy.first_alone(text)
+        alone = wgconf.first_alone(text)
         if alone != text:
             util.write_text(path, alone, 0o600)
     first = fleet.hosts[fleet.hosts[name].standby_of]
@@ -530,7 +528,7 @@ def key_left(fleet, name, device):
 def drop_left(fleet, name, device):
     """A device that is removed out of what is left of `name` as a master of its own too: should it stay in use after all
     (in_use), it does not take that device again."""
-    path = fleet.resolve_path("secrets/wg-easy/%s.json" % name)
+    path = wgplain.state_path(fleet, name)
     state = json.loads(util.read_text(path))
     clients = {k: c for k, c in (state.get("clients") or {}).items() if not (isinstance(c, dict) and c.get("name") == device)}
     if clients != state.get("clients"):
@@ -543,7 +541,7 @@ def drop_left(fleet, name, device):
 def _peers(fleet, name):
     """[{name, publicKey, ...}] of a master's VPN server, from the network's data; None when it has no copy."""
     try:
-        clients = json.loads(util.read_text(fleet.resolve_path("secrets/wg-easy/%s.json" % name)))["clients"]
+        clients = json.loads(util.read_text(wgplain.state_path(fleet, name)))["clients"]
         return [c for c in clients.values() if isinstance(c, dict)]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -616,7 +614,7 @@ def _known_keys(fleet, name, remote=None):
     """What the network has a use for, on any master. A name in a master's list alone is no owner: it may be a
     machine that left. Read the lists without making any (wgplain.Peers), including the master's own at removal."""
     from kiwimodules import resolver
-    from . import addone, cli, fleetstate, join, machinekey, rotate, wgeasy, wgplain
+    from . import addone, cli, fleetstate, join, machinekey, rotate, wgconf, wgplain
     keys = set()
     source = "the fleet file"
 
@@ -624,7 +622,7 @@ def _known_keys(fleet, name, remote=None):
         pass
 
     def public(key):
-        if not wgeasy.is_public_key(key):
+        if not wgconf.is_public_key(key):
             raise ValueError
         return key
 
@@ -684,7 +682,7 @@ def _known_keys(fleet, name, remote=None):
                     raise ValueError
                 private = True
                 if value:
-                    own.append(wgeasy.public_key(value))
+                    own.append(wgconf.public_key(value))
             elif field == "publickey":
                 if peer or section != "peer":
                     raise ValueError
@@ -707,14 +705,14 @@ def _known_keys(fleet, name, remote=None):
     def records(saved):
         server = saved["server"]
         server_key = public(server["publicKey"])
-        agree([server_key] + ([wgeasy.public_key(server["privateKey"])] if server.get("privateKey") else []))
+        agree([server_key] + ([wgconf.public_key(server["privateKey"])] if server.get("privateKey") else []))
         by_id, by_key, by_owner = {}, {}, {}
         for cid, c in saved["clients"].items():
             owner = c["name"]
             if not cid or not isinstance(owner, str) or not owner.strip():
                 raise ValueError
             pair = [public(c["publicKey"])]
-            if c.get("privateKey") and wgeasy.public_key(c["privateKey"]) != pair[0]:
+            if c.get("privateKey") and wgconf.public_key(c["privateKey"]) != pair[0]:
                 raise Disagreement("WireGuard keys disagree in %s" % source)
             if "next" in c:
                 pair.append(public(c["next"]["publicKey"]))
@@ -750,7 +748,7 @@ def _known_keys(fleet, name, remote=None):
             client = dict(role.defaults_for("vpn-client", raw), **(raw.get("vpn-client") or {}))
             current = resolver._resolve_block(settings, client, h, source, {}, "vpn-client/")
             actual = h.module_settings.get("vpn-client") or {}
-            inline = [wgeasy.public_key(x["wireguard_private_key"]) for x in (current, actual) if x.get("wireguard_private_key")]
+            inline = [wgconf.public_key(x["wireguard_private_key"]) for x in (current, actual) if x.get("wireguard_private_key")]
             if inline:
                 agree(inline)
             endpoints = [public(x["wireguard_public_key"]) for x in (current, actual) if x.get("wireguard_public_key")]
@@ -845,13 +843,13 @@ def _known_keys(fleet, name, remote=None):
             for pair in group.values():
                 keys.update((public(pair["old"]), public(pair["new"])))
                 if pair.get("private"):
-                    agree([pair["new"], wgeasy.public_key(pair["private"])])
+                    agree([pair["new"], wgconf.public_key(pair["private"])])
         for m in every:
             for which, field in (("next", "new"), ("old", "old")):
                 path = rotate._wg_key(fleet, m.name, which)
                 source = os.path.basename(path)
                 if util.there(path):
-                    key = wgeasy.public_key(util.read_text(path).strip())
+                    key = wgconf.public_key(util.read_text(path).strip())
                     agree([key, changes.get(m.name, {}).get(field, key)])
 
         source = fleetstate.FILE
@@ -875,17 +873,9 @@ def _known_keys(fleet, name, remote=None):
                         server = config_keys(util.read_text(path), listed=here[1] if h is m else {})
                         if server != here[0] and (h is m or h not in every or server != json.loads(util.read_text(wgplain.state_path(fleet, h.name)))["server"]["publicKey"]):
                             raise Disagreement("WireGuard keys disagree in %s" % source)
-            if m.name == name and remote is not None:
-                conf, state = remote
-                if state:
-                    source = "wg0.json on %s" % name
-                    there = records(json.loads(state))
-                    # A peer may be missing from one copy. A matching id or key may not say two different things.
-                    if here[0] != there[0] or any(a[k] != b[k] for a, b in zip(here[1:], there[1:]) for k in a.keys() & b.keys()):
-                        raise Disagreement("The VPN peer records on %s and in the network data disagree" % name)
-                if conf:
-                    source = "wg0.conf on %s" % name
-                    config_keys(conf.decode(), here[0], here[1])
+            if m.name == name and remote:
+                source = "wg0.conf on %s" % name
+                config_keys(remote.decode(), here[0], here[1])
         for n, key in pending:
             if key not in keys:     # either key of a rotation may be the one the phone already has
                 raise Disagreement("The WireGuard keys of %s disagree" % n)
@@ -1037,7 +1027,7 @@ def plan(fleet, roles, ms, name):
         `waiting`: the devices of which nothing shows yet that they have the config with the first master alone (exit_note).
     "standby": the first master runs without the link. The fleet file has `name` as its standby master again.
     "rest": `name` was applied as a standby master: its own keys and places go out of the network's data (left_behind)."""
-    from . import clientagent, rotate, wgeasy
+    from . import clientagent, rotate, wgconf
     h = fleet.hosts.get(name)
     if h is None:
         raise util.NamedError("no-such-machine", "there is no machine called %s" % name)
@@ -1092,8 +1082,8 @@ def plan(fleet, roles, ms, name):
     for n, path in sorted(files.items()):
         text = util.read_text(path)
         try:
-            wgeasy.exit_first(text, meshes, meshes[0])
-            single = wgeasy.first_alone(text) == text
+            wgconf.exit_first(text, meshes, meshes[0])
+            single = wgconf.first_alone(text) == text
         except KiwiError as e:
             raise util.Worded("%s: its WireGuard config is none that kiwi-server made (%s): kiwi-server device add %s %s --reuse-peer "
                               "makes it anew" % (n, e, util.typed_path(fleet.path), n),
@@ -1269,7 +1259,7 @@ def stand_by(fleet, roles, ms, name, anyway=False, asked=None):
     """The second master in use `name` a standby master again, as far as it can go now (plan says what that is). Refused while
     somebody would lose the VPN by it (waits), without `anyway`; while the first master does not carry the network, always. Nothing
     is applied here. `asked`: what looked said just now, so no master is asked; refused when the network changed since."""
-    from . import wgeasy
+    from . import wgconf
     if asked is not None and asked.get("of") != _data_sum(fleet):
         raise util.NamedError("masters-changed", "the network changed meanwhile: once more")
     p = plan(fleet, roles, ms, name)
@@ -1298,7 +1288,7 @@ def stand_by(fleet, roles, ms, name, anyway=False, asked=None):
         for n in p["devices"]:
             was = util.read_text(files[n])
             note_exit(fleet, n, was)
-            util.write_text(files[n], wgeasy.first_alone(wgeasy.exit_first(was, meshes, meshes[0])), 0o600)
+            util.write_text(files[n], wgconf.first_alone(wgconf.exit_first(was, meshes, meshes[0])), 0o600)
     if p["stage"] == "standby":
         settle(config.Fleet.load(fleet.path), name)
     return said(p, [])
@@ -1336,7 +1326,7 @@ def link(fleet, host):
     with while that one is rotated; and the pair's pre-shared key, from the seed. Over it goes what only the other one
     hears. Nothing with one master, for a standby master (it has its master's key: the two would take the session from
     each other), and until the network has the other one's key. What its own block says wins."""
-    from . import cli, near, rotate, wgeasy
+    from . import cli, near, rotate, wgconf
     every = fleet.masters()
     vs = (getattr(host, "module_settings", None) or {}).get("vpn-server")
     if len(every) != MOST or host.standby_of or host.name not in [m.name for m in every] or not isinstance(vs, dict):
@@ -1349,10 +1339,10 @@ def link(fleet, host):
     other = next(m for m in every if m.name != host.name)
     seen = next(x for x in cli.masters_seen(fleet) if x["name"] == other.name)
     try:
-        key = json.loads(util.read_text(fleet.resolve_path("secrets/wg-easy/%s.json" % other.name)))["server"]["publicKey"]
+        key = json.loads(util.read_text(wgplain.state_path(fleet, other.name)))["server"]["publicKey"]
     except (OSError, ValueError, KeyError, TypeError, KiwiError):
         return
-    if not wgeasy.is_public_key(key) or not seen["address"] or not seen["wg_host"]:
+    if not wgconf.is_public_key(key) or not seen["address"] or not seen["wg_host"]:
         return
     turn = rotate.wireguard_under_way(fleet).get(other.name) or {}
     theirs = (getattr(other, "module_settings", None) or {}).get("vpn-server") or (other.role_settings_raw or {}).get("vpn-server") or {}
@@ -1598,8 +1588,8 @@ def cmd(args):
     places = getattr(args, "places", False)
     back = getattr(args, "standby", False)
     if getattr(args, "remove_peer", None) is not None:
-        from . import controlsync, machineagent, wgeasy
-        if (not args.yes or not args.name or not wgeasy.is_public_key(args.remove_peer) or args.dry_run
+        from . import controlsync, machineagent, wgconf
+        if (not args.yes or not args.name or not wgconf.is_public_key(args.remove_peer) or args.dry_run
                 or args.in_use or places or back or args.vpn_subnet or args.anyway or args.asked):
             raise KiwiError("Choose one master. Confirm removal of this VPN peer from every master.")
         folder = os.path.dirname(os.path.abspath(args.fleet))

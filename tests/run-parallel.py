@@ -25,6 +25,8 @@ import tempfile
 import time
 import unittest
 
+import kiwi_test
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DOCS = os.path.join(ROOT, "docs")
@@ -35,7 +37,7 @@ DOCS_TESTS = ("test_docs_", "test_api_steps.TestSteps.test_the_docs_name_the_rou
               "test_cli_dry_run.TestNothingIsChanged.test_apply_says_what_its_dry_run_leaves_alone",
               "test_manifest_pictures.TestPictures.test_they_are_there_and_small_enough", "test_place_names.TheDocs.",
               "test_armbian_build.TestBoardBuild.test_the_board_guide_names_both_settings_as_on_the_page",
-              "test_first_network.FirstNetwork.")
+              "test_first_network.FirstNetwork.", "test_vpn_server.TestServer.test_no_old_server_words")
 
 
 def tests(suite, out):
@@ -122,6 +124,7 @@ def shard(report, argv):
         resultclass = Result
 
     keep_scrypt()
+    kiwi_test.own_server_locks(os.getpid())
     sys.addaudithook(seen)
     sys.argv[:] = ["python3 -m unittest"] + argv
     try:

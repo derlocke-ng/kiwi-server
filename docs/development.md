@@ -8,8 +8,7 @@ CI runs on every push:
 - every Butane config is validated with `butane --strict`
 - every preset's compose file is checked with `docker compose config`
 - the Debian ISO rebuild runs against a mock netinst
-- `apply`, `status` and `enroll` run against fake SSH runners and a fake
-  wg-easy
+- `apply`, `status` and `enroll` run against fake SSH runners
 - the version agrees in `kiwi.manifest`, `lib/kiwiserver/__init__.py` and
   the top of the CHANGELOG (`tests/check-version.sh`)
 

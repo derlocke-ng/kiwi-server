@@ -113,6 +113,24 @@ class TestAccessApi(NodeApi):
         self.assertEqual(st, 400)
         self.assertIn("no group or linked network called nobody", out["error"])
 
+    def test_a_group_name_is_text_in_the_request(self):
+        before = self.rules()
+        for value in (123, True, 0, False, [], {}):
+            st, out = self.call("POST", "/api/access", {"new": value})
+            self.assertEqual(st, 400, out)
+            self.assertIn("name", out["error"])
+        self.assertEqual(self.rules(), before)
+
+    def test_an_unset_group_name_still_edits_the_rules(self):
+        before = self.rules()
+        name = next(n for n, x in before.items() if x["kind"] == "group")
+        for new in ({}, {"new": ""}, {"new": None}):
+            peers = not self.rules()[name]["peers"]
+            got = self.call("POST", "/api/access", dict(new, who={name: {"peers": peers}}))
+            self.assertEqual(got, (200, {"saved": [name]}))
+            self.assertEqual(self.rules()[name]["peers"], peers)
+        self.assertEqual(set(self.rules()), set(before))
+
     def test_what_is_no_rule_is_refused_with_its_field(self):
         """Review of #750: a switch that is not true or false, and a subnet for a VPN group, were taken as false and as
         nothing (200, a VPN range). 400 with `wrong` now, and nothing is changed."""

@@ -159,7 +159,14 @@ def tidy(fleet_dir):
     if st.exists() and st.is_open():
         with contextlib.suppress(FileNotFoundError):        # (first: closing it is refused while a push lies there that was never opened)
             os.remove(os.path.join(st.runtime(), "fleet", control.Control.KEY))
-        st.lock()
+        with st.closing() as free:
+            if free:
+                st.lock()
+            else:
+                data = storemod.snapshot(st.link) if st.changed() else None
+                if data is not None:
+                    st.keep("secrets", data)
+                st.close_kept(data)
     for name in ("fleet.yaml", "federation.yaml"):
         if os.path.islink(os.path.join(fleet_dir, name)):
             os.remove(os.path.join(fleet_dir, name))
@@ -272,7 +279,7 @@ class Taker:
     def start(self, password, address="?", anyway=False):
         """Checks the password, then takes over in the background. KiwiError: why not."""
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
         self.failures[address] = recent
         if len(recent) >= 5:
             raise util.NamedError("too-many-tries", "too many wrong passwords: wait ten minutes")

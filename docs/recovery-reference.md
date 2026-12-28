@@ -48,8 +48,8 @@ Under the scenarios, *Ways in* lists each key and password, what it opens and wh
 network password, the controllers, the LUKS passwords, and the logins of machines and apps. It shows none of them.
 
 A machine keeps data when one of its apps declares something to back up:
-Nextcloud, Vaultwarden, Immich, Paperless and the others. The VPN state of
-the master is kept by the network itself, not by a backup.
+Nextcloud, Vaultwarden, Immich, Paperless and the others. The network backup includes the
+master's WireGuard key and peers.
 
 ## An app's data is wrong or was deleted
 
@@ -122,7 +122,7 @@ kiwi-server build ~/kiwi/fleet.yaml papaya
 Then, when the machine is installed and on again:
 
 ```bash
-kiwi-server next ~/kiwi/fleet.yaml papaya --yes
+kiwi-server next ~/kiwi/fleet.yaml papaya
 ```
 
 A machine that gets its IP address from its router (by DHCP) is set up at the
@@ -143,9 +143,14 @@ reboot, when a control node or a timer on your controller watches it
 master's VPN state: a master that is set up again knows every device and
 machine, so nobody needs a new WireGuard config.
 
-**What you do.** A master at a hosting provider that kiwi-server installs at
-(netcup) is installed again with one button. Everything on that server is
-erased.
+**What you do.** For a replacement at netcup, first set `vps.server` in the
+fleet file to the replacement server's number. Change the master's public IP
+address too if it changed. Check both in the question before you confirm.
+
+A master at a hosting provider that kiwi-server installs at
+(netcup) is installed again with one button. An install on disk erases everything
+on that server. A master in RAM starts from its OS image and only erases a configured
+scratch disk (`ram.scratch_disk`).
 
 - In Kiwi Server: the master's menu, **Rebuild…**, **Install…**
 - On the control page: the master's page, **Rebuild…**,
@@ -153,7 +158,7 @@ erased.
 - In a terminal:
 
 ```bash
-kiwi-server next ~/kiwi/fleet.yaml sorbet --yes --install-again
+kiwi-server next ~/kiwi/fleet.yaml sorbet --install-again
 ```
 
 Another master is installed from its install media, as a machine above: at a

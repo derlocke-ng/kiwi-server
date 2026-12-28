@@ -43,14 +43,14 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 import yaml  # noqa: E402
 
-from kiwiserver import VERSION, backup, certs, cli, config, federation as fedmod, iso, modules as modmod, remote, roles as rolesmod, router, wgeasy  # noqa: E402
+from kiwiserver import VERSION, backup, certs, cli, config, federation as fedmod, iso, modules as modmod, remote, roles as rolesmod, router, wgconf, wgplain  # noqa: E402
 from kiwiserver import address as addressmod, adopt as adoptmod, atrest, control as controlmod, controlsync, facts, form as formmod, luks, mtu, plan as planmod, recovery, setup as setupmod, sshca, sshport, store, unlock  # noqa: E402
 from kiwiserver.targets import armbian as armbian_t, coreos as coreos_t, debian as debian_t  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver import util  # noqa: E402
 from kiwiserver import tangkeys, wake as wakemod  # noqa: E402
 from kiwiserver import join as joinmod  # noqa: E402
-from kiwiserver import asleep as asleepmod  # noqa: E402
+from kiwiserver import asleep as asleepmod, install  # noqa: E402
 from kiwiserver import selfupdate as selfupdatemod  # noqa: E402
 from kiwiserver import shape  # noqa: E402
 from kiwiserver import watchdog as watchdogmod  # noqa: E402
@@ -157,10 +157,9 @@ class Base(unittest.TestCase):
     def master(self, **extra):
         d = {"vpn-client": {"wireguard_private_key": "k", "wireguard_addresses": "10.66.1.2/32",
                             "server_countries": "Germany"},
-             "vpn-server": {"wg_host": "vpn.example.org", "wg_password": "w"},
+             "vpn-server": {"wg_host": "vpn.example.org"},
              "dns": {"pihole_password": "p"}}
         d.update(extra)
-        d["vpn-server"] = dict({"wg_easy": True}, **d["vpn-server"])        # (these tests talk to its API; the default is plain WireGuard)
         return d
 
     def prepare(self, host):
@@ -1756,7 +1755,7 @@ class TestAdopt(Base):
         self.assertLess(own.index("follow_ups(tgt)"), own.index("remote.run(tgt, self_apply(update, "))
         steps = src[src.index("            def follow_ups(tgt):"):src.index('if os.environ.get("KIWI_CONTROL_HOST") == h.name:\n                # its disk first')]
         for step in ("partstandby.after_apply", "runbookmod.after_apply", "openermod.after_apply", "agentmod.after_apply",
-                     "leasemod.after_apply", "backupmod.keep_wireguard"):
+                     "leasemod.after_apply"):
             self.assertIn(step, steps)
         self.assertEqual(src.count("partstandby.after_apply(fleet, h, tgt, roles, ms, r.script)"), 1)   # (said once)
 
@@ -2206,41 +2205,42 @@ class TestArmbian(Base):
         made = "/var/tmp/kiwi-armbian-build/output/images/Armbian_26.11_Rockpi-e_trixie_current_6.18-crypt_minimal.img.xz"
         written = {"sum": hashlib.sha256(b"image").hexdigest()}        # what the framework wrote beside it (.sha)
 
-        def fake(cmd, input=None, capture_output=False, stdout=None, **_k):
-            calls.append((cmd, input))
-            out = b""
-            if cmd[-1] in ("bash -s", "sudo sh -c 'bash -s'") and input and b"output/images" in input and b"ls -t" in input:
-                out = (made + "\n").encode()
-            if cmd[-1] in ("bash -s", "sudo sh -c 'bash -s'") and input and b".img.xz.sha" in input:
-                out = ("%s  %s\n" % (written["sum"], os.path.basename(made))).encode()
-            return types.SimpleNamespace(returncode=0, stdout=out, stderr=b"")
+        class Fetch:                # one connection from the lock to the last byte of the image
+            def __init__(self, cmd, **kw):
+                self.stdin = mock.Mock()
+                self.stdout = io.BytesIO(("ready\n%s\n%s\n" % (made, written["sum"])).encode() + b"image")
+                calls.append((cmd, self.stdin))
 
-        class Fetch:                # the image, read on the builder (cat FILE), as a stream
-            def __init__(self, cmd, stdout=None, **_k):
-                calls.append((cmd, None))
-                assert cmd[-1].rstrip("'").endswith(".img.xz"), cmd
-                self.stdout = io.BytesIO(b"image")
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stdout.close()
 
             def wait(self):
                 return 0
         os.makedirs(os.path.join(self.tmp, "secrets"), exist_ok=True)
         write(os.path.join(self.tmp, "secrets", "admin_ed25519.pub"), KEY + "\n")
+        write(os.path.join(self.tmp, "secrets", "unlock_ed25519"), "test key")
         write(os.path.join(self.tmp, "secrets", "unlock_ed25519.pub"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIUNLOCKKEY unlock\n")
         out = os.path.join(self.tmp, "out", "n2.img.xz")
         self.assertIn("COMPRESS_OUTPUTIMAGE=sha,xz", args)               # what image writers take, a third of the size
-        with mock.patch.object(armbian_build.subprocess, "run", fake), mock.patch.object(armbian_build.subprocess, "Popen", Fetch):
+        with mock.patch.object(armbian_build.subprocess, "Popen", Fetch):
             armbian_build.image(h, out)
         once = util.read_text(luks.once_file(h)).strip()
         self.assertEqual(len(once), luks.ONCE_LENGTH)
-        sent = [(c, i) for c, i in calls if i == once.encode()]
-        self.assertEqual(len(sent), 1)
-        self.assertIn("cat > /secret/pass", sent[0][0][-1])             # into the container's tmpfs
-        self.assertTrue(all(once.encode() not in (i or b"") for c, i in calls if (c, i) not in sent))
+        cmd, sent = calls[0]
+        self.assertEqual(len(calls), 1)
+        keys, customize, password, end = sent.write.call_args.args[0].split(b"\0")
+        self.assertEqual((password, end), (once.encode(), b""))
+        self.assertNotIn(once, " ".join(cmd))
+        self.assertNotIn(once.encode(), keys + customize)
+        self.assertIn("cat > /secret/pass", cmd[-1])             # into the container's tmpfs
         self.assertEqual(util.read_bytes(out), b"image")
-        self.assertTrue(any(b"rm -f /secret/pass" in (i or b"") for _c, i in calls))
+        self.assertIn("rm -f /secret/pass", cmd[-1])
         # a fetch whose SHA-256 is not the one the build wrote leaves nothing (backlog 539: the page shows the file's sum)
         written["sum"] = "0" * 64
-        with mock.patch.object(armbian_build.subprocess, "run", fake), mock.patch.object(armbian_build.subprocess, "Popen", Fetch), \
+        with mock.patch.object(armbian_build.subprocess, "Popen", Fetch), \
                 self.assertRaisesRegex(KiwiError, "its SHA-256 is not the one the build wrote"):
             armbian_build.image(h, os.path.join(self.tmp, "out", "bad.img.xz"))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "out", "bad.img.xz")))
@@ -2249,7 +2249,8 @@ class TestArmbian(Base):
         # The container has the builder's /dev: who owns each device node is noted before it works and
         # put back after, also when the build fails (its packages gave sh3's /dev/kvm to a group of
         # the container's, and no virtual machine started there for five days)
-        prepare = next(i for _c, i in calls if i and b"docker run -d --privileged" in i).decode()
+        prepare = shlex.split(cmd[-1])[-1]
+        self.assertIn("docker run -d --privileged", prepare)
         self.assertLess(prepare.index("before=$(dev_keep)"), prepare.index('docker exec -i -e KIWI_REF="$ref" "$c" bash -s'))
         self.assertIn("as git -c safe.directory=/armbian fetch", prepare)           # the checkout in the container, as its owner
         self.assertIn("trap 'dev_back \"$before\"' EXIT", prepare)
@@ -2261,8 +2262,8 @@ class TestArmbian(Base):
         for script in (prepare, build):
             self.assertEqual(subprocess.run(["bash", "-n"], input=script.encode()).returncode, 0)
             self.assertIn("tty*|console|ptmx) continue", script)        # terminals change hands with every login
-        keys = [i for c, i in calls if "dropbear_authorized_keys" in " ".join(c)]
-        self.assertIn(b"UNLOCKKEY", keys[0])                            # the unlock key, not the admin's
+        self.assertIn("dropbear_authorized_keys", prepare)
+        self.assertIn(b"UNLOCKKEY", keys)                            # the unlock key, not the admin's
         self.assertIn(":n2:eth1:off", armbian_build.customize(self.host(
             armbian={"board": "rockpi-e", "encrypt": True, "builder": "sh3"},
             network={"dhcp": False, "address": "192.168.2.5/16", "gateway": "192.168.2.1", "interface": "eth1"})))
@@ -2272,7 +2273,7 @@ class TestArmbian(Base):
             "papaya": {"role": "node", "node": {"preset": "minimal", "modules": ["control"]}},
             "n2": {"target": "armbian", "armbian": {"board": "rockpi-e", "encrypt": True, "builder": "control"}}}})
         calls.clear()
-        with mock.patch.object(armbian_build.subprocess, "run", fake), mock.patch.object(armbian_build.subprocess, "Popen", Fetch), \
+        with mock.patch.object(armbian_build.subprocess, "Popen", Fetch), \
                 mock.patch("kiwiserver.remote.reach", lambda host, o=None: "admin@" + host.name), \
                 mock.patch("kiwiserver.remote.ssh_opts", lambda identities=True: ["-o", "BatchMode=yes"]):
             b = armbian_build.Builder(f.hosts["n2"])
@@ -2281,7 +2282,7 @@ class TestArmbian(Base):
         ssh = [c for c, _i in calls if c[0] == "ssh"]
         self.assertTrue(ssh and all(c[:4] == ["ssh", "-o", "BatchMode=yes", "admin@papaya"] and c[-1].startswith("sudo sh -c ")
                                     for c in ssh), ssh[:2])
-        self.assertTrue(all(armbian_build.RUNTIME.encode() in i for c, i in calls if c[-1].endswith("'bash -s'")))    # (the runtime that runs: test_builder_engine)
+        self.assertTrue(all(armbian_build.RUNTIME in shlex.split(shlex.split(c[-1])[-1])[-1] for c in ssh))    # (the runtime that runs: test_builder_engine)
         f.hosts["n2"].cfg["armbian"]["builder"] = "papaya"                  # a machine of the fleet by its name
         self.assertEqual(armbian_build.Builder(f.hosts["n2"]).name, "papaya")
         f.hosts["papaya"].cfg["node"]["modules"] = []
@@ -3375,7 +3376,7 @@ class TestModules(Base):
         self.assertIn("kn-nginx", b.dirs)
         self.assertIn("knnc-data", b.dirs)  # inside the stack dir: kept relative
         self.assertEqual(sorted(b.ports), ["443/tcp", "80/tcp"])   # Talk's TURN port only with talk: true
-        self.assertEqual(list(b.units), ["kn-cloud-apps.service"])
+        self.assertEqual(list(b.units), ["kn-vpn-ports.service", "kn-cloud-apps.service"])
         self.assertEqual([n for _ip, n in spec.dns_records][:2], ["sh3.kiwi", "cloud.sh3.kiwi"])
 
     def test_cloud_switches_and_docker_runtime(self):
@@ -3620,13 +3621,12 @@ class TestModules(Base):
         self.assertEqual(svcs["km-nginx"]["network_mode"], "service:km-vpn-server")
         self.assertNotIn("ports", svcs["km-nginx"])
         nginx = b.files["km-nginx/nginx.conf"][0]
-        self.assertIn("server_name wg.gate.kiwi;", nginx)
-        self.assertIn("set $backend http://127.0.0.1:51821;", nginx)
+        self.assertIn("KIWI_WG=plain", svcs["km-vpn-server"]["environment"])
         self.assertIn("server_name pihole.gate.kiwi;", nginx)
         self.assertIn("set $backend http://127.0.0.1:8081;", nginx)   # nginx owns 80/443 in the shared namespace
         self.assertIn("FTLCONF_webserver_port=8081", svcs["km-pihole"]["environment"])
         self.assertEqual(b.quadlets["km-pihole.container"].count("Network=container:km-vpn-server"), 1)
-        self.assertEqual(modmod.Renderer(self.ms).service_names(spec), ["wg.gate.kiwi", "pihole.gate.kiwi"])
+        self.assertEqual(modmod.Renderer(self.ms).service_names(spec), ["pihole.gate.kiwi"])
         self.assertEqual(svcs["km-tor"]["network_mode"], "service:km-vpn-server")
         self.assertEqual(svcs["km-vpn-server"]["networks"]["knet-master"]["ipv4_address"], "172.64.0.3")
         self.assertIn("127.0.0.1:8080:8081/tcp", svcs["km-vpn-server"]["ports"])
@@ -3652,13 +3652,13 @@ class TestModules(Base):
         self.assertIn("-s 172.64.0.0/24 -o wg0 -j MASQUERADE", start)
         # the default groups: guests reach the nodes and nothing else, before the wg0 accept-all
         self.assertLess(start.index("-s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP"), start.index("-A FORWARD -i wg0 -j ACCEPT"))
-        self.assertIn("-i wg0 -s 10.8.1.0/24 -p tcp --dport 51821 -j DROP", start)
+        self.assertIn("-i wg0 -s 10.8.1.0/24 -p tcp --dport 443 -j DROP", start)
         self.assertIn("-i wg0 -s 10.8.1.0/24 -p tcp --dport 443 -j DROP", start)
         self.assertNotIn("-i wg0 -s 10.8.3.0/24 -p tcp --dport 443 -j DROP", start)   # devices: admin: true
         self.assertIn("-s 10.8.2.0/24 -d 10.8.0.0/16 -j DROP", start)                 # pentest: nothing in the mesh
         self.assertNotIn("-s 10.8.2.0/24 -d 10.8.0.25 -j ACCEPT", start)
         self.assertIn("-s 10.8.4.0/24 -o eth0 -j MASQUERADE", start)                 # routers: internet through the exit
-        self.assertNotIn("-A INPUT -i wg0 -p tcp --dport 51821 -j DROP", start)   # admin_from_mesh: true
+        self.assertNotIn("-A INPUT -i wg0 -p tcp --dport 443 -j DROP", start)   # admin_from_mesh: true
         post = b.files["km-vpn-client/post-rules.txt"][0]
         self.assertNotIn("ctstate DNAT -j ACCEPT", post)   # nothing is DNAT'd on a master
         self.assertNotIn("ESTABLISHED,RELATED,NEW", post)
@@ -3735,7 +3735,7 @@ class TestModules(Base):
         self.assertEqual(host.role_settings["vpn_ip"], "")
         with self.assertRaisesRegex(KiwiError, "vpn_ip .*cloud, vault"):
             modmod.Renderer(self.ms).render(rolesmod.stack_spec(host, role))
-        # a wg-easy client config carries the mesh address
+        # a WireGuard config carries the mesh address
         write(os.path.join(self.tmp, "secrets", "wg.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.77/24\n")
         f = config.Fleet.load(f.path)
         host = f.hosts["n"]
@@ -3774,15 +3774,15 @@ class TestModules(Base):
         self.assertEqual(b.files["kn-portainer/admin-password"], ("adm", 0o600))
         self.assertEqual(b.compose["services"]["kn-portainer"]["command"], "--admin-password-file /run/kiwi/portainer-admin")
         host, role, spec = self.spec("gate", role="master", **{"master": self.master(**{"vpn-server": {
-            "wg_host": "v", "wg_password": "w", "admin_from_mesh": False}})})
+            "wg_host": "v", "admin_from_mesh": False}})})
         start = vpn_rules(modmod.Renderer(self.ms).render(spec).files)
-        self.assertIn("-A INPUT -i wg0 -p tcp --dport 51821 -j DROP", start)
+        self.assertIn("-A INPUT -i wg0 -p tcp --dport 443 -j DROP", start)
 
     def test_client_groups_and_legacy_isolation(self):
         groups = {"pentest": {"subnet": "10.8.2.0/24", "reach": ["sh3", "10.8.0.99"], "peers": False, "internet": False},
                   "family": {"subnet": "10.8.5.0/24", "reach": ["m1"], "peers": True}}
         host, role, spec = self.spec("gate", role="master", **{"master": self.master(**{"vpn-server": {
-            "wg_host": "v", "wg_password": "w", "groups": groups, "isolated_subnet": "10.8.1.0/24", "isolated_allow": ["10.9.9.9"]}})})
+            "wg_host": "v", "groups": groups, "isolated_subnet": "10.8.1.0/24", "isolated_allow": ["10.9.9.9"]}})})
         start = vpn_rules(modmod.Renderer(self.ms).render(spec).files)
         self.assertIn("-s 10.8.2.0/24 -d 10.8.0.25 -j ACCEPT", start)      # sh3 by name
         self.assertIn("-s 10.8.2.0/24 -d 10.8.0.99 -j ACCEPT", start)      # an address as written
@@ -3801,7 +3801,7 @@ class TestModules(Base):
         write(p, start)
         self.assertEqual(subprocess.run(["sh", "-n", p]).returncode, 0)
         with self.assertRaisesRegex(KiwiError, "must be a mapping"):
-            self.spec("gate", role="master", **{"master": self.master(**{"vpn-server": {"wg_host": "v", "wg_password": "w", "groups": "nope"}})})
+            self.spec("gate", role="master", **{"master": self.master(**{"vpn-server": {"wg_host": "v", "groups": "nope"}})})
 
     def test_node_role_presets_and_port_collisions(self):
         gw = {k: v for k, v in self.node_gw(preset="gateway").items() if k not in ("modules", "downloader", "sftp")}
@@ -3878,7 +3878,6 @@ class TestModules(Base):
         b = modmod.Renderer(self.ms).render(spec)
         self.assertEqual(b.compose["networks"]["knet-master"]["driver_opts"]["com.docker.network.driver.mtu"], "1500")
         self.assertIn("WIREGUARD_MTU=1376", b.compose["services"]["km-vpn-client"]["environment"])
-        self.assertIn("WG_MTU=1376", b.compose["services"]["km-vpn-server"]["environment"])
         start = vpn_rules(b.files)
         # wg0 is set after the iptables-nft shim, before the MSS rule
         self.assertLess(start.index("ip link set dev wg0 mtu 1376"), start.index("TCPMSS --set-mss 1336"))
@@ -4043,7 +4042,7 @@ class TestModules(Base):
         self.assertNotIn("hostsdir=/etc/mullvad-socks", "\n".join(b.compose["services"]["kn-pihole"]["environment"]))
         self.assertNotIn("mullvad", "\n".join(b.compose["services"]["kn-pihole"]["volumes"]))
         self.assertNotIn("kiwi/mullvad-socks.sh", b.files)
-        self.assertEqual(sorted(b.units), ["kn-gateway.service", "kn-pihole-blocklist.service", "kn-pihole-blocklist.timer"])
+        self.assertEqual(sorted(b.units), ["kn-gateway.service", "kn-pihole-blocklist.service", "kn-pihole-blocklist.timer", "kn-vpn-ports.service"])
         self.assertFalse([d for d in b.dirs if "mullvad" in d])
         m = self.master()
         m["dns"]["mullvad_socks"] = False
@@ -4472,7 +4471,8 @@ class TestModules(Base):
         # podman runs the dump's command here, where pg_dumpall says how it was asked
         bindir, log = self.backup_stand_ins(d, **{
             "' inspect '*": '[[ " ${DOWN:-} " == *" ${*: -1} "* ]] && echo exited || echo running',
-            "' exec '*": '[[ -z ${FAIL:-} ]] || exit 1; shift 2; exec "$@"'})
+            "' exec '*": '[[ -z ${FAIL:-} ]] || exit 1; shift 2; exec "$@"',
+            "*' backup --host '*": "echo 'snapshot abcd1234 saved'"})
         write(os.path.join(bindir, "pg_dumpall"), '#!/bin/sh\necho "-- pg_dumpall $* (password ${PGPASSWORD:-none})"\n')
         os.chmod(os.path.join(bindir, "pg_dumpall"), 0o755)
 
@@ -4519,7 +4519,7 @@ class TestModules(Base):
         self.assertIn("username=paperless", util.read_text(dumps + "/paperless/pg_dumpall.sql"))
 
 
-WG_CONF = """# wg-easy client config for the router
+WG_CONF = """# WireGuard config for the router
 [Interface]
 PrivateKey = cHJpdmF0ZS1rZXktdGVzdA==
 Address = 10.8.4.2/24
@@ -4713,7 +4713,7 @@ class TestRouter(Base):
         with open(os.path.join(out, "gate", "gate.role.sh")) as fh:
             script = fh.read()
         self.assertIn("KS_STACK=0", script)
-        self.assertNotRegex(script, r"(?m)^KS_FILES\[stack/docker-compose\.yml\]=")   # no compose file, no wg-easy password on the media
+        self.assertNotRegex(script, r"(?m)^KS_FILES\[stack/docker-compose\.yml\]=")   # no compose file, no service password on the media
         self.assertNotIn("KS_FILES[kiwi-stack]=", script)
         self.assertEqual(cli.main(["render", f.path, "gate", "--no-backup", "-o", out]), 0)
         with open(os.path.join(out, "gate", "gate.role.sh")) as fh:
@@ -5337,7 +5337,9 @@ class TestSetup(Base):
         self.assertEqual([c[0] for c in calls], ["apply"])
         # and without the option, the same server not answering IS installed anew: what --set-up is for
         self.assertEqual(run()[0], 0)
-        self.assertIn(["vps", "install", dest, "trifle", "--yes"], calls)
+        self.assertEqual(calls[-1][:5], ["vps", "install", dest, "trifle", "--yes"])
+        self.assertIn("--first-install", calls[-1])
+        self.assertTrue(any(a.startswith("--confirmed=") for a in calls[-1]))
         del calls[:]
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
@@ -5631,7 +5633,6 @@ class TestSetup(Base):
         fleet = config.Fleet.load(dest)
         master = next(h for h in fleet.hosts.values() if h.role == "master")
         rolesmod.resolve_settings(roles[master.role], master, cli.modset(fleet))
-        self.assertTrue(wgplain.plain(master))                              # the default now
         self.applied(dest, roles)
         self.assertEqual(self.since(dest, roles), ([], []))
         peers = wgplain.Peers(config.Fleet.load(dest), master)
@@ -7041,13 +7042,13 @@ class TestCheck(Base):
 
         def fake_run(tgt, script, data=None, runner=None, **kw):
             seen.append(script)
-            return (b"https wg.gate.kiwi 403\nhttps pihole.gate.kiwi 000\ndns gate.kiwi 10.8.0.1\n"
+            return (b"https control.gate.kiwi 403\nhttps pihole.gate.kiwi 000\ndns gate.kiwi 10.8.0.1\n"
                     b"dns quad9.net none\nexit km-vpn-client 198.51.100.4\n")
         with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "core@gate"):
             rc, out, err = TestManage.run_cli(self, "check", f.path)
         self.assertEqual(rc, 1)
         self.assertIn("2 of 5 checks failed: https pihole.gate.kiwi, dns quad9.net", err)
-        self.assertRegex(out, r"ok +gate +https wg.gate.kiwi 403")
+        self.assertRegex(out, r"ok +gate +https control.gate.kiwi 403")
         self.assertRegex(out, r"FAILED gate +https pihole.gate.kiwi 000")
         self.assertRegex(out, r"FAILED gate +dns +quad9.net none")
         self.assertIn("NAMES=", seen[0])
@@ -7063,14 +7064,14 @@ class TestCheck(Base):
 
         def fake_run(tgt, script, data=None, runner=None, **kw):
             seen.setdefault(tgt, []).append(script)
-            return b"bad vault.lone.kiwi:502\n" if tgt == "core@lone" else b"https wg.gate.kiwi 403\n"
+            return b"bad vault.lone.kiwi:502\n" if tgt == "core@lone" else b"https control.gate.kiwi 403\n"
         with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
             rc, out, err = TestManage.run_cli(self, "check", f.path, "--no-public")
         self.assertRegex(out, r"FAILED lone +https vault.lone.kiwi 502")
         self.assertNotIn("vault.lone.kiwi", seen["core@gate"][0])               # not asked from the master
         self.assertIn("vault.lone.kiwi", seen["core@lone"][0])
         self.assertEqual(rc, 1)
-        with mock.patch.object(remote, "run", lambda tgt, script, **kw: b"bad\n" if tgt == "core@lone" else b"https wg.gate.kiwi 403\n"), \
+        with mock.patch.object(remote, "run", lambda tgt, script, **kw: b"bad\n" if tgt == "core@lone" else b"https control.gate.kiwi 403\n"), \
                 mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
             rc, out, err = TestManage.run_cli(self, "check", f.path, "--no-public")
         self.assertRegex(out, r"ok +lone +https vault.lone.kiwi answers")
@@ -7079,7 +7080,7 @@ class TestCheck(Base):
         def gone(tgt, script, **kw):
             if tgt == "core@lone":
                 raise KiwiError("lone: ssh: connect to host lone.kiwi port 22: No route to host")
-            return b"https wg.gate.kiwi 403\n"
+            return b"https control.gate.kiwi 403\n"
         with mock.patch.object(remote, "run", gone), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
             rc, out, err = TestManage.run_cli(self, "check", f.path, "--no-public")
         self.assertEqual(rc, 1)
@@ -7087,7 +7088,7 @@ class TestCheck(Base):
         self.assertNotRegex(out, r"ok +lone")
 
     def test_check_asks_the_public_names_from_here(self):
-        names = types.SimpleNamespace(_names={"gate.kiwi": ["gate.kiwi", "wg.gate.kiwi", "relay.example.org"],
+        names = types.SimpleNamespace(_names={"gate.kiwi": ["gate.kiwi", "pihole.gate.kiwi", "relay.example.org"],
                                               "sh3.kiwi": ["cloud.sh3.kiwi", "status.example.org", "cloud.example.org"]},
                                       aliases={"cloud.example.org"})
         self.assertEqual(cli.public_names(names, "kiwi"), ["relay.example.org", "status.example.org"])   # not the VPN's own
@@ -7108,7 +7109,7 @@ class TestCheck(Base):
 
 class TestAccess(Base):
     """Who may reach what: the VPN's groups and the linked networks, in the same words."""
-    FOUND = [{"name": "gate", "hostname": "gate.home", "ip": "10.8.0.1", "master": True, "services": ["pihole", "wg"]},
+    FOUND = [{"name": "gate", "hostname": "gate.home", "ip": "10.8.0.1", "master": True, "services": ["pihole"]},
              {"name": "papaya", "hostname": "papaya.home", "ip": "10.8.0.25", "master": False, "services": ["cloud", "vault"]},
              {"name": "lychee", "hostname": "lychee.home", "ip": "10.8.0.6", "master": False, "services": []}]
 
@@ -7189,7 +7190,7 @@ class TestAccess(Base):
 
     def test_groups_with_no_subnet_make_no_rules(self):
         groups = {"absent": {"reach": ["cloud.papaya"]}, "empty": {"subnet": "", "reach": ["apps"]}}
-        self.assertEqual(accessmod.node_rules(groups, "papaya", "papaya.home", ["wg.papaya.home"]), {})
+        self.assertEqual(accessmod.node_rules(groups, "papaya", "papaya.home", ["pihole.papaya.home"]), {})
         self.assertEqual(accessmod.lan_ports(groups, "papaya", "papaya.home"), [])
         self.assertEqual(accessmod.gateway_lan(groups, self.FOUND), [])
 
@@ -7245,9 +7246,16 @@ class TestAccess(Base):
             accessmod.next_range(groups, "10.8.0.0/15")
 
     def test_special_reach_words_are_not_group_names(self):
-        for name in ("all", "nodes", "nothing"):
-            with self.assertRaisesRegex(KiwiError, "group's name"):
-                accessmod.change({}, name, self.FOUND, "home", "10.8.0.0/16", new=True)
+        for name in ("all", "nodes", "nothing", "apps"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(KiwiError, "%s is not a name for a group: .*access rules" % name):
+                    accessmod.change({}, name, self.FOUND, "home", "10.8.0.0/16", new=True)
+                with self.assertRaisesRegex(KiwiError, "%s is not a name for a group: .*access rules" % name):
+                    accessmod.change_argv({"master": "gate", "who": []}, {}, new=name)
+                self.assertIn("access rules", " ".join(accessmod.lan_problems({name: {"subnet": "192.168.20.0/24"}})))
+        # one that a fleet file has already goes on, and can be changed
+        got = accessmod.change({"apps": {"subnet": "10.8.7.0/24", "reach": []}}, "apps", self.FOUND, "home", "10.8.0.0/16", add=["nodes"])
+        self.assertEqual(got["apps"]["reach"], ["nodes"])
 
     def test_removals_use_the_same_names_as_grants(self):
         groups = {"guests": {"reach": ["papaya", "lychee:22"], "admin": True}}
@@ -7402,7 +7410,7 @@ class TestAccess(Base):
                                          "lychee:22", "10.8.0.99", "10.8.7.0/24")],
                          ["all", "nodes", "papaya", "papaya", "cloud.papaya", "cloud.papaya", "lychee:22", "10.8.0.99", "10.8.7.0/24"])
         for bad, why in (("mail.papaya", "no service called mail"), ("grape", "no machine called grape"),
-                         ("wg.gate", "admin"), ("papaya:99999", "1 to 65535"), ("-x", "not a machine")):
+                         ("pihole.gate", "admin"), ("papaya:99999", "1 to 65535"), ("-x", "not a machine")):
             with self.assertRaisesRegex(KiwiError, why):
                 c(bad)
         with self.assertRaisesRegex(KiwiError, "not all"):
@@ -7495,7 +7503,7 @@ class TestAccess(Base):
     def test_a_hub_on_a_node_calls_through_the_masters_turn(self):
         hub = {"vpn_ip": "10.8.0.25", "vpn-client": {"wireguard_config": "secrets/wg.conf"},
                "modules": ["vpn-client", "reverse-proxy", "nostr-relay", "hub"]}
-        master = self.master(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_password": "w"}})
+        master = self.master(**{"vpn-server": {"wg_host": "vpn.example.org"}})
         master["modules"] = list(master.get("modules") or ["vpn-client", "vpn-server", "dns", "reverse-proxy"]) + ["turn"]
         f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": master},
@@ -7524,7 +7532,7 @@ class TestAccess(Base):
         shows it the control page and refuses it every other name."""
         f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": {
-                "wg_host": "vpn.example.org", "wg_password": "w"}})},
+                "wg_host": "vpn.example.org"}})},
             "papaya": {"role": "node", "node": self.node_cloud(modules=["vpn-client", "reverse-proxy", "cloud", "control"])}}})
         rc, out, err = TestManage.run_cli(self, "access", f.path, accessmod.JOIN_GROUP, "--new", "control.papaya",
                                           "--peers", "no", "--internet", "no", "--admin", "no")
@@ -7548,7 +7556,7 @@ class TestAccess(Base):
     def test_every_app_is_the_pages_without_the_admin_pages_and_without_ssh(self):
         f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": {
-                "wg_host": "vpn.example.org", "wg_password": "w",
+                "wg_host": "vpn.example.org",
                 "groups": {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"]}}}})},
             "papaya": {"role": "node", "node": self.node_cloud(preset="cloud")}}})
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
@@ -7610,10 +7618,10 @@ class TestAccess(Base):
     def test_the_fleet_file_keeps_its_comments(self):
         text = ("# my network\ndefaults:\n  domain: home   # the names\n  master:\n    vpn-server:\n      wg_host: v\n"
                 "      groups:\n        guests:  { subnet: 10.8.1.0/24, reach: [nodes] }   # visitors\n\n"
-                "      # the password\n      wg_password: w\nhosts:\n  gate:\n    role: master\n")
+                "      # the port\n      wg_port: 51820\nhosts:\n  gate:\n    role: master\n")
         out, kept = accessmod.rewrite(text, "gate", "master", {"guests": {"subnet": "10.8.1.0/24", "reach": ["cloud.papaya"]}})
         self.assertTrue(kept)
-        for line in ("# my network", "  domain: home   # the names", "      # the password", "      wg_password: w"):
+        for line in ("# my network", "  domain: home   # the names", "      # the port", "      wg_port: 51820"):
             self.assertIn(line, out.split("\n"))
         self.assertIn("        guests: {subnet: 10.8.1.0/24, reach: [cloud.papaya]}", out.split("\n"))
         self.assertEqual(yaml.safe_load(out)["defaults"]["master"]["vpn-server"]["groups"]["guests"]["reach"], ["cloud.papaya"])
@@ -7631,7 +7639,7 @@ class TestAccess(Base):
                   "devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True}}
         f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": {
-                "wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}})},
+                "wg_host": "vpn.example.org", "groups": groups}})},
             "papaya": {"role": "node", "node": self.node_cloud(preset="cloud")}}})
         write(os.path.join(self.tmp, "secrets", "devices", "tv.conf"), "[Interface]\nAddress = 10.8.1.7/32\n")
         return f
@@ -8074,7 +8082,11 @@ class TestOnion(Base):
         c.fleet_info = lambda fresh=False: {"hosts": [{"name": n, "modules": ["backup"], "runbook": [
             dict({"case": "backup-overdue", "do": "backup-now"}, **line)]} for n in ("quince",) + more]}
         c.status = lambda: {"hosts": list(self.rows.values())}
-        c.start = lambda action, hosts, user: self.started.append((action, hosts, user))
+        def start(action, hosts, user, save_try=None):
+            self.started.append((action, hosts, user))
+            if save_try:             # these jobs run at once, without a queue
+                c._keep_saves(hosts[0], save_try)
+        c.start = start
         for n in ("quince",) + more:
             self.looked(900000, 100000, name=n)
         return c
@@ -8185,17 +8197,17 @@ class TestOnion(Base):
         c = self.overdue("lime", "fig", after=600, tries=1)
         start = c.start
 
-        def refuse(action, hosts, user):
+        def refuse(action, hosts, user, save_try=None):
             if hosts == ["quince"]:
                 raise KiwiError("not a machine's name")
-            start(action, hosts, user)
+            start(action, hosts, user, save_try)
         c.start = refuse
         self.assertEqual(self.saves(c, 3), 2)
         self.assertEqual([h for _a, h, _u in self.started], [["lime"], ["fig"]])
         c.start = start
         self.assertEqual(self.saves(c, 3), 1)               # quince's try was not lost
 
-    def test_a_try_counts_once_its_job_is_accepted(self):
+    def test_a_job_cut_before_it_starts_costs_no_try(self):
         c = self.overdue(after=600, tries=1)
 
         class Cut(BaseException):
@@ -9465,65 +9477,36 @@ class TestJoinOverVpn(Base):
 
     def test_the_peer_is_made_once_and_goes_when_it_answers_on_its_own(self):
         f = self.site_fleet()
-        made, gone = [], []
-
-        class Api:
-            def __init__(self, url, pw):
-                pass
-
-            def login(self):
-                return self
-
-            def client(self, name):
-                return {"id": "c1", "name": name} if made else None
-
-            def create(self, name):
-                made.append(name)
-                return {"id": "c1", "name": name}
-
-            def clients(self):
-                return [{"id": "c0", "address": "10.9.2.2"}]
-
-            def set_address(self, cid, address):
-                made.append(address)
-
-            def configuration(self, cid):
-                return TestJoinOverVpn.WG
-
-            def delete(self, cid):
-                gone.append(cid)
-        h = f.hosts["nashi"]
-        with mock.patch.object(wgeasy, "WgEasy", Api):
-            text = joinmod.make(f, f.hosts["gate"], "pw", "10.9.0.0/16", h, api="http://x")
-            self.assertEqual(joinmod.make(f, f.hosts["gate"], "pw", "10.9.0.0/16", h, api="http://x"), text)
-            self.assertEqual(made, ["join-nashi"])                         # once
+        gate, h = f.hosts["gate"], f.hosts["nashi"]
+        peers = wgplain.Peers(f, gate)
+        peers.set_address(peers.create("taken")["id"], "10.9.2.2")
+        with mock.patch.object(wgplain, "push_all", return_value=[]) as push:
+            text = joinmod.make(f, gate, "10.9.0.0/16", h)
+            self.assertEqual(joinmod.make(f, gate, "10.9.0.0/16", h), text)
+            push.assert_called_once()
             # where the network has a group that reaches nothing, it is in that one (16 Dec 2026: in none, it reached everything)
-            made.clear()
-            os.remove(joinmod.path(f, h))
-            gate = f.hosts["gate"]
+            joinmod.drop(f, gate, h)
             gate.module_settings = dict(gate.module_settings or {}, **{"vpn-server": {"groups": {
                 "devices": {"subnet": "10.9.3.0/24", "reach": ["all"]}, "open": {"subnet": "10.9.4.0/24"},
                 "pentest": {"subnet": "10.9.2.0/24", "reach": [], "peers": False, "internet": False}}}})
-            joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
-            self.assertEqual(made, ["join-nashi"])                         # no control node: a controller applies it, which a closed group does not answer
-            made.clear()
-            os.remove(joinmod.path(f, h))
+            joinmod.make(f, gate, "10.9.0.0/16", h)
+            self.assertEqual(joinmod.joined_at(f, h), "10.8.0.2")   # with no control node a controller applies it
+            joinmod.drop(f, gate, h)
             f.hosts["nashi"].modules = list(h.modules or []) + ["control"]
-            joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
-            self.assertEqual(made, ["join-nashi", "10.9.2.3"])
+            joinmod.make(f, gate, "10.9.0.0/16", h)
+            self.assertEqual(joinmod.joined_at(f, h), "10.9.2.3")
             # neither a group that reaches nothing nor kiwi-join (a computer the control node does not know: made here as ever),
             # nor one with the Internet through the master (a new network's pentest: the key used the master as its exit):
             # in no group, and said once
             for pentest in ({"subnet": "10.9.2.0/24", "reach": [], "peers": False}, None):
-                made.clear()
-                os.remove(joinmod.path(f, h))
+                joinmod.drop(f, gate, h)
                 gate.module_settings["vpn-server"]["groups"].pop("pentest", None)
                 if pentest:
                     gate.module_settings["vpn-server"]["groups"]["pentest"] = pentest
                 self.assertEqual(joinmod.closed_group(gate.module_settings["vpn-server"]["groups"]), "")
                 with mock.patch.object(util, "warn") as warned:
-                    joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
-                self.assertEqual(made, ["join-nashi"])
+                    joinmod.make(f, gate, "10.9.0.0/16", h)
+                self.assertEqual(joinmod.joined_at(f, h), "10.8.0.2")
                 self.assertEqual([c.args[0] for c in warned.call_args_list], [
                     "nashi: its one-time VPN key is in no VPN group and reaches everything on the VPN until the machine is set up; "
                     "the control page's Install media puts it into a group",
@@ -9531,18 +9514,16 @@ class TestJoinOverVpn(Base):
                     "nashi: its one-time VPN key's address comes from this computer's copy of the network, which may be older than "
                     "the control node's: an address in use there may be given again. The control page's Install media makes it there"])
             # the phones' one-time keys' group: in that one, also beside a pentest with the Internet
-            made.clear()
-            os.remove(joinmod.path(f, h))
+            joinmod.drop(f, gate, h)
             gate.module_settings["vpn-server"]["groups"]["pentest"] = {"subnet": "10.9.2.0/24", "reach": [], "peers": False}
             gate.module_settings["vpn-server"]["groups"]["kiwi-join"] = {"subnet": "10.9.5.0/24", "reach": ["control.nashi"],
                                                                           "peers": False, "internet": False}
             with mock.patch.object(util, "warn") as warned, mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "nashi"}):
-                joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
+                joinmod.make(f, gate, "10.9.0.0/16", h)
             self.assertEqual(warned.call_args_list, [])                     # on the control node: its data is the truth
-            self.assertEqual(made, ["join-nashi", "10.9.5.2"])
-            self.assertEqual(joinmod.joined_at(f, h), "10.9.0.77")
-            joinmod.drop(f, f.hosts["gate"], "pw", h, api="http://x")
-        self.assertEqual(gone, ["c1"])
+            self.assertEqual(joinmod.joined_at(f, h), "10.9.5.2")
+            joinmod.drop(f, gate, h)
+        self.assertIsNone(wgplain.Peers(f, gate).client("join-nashi"))
         self.assertEqual(joinmod.joined_at(f, h), "")
         self.assertFalse(joinmod.on_its_own(h, "10.8.0.31", answers=lambda a, p: False))
         self.assertTrue(joinmod.on_its_own(h, "10.8.0.31", answers=lambda a, p: a == "10.8.0.31"))
@@ -9551,9 +9532,9 @@ class TestJoinOverVpn(Base):
         """Two masters in use: the one-time key is on both, with the same WireGuard key and address, as a phone's one-time key
         and every machine's own (one-address.md). The masters' link carries a /32 only between peers both have (two-masters.md):
         with the key on the first master alone, a control node behind the second reached nothing (lab, 26 Dec 2026). It goes
-        off both. A master on wg-easy gets it the same way, through its API and the key given."""
+        off both."""
         from kiwiserver import wgplain
-        plain = lambda **vs: self.master(**{"vpn-server": dict({"wg_host": "vpn.example.org", "wg_password": "w", "wg_easy": False}, **vs)})  # noqa: E731
+        plain = lambda **vs: self.master(**{"vpn-server": dict({"wg_host": "vpn.example.org"}, **vs)})  # noqa: E731
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": plain()},
             "gate-b": {"role": "master", "target": "debian", "master": plain(wg_host="vpn-b.example.org")},
@@ -9566,13 +9547,13 @@ class TestJoinOverVpn(Base):
         h, pushed = fleet.hosts["nashi"], []
         peers = lambda m: {c["name"]: c for c in wgplain.Peers(fleet, fleet.hosts[m]).state["clients"].values()}  # noqa: E731
         with mock.patch.object(wgplain, "push_all", lambda fl, m, ssh=None, **kw: pushed.append(m.name) or []):
-            text = joinmod.make(fleet, fleet.hosts["gate"], "w", "10.8.0.0/16", h)
+            text = joinmod.make(fleet, fleet.hosts["gate"], "10.8.0.0/16", h)
             a, b = peers("gate")["join-nashi"], peers("gate-b")["join-nashi"]
             self.assertEqual(a["address"], joinmod.address(text))
             self.assertEqual((b["address"], b["publicKey"]), (a["address"], a["publicKey"]))
-            self.assertEqual(wgeasy.public_key(wgeasy.private_key(text)), b["publicKey"])
+            self.assertEqual(wgconf.public_key(wgconf.private_key(text)), b["publicKey"])
             self.assertEqual(pushed, ["gate", "gate-b"])
-            joinmod.drop(fleet, fleet.hosts["gate"], "w", h)
+            joinmod.drop(fleet, fleet.hosts["gate"], h)
         self.assertNotIn("join-nashi", peers("gate"))
         self.assertNotIn("join-nashi", peers("gate-b"))
         self.assertEqual(pushed, ["gate", "gate-b", "gate", "gate-b"])
@@ -9582,51 +9563,10 @@ class TestJoinOverVpn(Base):
         self.assertTrue(joinmod.OFF.startswith("systemctl disable wg-quick@kiwi-join.service >/dev/null 2>&1 && rm -f "
                                                "/etc/wireguard/kiwi-join.conf && "))
         self.assertNotIn("|| true", joinmod.OFF)
-        # a second master on wg-easy: the peer through its API at the same address, then the key the first one made
-        calls = []
-
-        class Api:
-            def __init__(self, url, pw):
-                calls.append(("login", pw))
-
-            def login(self):
-                return self
-
-            def client(self, name):
-                return None
-
-            def clients(self):
-                return [{"id": "c1", "name": "fig", "address": "10.8.0.5"}]
-
-            def create(self, name):
-                calls.append(("create", name))
-                return {"id": "c9", "name": name, "address": "10.8.0.99"}
-
-            def set_address(self, cid, address):
-                calls.append(("address", address))
-
-        class Tunnel:
-            def __init__(self, tgt, port):
-                pass
-
-            def __enter__(self):
-                return "http://127.0.0.1:1"
-
-            def __exit__(self, *a):
-                return False
-        fleet.hosts["gate-b"].module_settings["vpn-server"]["wg_easy"] = True
-        with mock.patch.object(wgeasy, "WgEasy", Api), mock.patch.object(remote, "Tunnel", Tunnel), \
-                mock.patch.object(remote, "reach", lambda m, ssh=None: "core@" + m.name), \
-                mock.patch.object(cli.backupmod, "give_key", lambda m, tgt, name, private, public: calls.append(("key", tgt, name, public))), \
-                mock.patch.object(cli.backupmod, "keys_pending", lambda m, tgt, listed, own=None: calls.append(("held", tgt)) or {"c1": ("p", "q")}), \
-                mock.patch.object(cli.backupmod, "give_back", lambda m, tgt, keys: calls.append(("back", tgt, keys))):
-            joinmod._also(fleet, fleet.hosts["gate-b"], h, "10.8.0.77", wgeasy.private_key(text))
-            # wg-easy writes keys given there over with a change through its API: they are given back right after it
-            self.assertEqual(calls, [("login", "w"), ("held", "core@gate-b"), ("create", "join-nashi"), ("address", "10.8.0.77"),
-                                     ("back", "core@gate-b", {"c1": ("p", "q")}), ("key", "core@gate-b", "join-nashi", b["publicKey"])])
-            # an address another peer has there already is not given twice: refused there, and said by make (_also_all)
-            with self.assertRaisesRegex(KiwiError, "gate-b has fig at 10.8.0.5 already"):
-                joinmod._also(fleet, fleet.hosts["gate-b"], h, "10.8.0.5", wgeasy.private_key(text))
+        other = wgplain.Peers(fleet, fleet.hosts["gate-b"])
+        other.set_address(other.create("phone")["id"], "10.8.0.5")
+        with self.assertRaisesRegex(KiwiError, "has phone at 10.8.0.5 already"):
+            joinmod._also(fleet, fleet.hosts["gate-b"], h, "10.8.0.5", wgconf.private_key(text))
 
     def test_a_key_made_on_a_computer_says_its_copy_may_be_older(self):
         """A one-time VPN key made on a computer and not on the control node says that its address comes from this copy: also
@@ -9643,7 +9583,7 @@ class TestJoinOverVpn(Base):
             with mock.patch.object(joinmod, "_groups", lambda m: {"devices": {"subnet": "10.9.3.0/24"}}), \
                     mock.patch.object(joinmod, "_peer", lambda *a, **k: TestJoinOverVpn.WG), \
                     mock.patch.object(joinmod, "_also_all", lambda *a, **k: None), mock.patch.object(util, "warn") as warned:
-                joinmod.make_desk(f, f.hosts["gate"], "pw", "kiosk", "10.9.0.5")
+                joinmod.make_desk(f, f.hosts["gate"], "kiosk", "10.9.0.5")
         self.assertEqual([c.args[0] for c in warned.call_args_list], [joinmod.STALE % "kiosk"])
 
     def test_a_job_followed_from_the_command_line_says_why_it_waits(self):
@@ -9670,7 +9610,7 @@ class TestJoinOverVpn(Base):
         one's). A master that is not reached keeps it until its next apply or update: said, noted with its key as a removed
         machine's is, and never said to be off (an outside review, 26 Dec 2026)."""
         from kiwiserver import wgplain
-        plain = lambda **vs: self.master(**{"vpn-server": dict({"wg_host": "vpn.example.org", "wg_password": "w", "wg_easy": False}, **vs)})  # noqa: E731
+        plain = lambda **vs: self.master(**{"vpn-server": dict({"wg_host": "vpn.example.org"}, **vs)})  # noqa: E731
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": plain()},
             "gate-b": {"role": "master", "target": "debian", "master": plain(wg_host="vpn-b.example.org")},
@@ -9679,18 +9619,18 @@ class TestJoinOverVpn(Base):
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
         for n in ("gate", "gate-b"):
             cli.rolesmod.resolve_settings(roles["master"], fleet.hosts[n], ms)
-        h, gate, gate_b = fleet.hosts["nashi"], fleet.hosts["gate"], fleet.hosts["gate-b"]
+        h, gate = fleet.hosts["nashi"], fleet.hosts["gate"]
         peers = lambda m: wgplain.Peers(fleet, fleet.hosts[m])  # noqa: E731
         # gate-b has a phone at the address gate would give next
         with mock.patch.object(wgplain, "push_all", lambda fl, m, ssh=None, **kw: []):
             first = peers("gate").create("fig")
             pb = peers("gate-b")
             masters = [cli.master_address(fleet, m) for m in fleet.masters()]
-            pb.set_address(pb.create("annas-pixel")["id"], wgeasy.next_address("10.8.0.0/24", [c.get("address") for c in peers("gate").clients()] + masters))
+            pb.set_address(pb.create("annas-pixel")["id"], wgconf.next_address("10.8.0.0/24", [c.get("address") for c in peers("gate").clients()] + masters))
             taken = pb.client("annas-pixel")["address"]
             with mock.patch.object(joinmod, "its_group", lambda groups: "10.8.0.0/24"), \
                     mock.patch.object(joinmod.machineagent, "control_host", lambda fl: gate):
-                text = joinmod.make(fleet, gate, "w", "10.8.0.0/16", h)
+                text = joinmod.make(fleet, gate, "10.8.0.0/16", h)
         self.assertNotIn(joinmod.address(text), (taken.split("/")[0], first["address"].split("/")[0]))
         self.assertNotIn(joinmod.address(text), masters)            # nor a master's own
         self.assertEqual(peers("gate-b").client("join-nashi")["address"].split("/")[0], joinmod.address(text))
@@ -9699,7 +9639,7 @@ class TestJoinOverVpn(Base):
         with mock.patch.object(wgplain, "push_all", lambda fl, m, ssh=None, **kw: pushes.append((m.name, ssh)) or
                                (["gate-b"] if m.name == "gate-b" else [])), \
                 mock.patch.object(util, "say", lambda m: said.append(m)), mock.patch.object(util, "warn", lambda m: said.append(m)):
-            late = joinmod.drop(fleet, gate, "w", h, ssh="core@203.0.113.7")
+            late = joinmod.drop(fleet, gate, h, ssh="core@203.0.113.7")
         self.assertEqual(pushes, [("gate", "core@203.0.113.7"), ("gate-b", None)])
         self.assertEqual(late, ["gate-b"])
         self.assertEqual(said, ["nashi: its one-time VPN key is still on gate-b; it is on the VPN with its own VPN address"])
@@ -9707,16 +9647,9 @@ class TestJoinOverVpn(Base):
         self.assertEqual(sorted((cli.fleet_state(fleet).get("vpn_off") or {}).get("gate-b") or {}), ["join-nashi"])
         self.assertNotIn("gate", cli.fleet_state(fleet).get("vpn_off") or {})
         self.assertFalse(os.path.exists(joinmod.path(fleet, h)))           # (its private key: the record keeps the public one)
-        # a wg-easy master that does not answer: the others are still done, and it is noted the same way
-        gate_b.module_settings["vpn-server"]["wg_easy"] = True
-        util.write_text(joinmod.path(fleet, h), text, 0o600)
-
-        def gone(tgt, port):
-            raise KiwiError("no route to host")
-        with mock.patch.object(wgplain, "push_all", lambda fl, m, ssh=None, **kw: []), mock.patch.object(remote, "Tunnel", gone), \
-                mock.patch.object(remote, "reach", lambda m, ssh=None: "core@" + m.name), \
-                mock.patch.object(util, "say", lambda m: said.append(m)), mock.patch.object(util, "warn", lambda m: said.append(m)):
-            self.assertEqual(joinmod.drop(fleet, gate, "w", h), ["gate-b"])
+        peers("gate-b").create("join-nashi")
+        with mock.patch.object(wgplain, "push_all", side_effect=KiwiError("no route to host")), mock.patch.object(util, "warn", said.append):
+            self.assertEqual(joinmod.drop(fleet, gate, h), ["gate-b"])
         self.assertIn("gate-b does not answer: it accepts the one-time VPN key of nashi until its next apply, which takes it out "
                       "(no route to host)", said)
 
@@ -9779,54 +9712,35 @@ class TestJoinOverVpn(Base):
     def test_a_desktop_at_a_place_without_a_machine_of_the_network(self):
         """Its media carry a one-time way to the control node only, in the desktop's own VPN group (17 Dec 2026)."""
         f = self.site_fleet()
-        gate, made = f.hosts["gate"], []
+        gate = f.hosts["gate"]
         gate.module_settings = dict(gate.module_settings or {}, **{"vpn-server": {"groups": {
             "guests": {"subnet": "10.9.1.0/24", "reach": ["nodes"]}, "devices": {"subnet": "10.9.3.0/24", "reach": ["all"]}}}})
 
-        class Api:
-            def __init__(self, url, pw):
-                pass
-
-            def login(self):
-                return self
-
-            def client(self, name):
-                return None
-
-            def create(self, name):
-                made.append(name)
-                return {"id": "c1", "name": name}
-
-            def clients(self):
-                return [{"address": "10.9.1.2"}, {"address": "10.9.1.3"}]
-
-            def set_address(self, cid, address):
-                made.append(address)
-
-            def configuration(self, cid):
-                return TestJoinOverVpn.WG
-        with mock.patch.object(wgeasy, "WgEasy", Api):
+        peers = wgplain.Peers(f, gate)
+        for name, address in (("other", "10.9.1.2"), ("annas-laptop", "10.9.1.3")):
+            peers.set_address(peers.create(name)["id"], address)
+        with mock.patch.object(wgplain, "push_all", return_value=[]) as push:
             with self.assertRaisesRegex(KiwiError, "no place on the VPN"):
-                joinmod.make_desk(f, gate, "pw", "annas-laptop", "10.9.0.5", api="http://x")
+                joinmod.make_desk(f, gate, "annas-laptop", "10.9.0.5")
             write(f.resolve_path("secrets/devices/annas-laptop.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.9.1.3/24\n")
             with self.assertRaisesRegex(KiwiError, "control node has no VPN address"):
-                joinmod.make_desk(f, gate, "pw", "annas-laptop", "", api="http://x")
-            text = joinmod.make_desk(f, gate, "pw", "annas-laptop", "10.9.0.5", api="http://x")
-            self.assertEqual(joinmod.make_desk(f, gate, "pw", "annas-laptop", "10.9.0.5", api="http://x"), text)
+                joinmod.make_desk(f, gate, "annas-laptop", "")
+            text = joinmod.make_desk(f, gate, "annas-laptop", "10.9.0.5")
+            self.assertEqual(joinmod.make_desk(f, gate, "annas-laptop", "10.9.0.5"), text)
             self.assertAlmostEqual(joinmod.desk_made(util.read_text(f.resolve_path("secrets/join/annas-laptop.desktop.conf"))), time.time(), delta=60)
             # in no group the key would open everything: refused
             write(f.resolve_path("secrets/devices/loose.conf"), "[Interface]\nAddress = 10.9.0.9/24\n")
             with self.assertRaisesRegex(KiwiError, "in no VPN group"):
-                joinmod.make_desk(f, gate, "pw", "loose", "10.9.0.5", api="http://x")
-            self.assertEqual(len(made), 2)
+                joinmod.make_desk(f, gate, "loose", "10.9.0.5")
+            push.assert_called_once()
+            self.assertEqual(wgplain.Peers(f, gate).client("join-annas-laptop")["address"], "10.9.1.4")
             # one that an attempt before left at the master's own choice of address is put into its group
-            with mock.patch.object(Api, "client", lambda self, name: {"id": "c1", "name": name, "address": "10.9.0.44"}):
-                write(f.resolve_path("secrets/devices/half.conf"), "[Interface]\nAddress = 10.9.1.7/24\n")
-                joinmod.make_desk(f, gate, "pw", "half", "10.9.0.5", api="http://x")
-            self.assertEqual(made.pop(), "10.9.1.4")
-        self.assertEqual(made, ["join-annas-laptop", "10.9.1.4"])                   # once, and in its group
+            wgplain.Peers(f, gate).create("join-half")
+            write(f.resolve_path("secrets/devices/half.conf"), "[Interface]\nAddress = 10.9.1.7/24\n")
+            joinmod.make_desk(f, gate, "half", "10.9.0.5")
+            self.assertEqual(wgplain.Peers(f, gate).client("join-half")["address"], "10.9.1.5")
         self.assertIn("\nallowed-ips=10.9.0.5/32;\n", text)                         # the control node, nothing else
-        self.assertIn("\naddress1=10.9.0.77/32\nnever-default=true\n", text)
+        self.assertIn("\naddress1=10.9.1.4/32\nnever-default=true\n", text)
         self.assertNotIn("0.0.0.0", text)
         self.assertTrue(os.path.isfile(f.resolve_path("secrets/join/annas-laptop.desktop.conf")))
 
@@ -9870,7 +9784,7 @@ class TestJoinOverVpn(Base):
         with mock.patch.object(joinmod, "on_its_own", lambda host, ip, answers=None: True), \
                 mock.patch.object(remote, "KNOWN_HOSTS", known), \
                 mock.patch.object(remote, "run", lambda tgt, script, data=None: ran.append((tgt, script)) or b""), \
-                mock.patch.object(joinmod, "drop", lambda *a, **k: dropped.append(a[3].name)):
+                mock.patch.object(joinmod, "drop", lambda *a, **k: dropped.append(a[2].name)):
             cli._drop_join(fleet, roles, ms, h, "core@10.9.0.77")
         with open(known) as f:
             self.assertEqual({ln.split()[0] for ln in f if ln.strip()}, {joinmod.joined_at(fleet, h), h.hostname, "10.8.0.31"})
@@ -9918,7 +9832,7 @@ ks_main() {
                                env=dict(os.environ, PATH=self.tmp + ":" + os.environ["PATH"]))
             self.assertEqual((r.returncode, r.stderr), (0, ""))
             self.assertIn("applied", r.stdout)                       # nothing to remove must not end the role
-            self.assertNotRegex(r.stdout, r"rtcwake|systemctl (?:\S*start|enable .*--now|suspend)")
+            self.assertNotRegex(r.stdout, r"rtcwake|systemctl (?:suspend|start \S*\.service)")
             return r.stdout, rolesmod.data_print_of(role), cli._system_print(role)
 
         for folder in (True, False):
@@ -9926,6 +9840,7 @@ ks_main() {
             self.assertEqual(off, "applied\n")
             on, changed, whole = apply({"from": "23:12", "until": "06:00"}, folder)
             self.assertIn("enable -q kiwi-asleep.timer", on)
+            self.assertIn("systemctl start kiwi-asleep.timer", on)
             self.assertIn("OnCalendar=*-*-* 23:12:00", util.read_text(timer))
             self.assertIn("ExecStart=" + script, util.read_text(service))
             self.assertTrue(os.access(script, os.X_OK))
@@ -9937,7 +9852,8 @@ ks_main() {
             self.assertNotIn("systemctl stop", same)
             self.assertNotIn("daemon-reload", same)
             said, moved, again = apply({"from": "23:12", "until": "07:00"}, folder)
-            self.assertLess(said.index("stop kiwi-asleep.timer"), said.index("daemon-reload"))
+            order = [said.index(x) for x in ("stop kiwi-asleep.timer", "disable -q kiwi-asleep.timer", "daemon-reload")]
+            self.assertEqual(order, sorted(order))           # (or systemd starts it at once: image-timer-systemd.sh)
             os.unlink(active)
             self.assertNotEqual(changed, moved)
             self.assertNotEqual(whole, again)
@@ -9970,7 +9886,8 @@ ks_main() {
             os.remove(log)
         for name, body in (("rtcwake", 'echo "$@" > %s' % log), ("logger", "true"),
                            # SubState as systemd says it: a finished one-shot (kiwi-role) is "exited", a running one "start"
-                           ("systemctl", '[ "$5" = "%s.service" ] && echo start || echo exited' % busy),
+                           ("systemctl", 'if [ "$1" = list-units ]; then %s; exit; fi; [ "$5" = "%s.service" ] && echo start || echo exited'
+                            % ("echo kiwi-apply-1a2b.service loaded active running" if busy == "apply" else ":", busy)),
                            ("pgrep", "exit 0" if busy == "restic" else "exit 1"), ("podman", "exit 1"), ("docker", "exit 1")):
             write(os.path.join(bin_, name), "#!/bin/sh\n%s\n" % body)
             os.chmod(os.path.join(bin_, name), 0o755)
@@ -9992,6 +9909,7 @@ ks_main() {
         self.assertIsNone(self.run_script(hm(5), hm(10)))               # outside its window: awake
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="restic"))   # a backup runs: not now
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="kiwi-role"))
+        self.assertIsNone(self.run_script(hm(-5), hm(5), busy="apply"))         # an apply over SSH (remote.run_apart)
 
     def test_a_machine_off_on_demand_that_waits_for_its_password_says_so(self):
         """lemonaide (24 Dec 2026): switched on, its boot system waited for the LUKS password, and the apps said Suspended:
@@ -10223,6 +10141,27 @@ class TestWake(Base):
         rows = {h["name"]: h for h in json.loads(out)["hosts"]}
         self.assertEqual((rows["fig"]["wake"]["can"], rows["fig"]["wake"]["why"]), (False, "wifi"))
         self.assertEqual((rows["papaya"]["wake"]["can"], rows["papaya"]["wake"]["go"]), (False, "base:LAN"))
+
+    def test_power_on_for_several_goes_on_past_one_that_cannot(self):
+        """Backlog 459: at once; one that cannot be woken or did not come up stops no other, and Unlock it too goes one by one."""
+        from kiwiserver import wake
+        a, b, c = [mock.Mock() for _ in range(3)]
+        for h, n, wol in ((a, "fig", True), (b, "plum", True), (c, "sloe", False)):
+            h.name, h.cfg = n, {"network": {"wol": wol}}
+        unlocked, how = [], []
+
+        def one(fleet, host, via=None, before=None):
+            if host.name == "sloe":
+                raise util.KiwiError("sloe: not woken: Wake-on-LAN is off")
+            before()
+            if host.name == "plum":
+                raise util.KiwiError("plum: did not come up within 5 minutes: x")
+            return "on"
+        with mock.patch.object(wake, "known", lambda f: {}):
+            failed = wake.power_on_all(None, [a, b, c], before=lambda h: unlocked.append(h.name), one=one, said=lambda h, g: how.append((h.name, g)))
+            self.assertEqual((failed, sorted(unlocked), how), (["plum"], ["fig", "plum"], [("fig", "on")]))
+            with self.assertRaises(util.KiwiError):         # none can be woken: that is no "done"
+                wake.power_on_all(None, [c], one=one)
 
     def test_power_on_sends_nothing_into_nothing_and_waits_until_it_answers(self):
         """Backlog 459: no packet where it cannot wake; none to one that answers already; after the packet it waits for the
@@ -10536,8 +10475,7 @@ class TestStandby(Base):
         self.assertIn("tor", gate.modules)
         self.assertEqual(b.module_settings["dns"]["pihole_password"], gate.module_settings["dns"]["pihole_password"])
         self.assertEqual(b.module_settings["vpn-server"]["wg_host"], gate.module_settings["vpn-server"]["wg_host"])
-        self.assertEqual(backup._wireguard_copy(b), backup._wireguard_copy(gate))     # the master's identity
-        self.assertFalse(backup.keep_wireguard(b, None, runner=lambda *a, **k: self.fail("a standby's peers are not kept")))
+        self.assertEqual(wgplain.owner(b), gate.name)
         self.assertTrue(cli.has_master(f, self.roles))
 
     def test_list_says_it_is_a_standby(self):
@@ -10893,7 +10831,7 @@ class TestForm(Base):
     FLEET = {"defaults": {"domain": "home", "timezone": "Europe/Berlin", "updates": {"time": "03:30"},
                           "admin": {"user": "core", "password": "the-defaults-s3cr3t"}},
              "hosts": {"gate": {"role": "master", "target": "debian", "master": {
-                           "modules": ["vpn-server", "dns"], "vpn-server": {"wg_host": "vpn.example.org", "wg_password": "wg-s3cr3t"}}},
+                           "modules": ["vpn-server", "dns"], "vpn-server": {"wg_host": "vpn.example.org"}, "dns": {"pihole_password": "dns-s3cr3t"}}},
                        "papaya": {"role": "node", "node": {"preset": "cloud"}, "network": {"dhcp": False, "address": "192.168.1.30/24"}}}}
 
     def schema(self):
@@ -11097,7 +11035,7 @@ class TestForm(Base):
         # a secret's value is in none of it, only that there is one
         for host in ("gate", "papaya", None):
             self.assertNotIn("s3cr3t", repr(self.groups(data, host)))
-        pw = self.field(self.groups(data, "gate"), "master.vpn-server.wg_password")
+        pw = self.field(self.groups(data, "gate"), "master.dns.pihole_password")
         self.assertEqual((pw["secret"], pw["set"], pw["value"]), (True, True, None))
         inherited = self.field(found, "admin.password")
         self.assertEqual((inherited["set"], inherited["inherited_set"], inherited["inherited"]), (False, True, None))
@@ -11144,8 +11082,8 @@ class TestForm(Base):
         self.assertTrue(wrong["admin.ssh_port"].startswith("SSH port: "))
         # a secret: empty keeps it, None removes one that is set
         gate = self.groups(data, "gate")
-        self.assertEqual(formmod.changes(gate, {"master.vpn-server.wg_password": ""})[0], {})
-        self.assertEqual(formmod.changes(gate, {"master.vpn-server.wg_password": None})[0], {("master", "vpn-server", "wg_password"): None})
+        self.assertEqual(formmod.changes(gate, {"master.dns.pihole_password": ""})[0], {})
+        self.assertEqual(formmod.changes(gate, {"master.dns.pihole_password": None})[0], {("master", "dns", "pihole_password"): None})
         self.assertEqual(formmod.changes(found, {"admin.password": None})[0], {})
         # parts: one more is the preset's list and it; the preset's list again is no list of its own
         on = shown["node.modules"]
@@ -11264,166 +11202,6 @@ class TestBackup(Base):
             return r
         with self.assertRaisesRegex(KiwiError, "No route to host"):
             backup.store_remote(b"x", "core@m1.home", "fleet-x.tar.enc", runner=failing)
-
-
-class FakeWgEasy:
-    """The weejewel wg-easy API, as much of it as enroll uses: a session
-    cookie for the password, clients as JSON, an address change, the client
-    config as text. In-process, on a loopback port, no network.
-
-    With `state_dir`: as wg-easy 7 keeps its state. Its clients (in memory) have real keys, and every change
-    through the API writes wg0.json and wg0.conf in that folder from memory and syncs the interface (`live`:
-    its peers' public keys), as its saveConfig does. What is written to the files meanwhile is not read back
-    until it starts again (`start`)."""
-
-    def __init__(self, password="w", state_dir=None):
-        self.password = password
-        self.clients = []
-        self.calls = []
-        self.state_dir = state_dir
-        self.server_keys = self.keypair() if state_dir else None
-        fake = self
-
-        class H(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *_a):
-                pass
-
-            def _body(self):
-                n = int(self.headers.get("Content-Length") or 0)
-                return json.loads(self.rfile.read(n) or b"null") if n else None
-
-            def _send(self, code, payload=b"", ctype="application/json", cookie=None):
-                self.send_response(code)
-                self.send_header("Content-Type", ctype)
-                if cookie:
-                    self.send_header("Set-Cookie", cookie)
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-            def _authed(self):
-                return "connect.sid=ok" in (self.headers.get("Cookie") or "")
-
-            def do_POST(self):
-                body = self._body()
-                fake.calls.append(("POST", self.path, body))
-                if self.path == "/api/session":
-                    if (body or {}).get("password") != fake.password:
-                        return self._send(401, b'{"error":"Incorrect password"}')
-                    return self._send(200, b'{"success":true}', cookie="connect.sid=ok; Path=/; HttpOnly")
-                if not self._authed():
-                    return self._send(401, b'{"error":"Not Logged In"}')
-                if self.path == "/api/wireguard/client":
-                    n = len(fake.clients) + 2
-                    fake.clients.append({"id": "id-%d" % n, "name": body["name"], "address": "10.8.0.%d" % n,
-                                         "enabled": True, "publicKey": "PUB-%d" % n})
-                    if fake.state_dir:
-                        private, public = fake.keypair()
-                        fake.clients[-1].update(privateKey=private, publicKey=public, preSharedKey=fake.keypair()[0])
-                        fake.save()
-                    return self._send(200, b'{"success":true}')
-                self._send(404, b'{"error":"no such route"}')
-
-            def do_GET(self):
-                fake.calls.append(("GET", self.path, None))
-                if not self._authed():
-                    return self._send(401, b'{"error":"Not Logged In"}')
-                if self.path == "/api/wireguard/client":
-                    return self._send(200, json.dumps([{k: v for k, v in c.items() if k not in ("privateKey", "preSharedKey")}
-                                                       for c in fake.clients]).encode())
-                m = re.match(r"^/api/wireguard/client/([^/]+)/configuration$", self.path)
-                c = fake.by_id(m.group(1)) if m else None
-                if c is None:
-                    return self._send(404, b'{"error":"no such route"}')
-                text = ("[Interface]\nPrivateKey = PRIV-%s\nAddress = %s/24\nDNS = 10.8.0.1\n\n[Peer]\n"
-                        "PublicKey = SERVERPUB\nPresharedKey = PSK\nAllowedIPs = 0.0.0.0/0, ::/0\n"
-                        "PersistentKeepalive = 25\nEndpoint = vpn.example.org:51820\n") % (c["id"], c["address"])
-                if fake.state_dir:          # its getClientConfiguration: the keys it holds in memory
-                    text = text.replace("PRIV-%s" % c["id"], c["privateKey"]).replace("SERVERPUB", fake.server_keys[1]) \
-                        .replace("= PSK", "= " + c["preSharedKey"])
-                self._send(200, text.encode(), ctype="text/plain")
-
-            def do_PUT(self):
-                body = self._body()
-                fake.calls.append(("PUT", self.path, body))
-                if not self._authed():
-                    return self._send(401, b'{"error":"Not Logged In"}')
-                m = re.match(r"^/api/wireguard/client/([^/]+)/address$", self.path)
-                c = fake.by_id(m.group(1)) if m else None
-                if c is None:
-                    return self._send(404, b'{"error":"no such route"}')
-                c["address"] = body["address"]
-                if fake.state_dir:
-                    fake.save()
-                self._send(200, b'{"success":true}')
-
-            def do_DELETE(self):
-                fake.calls.append(("DELETE", self.path, None))
-                if not self._authed():
-                    return self._send(401, b'{"error":"Not Logged In"}')
-                m = re.match(r"^/api/wireguard/client/([^/]+)$", self.path)
-                c = fake.by_id(m.group(1)) if m else None
-                if c is None:
-                    return self._send(404, b'{"error":"no such route"}')
-                fake.clients.remove(c)
-                if fake.state_dir:
-                    fake.save()
-                self._send(200, b'{"success":true}')
-
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-
-    def by_id(self, cid):
-        for c in self.clients:
-            if c["id"] == cid:
-                return c
-        return None
-
-    def client_id(self, name):
-        return next(c["id"] for c in self.clients if c["name"] == name)
-
-    @staticmethod
-    def keypair():
-        import base64
-        private = base64.b64encode(os.urandom(32)).decode()
-        return private, wgeasy.public_key(private)
-
-    def save(self):
-        """wg-easy 7's saveConfig: wg0.json and wg0.conf from what it holds in memory, then wg syncconf."""
-        state = {"server": {"privateKey": self.server_keys[0], "publicKey": self.server_keys[1], "address": "10.8.0.1"},
-                 "clients": {c["id"]: {k: v for k, v in c.items() if k != "id"} for c in self.clients}}
-        conf = "\n# Server\n[Interface]\nPrivateKey = %s\nAddress = 10.8.0.1/24\nListenPort = 51820\n" % self.server_keys[0]
-        for c in self.clients:
-            if c.get("enabled", True):
-                conf += "\n\n# Client: %s (%s)\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s/32" % (
-                    c["name"], c["id"], c["publicKey"], c["preSharedKey"], c["address"])
-        write(os.path.join(self.state_dir, "wg0.json"), json.dumps(state, indent=2))
-        write(os.path.join(self.state_dir, "wg0.conf"), conf)
-        self.sync()
-
-    def sync(self):
-        """wg syncconf wg0 <(wg-quick strip wg0): the interface's peers as wg0.conf has them."""
-        with open(os.path.join(self.state_dir, "wg0.conf")) as fh:
-            keys = re.findall(r"(?m)^PublicKey = (\S+)$", fh.read())
-        write(os.path.join(self.state_dir, "live"), "\n".join(sorted(keys)) + "\n")
-
-    def live(self):
-        with open(os.path.join(self.state_dir, "live")) as fh:
-            return fh.read().split()
-
-    def start(self):
-        """Started again: it reads wg0.json into memory."""
-        with open(os.path.join(self.state_dir, "wg0.json")) as fh:
-            state = json.load(fh)
-        self.clients = [dict(c, id=cid) for cid, c in state["clients"].items()]
-        self.save()
-
-    def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(5)
 
 
 class TestPrune(Base):
@@ -12525,60 +12303,31 @@ class TestUnlock(Base):
 
 
 class TestKeepWireguard(Base):
-    STATE = b'{"server":{"privateKey":"K","publicKey":"P"},"clients":{}}'
-
     def host(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"m": {"role": "master", "master": self.master()}}})
         h = f.hosts["m"]
         rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
         return f, h
 
-    def run_with(self, out):
-        sent = []
-
-        def runner(argv, input=None, capture_output=True):
-            sent.append((argv[-1], input))
-            return subprocess.CompletedProcess(argv, 0, out, b"")
-        return sent, runner
-
-    def test_a_master_is_kept_and_only_when_it_changed(self):
+    def test_a_rebuilt_master_gets_the_same_key_and_peers(self):
         f, h = self.host()
-        self.assertTrue(backup.carries_wireguard(h))
-        _s, runner = self.run_with(self.STATE)
-        self.assertTrue(backup.keep_wireguard(h, "core@m", runner=runner))
+        peers = wgplain.Peers(f, h)
+        phone = peers.create("phone")
         path = f.resolve_path("secrets/wg-easy/m.json")
-        self.assertEqual(util.read_bytes(path), self.STATE)
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-        self.assertFalse(backup.keep_wireguard(h, "core@m", runner=runner))
-
-    def test_what_is_not_a_server_state_is_not_kept(self):
-        f, h = self.host()
-        for out in (b"", b"not json", b'{"server":{}}'):
-            _s, runner = self.run_with(out)
-            self.assertFalse(backup.keep_wireguard(h, "core@m", runner=runner))
-        self.assertFalse(os.path.exists(f.resolve_path("secrets/wg-easy/m.json")))
-
-    def test_it_goes_back_on_stdin_and_only_if_the_machine_has_none(self):
-        f, h = self.host()
-        write(f.resolve_path("secrets/wg-easy/m.json"), self.STATE.decode())
-        sent, runner = self.run_with(b"restored\n")
-        self.assertTrue(backup.put_back_wireguard(h, "core@m", runner=runner))
-        self.assertEqual(sent[0][1], self.STATE)
-        self.assertNotIn("privateKey", sent[0][0])
-        self.assertIn("echo present; exit 0", sent[0][0])
-        self.assertLess(sent[0][0].index("echo present"), sent[0][0].index("mv "))
-
-    def test_a_machine_that_has_its_own_stays_as_it_is(self):
-        f, h = self.host()
-        write(f.resolve_path("secrets/wg-easy/m.json"), self.STATE.decode())
-        _s, runner = self.run_with(b"present\n")
-        self.assertFalse(backup.put_back_wireguard(h, "core@m", runner=runner))
-
-    def test_no_copy_yet_is_nothing_to_do(self):
-        _f, h = self.host()
-        sent, runner = self.run_with(b"")
-        self.assertFalse(backup.put_back_wireguard(h, "core@m", runner=runner))
-        self.assertEqual(sent, [])
+        before = util.read_bytes(path)
+        conf = util.read_bytes(wgplain.conf_path(f, h.name))
+        files = dict((arc, p) for p, arc in backup.fleet_files(f))
+        self.assertEqual(util.read_bytes(files["secrets/wg-easy/m.json"]), before)
+        self.assertEqual(util.read_bytes(files["secrets/wg-easy/m.conf"]), conf)
+        os.remove(wgplain.conf_path(f, h.name))
+        f = config.Fleet.load(f.path)
+        cli.Renderer(f, self.roles, None, None, self.ms).scan()
+        self.assertEqual(util.read_bytes(path), before)
+        self.assertEqual(util.read_bytes(wgplain.conf_path(f, h.name)), conf)
+        self.assertIn(phone["publicKey"].encode(), conf)
+        self.prepare(f.hosts["m"])
+        self.assertEqual(f.hosts["m"].module_files["vpn-server/server_config"], conf)
+        self.assertEqual(wgplain.write_confs(f, f.hosts["m"]), [])
 
 
 class TestClientAddress(Base):
@@ -12714,37 +12463,6 @@ class TestRemote(Base):
         with self.assertRaisesRegex(KiwiError, "ssh is not installed"):
             remote.run("core@a.kiwi", "true", runner=missing)
 
-    def test_tunnel_with_a_fake_ssh(self):
-        # Tunnel's local port is held by this test from the start (bound, not listening, SO_REUSEPORT) and the fake
-        # ssh binds it beside that socket: a port picked, let go and bound later could be taken meanwhile by a test
-        # beside this one (run-parallel.py's shards). Until the fake ssh listens, the port refuses as a free one does
-        socket_mod = __import__("socket")
-        held = socket_mod.socket()
-        self.addCleanup(held.close)
-        held.setsockopt(socket_mod.SOL_SOCKET, socket_mod.SO_REUSEPORT, 1)
-        held.bind(("127.0.0.1", 0))
-        local = held.getsockname()[1]
-        fakebin = os.path.join(self.tmp, "bin")
-        ssh = os.path.join(fakebin, "ssh")
-        write(ssh, "#!/usr/bin/env python3\n"
-                   "import socket, sys, time\n"
-                   "if 'denied@x' in sys.argv:\n"
-                   "    sys.stderr.write('core@x: Permission denied (publickey).\\n'); sys.exit(255)\n"
-                   "spec = sys.argv[sys.argv.index('-L') + 1]\n"
-                   "s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)\n"
-                   "s.bind(('127.0.0.1', int(spec.split(':')[0]))); s.listen(1)\n"
-                   "time.sleep(60)\n")
-        os.chmod(ssh, 0o755)
-        with mock.patch.dict(os.environ, {"PATH": fakebin + os.pathsep + os.environ.get("PATH", "")}), \
-                mock.patch.object(remote, "free_port", lambda: local):
-            with remote.Tunnel("core@x", 51821) as url:
-                self.assertEqual(url, "http://127.0.0.1:%d" % local)
-                c = socket_mod.create_connection(("127.0.0.1", local), timeout=2)
-                c.close()
-            with self.assertRaisesRegex(KiwiError, "tunnel to port 51821 failed: .*Permission denied"):
-                with remote.Tunnel("denied@x", 51821):
-                    pass
-
     def test_host_keys_live_with_the_fleet(self):
         calls = []
 
@@ -12777,33 +12495,35 @@ class TestRemote(Base):
 
     def test_a_device_gets_a_tunnel_size_that_fits_everywhere(self):
         have = "[Interface]\nPrivateKey = x\nAddress = 10.8.0.5/24\nMTU = 1376\n\n[Peer]\nPublicKey = y\n"
-        self.assertIn("\nMTU = 1280\n\n[Peer]", wgeasy.with_mtu(have, 1280))
-        self.assertNotIn("1376", wgeasy.with_mtu(have, 1280))
+        self.assertIn("\nMTU = 1280\n\n[Peer]", wgconf.with_mtu(have, 1280))
+        self.assertNotIn("1376", wgconf.with_mtu(have, 1280))
         for none in ("[Interface]\nPrivateKey = x\n\n[Peer]\nPublicKey = y\n", "[Interface]\nPrivateKey = x\n[Peer]\nPublicKey = y\n"):
-            out = wgeasy.with_mtu(none, 1280)
+            out = wgconf.with_mtu(none, 1280)
             self.assertEqual(out.count("MTU = 1280"), 1)
             self.assertLess(out.index("MTU"), out.index("[Peer]"))
         with self.assertRaises(KiwiError):
-            wgeasy.with_mtu("[Interface]\nPrivateKey = x\n", 1280)
+            wgconf.with_mtu("[Interface]\nPrivateKey = x\n", 1280)
 
     def test_next_address_and_split_tunnel(self):
-        self.assertEqual(wgeasy.next_address("10.8.2.0/24", []), "10.8.2.2")        # .1 is the server's
-        self.assertEqual(wgeasy.next_address("10.8.2.0/24", ["10.8.2.2/32", "10.8.2.3"]), "10.8.2.4")
-        self.assertEqual(wgeasy.next_address("10.8.2.0/24", ["10.8.2.2"], exclude=["10.8.2.3"]), "10.8.2.4")
+        self.assertEqual(wgconf.next_address("10.8.2.0/24", []), "10.8.2.2")        # .1 is the server's
+        self.assertEqual(wgconf.next_address("10.8.2.0/24", ["10.8.2.2/32", "10.8.2.3"]), "10.8.2.4")
+        self.assertEqual(wgconf.next_address("10.8.2.0/24", ["10.8.2.2"], exclude=["10.8.2.3"]), "10.8.2.4")
         with self.assertRaisesRegex(KiwiError, "no free address"):
-            wgeasy.next_address("10.8.2.0/30", ["10.8.2.2"])
+            wgconf.next_address("10.8.2.0/30", ["10.8.2.2"])
         conf = "[Interface]\nAddress = 10.8.3.2/24\n\n[Peer]\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = v:51820\n"
-        out = wgeasy.split_tunnel(conf, "10.8.0.0/16")
+        out = wgconf.split_tunnel(conf, "10.8.0.0/16")
         self.assertIn("AllowedIPs = 10.8.0.0/16\n", out)
         self.assertNotIn("0.0.0.0/0", out)
         self.assertIn("Endpoint = v:51820\n", out)
         with self.assertRaisesRegex(KiwiError, "no AllowedIPs"):
-            wgeasy.split_tunnel("[Interface]\nAddress = 1.2.3.4\n", "10.8.0.0/16")
+            wgconf.split_tunnel("[Interface]\nAddress = 1.2.3.4\n", "10.8.0.0/16")
 
 
 class TestManage(Base):
-    """apply, status and enroll: the commands that talk to running machines,
-    here against a fake wg-easy and fake ssh runners."""
+    """Apply, status and enroll against machines reached through fake SSH runners."""
+
+    def peers(self, f, master="gate"):
+        return {c["name"]: c for c in wgplain.Peers(f, f.hosts[master]).state["clients"].values()}
 
     def run_cli(self, *args):
         from io import StringIO
@@ -12822,17 +12542,14 @@ class TestManage(Base):
                                      "sh3": {"role": "node", "node": {"preset": "minimal"}}}})
 
     def test_enroll_on_a_master_with_plain_wireguard(self):
-        """docs/design/wireguard-plain.md (the owner, 12 Dec 2026): vpn-server's wg_easy off, the master's peers are the
-        network's data. A node and a phone get their place with no API, no tunnel and no password; the master's wg0.conf
-        names them, and its render ships it (server_config); a phone taken off is out of it."""
-        from kiwiserver import wgplain
+        """The master gets the node and the phone in its next render. A phone taken off is out of it."""
         pushed = []
 
         def read(p):
             with open(p) as fh:
                 return fh.read()
-        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, loaded=None: pushed.append(m.name)):
-            f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
+        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, off="", loaded=None: pushed.append(m.name) or []):
+            f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org"}})
             rc, out, err = self.run_cli("enroll", f.path, "sh3")
             self.assertEqual(rc, 0, err)
             node = read(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf"))
@@ -12842,7 +12559,7 @@ class TestManage(Base):
             self.assertEqual(rc, 0, err)
             server = read(os.path.join(self.tmp, "secrets", "wg-easy", "gate.conf"))
             for conf in (node, read(os.path.join(self.tmp, "secrets", "devices", "annas-phone.conf"))):
-                self.assertIn("PublicKey = %s\n" % wgeasy.public_key(wgeasy.private_key(conf)), server)
+                self.assertIn("PublicKey = %s\n" % wgconf.public_key(wgconf.private_key(conf)), server)
             self.assertEqual(pushed, ["gate", "gate"])          # (onto the master at once, each time)
             rc, out, err = self.run_cli("script", f.path, "gate", "--offline")
             self.assertEqual(rc, 0, err)
@@ -12855,20 +12572,17 @@ class TestManage(Base):
     def test_enroll_on_two_masters_in_use(self):
         """docs/design/two-masters.md: a node and a device get a place on each master in use, a config per master:
         NAME.conf for the network's first master, NAME@MASTER.conf for the other."""
-        a, b = FakeWgEasy("w"), FakeWgEasy("w")
-        self.addCleanup(a.stop)
-        self.addCleanup(b.stop)
+        self.enterContext(mock.patch.object(wgplain, "push_all", return_value=[]))
         f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
                         "hosts": {"gate": {"role": "master", "master": self.master()},
                                   "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
                                   "sh3": {"role": "node", "node": {"preset": "minimal"}}}})
-        api = "gate=%s,gate-b=%s" % (a.url, b.url)
-        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--api", api)
+        rc, out, err = self.run_cli("enroll", f.path, "sh3")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(([c["name"] for c in a.clients], [c["name"] for c in b.clients]), (["sh3.kiwi"], ["sh3.kiwi"]))
+        self.assertEqual([list(self.peers(f, m)) for m in ("gate", "gate-b")], [["sh3.kiwi"], ["sh3.kiwi"]])
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf")))
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "sh3.kiwi@gate-b.conf")))
-        rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--api", api)
+        rc, out, err = self.run_cli("enroll", f.path, "annas-phone")
         self.assertEqual(rc, 0, err)
         for stem in ("annas-phone", "annas-phone@gate-b"):
             self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "devices", stem + ".conf")), stem)
@@ -12876,7 +12590,7 @@ class TestManage(Base):
         with open(os.path.join(self.tmp, "secrets", "devices", "annas-phone@gate-b.conf")) as fh:
             self.assertRegex(fh.read(), r"Address = 10\.8\.5\.\d+/")
         # one master named: that one only
-        rc, out, err = self.run_cli("enroll", f.path, "laptop", "--api", b.url, "--master", "gate-b")
+        rc, out, err = self.run_cli("enroll", f.path, "laptop", "--master", "gate-b")
         self.assertEqual(rc, 0, err)
         self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "secrets", "devices"))),
                          ["annas-phone.conf", "annas-phone@gate-b.conf", "laptop@gate-b.conf"])
@@ -12923,36 +12637,16 @@ class TestManage(Base):
                 self.assertTrue(str(r.fleet.hosts["sh3"].module_settings["mesh"]["config_b"]).endswith("sh3.kiwi@gate-b.conf"))
 
     def test_a_phone_on_two_masters_has_one_key_and_one_config(self):
-        """docs/design/two-masters.md: a phone has one interface. The second master's wg-easy gets the key the
-        first one made (in its state file, the VPN server started again), and the phone's config carries both
-        masters: an address in each range at the range's size, a peer each, the Internet through the first."""
-        a, b = FakeWgEasy("w"), FakeWgEasy("w")
-        self.addCleanup(a.stop)
-        self.addCleanup(b.stop)
+        self.enterContext(mock.patch.object(wgplain, "push_all", return_value=[]))
         f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
                         "hosts": {"gate": {"role": "master", "master": self.master()},
                                   "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
-        b.clients.append({"id": "id-2", "name": "sh3.kiwi", "address": "10.9.0.2", "enabled": True, "publicKey": "PUB-2"})
-        written, restarted = {}, []
-
-        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
-            if script.startswith("cat ") and "cat > " not in script and tgt == "root@gate-b":
-                return json.dumps({"server": {"privateKey": "S"}, "clients": {
-                    c["id"]: {"id": c["id"], "name": c["name"], "address": c["address"], "privateKey": "PRIV-" + c["id"],
-                              "publicKey": "B-PUB-" + c["id"]} for c in b.clients}}).encode()
-            if "cat > " in script:
-                written[tgt] = json.loads(data)
-                restarted.append("try-restart km-vpn-server" in script)
-                return b"given\n"
-            return b""
-        api = "gate=%s,gate-b=%s" % (a.url, b.url)
-        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name), \
-                mock.patch.object(wgeasy, "public_key", lambda k: "PUB-" + k):
-            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--api", api)
+        wgplain.Peers(f, f.hosts["gate-b"]).create("sh3.kiwi")
+        rc, out, err = self.run_cli("enroll", f.path, "annas-phone")
         self.assertEqual(rc, 0, err)
-        key = "PRIV-" + a.clients[0]["id"]
-        given = [c for c in written["root@gate-b"]["clients"].values() if c["name"] == "annas-phone"][0]
-        self.assertEqual((given["privateKey"], given["publicKey"], restarted), (key, "PUB-" + key, [True]))
+        key = self.peers(f)["annas-phone"]["privateKey"]
+        given = self.peers(f, "gate-b")["annas-phone"]
+        self.assertEqual((given["privateKey"], given["publicKey"]), (key, wgconf.public_key(key)))
         d = os.path.join(self.tmp, "secrets", "devices")
         self.assertIn("PrivateKey = %s\n" % key, util.read_text(os.path.join(d, "annas-phone@gate-b.conf")))
         both = util.read_text(os.path.join(d, "annas-phone.conf"))
@@ -12963,29 +12657,20 @@ class TestManage(Base):
         self.assertIn("AllowedIPs = 10.9.0.0/16\n", both)              # the second: its range
         self.assertEqual(both.count("PrivateKey"), 1)
         # the page still reads it: its address on the first master, everything through the VPN
-        rows = cli.wgeasy._sections(both)
+        rows = cli.wgconf._sections(both)
         self.assertEqual(rows[0][0], "Interface")
         # a computer of the network is not a phone: its agent makes a connection per master, from a config each
         # (lab, 7 Dec 2026: desk1's first connection got both peers)
         text = util.read_text(f.path) + "clients:\n  desk:\n    kind: personal\n"
         util.write_text(f.path, text)
-        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name), \
-                mock.patch.object(wgeasy, "public_key", lambda k: "PUB-" + k):
-            rc, out, err = self.run_cli("enroll", f.path, "desk", "--api", api)
+        rc, out, err = self.run_cli("enroll", f.path, "desk")
         self.assertEqual(rc, 0, err)
         self.assertEqual(util.read_text(os.path.join(d, "desk.conf")).count("[Peer]"), 1)
         self.assertEqual(util.read_text(os.path.join(d, "desk@gate-b.conf")).count("[Peer]"), 1)
 
     def test_a_one_time_place_ends_on_each_master_and_comes_off_both(self):
         """docs/design/phone-vpn.md, One QR code: a phone's one-time place (NAME-join) ends by itself on every master
-        (a systemd timer there: a key nobody holds, no secret in it), also while the control node is locked. Its
-        removal goes on past a master that does not answer and says which still has it; that one's config stays,
-        so the control node keeps trying."""
-        import base64
-        from kiwiserver import backup
-        a, b = FakeWgEasy("w"), FakeWgEasy("w")
-        self.addCleanup(a.stop)
-        self.addCleanup(b.stop)
+        even while the control node is locked. A failed removal leaves that master's config for the next try."""
         f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
                         "hosts": {"gate": {"role": "master", "master": self.master()},
                                   "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
@@ -12995,20 +12680,14 @@ class TestManage(Base):
             if "kiwi-join-end-" in script:
                 ends.append((tgt, script))
                 return b"ends\n"
-            if script.startswith("cat ") and "cat > " not in script:
-                return json.dumps({"server": {"privateKey": "S"}, "clients": {}}).encode()
-            if "cat > " in script:
-                return b"given\n"
-            return b""
-        pub = lambda k: base64.b64encode(hashlib.sha256(k.encode()).digest()).decode()     # noqa: E731
-        api = "gate=%s,gate-b=%s" % (a.url, b.url)
-        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name), \
-                mock.patch.object(wgeasy, "public_key", pub):
-            rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--split", "--ends", "1765203300", "--api", api)
+            return b"put\n"
+        pub = wgconf.public_key
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name):
+            rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--split", "--ends", "1765203300")
         self.assertEqual(rc, 0, err)
         installs = [x for x in ends if "OnCalendar=" in x[1]]
         self.assertEqual(sorted(t for t, _x in installs), ["root@gate", "root@gate-b"])       # each master, by itself
-        key = "PRIV-" + a.clients[0]["id"]
+        key = self.peers(f)["annas-pixel-join"]["privateKey"]
         for _t, script in installs:
             self.assertIn("OnCalendar=2025-12-08 14:15:00 UTC", script)
             self.assertIn("Persistent=true", script)
@@ -13021,20 +12700,22 @@ class TestManage(Base):
         # an apply of a master, or of a standby, sets it again; past its end it ends at once
         sent = []
         with mock.patch.object(cli.backupmod, "end_key_at", lambda h, tgt, name, public, ends, now=False: sent.append(
-                (h.name, name, public, ends, now))), mock.patch.object(wgeasy, "public_key", pub):
+                (h.name, name, public, ends, now))):
             for when in (1765203000, 1765203400):
                 cli.one_time_places(config.Fleet.load(f.path), types.SimpleNamespace(name="gate-c"), "root@gate-c", now=when)
-        key = "PRIV-" + a.clients[0]["id"]
         self.assertEqual(sent, [("gate-c", "annas-pixel-join", pub(key), 1765203300, False),
                                 ("gate-c", "annas-pixel-join", pub(key), 1765203300, True)])
         # the ending is a one-time place's: no device of its own may have it
-        rc, out, err = self.run_cli("enroll", f.path, "work-join", "--api", api)
+        rc, out, err = self.run_cli("enroll", f.path, "work-join")
         self.assertNotEqual(rc, 0)
         self.assertIn("a phone's one-time VPN key", err)
-        # gate-b does not answer: off gate, the error names gate-b, and its config stays for the next try
+        # gate-b's peer list cannot be read. The first master still drops the peer.
+        path = wgplain.state_path(f, "gate-b")
+        state = util.read_bytes(path)
+        util.write_bytes(path, b"{")
         with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name):
-            rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--remove", "--api",
-                                        "gate=%s,gate-b=http://127.0.0.1:9" % a.url)
+            rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--remove")
+        util.write_bytes(path, state)
         self.assertNotEqual(rc, 0)
         self.assertIn("annas-pixel-join is still on gate-b", err)
         self.assertFalse(os.path.isfile(os.path.join(d, "annas-pixel-join.conf")))
@@ -13042,59 +12723,16 @@ class TestManage(Base):
         self.assertTrue(any("disable --now kiwi-join-end-annas-pixel-join.timer" in x[1] and x[0] == "root@gate" for x in ends))
         # gate-b back: the next try passes gate (it has it no longer) and takes it off gate-b
         with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name):
-            rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--remove", "--api", api)
+            rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--remove")
         self.assertEqual(rc, 0, err)
         self.assertFalse(os.path.isfile(os.path.join(d, "annas-pixel-join@gate-b.conf")))
         self.assertFalse(os.path.isfile(os.path.join(d, "annas-pixel-join.ends")))          # its end goes with its last place
-        self.assertEqual([c["name"] for c in b.clients], [])
+        self.assertEqual(self.peers(f, "gate-b"), {})
         with self.assertRaisesRegex(KiwiError, "no device name"):
             backup.end_unit("Annas Phone")
 
-    @unittest.skipUnless(shutil.which("node"), "node not installed (the master's VPN server has it)")
-    def test_a_one_time_places_end_on_the_master_agrees_with_wg_easy(self):
-        """The master's end of a one-time place, as its timer runs it in wg-easy's container (node): a key nobody holds at
-        once, then the client deleted through wg-easy's API, so that wg-easy's memory, its state file and the interface
-        agree, and a key given meanwhile (a phone's own) is given again after wg-easy wrote its files from memory. The
-        timer waits for the VPN server, is tried again on failure, and is re-armed with a new end."""
-        import urllib.parse as up
-        from kiwiserver import backup
-        wg = os.path.join(self.tmp, "wg")
-        a = FakeWgEasy("w", state_dir=wg)
-        self.addCleanup(a.stop)
-        api = wgeasy.WgEasy(a.url, "w").login()
-        api.create("annas-phone")
-        api.create("annas-pixel-join")
-        own_priv, own = FakeWgEasy.keypair()
-        with open(os.path.join(wg, "wg0.json")) as fh:
-            state = json.load(fh)
-        phone = next(cid for cid, c in state["clients"].items() if c["name"] == "annas-phone")
-        live_key = state["clients"][phone]["publicKey"]
-        place_key = next(c["publicKey"] for c in state["clients"].values() if c["name"] == "annas-pixel-join")
-        state["clients"][phone].update(publicKey=own, privateKey="")         # given since wg-easy started (give_key)
-        util.write_text(os.path.join(wg, "wg0.json"), json.dumps(state))
-        util.write_text(os.path.join(wg, "wg0.conf"), util.read_text(os.path.join(wg, "wg0.conf")).replace(live_key, own))
-        port = up.urlsplit(a.url).port
-
-        def js(code):
-            return code.replace("/etc/wireguard/", wg + "/").replace("port:51821", "port:%d" % port)
-        dead = FakeWgEasy.keypair()[1]
-        r = subprocess.run(["node", "-e", js(backup._END_SWAP), place_key, dead], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(dead, util.read_text(os.path.join(wg, "wg0.conf")))        # at once: its key works no more
-        self.assertNotIn(place_key, util.read_text(os.path.join(wg, "wg0.conf")))
-        r = subprocess.run(["node", "-e", js(backup._END_DROP), "annas-pixel-join"], capture_output=True, text=True,
-                           env=dict(os.environ, PASSWORD="w"))
-        self.assertEqual((r.returncode, r.stdout.strip()), (0, "removed"), r.stderr)
-        self.assertEqual([c["name"] for c in a.clients], ["annas-phone"])        # gone from wg-easy's memory too
-        with open(os.path.join(wg, "wg0.json")) as fh:
-            state = json.load(fh)
-        self.assertEqual([(c["name"], c["publicKey"]) for c in state["clients"].values()], [("annas-phone", own)])
-        conf = util.read_text(os.path.join(wg, "wg0.conf"))
-        self.assertIn("PublicKey = %s" % own, conf)                              # the phone's own key, given again
-        self.assertNotIn("annas-pixel-join", conf)
-        r = subprocess.run(["node", "-e", js(backup._END_DROP), "annas-pixel-join"], capture_output=True, text=True,
-                           env=dict(os.environ, PASSWORD="w"))
-        self.assertEqual((r.returncode, r.stdout.strip()), (0, "gone"))           # a second try: nothing left to do
+    def test_the_timer_waits_for_the_vpn_server_and_retries(self):
+        own = wgplain.new_key()[1]
         # the units: after the VPN server, tried again on failure, re-armed; its end passed: at once
         sent = []
 
@@ -13110,219 +12748,83 @@ class TestManage(Base):
         self.assertTrue(sent[0].endswith("systemctl restart kiwi-join-end-annas-pixel-join.timer && echo ends"))
         self.assertTrue(sent[1].endswith("systemctl start --no-block kiwi-join-end-annas-pixel-join.service && echo ends"))
 
-    def phone_key_run(self, apis, written, writes=True):
-        """remote.run for the phone's own key: each master's wg-easy state file as `apis` (target: FakeWgEasy)
-        has it, what give_key writes kept in `written`; with `writes=False` the write does not come through."""
-        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
-            if script.startswith("cat ") and "cat > " not in script:
-                return json.dumps({"server": {"privateKey": "S"}, "clients": {
-                    c["id"]: {"id": c["id"], "name": c["name"], "address": c["address"], "privateKey": "PRIV-" + c["id"],
-                              "publicKey": c["publicKey"]} for c in apis[tgt].clients}}).encode()
-            if "cat > " in script:
-                if not writes:
-                    return b""
-                written.setdefault(tgt, []).append(json.loads(data))
-                return b"given\n"
-            return b""
-        return fake_run
-
     def test_a_phone_brings_its_own_key(self):
         """docs/design/phone-vpn.md: the Kiwi app makes the phone's WireGuard key and sends only its public half.
-        wg-easy 7 makes a client's keys itself and has no call for a public key alone, so the phone's key goes into
-        its state file (give_key) with no private key beside it, on each master in use; the config has an empty
-        PrivateKey line for the phone to fill in. No master and no file here keeps a private key of it."""
-        import base64
+        The config has an empty PrivateKey line for the phone to fill in."""
         own = base64.b64encode(bytes(range(32))).decode()
-        a, b = FakeWgEasy("w"), FakeWgEasy("w")
-        self.addCleanup(a.stop)
-        self.addCleanup(b.stop)
-        written = {}
-        reach = mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name)
-        # one master
+        pushed = self.enterContext(mock.patch.object(wgplain, "push_all", return_value=[]))
         f = self.manage_fleet()
-        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a}, written)), reach:
-            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--public-key", own, "--api", a.url)
+        rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--public-key", own)
         self.assertEqual(rc, 0, err)
-        given = [c for c in written["root@gate"][-1]["clients"].values() if c["name"] == "annas-phone"][0]
+        given = self.peers(f)["annas-phone"]
         self.assertEqual((given["privateKey"], given["publicKey"]), ("", own))
         d = os.path.join(self.tmp, "secrets", "devices")
         conf = util.read_text(os.path.join(d, "annas-phone.conf"))
         self.assertIn("[Interface]\nPrivateKey = \nAddress = ", conf)
-        self.assertNotIn("PRIV-", conf)
         self.assertIn("MTU = 1280\n", conf)                         # the rest as for any device
         # a key that is not one, a machine of the network, --remove: refused before a master is asked
-        calls = len(a.calls)
+        calls = pushed.call_count
         for argv, said in ((["laptop", "--public-key", "not-a-key"], "44 letters and digits"),
                            (["laptop", "--public-key", own + "\n"], "44 letters and digits"),
                            (["sh3", "--public-key", own], "a machine or a desktop of the network"),
                            (["annas-phone", "--public-key", own, "--remove"], "--remove takes it off")):
-            rc, out, err = self.run_cli("enroll", f.path, *argv, "--api", a.url)
+            rc, out, err = self.run_cli("enroll", f.path, *argv)
             self.assertEqual(rc, 1, argv)
             self.assertIn(said, err)
-        self.assertEqual(len(a.calls), calls)
+        self.assertEqual(pushed.call_count, calls)
         # a key another client has: refused, nothing made
-        a.by_id(a.client_id("annas-phone"))["publicKey"] = own
-        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a}, written)), reach:
-            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--public-key", own, "--api", a.url)
+        rc, out, err = self.run_cli("enroll", f.path, "tablet", "--public-key", own)
         self.assertEqual(rc, 1)
         self.assertIn("something else on the VPN of gate has this WireGuard key", err)
-        self.assertNotIn("tablet", [c["name"] for c in a.clients])
+        self.assertNotIn("tablet", list(self.peers(f)))
         # the key not written on the master: the client made for it is taken back, nothing half-made stays
         other = base64.b64encode(bytes(range(1, 33))).decode()
-        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a}, written, writes=False)), reach:
-            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--public-key", other, "--api", a.url)
+        with mock.patch.object(wgplain.Peers, "give_key", side_effect=KiwiError("the WireGuard key was not written")):
+            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--public-key", other)
         self.assertEqual(rc, 1)
         self.assertIn("the WireGuard key was not written", err)
-        self.assertNotIn("tablet", [c["name"] for c in a.clients])
+        self.assertNotIn("tablet", list(self.peers(f)))
         self.assertFalse(os.path.exists(os.path.join(d, "tablet.conf")))
         # two masters in use: the same public key on both, one config with both peers and no private key
         f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
                         "hosts": {"gate": {"role": "master", "master": self.master()},
                                   "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
-        written.clear()
-        api = "gate=%s,gate-b=%s" % (a.url, b.url)
-        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a, "root@gate-b": b}, written)), reach:
-            rc, out, err = self.run_cli("enroll", f.path, "bens-phone", "--public-key", other, "--api", api)
+        rc, out, err = self.run_cli("enroll", f.path, "bens-phone", "--public-key", other)
         self.assertEqual(rc, 0, err)
-        for tgt in ("root@gate", "root@gate-b"):
-            given = [c for c in written[tgt][-1]["clients"].values() if c["name"] == "bens-phone"][0]
+        for tgt in ("gate", "gate-b"):
+            given = self.peers(f, tgt)["bens-phone"]
             self.assertEqual((given["privateKey"], given["publicKey"]), ("", other), tgt)
         both = util.read_text(os.path.join(d, "bens-phone.conf"))
         self.assertEqual((both.count("[Peer]"), both.count("PrivateKey")), (2, 1))
         self.assertIn("PrivateKey = \n", both)
-        self.assertNotIn("PRIV-", both + util.read_text(os.path.join(d, "bens-phone@gate-b.conf")))
-
-    def masters_here(self, f, apis):
-        """remote.run on each master's wg-easy folder here (`apis`: master name -> FakeWgEasy with a state_dir): the
-        script runs in a shell as it would there, with `docker exec km-vpn-server` doing wg syncconf from that
-        folder's wg0.conf (or failing, when the folder has a file `no-exec`) and `systemctl` written down."""
-        where = os.path.dirname(backup._wireguard_file(f.hosts[next(iter(apis))]))
-        bins = {}
-        for name, api in apis.items():
-            b = os.path.join(api.state_dir, "bin")
-            write(os.path.join(b, "docker"), "#!/bin/sh\necho \"$*\" >> %s/docker.log\n[ -f %s/no-exec ] && exit 1\n"
-                  "case \"$*\" in \"exec km-vpn-server bash -c wg syncconf wg0 <(wg-quick strip wg0)\") "
-                  "grep '^PublicKey = ' %s/wg0.conf | sed 's/^PublicKey = //' | sort > %s/live ;; *) exit 1 ;; esac\n"
-                  % ((api.state_dir,) * 4))
-            write(os.path.join(b, "podman"), "#!/bin/sh\nexit 1\n")
-            write(os.path.join(b, "systemctl"), "#!/bin/sh\necho \"$*\" >> %s/systemctl.log\n" % api.state_dir)
-            for x in os.listdir(b):
-                os.chmod(os.path.join(b, x), 0o755)
-            bins["root@" + name] = (api.state_dir, b)
-
-        def run(tgt, script, data=None, runner=None, options=(), timeout=None):
-            folder, b = bins[tgt]
-            r = subprocess.run(["sh", "-c", script.replace(where, folder)], input=data, capture_output=True,
-                               env=dict(os.environ, PATH=b + os.pathsep + os.environ["PATH"]))
-            if r.returncode != 0:
-                raise KiwiError("%s: %s" % (tgt, r.stderr.decode()[-300:]))
-            return r.stdout
-        return run
+        self.assertTrue(wgconf.own_key(util.read_text(os.path.join(d, "bens-phone@gate-b.conf"))))
 
     def test_a_given_key_goes_on_the_running_vpn_server(self):
-        """No restart for a key wg-easy did not make (the owner, 8 Dec 2026: downtime always sucks): the phone's own key
-        goes into wg-easy's state file and onto the running interface the way wg-easy 7 changes it itself (wg0.conf,
-        wg syncconf), so no other peer notices. wg-easy reads the file at its next start; until then a change through its
-        API writes its old keys back from memory, and enroll gives them again. A restart only when the live change fails,
-        and the output says so. The same on two masters, and for the key a phone has on the first master."""
-        import base64
-        own, other = (base64.b64encode(os.urandom(32)).decode() for _ in range(2))
-        reach = mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name)
-        f = self.manage_fleet()
-        a = FakeWgEasy("w", state_dir=os.path.join(self.tmp, "gate-wg"))
-        self.addCleanup(a.stop)
-        a.save()                                                # as wg-easy writes them when it starts
-        d = os.path.join(self.tmp, "secrets", "devices")
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "master": self.master()},
+            "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        live = {}
 
-        def file_of(api, name):
-            with open(os.path.join(api.state_dir, "wg0.json")) as fh:
-                return next(c for c in json.load(fh)["clients"].values() if c["name"] == name)
+        def run(tgt, script, data=None, **kw):
+            self.assertNotIn("restart", script)
+            self.assertEqual(data, util.read_bytes(wgplain.conf_path(f, tgt)))
+            live[tgt] = data.decode()
+            return b"put\nloaded\n"
 
-        def logged(api, what):
-            p = os.path.join(api.state_dir, what + ".log")
-            return util.read_text(p) if os.path.exists(p) else ""
-        with mock.patch.object(remote, "run", self.masters_here(f, {"gate": a})), reach:
-            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--public-key", own, "--api", a.url)
-            self.assertEqual(rc, 0, err)
-            made = a.by_id(a.client_id("annas-phone"))
-            self.assertEqual((file_of(a, "annas-phone")["privateKey"], file_of(a, "annas-phone")["publicKey"]), ("", own))
-            self.assertIn("PublicKey = %s\n" % own, util.read_text(os.path.join(a.state_dir, "wg0.conf")))
-            self.assertIn(own, a.live())                        # on the running interface
-            self.assertNotIn(made["publicKey"], a.live())       # the key wg-easy made opens nothing
-            self.assertIn("exec km-vpn-server bash -c wg syncconf wg0 <(wg-quick strip wg0)", logged(a, "docker"))
-            self.assertEqual(logged(a, "systemctl"), "")        # nothing started again
-            self.assertNotIn("started again", err)
-            self.assertNotEqual(made["publicKey"], own)          # wg-easy itself holds its own key until it starts again
-            # the next device: wg-easy writes its memory over the file and the interface; enroll gives the key again
-            rc, out, err = self.run_cli("enroll", f.path, "laptop", "--api", a.url)
-            self.assertEqual(rc, 0, err)
-            self.assertEqual((file_of(a, "annas-phone")["privateKey"], file_of(a, "annas-phone")["publicKey"]), ("", own))
-            self.assertIn(own, a.live())
-            self.assertIn(file_of(a, "laptop")["publicKey"], a.live())
-            self.assertNotIn(made["publicKey"], a.live())
-            self.assertEqual(logged(a, "systemctl"), "")
-            # its config fetched again while wg-easy still holds its own key: no private key comes with it
-            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--existing", "--split", "--api", a.url)
-            self.assertEqual(rc, 0, err)
-            conf = util.read_text(os.path.join(d, "annas-phone.conf"))
-            self.assertIn("PrivateKey = \n", conf)
-            self.assertNotIn(made["privateKey"], conf)
-            self.assertEqual(util.read_text(os.path.join(d, "annas-phone.pub")), own + "\n")     # the fleet keeps its key
-            # a change on wg-easy's own page, then a start: the phone's key is gone from that master; the next change
-            # through enroll gives it back from the fleet's copy
-            a.save()
-            a.start()
-            self.assertNotIn(own, a.live())
-            rc, out, err = self.run_cli("enroll", f.path, "desk", "--api", a.url)
-            self.assertEqual(rc, 0, err)
-            self.assertEqual(file_of(a, "annas-phone")["publicKey"], own)
-            self.assertIn(own, a.live())
-            # once it started again it holds the phone's key itself
-            a.start()
-            self.assertEqual(a.by_id(a.client_id("annas-phone"))["publicKey"], own)
-            self.assertIn(own, a.live())
-            # the live change fails: the VPN server is started again, and the output says so
-            write(os.path.join(a.state_dir, "no-exec"), "")
-            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--public-key", other, "--api", a.url)
-            self.assertEqual(rc, 0, err)
-            self.assertIn("try-restart km-vpn-server.service", logged(a, "systemctl"))
-            self.assertIn("the VPN server was restarted, its devices and machines were off the VPN for a few seconds", err)
-            os.remove(os.path.join(a.state_dir, "no-exec"))
-            a.sync()                    # the interface as wg0.conf has it (the fake's systemctl starts nothing)
-            # a device removed: wg-easy writes its memory over the file again; the tablet's key is given back
-            rc, out, err = self.run_cli("enroll", f.path, "laptop", "--remove", "--api", a.url)
-            self.assertEqual(rc, 0, err)
-            self.assertNotIn("laptop", [c["name"] for c in a.clients])
-            self.assertEqual(file_of(a, "tablet")["publicKey"], other)
-            self.assertEqual(sorted(a.live()), sorted([own, other, file_of(a, "desk")["publicKey"]]))
-            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--remove", "--api", a.url)
-            self.assertEqual(rc, 0, err)
-            self.assertFalse(os.path.exists(os.path.join(d, "tablet.pub")))
-        # two masters in use: the phone's key live on both; a phone whose key the first master made has that key on
-        # the second, live too; nothing started again
-        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
-                        "hosts": {"gate": {"role": "master", "master": self.master()},
-                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
-        a, b = (FakeWgEasy("w", state_dir=os.path.join(self.tmp, n)) for n in ("a-wg", "b-wg"))
-        self.addCleanup(a.stop)
-        self.addCleanup(b.stop)
-        a.save()
-        b.save()
-        api = "gate=%s,gate-b=%s" % (a.url, b.url)
-        with mock.patch.object(remote, "run", self.masters_here(f, {"gate": a, "gate-b": b})), reach:
-            rc, out, err = self.run_cli("enroll", f.path, "bens-phone", "--public-key", own, "--api", api)
-            self.assertEqual(rc, 0, err)
-            rc, out, err = self.run_cli("enroll", f.path, "carls-phone", "--api", api)
-            self.assertEqual(rc, 0, err)
-        for x in (a, b):
-            self.assertIn(own, x.live())
-            self.assertEqual(file_of(x, "bens-phone")["privateKey"], "")
-            self.assertEqual(logged(x, "systemctl"), "")
-        carl = a.by_id(a.client_id("carls-phone"))
-        self.assertIn(carl["publicKey"], b.live())              # the first master's key, on the second
-        self.assertEqual(file_of(b, "carls-phone")["publicKey"], carl["publicKey"])
-        self.assertIn("PrivateKey = %s\n" % carl["privateKey"], util.read_text(os.path.join(d, "carls-phone.conf")))
-        self.assertIn("PrivateKey = \n", util.read_text(os.path.join(d, "bens-phone.conf")))
+        own, other = wgplain.new_key()[1], wgplain.new_key()[1]
+        with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, ssh=None: h.name):
+            for args in (("phone", "--public-key", own), ("laptop",), ("phone", "--existing", "--split"),
+                         ("tablet", "--public-key", other), ("laptop", "--remove"), ("tablet", "--remove")):
+                live.clear()
+                rc, out, err = self.run_cli("enroll", f.path, *args)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(sorted(live), ["gate", "gate-b"])
+                for m, text in live.items():
+                    self.assertIn("PublicKey = " + own, text)
+                    self.assertEqual(other in text, "tablet" in self.peers(f, m))
+                    self.assertEqual(self.peers(f, m)["phone"]["privateKey"], "")
+                self.assertTrue(wgconf.own_key(util.read_text(f.resolve_path("secrets/devices/phone.conf"))))
+            self.assertTrue(all("# tablet " not in text and "# laptop " not in text for text in live.values()))
 
     def test_access_on_a_copy_with_a_control_node_is_changed_there(self):
         """The control node's data is the truth (authority.md §1b, step 2): `access` on a controller whose network has
@@ -13350,9 +12852,6 @@ class TestManage(Base):
         asking a master, and changes no machine's rules."""
         import base64
         from kiwiserver import clientagent
-        a, b = FakeWgEasy("w"), FakeWgEasy("w")
-        self.addCleanup(a.stop)
-        self.addCleanup(b.stop)
         groups = {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"], "exit": "gate-b"},
                   "devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True}}
         f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16", "vpn-server": {"groups": groups}}),
@@ -13360,19 +12859,11 @@ class TestManage(Base):
                                   "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}},
                         "clients": {"desk": {"kind": "personal"}}})
 
-        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
-            if script.startswith("cat ") and "cat > " not in script and tgt == "root@gate-b":
-                return json.dumps({"server": {"privateKey": "S"}, "clients": {
-                    c["id"]: {"id": c["id"], "name": c["name"], "address": c["address"], "privateKey": "PRIV-" + c["id"],
-                              "publicKey": "B-PUB-" + c["id"]} for c in b.clients}}).encode()
-            return b"given\n" if "cat > " in script else b""
-        api = "gate=%s,gate-b=%s" % (a.url, b.url)
         d = os.path.join(self.tmp, "secrets", "devices")
-        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name), \
-                mock.patch.object(wgeasy, "public_key", lambda k: "PUB-" + k):
-            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--api", api)        # family: the default group
+        with mock.patch.object(wgplain, "push_all", return_value=[]):
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone")        # family: the default group
             self.assertEqual(rc, 0, err)
-            rc, out2, err2 = self.run_cli("enroll", f.path, "desk", "--api", api)
+            rc, out2, err2 = self.run_cli("enroll", f.path, "desk")
             self.assertEqual(rc, 0, err2)
         self.assertIn("(the Internet, when it goes through the VPN, through gate-b)", out + err)
         phone = util.read_text(os.path.join(d, "annas-phone.conf"))
@@ -13429,7 +12920,7 @@ class TestManage(Base):
         f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
                         "hosts": {"gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
                                   "gate": {"role": "master", "master": self.master(**{"vpn-server": {
-                                      "wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}})}}})
+                                      "wg_host": "vpn.example.org", "groups": groups}})}}})
         self.assertIn("gate has VPN groups of its own, gate-b has not", " ".join(config.Fleet.load(f.path).warnings))
         rc, out, err = self.run_cli("access", f.path, "kids", "--new", "apps")
         self.assertEqual(rc, 0, err)
@@ -13449,70 +12940,53 @@ class TestManage(Base):
     def test_a_place_on_the_vpn_moves_to_another_group_with_its_key(self):
         """`enroll NAME --existing --group G` (a device's or a desktop's VPN group changed, control.set_device_group, the
         owner 18 Dec 2026): the master gives the place it has an address in G's range and keeps its key, split or full
-        tunnel as asked. On wg-easy, on plain WireGuard, and on each of two masters in use, in that master's range."""
-        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
-            if script.startswith("cat ") and "cat > " not in script:
-                return json.dumps({"server": {"privateKey": "S"}, "clients": {}}).encode()
-            return b"given\n" if "cat > " in script else b""
-        reach = mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name)
+        tunnel as asked. The address and key are the same on each master."""
+        self.enterContext(mock.patch.object(wgplain, "push_all", return_value=[]))
         d = os.path.join(self.tmp, "secrets", "devices")
 
         def conf(stem):
             return util.read_text(os.path.join(d, stem + ".conf"))
-        # wg-easy, one master
-        api = FakeWgEasy("w")
-        self.addCleanup(api.stop)
         f = self.manage_fleet()
-        with mock.patch.object(remote, "run", fake_run), reach:
-            self.assertEqual(self.run_cli("enroll", f.path, "annas-phone", "--api", api.url)[0], 0)
-            self.assertRegex(conf("annas-phone"), r"Address = 10\.8\.5\.\d+/")              # family: the default group
-            key = wgeasy.private_key(conf("annas-phone"))
-            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--existing", "--group", "devices", "--split", "--api", api.url)
+        self.assertEqual(self.run_cli("enroll", f.path, "annas-phone")[0], 0)
+        self.assertRegex(conf("annas-phone"), r"Address = 10\.8\.5\.\d+/")              # family: the default group
+        key = wgconf.private_key(conf("annas-phone"))
+        rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--existing", "--group", "devices", "--split")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(len(api.clients), 1)                                                 # the same place, moved
-        self.assertRegex(api.clients[0]["address"], r"^10\.8\.3\.\d+$")
+        self.assertEqual(list(self.peers(f)), ["annas-phone"])
+        self.assertRegex(self.peers(f)["annas-phone"]["address"], r"^10\.8\.3\.\d+$")
         self.assertRegex(conf("annas-phone"), r"Address = 10\.8\.3\.\d+/")
         self.assertIn("AllowedIPs = 10.8.0.0/16\n", conf("annas-phone"))                     # split, as asked
-        self.assertEqual(wgeasy.private_key(conf("annas-phone")), key)                       # its key stays
-        # plain WireGuard: the master's peers in the network's data
-        from kiwiserver import wgplain
-        shutil.rmtree(d)
-        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, loaded=None: None):
-            f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
-            self.assertEqual(self.run_cli("enroll", f.path, "desk")[0], 0)
-            key = wgeasy.private_key(conf("desk"))
-            rc, out, err = self.run_cli("enroll", f.path, "desk", "--existing", "--group", "pentest")
-            self.assertEqual(rc, 0, err)
+        self.assertEqual(wgconf.private_key(conf("annas-phone")), key)                       # its key stays
+        self.assertEqual(self.run_cli("enroll", f.path, "desk")[0], 0)
+        key = wgconf.private_key(conf("desk"))
+        rc, out, err = self.run_cli("enroll", f.path, "desk", "--existing", "--group", "pentest")
+        self.assertEqual(rc, 0, err)
         self.assertRegex(conf("desk"), r"Address = 10\.8\.2\.\d+/")
         self.assertIn("0.0.0.0/0", conf("desk"))                                              # full, as asked
-        self.assertEqual(wgeasy.private_key(conf("desk")), key)
+        self.assertEqual(wgconf.private_key(conf("desk")), key)
         peers = json.loads(util.read_text(wgplain.state_path(config.Fleet.load(f.path), "gate")))["clients"].values()
         self.assertRegex(next(c["address"] for c in peers if c["name"] == "desk"), r"^10\.8\.2\.\d+$")
         self.assertIn("AllowedIPs = %s/32" % re.search(r"Address = ([0-9.]+)/", conf("desk")).group(1),
                       util.read_text(wgplain.conf_path(config.Fleet.load(f.path), "gate")))
         # two masters in use: a phone's one config and a desktop's config per master, each in the group's range there
-        shutil.rmtree(d)
-        a, b = FakeWgEasy("w"), FakeWgEasy("w")
-        self.addCleanup(a.stop)
-        self.addCleanup(b.stop)
+        for name in ("annas-phone", "desk"):
+            self.assertEqual(self.run_cli("enroll", f.path, name, "--remove")[0], 0)
         f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
                         "hosts": {"gate": {"role": "master", "master": self.master()},
                                   "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}},
                         "clients": {"desk": {"kind": "personal"}}})
-        both = "gate=%s,gate-b=%s" % (a.url, b.url)
-        with mock.patch.object(remote, "run", fake_run), reach, mock.patch.object(wgeasy, "public_key", lambda k: "PUB-" + k):
-            for name in ("annas-phone", "desk"):
-                self.assertEqual(self.run_cli("enroll", f.path, name, "--api", both)[0], 0, name)
-            key = wgeasy.private_key(conf("annas-phone"))
-            for name in ("annas-phone", "desk"):
-                rc, out, err = self.run_cli("enroll", f.path, name, "--existing", "--group", "devices", "--split", "--api", both)
-                self.assertEqual(rc, 0, err)
-        for api, net in ((a, "10.8"), (b, "10.8")):
-            self.assertEqual(sorted(c["name"] for c in api.clients), ["annas-phone", "desk"])
-            for c in api.clients:
-                self.assertRegex(c["address"], r"^%s\.3\.\d+$" % re.escape(net), c["name"])
+        for name in ("annas-phone", "desk"):
+            self.assertEqual(self.run_cli("enroll", f.path, name)[0], 0, name)
+        key = wgconf.private_key(conf("annas-phone"))
+        for name in ("annas-phone", "desk"):
+            rc, out, err = self.run_cli("enroll", f.path, name, "--existing", "--group", "devices", "--split")
+            self.assertEqual(rc, 0, err)
+        for m in ("gate", "gate-b"):
+            self.assertEqual(sorted(self.peers(f, m)), ["annas-phone", "desk"])
+            for c in self.peers(f, m).values():
+                self.assertRegex(c["address"], r"^10\.8\.3\.\d+$", c["name"])
         self.assertRegex(conf("annas-phone"), r"Address = 10\.8\.3\.\d+/16\n")
-        self.assertEqual(wgeasy.private_key(conf("annas-phone")), key)
+        self.assertEqual(wgconf.private_key(conf("annas-phone")), key)
         self.assertNotIn("0.0.0.0/0", conf("annas-phone"))
         self.assertRegex(conf("desk"), r"Address = 10\.8\.3\.\d+/")
         self.assertRegex(conf("desk@gate-b"), r"Address = 10\.8\.3\.\d+/")
@@ -13520,26 +12994,16 @@ class TestManage(Base):
     def test_two_masters_a_new_place_on_the_other_master_is_in_the_devices_group(self):
         """`enroll --existing` for a device that has no place on the second master yet (a master added later): the
         place made there is in its group on the first master, not in the plain range."""
-        a, b = FakeWgEasy("w"), FakeWgEasy("w")
-        self.addCleanup(a.stop)
-        self.addCleanup(b.stop)
+        self.enterContext(mock.patch.object(wgplain, "push_all", return_value=[]))
         f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
                         "hosts": {"gate": {"role": "master", "master": self.master()},
                                   "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
-        a.clients.append({"id": "id-7", "name": "annas-phone", "address": "10.8.5.7", "enabled": True, "publicKey": "PUB-7"})
-
-        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
-            if script.startswith("cat ") and "cat > " not in script and tgt == "root@gate-b":
-                return json.dumps({"server": {"privateKey": "S"}, "clients": {
-                    c["id"]: {"id": c["id"], "name": c["name"], "address": c["address"], "privateKey": "PRIV-" + c["id"],
-                              "publicKey": "B-PUB-" + c["id"]} for c in b.clients}}).encode()
-            return b"given\n" if "cat > " in script else b""
-        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name), \
-                mock.patch.object(wgeasy, "public_key", lambda k: "PUB-" + k):
-            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--existing", "--api", "gate=%s,gate-b=%s" % (a.url, b.url))
+        peers = wgplain.Peers(f, f.hosts["gate"])
+        peers.set_address(peers.create("annas-phone")["id"], "10.8.5.7")
+        rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--existing")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(a.clients[0]["address"], "10.8.5.7")                            # its place on gate stays
-        self.assertEqual(b.clients[0]["address"], "10.8.5.7")                            # the same address on gate-b
+        for m in ("gate", "gate-b"):
+            self.assertEqual(self.peers(f, m)["annas-phone"]["address"], "10.8.5.7")
         self.assertIn("VPN address 10.8.5.7", out + err)
 
     def test_join_configs_and_the_public_key(self):
@@ -13547,77 +13011,73 @@ class TestManage(Base):
                "PresharedKey = P1\nAllowedIPs = 10.8.0.0/16, 10.10.0.0/16\nEndpoint = a.example:51820\n")
         two = ("[Interface]\nPrivateKey = K\nAddress = 10.8.3.2/24\nDNS = 10.9.0.1\nMTU = 1280\n\n[Peer]\nPublicKey = B\n"
                "PresharedKey = P2\nAllowedIPs = 10.9.0.0/16, 10.10.0.0/16\nEndpoint = b.example:51820\n")
-        got = wgeasy.join_configs([(one, "10.8.0.0/16"), (two, "10.9.0.0/16")])
+        got = wgconf.join_configs([(one, "10.8.0.0/16"), (two, "10.9.0.0/16")])
         self.assertEqual(got, "[Interface]\nPrivateKey = K\nAddress = 10.8.3.2/16\nDNS = 10.8.0.1, 10.9.0.1\n"
                               "MTU = 1280\n\n[Peer]\nPublicKey = A\nPresharedKey = P1\nAllowedIPs = 10.8.0.0/16, 10.10.0.0/16\n"
                               "Endpoint = a.example:51820\n\n[Peer]\nPublicKey = B\nPresharedKey = P2\nAllowedIPs = 10.9.0.0/16\n"
                               "Endpoint = b.example:51820\n")
         with self.assertRaises(util.KiwiError):
-            wgeasy.join_configs([(one, "10.8.0.0/16"), (two.replace("= K", "= L"), "10.9.0.0/16")])
+            wgconf.join_configs([(one, "10.8.0.0/16"), (two.replace("= K", "= L"), "10.9.0.0/16")])
         with self.assertRaises(util.KiwiError) as e:        # a device has one address, on every master
-            wgeasy.join_configs([(one, "10.8.0.0/16"), (two.replace("10.8.3.2", "10.9.3.2"), "10.9.0.0/16")])
+            wgconf.join_configs([(one, "10.8.0.0/16"), (two.replace("10.8.3.2", "10.9.3.2"), "10.9.0.0/16")])
         self.assertIn("it has one, on every master", str(e.exception))
         # what the config is, in plain fields (GET /api/devices/NAME): one address, a peer per master
         masters = [{"name": "gate", "mesh": "10.8.0.0/16", "address": "10.8.0.1", "wg_host": "a.example"},
                    {"name": "gate-b", "mesh": "10.9.0.0/16", "address": "10.8.0.2", "wg_host": "b.example"}]
-        self.assertEqual(wgeasy.described(got, masters, "10.8.0.0/16"), {
+        self.assertEqual(wgconf.described(got, masters, "10.8.0.0/16"), {
             "address": "10.8.3.2", "vpn_subnet": "10.8.0.0/16", "masters": [
                 {"name": "gate", "public_key": "A", "endpoint": "a.example:51820", "address": "10.8.0.1", "dns": "10.8.0.1",
                  "range": "10.8.0.0/16", "translated": False},
                 {"name": "gate-b", "public_key": "B", "endpoint": "b.example:51820", "address": "10.8.0.2", "dns": "10.9.0.2",
                  "range": "10.9.0.0/16", "translated": True}]})
-        self.assertEqual([m["name"] for m in wgeasy.described(one, masters[:1], "10.8.0.0/16")["masters"]], ["gate"])
+        self.assertEqual([m["name"] for m in wgconf.described(one, masters[:1], "10.8.0.0/16")["masters"]], ["gate"])
         # RFC 7748 6.1, Alice's key pair
         import base64
         priv = base64.b64encode(bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")).decode()
         pub = base64.b64encode(bytes.fromhex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")).decode()
-        self.assertEqual(wgeasy.public_key(priv), pub)
-        self.assertEqual(wgeasy.private_key(one), "K")
-        self.assertIn("PrivateKey = X\n", wgeasy.with_key(one, "X"))
+        self.assertEqual(wgconf.public_key(priv), pub)
+        self.assertEqual(wgconf.private_key(one), "K")
+        self.assertIn("PrivateKey = X\n", wgconf.with_key(one, "X"))
 
     def test_a_joined_config_gets_another_master_first(self):
-        """wgeasy.exit_first: the same config join_configs makes with the masters in the other order, from the
+        """wgconf.exit_first: the same config join_configs makes with the masters in the other order, from the
         joined one alone (a group's exit changed; no master is asked)."""
         one = ("[Interface]\nPrivateKey = K\nAddress = 10.8.3.2/24\nDNS = 10.8.0.1\nMTU = 1380\n\n[Peer]\nPublicKey = A\n"
                "PresharedKey = P1\nAllowedIPs = 10.8.0.0/16, 10.10.0.0/16\nEndpoint = a.example:51820\n")
         two = ("[Interface]\nPrivateKey = K\nAddress = 10.8.3.2/24\nDNS = 10.9.0.1\nMTU = 1280\n\n[Peer]\nPublicKey = B\n"
                "PresharedKey = P2\nAllowedIPs = 10.9.0.0/16, 10.10.0.0/16\nEndpoint = b.example:51820\n")
         meshes = ["10.8.0.0/16", "10.9.0.0/16"]
-        ab = wgeasy.join_configs([(one, meshes[0]), (two, meshes[1])])
-        ba = wgeasy.join_configs([(two, meshes[1]), (one, meshes[0])])
-        self.assertEqual(wgeasy.exit_first(ab, meshes, "10.9.0.0/16"), ba)
-        self.assertEqual(wgeasy.exit_first(ba, meshes, "10.8.0.0/16"), ab)
-        self.assertEqual(wgeasy.exit_first(ab, meshes, "10.8.0.0/16"), ab)                  # first already
-        self.assertEqual(wgeasy.exit_first(one, meshes, "10.9.0.0/16"), one)                # one master's config
+        ab = wgconf.join_configs([(one, meshes[0]), (two, meshes[1])])
+        ba = wgconf.join_configs([(two, meshes[1]), (one, meshes[0])])
+        self.assertEqual(wgconf.exit_first(ab, meshes, "10.9.0.0/16"), ba)
+        self.assertEqual(wgconf.exit_first(ba, meshes, "10.8.0.0/16"), ab)
+        self.assertEqual(wgconf.exit_first(ab, meshes, "10.8.0.0/16"), ab)                  # first already
+        self.assertEqual(wgconf.exit_first(one, meshes, "10.9.0.0/16"), one)                # one master's config
         full = ab.replace("AllowedIPs = 10.8.0.0/16, 10.10.0.0/16", "AllowedIPs = 0.0.0.0/0, ::/0")
-        moved = wgeasy.exit_first(full, meshes, "10.9.0.0/16")
+        moved = wgconf.exit_first(full, meshes, "10.9.0.0/16")
         self.assertLess(moved.index("PublicKey = B"), moved.index("PublicKey = A"))
         self.assertIn("PublicKey = B\nPresharedKey = P2\nAllowedIPs = 0.0.0.0/0, ::/0\n", moved)
         self.assertIn("PublicKey = A\nPresharedKey = P1\nAllowedIPs = 10.8.0.0/16\n", moved)
         with self.assertRaises(util.KiwiError):
-            wgeasy.exit_first(ab, ["10.8.0.0/16", "10.11.0.0/16"], "10.11.0.0/16")          # not these masters' peers
+            wgconf.exit_first(ab, ["10.8.0.0/16", "10.11.0.0/16"], "10.11.0.0/16")          # not these masters' peers
         # a range written with an address in it (master.mesh_subnet: 10.8.0.1/16): the same range
-        self.assertEqual(wgeasy.exit_first(ab, ["10.8.0.1/16", "10.9.0.1/16"], "10.9.0.1/16"), ba)
+        self.assertEqual(wgconf.exit_first(ab, ["10.8.0.1/16", "10.9.0.1/16"], "10.9.0.1/16"), ba)
 
     def test_give_key_changes_only_the_named_client(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})
-        state = {"server": {}, "clients": {"1": {"name": "phone", "privateKey": "x", "publicKey": "y"},
-                                           "2": {"name": "laptop", "privateKey": "K2", "publicKey": "P2"}}}
-        calls = []
-
-        def run(tgt, script, data=None, runner=None):
-            calls.append(script)
-            return b"given\n" if "cat > " in script else json.dumps(state).encode()
-        with mock.patch.object(remote, "run", run):
-            self.assertTrue(backup.give_key(f.hosts["gate"], "t", "phone", "K", "P"))
-            self.assertEqual(len(calls), 2)
-            state["clients"]["1"].update(privateKey="K", publicKey="P")
-            self.assertFalse(backup.give_key(f.hosts["gate"], "t", "phone", "K", "P"))     # had it: nothing written
-            self.assertEqual(len(calls), 3)
-            with self.assertRaises(util.KiwiError):
-                backup.give_key(f.hosts["gate"], "t", "laptop", "K", "P")                 # another client's key
-            with self.assertRaises(util.KiwiError):
-                backup.give_key(f.hosts["gate"], "t", "nobody", "K", "P")
+        peers = wgplain.Peers(f, f.hosts["gate"])
+        peers.create("phone")
+        laptop = peers.create("laptop")
+        private, public = wgplain.new_key()
+        self.assertTrue(peers.give_key("phone", private, public))
+        self.assertEqual(peers.client("laptop"), laptop)
+        with mock.patch.object(peers, "save") as save:
+            self.assertFalse(peers.give_key("phone", private, public))
+            with self.assertRaises(KiwiError):
+                peers.give_key("laptop", private, public)
+            with self.assertRaises(KiwiError):
+                peers.give_key("nobody", *wgplain.new_key())
+            save.assert_not_called()
 
     def test_a_node_on_two_masters_gets_a_kernel_wireguard_interface_on_each(self):
         """The mesh part (docs/design/two-masters.md): the node's place on each master by the kernel's WireGuard,
@@ -13702,7 +13162,7 @@ class TestManage(Base):
         g = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16", "vpn-server": vs}),
                         "hosts": {"gate": {"role": "master", "master": self.master()},
                                   "gate-b": {"role": "master", "master": dict(self.master(mesh_subnet="10.9.0.0/16"),
-                                             **{"vpn-server": {"wg_host": "b.example.org", "wg_password": "w", "server_ip": "10.8.0.9"}})}}})
+                                             **{"vpn-server": {"wg_host": "b.example.org", "server_ip": "10.8.0.9"}})}}})
         self.assertEqual(cli.master_address(g, g.hosts["gate-b"]), "10.8.0.9")
 
     def test_a_name_has_its_place_in_the_second_masters_range_for_phones(self):
@@ -13902,8 +13362,7 @@ class TestManage(Base):
         self.assertIn("gateway: the gateway sends what its LAN sends out through the VPN: add vpn-client", out)
 
     def test_enroll_a_node_then_devices(self):
-        api = FakeWgEasy("w")
-        self.addCleanup(api.stop)
+        self.enterContext(mock.patch.object(wgplain, "push_all", return_value=[]))
         f = self.manage_fleet()
         # the node has no config yet: a step still to take, as when the fleet file names the config that is not there
         rc, out, err = self.run_cli("validate", f.path)
@@ -13912,7 +13371,7 @@ class TestManage(Base):
         self.assertNotIn("needs wireguard_config", err)
         rc, out, err = self.run_cli("script", f.path, "sh3", "--offline")
         self.assertNotEqual(rc, 0)                                  # and nothing is made for it before that
-        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--api", api.url)
+        rc, out, err = self.run_cli("enroll", f.path, "sh3")
         self.assertEqual(rc, 0, err)
         dest = os.path.join(self.tmp, "secrets", "sh3.kiwi.conf")
         self.assertTrue(os.path.isfile(dest))
@@ -13921,9 +13380,7 @@ class TestManage(Base):
             conf = fh.read()
         self.assertIn("Address = 10.8.0.2/24", conf)
         self.assertIn("AllowedIPs = 0.0.0.0/0", conf)               # a node sends everything through the mesh
-        self.assertEqual([c["name"] for c in api.clients], ["sh3.kiwi"])   # the client is named after the host
-        self.assertEqual(api.calls[0], ("POST", "/api/session", {"password": "w"}))
-        self.assertNotIn(("PUT", "/api/wireguard/client/id-2/address", {"address": "10.8.0.2"}), api.calls)
+        self.assertEqual(list(self.peers(f)), ["sh3.kiwi"])   # the client is named after the host
         # the fleet picks it up without a line in fleet.yaml: vpn_ip derived, the config embedded
         rc, out, err = self.run_cli("validate", f.path)
         self.assertEqual(rc, 0, err)
@@ -13933,10 +13390,10 @@ class TestManage(Base):
         import base64
         self.assertIn(base64.b64encode(conf.encode()).decode(), out)
         # twice is a mistake unless the config is only to be fetched again
-        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--api", api.url)
+        rc, out, err = self.run_cli("enroll", f.path, "sh3")
         self.assertEqual(rc, 1)
         self.assertIn("sh3.kiwi is on the VPN of gate already", err)
-        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--api", api.url, "--existing", "--split")
+        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--existing", "--split")
         self.assertEqual(rc, 0, err)
         with open(dest) as fh:
             self.assertIn("AllowedIPs = 10.8.0.0/16\n", fh.read())
@@ -13944,58 +13401,57 @@ class TestManage(Base):
         write(os.path.join(os.path.dirname(f.path), "federation.yaml"), yaml.safe_dump({"other": {
             "endpoint": "198.51.100.9", "public_key": "cGFydG5lci1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDA9", "mesh": "10.10.0.0/16",
             "domain": "internal", "dns": "10.10.0.1", "share": [], "from": []}}))
-        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--api", api.url, "--existing", "--split")
+        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--existing", "--split")
         self.assertEqual(rc, 0, err)
         with open(dest) as fh:
             self.assertIn("AllowedIPs = 10.8.0.0/16, 10.10.0.0/16\n", fh.read())
         os.remove(os.path.join(os.path.dirname(f.path), "federation.yaml"))
-        self.assertEqual(len(api.clients), 1)
+        self.assertEqual(len(self.peers(f)), 1)
         # a phone in the devices group gets the next address of that group's range
-        rc, out, err = self.run_cli("enroll", f.path, "phone", "--group", "devices", "--api", api.url)
+        rc, out, err = self.run_cli("enroll", f.path, "phone", "--group", "devices")
         self.assertEqual(rc, 0, err)
-        self.assertIn(("PUT", "/api/wireguard/client/id-3/address", {"address": "10.8.3.2"}), api.calls)
+        self.assertEqual(self.peers(f)["phone"]["address"], "10.8.3.2")
         with open(os.path.join(self.tmp, "secrets", "devices", "phone.conf")) as fh:
             phone = fh.read()
         self.assertIn("Address = 10.8.3.2/24", phone)
         # a device roams: its tunnel is the size that fits a mobile network; the node keeps the master's
         self.assertIn("MTU = 1280\n", phone)
         self.assertNotIn("MTU = 1280", conf)
-        rc, out, err = self.run_cli("enroll", f.path, "laptop", "--group", "devices", "--api", api.url, "--mtu", "1300")
+        rc, out, err = self.run_cli("enroll", f.path, "laptop", "--group", "devices", "--mtu", "1300")
         self.assertEqual(rc, 0, err)
         with open(os.path.join(self.tmp, "secrets", "devices", "laptop.conf")) as fh:
             self.assertIn("MTU = 1300\n", fh.read())
-        rc, out, err = self.run_cli("enroll", f.path, "tablet", "--api", api.url, "--mtu", "1500")
+        rc, out, err = self.run_cli("enroll", f.path, "tablet", "--mtu", "1500")
         self.assertIn("--mtu is between 1280 and", err)
-        self.assertEqual(api.by_id("id-4")["address"], "10.8.3.3")
-        rc, out, err = self.run_cli("enroll", f.path, "router", "--address", "10.8.4.10", "--api", api.url)
+        self.assertEqual(self.peers(f)["laptop"]["address"], "10.8.3.3")
+        rc, out, err = self.run_cli("enroll", f.path, "router", "--address", "10.8.4.10")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(api.by_id("id-5")["address"], "10.8.4.10")
+        self.assertEqual(self.peers(f)["router"]["address"], "10.8.4.10")
         # a lost phone: off the master, its config gone from the fleet; a machine is not removed that way
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "devices", "phone.conf")))
-        rc, out, err = self.run_cli("enroll", f.path, "phone", "--remove", "--api", api.url)
+        rc, out, err = self.run_cli("enroll", f.path, "phone", "--remove")
         self.assertEqual(rc, 0, err)
-        self.assertNotIn("phone", [c["name"] for c in api.clients])
+        self.assertNotIn("phone", list(self.peers(f)))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "secrets", "devices", "phone.conf")))
-        rc, out, err = self.run_cli("enroll", f.path, "phone", "--remove", "--api", api.url)
+        rc, out, err = self.run_cli("enroll", f.path, "phone", "--remove")
         self.assertIn("no device called phone", err)
-        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--remove", "--api", api.url)
+        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--remove")
         self.assertIn("a machine of the network", err)
-        rc, out, err = self.run_cli("enroll", f.path, "x", "--group", "nope", "--api", api.url)
+        rc, out, err = self.run_cli("enroll", f.path, "x", "--group", "nope")
         self.assertEqual(rc, 1)
         self.assertIn("no VPN group 'nope'", err)
         self.assertIn("devices", err)
 
     def test_a_machine_leaves_for_good(self):
-        api = FakeWgEasy("w")
-        self.addCleanup(api.stop)
+        self.enterContext(mock.patch.object(wgplain, "push_all", return_value=[]))
         f = self.manage_fleet()
-        self.assertEqual(self.run_cli("enroll", f.path, "sh3", "--api", api.url)[0], 0)
+        self.assertEqual(self.run_cli("enroll", f.path, "sh3")[0], 0)
         conf = os.path.join(self.tmp, "secrets", "sh3.kiwi.conf")
         self.assertTrue(os.path.isfile(conf))
         # the master of other machines stays; and nothing is taken for granted without a person
-        rc, out, err = self.run_cli("remove", f.path, "gate", "--yes", "--api", api.url)
+        rc, out, err = self.run_cli("remove", f.path, "gate", "--yes")
         self.assertIn("gate is the master of 1 other machine(s)", err)
-        rc, out, err = self.run_cli("remove", f.path, "sh3", "--api", api.url)
+        rc, out, err = self.run_cli("remove", f.path, "sh3")
         self.assertIn("add --yes to go ahead", err)
         self.assertTrue(os.path.isfile(conf))
         from kiwiserver import fleetstate, fleettext, machineagent
@@ -14009,7 +13465,7 @@ class TestManage(Base):
         luksd = os.path.join(self.tmp, "secrets", "luks")
         for n in ("sh3.key", "sh3.opens", "sh3x.key", "gate.key"):
             write(os.path.join(luksd, n), "k-" + n)
-        rc, out, err = self.run_cli("remove", f.path, "sh3", "--yes", "--api", api.url)
+        rc, out, err = self.run_cli("remove", f.path, "sh3", "--yes")
         self.assertEqual(rc, 0, err)
         self.assertEqual(sorted(os.listdir(luksd)), ["gate.key", "removed", "sh3x.key"])     # a new sh3 makes its own
         (day,) = os.listdir(os.path.join(luksd, "removed"))         # (the day of the removal: the clock may say the next one by now)
@@ -14022,7 +13478,7 @@ class TestManage(Base):
                          ["kept"])                                       # set aside, not lost
         self.assertEqual(kept["gate.kiwi/dns/pihole_password"], "other")
         self.assertIn("1 kept secret(s) of sh3 set aside", out + err)
-        self.assertEqual([c["name"] for c in api.clients], [])          # off the VPN: its key no longer works
+        self.assertEqual(list(self.peers(f)), [])          # off the VPN: its key no longer works
         self.assertFalse(os.path.exists(conf))
         self.assertEqual(sorted(config.Fleet.load(f.path).hosts), ["gate"])
         self.assertEqual(self.run_cli("validate", f.path)[0], 0)
@@ -14043,10 +13499,10 @@ class TestManage(Base):
         self.assertNotIn(machineagent.key(again, again.hosts["sh3"]), (new, was))
         util.write_bytes(seed, old, 0o600)
         util.write_text(f.path, before, 0o600)
-        rc, out, err = self.run_cli("remove", f.path, "sh3", "--yes", "--api", api.url)
+        rc, out, err = self.run_cli("remove", f.path, "sh3", "--yes")
         self.assertIn("no such machine: sh3", err)
         # the last machine stays: a network without machines is not a network
-        rc, out, err = self.run_cli("remove", f.path, "gate", "--yes", "--api", api.url)
+        rc, out, err = self.run_cli("remove", f.path, "gate", "--yes")
         self.assertIn("gate is the last machine of this network", err)
         self.assertEqual(sorted(config.Fleet.load(f.path).hosts), ["gate"])
 
@@ -14212,6 +13668,15 @@ class TestManage(Base):
         text = open(path).read()
         self.assertTrue(text.startswith("defaults:\n  domain: home\nhosts:   # none yet\n  strudel:\n"), text)
         self.assertEqual(yaml.safe_load(text)["hosts"]["strudel"]["master"]["vpn-server"], {"wg_host": "203.0.113.10"})
+        # a master added without its address: none is written, and the check asks for it (a stand-in text passed for a name)
+        write(path, "defaults:\n  domain: home\nhosts: {}\n")
+        setupmod.add_host(path, "strudel", "master")
+        self.assertEqual(yaml.safe_load(open(path).read())["hosts"]["strudel"]["master"]["vpn-server"], {"wg_host": ""})
+        rc, _out, err = self.run_cli("validate", path)
+        self.assertEqual(rc, cli.EXIT_INVALID)
+        self.assertRegex(err, "strudel: .*wg_host")
+        with self.assertRaisesRegex(KiwiError, "ucore, coreos, debian or armbian"):
+            setupmod.add_home_machine(path, "minimal", target="windows")
         # a machine whose name is written in quotes is taken out as text; one written as a key of its own (`? lime`) is there, and is not
         head, fig = "defaults:\n  domain: home\nhosts:\n", "  fig:\n    role: node\n"
         write(path, head + '  "lime":\n    role: node\n' + fig)
@@ -14226,28 +13691,15 @@ class TestManage(Base):
         self.assertEqual(open(path).read(), odd)
 
     def test_enroll_refusals(self):
-        api = FakeWgEasy("other")
-        self.addCleanup(api.stop)
         f = self.manage_fleet()
-        rc, out, err = self.run_cli("enroll", f.path, "../etc", "--api", api.url)
+        rc, out, err = self.run_cli("enroll", f.path, "../etc")
         self.assertEqual(rc, 1)
         self.assertIn("neither a machine of the network nor a device name", err)
-        self.assertEqual(api.calls, [])
-        rc, out, err = self.run_cli("enroll", f.path, "phone", "--api", api.url)
-        self.assertEqual(rc, 1)
-        self.assertIn("401", err)
-        self.assertIn("Incorrect password", err)
-        self.assertEqual(api.clients, [])
-        f = self.manage_fleet(**{"vpn-server": {"wg_host": "v"}})   # no password written down: the generated one is tried
-        rc, out, err = self.run_cli("enroll", f.path, "phone", "--api", api.url)
-        self.assertEqual(rc, 1)
-        self.assertIn("401", err)
+        self.assertEqual(self.peers(f), {})
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
-        rc, out, err = self.run_cli("enroll", f.path, "phone", "--api", api.url)
+        rc, out, err = self.run_cli("enroll", f.path, "phone")
         self.assertEqual(rc, 1)
         self.assertIn("no master in the network", err)
-        rc, out, err = self.run_cli("enroll", f.path, "phone", "--api", "http://127.0.0.1:1")
-        self.assertEqual(rc, 1)
 
     ONCE = "abcdefghijk234"
 
@@ -14675,7 +14127,8 @@ class TestManage(Base):
             self.assertIn("   ! Reverse proxy (nginx): kn-nginx is not running (inactive)", out)     # named under its part
             self.assertIn("   - an update is waiting for a reboot", out)     # its notes too (lost from 19 Nov to 23 Dec 2026)
         # a role script that fails is reported, not swallowed
-        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_apart", apart(lambda *a, **k: 7)):
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_apart", apart(lambda *a, **k: 7)), \
+                mock.patch.object(remote, "answering", lambda h: remote.target(h)):
             rc, out, err = self.run_cli("apply", f.path, "sh3")
             self.assertEqual(rc, 1)
             self.assertIn("exited with 7", err)
@@ -16524,10 +15977,16 @@ class TestVps(Base):
     def logged_in(self):
         write(os.path.join(self.tmp, "secrets", "netcup.token"), json.dumps({"refresh_token": "refresh-1"}))
 
-    def built(self, stack=0):
-        write(os.path.join(self.tmp, "output", "x", "x.iso"), "ISO" * 100)
+    def built(self, stack=0, mid="0123456789abcdef"):
+        from kiwiserver import install
+        path = os.path.join(self.tmp, "fleet.yaml")
+        h = (config.Fleet.load(path) if os.path.isfile(path) else self.vps_fleet()).hosts["x"]
+        iso = os.path.join(self.tmp, "output", "x", "x.iso")
+        write(iso, "ISO" * 100)
+        write(iso + ".id", mid)
         if stack == 0:      # a bare ISO says so beside itself: the rendered role lives in the store's tmpfs
             write(os.path.join(self.tmp, "output", "x", "x.iso.bare"), "bare\n")
+        install.made(h, iso)
 
     def test_the_rescue_system_on_and_off_with_its_password_kept_not_shown(self):
         f = self.vps_fleet()
@@ -16757,7 +16216,7 @@ class TestVps(Base):
         self.assertIn("installed x already", err)
         self.assertIn("kiwi-server build", err)
         self.assertEqual([m for m, _p, _b in self.api.calls[before:] if m in ("PUT", "PATCH", "POST", "DELETE")], [])   # nothing touched
-        write(iso_id, "fedcba9876543210\n")                                         # built again: other media
+        self.built(mid="fedcba9876543210")                                       # built again: other media
         rc, out, err = self.run_cli("vps", "install", f.path, "x", "--yes")
         self.assertEqual(rc, 0, err)
 
@@ -16770,10 +16229,11 @@ class TestVps(Base):
         write(os.path.join(self.tmp, "output", "x", "x.iso.id"), "0123456789abcdef\n")
         with mock.patch.object(netcup.Netcup, "upload_iso", side_effect=KiwiError("away")):
             self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
-        self.assertNotIn("x", cli.fleet_state(f).get("installed_media") or {})          # not begun: nothing was erased
+        self.assertTrue(cli.fleet_state(f)["server_installs"]["netcup:7"]["pending"])
+        self.built(mid="fresh")
         with mock.patch.object(netcup, "INSTALL_TIMEOUT", 0):
             self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
-        self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "0123456789abcdef"})
+        self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "fresh"})
 
     def test_two_installs_at_once_erase_once(self):
         """Another command began its install during this one's upload: this one stops, and the server was not touched by it. The
@@ -16784,7 +16244,7 @@ class TestVps(Base):
         self.built()
         write(os.path.join(self.tmp, "output", "x", "x.iso.id"), "0123456789abcdef\n")
 
-        def meanwhile(*_a):
+        def meanwhile(*_a, **_kw):
             cli.change_state(f, lambda st: st.setdefault("installed_media", {}).__setitem__("x", "fedcba"))
         for what in (mock.patch.object(netcup.Netcup, "upload_iso", side_effect=meanwhile),
                      mock.patch.object(cli.statemod, "_write", side_effect=OSError(28, "No space left on device"))):
@@ -16799,19 +16259,15 @@ class TestVps(Base):
             attach.assert_not_called()
         self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "fedcba"})
 
-    def test_two_installs_at_once_of_media_without_an_id(self):
-        """Media of an older build have no id: "" was kept for each install, and a second command saw no difference."""
-        from kiwiserver import netcup
+    def test_media_without_an_id_need_a_new_build(self):
         f = self.vps_fleet()
         self.logged_in()
         self.built()
-        kept = []
-        for _ in range(2):
-            with mock.patch.object(netcup, "INSTALL_TIMEOUT", 0):
-                self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
-            kept.append(cli.fleet_state(f)["installed_media"]["x"])
-        self.assertNotEqual(*kept)
-        self.assertTrue(all(kept))
+        os.unlink(os.path.join(self.tmp, "output", "x", "x.iso.id"))
+        self.assert_refused("Build it again", "--yes", fleet=f)
+        self.built()
+        rc, out, err = self.run_cli("vps", "install", f.path, "x", "--yes")
+        self.assertEqual(rc, 0, err)
 
     def test_a_ram_master_boots_its_image_and_keeps_it_attached(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
@@ -16947,7 +16403,7 @@ class TestVps(Base):
                     "x": {"role": "bare", "target": "debian", "vps": {"server": 7}}}})
                 h = f.hosts["x"]
                 h.cfg["vps"], h.role_settings_raw = vps, raw
-                write(cli._state_path(f), json.dumps({"applied": {"x": {}}, "gone": {"x": time.time() - 600}}))
+                write(cli._state_path(f), json.dumps({"applied": {"x": 1}, "gone": {"x": time.time() - 600}}))
                 seen, did = os.path.join(self.tmp, "seen.json"), []
                 write(seen, json.dumps({"hosts": [{"host": "x", "ok": False}]}))
                 real, there = cli.main, os.path.isfile
@@ -17243,6 +16699,14 @@ class TestCerts(Base):
         crt = os.path.join(ca, "hosts", "sh3.kiwi", "cert.pem")
         self.assertTrue(certs.cert_valid(crt, 800))     # 825 days, not the CA's ten years
         self.assertFalse(certs.cert_valid(crt, 830))
+
+    def test_a_ca_made_with_a_certificate_has_the_kind_of_key_that_is_set(self):
+        """tls.ca_key (backlog 579): a certificate asked for before there is a CA made one with RSA, whatever was set."""
+        for n, make in enumerate((lambda ca: certs.ensure_host_cert(ca, "fig.home", key_type="ecdsa-p256"),
+                                  lambda ca: certs.ensure_names_cert(ca, "fig.netboot", ["192.168.1.9"], key_type="ecdsa-p256"))):
+            ca = os.path.join(self.tmp, "ca-kind-%d" % n)
+            make(ca)
+            self.assertEqual(certs.key_kind(os.path.join(ca, "kiwiCA.key"), private=True), "ecdsa-p256")
 
     def test_a_host_cert_carries_the_name_a_partner_gives_the_machine(self):
         """Federation translated at the link: a partner with the same domain calls papaya.home
@@ -18332,6 +17796,17 @@ class TestCli(Base):
         rc, out, _ = self.run_cli("targets", "--porcelain")
         self.assertEqual(set(json.loads(out)["targets"]), {"coreos", "ucore", "debian", "armbian", "coreos-ram"})
 
+    def test_show_prints_no_luks_password(self):
+        typed = "a made-up password"
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "d": {"target": "debian", "debian": {"encrypt": True, "passphrase": typed}},
+            "b": {"target": "armbian", "armbian": {"board": "odroidn2", "encrypt": True, "passphrase": typed}}}})
+        for name in ("d", "b"):
+            for flags in ((), ("--porcelain",)):
+                rc, out, err = self.run_cli("show", f.path, name, *flags)
+                self.assertEqual(rc, 0, err)
+                self.assertNotIn(typed, out + err, name)
+
     def test_validate_render_list_show(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "u": {}, "d": {"target": "debian", "role": "bare"},
@@ -18381,7 +17856,7 @@ class TestCli(Base):
         recs = r.dns_records()
         for rec in (("10.8.0.25", "sh3.kiwi"), ("10.8.0.25", "cloud.sh3.kiwi"), ("10.8.0.25", "portainer.sh3.kiwi"),
                     ("10.8.0.6", "m1.kiwi"), ("10.8.0.6", "pihole.m1.kiwi"), ("10.8.0.1", "gate.kiwi"),
-                    ("10.8.0.1", "wg.gate.kiwi"), ("10.8.0.1", "pihole.gate.kiwi")):
+                    ("10.8.0.1", "pihole.gate.kiwi")):
             self.assertIn(rec, recs)
         self.assertNotIn(("10.8.0.25", "*.sh3.kiwi"), recs)
         m1, b = r.script(f.hosts["m1"])
@@ -18476,6 +17951,13 @@ class TestCli(Base):
         self.assertIn("hosts.x: unknown key 'rol' (did you mean role?)", err)
         self.assertIn("hosts.x: unknown key 'tsl' (did you mean tls?)", err)
         self.assertIn("hosts.x.admin: unknown key 'shh_keys' (did you mean ssh_keys?)", err)
+        # A misspelling in one of these blocks used to be read past without a word. It still lets the machine run.
+        for block, bad, good in (("install", "on_don", "on_done"), ("recovery", "old_data_day", "old_data_days"),
+                                 ("notify", "web_hook", "webhook"), ("lan", "group", "groups")):
+            f = self.fleet({"defaults": self.base_defaults(**{block: {bad: {}}}), "hosts": {"x": {}}})
+            rc, out, err = self.run_cli("validate", f.path)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("warning: defaults.%s: unknown key %r (did you mean %s?)" % (block, bad, good), err)
         # a role block and the known blocks pass
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})
         rc, out, err = self.run_cli("validate", f.path)
@@ -18533,19 +18015,18 @@ class TestCli(Base):
         rc, out, err = self.run_cli("secrets", "show", f.path, "gate")
         self.assertEqual(rc, 0, err)
         names = out.split()
-        self.assertIn("vpn-server.wg_password", names)
         self.assertIn("dns.pihole_password", names)
-        rc, out, err = self.run_cli("secrets", "show", f.path, "gate", "vpn-server.wg_password")
+        rc, out, err = self.run_cli("secrets", "show", f.path, "gate", "dns.pihole_password")
         self.assertEqual(rc, 0, err)
         value = out.strip()
         self.assertRegex(value, r"^[A-Za-z0-9]{32}$")
-        rc, out, err = self.run_cli("secrets", "show", f.path, "gate", "wg_password")   # the same, the same every time
+        rc, out, err = self.run_cli("secrets", "show", f.path, "gate", "pihole_password")   # the same, the same every time
         self.assertEqual((rc, out.strip()), (0, value))
 
     def test_secrets_show_gives_a_written_password_and_refuses_an_unknown_name(self):
         f = self.media_fleet()
-        rc, out, err = self.run_cli("secrets", "show", f.path, "gate", "wg_password")
-        self.assertEqual((rc, out.strip()), (0, "w"), err)
+        rc, out, err = self.run_cli("secrets", "show", f.path, "gate", "pihole_password")
+        self.assertEqual((rc, out.strip()), (0, "p"), err)
         rc, out, err = self.run_cli("secrets", "show", f.path, "gate", "nope")
         self.assertEqual(rc, 1)
         self.assertIn("no secret of this machine", err)
@@ -18553,10 +18034,10 @@ class TestCli(Base):
     def test_validate_warns_about_passwords_that_need_not_be_written(self):
         rc, out, err = self.run_cli("validate", self.media_fleet().path)
         self.assertEqual(rc, 0, err)
-        self.assertIn("vpn-client.wireguard_private_key, vpn-server.wg_password, dns.pihole_password: a password written in the fleet file", err)
+        self.assertIn("vpn-client.wireguard_private_key, dns.pihole_password: a password written in the fleet file", err)
         rc, out, err = self.run_cli("validate", self.unwritten_fleet().path)
         self.assertEqual(rc, 0, err)
-        self.assertNotIn("wg_password", err)                       # left out: generated
+        self.assertNotIn("pihole_password", err)                       # left out: generated
         self.assertIn("vpn-client.wireguard_private_key: a password written in the fleet file", err)   # nothing makes that one
 
     def media_fleet(self, **more):
@@ -18707,16 +18188,16 @@ class TestLogins(Base):
         cli.secrets_keep(f.path, open_store)
         self.assertEqual(synced, [1])                                                  # in secrets.age before the file loses them
         text = util.read_text(f.path)
-        for gone in ("wg_password", "pihole_password", "transmission_password", "sftp_password", "wireguard_private_key"):
+        for gone in ("pihole_password", "transmission_password", "sftp_password", "wireguard_private_key"):
             self.assertNotIn(gone, text)
         pins = json.loads(util.read_text(os.path.join(os.path.dirname(f.path), "secrets", "pins.json")))
         gate, m1 = (config.Fleet.load(f.path).hosts[n].hostname for n in ("gate", "m1"))
-        self.assertEqual((pins[gate + "/vpn-server/wg_password"], pins[gate + "/vpn-client/wireguard_private_key"],
-                          pins[m1 + "/sftp/sftp_password"]), ("w", "k", "s"))
+        self.assertEqual((pins[gate + "/dns/pihole_password"], pins[gate + "/vpn-client/wireguard_private_key"],
+                          pins[m1 + "/sftp/sftp_password"]), ("p", "k", "s"))
         after = {n: json.loads(json.dumps(self.settings(f.path, n))) for n in ("gate", "gate-b", "m1", "sh3")}   # its standby too
         self.assertEqual(after, before)                                                # the same passwords, generated ones too
-        rc, out, err = self.run_cli("secrets", "show", f.path, "gate", "wg_password")
-        self.assertEqual((rc, out.strip()), (0, "w"), err)
+        rc, out, err = self.run_cli("secrets", "show", f.path, "gate", "pihole_password")
+        self.assertEqual((rc, out.strip()), (0, "p"), err)
         rc, out, err = self.run_cli("validate", f.path)
         self.assertEqual(rc, 0, err)
         self.assertNotIn("a password written in the fleet file", err)
@@ -18725,13 +18206,13 @@ class TestLogins(Base):
         self.assertIn("nothing to move", said.getvalue())
         # taken out again: the next render generates it
         with contextlib.redirect_stdout(io.StringIO()):
-            cli.secrets_forget(f.path, open_store, "gate", "vpn-server.wg_password")
-        self.assertNotEqual(self.settings(f.path, "gate")["vpn-server"]["wg_password"], "w")
+            cli.secrets_forget(f.path, open_store, "gate", "dns.pihole_password")
+        self.assertNotEqual(self.settings(f.path, "gate")["dns"]["pihole_password"], "p")
         self.assertEqual(self.settings(f.path, "m1")["sftp"]["sftp_password"], "s")      # the others stay
         with self.assertRaisesRegex(KiwiError, "not kept"):
-            cli.secrets_forget(f.path, open_store, "gate", "vpn-server.wg_password")
-        with self.assertRaisesRegex(KiwiError, "like vpn-server.wg_password"):
-            cli.secrets_forget(f.path, open_store, "gate", "wg_password")
+            cli.secrets_forget(f.path, open_store, "gate", "dns.pihole_password")
+        with self.assertRaisesRegex(KiwiError, "like dns.pihole_password"):
+            cli.secrets_forget(f.path, open_store, "gate", "pihole_password")
         with self.assertRaisesRegex(KiwiError, "closed"):
             cli.secrets_forget(f.path, shut, "m1", "sftp.sftp_password")
 
@@ -18752,8 +18233,7 @@ class TestLogins(Base):
         self.assertEqual([x["module"] for x in hosts["lab"]["logins"]], ["console"])   # a bare machine: its screen only
         rows = {n: [(x["module"], x["label"], x["address"], x["user"]) for x in h["logins"] if x["module"] != "console"]
                 for n, h in hosts.items()}
-        self.assertEqual(rows["gate"], [("vpn-server", "VPN server (wg-easy)", "https://wg.gate.kiwi", ""),
-                                        ("dns", "DNS server (Pi-hole)", "https://pihole.gate.kiwi/admin", "")])
+        self.assertEqual(rows["gate"], [("dns", "DNS server (Pi-hole)", "https://pihole.gate.kiwi/admin", "")])
         self.assertEqual(rows["m1"], [("dns", "DNS server (Pi-hole)", "https://pihole.m1.kiwi/admin", ""),
                                       ("downloader", "Downloads (Transmission)", "https://dl.m1.kiwi", "user"),
                                       ("downloader", "Downloads (JDownloader)", "https://jd.m1.kiwi", "user"),
@@ -18765,8 +18245,7 @@ class TestLogins(Base):
         # the passwords are the ones the machines' settings resolve to, written down or from the seed
         want = {n: self.settings(f.path, n) for n in ("gate", "m1", "sh3")}
         got = {n: {x["label"]: x["password"] for x in h["logins"] if x["module"] != "console"} for n, h in hosts.items()}
-        self.assertEqual(got["gate"], {"VPN server (wg-easy)": want["gate"]["vpn-server"]["wg_password"],
-                                       "DNS server (Pi-hole)": want["gate"]["dns"]["pihole_password"]})
+        self.assertEqual(got["gate"], {"DNS server (Pi-hole)": want["gate"]["dns"]["pihole_password"]})
         self.assertEqual(got["m1"], {"DNS server (Pi-hole)": want["m1"]["dns"]["pihole_password"],
                                      "Downloads (Transmission)": want["m1"]["downloader"]["transmission_password"],
                                      "Downloads (JDownloader)": want["m1"]["downloader"]["transmission_password"],
@@ -18894,7 +18373,7 @@ class TestLogins(Base):
         self.assertEqual([x["site"] for x in modules["downloader"]], ["dl", "jd"])
         self.assertEqual(modules["tor"], [])
         self.assertEqual(sorted(n for n, x in modules.items() if x), [
-            "accounts", "accounts-public", "ai", "btcpay", "cloud", "control", "dns", "downloader", "git", "immich", "opencloud", "paperless", "portainer", "sftp", "vault", "vpn-server", "xmpp"])
+            "accounts", "accounts-public", "ai", "btcpay", "cloud", "control", "dns", "downloader", "git", "immich", "opencloud", "paperless", "portainer", "sftp", "vault", "xmpp"])
 
 
 @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
@@ -19067,7 +18546,7 @@ class TestStoreKinds(StoreBase):
             again = self.control()
             kept = store.decrypt_file(key, os.path.join(again.dir, "fleet.yaml.age.unsaved-2.369"))
             self.assertIn(b"# only in memory", kept)
-            self.assertIn("look whether a setting is missing", str(again.audit_tail(3)))
+            self.assertIn("look whether a setting is missing", str(again.audit_tail(8)))
             util.write_bytes(st.file, util.read_bytes(st.file)[:-1], 0o600)
             os.unlink(os.path.join(ram, c.NOTE)) if os.path.exists(os.path.join(ram, c.NOTE)) else None
             util.write_text(os.path.join(ram, name), text, 0o600)
@@ -19579,7 +19058,7 @@ class TestControl(StoreBase):
             c.argv("rotate-ring", [], module="house; rm -rf /")
         self.assertEqual(c.argv("rotate")[-3:], ["rotate", self.f.path, "ssh"])
         with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a", "phase": "applied"}]}):
-            self.assertEqual(c.argv("update")[-6:], ["apply", self.f.path, "--update", "--careful", "--reboot", "a"])    # newer images into use, in steps
+            self.assertEqual(c.argv("update")[-7:], ["apply", self.f.path, "--network-update", "--update", "--careful", "--reboot", "a"])
 
     def test_settings_are_saved_only_when_the_check_says_so(self):
         self.init()
@@ -19800,13 +19279,13 @@ class TestControl(StoreBase):
         self.assertEqual(sorted((e["hosts"][0], e["result"]) for e in ends), [("a", "ok"), ("b", "failed")])
         # a careful update that stopped: each machine, why, who is left; kept on disk; the audit says why (kiwi2, 13 Dec 2026)
         said = ("print(':: one after the other, each asked before the next: b, a'); print(':: b: sending the role script to core@b'); "
-                "import sys; print('error: b is applied, and of its services these do not answer: wg.b.home. Stopped here. "
+                "import sys; print('error: b is applied, and of its services these do not answer: pihole.b.home. Stopped here. "
                 "Not touched: a', file=sys.stderr); raise SystemExit(1)")
         c.kiwi = [sys.executable, "-c", said]
         jid = c.start("apply", ["a", "b"], wait=True)
         sm = c.job(jid)["summary"]
         self.assertEqual([(x["name"], x["state"]) for x in sm["steps"]], [("b", "failed"), ("a", "left")])
-        self.assertEqual(sm["steps"][0]["error"], "of its services these do not answer: wg.b.home")
+        self.assertEqual(sm["steps"][0]["error"], "of its services these do not answer: pihole.b.home")
         self.assertEqual(json.load(open(os.path.join(c.dir, "jobs", jid + ".json")))["summary"], sm)   # (beyond a restart)
         end = [e for e in c.audit_tail(5) if e.get("job") == jid and e.get("result")][0]
         self.assertEqual((end["result"], end["error"], end["left"]), ("failed", "b failed: stopped there", ["a"]))
@@ -19850,7 +19329,7 @@ class TestControl(StoreBase):
         util.write_text(os.path.join(c.run, "fleet.json"), json.dumps({"hosts": [
             {"name": "a", "phase": "applied"}, {"name": "b", "phase": "applied"}, {"name": "new", "phase": "install"}]}))
         # the machines that are set up (one not installed yet stopped every update before it began, 13 Dec 2026)
-        self.assertEqual(c.argv("update")[-7:], ["apply", c.fleet_path, "--update", "--careful", "--reboot", "a", "b"])
+        self.assertEqual(c.argv("update")[-8:], ["apply", c.fleet_path, "--network-update", "--update", "--careful", "--reboot", "a", "b"])
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "a"}):
             self.assertEqual(c.argv("update")[-2:], ["b", "a"])               # the control node itself comes last
         # the machines named, and only those: Update for the ticked ones, a failed update's Retry and Skip (they ran the
@@ -20102,12 +19581,13 @@ class TestControl(StoreBase):
         other = controlmod.Control(os.path.join(self.tmp, "node2", "fleet.yaml"), kiwi_cmd=fake, run_dir=os.path.join(self.tmp, "ram3"))
         self.assertTrue(other.restore_run(other.setup_code(), new, older, recovery, address="192.168.1.9", unsigned=True)[1])
         self.assertIn("from a network backup without a signature", json.dumps(other.audit_tail(5)))
+        other.store.lock()                  # (another machine: here both have the same memory)
         got = c.restore_run(c.setup_code(), new, copy, recovery, address="192.168.1.9")
         self.assertIsNone(got[0])                   # (a copy with its store keeps its recovery key: no new one)
         self.assertTrue(got[1])
         self.assertFalse(c.fresh())
         self.assertEqual(sorted(n for n in os.listdir(folder) if not os.path.islink(os.path.join(folder, n))),
-                         [".kiwi-state.json", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
+                         [".kiwi-state.json", ".push.lock", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertEqual(json.loads(util.read_text(os.path.join(folder, ".kiwi-state.json"))), {"applied": {"a": 1700000000}})
         self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "controller-persons.json", "data-shape", "restored.json", "salt"])
         # nothing of it reaches the machines until a person publishes it (recovery audit, 9 Dec 2026)
@@ -20292,9 +19772,31 @@ class TestControlSync(StoreBase):
         self.assertEqual({n: util.read_bytes(os.path.join(os.path.dirname(self.f.path), n)) for n in here}, here)
         util.write_bytes(os.path.join(self.node, "secrets.age"), blob, 0o600)     # and a store without its fleet file
         os.remove(os.path.join(self.node, "fleet.yaml.age"))
-        with self.assertRaisesRegex(KiwiError, "not whole"):
+        with self.assertRaisesRegex(KiwiError, "incomplete"):
             controlsync.pull(self.f, self.h, "t")
         self.assertEqual({n: util.read_bytes(os.path.join(os.path.dirname(self.f.path), n)) for n in here}, here)
+
+    def test_a_save_during_a_pull_stays_here(self):
+        from kiwiserver import merge
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        st = store.Store.for_fleet(self.f.path)
+        changed = util.read_bytes(self.f.path) + b"# changed on the control node\n"
+        util.write_bytes(os.path.join(self.node, "fleet.yaml.age"), store.encrypt_bytes(st.recipients, changed), 0o600)
+        read = merge.store_tree
+
+        def meanwhile(*a):
+            data = read(*a)
+            write(os.path.join(self.secrets, "here"), "added meanwhile")
+            st.sync()
+            return data
+        with mock.patch.object(merge, "store_tree", meanwhile), self.assertRaisesRegex(KiwiError, "changed"):
+            controlsync.pull(self.f, self.h, "t")
+        self.assertNotEqual(util.read_bytes(self.f.path), changed)
+        st.lock()
+        st.unlock(store.keyring_get(st.store_id()))
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "here")), "added meanwhile")
 
     def test_a_save_right_after_a_pull_goes_with_the_next_push(self):
         """The record of the sync is what was put in place: a save right after it goes with the next push (a review, 25 Dec 2026)."""
@@ -20357,6 +19859,7 @@ class TestControlSync(StoreBase):
         os.remove(os.path.join(os.path.dirname(self.f.path), merge.BASE))
         controlsync.push(self.f, self.h, "t")
         # the node changed the fleet file, and so did this copy, elsewhere in it: one copy of the two
+        store.Store.for_fleet(self.f.path).lock()                # (one runtime directory here: the node's turn again)
         n = controlmod.Control(fleet, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram4"))
         self.assertTrue(n.login(self.PW))
         with open(fleet, "a") as fh:
@@ -20753,7 +20256,7 @@ class TestControlSync(StoreBase):
         self.assertNotIn("from this computer", json.dumps(rows))
         self.assertIn("-# admin_password: •••", found["fleet.yaml"]["lines"])
         self.assertNotIn("hunter2", json.dumps(rows))
-        self.assertEqual(merge.masked("    wg_password: s3cr3t"), "    wg_password: •••")
+        self.assertEqual(merge.masked("    pihole_password: s3cr3t"), "    pihole_password: •••")
         self.assertEqual(merge.masked("PrivateKey = " + "A" * 43 + "="), "PrivateKey = •••")
         self.assertEqual(merge.masked("    hostname: papaya"), "    hostname: papaya")
         # a secret file of names and values: which names differ, and no value
@@ -23211,7 +22714,7 @@ class TestWeb(WebBase):
 
     def test_a_removal_sent_to_the_control_node_cleans_up_this_computer(self):
         """Review of 13 Dec 2026: `remove` sent to the control node still takes the machine's files off this computer (its
-        install media, its rendered files in the store's tmpfs), as a removal here does. With --master, --ssh or --api
+        install media, its rendered files in the store's tmpfs), as a removal here does. With --master or --ssh
         (this computer's ways to the master) it is done here."""
         path = self.copy_with_a_control_node({"defaults": self.base_defaults(), "hosts": {"a": {}, "b": {}}}).path
         media, tmpfs = os.path.join(os.path.dirname(path), "output"), os.path.join(self.tmp, "pc-run", "output")
@@ -23253,7 +22756,7 @@ class TestWeb(WebBase):
         groups = {"guests": {"subnet": "10.8.1.0/24", "reach": ["cloud.papaya", "grape"], "peers": False}}
         path = self.copy_with_a_control_node({"defaults": self.base_defaults(domain="home"), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": {
-                "wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}})},
+                "wg_host": "vpn.example.org", "groups": groups}})},
             "papaya": {"role": "node", "node": self.node_cloud(preset="cloud")}}}).path
         steps, ran = [], []
 
@@ -24184,8 +23687,8 @@ if args[0] == "enroll":
             self.assertIn('"name": "1 made, 1 there already"', open(os.path.join(self.c.dir, "audit.jsonl")).read().replace('":"', '": "'))
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "import", "csv": "x" * 200001})[0], 400)
             # `secrets keep` from a computer: done here, under the controller (engine step 4)
-            with mock.patch.object(self.c, "secrets_keep", lambda who: ["gate: vpn-server.wg_password (%s)" % who]):
-                self.assertEqual(api("POST", "/api/secrets/keep", "tok", {}), (200, {"moved": ["gate: vpn-server.wg_password (phone)"]}))
+            with mock.patch.object(self.c, "secrets_keep", lambda who: ["gate: dns.pihole_password (%s)" % who]):
+                self.assertEqual(api("POST", "/api/secrets/keep", "tok", {}), (200, {"moved": ["gate: dns.pihole_password (phone)"]}))
             self.assertEqual(api("POST", "/api/secrets/keep", None, {})[0], 401)
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "rm"})[0], 400)
             # the accounts for people from outside: the same buttons, asked at their own app; no rights to give
@@ -24794,6 +24297,7 @@ class TestControllers(StoreBase):
         """A new control node, with the network from this network backup; the laptop finds it where the one before was."""
         from kiwiserver import web
         n = controlmod.Control(os.path.join(self.tmp, where, "fleet.yaml"), kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, where + "-ram"))
+        self.n.store.lock()                 # (that machine is gone: here both have the same memory)
         self.session = n.restore_run(n.setup_code(), self.PW, copy, self.recovery)[1]
         _server, port = serve_app(self, web.make_app(n), log_level="error")
         remote_file = os.path.join(os.path.dirname(self.laptop), "control", "remote")
@@ -27662,6 +27166,9 @@ class TestFirstRunPage(StoreBase):
             self.c.argv("build", [])                                    # never every machine at once
         iso = os.path.join(self.c.media_dir(), "fig", "fig.iso")
         write(iso, "an image")
+        self.assertEqual(self.ask("/hosts/fig/media", cookie=cookie)[0], 303)       # half a build, or one of before: not given out
+        write(iso + ".id", "0123456789abcdef")
+        install.made(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts["fig"], iso)
         self.assertEqual(self.ask("/hosts/fig/media")[:2], (303, "/login"))
         self.assertEqual(self.ask("/hosts/fig/media", cookie=cookie)[:2], (200, "an image"))
         self.assertEqual(self.ask("/hosts/fig/media/drop", {"csrf": csrf}, cookie=cookie)[0], 303)
@@ -28097,20 +27604,17 @@ class TestFirstRunPage(StoreBase):
         master = next(n for n, h in self.data()["hosts"].items() if h["role"] == "master")
         host = config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts[master]
         rolesmod.resolve_settings(self.roles[host.role], host, self.ms)
-        wg, pihole = host.module_settings["vpn-server"]["wg_password"], host.module_settings["dns"]["pihole_password"]
-        self.assertEqual((len(wg), len(pihole)), (32, 32))                      # from the seed: nobody typed them
+        pihole = host.module_settings["dns"]["pihole_password"]
+        self.assertEqual(len(pihole), 32)
         # the machine's page: a row per service, the label a link, and no password in it
         status, body, _ = self.ask("/hosts/%s?tab=services" % master, cookie=cookie)
         self.assertEqual(status, 200)
         self.assertIn('<h2 id="logins" style="scroll-margin-top:64px">Logins</h2>', body)
-        # a new network's master runs plain WireGuard (backlog 181): no wg-easy page, so no login for it
-        self.assertNotIn('VPN server (wg-easy)', body)
         self.assertIn('<a href="https://pihole.%s/admin" target="_blank" rel="noopener">DNS server (Pi-hole)</a>' % host.hostname, body)
         self.assertEqual(body.count(">Show password</button>"), 1)
         self.assertIn("/logins", body)                                          # where the button asks
-        for secret in (wg, pihole):
-            self.assertNotIn(secret, body)
-        self.assertNotIn(wg, util.read_text(os.path.join(self.c.run, "fleet.json")))    # nor in what the page keeps
+        self.assertNotIn(pihole, body)
+        self.assertNotIn(pihole, util.read_text(os.path.join(self.c.run, "fleet.json")))    # nor in what the page keeps
         # a machine that is not on the VPN yet has no card
         self.assertNotIn('id="logins"', self.ask("/hosts/%s?tab=services" % self.node(), cookie=cookie)[1])
         # asked for: only with a login
@@ -28127,18 +27631,17 @@ class TestFirstRunPage(StoreBase):
             ("DNS server (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", pihole)])
         # the audit says that they were shown, and of which machine: nothing else
         last = self.c.audit_tail(1)[0]
-        self.assertEqual(sorted(k for k in last if k not in ("prev", "mac")), ["hosts", "time", "user", "what"])   # (+ its chain)
+        self.assertEqual(sorted(k for k in last if k not in ("prev", "mac")), ["address", "hosts", "time", "user", "what"])   # (+ its chain)
         self.assertEqual((last["what"], last["hosts"], last["user"]), ("logins shown", [master], "admin"))
         log = util.read_text(os.path.join(self.c.dir, "audit.jsonl"))
-        for secret in (wg, pihole):
-            self.assertNotIn(secret, log)
+        self.assertNotIn(pihole, log)
         # nothing of it was kept: no file here holds a password
         for top in (self.dir, self.c.run):
             for dp, _dn, names in os.walk(top):
                 for n in names:
                     p = os.path.join(dp, n)
                     if os.path.isfile(p):
-                        self.assertNotIn(wg.encode(), util.read_bytes(p), p)
+                        self.assertNotIn(pihole.encode(), util.read_bytes(p), p)
         # a machine there is not, and one whose settings are not complete yet: an answer, no audit line
         before = len(self.c.audit_tail(50))
         status, said, _ = self.ask("/api/hosts/nobody/logins", cookie=cookie)
@@ -28158,7 +27661,7 @@ class TestFirstRunPage(StoreBase):
             body = self.ask("/services", cookie=cookie)[1]             # every service under its machine
         self.assertIn("<h1>Services</h1>", body)
         self.assertEqual(body.count('href="/hosts/%s?tab=services#logins">login</a>' % master), 1)       # (Pi-hole; plain WireGuard has no page)
-        self.assertNotIn(wg, body)
+        self.assertNotIn(pihole, body)
         # the keys locked: nothing is handed out
         self.c.lock_store()
         self.assertEqual(self.ask(api, cookie=cookie)[0], 401)
@@ -28569,6 +28072,316 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual((status, json.loads(body)["controller"]), (200, "pixel"), body)
         self.assertEqual([n for n, _k in c2.store.ways()], ["recovery", "pixel", "control"])
 
+    def phone(self, path, body, kind="application/json"):
+        """A request as the Kiwi app sends it: (status, the answer, its text, the session cookie it set)."""
+        import urllib.error
+        import urllib.request
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        req = urllib.request.Request(self.url + path, data=data, headers={"Content-Type": kind}, method="POST")
+        try:
+            r = urllib.request.urlopen(req)
+        except urllib.error.HTTPError as e:
+            r = e
+        with r:
+            text = r.read().decode()
+            return r.status, json.loads(text) if text[:1] == "{" else {}, text, (r.headers.get("set-cookie") or "").split(";")[0]
+
+    def lost(self):
+        """A network made here with a phone named pixel, and lost: (its recovery key, its network backup, its machines, another
+        phone's controller key of the same kind)."""
+        body = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))[1]
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
+        pq = self.c.store.pq()
+        self.c.store.add("pixel", store.keygen(pq)[1])
+        data, machines = self.c.network_copy()[1], sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
+        self.c.lock_store()
+        return recovery, data, machines, store.keygen(pq)[1]
+
+    def refused_to_the_phone(self, c, folder, path, cases, secrets):
+        """Each of `cases` (what is sent, the `reason`) is refused by that word, brings nothing back, and says nothing secret."""
+        for sent, reason in cases:
+            with self.subTest(reason=reason, sent=sorted(k for k in sent)):
+                status, got, text, cookie = self.phone(path, sent)
+                self.assertEqual((status, got.get("reason"), cookie), (400, reason, ""), text)
+                self.assertTrue(got["error"])
+                for secret in secrets:
+                    self.assertNotIn(secret, text)
+                self.assertTrue(c.fresh())
+                self.assertEqual(sorted(n for n in self.disk_of(folder) if n != "control/audit.jsonl"), ["control/data-shape"])
+                c.failures.clear()              # (five wrong tries are a test of their own)
+
+    def back_for_the_phone(self, c, folder, path, form, machines, secrets):
+        """`form` brings the network back, and the phone is its controller; then both ways are closed."""
+        status, got, text, cookie = self.phone(path, form)
+        self.assertEqual((status, cookie), (200, ""), text)
+        self.assertEqual(sorted(got), ["controller", "controller_key", "controllers", "error", "network", "recovery_key", "role", "token"])
+        self.assertEqual((got["controller"], got["controllers"], got["error"], got["recovery_key"]), ("phone", ["pixel"], "", None))
+        taken = dict(c.controllers())["phone"]
+        self.assertEqual((got["controller_key"], store.is_pq(taken)), (taken, c.store.pq()))
+        self.assertIn(taken, (form["controller_key"], form.get("controller_key_pq")))
+        self.assertEqual(c.controller(got["token"]), "phone")
+        self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "pixel", "control", "phone"])
+        self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
+        for secret in secrets:
+            self.assertNotIn(secret, text)
+        for closed in ("/api/setup/fetch", "/api/setup/offsite"):
+            status, said, _text, _c = self.phone(closed, form)
+            self.assertEqual((status, said), (409, {"error": "this machine has a network already: log in"}))
+        self.assertIn("; phone asked for it and is a controller", json.dumps(c.audit_tail(5)))
+        return got["token"]
+
+    @needs_setup_keys
+    def test_a_phone_fetches_the_network_backup_from_a_machine(self):
+        """POST /api/setup/fetch (backlog 629): the page's /setup/fetch for the Kiwi app, with a `reason` for each refusal."""
+        from kiwiserver import copylogin
+        recovery, data, machines, key = self.lost()
+        self.init()
+        stranger = backup.create_copy(config.Fleet.load(self.f.path))              # another network's
+        manifest, files = backup.read_copy(data)
+        public, asked, no = copylogin.pair(store.copy_key_from(recovery), self.PW)[1], [], subprocess.CompletedProcess
+        sends = {"203.0.113.7": data, "203.0.113.11": b"<html>", "203.0.113.12": stranger, "203.0.113.13": backup.pack(manifest["fleet"], files),
+                 "203.0.113.14": b"Salted__" + b"x" * 64}
+
+        def machine(argv, **kw):
+            where, mine = argv[argv.index("--") + 1], argv[argv.index("-i") + 1]
+            asked.append(where)
+            if where == "203.0.113.8":
+                return no(argv, 4, b"", b"this machine keeps no network backup\n")
+            if where == "203.0.113.9":
+                return no(argv, 255, b"", b"ssh: connect to host 203.0.113.9 port 22: Connection refused\n")
+            if where == "203.0.113.10":
+                raise subprocess.TimeoutExpired(argv, kw["timeout"])
+            if subprocess.run(["ssh-keygen", "-y", "-f", mine], capture_output=True, text=True).stdout.strip() != public:
+                return no(argv, 255, b"", b"root@203.0.113.7: Permission denied (publickey).\n")
+            return no(argv, 0, sends[where], b"")
+        c2, folder, self.url = self.another_machine()
+        form = {"code": c2.setup_code(), "machine": "203.0.113.7", "recovery": recovery, "password": self.PW,
+                "controller_name": "phone", "controller_key": key}
+        secrets = [recovery, recovery.lower(), self.PW, "a wrong password", c2.setup_code()]
+        real, err = copylogin.fetch, io.StringIO()
+        with mock.patch.object(copylogin, "fetch", side_effect=ValueError(recovery)), contextlib.redirect_stderr(err):
+            status, said, text, _c = self.phone("/api/setup/fetch", form)       # (no word of an offsite host: none was asked)
+            self.assertEqual((status, said), (400, {"error": "No network backup was fetched (ValueError).", "reason": ""}), text)
+        with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)), contextlib.redirect_stderr(err):
+            self.refused_to_the_phone(c2, folder, "/api/setup/fetch", [
+                (dict(form, code="0000-0000"), "code"), ({"machine": "203.0.113.7"}, "code"),
+                (dict(form, password="short"), "password"), (dict(form, password=["a list"]), "password"),
+                (dict(form, recovery="nonsense"), "not-a-recovery-key"), (dict(form, machine="-oProxyCommand=x"), "copy-address")], secrets)
+            self.assertEqual(asked, [])                 # none of these reached a machine
+            self.refused_to_the_phone(c2, folder, "/api/setup/fetch", [
+                (dict(form, password="a wrong password"), "copy-login-refused"),
+                (dict(form, machine="203.0.113.8"), "copy-none"), (dict(form, machine="203.0.113.9"), "copy-unreachable"),
+                (dict(form, machine="203.0.113.10"), "copy-unreachable"), (dict(form, machine="203.0.113.11"), "copy"),
+                (dict(form, machine="203.0.113.12"), "copy-key-wrong"), (dict(form, machine="203.0.113.13"), "unsigned-copy"),
+                (dict(form, machine="203.0.113.14"), "copy-needs-passphrase"),
+                (dict(form, controller_name="pixel"), "controller-name"), (dict(form, controller_key="x"), "controller-refused"),
+                ({k: v for k, v in form.items() if not k.startswith("controller")}, "controller-refused"),
+                *([(dict(form, controller_key=store.keygen(not store.is_pq(key))[1]), "controller-key")]
+                  if store.makes_pq() else [])], secrets)
+            # the phone does not know which kind the network has: it sends one of each, and the one that fits is taken
+            both = dict(form, controller_key=store.keygen(not store.is_pq(key))[1], controller_key_pq=key) if store.makes_pq() else form
+            token = self.back_for_the_phone(c2, folder, "/api/setup/fetch", both, machines, secrets)
+        said = err.getvalue() + self.disk_of(folder)["control/audit.jsonl"].decode()
+        for secret in secrets + [token]:
+            self.assertNotIn(secret, said)
+        c2.lock_store()
+        self.assertIsNotNone(c2.login(self.PW, "10.0.0.1"))                     # the password stays the password
+
+    @needs_setup_keys
+    def test_a_phone_brings_the_network_back_from_the_offsite_copy(self):
+        """POST /api/setup/offsite (backlog 629): the page's /setup/offsite for the Kiwi app, with a `reason` for each refusal."""
+        import urllib.error
+        from kiwiserver import offsite
+        from test_offsite_network import URL, Dav
+        recovery, data, machines, key = self.lost()
+        self.assertIsNotNone(self.c.login(self.PW))         # (open again: the offsite copies are made from it)
+        fleet = config.Fleet.load(os.path.join(self.dir, "fleet.yaml"))
+        dav = Dav({"20261225T030000Z.age": backup.for_offsite(fleet, data)}, password="the offsite password")
+        manifest, files = backup.read_copy(data)
+        unsigned = Dav({"20261225T030000Z.age": backup.for_offsite(fleet, backup.pack(manifest["fleet"], files))}, password="the offsite password")
+        other = Dav({"20261225T030000Z.age": store.encrypt_to(store.public_of(recovery), b"not a network backup")}, password="the offsite password")
+        self.c.lock_store()
+
+        def fails(e):
+            return mock.Mock(side_effect=e)
+
+        class Slow(io.BytesIO):                     # it answers, and then sends nothing
+            def read(self, *_a):
+                raise TimeoutError("the offsite password")
+        c2, folder, self.url = self.another_machine()
+        new = "a new network password"
+        form = {"code": c2.setup_code(), "url": URL, "user": "me", "offsite_password": "the offsite password", "recovery": recovery,
+                "password": new, "again": new, "controller_name": "phone", "controller_key": key}
+        secrets = [recovery, recovery.lower(), new, "the offsite password", "in-the-address", c2.setup_code()]
+        err, path = io.StringIO(), "/api/setup/offsite"
+        with contextlib.redirect_stderr(err):
+            with mock.patch.object(offsite, "_open", dav):
+                self.refused_to_the_phone(c2, folder, path, [
+                    (dict(form, code="0000-0000"), "code"), (dict(form, password="short", again="short"), "password"),
+                    (dict(form, again="another, long too"), "password"), (dict(form, recovery="nonsense"), "not-a-recovery-key"),
+                    (dict(form, url="ftp://dav.example.org/kiwi"), "offsite-address"), (dict(form, url=""), "offsite-address"),
+                    (dict(form, url="https://me:in-the-address@dav.example.org/kiwi"), "offsite-address"),
+                    (dict(form, url="https://me:in-the-address@dav.example.org:port/kiwi"), "offsite-address"),
+                    (dict(form, url="https://dav.example.org:port/kiwi"), "offsite-address")], secrets)
+                self.assertEqual(dav.asked, [])             # none of these reached the offsite host
+                self.refused_to_the_phone(c2, folder, path, [
+                    (dict(form, offsite_password="not it"), "offsite-login"), (dict(form, url=URL + "-other"), "offsite-none"),
+                    (dict(form, recovery=store.keygen(store.is_pq(key))[0]), "copy-key-wrong"),
+                    (dict(form, controller_name="pixel"), "controller-name"), (dict(form, controller_key="x"), "controller-refused")], secrets)
+            for answers, reason in ((Dav({}, password="the offsite password"), "offsite-none"), (unsigned, "unsigned-copy"), (other, "copy"),
+                                    (fails(urllib.error.URLError("no route to host")), "offsite-unreachable"),
+                                    (fails(urllib.error.HTTPError(URL, 405, "Method Not Allowed", {}, None)), "offsite-answer"),
+                                    (lambda *_a: io.BytesIO(b"<html>"), "offsite-answer"),
+                                    (lambda *_a: io.BytesIO(b"<html><body>Log in</body></html>"), "offsite-answer"),     # (no empty folder)
+                                    (fails(http.client.BadStatusLine("the offsite password")), "offsite-unreachable"),
+                                    (fails(UnicodeEncodeError("ascii", "/k\u00e4se", 2, 3, "the offsite password")), "offsite-address"),
+                                    (lambda *_a: Slow(), "offsite-unreachable")):
+                with mock.patch.object(offsite, "_open", answers):
+                    self.refused_to_the_phone(c2, folder, path, [(form, reason)], secrets)
+            with mock.patch.object(offsite, "_open", dav):
+                token = self.back_for_the_phone(c2, folder, path, form, machines, secrets)
+        said = err.getvalue() + self.disk_of(folder)["control/audit.jsonl"].decode()
+        for secret in secrets + [token]:
+            self.assertNotIn(secret, said)
+        c2.lock_store()
+        self.assertIsNone(c2.login(self.PW, "10.0.0.1"))
+        self.assertIsNotNone(c2.login(new, "10.0.0.1"))                         # the new password is the network's
+
+    @needs_setup_keys
+    def test_a_network_that_is_back_is_never_said_to_have_failed(self):
+        """The disk is full once the network is back, or the phone's note takes its time: the phone has its answer, and the page
+        answers others meanwhile (the review of 28 Dec 2026)."""
+        from kiwiserver import offsite
+        from test_offsite_network import URL, Dav
+        recovery, data, machines, key = self.lost()
+        self.assertIsNotNone(self.c.login(self.PW))
+        dav = Dav({"20261225T030000Z.age": backup.for_offsite(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")), data)})
+        self.c.lock_store()
+        new, full = "a new network password", OSError(28, "No space left on device")
+        form = {"url": URL, "user": "me", "offsite_password": "pw", "recovery": recovery, "password": new, "again": new,
+                "controller_name": "phone", "controller_key": key}
+        noting, go, got = threading.Event(), threading.Event(), []
+
+        def slow_note(*_a):
+            noting.set()
+            go.wait(20)
+            raise full
+        c2, folder, self.url = self.another_machine()
+        audit = c2.audit
+        with mock.patch.object(offsite, "_open", dav), contextlib.redirect_stderr(io.StringIO()), mock.patch.object(c2, "note_kind", slow_note), \
+                mock.patch.object(c2, "audit", lambda who, what, **kw: self.fail_on(full, "came from the offsite host" in what) or audit(who, what, **kw)):
+            asking = threading.Thread(target=lambda: got.append(self.phone("/api/setup/offsite", dict(form, code=c2.setup_code()))))
+            asking.start()
+            try:
+                self.assertTrue(noting.wait(60))
+                self.assertEqual(self.ask("/api/setup")[0], 409)            # (others are answered while it is written)
+                self.assertEqual(got, [])
+            finally:
+                go.set()
+                asking.join(30)
+        status, said, text, _cookie = got[0]
+        self.assertEqual((status, said["error"], said["controller"], said["controllers"]), (200, "", "phone", ["pixel"]), text)
+        self.assertEqual(c2.controller(said["token"]), "phone")
+        self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
+        # who else is a controller cannot be read: the phone does not take that for "nobody"
+        c2.lock_store()             # (one memory for all machines of this test: a second copy of an open network is refused there)
+        c3, _folder, self.url = self.another_machine("node3")
+        with mock.patch.object(offsite, "_open", dav), contextlib.redirect_stderr(io.StringIO()), mock.patch.object(c3, "restored_who", side_effect=full):
+            status, said, text, _cookie = self.phone("/api/setup/offsite", dict(form, code=c3.setup_code()))
+        self.assertEqual((status, said["error"][:20]), (200, "The network is back."), text)
+        self.assertIsNotNone(said["network"])
+
+    @staticmethod
+    def fail_on(error, when):
+        if when:
+            raise error
+
+    @needs_setup_keys
+    def test_a_phone_confirms_the_sftp_servers_host_key_before_a_password_goes_there(self):
+        from kiwiserver import offsite
+        from test_offsite_network import Sftp
+        recovery, data, machines, key = self.lost()
+        c2, folder, self.url = self.another_machine()
+        path, new, first = "/api/setup/offsite", "a new network password", {"code": c2.setup_code(), "url": "sftp://sftp.example.org:23/kiwi"}
+        form = dict(first, user="me", offsite_password="the offsite password", recovery=recovery, password=new, again=new,
+                    controller_name="phone", controller_key=key)
+        secrets, went = [recovery, new, "the offsite password", c2.setup_code()], []
+
+        def brings(url, user, password, identity, host_key=None):
+            went.append((url, user, password, host_key))
+            return "20261225T030000Z.age", data
+        shown = [(Sftp.KEY, "SHA256:right (ED25519)"), ("[sftp.example.org]:23 ssh-rsa AAAA", "SHA256:other (RSA)")]
+        with mock.patch.object(offsite, "host_keys", lambda url, runner=None: shown):
+            with mock.patch.object(offsite, "network_backup", brings):
+                for sent in (first, form):              # (the setup code and the address are enough to ask)
+                    status, got, text, _c = self.phone(path, sent)
+                    self.assertEqual((status, got["reason"], got["fingerprints"]), (400, "offsite-confirm", ["SHA256:right (ED25519)", "SHA256:other (RSA)"]))
+                    for secret in secrets:
+                        self.assertNotIn(secret, text)
+                self.refused_to_the_phone(c2, folder, path, [(dict(first, code="0000-0000"), "code"),
+                                                             (dict(form, fingerprint="SHA256:wrong"), "offsite-host-key")], secrets)
+            self.assertEqual(went, [])
+            self.refused_to_the_phone(c2, folder, path, [(dict(form, fingerprint="SHA256:right", user="-oProxyCommand=x"), "offsite-user")], secrets)
+        with mock.patch.object(offsite, "host_keys", mock.Mock(side_effect=subprocess.TimeoutExpired(["ssh-keyscan"], 60))):
+            self.refused_to_the_phone(c2, folder, path, [(first, "offsite-unreachable"), (dict(form, fingerprint="SHA256:right"), "offsite-unreachable")], secrets)
+        with mock.patch.object(offsite, "host_keys", lambda url, runner=None: shown), mock.patch.object(offsite, "network_backup", brings):
+            # (confirmed as the answer gave it, its type behind it too)
+            self.back_for_the_phone(c2, folder, path, dict(form, fingerprint="SHA256:right (ED25519)"), machines, secrets)
+        self.assertEqual(went, [("sftp://sftp.example.org:23/kiwi", "me", "the offsite password", Sftp.KEY)])
+
+    def test_a_phone_waits_after_five_wrong_codes_on_the_ways_back(self):
+        """And what is no JSON object is refused before anything of it is looked at."""
+        ways = ("/api/setup/fetch", "/api/setup/offsite")
+        for path in ways:
+            status, got, _t, _c = self.phone(path, b"code=x", kind="application/x-www-form-urlencoded")
+            self.assertEqual((status, got["reason"]), (415, "broken"))
+            for body in (b"[]", b"{", b'{"code": "\\ud800"}'):
+                status, got, _t, _c = self.phone(path, body)
+                self.assertEqual((status, got["reason"]), (400, "broken"), body)
+            # (its size alone: the answer comes before the first byte is taken, and what is still being sent then breaks off)
+            req = urllib.request.Request(self.url + path, headers={"Content-Type": "application/json", "Content-Length": str((1 << 20) + 1)},
+                                         method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(req, timeout=20)
+            with e.exception:
+                self.assertEqual(e.exception.code, 413)
+        self.assertEqual(self.c.failures, {})
+        for i in range(5):
+            status, got, _t, _c = self.phone(ways[i % 2], {"code": "0000-0000"})
+            self.assertEqual((status, got["reason"]), (429 if i == 4 else 400, "code"))
+        for path in ways:
+            status, got, _t, _c = self.phone(path, {"code": self.c.setup_code()})           # the right one waits too
+            self.assertEqual((status, got["reason"]), (429, "code"))
+            self.assertGreater(got["locked_until"], time.time())
+        self.assertTrue(self.c.fresh())
+
+    @needs_setup_keys
+    def test_a_restore_goes_on_when_the_phone_hangs_up(self):
+        """Fetching takes up to two minutes, and a phone loses its connection: GET /api/setup says when the network is back,
+        and the phone is its controller."""
+        import socket
+        from kiwiserver import copylogin
+        recovery, data, _machines, key = self.lost()
+        c2, _folder, self.url = self.another_machine()
+        asked, go, done = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def slow(*_a):
+            asked.set()
+            go.wait(60)
+            return data
+        body = json.dumps({"code": c2.setup_code(), "machine": "203.0.113.7", "recovery": recovery, "password": self.PW,
+                           "controller_name": "phone", "controller_key": key}).encode()
+        with mock.patch.object(copylogin, "fetch", slow), mock.patch.object(c2, "note_kind", lambda *_a: done.set()):
+            with socket.create_connection(("127.0.0.1", int(self.url.rsplit(":", 1)[1])), timeout=30) as s:
+                s.sendall(b"POST /api/setup/fetch HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                self.assertTrue(asked.wait(30))
+                self.assertEqual(self.ask("/api/setup")[0], 200)                # it still fetches
+            go.set()
+            self.assertTrue(done.wait(60))
+        self.assertEqual(self.ask("/api/setup")[0], 409)
+        self.assertIn(("phone", key), list(c2.controllers()))
+
     @needs_setup_keys
     def test_a_copy_is_fetched_and_brings_the_network_back_on_a_new_machine(self):
         from kiwiserver import web
@@ -28628,7 +28441,7 @@ class TestFirstRunPage(StoreBase):
         # at rest: the encrypted files only, as after a first run
         rest = self.disk_of(folder)
         # (and the note that the restored network waits to be published: a time, nothing secret)
-        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt", "fleet.yaml.age",
+        self.assertEqual(sorted(rest), [".push.lock", "control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt", "fleet.yaml.age",
                                         "secrets.age", "secrets.recipients"])
         for name, blob in rest.items():
             for plain in (b"203.0.113.7", b"AGE-SECRET-KEY", recovery.lower().encode(), new.encode(), self.PW.encode()):
@@ -28687,6 +28500,17 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
         # an SFTP server: its host key is shown first, and only with the one confirmed does anything go there
         c3, _folder, self.url = self.another_machine("node3")
+        # an address that no program takes, and a server that hangs: said on the page, and nothing that was typed goes into the log
+        import subprocess
+        for url, fault, says in (("https://dav.example.org/k\u00e4se", None, "That is no offsite address"),
+                                 ("https://dav.example.org:x/kiwi", None, "That is no offsite address"),
+                                 ("sftp://sftp.example.org:23/kiwi", subprocess.TimeoutExpired("ssh-keyscan", 20), "does not answer (TimeoutExpired)")):
+            with self.subTest(url=url), mock.patch.object(offsite, "host_keys", side_effect=fault), mock.patch.object(util, "warn") as warned:
+                status, body, got = self.ask("/setup/offsite", dict(form, url=url, code=c3.setup_code()))
+                self.assertEqual((status, got), (200, ""))
+                self.assertIn(says, body)
+                self.assertNotIn(recovery, body + str(warned.call_args_list))
+        self.assertTrue(c3.fresh())
         sftp = dict(form, url="sftp://sftp.example.org:23/kiwi", code=c3.setup_code())
         with mock.patch.object(offsite, "host_keys", lambda url, runner=None: [(Sftp.KEY, "SHA256:right (ED25519)")]), \
                 mock.patch.object(offsite, "network_backup", lambda *a, **k: self.fail("a password went to an unconfirmed server")):
@@ -29292,7 +29116,7 @@ class TestFirstRunPage(StoreBase):
             text = b"".join(t.extractfile(n).read() for n in names)
         self.assertIn("stack.sh", names)
         self.assertNotIn("docker-compose.yml", names)
-        password = fleet.derive_secret(fleet.hosts[name].hostname, "vpn-server", "wg_password")
+        password = fleet.derive_secret(fleet.hosts[name].hostname, "dns", "pihole_password")
         self.assertNotIn(password.encode(), text)
         sealed = pieces.read(self.c.pieces_dir, name, "secret")
         self.assertTrue(sealed.startswith(b"Salted__"))
@@ -30374,6 +30198,22 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("%s did not come up within 5 minutes: Wake-on-LAN may be off in its firmware (BIOS/UEFI), or it has no power." % a, body)
         self.assertNotIn("Unlock disk</button>", body)
 
+    def test_power_on_for_several_has_a_row_each(self):
+        """Backlog 459: the ticked ones in one job; its page says of each that it is on, waits for unlock, or was not woken and why."""
+        cookie, csrf = self.made()
+        a, b = sorted(self.data()["hosts"])[:2]
+        said = ["%s: not woken: Wake-on-LAN is off" % a, "%s: packet sent from fig (sent)" % b, "%s: is on and waits for unlock: Unlock disk" % b]
+        self.c.kiwi = [sys.executable, "-c", "import sys; print('ran', sys.argv[1:]); print(%r)" % "\n".join(said)]
+        for extra, flag in (([], False), ([("no-unlock", "1")], True)):         # (Unlock it too is on unless its switch was turned off)
+            where = self.ask("/run-many", [("csrf", csrf), ("action", "wake"), ("host", a), ("host", b)] + extra, cookie=cookie)[1]
+            jid = re.search(r"/jobs/([\w-]+)", str(where)).group(1)
+            eventually(lambda: self.c.job(jid)["state"] not in ("waiting", "running"))
+            self.assertEqual("--no-unlock" in self.c.log(jid, 0)[0], flag)
+        body = self.ask("/jobs/" + jid, cookie=cookie)[1]
+        self.assertIn("%s is on and waits for unlock." % b, body)
+        self.assertIn('not woken · <a href="/hosts/%s/settings?section=base:LAN">Wake-on-LAN is off</a>' % a, body)
+        self.assertEqual(body.count("Unlock disk</button>"), 1)
+
     def test_a_job_whose_state_cannot_be_written_still_ends(self):
         """The review of 13 Dec 2026: on a full RAM disk the job's state file could not be written, the job's thread
         died and it read "running" for ever. Its state is kept in memory then, and it ends as it ends."""
@@ -31221,7 +31061,11 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('<a class="said" href="/hosts/%s?tab=settings&amp;section=parts">No backups</a>: it starts empty' % node, found)
         self.assertNotIn("First: back up its data", found)                         # nothing of it is saved anywhere
         self.assertNotIn(" open>", found[:80])
-        write(os.path.join(self.c.media_dir(), node, node + ".iso"), "an image")  # its media are made: the next steps
+        iso = os.path.join(self.c.media_dir(), node, node + ".iso")
+        write(iso, "an image")                                                  # half a build, or one of before: not taken
+        self.assertNotIn(" open>", section()[:120])
+        write(iso + ".id", "0123456789abcdef")
+        install.made(config.Fleet.load(fleet).hosts[node], iso)              # its media are made: the next steps
         found = section()
         self.assertIn(" open>", found[:120])
         self.assertIn('href="/hosts/%s/media"' % node, found)
@@ -31280,6 +31124,9 @@ class TestRecovery(Base):
             hosts[name] = block
         f = self.fleet({"defaults": d, "hosts": hosts})
         if installed:
+            for h in f.hosts.values():          # a master that ran has its VPN server's key in the network's data
+                if h.role == "master" and not os.path.exists(wgplain.state_path(f, h.name)):
+                    wgplain.Peers(f, h, new=True).save()
             cli.record_applied(f, *f.hosts)
         else:
             cli.change_state(f, lambda state: state.pop("applied", None))
@@ -32464,17 +32311,26 @@ class TestRecovery(Base):
         _r, checks = self.report(f)
         self.assertIs(checks["master-install:sorbet"]["ok"], True)
         self.assertIn("at netcup", checks["master-install:sorbet"]["text"])
-        self.assertIs(checks["master-vpn:sorbet"]["ok"], False)
-        self.assertEqual(checks["master-vpn:sorbet"]["do"], [{"label": "Apply", "do": "apply:sorbet"}])
-        write(f.resolve_path("secrets/wg-easy/sorbet.json"), '{"server": {"privateKey": "K"}}')
+        self.assertIs(checks["master-vpn:sorbet"]["ok"], True)
+        # its keys are gone from the network's data: an apply is refused, so none is offered
+        kept = f.resolve_path("secrets/wg-easy/sorbet.json")
+        os.rename(kept, kept + ".away")
+        _r, checks = self.report(f)
+        self.assertEqual((checks["master-vpn:sorbet"]["ok"], checks["master-vpn:sorbet"]["do"]), (False, []))
+        self.assertIn("Restore the network backup", checks["master-vpn:sorbet"]["fix"])
+        cli.change_state(f, lambda state: state["applied"].pop("sorbet"))
+        _r, checks = self.report(f)
+        self.assertNotIn("master-vpn:sorbet", checks)            # (not installed yet: nothing of it is a gap)
+        cli.record_applied(f, "sorbet")
+        write(kept, '{"server": {"privateKey": "K"}}')
         rep, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], True)
         master = next(k for k in rep["cases"] if k["id"] == "master")
         self.assertIn("no new codes", master["by_itself"])
         self.assertEqual([(h["label"], h["line"]) for h in master["how"]],
-                         [("New IP address", "Change it in the master's settings first"), ("Rebuild sorbet", "At netcup, with one button")])
+                         [("New IP address", recovery.REPLACEMENT + " Change the address in the master's settings."), ("Rebuild sorbet", "At netcup, with one button")])
         # (installed there before: asked for by name, a plain next sets it up only)
-        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --yes --install-again")
+        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --install-again")
         # in memory: its role comes back after a restart only when something watches it
         f = self.network(sorbet={"role": "master", "target": "coreos-ram", "master": self.master()})
         _r, checks = self.report(f)
@@ -32519,7 +32375,7 @@ class TestRecovery(Base):
         self.assertEqual([h["label"] for h in by["data"]["how"]], ["One file", "Restore on papaya"])
         rebuild = {h["app"]: h for h in by["machine"]["how"]}
         self.assertEqual(rebuild["rebuild:lychee"]["command"],
-                         "kiwi-server build fleet.yaml lychee\nkiwi-server next fleet.yaml lychee --yes")
+                         "kiwi-server build fleet.yaml lychee\nkiwi-server next fleet.yaml lychee")
         self.assertIn("--ssh core@<its address> --new-host-key", rebuild["rebuild:quince"]["command"])   # its router's address
         self.assertIn("unlock:papaya", rebuild)
         self.assertNotIn("Kept ready", by["machine"]["by_itself"])                  # no part has a standby here
@@ -32540,7 +32396,7 @@ class TestRecovery(Base):
         # install media, data from its backups" of every machine: installed anew for nothing)
         lost = {h["app"]: h["line"] for h in by["home"]["how"] if (h["app"] or "").startswith("rebuild:")}
         self.assertEqual({n: lost["rebuild:" + n] for n in ("sorbet", "papaya", "quince")}, {
-            "sorbet": "Only if it is lost too: it stands elsewhere", "papaya": "New install media, starts empty: its backups were there too",
+            "sorbet": "Only if it is lost too: it stands elsewhere. " + recovery.REPLACEMENT, "papaya": "New install media, starts empty: its backups were there too",
             "quince": "New install media, starts empty: no backups"})
         self.assertEqual([h["app"] for h in ways(by["computer"])], [None, "rotate"])
         self.assertNotIn("offsite", by["computer"]["you"])                  # no offsite copy here: nothing to say of it
@@ -32650,7 +32506,7 @@ class TestRecovery(Base):
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.startswith("Readiness\n  gap  "))
         self.assertIn("on the control page (Recovery plan)", out)
-        self.assertIn("kiwi-server next fleet.yaml sorbet --yes".replace("fleet.yaml", f.path), out)
+        self.assertIn("kiwi-server next fleet.yaml sorbet --install-again".replace("fleet.yaml", f.path), out)
         cut = [l for l in out.splitlines() if re.match(r"    \S.{28}kiwi-server", l) and not re.match(r"    .{28} kiwi", l)]
         self.assertEqual(cut, [])                       # a label never runs into its command
         self.assertRegex(out, r"\n    Move papaya's apps: from its newest backup to another machine\n {33}kiwi-server move ")
@@ -32853,6 +32709,21 @@ class TestRecovery(Base):
     def test_an_unreadable_recovery_section_names_the_setting(self):
         with self.assertRaisesRegex(KiwiError, "defaults.recovery"):
             self.fleet({"defaults": self.base_defaults(recovery="later"), "hosts": {"fig": {}}})
+
+    def test_a_master_whose_keys_are_gone_stops_nothing_but_its_own_apply(self):
+        """Its WireGuard key and its peers are not in the network's data (a deleted file, half a restore): no new key is made for it, and
+        the list, which the page is made of, and every other machine go on."""
+        f = self.network()
+        os.unlink(f.resolve_path("secrets/wg-easy/sorbet.json"))
+        for command in ("list", "validate", "recovery"):
+            rc, out, err = self.run_cli(command, f.path, "--porcelain")
+            self.assertTrue(json.loads(out), (command, err))
+        rc, out, err = self.run_cli("render", f.path, "papaya")
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.run_cli("render", f.path, "sorbet")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Restore the network backup", err)
+        self.assertFalse(os.path.exists(f.resolve_path("secrets/wg-easy/sorbet.json")))
 
     def test_bad_minutes_are_named_without_breaking_the_listing_or_plan(self):
         f = self.fleet({"defaults": self.base_defaults(recovery={"master": {"after": float("inf")}, "node": {"after": float("nan")}}),

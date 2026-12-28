@@ -367,7 +367,7 @@ class Drives:
                                       "Size": size, "HintSystem": False}},
             B + "sdb1": {stick.BLOCK: {"Device": b"/dev/sdb1\0", "Drive": D + "stick", "Size": size},
                          stick.PART: {}, stick.FS: {"MountPoints": [b"/run/media/a/STICK\0"]}},
-            D + "stick": {stick.DRIVE: {"ConnectionBus": "usb", "Removable": True}},
+            D + "stick": {stick.DRIVE: {"ConnectionBus": "usb", "Removable": True, "TimeDetected": 1000, "TimeMediaDetected": 1000}},
             B + "nvme0n1": {stick.BLOCK: {"Device": b"/dev/nvme0n1\0", "Drive": D + "disk", "Size": 2 ** 40,
                                           "HintSystem": True}},
             D + "disk": {stick.DRIVE: {"ConnectionBus": "", "Removable": False}},
@@ -413,6 +413,62 @@ class WriteAStick(unittest.TestCase):
         self.assertEqual(bus.opened, ["/org/freedesktop/UDisks2/block_devices/sdb"])
         self.assertEqual(said[-1], 100)
 
+    def test_a_stick_gets_only_the_image_that_was_checked(self):
+        from kiwiserver import config, install
+        h = config.Fleet(os.path.join(self.tmp, "fleet.yaml"), {"hosts": {"papaya": {"target": "ucore", "disk": "auto"}}}).hosts["papaya"]
+        util.write_text(self.image + ".id", "fresh")
+        util.write_text(self.image, "iso")
+        install.made(h, self.image)
+        bus = Drives(self.target)
+        util.write_text(self.image, "bad")
+        with self.assertRaises(util.KiwiError):
+            stick.write(self.image, "/dev/sdb", bus=bus)
+        self.assertEqual((bus.unmounted, bus.opened), ([], []))
+        install.made(h, self.image)
+        bus.at_the_dialog = lambda: util.write_text(self.image, "new")
+        stick.write(self.image, "/dev/sdb", bus=bus)
+        self.assertEqual(util.read_text(self.target), "bad")
+
+    def test_the_terminal_keeps_the_file_it_asked_about(self):
+        bus = Drives(self.target)
+        util.write_text(self.image, "asked")
+
+        def answer(_question):
+            util.write_text(self.image, "other")
+            return "yes"
+        with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus", return_value=bus), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch("builtins.input", answer):
+            cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
+        self.assertEqual(util.read_text(self.target), "asked")
+
+    def test_media_changed_in_place_while_the_question_stands(self):
+        """The same open file with other bytes of the same length: what its sum was asked for is not what would be written."""
+        import hashlib
+        bus = Drives(self.target)
+        util.write_text(self.image, "asked")
+
+        def answer(_question):
+            with open(self.image, "r+") as f:
+                f.write("other")
+            return "yes"
+        with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus", return_value=bus), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch("builtins.input", answer), self.assertRaises(util.KiwiError):
+            cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb", "--sha256", hashlib.sha256(b"asked").hexdigest()]))
+        self.assertEqual((bus.unmounted, bus.opened), ([], []))
+
+    def test_a_larger_replacement_is_caught_before_unmounting(self):
+        bus = Drives(self.target, size=32)
+        util.write_text(self.image, "fits")
+        source = stick._source
+
+        def larger(*args, **kw):
+            util.write_text(self.image, "x" * 64)
+            return source(*args, **kw)
+        with mock.patch.object(stick, "_source", larger), self.assertRaises(util.KiwiError):
+            stick.write(self.image, "/dev/sdb", bus=bus)
+        self.assertEqual((bus.unmounted, bus.opened), ([], []))
+
+
     def test_only_a_whole_usb_stick_that_holds_it(self):
         for device, why in (("/dev/nvme0n1", "/dev/nvme0n1 is not a USB stick"), ("/dev/sdb1", "/dev/sdb1 is a partition"),
                             ("/dev/sdz", "/dev/sdz: no such drive")):
@@ -452,10 +508,11 @@ class WriteAStick(unittest.TestCase):
             stick.write(empty, "/dev/sdb", bus=bus)
         self.assertIn("empty.iso is empty", str(e.exception))
         self.assertEqual(bus.opened, [])
-        real = os.path.getsize                  # the file had more when the write began than it has now
-        with mock.patch.object(stick.os.path, "getsize", lambda p: real(p) + 2 ** 20 if p == self.image else real(p)):
-            with self.assertRaises(util.KiwiError) as e:
-                stick.write(self.image, "/dev/sdb", bus=Drives(self.target))
+        before = os.path.getsize(self.image)
+        os.truncate(self.image, before + 2 ** 20)
+        bus.at_the_dialog = lambda: os.truncate(self.image, before)
+        with self.assertRaises(util.KiwiError) as e:
+            stick.write(self.image, "/dev/sdb", bus=bus)
         self.assertIn("changed while it was written (9 of 10 MB)", str(e.exception))
 
     def test_the_drive_asked_about_is_the_drive_written(self):
@@ -492,6 +549,25 @@ class WriteAStick(unittest.TestCase):
         self.assertIn("another drive now than the one asked about", str(e.exception))
         self.assertEqual(os.path.getsize(self.target), 0)
 
+    def test_the_app_writes_only_the_stick_its_question_was_about(self):
+        """One of the same make and size without a serial number, plugged in under the same name while the app asked: UDisks2 has the
+        same names for both, only since when it is there differs."""
+        bus = Drives(self.target)
+        bus.tree[Drives.B + "sdb"][stick.BLOCK]["Symlinks"] = []
+        name, _fixed, drive = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"]
+        args = cli.build_parser().parse_args(["stick", self.image, name, "--erase", "--drive", drive])
+        with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus", return_value=bus), \
+                contextlib.redirect_stderr(io.StringIO()):
+            for when in ("TimeDetected", "TimeMediaDetected"):          # (another card in the same reader)
+                bus.tree[Drives.D + "stick"][stick.DRIVE][when] = 2000
+                with self.assertRaises(util.KiwiError) as e:
+                    cli.cmd_stick(args)
+                self.assertIn("another drive now than the one asked about", str(e.exception))
+                self.assertEqual((bus.unmounted, bus.opened), ([], []))
+                bus.tree[Drives.D + "stick"][stick.DRIVE][when] = 1000
+            cli.cmd_stick(args)
+        self.assertEqual(os.path.getsize(self.target), os.path.getsize(self.image))
+
     def test_the_app_offers_the_media_of_the_machines_system_now(self):
         # an ISO left from before the machine became a board: the board's image is the one to write
         out = os.path.join(self.tmp, "output", "papaya")
@@ -522,8 +598,8 @@ class WriteAStick(unittest.TestCase):
         bus = Drives(self.target)
         bus.tree[Drives.D + "stick"][stick.DRIVE].update(Removable=False, Vendor="Made Up", Model="Portable SSD")
         bus.tree[Drives.B + "sdb"][stick.BLOCK]["Size"] = 500 * 10 ** 9
-        self.assertEqual(stick.about(["/dev/sdb"], bus=bus),
-                         {"/dev/sdb": ("/dev/disk/by-id/usb-Made_Up_Stick_0001-0:0", "500 GB Made Up Portable SSD")})
+        self.assertEqual(stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"][:2],
+                         ("/dev/disk/by-id/usb-Made_Up_Stick_0001-0:0", "500 GB Made Up Portable SSD"))
         out, asked = io.StringIO(), []
         with mock.patch.object(stick, "usb_sticks", lambda: [("/dev/sdb", "465.8G Portable SSD")]), \
                 mock.patch.object(stick, "Bus", lambda: bus), mock.patch.object(sys.stdin, "isatty", lambda: True), \

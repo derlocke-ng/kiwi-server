@@ -328,24 +328,23 @@ def named(host, lines, key):
 def _wg_keys(host, master):
     """The WireGuard public keys this machine's tunnel to `master` may have: its config's, and while it gets a new one
     (machinekey.py) both. [] without one."""
-    from . import cli, config, wgeasy, wgplain
+    from . import cli, config, wgconf, wgplain
     fleet = host.fleet
     out = []
     try:
         conf = "secrets/%s.conf" % cli.conf_stem(fleet, master, host.hostname)
         if not os.path.isfile(fleet.resolve_path(conf)):
             conf = config.vpn_conf(host)
-        out.append(wgeasy.config_public(util.read_text(fleet.resolve_path(str(conf)))))
+        out.append(wgconf.config_public(util.read_text(fleet.resolve_path(str(conf)))))
     except (OSError, KiwiError, ValueError, TypeError, AttributeError):
         pass
-    if wgplain.plain(master):
-        try:
-            clients = json.loads(util.read_text(wgplain.state_path(fleet, wgplain.owner(master)))).get("clients") or {}
-            for c in clients.values():
-                if c.get("name") == host.hostname:
-                    out += [c.get("publicKey"), (c.get("next") or {}).get("publicKey")]
-        except (OSError, ValueError, AttributeError):
-            pass
+    try:
+        clients = json.loads(util.read_text(wgplain.state_path(fleet, wgplain.owner(master)))).get("clients") or {}
+        for c in clients.values():
+            if c.get("name") == host.hostname:
+                out += [c.get("publicKey"), (c.get("next") or {}).get("publicKey")]
+    except (OSError, ValueError, AttributeError):
+        pass
     return [k for k in dict.fromkeys(out) if k]
 
 

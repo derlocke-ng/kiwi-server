@@ -8,7 +8,7 @@ import copy
 import re
 import yaml
 
-from . import machtable, util
+from . import access, machtable, util
 from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
@@ -772,6 +772,14 @@ def changes(found, posted):
             continue
         try:
             new = _typed(f, got or "")
+            if path[-2:] == ("vpn-server", "groups") and isinstance(new, dict):
+                # The field carries all groups, even when only one changed. Names already in use stay editable.
+                for group in new:
+                    if any(isinstance(old, dict) and group in old for old in (f["value"], f["inherited"])):
+                        continue
+                    problem = access.name_problem(group)
+                    if problem:
+                        raise KiwiError(problem)
         except KiwiError as e:
             errors[name] = "%s: %s" % (f["label"], e)
             continue

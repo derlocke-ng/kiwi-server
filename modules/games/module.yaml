@@ -93,6 +93,7 @@ settings:
     group: Advanced
     help: "Made for each server whose game needs a password (Abiotic Factor) when none is given. Shown on the game page."
     generate_each: servers
+    needed_when: "catalog.get(servers[item].game, {}).password_required and not servers[item].password"
     default: {}
   - key: eula
     type: bool
@@ -102,7 +103,7 @@ settings:
   - key: catalog
     type: object
     label: Catalog
-    advanced: true
+    group: Advanced
     help: |
       The games this app knows, YAML: game -> {title, image, ports, data, files, env, command}. Add your own here.
       ports: the ports it listens on, like 25565/tcp; the first is the one players type. data: folders it keeps its worlds in (name -> path in the container), backed up with the server paused.

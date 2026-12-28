@@ -46,7 +46,7 @@ class LanRangesTest(Base):
         if lan:
             defaults["lan"] = {"groups": lan}
         hosts = {"gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": {
-                     "wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}})},
+                     "wg_host": "vpn.example.org", "groups": groups}})},
                  "papaya": {"role": "node", "node": self.node_cloud(preset="cloud", docker_subnet="172.20.0.0/24"),
                             "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"}}}
         hosts.update(more or {})
@@ -71,7 +71,7 @@ class LanRangesTest(Base):
 
     def test_two_masters_each_with_its_ranges(self):
         f = self.net(more={"sorbet": {"role": "master", "target": "debian", "master": self.master(**{
-            "mesh_subnet": "10.9.0.0/16", "vpn-server": {"wg_host": "vpn2.example.org", "wg_password": "w"}})}})
+            "mesh_subnet": "10.9.0.0/16", "vpn-server": {"wg_host": "vpn2.example.org"}})}})
         got = {w: str(n) for w, n in f.ranges_in_use()}
         self.assertEqual((got["the VPN subnet"], got["sorbet's range for phones"]), ("10.8.0.0/16", "10.9.0.0/16"))
         self.assertEqual(got["the range of the VPN devices in no group"], "10.8.0.0/24")       # one for both, said once

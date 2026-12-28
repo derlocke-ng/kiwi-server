@@ -151,7 +151,7 @@ fi
 # the machine's own network, as the backups use: on a gateway a container on another network gets no answer from outside
 rclone() { "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data:/data:ro,z" -v "$run:/kiwi:ro,z" "$image" "$@" "${ca[@]}"; }
 keep=30                                 # days what was deleted here stays there
-skip=(--exclude "/*/locks/**" --exclude "/.*/**")      # (a repository still coming back: /.NAME.incoming)
+skip=(--exclude "/*/locks/**" --exclude "/.*/**")      # (a repository still coming back: /.NAME.incoming+)
 lock=$dir/offsite.lock
 {% if offsite_bwlimit %}
 skip+=(--bwlimit "{{ offsite_bwlimit }}")
@@ -184,7 +184,7 @@ finish() { # FROM TO SUM      a move that is noted, to its end
     if (( rc == 3 )); then echo "$from: the copy's old repository is not there any more"; note "$*" ''; return; fi
     (( rc == 0 )) || return 1
     if [[ $from == .gone/* ]]; then note "$*" ''; return; fi
-    sed -i "/^${from//./\\.}\$/d" "$dir/offsite-fewer" 2>/dev/null         # once: a new history after this one is asked about again
+    rm -f "$dir/offsite-fewer.$from" || return 1       # once, before the move's note goes
     if [[ -f $data/$from/config ]]; then
         note "$*" '' || return 1
         echo "$from: the copy's old repository is kept for $keep days: backup-offsite.sh restore $to DIR fetches it"
@@ -210,24 +210,71 @@ end_moves() {
         finish "$from" "$to" "$sum" || { [[ $from != .gone/* ]] || from=$to; halved+=("$from"); }
     done
 }
+# The prune holds offsite.lock and calls fewer just after forget. What was gone by then may go from the copy. A later loss, even
+# of the same repository, needs looking at: everything that was here then has to be here still. New backups take nothing from it.
+permission() { # NAME manual|prune: the repository fewer is said of. What it holds goes into $run/files
+    local config
+    if [[ $2 == manual ]]; then
+        # A person's word covers the packs too. Their names are their sums. Locks come and go during a backup.
+        find "$data/$1" -type f ! -path "$data/$1/locks/*" -printf '%P %s\n' > "$run/files" || return 1
+    elif [[ -d $data/$1/snapshots ]]; then
+        find "$data/$1/snapshots" -type f -printf 'snapshots/%P %s\n' > "$run/files" || return 1
+    else
+        : > "$run/files" || return 1
+    fi
+    sort -o "$run/files" "$run/files" && config=$(sha256sum < "$data/$1/config") && echo "${config%% *}"
+}
+
+fewer() { # NAME
+    local mode=manual state new=$dir/.fewer.$1
+    if [[ ${KIWI_PRUNED:-} == 1 ]]; then mode=prune
+    else exec 8>"$lock" && flock 8 || return 1; fi
+    state=$(permission "$1" "$mode") || return 1
+    { echo "$mode $1 $state" && cat "$run/files"; } > "$new" || return 1
+    sync "$new" && mv -fT "$new" "$dir/offsite-fewer.$1" || return 1
+    sync "$dir" || { rm -f "$dir/offsite-fewer.$1"; return 1; }
+}
+still_here() { # NAME: all that was here when fewer was said (after `permission`)
+    tail -n +2 "$dir/offsite-fewer.$1" | comm -23 - "$run/files" > "$run/extra" && [[ ! -s $run/extra ]]
+}
+gone_before() { # NAME LIST: none of these snapshots was here when fewer was said
+    sed -n '2,$ s#^snapshots/\(.*/\)\{0,1\}\([^ /]*\) [0-9]*$#\2#p' "$dir/offsite-fewer.$1" | sort > "$run/then" && comm -12 "$run/then" "$2" > "$run/extra" || return 1
+    [[ ! -s $run/extra ]] || { echo "$1: more snapshots are missing than when fewer was said"; return 1; }
+}
+
+repository_name() { [[ $1 =~ ^[A-Za-z0-9._-]+$ && $1 != . && $1 != .. && $1 != .gone ]]; }
+configured() { [[ -f $1/config && -s $1/config && -r $1/config ]]; }
+new_store() {
+    local d
+    for d in "$data"/*; do configured "$d" && return 1; done
+    return 0
+}
+
 bring_back() { # NAME...
     # a repository this store has already is left as it is: the copy never replaces newer snapshots.
     # It comes into a hidden folder and takes its name when whole: one cut off half way is not taken for
     # one that is here (and the nightly copy, which waits for this lock, would not delete what it lacks)
     local n rc=0
     for n; do
-        [[ $n =~ ^[A-Za-z0-9._-]+$ ]] || { echo "$n: not a name of a repository"; rc=1; continue; }
-        if [[ -n $(ls -A "$data/$n" 2>/dev/null) ]]; then echo "$n: here already, left as it is"; continue; fi
+        repository_name "$n" || { echo "$n: not a name of a repository"; rc=1; continue; }
+        if [[ -n $(ls -A "$data/$n" 2>/dev/null) ]]; then
+            # A rename may have worked just before its sync failed. Retry that too, without replacing anything here.
+            if ! configured "$data/$n"; then echo "$n: no usable config here, left as it is"; rc=1
+            elif ! sync "$data"; then echo "$n: could not write its name to the disk"; rc=1
+            else echo "$n: here already, left as it is"; fi
+            continue
+        fi
         if [[ " ${halved[*]} " == *" $n "* ]]; then echo "$n: part of it is in .gone, and it could not be put back now: tried again next time"; rc=1; continue; fi
         echo "$n: from the copy"
-        rm -rf "$data/.$n.incoming"
-        if mkdir -p "$data/.$n.incoming" && "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data/.$n.incoming:/back:z" -v "$run:/kiwi:ro,z" "$image" \
-                copy "kiwi:$n" /back --transfers 4 "${ca[@]}"; then
+        # A client may itself be named .NAME.incoming. A plus cannot occur in a repository name.
+        rm -rf "$data/.$n.incoming+" || { echo "$n: could not clear its temporary folder"; rc=1; continue; }
+        if mkdir -p "$data/.$n.incoming+" && "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data/.$n.incoming+:/back:z" -v "$run:/kiwi:ro,z" "$image" \
+                copy "kiwi:$n" /back --transfers 4 "${ca[@]}" && configured "$data/.$n.incoming+" && sync -f "$data/.$n.incoming+"; then
             rmdir "$data/$n" 2>/dev/null       # (an empty folder a try before left)
             if [[ -e $data/$n ]]; then
-                echo "$n: it is here meanwhile, left as it is (the copy's is in $data/.$n.incoming)"; rc=1
+                echo "$n: it is here meanwhile, left as it is (the copy's is in $data/.$n.incoming+)"; rc=1
             else
-                mv "$data/.$n.incoming" "$data/$n" || { echo "$n: did not come back"; rc=1; }
+                { mv -T "$data/.$n.incoming+" "$data/$n" && sync "$data"; } || { echo "$n: did not come back"; rc=1; }
             fi
         else
             echo "$n: did not come back"; rc=1
@@ -236,7 +283,7 @@ bring_back() { # NAME...
     return $rc
 }
 case "${1:-}" in
-    list)    rclone lsf --dirs-only kiwi: | grep -v '^\.'; exit "${PIPESTATUS[0]}" ;;
+    list)    rclone lsf --dirs-only kiwi: | grep -vxF '.gone/'; exit "${PIPESTATUS[0]}" ;;
     restore) [[ -n ${2:-} && -n ${3:-} ]] || { echo "usage: backup-offsite.sh restore NAME DIR"; exit 2; }
              # a move into .gone that was cut off: what is in its two folders is one repository. First where it began, for each
              # file there is whole; of the other folder only what is missing, for one file of that can be cut short
@@ -252,10 +299,13 @@ case "${1:-}" in
              done
              exit "$got" ;;
     bring-back)
-             exec 8>"$lock"; flock 8
+             exec 8>"$lock" && flock 8 || exit 1
              end_moves
              names=("${@:2}")
-             if (( ${#names[@]} == 0 )); then mapfile -t names < <(rclone lsf --dirs-only kiwi: | sed 's|/$||; /^\./d'); fi
+             if (( ${#names[@]} == 0 )); then
+                 there=$(rclone lsf --dirs-only kiwi:) || { echo "what the copy at the other place holds could not be read"; exit 1; }
+                 mapfile -t names < <(sed 's|/$||; /^$/d; /^\.gone$/d' <<< "$there")
+             fi
              (( ${#names[@]} )) || { echo "the copy holds nothing"; exit 1; }
              bring_back "${names[@]}"; exit $? ;;
     first)   # a machine lost with its store: installed anew, the store is empty and the copy holds every backup. Nobody
@@ -263,37 +313,39 @@ case "${1:-}" in
              # What is still to come is written down before the first one comes: a try that got only some goes on with
              # the rest (it took the store for one of its own then, and never asked again; a review, 18 Dec 2026)
              pending=$dir/offsite-pending
-             [[ -e $dir/offsite-first || ( -e $dir/offsite-last && ! -s $pending ) ]] && exit 0
-             exec 8>"$lock"; flock 8
+             exec 8>"$lock" && flock 8 || exit 1
+             [[ -s $pending || ( ! -e $dir/offsite-first && ! -e $dir/offsite-last ) ]] || exit 0
              end_moves
              names=()
              if [[ -s $pending ]]; then
-                 mapfile -t names < "$pending"
-             elif ! compgen -G "$data/*/config" >/dev/null; then
+                 mapfile -t names < "$pending" && sync "$dir" || exit 1
+             elif new_store; then
                  rclone mkdir kiwi: || true
                  there=$(rclone lsf --dirs-only kiwi:) || { echo "what the copy at the other place holds could not be read: tried again in ten minutes"; exit 1; }
-                 mapfile -t names < <(sed 's|/$||; /^$/d; /^\./d' <<< "$there")
-                 (( ${#names[@]} == 0 )) || { printf '%s\n' "${names[@]}" > "$pending.new" && mv "$pending.new" "$pending"; } || exit 1
+                 mapfile -t names < <(sed 's|/$||; /^$/d; /^\.gone$/d' <<< "$there")
+                 (( ${#names[@]} == 0 )) || { printf '%s\n' "${names[@]}" > "$pending.new" && sync "$pending.new" && mv "$pending.new" "$pending" && sync "$dir"; } || exit 1
              fi
              if (( ${#names[@]} )); then
                  echo "this store is new, and the copy at the other place holds ${names[*]}: they come back"
                  bring_back "${names[@]}" || exit 1
+             fi
+             { : > "$dir/offsite-first" && sync "$dir"; } || exit 1
+             if (( ${#names[@]} )); then
+                 rm -f "$pending" && sync "$dir" || exit 1
                  echo "they are back. This machine restores its apps now; every other one that was installed anew, at its next backup"
-                 : > "$dir/offsite-first"; rm -f "$pending"
                  flock -u 8
                  systemctl start --no-block "$own" 2>/dev/null || true
              fi
-             : > "$dir/offsite-first"
              exit 0 ;;
-    forget)  [[ ${2:-} =~ ^[A-Za-z0-9._-]+$ ]] || { echo "usage: backup-offsite.sh forget NAME"; exit 2; }
-             [[ -e $data/$2 ]] && { echo "$2 is in this store: it stays in the copy"; exit 1; }
-             exec 8>"$lock"; flock 8
+    forget)  repository_name "${2:-}" || { echo "usage: backup-offsite.sh forget NAME"; exit 2; }
+             exec 8>"$lock" && flock 8 || exit 1
              end_moves
              [[ " ${halved[*]} " != *" $2 "* ]] || { echo "$2: part of it is in .gone, and it could not be put back now: try again later"; exit 1; }
-             rclone purge "kiwi:$2"; exit $? ;;
-    fewer)   [[ ${2:-} =~ ^[A-Za-z0-9._-]+$ && -f $data/${2:-}/config ]] || { echo "usage: backup-offsite.sh fewer NAME"; exit 2; }
-             echo "$2" >> "$dir/offsite-fewer"; sed -i "/^${2//./\\.}\$/d" "$dir/offsite-shrunk" 2>/dev/null
-             echo "$2: the next copy takes over what this store has; what it deletes there is kept for $keep days"; exit 0 ;;
+             [[ -e $data/$2 ]] && { echo "$2 is in this store: it stays in the copy"; exit 1; }
+             rclone purge "kiwi:$2" && rm -f "$dir/offsite-fewer.$2"; exit $? ;;
+    fewer)   repository_name "${2:-}" && configured "$data/${2:-}" || { echo "usage: backup-offsite.sh fewer NAME"; exit 2; }
+             fewer "$2" || { echo "$2: could not write down which backups may go"; exit 1; }
+             [[ ${KIWI_PRUNED:-} == 1 ]] || echo "$2: the next copy takes over what this store has; what it deletes there is kept for $keep days"; exit 0 ;;
 {% endraw %}
 esac
 exec 8>"$lock"
@@ -430,7 +482,7 @@ ready=yes
 # what the copy holds that this store has not: then nothing is deleted there (a store installed anew). A
 # repository here that is another one than the copy's of that name (its config differs: a machine installed
 # anew that began an empty one before its own came back) is left out both ways: the copy keeps its history
-missing=(); other=(); half=(); shrunk=(); unread=(); again=(); stuck=()
+missing=(); other=(); half=(); shrunk=(); unread=(); allowed=(); stuck=(); changed_since=()
 # Is the copy's repository NAME the one of this store? 0: yes, or it holds none yet (a first copy that was cut off); 1: another
 # one; 2: the copy did not say
 same() { # NAME
@@ -442,26 +494,34 @@ same() { # NAME
     sum=$(config_of "$1") || return 2
     [[ $sum == "$(sha256sum < "$data/$1/config" | cut -d' ' -f1)" ]]
 }
-# Has this store lost most of NAME? 0: yes, or it had and is not whole again; 1: no; 2: the copy did not say what it has.
+# Has this store lost most of NAME? 0: yes, or it had and is not whole again; 1: no; 2: no answer; 3: fewer no longer fits.
 # Counted: restic's snapshots (a file for each), and the bytes of its data
 lost() { # NAME
     local n=$1 here away rc bytes=0 theirs was='' names
     names=$(rclone lsf "kiwi:$n/snapshots" --files-only); rc=$?
     (( rc != 3 )) || return 1                   # (3: rclone's "no such folder": none was ever copied)
     (( rc == 0 )) || return 2
+    if [[ -n $grant ]]; then
+        [[ $grant != changed ]] || return 3
+    fi
     away=$(grep -c . <<< "$names")
     here=$(find "$data/$n/snapshots" -type f 2>/dev/null | grep -c .)
     theirs=$(rclone size --json "kiwi:$n/data" | sed -n 's/.*"bytes": *\([0-9]*\).*/\1/p')
     [[ -n $theirs ]] || return 2
     bytes=$(du -sb "$data/$n/data" 2>/dev/null | cut -f1)
     grep -qxF -- "$n" "$dir/offsite-shrunk" 2>/dev/null && was=1
+    if [[ $grant == manual ]]; then
+        [[ -z $was ]] || sed -i "/^${n//./\\.}\$/d" "$dir/offsite-shrunk" || return 2
+        return 1
+    fi
     if [[ -n $was ]]; then
         # by their names: as many new ones as were lost are not the lost ones (a review, 25 Dec 2026)
         grep -vxFf <(find "$data/$n/snapshots" -type f -printf '%f\n' 2>/dev/null) <<< "$names" | grep -q . && return 0
         sed -i "/^${n//./\\.}\$/d" "$dir/offsite-shrunk"
     fi
-    if (( here * 2 < away || ${bytes:-0} * 2 < theirs )) && (( away >= 4 || here == 0 )); then
-        echo "$n" >> "$dir/offsite-shrunk"
+    # A prune can explain the missing snapshots. It says nothing about a loss of packs.
+    if (( away >= 4 || here == 0 )) && { (( ${bytes:-0} * 2 < theirs )) || { [[ $grant != prune ]] && (( here * 2 < away )); }; }; then
+        printf '%s\n' "$n" >> "$dir/offsite-shrunk"
         return 0
     fi
     return 1
@@ -474,7 +534,7 @@ end_moves
 # also one the copy does not list under its name: it may be in .gone whole, and noted still
 for n in "${halved[@]}"; do
     skip+=(--exclude "/$n/**")
-    if [[ -f $data/$n/config ]]; then again+=("$n"); other+=("$n"); else stuck+=("$n"); missing+=("$n"); fi
+    if [[ -f $data/$n/config ]]; then other+=("$n"); else stuck+=("$n"); missing+=("$n"); fi
 done
 if there=$(rclone lsf --dirs-only kiwi:); then
     while IFS= read -r n; do
@@ -482,20 +542,32 @@ if there=$(rclone lsf --dirs-only kiwi:); then
         [[ -n $n && $n != .* && " ${halved[*]} " != *" $n "* ]] || continue
         if [[ ! -d $data/$n ]]; then
             missing+=("$n")
-        elif [[ ! -f $data/$n/config ]]; then
+        elif ! configured "$data/$n"; then
             # a folder without a repository (a try to bring it back left it, or somebody emptied it): brought up to date,
             # the copy lost this machine's only backups (a review, 18 Dec 2026)
             half+=("$n"); missing+=("$n"); skip+=(--exclude "/$n/**")
         else
-            grep -qxF -- "$n" "$dir/offsite-fewer" 2>/dev/null; fewer=$?
+            grant=''
+            if [[ -s $dir/offsite-fewer.$n ]]; then
+                grant=changed
+                if read -r mode recorded < "$dir/offsite-fewer.$n" && [[ $mode == manual || $mode == prune ]]; then
+                    state=$(permission "$n" "$mode") || { unread+=("$n"); skip+=(--exclude "/$n/**"); continue; }
+                    if [[ $recorded == "$n $state" ]] && still_here "$n"; then grant=$mode; fi
+                fi
+            fi
             same "$n"
             case $? in
-            0)  (( fewer == 0 )) || { lost "$n"; case $? in 0) shrunk+=("$n") ;; 2) unread+=("$n") ;; esac; } ;;
+            0)  lost "$n"
+                case $? in
+                    0) shrunk+=("$n") ;;
+                    1) [[ -z $grant ]] || allowed+=("$n") ;;
+                    2) unread+=("$n") ;;
+                    3) changed_since+=("$n") ;;
+                esac ;;
             1)  # on purpose: the copy's own whole into .gone, its config and keys too, before anything of the new one goes there
                 # (a folder of its own: two of one day mixed there would be none)
                 to=.gone/$(date -u +%F)/$n.$(date -u +%H%M%S)
-                if (( fewer != 0 )) || ! put_away "$n" "$to"; then
-                    (( fewer != 0 )) || again+=("$n")       # (it could not be put away: tried again tomorrow)
+                if [[ $grant != manual ]] || ! put_away "$n" "$to"; then
                     other+=("$n"); skip+=(--exclude "/$n/**")
                 fi ;;
             *)  unread+=("$n"); skip+=(--exclude "/$n/**") ;;
@@ -603,6 +675,13 @@ gone_there() {
         ps=("${PIPESTATUS[@]}")
         (( ps[0] == 0 && ps[1] == 0 && ps[2] <= 1 )) || return 1
         [[ -s $run/gone ]] || continue
+        if [[ $what == snapshots ]]; then
+            # Check the very list that moves, too: the first listing may have been short.
+            local n
+            for n in "${allowed[@]}"; do
+                awk -F/ -v n="$n" '$1 == n {print $3}' "$run/gone" | sort > "$run/wanted" && gone_before "$n" "$run/wanted" || return 1
+            done
+        fi
         rclone move kiwi: "kiwi:.gone/$(date -u +%F)" --files-from-raw /kiwi/gone --stats 0 || return 1
     done
     gone_done=yes
@@ -632,7 +711,8 @@ for what in index snapshots; do
     moved || { rc=1; break; }
     rules "$what" "$run/listed" && copy_to copy --filter-from /kiwi/rules; rc=$?
 done
-if (( rc == 0 )) && [[ -n "${shrunk[*]}${unread[*]}" ]]; then
+if (( rc == 0 )) && [[ -n "${shrunk[*]}${unread[*]}${changed_since[*]}" ]]; then
+    [[ -z "${changed_since[*]}" ]] || echo "${changed_since[*]}: check what is missing before asking for fewer again. Nothing is deleted at the other place"
     [[ -z "${unread[*]}" ]] || echo "${unread[*]}: what the copy has of it could not be read: nothing is deleted there tonight"
     [[ -n "${shrunk[*]}" ]] || exit 1
     echo "${shrunk[*]}: less than half of what the copy has was in this store. Was something lost here? Nothing is deleted at the other" \
@@ -645,11 +725,13 @@ elif (( rc == 0 )) && [[ -n "${missing[*]}" ]]; then
 elif (( rc == 0 )); then
     moved && gone_there; rc=$?
     if (( rc == 0 )); then
-        rm -f "$dir/offsite-fewer"
-        [[ -z "${again[*]}" ]] || printf '%s\n' "${again[@]}" > "$dir/offsite-fewer"
+        for n in "${allowed[@]}"; do
+            [[ " ${changed[*]} " == *" $n "* ]] || rm -f "$dir/offsite-fewer.$n" || exit 1
+        done
+        (( ${#allowed[@]} == 0 )) || sync "$dir" || exit 1
         purge_gone
     fi
-elif (( rc == 8 )) && [[ -z "${shrunk[*]}${unread[*]}${missing[*]}" ]]; then
+elif (( rc == 8 )) && [[ -z "${shrunk[*]}${unread[*]}${missing[*]}${changed_since[*]}" ]]; then
     # a full place: only what is there past its $keep days goes. What was pruned here stays there until a night that brought
     # all three steps there: the snapshots there need their old indexes and packs while the new ones have no room
     purge_gone
@@ -664,6 +746,9 @@ if (( rc == 0 )) && [[ -n "${other[*]}${stuck[*]}" ]]; then
     echo "the copy at the other place is up to date but for ${other[*]}"
     exit 1
 elif (( rc == 0 )); then
+    # A first listing may have failed before it could leave a pending list. Do not cancel its next try.
+    if [[ -n "${missing[*]}" && ! -e $dir/offsite-first && ! -e $dir/offsite-last ]] && new_store; then exit 1; fi
+    [[ ! -s $dir/offsite-pending ]] || exit 1
     date -u +%FT%TZ > "$dir/offsite-last"
     if [[ $network == missing ]]; then      # (not done: the other place alone does not bring the network back)
         echo "the copy of this store at the other place is up to date, but not the newest network backup: the other place alone" \

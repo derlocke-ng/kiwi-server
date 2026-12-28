@@ -144,6 +144,12 @@ mesh_routes() {     # the VPN subnet through a master's interface, the internet 
         # replies from the internet come in on the tunnel, where the machine's own table does not
         # send them: a strict reverse path filter may drop them, a loose one lets them in
         { echo 2 > "$IPV4_CONF/kiwi-mesh-$x/rp_filter"; } 2>/dev/null || true
+{% if mesh_subnets | length > 1 %}
+        # Only the second master translates its range for phones. The LAN's default can be the first master.
+        if [[ $x = b ]] && ! ip route show table 128 {{ mesh_subnets[1] | shquote }} | grep -qw kiwi-mesh-b; then
+            ip route replace table 128 {{ mesh_subnets[1] | shquote }} dev kiwi-mesh-b proto static && [[ -n $say ]] && echo "[kiwi-gw] the route to {{ mesh_subnets[1] }} through kiwi-mesh-b was gone: put back"
+        fi
+{% endif %}
     done
     # the VPN subnet: mesh.sh's watch keeps its route on the masters that answer. Put back here only when it has
     # none at all (the same routes mesh.sh gives systemd-networkd, Table=128)
@@ -305,18 +311,24 @@ iptables -A KIWI_GW_LAN -s {{ w[0] }} -j RETURN
 {% elif w | length == 2 and w[1] == 'drop' %}
 iptables -A KIWI_GW_LAN -s {{ w[0] }} -j DROP
 {% elif w | length == 4 and w[1] == 'to' %}
+{# the same machine at its address in the second master's range #}
+{% for to in w[2] | parallel(mesh_subnets) %}
 {% for p in w[3].split(',') %}
 {% if p == 'any' %}
-iptables -A KIWI_GW_LAN -s {{ w[0] }} -d {{ w[2] }} -j RETURN
+iptables -A KIWI_GW_LAN -s {{ w[0] }} -d {{ to }} -j RETURN
 {% else %}
-iptables -A KIWI_GW_LAN -s {{ w[0] }} -d {{ w[2] }} -p {{ p.split(':')[0] }} --dport {{ p.split(':')[1] }} -j RETURN
+iptables -A KIWI_GW_LAN -s {{ w[0] }} -d {{ to }} -p {{ p.split(':')[0] }} --dport {{ p.split(':')[1] }} -j RETURN
 {% endif %}
+{% endfor %}
 {% endfor %}
 {% else %}
 # lan group rule {{ r }}: not understood, left out
 {% endif %}
 {% endfor %}
 iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN
+{% for m in (mesh_subnets or [])[1:] %}
+iptables -I FORWARD -i "$PUB_IFACE" -d {{ m }} -j KIWI_GW_LAN
+{% endfor %}
 {% endif %}
 # LAN clients must not reach the containers' own addresses — but this rule sits above
 # everything else, so it must spare the replies to what the containers themselves

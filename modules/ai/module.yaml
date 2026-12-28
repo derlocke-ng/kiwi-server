@@ -199,6 +199,7 @@ settings:
     default: ""
   - key: studio_password
     type: secret
+    needed_when: "engine == 'studio'"
     group: Generated
     label: Studio's password
     help: "For the user unsloth on its page, set when its data is new. Empty: generated from the network's seed."
@@ -211,6 +212,7 @@ settings:
     default: ""
   - key: api_key
     type: secret
+    needed_when: "engine == 'llama'"
     group: Generated
     label: llama.cpp's API key
     help: "For llama: the key its API and its chat page ask for. Empty: generated from the network's seed."

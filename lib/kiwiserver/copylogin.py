@@ -147,7 +147,7 @@ def address_of(text):
     m = _ADDRESS.match(str(text or "").strip())
     port = int((m and m.group("port")) or 22)
     if not m or not 0 < port < 65536:
-        raise KiwiError("that is no address: 203.0.113.40, or 203.0.113.40:2222 where its SSH has another port")
+        raise util.NamedError("copy-address", "that is no address: 203.0.113.40, or 203.0.113.40:2222 where its SSH has another port")
     return m.group("six") or m.group("host") or m.group("bare"), port
 
 
@@ -158,7 +158,7 @@ def fetch(address, recovery, password, runner=subprocess.run):
     where, port = address_of(address)
     recovery = "".join((recovery or "").split()).upper()
     if not store.is_identity(recovery):
-        raise KiwiError("that is not a recovery key: it starts with AGE-SECRET-KEY-")
+        raise util.NamedError("not-a-recovery-key", "that is not a recovery key: it starts with AGE-SECRET-KEY-")
     private, _public_line = pair(store.copy_key_from(recovery), password)
     d = tempfile.mkdtemp(prefix="kiwi-copy-", dir=remote.ram_folder())
     try:
@@ -174,18 +174,19 @@ def fetch(address, recovery, password, runner=subprocess.run):
         except FileNotFoundError:
             raise KiwiError("ssh is not installed")
         except subprocess.TimeoutExpired:
-            raise KiwiError("%s did not send the network backup within %d s" % (where, WAIT))
+            raise util.NamedError("copy-unreachable", "%s did not send the network backup within %d s" % (where, WAIT))
     finally:
         shutil.rmtree(d, ignore_errors=True)
     if r.returncode == 0 and r.stdout:
         if len(r.stdout) > COPY_MAX:
-            raise KiwiError("what %s sent is too large to be a network backup" % where)
+            raise util.NamedError("copy", "what %s sent is too large to be a network backup" % where)
         return r.stdout
     said = (r.stderr or b"").decode(errors="replace").strip().splitlines()[-1:] or ["nothing"]
     if r.returncode == 4:
-        raise KiwiError("%s keeps no network backup: try another machine of the network" % where)
+        raise util.NamedError("copy-none", "%s keeps no network backup: try another machine of the network" % where)
     if "Permission denied" in said[0]:
         raise util.NamedError("copy-login-refused", "%s does not let this recovery key and this password in together. The password is the control "
                               "page's, as it was last. If both are right, that machine keeps no network backup, or only one from before 2.370.0: "
                               "try another machine of the network, or restore from a file" % where)
-    raise KiwiError("%s does not answer on SSH port %d (%s). Is the address right, and the machine on?" % (where, port, said[0][:160]))
+    raise util.NamedError("copy-unreachable", "%s does not answer on SSH port %d (%s). Is the address right, and the machine on?"
+                          % (where, port, said[0][:160]))

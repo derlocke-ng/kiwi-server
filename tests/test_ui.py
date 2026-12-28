@@ -865,7 +865,7 @@ class PlacesTest(unittest.TestCase):
                                      "line": "", "place": ""}])
         place = ui.machines(net)
         t = place["parts"][0]
-        self.assertEqual([c[1] for c in t["cols"]], ["", "MACHINE", "STATE", "APPS", "CPU RAM DISK", "BACKUP", "APPLIED"])
+        self.assertEqual([c[1] for c in t["cols"]], ["", "MACHINE", "STATE", "APPS", "CPU RAM SSD", "BACKUP", "APPLIED"])
         self.assertEqual(t["counts"][0]["label"], "%d machines" % len(net["machines"]))
         self.assertEqual(t["groups"][0]["title"], "Masters")          # the masters a group of their own, on top
         rows = {r["name"]: r for g in t["groups"] for r in g["rows"]}
@@ -2002,8 +2002,40 @@ class PlacesTest(unittest.TestCase):
             what = b["do"].split(":", 1)[1]
             self.assertIn('"%s":' % what, app)
             self.assertTrue(what in control.MANY or '"%s"' % what in page, what)
-            drawn = re.search(r'<button[^>]*name="action" value="%s"[^>]*>' % what, html).group(0)
-            self.assertEqual("data-ask=" in drawn, bool(b.get("ask")), drawn)
+            for drawn in re.findall(r'<button[^>]*name="action" value="%s"[^>]*>' % what, html):
+                self.assertEqual("data-ask=" in drawn, bool(b.get("ask")), drawn)
+            self.assertRegex(html, r'<button class="mi"[^>]*value="%s"' % what)          # every action stays in the ⋮
+
+    def test_one_button_in_sight_for_the_ticked_ones(self):
+        """Backlog 575: Power on where all are away and one can be woken, else Apply; desktops alone: Update OS."""
+        self.assertEqual(ui.ticked_first(3, 3, 2), "ticked:wake")
+        self.assertEqual(ui.ticked_first(3, 3, 0), "ticked:apply")       # none can be woken: Power on would do nothing
+        self.assertEqual(ui.ticked_first(3, 2, 2), "ticked:apply")
+        self.assertEqual(ui.ticked_first(0, 0, 0), "ticked:desk-update")
+        html = str(uihtml.draw(ui.machines(made_up_net())["parts"], SheetCtx()))
+        shown = re.search(r'<span id="mbf">(.*?)</span><details', html, re.S).group(1)
+        self.assertEqual(re.findall(r'value="([^"]+)"', shown), ["wake", "apply", "desk-update"])
+        self.assertEqual(shown.count(" hidden"), 3)                      # (TABLE_JS shows the one that fits)
+
+    def test_why_a_machine_cannot_be_woken_is_a_badge_below_its_state(self):
+        """The owner, 28 Dec 2026: "a sign symbol, like suspended, warning, okay". Its whole reason when pointed at, and the way there."""
+        draw = lambda **why: uihtml._why(dict({"line": "Wake-on-LAN is off", "go": "", "badge": "WoL off"}, **why), SheetCtx())  # noqa: E731
+        self.assertEqual(draw(), '<span class="ks-pill acc" title="Wake-on-LAN is off">WoL off</span>')
+        self.assertRegex(draw(go="/hosts/quince?tab=settings&section=base:LAN"), '^<a class="ks-pill acc" href="[^"]+" title="Wake-on-LAN is off"')
+        self.assertEqual(uihtml._why(None, SheetCtx()), "")
+
+    def test_power_on_for_several_ends_with_a_row_each(self):
+        from kiwiserver import jobsummary
+        said = ["guava: packet sent from lime (sent)", "quince: not woken: wake-on-LAN is off", "medlar: is on and waits for unlock: Unlock disk",
+                "guava: is on", "error: sloe: did not come up within 5 minutes: it has no power", "error: failed: sloe"]
+        steps = jobsummary.summarize(["guava", "medlar", "quince", "sloe"], said, "failed")["steps"]
+        line, rows = ui.power_on_several(steps, False)
+        self.assertEqual(line, "guava is on. medlar is on and waits for unlock. sloe did not come up within 5 minutes: it has no power.")
+        rows = {r["name"]: r for r in rows}
+        self.assertEqual([rows[n]["state"] for n in ("guava", "medlar", "quince", "sloe")], ["ok", "wait", "off", "failed"])
+        self.assertEqual(rows["medlar"]["button"]["label"], "Unlock disk")
+        self.assertEqual((rows["quince"]["line"], bool(rows["quince"]["go"])), ("not woken · Wake-on-LAN is off", True))
+        self.assertIsNone(rows["guava"]["button"])
 
     def test_find_ranks_as_kiwi_server_did(self):
         net = made_up_net()

@@ -4,8 +4,8 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.17.0
-  description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. Plain WireGuard, its peers from the network's data, or wg-easy (wg_easy on)"
+  version: 1.19.0
+  description: "WireGuard connects devices, desktops and nodes to the network."
   category: core
   node_types: [master]
 
@@ -14,12 +14,12 @@ dependencies:
   optional: [vpn-client]
 
 network:
-  listen_ports: ["51820/udp", "51821/tcp"]
+  listen_ports: ["51820/udp"]
   needs_vpn_dnat: false
   open_ports: ["{{ wg_port }}/udp", "{% for port in unlock_relay %}{{ port }}/tcp {% endfor %}{% for port in local_rings.values() %}{{ port }}/tcp {% endfor %}", "{{ federation_port ~ '/udp' if federation else '' }}", "{{ masters_port ~ '/udp' if other_master else '' }}"]
 
 firewall:
-  # applied inside the container by start.sh (WG_POST_UP)
+  # applied inside the container by start.sh (wg0's PostUp)
   scope: self
   rules: []
 
@@ -41,10 +41,7 @@ templates:
 
 derived:
   # a partner seen under another domain or mesh here (kiwi-server: federation.yaml seen_as)
-  translated: "{{ 'yes' if (federation or {}).values() | selectattr('seen_as') | list else '' }}"
-  # plain WireGuard (docs/design/wireguard-plain.md in kiwi-server): no wg-easy, no API, no web page
-  plain: "{{ '' if wg_easy else 'yes' }}"
-  wg_page: "{{ 'yes' if wg_easy and has_reverse_proxy else '' }}"
+  translated: "{{ 'yes' if (federation if federation is mapping else {}).values() | selectattr('seen_as') | list else '' }}"
   # a second master in use: where it answers itself in its range for phones (the place its server_ip has in the VPN subnet)
   phones_ip: "{{ ((server_ip | parallel([mesh_subnet, phones_subnet])) + [''])[1] if phones_subnet else '' }}"
 
@@ -54,8 +51,8 @@ outputs:
   fed_key: { path: "{{ container_prefix }}-vpn-server/wg-fed.key", mode: 0600, when: federation }
   # (start.sh loads it again when it changes: another rule restarts nothing)
   groups_rules: { path: "{{ container_prefix }}-vpn-server/groups.rules", mode: 0644, live: true }
-  run_script: { path: "{{ container_prefix }}-vpn-server/run.sh", mode: 0755, when: plain }
-  server_config: { path: "{{ container_prefix }}-vpn-server/wg0.conf", mode: 0600, when: plain }
+  run_script: { path: "{{ container_prefix }}-vpn-server/run.sh", mode: 0755 }
+  server_config: { path: "{{ container_prefix }}-vpn-server/wg0.conf", mode: 0600 }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }
   fed_dns_conf: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.json", mode: 0644, when: translated }
   # what this network tells its linked networks over the link (read anew when it changes: it restarts nothing)
@@ -76,25 +73,6 @@ storage:
 host_integration:
   kernel_modules: [wireguard]
 
-urls:
-  - "{% if wg_easy %}wg-easy admin: {% if has_reverse_proxy %}https://{{ wg_hostname or 'wg.' ~ hostname }} from the VPN (admin groups), or {% endif %}http://127.0.0.1:51821 on the master (ssh -L 51821:127.0.0.1:51821 {{ hostname }}){% endif %}"
-
-logins:
-  - label: VPN server (wg-easy)
-    password: wg_password
-    when: wg_easy
-    note: "wg-easy asks for the password only."
-
-nginx:
-  servers:
-    - server_name: "{{ wg_hostname or 'wg.' ~ hostname }}"
-      client_max_body_size: "10m"
-      admin: true
-      proxy_pass: "http://{{ '127.0.0.1' if module_config.get('reverse-proxy', {}).get('network_mode') == 'vpn-server' else container_prefix ~ '-vpn-server' }}:51821"
-      websocket: true
-      when: wg_page
-      comment: wg-easy (WireGuard clients)
-
 backup:
   # stopping it takes away the mesh a restore comes over
   no_restore: "it carries the mesh this restore would come over. kiwi-server apply puts it back from the copy in the fleet's secrets; the snapshots here are for by hand, on the backup node"
@@ -103,42 +81,52 @@ backup:
     paths: ["${DOCKERDIR}/{{ container_prefix }}-vpn-server"]
 
 validate:
+  # what reaches iptables as it is written: one bad value kept the whole groups.rules from loading
+  - when: "mesh_ips | reject('dns_address') | list"
+    error: "Give one IPv4 or IPv6 address for each name in dns_records."
+  - when: "(groups or {}) is not mapping or (groups or {}).keys() | reject('whole', '[A-Za-z0-9][A-Za-z0-9_.-]*') | list or (groups or {}).values() | reject('vpn_group') | list"
+    error: "Each VPN group needs a name, an IPv4 subnet and, for reach, a list of names, ports or IPv4 ranges. Ports are 1 to 65535, with no zero in front."
+  - when: "(isolated_subnet and isolated_subnet is not ipv4) or (isolated_allow or []) is not vpn_targets"
+    error: "Check isolated_subnet and isolated_allow. Use IPv4 addresses or ranges and ports from 1 to 65535, with no zero in front."
+  - when: "isolated_subnet and 'isolated' in (groups or {})"
+    error: "isolated_subnet already uses the group name isolated. Choose another name for your group."
+  - when: "federation and federation is not mapping"
+    error: "federation.yaml: the linked networks are a mapping of name to partner, not a list"
+  - when: "(federation or {}) | bad_brackets"
+    error: "For linked network {{ federation | bad_brackets }}, only an IPv6 address goes in square brackets in endpoint."
   # a partner's values come from its card, from someone else: each holds its own characters and nothing
   # more (start.sh quotes them all the same, and Pi-hole's lines take the name ending and the address)
   - when: "(federation or {}).keys() | reject('whole', '[A-Za-z0-9._-]+') | list or (federation or {}).values() | map(attribute='endpoint') | reject('whole', '[][A-Za-z0-9.:_-]+') | list or (federation or {}).values() | map(attribute='public_key') | reject('whole', '[A-Za-z0-9+/=_-]+') | list or (federation or {}).values() | map(attribute='mesh') | reject('whole', '[0-9A-Fa-f.:/]+') | list or (federation or {}).values() | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list or (federation or {}).values() | selectattr('dns') | map(attribute='dns') | reject('whole', '[][0-9A-Fa-f.:]+') | list"
     error: "federation.yaml: a partner's name, endpoint, public_key, mesh, domain or dns holds a character that is not its own (an address or a name, and nothing behind it)"
-  - when: "federation.values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | list"
-    error: "federation.yaml: exit names groups this VPN does not have: {{ federation.values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | join(', ') }} (its groups: {{ (groups or {}).keys() | join(', ') }})"
+  - when: "(federation or {}) is not mapping or (federation or {}) is not vpn_links(mesh_subnet)"
+    error: "Each linked network needs its own key and IPv4 VPN subnet. Two cannot have the same subnet, nor seen_as at the same one. A translated range must have the same size and be clear of the other ranges. Check from, as, seen_as, share, exit and internet. In share, put the port after the name, address or range, as in papaya:22."
+  - when: "(federation or {}).values() | selectattr('seen_as') | rejectattr('domain') | list or (federation or {}).values() | selectattr('seen_as') | rejectattr('dns') | rejectattr('seen_as.dns') | list"
+    error: "With seen_as, give the linked network's domain and its DNS address in dns or seen_as.dns."
+  - when: "(federation or {}).values() | selectattr('exit') | list | length > 1"
+    error: "Only one linked network can be the exit. Check exit in federation.yaml."
+  - when: "(federation or {}).values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | list"
+    error: "federation.yaml: exit names groups this VPN does not have: {{ (federation or {}).values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | join(', ') }} (its groups: {{ (groups or {}).keys() | join(', ') }})"
   - when: "other_master and (['name', 'address', 'endpoint', 'public_key'] | reject('in', other_master.keys() | list) | list or not other_master_psk)"
     error: "vpn-server.other_master names the other master's name, address, endpoint and public_key, and other_master_psk the pair's key: kiwi-server fills both in"
   - when: "phones_subnet and not phones_ip"
     error: "vpn-server.phones_subnet: this master's server_ip {{ server_ip }} is not in the VPN subnet {{ mesh_subnet }}, so it has no place in its range for phones"
   - when: "phones_subnet and phones_subnet == mesh_subnet"
     error: "vpn-server.phones_subnet is a range of its own, not the VPN subnet {{ mesh_subnet }}"
+  - when: "standalone_master and not server_config_nonempty"
+    error: "Set vpn-server.server_config to your wg0.conf file."
 
 settings:
-  - key: wg_easy
-    type: bool
-    label: wg-easy
-    help: "Off: plain WireGuard; its peers come from the network's data (kiwi-server keeps them and renders wg0.conf), a new one is loaded without dropping anyone, and there is no web page. On: wg-easy runs the VPN server, with its API and its web page."
-    default: false
   - key: server_config
     type: file
     group: Generated
     label: WireGuard server config
-    help: "With wg-easy off: the wg0.conf kiwi-server renders from the network's data. Empty: secrets/wg-easy/<name>.conf."
+    help: "The wg0.conf file made from the network data. Empty means secrets/wg-easy/<name>.conf."
     fallback_file: "secrets/wg-easy/{name}.conf"
   - key: wg_host
     required: true
     label: Public endpoint
-    help: The host name or IP address VPN peers connect to (WG_HOST).
+    help: The host name or IP address VPN peers connect to.
     placeholder: vpn.example.org
-  - key: wg_password
-    type: secret
-    generate: true
-    rotate: restart
-    label: wg-easy admin password
-    help: "The admin page listens on 127.0.0.1:51821 of the master only. Empty: generated from the network's seed."
   - key: wg_port
     type: int
     label: WireGuard port (UDP)
@@ -158,7 +146,7 @@ settings:
     default: 10.8.0.0/24
   - key: wg_default_address
     label: Peer address pattern
-    help: "How wg-easy numbers VPN peers, x standing for the number: 10.8.0.x gives the server 10.8.0.1 (server_ip) and the VPN peers 10.8.0.2 and on. Must lie in wg_subnet."
+    help: "The x stands for the peer number, starting at 2. The address must be in wg_subnet."
     default: 10.8.0.x
   - key: unlock_relay
     type: map
@@ -192,13 +180,9 @@ settings:
     type: list
     group: Advanced
     label: Names that open the Tang gate
-    help: "Host names whose addresses also get through to the Tang servers and port forwards here, looked up every 30 s: a home's dynamic DNS name (MyFRITZ, DuckDNS). A home whose address changed in a power cut gets through before any of its machines is back on the VPN."
+    help: "Host names whose addresses also get through to the Tang servers and port forwards here, looked up every 30 s: a home's dynamic DNS name (MyFRITZ, DuckDNS). A home whose address changed in a power cut gets through before any of its machines is back on the VPN. A name that gives no address keeps its last one for 5 minutes."
     default: []
-    pattern: '[A-Za-z0-9.-]+'
-  - key: wg_hostname
-    label: Admin page host name
-    help: "Empty: wg.<hostname>. Served by the reverse proxy when there is one, for admin groups only."
-    default: ""
+    pattern: '[A-Za-z0-9][A-Za-z0-9.-]*'
   - key: other_master
     type: object
     group: Generated
@@ -229,7 +213,7 @@ settings:
   - key: federation
     type: object
     label: Linked networks
-    help: "Other networks this one is linked to, from federation.yaml next to the fleet file (kiwi-server federate): per linked network endpoint, public_key, mesh, domain, dns, and what it may reach here (share: nodes, node:port or service.node; from: its groups' subnets or addresses, empty: its whole VPN; as: the VPN address here its connections come from; exit: true makes that linked network this network's exit to the Internet, over the link, and a list of groups (exit: [family, phones]) makes it the exit of those groups only, the others leaving by this master's own exit; internet: true lets that linked network use this master as its exit)."
+    help: "Other networks this one is linked to, from federation.yaml next to the fleet file (kiwi-server federate): per linked network endpoint, public_key, mesh, domain, dns, and what it may reach here (share: nodes, node:port or service.node; from: its groups' subnets or addresses, empty: its whole VPN; as: the VPN address here its connections come from; exit: true makes that linked network this network's exit to the Internet, over the link, and a list of groups (exit: [family, phones]) makes it the exit of those groups only, the others leaving by this master's own exit; internet: true lets that linked network use this master as its exit). In share a page, IPv4 address or range opens TCP port 443 only. Give a port to open just that port, as in cloud.papaya:8443 or 10.8.0.0/24:22."
     default: {}
   - key: federation_port
     type: int
@@ -238,6 +222,7 @@ settings:
     default: 51822
   - key: federation_secret
     type: secret
+    needed_when: federation
     group: Generated
     label: Link secret
     help: "The link's private key derives from it. Empty: generated from the network's seed."
@@ -252,9 +237,9 @@ settings:
     type: object
     label: Groups
     help: |
-      Access rules: what each group may reach, by the VPN subnet wg-easy gives its devices. YAML: name -> {subnet, reach, peers, internet, admin}.
+      Access rules for each VPN group. YAML: name -> {subnet, reach, peers, internet, admin}.
       reach: what on the VPN the group may reach — all (default), nodes (every node), apps (the services of every app on every node and nothing else of them), a node by its name, one service of a node (cloud.papaya: its web address only), one port of a node (papaya:22), addresses or subnets. Of this master itself every group reaches the names (DNS) and ping, the Tor SOCKS port when it may use the internet, XMPP here with apps or nodes, and the admin services with admin; the rest of it only with all, its name, or one of its ports (NAME:5222).
-      peers: may members reach other devices (default true). internet: may they leave through the exit (default true). admin: may they open the admin services (default false): the master's wg.<hostname> and pihole.<hostname>, and on every node the control page, Portainer, Pi-hole, the backup server and the cache. Without it a node refuses the group those services, whatever else it reaches there, unless one is named in reach.
+      peers: may members reach other devices (default true). internet: may they leave through the exit (default true). admin: may they open the admin services (default false): the master's pihole.<hostname>, and on every node the control page, Portainer, Pi-hole, the backup server and the cache. Without it a node refuses the group those services, whatever else it reaches there, unless one is named in reach.
       Devices outside every group reach everything, admin services as admin_from_mesh says.
     default:
       guests:  { subnet: 10.8.1.0/24, reach: [nodes], peers: false }
@@ -265,7 +250,7 @@ settings:
   - key: admin_from_mesh
     type: bool
     label: Admin services for devices outside every group
-    help: "wg-easy and Pi-hole at the server's VPN address for devices outside every group (10.8.0.x). Off: only groups with admin: true, and ssh -L on the master."
+    help: "Allow devices outside every group to reach Pi-hole at the master's VPN address. Off leaves it open to admin groups only."
     default: true
   - key: isolated_subnet
     group: Advanced
@@ -278,11 +263,6 @@ settings:
     label: Extra addresses the isolated subnet may reach (legacy)
     help: "With isolated_subnet: host names, addresses or subnets those devices may reach besides the nodes. A new setup uses groups instead."
     default: []
-  - key: ui_traffic_stats
-    label: Traffic statistics
-    type: bool
-    help: "On: wg-easy's admin page shows detailed traffic statistics for each VPN peer, received and sent."
-    default: true
   - key: extra_env
     type: map
     group: Advanced
@@ -296,5 +276,5 @@ settings:
     default: docker.io/library/python:3.15-alpine
   - key: image
     group: Advanced
-    help: "weejewel/wg-easy is the last line that takes WG_POST_UP and PASSWORD; ghcr.io/wg-easy/wg-easy:15 needs the INIT_* setup instead."
-    default: docker.io/weejewel/wg-easy:7
+    help: "The container image with wg-quick and iptables."
+    default: ghcr.io/derlocke-ng/wireguard:1.0-kiwi1

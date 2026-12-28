@@ -89,7 +89,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     if preset not in PRESETS:
         raise KiwiError("which preset? %s or %s" % (", ".join(list(PRESETS)[:-1]), list(PRESETS)[-1]))
     if target not in ("", "ucore", "debian", "coreos", "armbian"):
-        raise KiwiError("the operating system is ucore or debian")
+        raise KiwiError("the operating system is ucore, coreos, debian or armbian")
     if target == "armbian" and not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,40}", board or ""):
         raise KiwiError("which board? Its name at dl.armbian.com, like odroidm1 or rockpi-e")
     builder = (builder or "").strip().lower()
@@ -525,13 +525,15 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
     if target:
         lines.append("    target: %s" % target)
     if role == "master":
+        address = str(address or "").strip()     # one YAML string, even a name like yes or 123
         if target in ("", "debian"):        # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
             rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
             lines += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (
                 ", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)) if rings else "")]
         lines += ["" if target else "    target: debian", "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
-                  "      vpn-server: { wg_host: %s }" % (address or "<its public address or name>")]
+                  "      vpn-server: { wg_host: %s }" % json.dumps(address) if address else     # (empty: `validate` asks for it)
+                  '      vpn-server: { wg_host: "" }        # its public address or name']
     elif role == "node" and off:
         lines += ["    node:", "      preset: %s" % (preset or "minimal"), "      vpn: false"]
         if modules is not None:
@@ -690,7 +692,7 @@ def detect(probe=True):
     return found
 
 
-MESH_LOW, MESH_HIGH = 10, 250      # 10.X: below 10 sit wg-easy's 10.8 and many routers' 10.0, 10.1
+MESH_LOW, MESH_HIGH = 10, 250      # 10.X: below 10 sit the default VPN subnet 10.8 and many routers' 10.0, 10.1
 
 
 def meshes_in_use(home=None):
@@ -744,7 +746,7 @@ def mesh_settings(mesh):
     # better"). A network made before keeps its own.
     return {"master": {"mesh_subnet": mesh, "docker_subnet": "198.18.0.0/24",
                        "vpn-server": {"server_ip": p + "0.1", "wg_subnet": p + "0.0/24", "wg_default_address": p + "0.x",
-                                      "groups": groups, "wg_easy": False},
+                                      "groups": groups},
                        "tor": {"socks_policy_accept": mesh}},
             "node": {"mesh_subnet": mesh, "master_ip": p + "0.1", "docker_subnet": "198.18.1.0/24"}}
 

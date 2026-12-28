@@ -227,8 +227,8 @@ class TestWireguardRotation(Base):
     def setUp(self):
         super().setUp()
         self.old_private = rotate.new_private_key()
-        from kiwiserver import wgeasy
-        self.old = wgeasy.public_key(self.old_private)
+        from kiwiserver import wgconf
+        self.old = wgconf.public_key(self.old_private)
         self.f = self.fleet({"defaults": self.base_defaults(master={"mesh_subnet": "10.9.0.0/16"}), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": dict(self.master()["vpn-server"], server_ip="10.9.0.1")})}},
             "clients": {"desk": {}}})
@@ -236,22 +236,19 @@ class TestWireguardRotation(Base):
         for h in self.f.hosts.values():
             rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
         self.state = {"server": {"privateKey": self.old_private, "publicKey": self.old, "address": "10.9.0.1"},
-                      "clients": {"a1": {"name": "phone", "publicKey": "P" * 43 + "="}}}
+                      "clients": {"a1": {"name": "phone", "address": "10.9.0.5", "publicKey": "P" * 43 + "="}}}
         write(self.f.resolve_path("secrets/wg-easy/gate.json"), json.dumps(self.state))
         peer = "[Peer]\nPublicKey = %s\nPresharedKey = x\nAllowedIPs = 10.9.0.0/16\nEndpoint = vpn.example.org:51820\n" % self.old
         for rel in ("secrets/papaya.kiwi.conf", "secrets/devices/phone.conf", "secrets/devices/desk.conf"):
             write(self.f.resolve_path(rel), "[Interface]\nPrivateKey = k\nAddress = 10.9.0.5/32\n\n" + peer)
         write(self.f.resolve_path("secrets/devices/other.conf"), "[Interface]\nPrivateKey = k\n\n[Peer]\nPublicKey = %s\n" % ("Q" * 43 + "="))
-        self.on_master = dict(self.state)
+
         self.scripts = []
 
     def fake_run(self, tgt, script, data=None, runner=None, **kw):
         self.scripts.append(script)
-        if script.startswith("cat ") and data is None:
-            return json.dumps(self.on_master).encode()
-        if data:
-            self.on_master = json.loads(data)
-        return b"given\n"
+        self.on_master = data.decode()
+        return b"put\nloaded\n"
 
     def test_announce_switch_back_and_finish(self):
         from kiwiserver import remote
@@ -269,9 +266,8 @@ class TestWireguardRotation(Base):
         with mock.patch.object(remote, "run", self.fake_run):
             devices = rotate.wireguard(self.f, "gate", reach=lambda h: "root@gate", switch=True, say=said.append)
         self.assertEqual(devices, ["phone"])
-        self.assertEqual(self.on_master["server"]["publicKey"], e["new"])
-        self.assertEqual(self.on_master["clients"], self.state["clients"])          # its devices as they were
-        self.assertIn("systemctl try-restart km-vpn-server.service", self.scripts[-1])
+        self.assertIn("# PublicKey = " + e["new"], self.on_master)
+        self.assertIn("PublicKey = " + "P" * 43 + "=", self.on_master)
         self.assertEqual(json.loads(util.read_text(self.f.resolve_path("secrets/wg-easy/gate.json")))["server"]["publicKey"], e["new"])
         for rel in ("secrets/papaya.kiwi.conf", "secrets/devices/phone.conf", "secrets/devices/desk.conf"):
             self.assertIn("PublicKey = %s\n" % e["new"], util.read_text(self.f.resolve_path(rel)), rel)
@@ -281,7 +277,7 @@ class TestWireguardRotation(Base):
         # back: the old key on the master and in the configs again
         with mock.patch.object(remote, "run", self.fake_run):
             rotate.wireguard(self.f, "gate", reach=lambda h: "root@gate", back=True, say=said.append)
-        self.assertEqual(self.on_master["server"], self.state["server"])
+        self.assertIn("# PublicKey = " + self.old, self.on_master)
         self.assertIn("PublicKey = %s\n" % self.old, util.read_text(self.f.resolve_path("secrets/devices/phone.conf")))
         with self.assertRaisesRegex(KiwiError, "switch first"):
             rotate.wireguard(self.f, "gate", finish=True)
@@ -349,15 +345,14 @@ class TestWireguardRotation(Base):
     def test_an_unacknowledged_switch_keeps_the_old_config(self):
         from kiwiserver import remote
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
-        before = util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))
-
-        def silent(tgt, script, data=None, **kw):
-            return b"" if data else self.fake_run(tgt, script, **kw)
-        with mock.patch.object(remote, "run", silent), self.assertRaisesRegex(KiwiError, "did not take"):
+        with mock.patch.object(remote, "run", return_value=b""), self.assertRaisesRegex(KiwiError, "did not confirm"):
             rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate")
         self.assertIsNone(rotate.wireguard_under_way(self.f)["gate"]["switched"])
-        self.assertEqual(util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json")), before)
+        self.assertEqual(util.read_text(self.f.resolve_path("secrets/wg-easy/gate.old.key")).strip(), self.old_private)
         self.assertIn(self.old, util.read_text(self.f.resolve_path("secrets/devices/phone.conf")))
+        with mock.patch.object(remote, "run", self.fake_run):
+            rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate")
+        self.assertNotIn(self.old, util.read_text(self.f.resolve_path("secrets/devices/phone.conf")))
 
     def test_only_visible_device_configs_require_a_new_qr_code(self):
         for name in (".hidden.conf", "saved.conf.old"):
@@ -593,8 +588,8 @@ class TestAgentsSayWhatTheyHave(unittest.TestCase):
         write(os.path.join(eng, "p-s", "kiwi", "wireguard-next"), "10.9.0.1 %s %s\n" % (self.old, self.new))
         write(os.path.join(stack, "kiwi", "mesh", "a.conf"), "[Interface]\nPrivateKey = k\n[Peer]\nPublicKey = %s\n" % self.old)
         write(os.path.join(stack, "kn-vpn-client", "wg0.conf"), "[Peer]\nPublicKey = %s\n" % self.new)
-        write(os.path.join(stack, "km-vpn-server", "wg0.json"), json.dumps(
-            {"server": {"privateKey": "secret", "publicKey": self.server}, "clients": {"x": {"publicKey": self.old}}}, indent=2))
+        write(os.path.join(stack, "km-vpn-server", "wg0.conf"),
+              "# PublicKey = %s\n[Interface]\nPrivateKey = secret\n[Peer]\nPublicKey = %s\n" % (self.server, self.old))
         env = os.path.join(self.t, "stack.env")
         write(env, 'STACK_DIR=%s\nSTACK_PREFIX=km\nSTACK_VPN_CONTAINER=kn-vpn-client\n' % stack)
         funcs = _functions(machineagent.SCRIPT, ["ca_prints", "rot_says"]).replace("/etc/kiwi-server/stack.env", env)
@@ -654,9 +649,9 @@ class _Rotations(Base):
 
     def setUp(self):
         super().setUp()
-        from kiwiserver import wgeasy
+        from kiwiserver import wgconf
         self.old_private = rotate.new_private_key()
-        self.old = wgeasy.public_key(self.old_private)
+        self.old = wgconf.public_key(self.old_private)
         vs = dict(self.master()["vpn-server"], server_ip="10.9.0.1")
         hosts = {"gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": vs}),
                           "standby": {"gateb": {"network": {"address": "203.0.113.9/24"}}}},
@@ -751,10 +746,7 @@ class TestWhoARotationWaitsFor(_Rotations):
         from kiwiserver import remote
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
 
-        def fake_run(tgt, script, data=None, runner=None, **kw):
-            return (json.dumps({"server": {"privateKey": self.old_private, "publicKey": self.old}, "clients": {}}).encode()
-                    if script.startswith("cat ") and data is None else b"given restored\n")
-        with mock.patch.object(remote, "run", fake_run):
+        with mock.patch.object(remote, "run", return_value=b"put\nloaded\n"):
             rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", switch=True, say=lambda *a: None)
             rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", back=True, say=lambda *a: None)
         self.assertEqual(rotate.wireguard_under_way(self.f)["gate"]["switch"], "hand")
@@ -783,13 +775,7 @@ class TestWhoARotationWaitsFor(_Rotations):
         self.assertEqual(self.waits("wg", "switch"), {"deb2": "has not got the new WireGuard key of gate yet"})
         self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next " + new)
         self.assertEqual(self.waits("wg", "switch"), {})
-        on_master = {"server": {"privateKey": self.old_private, "publicKey": self.old}, "clients": {}}
-
-        def fake_run(tgt, script, data=None, runner=None, **kw):
-            if data:
-                on_master.update(json.loads(data))
-            return json.dumps(on_master).encode() if script.startswith("cat ") and data is None else b"given restored\n"
-        with mock.patch.object(remote, "run", fake_run):
+        with mock.patch.object(remote, "run", return_value=b"put\nloaded\n"):
             rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", switch=True, say=lambda *a: None)
         w = self.waits("wg")
         self.assertIn("does not answer with the new WireGuard key yet", w["gate"])
@@ -810,16 +796,12 @@ class TestWhoARotationWaitsFor(_Rotations):
     def test_switch_and_rollback_reach_only_the_master_and_its_standby(self):
         from kiwiserver import remote
         reached = []
-        state = util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))
-
-        def run(tgt, script, data=None, **kw):
-            return state if script.startswith("cat ") and data is None else b"given restored\n"
 
         def reach(h):
             reached.append(h.name)
             return "root@" + h.name
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
-        with mock.patch.object(remote, "run", run):
+        with mock.patch.object(remote, "run", return_value=b"put\nloaded\n"):
             for action in ("switch", "back"):
                 reached.clear()
                 rotate.wireguard(self.f, "gate", reach=reach, say=lambda *a: None, **{action: True})
@@ -849,17 +831,13 @@ class TestWhoARotationWaitsFor(_Rotations):
 
     def test_a_standby_that_cannot_follow_a_switch_or_rollback_is_named(self):
         from kiwiserver import remote
-        state = util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))
-
-        def run(tgt, script, data=None, **kw):
-            return state if script.startswith("cat ") and data is None else b"given restored\n"
 
         def reach(h):
             if h.name == "gateb":
                 raise KiwiError("not reachable")
             return "root@" + h.name
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
-        with mock.patch.object(remote, "run", run):
+        with mock.patch.object(remote, "run", return_value=b"put\nloaded\n"):
             for action, warning in (("switch", "waits"), ("back", "still has the new WireGuard key")):
                 said = []
                 rotate.wireguard(self.f, "gate", reach=reach, say=said.append, **{action: True})

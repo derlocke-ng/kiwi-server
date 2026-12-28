@@ -27,7 +27,7 @@ Templates are Jinja2. Every template sees the **machine context**:
 | `container_prefix`, `network_name` | `km` / `knet-master` on a master, `kn` / `knet-node` on a node |
 | `container_ip`, `container_ips` | this app's address on the stack network, and every app's |
 | `docker_subnet`, `docker_subnet_base`, `docker_gateway`, `bridge_mtu` | the stack network |
-| `wg_mtu` | the tunnels' MTU: gluetun's, wg-easy's `wg0` and the WireGuard configs it issues |
+| `wg_mtu` | the tunnels' MTU: gluetun's, the master's `wg0` and the WireGuard configs |
 | `docker_dir`, `service_user`, `timezone` | the stack directory and its owner |
 | `master_ip`, `mesh_subnet`, `mesh_via`, `domain` | the master's VPN address, the VPN subnet, the container the machine routes it through, the network's domain |
 | `runtime` | `podman` (quadlets) or `docker` (compose) — the compose fragment is the source either way |
@@ -431,7 +431,7 @@ copies pinned in `VENDORED`: `tools/vendor.sh` brings a release in,
   every container runs (`kiwi-stack verify`); a stack that is not up fails
   the apply instead of being reported as applied.
 - **Two MTUs, not one.** `wg_mtu` (1376) is the tunnels': gluetun's
-  `WIREGUARD_MTU`, wg-easy's `WG_MTU` for the WireGuard configs, and the
+  `WIREGUARD_MTU`, the devices' WireGuard configs, and the
   server's own `wg0`, which `start.sh` sets (left alone, wg-quick sizes it
   from the bridge). `bridge_mtu` (1500) is the stack network's, which carries
   the tunnels' *encrypted* packets — 60 bytes bigger over IPv4, 80 over IPv6.

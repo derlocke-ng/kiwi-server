@@ -27,7 +27,7 @@ from kiwi_test import wait_for_workers
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, have, write  # noqa: E402
-from kiwiserver import asleep, bootrelay, cli, config, control, luks, remote, store, ui, unlock, util, wgeasy  # noqa: E402
+from kiwiserver import asleep, bootrelay, cli, config, control, luks, remote, store, ui, unlock, util, wgconf  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -41,7 +41,7 @@ def private(n):
 
 
 def public(n):
-    return wgeasy.public_key(private(n))
+    return wgconf.public_key(private(n))
 
 
 MASTER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMasterMasterMasterMasterMasterMasterMaster3"
@@ -77,7 +77,7 @@ class Tunnel(Base):
             write(os.path.join(self.tmp, "secrets", "luks", "%s.key" % n), "thediskkey\n")
         write(os.path.join(self.tmp, "secrets", "unlock_ed25519"), "x")
         write(os.path.join(self.tmp, "secrets", "unlock_ed25519.pub"), "ssh-ed25519 AAAAnetwork kiwi-unlock\n")
-        vs = {"wg_host": "203.0.113.10", "wg_password": "w"}
+        vs = {"wg_host": "203.0.113.10"}
         if relay_names:
             vs["relay_names"] = relay_names
         crumble = {"role": "master", "target": "coreos", "network": {"dhcp": True}, "unlock": {"ssh": True},

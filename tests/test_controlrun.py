@@ -4,6 +4,7 @@ and its jobs live in memory (the owner, 20 Nov 2026: "the control node lost job 
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import controlsync as cs  # noqa: E402
@@ -48,6 +49,65 @@ class TestControlRun(unittest.TestCase):
                                         (200, {"text": "", "offset": 4, "state": "ok"})])
         self.assertTrue(ok)
         self.assertEqual((text, page.jobs), ("one\n", 1))
+
+    def test_an_unknown_first_job_cannot_finish_the_update(self):
+        page = Page([(502, {}), (200, {"action": "self-update"}), (200, {"state": "ok"}),
+                     (200, {"jobs": [{"id": "j2", "action": "update", "self_job": "j1"}]})])
+        self.assertEqual(cs.handed_over("/nowhere", "j1", page, wait=0)[0], "j2")
+
+    def test_a_late_restart_replaces_the_fallback_of_this_update_only(self):
+        old = {"id": "fallback", "action": "update", "self_job": "job1"}
+        other = dict(old, id="other", self_job="job2")
+        page = Page([(200, {"action": "self-update"}), (200, {"state": "ok"}), (200, {"jobs": [old]}),
+                     (200, {"state": "restarted"}), (200, {"jobs": [old, other]}),
+                     (200, {"jobs": [old, other, dict(old, id="back")]}), (200, {"state": "ok"})])
+        cs.api_for = lambda fleet_dir, key=None: (page, "key")
+        self.assertTrue(cs.run_api("/nowhere", "fleet.yaml", "update", wait=0))
+        self.assertEqual(page.jobs, 1)
+        self.assertEqual([path for method, path in page.asked if path.endswith("/log")],
+                         ["/api/jobs/job1/log", "/api/jobs/fallback/log", "/api/jobs/back/log"])
+
+    def test_a_login_that_never_works_stops_waiting_for_the_job(self):
+        from unittest import mock
+        with mock.patch.object(cs.time, "monotonic", side_effect=range(0, 100000, 100)), self.assertRaises(KiwiError):
+            self.run_with([(401, {})] * 10)
+
+    def test_install_needs_yes_or_the_machine_name(self):
+        install = {"confirm": "Install papaya?", "job": {"action": "setup", "confirmed": "same"}}
+        for word in ("cancel", "", "y", "papaya"):
+            with self.subTest(word=word), mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=word):
+                ok, _, page = self.run_with([(200, {"steps": [{"actions": [install]}]}), (200, {"state": "ok", "text": "", "offset": 0})], "setup")
+                self.assertEqual((ok, page.jobs), (word == "papaya", int(word == "papaya")))
+
+    def test_no_is_no_also_for_a_machine_of_that_name(self):
+        from kiwiserver import install
+        for name, word, goes in (("no", "no", False), ("no", "yes", True), ("n", "n", False), ("papaya", "YES", True), ("papaya", "no", False)):
+            with self.subTest(name=name, word=word), mock.patch("builtins.input", return_value=word):
+                self.assertEqual(install.ask("Install?", name), goes)
+
+    def test_setup_on_the_control_node_keeps_its_question(self):
+        # A plain setup can be the first install. It must not turn into Install again.
+        install = {"confirm": "Install papaya on server 7?", "job": {"action": "setup", "again": True, "confirmed": "same"}}
+        page = Page([(200, {"steps": [{"actions": [install]}]}), (200, {"text": "", "offset": 0, "state": "ok"})])
+        cs.api_for = lambda *a: (page, "key")
+        with mock.patch.object(page, "call", wraps=page.call) as sent, mock.patch("sys.stdin.isatty", return_value=True), \
+                mock.patch("builtins.input", return_value="yes") as answer:
+            self.assertTrue(cs.run_api("/nowhere", "fleet.yaml", "setup", ["papaya"]))
+        self.assertIn(install["confirm"], answer.call_args.args[0])
+        sent.assert_any_call("POST", "/api/jobs", {"action": "setup", "hosts": ["papaya"], "confirmed": "same"})
+
+    def test_connect_and_ordinary_setup_never_ask_for_a_rebuild(self):
+        only = {"job": {"action": "setup", "only": True}}
+        install = {"confirm": "Erase papaya?", "job": {"action": "setup", "again": True, "confirmed": "erase"}}
+        for step in ({"actions": [only]}, {"actions": [only, install]}, {"rebuild": True, "actions": [install]}):
+            with self.subTest(step=step):
+                page = Page([(200, {"steps": [step]}), (200, {"text": "", "offset": 0, "state": "ok"})])
+                cs.api_for = lambda *a: (page, "key")
+                with mock.patch.object(page, "call", wraps=page.call) as sent, mock.patch("sys.stdin.isatty", return_value=True), \
+                        mock.patch("builtins.input", return_value="yes") as answer:
+                    self.assertTrue(cs.run_api("/nowhere", "fleet.yaml", "setup", ["papaya"]))
+                answer.assert_not_called()
+                sent.assert_any_call("POST", "/api/jobs", {"action": "setup", "hosts": ["papaya"], "only": True})
 
     def test_the_page_is_away_for_a_moment_and_the_job_is_still_there(self):
         ok, text, page = self.run_with([(200, {"text": "one\n", "offset": 4, "state": "running"}), (502, {}),

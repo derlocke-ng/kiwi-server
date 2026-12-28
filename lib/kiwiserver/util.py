@@ -2,7 +2,9 @@
 import base64
 import contextlib
 import datetime
+import errno
 import hashlib
+import hmac
 import os
 import re
 import shlex
@@ -53,8 +55,9 @@ class Unsaved(NamedError):
 class LockBusy(Unsaved):
     """A lock another process holds was not free in the time its caller had for it (dir_lock)."""
 
-    def __init__(self, message="another process holds the lock"):
+    def __init__(self, message="another process holds the lock", short=False, path=""):
         super().__init__("lock-busy", message)
+        self.short, self.path = short, path
 
 
 class Busy(Exception):
@@ -177,11 +180,24 @@ def forwarded_allow():
 _held = __import__("threading").local()
 
 
-def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the lock"):
-    """One writer at a time in folder `d`, across processes and threads (flock on d/.kiwi-lock by default).
-    The same thread may take it again inside (a certificate that makes the CA first). `timeout`: seconds to wait for it at
-    most (0: one look), then LockBusy, which says `busy`, and nothing inside it ran."""
-    import contextlib
+LOCK_WAIT = 60
+
+
+def _holder(fd):
+    # The kernel knows even about an SSH push, a read-only lock and a process that stopped just after flock.
+    st = os.fstat(fd)
+    which = "%02x:%02x:%d" % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+    with contextlib.suppress(OSError):
+        for line in read_text("/proc/locks").splitlines():
+            fields = line.split()
+            if len(fields) >= 6 and fields[5] == which and fields[1] == "FLOCK":
+                return "process " + fields[4]
+    return "another process (its number is not available)"
+
+
+def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the lock", read=False):
+    """One writer at a time across processes and threads. The same thread may take it again inside. With name=None
+    the folder itself is locked. A reader needs no new file: until the first writer makes one, both lock the folder."""
     import fcntl
 
     @contextlib.contextmanager
@@ -193,14 +209,20 @@ def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the
         if key in mine:
             yield
             return
-        guard_store_dir(d)                  # never the store's folder on disk (a locked store)
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        fd = os.open(os.path.join(d, name), os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            if timeout is None:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+        if not read and not os.path.isdir(d):
+            guard_store_dir(d)
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        path = os.path.join(d, name) if name else d
+        wait = LOCK_WAIT if timeout is None else min(LOCK_WAIT, timeout)
+        with contextlib.ExitStack() as stack:
+            if name and not os.path.exists(path):
+                stack.enter_context(dir_lock(d, None, timeout=wait, busy=busy, read=True))
+            if read and name and not os.path.exists(path):
+                fd = None                   # the folder stays locked through the read
             else:
-                end = time.monotonic() + timeout
+                fd = os.open(path, os.O_RDONLY if read or not name else os.O_RDWR | os.O_CREAT, 0o600)
+                stack.callback(os.close, fd)
+                end = time.monotonic() + wait
                 while True:
                     try:
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -208,14 +230,32 @@ def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the
                     except BlockingIOError:
                         left = end - time.monotonic()
                         if left <= 0:
-                            raise LockBusy(busy) from None
+                            if wait < LOCK_WAIT and busy != "another process holds the lock":
+                                raise LockBusy(busy, short=True, path=path) from None       # the control page's shorter wait, without a local path
+                            raise LockBusy("%s. After %g seconds %s still holds %s" % (busy, wait, _holder(fd), path), path=path) from None
                     time.sleep(min(0.1, left))
             mine.add(key)
-            yield
-        finally:
-            mine.discard(key)
-            os.close(fd)
+            try:
+                yield
+            finally:
+                mine.discard(key)
     return held()
+
+
+@contextlib.contextmanager
+def unlocked(d, name):
+    """This thread goes on inside as if it held dir_lock(d, name): for a close that must not wait for its holder. Nothing that the
+    lock guards may be written meanwhile."""
+    if getattr(_held, "dirs", None) is None:
+        _held.dirs = set()
+    key = os.path.realpath(d), name
+    new = key not in _held.dirs
+    _held.dirs.add(key)
+    try:
+        yield
+    finally:
+        if new:
+            _held.dirs.discard(key)
 
 
 def tmp_name(path):
@@ -274,7 +314,23 @@ def whole(root, read):
         time.sleep(0.05)
 
 
-def settle(tmp, path):
+def _rename_new(tmp, path):
+    # Linux RENAME_NOREPLACE publishes the whole file even where the mount takes no hard links.
+    import ctypes
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if not rename:
+        return False
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(tmp), -100, os.fsencode(path), 1) == 0:     # AT_FDCWD, RENAME_NOREPLACE
+        return True
+    error = ctypes.get_errno()
+    if error not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.EPERM):
+        raise OSError(error, os.strerror(error), path)
+    return False
+
+
+def settle(tmp, path, new=None):
     """`tmp` becomes `path`, and stays so through a power cut: its bytes are forced to the
     disk before the name changes, and the folder after. Without this a file written and
     renamed a moment before the power went out came back empty (seen on a control node: the
@@ -284,7 +340,41 @@ def settle(tmp, path):
         os.fsync(fd)
     finally:
         os.close(fd)
-    os.replace(tmp, path)
+    if new is None:
+        os.replace(tmp, path)
+    else:                       # a first store: somebody else's file arriving meanwhile must stay
+        new.created(path, tmp)      # even a cut just after link: undo checks this file's device and inode
+        try:
+            os.link(tmp, path)
+        except OSError as e:
+            if e.errno not in (errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS, errno.EMLINK, errno.EXDEV):
+                raise
+            if not _rename_new(tmp, path):
+                new.files.pop()       # the copy has its own inode, and only if O_EXCL succeeds
+                # Neither operation available: keep the complete file under a known name until the exclusive
+                # copy has reached disk. After a power cut the original secrets folder is still there too.
+                folder = path + ".starting"
+                os.mkdir(folder, 0o700)
+                copy = os.path.join(folder, "copy")
+                try:
+                    settle(tmp, copy)
+                    _sync_parent(folder)        # the name of the recovery folder must reach disk before the empty file
+                    out = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    new.created(path)
+                    with os.fdopen(out, "wb") as f:
+                        f.write(read_bytes(copy))
+                        f.flush()
+                        os.fsync(f.fileno())
+                finally:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(copy)
+                    os.rmdir(folder)
+        else:
+            os.remove(tmp)
+    _sync_parent(path)
+
+
+def _sync_parent(path):
     try:
         d = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
     except OSError:
@@ -389,9 +479,9 @@ class Made:
                 continue                    # (somebody else made it just now: theirs)
             self.folders.append(d)
 
-    def created(self, path):
-        """A file this run has just made itself, with O_EXCL."""
-        self.files.append([path, None, self._which(path)])
+    def created(self, path, source=None):
+        """A file this run just made with O_EXCL or linked from its own file."""
+        self.files.append([path, None, self._which(source or path)])
 
     @contextlib.contextmanager
     def file(self, path, new=False):
@@ -416,7 +506,7 @@ class Made:
             if half:
                 half[2] = self._which(tmp)  # (which file the writing left there, if any)
 
-    def undo(self):
+    def undo(self, sums=None):
         """Taken back, the newest first, each on its own. Returns what could not be: [(path, what about it)]."""
         left = []
         for path, was, which in reversed(self.files):
@@ -426,6 +516,14 @@ class Made:
             if now is None or which is None or now != which:    # (moved, or another program's file by now)
                 left.append((path, "it was changed meanwhile, look at it"))
                 continue
+            if sums and path in sums:       # (even a write into the same file)
+                try:
+                    same = sha256_file(path) == sums[path]
+                except OSError:
+                    same = False
+                if not same:
+                    left.append((path, "it was changed meanwhile, look at it"))
+                    continue
             try:
                 if was is None:
                     os.remove(path)
@@ -624,6 +722,11 @@ def sha512_crypt(password, salt):
         except (OSError, subprocess.CalledProcessError):
             continue
     raise KiwiError("cannot hash a password: need python crypt_r/crypt, openssl or mkpasswd")
+
+
+def same_mark(a, b):
+    """Marks are ASCII. compare_digest raises on other text, even in a form that should just be refused."""
+    return isinstance(a, str) and isinstance(b, str) and a.isascii() and b.isascii() and hmac.compare_digest(a, b)
 
 
 def sha256_file(path):

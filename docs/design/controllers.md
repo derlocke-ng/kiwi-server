@@ -102,6 +102,15 @@ it, `GET /api/jobs` has `person`, and `by` of a planned restart is the person wh
 controller that is removed loses its person: another one that gets the name is asked about anew, also when the
 first one left the store another way (an entry counts only for the key it was made for; a rekey takes it along).
 
+A sync can bring a new key for the same controller. Its person and **Admin here** stay as they are, also for
+another controller of that person. Another admin can change them on the control page. Set **Controller roles**
+on the control page too. To retire the computer you are using, remove it from the control page with a page
+login or from another controller.
+
+With **Controller roles** on, the control node needs its secret store open to check a changed store before
+it takes it. Changes to the network settings alone can still go through. If the store is closed, the changes
+stay on the sending computer. Have an admin open the store on the control node, then use **Sync now**.
+
 In the store, it goes where the controllers' keys go: into the network backup, to a restored control node, to the
 other controllers. The control node keeps a copy in its own folder (`controller-persons.json`) for while the store
 is closed. A record that cannot be read is never taken for "nobody has a person": no controller has a role then,

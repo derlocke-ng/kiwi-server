@@ -85,6 +85,10 @@ class OwnDisk(unittest.TestCase):
         self.assertEqual(len([ln for ln in self.asked if " --test-passphrase " in ln]), 1)
         self.only_own(self.sh(luks.SWAP_SCRIPT, "once\nnext\nnow\n"), "none")
 
+    def test_a_supplied_installer_password_is_only_checked(self):
+        self.only_own(self.sh(luks.SWAP_SCRIPT, "\nsupplied\nold\n"), "already " + OWN)
+        self.assertFalse(any("luksChangeKey" in c for c in self.asked))
+
     def test_a_disk_that_opened_before_counts_only_while_it_is_its_own(self):
         """The device kept from the last time (luks.known_opens) may be another disk's name by now."""
         for script in (unlock.LIST_SCRIPT, unlock.ADD_KEY_SCRIPT):

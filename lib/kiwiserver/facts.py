@@ -73,6 +73,15 @@ if shook=$("$rt" exec "$server" wg show wg0 latest-handshakes 2>/dev/null); then
 else echo vpn_failed=handshakes
 fi
 """
+# The first certificate is the CA that signs now, even while the old one is still trusted (ks_trust_ca).
+CA_EXPIRY = r"""
+for c in /etc/pki/ca-trust/source/anchors/kiwiCA.pem /usr/local/share/ca-certificates/kiwiCA.crt; do
+    [ -s "$c" ] || continue
+    end=$(openssl x509 -enddate -noout -in "$c" 2>/dev/null) || continue
+    kv ca_expires "$(date -d "${end#notAfter=}" +%s 2>/dev/null)"
+    break
+done
+"""
 PROBE = r"""
 kv() { printf '%s=%s\n' "$1" "$2"; }
 kv now "$(date +%s)"
@@ -186,7 +195,7 @@ fi
 kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
-""" + firmware.PROBE + osimage.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
+""" + CA_EXPIRY + firmware.PROBE + osimage.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
 """ + DISK + selfunlock.PROBE + bootopen.PROBE + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
 kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/p' /etc/fstab 2>/dev/null | grep -v '^#' | grep -vc '^/dev/mapper/kiwi-data')"
 # its data disks as the role set them up (roles.mount_lines: NAME LUKS-UUID PLACE WAY a line), each as it is now:
@@ -458,6 +467,8 @@ FRAGMENT_SHOWN = 3600              # seconds for which packets cut into pieces a
 BACKUP_FULL_SOON = 30              # days of free space left on a backup node before it is a problem
 CERTIFICATE_LATE = 21 * 86400    # renewal starts at 30 days: this many left and it has been failing
 CERTIFICATE_BAD = 7 * 86400
+# the network's own CA: every machine reports it, so no warning for a whole year; each device needs the new one before the end
+CA_NOTED, CA_WARNED = 365 * 86400, 90 * 86400
 STANDBY_LATE = 600               # seconds: a copy kept ready is fetched every minute
 
 
@@ -743,7 +754,7 @@ VPN_FAILED = "VPN peer check failed. The master did not report all its VPN peers
 
 def vpn_peers(handshakes, addresses, total):
     """Public keys with their latest handshake (0: never) and first VPN address. A desktop at home may have none."""
-    from . import wgeasy
+    from . import wgconf
     if len(handshakes) != total or len(addresses) != total:
         return None
     try:
@@ -753,7 +764,7 @@ def vpn_peers(handshakes, addresses, total):
             return None
         out = []
         for key, when in times.items():
-            if not wgeasy.is_public_key(key) or not re.fullmatch(r"[0-9]{1,10}", when):
+            if not wgconf.is_public_key(key) or not re.fullmatch(r"[0-9]{1,10}", when):
                 return None
             nets = [] if ips[key] == "(none)" else [ipaddress.ip_interface(x) for x in ips[key].split()]
             ip = next((str(x.ip) for x in nets if x.network.num_addresses == 1), str(nets[0]) if nets else "")
@@ -765,12 +776,12 @@ def vpn_peers(handshakes, addresses, total):
 
 def valid_peers(peers):
     """A cached report must still have every field the page and validation use."""
-    from . import wgeasy
+    from . import wgconf
     if not isinstance(peers, list):
         return False
     try:
         for p in peers:
-            if not (wgeasy.is_public_key(p["key"]) or p.get("remove") is False and re.fullmatch(r"[A-Za-z0-9+/]{8}", p["key"])):
+            if not (wgconf.is_public_key(p["key"]) or p.get("remove") is False and re.fullmatch(r"[A-Za-z0-9+/]{8}", p["key"])):
                 return False
             if type(p["handshake"]) is not int or not 0 <= p["handshake"] < 10**10 or not isinstance(p["address"], str):
                 return False
@@ -1052,6 +1063,8 @@ def parse(data, local_now=None):
                 out["backup_store"]["offsite"]["run"] = run
     if onion:
         out["onion"] = onion
+    if remote_now and _int(raw.get("ca_expires")):
+        out["ca_left"] = _int(raw["ca_expires"]) - remote_now
     if certificates:
         out["certificates"] = [dict(c, left=c["expires"] - remote_now) for c in certificates if c["expires"] and remote_now]
     if kept:            # (copied: when its copying began, by the clock here, as every other time it is compared with)
@@ -1207,6 +1220,7 @@ HINTS = {
     "backup-old": "Check that the backup server is reachable.",
     "copy-old": "Check that this backup server is reachable; the next backup goes there again.",
     "restore-test": "Its backups may not restore that app. An app whose test failed once is tested again the next day.",
+    "ca-certificate": "In Rotate keys, start the change while machines still trust the old CA.",
     "certificate": "Apply the machine to renew it. A public name: its DNS record must point at the master.",
     "standby-old": "Check that the machine that runs the app is reachable; its next apply sets up fetching the replica again.",
     "standby-waits": "It starts when its standby or the control node says that it runs nowhere else. Start anyway: only if you know that.",
@@ -1298,6 +1312,7 @@ ACTIONS = {
     "not-applied": [{"label": "Apply", "run": "apply"}],
     "tunnel": [{"label": "Apply", "run": "apply"}],
     "clock": [{"label": "Apply", "run": "apply"}],
+    "ca-certificate": [{"label": "Rotate keys", "do": "lost"}],
     "certificate": [{"label": "Apply", "run": "apply"}],
     "backups-held": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
     "backup-store-full": [{"label": "Prune now…", "do": "prune:{host}"}, _BACKUPS], "copy-old": [_BACK_UP],
@@ -1383,6 +1398,7 @@ WORDS = {
     "backup-old": ("Backup too old", ""),
     "copy-old": ("Copy too old", ""),
     "restore-test": ("Restore test failed", ""),
+    "ca-certificate": ("CA certificate", ""),
     "certificate": ("Certificate expires", ""),
     "standby-old": ("Replica too old", ""),
     "standby-waits": ("{who} waits", "Standby and control node silent"),
@@ -1782,6 +1798,14 @@ def assess(f, quiet=(), now=None):
         if done and all(t["ok"] or t.get("untested") for t in tests):
             ago = lasts_s(min(t["age"] for t in done))
             notes.append(Note("restore last tested %s ago" % ago, "Restore test", "OK, %s ago" % ago))
+    if "ca_left" in f and f["ca_left"] <= CA_NOTED:
+        left = f["ca_left"]
+        when = "has expired" if left <= 0 else "expires in %s" % util.count(int(left / 86400), "day")
+        if left <= CA_WARNED:
+            problems.append(problem("bad" if left < CERTIFICATE_BAD else "warn",
+                                    "the network's CA certificate %s" % when, "ca-certificate", when.capitalize()))
+        else:
+            notes.append(Note("the network's CA certificate %s" % when, "CA certificate", when.capitalize()))
     for c in f.get("certificates", []):
         days = int(c["left"] / 86400)
         if c["left"] < CERTIFICATE_BAD:

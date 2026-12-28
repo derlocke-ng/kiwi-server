@@ -4,14 +4,16 @@
 # changed. A name that cannot be issued yet (no DNS record, say) is reported and
 # tried again: three times ten minutes apart, then at the daily run.
 set -u
+umask 077
 dir={{ docker_dir }}/{{ container_prefix }}-nginx
 rt={{ runtime }}
-changed=0
 missing=0
 
 # certbot as its tag names it now (latest follows each release): a run would take the copy this
 # machine pulled the first time, for ever. A registry that does not answer keeps the copy here.
 "$rt" pull -q {{ acme_image }} >/dev/null 2>&1 || true
+
+reload=$dir/acme/.reload      # nginx has not taken what is there yet
 
 # nginx has to be answering before Let's Encrypt comes to look
 for _ in $(seq 1 30); do
@@ -42,7 +44,7 @@ for name in {{ public_names | join(' ') }}; do
         certonly --non-interactive --agree-tos --keep-until-expiring \
         ${account:+--account "$account"} \
 {% if acme_email %}
-        --email {{ acme_email }} \
+        --email {{ acme_email | shquote }} \
 {% else %}
         --register-unsafely-without-email \
 {% endif %}
@@ -60,16 +62,18 @@ for name in {{ public_names | join(' ') }}; do
     fi
     src=$dir/letsencrypt/live/$name
     dest=$dir/acme/$name
-    if [[ -f $src/fullchain.pem ]] && ! cmp -s "$src/fullchain.pem" "$dest/fullchain.pem"; then
+    # both are compared: a run cut between the two left the new certificate with the old key, for good. The note goes when
+    # nginx has them
+    if [[ -f $src/fullchain.pem && -f $src/privkey.pem ]] \
+            && ! { cmp -s "$src/fullchain.pem" "$dest/fullchain.pem" && cmp -s "$src/privkey.pem" "$dest/privkey.pem"; }; then
         mkdir -p "$dest"
-        cp -L "$src/fullchain.pem" "$dest/fullchain.pem"
-        cp -L "$src/privkey.pem" "$dest/privkey.pem"
-        chmod 600 "$dest/privkey.pem"
-        changed=1
+        : > "$reload"
+        install -m 600 "$src/privkey.pem" "$dest/privkey.pem.new" && install -m 644 "$src/fullchain.pem" "$dest/fullchain.pem.new" \
+            && sync "$dest"/*.new && mv -f "$dest/privkey.pem.new" "$dest/privkey.pem" && mv -f "$dest/fullchain.pem.new" "$dest/fullchain.pem"
     fi
 done
-if [[ $changed == 1 ]]; then
-    "$rt" exec {{ container_prefix }}-nginx nginx -s reload
+if [[ -e $reload ]] && "$rt" exec {{ container_prefix }}-nginx nginx -s reload; then
+    rm -f "$reload"
 fi
 # A name without a certificate is often minutes from having one: on a node the master has to
 # be applied before it hands the name on, a new DNS record takes a moment. Waiting a day for

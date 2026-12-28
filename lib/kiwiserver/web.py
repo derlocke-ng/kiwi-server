@@ -8,7 +8,7 @@ import base64
 import contextlib
 import functools
 import hashlib
-import hmac
+import http.client
 import json
 import math
 import ipaddress
@@ -22,7 +22,7 @@ import urllib.parse
 
 import jinja2
 import markupsafe
-from fastapi import Depends, FastAPI, Form, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
@@ -32,9 +32,9 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
-from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
+from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
-from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
+from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
 from .util import KiwiError
@@ -42,6 +42,9 @@ from .util import KiwiError
 COOKIE = "kiwi_session"
 COPY_MAX = 64 * 1024 * 1024         # a copy of a network is a few hundred KB; an upload larger than this is refused
 RESTORE_SEND_MAX = 180              # seconds it may take to arrive: COPY_MAX over a slow LAN (3 Mbit/s), with room
+DESKTOP_WAIT = 10                   # desktops in an office often all ask from one address (their curl gives up after 20)
+DESKTOP_QUEUE = 200                 # as many wait at once: more are told to come back
+DESKTOP_BODY = 15                   # seconds for a report to arrive: a computer that went to sleep in the middle holds no place
 HELLO_WAIT = 10                     # seconds a controller's hello waits for its turn before it is told to come back
 RESTORE_HELD_LONG = 5               # an upload that held the one place this long and then broke off locks its address out
 
@@ -503,6 +506,7 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 
 STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
+{% if m.phase == "build" and m.media_wrong %}<p>{{ without_media(m) }}</p>{% endif %}
 {% if m.moving %}{% set mv = moving_words(m) %}<p{% if mv[2] %} class="bad"{% endif %}><strong>{{ mv[0] }}</strong></p><p>{{ mv[1] }}</p>
 {% if mv[2] %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Try again</button></form>{% endif %}
@@ -524,10 +528,10 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Connect to VPN</button></form>
 {% elif m.phase == "build" and m.installs_at %}<p>It is a rented server at {{ m.installs_at }}: the control node makes its install media
-and installs it there by itself. <strong>Everything on that server is erased.</strong>
+and installs it there by itself. <strong>{{ m.ram_boot or "Everything on that server is erased." }}</strong>
 <span class="muted">The first time, the job shows a page of {{ m.installs_at }} to log in at.</span></p>
-<form method="post" action="/run" onsubmit="return confirm({{ (install_ask % (m.name, m.installs_at)) | tojson | forceescape }})">{{ tok }}
-<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
+{% set ask, confirmed = install_ask(m.name) %}<form method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
+<input type="hidden" name="confirmed" value="{{ confirmed }}"><input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button class="primary">Install at {{ m.installs_at }}</button></form>
 {% elif m.phase == "build" and m.target == "armbian" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
@@ -562,9 +566,8 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 from your computer afterwards.</span></p>
 <div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch install media</a>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove install media</button></form></div>
-<p><strong>2.</strong> {{ sentence(uimod.install_done_words(m.name, m.on_done, "them" if m.role == "master" else "the USB stick")) }}</p>
-<p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>{% if m.media_old %}{{ media_old_words }}{% else %}Its install media are not here any more (they are kept in memory
-only).{% endif %} When the machine is installed and on:</p>{% endif %}
+<p><strong>2.</strong> {{ m.ram_boot or sentence(uimod.install_done_words(m.name, m.on_done, "them" if m.role == "master" else "the USB stick")) }}</p>
+<p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>{{ without_media(m) }} When the machine is installed and on:</p>{% endif %}
 <div class="actions">{% if m.media and m.over_vpn and m.luks_kept %}<a class="btn" href="/hosts/{{ m.name }}">Show LUKS password</a> {% endif %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
@@ -572,8 +575,8 @@ router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }
 <button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set up</button></form>
 {% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ board_words.build if m.target == "armbian" else "Make install media" }}</button></form>{% endif %}
 {#- a rented server whose installation failed, or is wanted again: Retry and Set up never install it -#}
-{% if m.installs_at and m.target != "armbian" %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ (install_ask % (m.name, m.installs_at)) | tojson | forceescape }})">{{ tok }}
-<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
+{% if m.installs_at and m.target != "armbian" %}{% set ask, confirmed = install_ask(m.name) %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
+<input type="hidden" name="confirmed" value="{{ confirmed }}"><input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button>Install at {{ m.installs_at }}</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
 
@@ -972,7 +975,7 @@ placeholder="Filter: a name, state:unreachable, site:{{ t.sites[0]|slug }}, app:
 <span class="sitec">{% if g.fine %}<span class="ok">all OK</span>{% else %}{% for c in g.counts %}<span class="{{ c.level }}">{{ c.n }} {{ c.words }}</span>{{ " · " if not loop.last }}{% endfor %}{% endif %}</span></summary>
 <div class="scroll"><table class="tbl mt"><thead><tr><th class="tick"><input type="checkbox" aria-label="Tick all of {{ g.site }}"
 onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type=checkbox]'))b.checked=this.checked;mtn()"></th>
-<th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3 cp">Apps</th><th class="w2 cd" title="CPU, memory and the fullest disk">Load</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When settings were last applied to it">Last apply</th><th class="w4 cb">Last report</th></tr></thead><tbody>
+<th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3 cp">Apps</th><th class="w2 cd" title="CPU load per core, RAM in use, the fullest disk">CPU RAM SSD</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When settings were last applied to it">Last apply</th><th class="w4 cb">Last report</th></tr></thead><tbody>
 {% for m in g.machines %}<tr><td class="tick">{% if m.phase not in fresh %}<input type="checkbox" name="host" value="{{ m.name }}" aria-label="Tick {{ m.name }}" onclick="mtn()">{% endif %}</td>
 <td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% if m.mesh %} <span class="sm" title="Its range for phones with the plain WireGuard app: it translates it to the VPN subnet">{{ m.mesh }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if m.moved %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
 <td><span class="badge {{ level(m.st) }}{{ " busy" if looking }}"{% if m.story %} title="{{ m.story }}"{% endif %}>{{ stword(m.st) }}</span></td>
@@ -1174,7 +1177,7 @@ control node remembers that address.</span></p>
 {% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Restart now</button></form>{% endif %}
 {% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}</p>{% endif %}
 {% if ui_tabs %}{{ ui_tabs }}{% else %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(m.name, tab) }}{% endif %}
-{% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->"|safe, overview_details())|replace("<!--kiwi:extras-->", overview_extras())|replace("<!--kiwi:next-step-->", overview_step()) }}</div>
+{% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->"|safe, overview_details())|replace("<!--kiwi:extras-->"|safe, overview_extras())|replace("<!--kiwi:next-step-->"|safe, overview_step()) }}</div>
 {% elif tab in ("services", "backups", "history") and ui_body %}<div class="adw-col adw-ov">{{ ui_body }}</div>
 {% elif tab == "overview" %}
 {% if m.bars %}<div class="stats">{% if m.facts.uptime is number and m.facts.uptime %}<div class="stat"><span class="lbl">Uptime</span>
@@ -1377,14 +1380,17 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% endblock %}""",
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
-<p id="say" class="banner {{ 'warn' if job.state == 'ok' and (job.kept or job.said) else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
+<p id="say" class="banner {{ 'warn' if job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
 {% if archive %}<a class="btn primary" href="{{ archive.href }}">Download zip</a> <span class="muted">One download only.</span>{% endif %}
 {% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
 {% if job.state == "waiting" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? It has not begun: nothing changes.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- each machine: how it went, why one failed, who is left (jobsummary.py); the full log behind it -#}
 {% set sm = job.summary or {} %}{% set steps = sm.steps or [] %}
-{% if steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
+{% if woken %}<div class="list" id="steps">{% for x in woken %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'wait': 'warn'}.get(x.state, '') }}"></span>
+<span class="rt"><b>{{ x.name }}</b><small>{% if x.go %}not woken · <a href="/hosts/{{ x.name }}/settings?section=base:LAN">{{ x.why }}</a>{% else %}{{ x.line }}{% endif %}</small></span>
+{% if x.button and may_log %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="unlock"><input type="hidden" name="host" value="{{ x.name }}"><button class="primary">{{ x.button.label }}</button></form>{% endif %}</div>{% endfor %}</div>
+{% elif steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
 <span class="rt"><b>{{ x.name }}</b><small>{{ x.said if x.said else {'ok': 'done', 'failed': 'failed', 'skipped': 'skipped', 'left': 'not reached', 'running': x.step or 'working', 'waiting': 'waiting'}.get(x.state, x.state) }}{% if x.error %}: {{ x.error }}{% endif %}{% if x.unlocked %} · unlocked by {{ x.unlocked.by }}{% endif %}</small></span></div>{% endfor %}</div>
 {% endif %}
 {% if retry %}<div class="actions">
@@ -1602,6 +1608,10 @@ control node offers <em>Restore network…</em> on its first page; on a controll
     "federation.html": """{% extends "base.html" %}{% block main %}
 <p class="muted">Other networks this one is linked to. Each reaches here only what is shared with it.</p>
 {% if said %}<div class="banner ok">{% for x in said %}{{ x }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>{% endif %}
+{% if signed %}<div class="card"><h2>Return to {{ signed['for'] }}</h2>
+<p>Give these certificates to {{ signed['for'] }}'s admin to open as a link file. Shown once.</p>
+<a class="btn" href="data:application/yaml;charset=utf-8,{{ signed.text | urlencode }}" download="{{ signed.file }}">Download {{ signed.file }}</a>
+<textarea readonly rows="4" spellcheck="false">{{ signed.text }}</textarea></div>{% endif %}
 <details id="link" style="scroll-margin-top:64px"{% if card_error %} open{% endif %}><summary>Link a new network</summary><div class="card">
 <p>Two networks link by giving each other their link file. A link file holds nothing secret: the master's public IP address, its public
 WireGuard key, the network's VPN subnet and the ending of its names.</p>
@@ -1623,7 +1633,7 @@ WireGuard key, the network's VPN subnet and the ending of its names.</p>
 {% set c = cas.get(name) %}{% if c and c.offered %}<p>CA certificate: <a href="/federation/{{ name }}/ca.pem" download>{{ name }}'s CA</a>
 <span class="muted">· fingerprint <code>{{ c.mark }}</code> · {{ c.why }}. Import it on your devices to open {{ name }}'s pages
 without a warning.</span></p>{% elif c %}<p class="muted">CA certificate: not offered here, {{ c.why }}.</p>{% endif %}
-<label for="f-{{ name }}">Allowed IPs</label><p class="muted" style="margin:0 0 4px">Addresses or networks of
+<label for="f-{{ name }}">Allowed IPs</label><p class="muted" style="margin:0 0 4px">VPN groups, addresses or networks of
 {{ name }}, like 10.10.3.0/24. Empty: all of {{ name }}.</p>
 <input id="f-{{ name }}" name="from.{{ name }}" value="{{ p['from'] | join(' ') }}">
 <label><input type="checkbox" name="exit.{{ name }}" style="width:auto"{% if p.exit %} checked{% endif %}>
@@ -1675,7 +1685,7 @@ name="s.{{ w.name }}.{{ m.name }}.{{ s }}" style="width:auto"{% if s in o.servic
 <select id="x-{{ w.name }}" name="exit.{{ w.name }}">{% for m in masters %}<option value="{{ m }}"{% if m == (w.exit or masters[0]) %} selected{% endif %}>{{ m }}</option>{% endfor %}</select>{% endif %}{% endif %}
 <label style="display:inline;margin-left:12px"><input type="checkbox" name="admin.{{ w.name }}" style="width:auto"{% if w.admin %} checked{% endif %}> Admin services</label>
 <p class="muted" style="margin:4px 0 0">Admin services are the network's controls: the control page, Portainer, Pi-hole,
-wg-easy, backups. Without this tick a group does not open them, also not with Everything on the VPN, unless one is
+backups. Without this tick a group does not open them, also not with Everything on the VPN, unless one is
 ticked above.</p></div>{% else %}<p class="muted" style="margin:6px 0 0">Allowed IPs and exit of {{ w.name }}:
 <a href="/federation">Linked networks</a>.</p>{% endif %}
 </div></div>{% endfor %}
@@ -1795,7 +1805,7 @@ onsubmit="return confirm('Skip {{ n }}? Its old SSH key stops working when the o
 reached: it needs the new SSH key.</p></div></details>
 <details class="lf"{% if rot.seed_pending %} open{% endif %}><summary class="li"><span><b>2. Service secrets</b><small>{% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones
 {%- elif rot.seed_last %}Last rotated {{ said_at(rot.seed_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
-<p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
+<p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the password for Pi-hole's admin page. Each
 machine is updated; some apps restart for a moment and may ask you to log in again. The generated database and
 admin passwords change too where the app has a way for it. A password you gave an app's admin yourself stays. Desktop
 enrolment codes that are out stop working.{% if rot.seed_desktops %}
@@ -2370,7 +2380,8 @@ TEMPLATES["logins.html"] = """{% if logins %}<h2 id="logins" style="scroll-margi
 TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" import step with context %}
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
-<p>{{ m.name }} installed anew, same name.{% if m.installs_at %} Erased and installed at {{ m.installs_at }}.{% else %} Its install media erase the disk.{% endif %}</p>
+{% if m.installs_at %}<p>{{ replacement }}</p>{% endif %}
+<p>{{ m.name }} installed anew, same name.{% if m.ram_boot %} {{ m.ram_boot }}{% elif m.installs_at %} Erased and installed at {{ m.installs_at }}.{% else %} Its install media erase the disk.{% endif %}</p>
 <p class="muted">{{ sentence(uimod.rebuild_data_words(m.name, m.modules, m.role)) }}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
 It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
@@ -2586,7 +2597,7 @@ def bars(facts):
     disks = [d for d in facts.get("disks") or [] if d.get("size")]
     if disks:
         d = max(disks, key=lambda d: d["used"] / d["size"])
-        row("Disk", 100 * d["used"] / d["size"], 80, 92, "%s of %s in use on %s" % (size(d["used"]), size(d["size"]), d["mount"]))
+        row("SSD", 100 * d["used"] / d["size"], 80, 92, "%s of %s in use on %s" % (size(d["used"]), size(d["size"]), d["mount"]))
     return out
 
 
@@ -2609,7 +2620,7 @@ def machine_chips(m, mine):
             out.append({"text": "backup %s ago" % age(b["age"]), "level": "ok" if b["age"] < 129600 else "bad"})
         else:
             out.append({"text": "no backup seen yet", "level": "warn"})
-    disks = [x for x in m.get("bars") or [] if "disk" in str(x.get("label", "")).lower()]
+    disks = [x for x in m.get("bars") or [] if x.get("label") == "SSD"]
     if disks:
         d = max(disks, key=lambda x: x.get("pct") or 0)
         out.append({"text": "disk %s %%" % d.get("pct"), "level": d.get("level") or "ok"})
@@ -3205,15 +3216,16 @@ def make_app(control: Control):
             LANS.append(ipaddress.ip_network(_n, strict=False))
         except ValueError:
             pass
-    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report", "/api/agent/first-key", "/api/charge",
-                "/api/device/near")
-    # (GET /api/watch comes with a token too: its watch token, which the gate below lets through as any Bearer)
-    LAN_SIGNED = ("/api/pieces/", "/api/client/", "/api/netboot/")
+    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/charge", "/api/client/ca",
+                "/api/client/join/{code}", "/api/desktops/enrol/{code}", "/api/client/code/{code_id}")
+    LAN_SIGNED = ("/api/report", "/api/machines/report", "/api/client-report", "/api/client/report", "/api/desktops/report",
+                  "/api/agent/first-key", "/api/device/near", "/api/pieces/{kind}", "/api/bundle/{kind}", "/api/netboot/{mac}",
+                  "/api/client/first-key", "/api/client/agent", "/api/client/profile", "/api/client/near")
 
     def from_lan(request):
         """Does this request come from a controller LAN (not the VPN, not this node)?"""
         try:
-            ip = ipaddress.ip_address((request.client.host if request.client else "") or "")
+            ip = ipaddress.ip_address(util.client_address(request))
         except ValueError:
             return False
         return any(ip in n for n in LANS)
@@ -3221,23 +3233,46 @@ def make_app(control: Control):
     @app.middleware("http")
     async def lan_token_only(request: Request, call_next):
         if LANS and from_lan(request):
-            path = request.url.path
-            path = "/api/" + path[8:] if path.startswith("/api/v1/") else path
             request.state.lan_only = True
-            if path not in LAN_OPEN and not path.startswith(LAN_SIGNED) \
-                    and not (request.headers.get("authorization") or "").startswith("Bearer "):
-                return JSONResponse({"error": "from this network, a controller's token only"}, status_code=403)
+            path, _ = route_of(request.method, request.url.path)
+            auth = request.headers.get("authorization") or ""
+            # These have a proof of their own. In particular /api/client/invite, unlike the desktop's own requests,
+            # needs a login. Leave the directory and the watch to their own token checks.
+            independent = path in ("/scim/v2", "/scim/v2/{rest:path}") or (path == "/api/watch" and request.method == "GET")
+            token = auth.startswith("Bearer ")
+            if not independent and not (path in LAN_SIGNED and "x-kiwi-sign" in request.headers) and not bearer(request):
+                # (an open route answers an old token as it answers none: the login itself, controller/hello, is one)
+                if token and path and path not in LAN_OPEN and path != "/recover" and not path.startswith(("/login", "/setup", "/api/setup")):
+                    return JSONResponse({"error": "who?"}, status_code=401)
+                if path not in LAN_OPEN and path not in LAN_SIGNED:
+                    return JSONResponse({"error": "from this network, a controller's token only"}, status_code=403)
         return await call_next(request)
+
+    # These API changes take the page's login too. The others ask for their own token or proof.
+    PAGE_WRITES = ("/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}")
 
     @app.middleware("http")
     async def own_pages_only(request: Request, call_next):
         """A change over /api with the page's login comes from the page itself. The cookie is SameSite=Strict, and for a
         browser another app under this machine's name is the same site: its page could have sent one along."""
         if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/") \
-                and COOKIE in request.cookies and "authorization" not in request.headers:
-            came = urllib.parse.urlsplit(request.headers.get("origin") or "").hostname
-            here = urllib.parse.urlsplit("//" + (request.headers.get("host") or "")).hostname
-            if request.headers.get("sec-fetch-site") in ("cross-site", "same-site") or (came and here and came != here):
+                and COOKIE in request.cookies and not (LANS and from_lan(request)) and not ("authorization" in request.headers and bearer(request)):
+            site = request.headers.get("sec-fetch-site")
+            origin = (request.headers.get("origin") or "").lower()
+            # Names only: behind nginx neither the scheme nor the port of this page is known here (Host $host). Another
+            # port of the same name is `same-site` to the browser.
+            try:
+                came = urllib.parse.urlsplit(origin).hostname if origin != "null" else None
+                here = urllib.parse.urlsplit("//" + (request.headers.get("host") or "")).hostname
+            except ValueError:              # "http://[" is no page of ours
+                return JSONResponse({"error": "from this page only"}, status_code=403)
+            # Under no-referrer the browser may say "null". It can still name the page by Fetch Metadata, or
+            # send the same mark as its forms. A different app can be on the very same machine at another port.
+            marked = request.headers.get("x-kiwi-csrf") or ""
+            own = site == "same-origin" or (marked and util.same_mark(marked, control.csrf(request.cookies[COOKIE])))
+            unknown = origin in ("", "null")
+            if site in ("cross-site", "same-site") or (came and here and came != here) \
+                    or (unknown and not own and route_of(request.method, request.url.path)[0] in PAGE_WRITES):
                 return JSONResponse({"error": "from this page only"}, status_code=403)
         return await call_next(request)
 
@@ -3254,7 +3289,7 @@ def make_app(control: Control):
         if getattr(request.state, "controller", None):
             await run_in_threadpool(control.client_at, request.state.controller, request.headers.get("host"), who="controller_at")
         tok = request.cookies.get(COOKIE)
-        if tok and "auto" not in request.query_params and not request.url.path.startswith(PASSIVE) \
+        if tok and not getattr(request.state, "lan_only", False) and "auto" not in request.query_params and not request.url.path.startswith(PASSIVE) \
                 and COOKIE not in (response.headers.get("set-cookie") or ""):
             new = control.refresh(tok)
             if new and new != tok:
@@ -3564,7 +3599,7 @@ def make_app(control: Control):
         if getattr(request.state, "lan_only", False):     # from a controller LAN: the token only (lan_token_only)
             return bearer(request) if "authorization" in request.headers else None
         u = control.session(request.cookies.get(COOKIE))
-        if u and hmac.compare_digest(control.csrf(request.cookies.get(COOKIE)), csrf or ""):
+        if u and util.same_mark(control.csrf(request.cookies.get(COOKIE)), csrf):
             return u
         # a controller by its token: no browser sends that header by itself, so no other site can make it post
         return bearer(request) if "authorization" in request.headers else None
@@ -3603,9 +3638,12 @@ def make_app(control: Control):
         said = {h.get("host"): h for h in st.get("hosts") or []}
         waits = control.waiting()
         two = machtable.masters_in_use(info)
+        busy = control.building()
         out = []
         for h in info.get("hosts") or []:
             s = said.get(h["name"])
+            media = control.media_state(h["name"], building=busy)
+            image = media.get("install") or h       # without media the warning describes the proposed build
             out.append({"name": h["name"], "hostname": h["hostname"], "role": h["role"], "standby_of": h.get("standby_of") or "", "second_of": h.get("second_of") or "",
                         "going_back": bool(h.get("going_back")), "standby_waits": control.standby_waits(h["name"]) if h.get("going_back") else None,
                         "site": h.get("site") or "home", "reported": h.get("reported"), "modules": h.get("modules") or [],
@@ -3615,6 +3653,8 @@ def make_app(control: Control):
                         "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "installs_at": providersmod.installs(h.get("provider") or ""), "address": h.get("address") or "",
                         "target": h.get("target") or "",       # (a board's steps are its own: an image for its SD card)
+                        "ram_boot": providersmod.ram_boot(image.get("scratch", h.get("scratch_disk"))) if image.get("target") == "coreos-ram" else "",
+                        "installed": bool(h.get("installed")),
                         "builder": h.get("builder") or "",
                         "kernel_build": bool(h.get("kernel_build")),
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
@@ -3635,8 +3675,8 @@ def make_app(control: Control):
                         "stops": h.get("stops") or "", "stops_line": h.get("stops_line") or "", "parts_table": h.get("parts_table") or [],
                         "runbook": h.get("runbook") or [],
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("answered") or 0,       # its last answer
-                        "media": 0 if control.media_outdated(h["name"]) else (control.media(h["name"]) or (None, 0))[1],
-                        "media_old": control.media_outdated(h["name"]),
+                        "media": 0 if media["outdated"] else media["size"],
+                        "media_old": media["outdated"], "media_wrong": media["outdated"] and media["state"] == "none",
                         "on_done": "" if h.get("target") == "armbian" else h.get("on_done") or "poweroff",     # (a board: none)
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [], "details": (s or {}).get("details") or [],
@@ -3867,7 +3907,10 @@ def make_app(control: Control):
         return await call_next(request)
 
     def play_person(request):
-        return playmod.who(control._session_key, request.cookies.get(playmod.COOKIE), ended=control.play_ended_since)
+        tok = request.cookies.get(playmod.COOKIE)
+        if not tok or getattr(request.state, "lan_only", False) or playmod.csrf(control._session_key, tok) in control._logged_out:
+            return None
+        return playmod.who(control._session_key, tok, ended=control.play_ended_since)
 
     def play_page(request, **kw):
         tok = request.cookies.get(playmod.COOKIE) or ""
@@ -3923,12 +3966,17 @@ def make_app(control: Control):
             return play_page(request)
         verifier = playmod.verifier_of(control._session_key, request.cookies.get(playmod.STATE_COOKIE), state)
         if error or not code or not verifier:
-            return play_page(request, error="The sign-in did not finish%s. Try again." % (" (%s)" % error[:80] if error else ""))
+            r = play_page(request, error="The sign-in did not finish%s. Try again." % (" (%s)" % error[:80] if error else ""))
+            if verifier:        # a later sign-in in another tab may have its own state already
+                r.delete_cookie(playmod.STATE_COOKIE)
+            return r
         try:
             person = playmod.finish(control.play_conf(c["issuer"]), c["client"], c["secret"], code, verifier, play_back(),
                                     control.play_ca(), PLAY_GROUP)
         except KiwiError as e:
-            return play_page(request, error=str(e))
+            r = play_page(request, error=str(e))
+            r.delete_cookie(playmod.STATE_COOKIE)
+            return r
         control.audit("play:" + person, "signed in on the game page", address=address(request))
         r = RedirectResponse("./", status_code=303)
         r.set_cookie(playmod.COOKIE, playmod.token(control._session_key, person), httponly=True, samesite="lax",
@@ -3940,7 +3988,7 @@ def make_app(control: Control):
     def play_do(request: Request, machine: str = Form(""), container: str = Form(""), action: str = Form(""), csrf: str = Form("")):
         person = play_person(request)
         tok = request.cookies.get(playmod.COOKIE) or ""
-        if not person or not hmac.compare_digest(playmod.csrf(control._session_key, tok), csrf or ""):
+        if not person or not util.same_mark(playmod.csrf(control._session_key, tok), csrf):
             return RedirectResponse("./", status_code=303)
         try:
             jid = control.play_start(person, machine, container, action, PLAY_EXTRA)
@@ -3962,7 +4010,10 @@ def make_app(control: Control):
     @app.post("/play/out")
     def play_out(request: Request, csrf: str = Form("")):
         r = RedirectResponse("./", status_code=303)
-        r.delete_cookie(playmod.COOKIE)
+        mark = playmod.csrf(control._session_key, request.cookies.get(playmod.COOKIE))
+        if play_person(request) and util.same_mark(mark, csrf):
+            control.end_login(mark)
+            r.delete_cookie(playmod.COOKIE)
         return r
 
     @app.get("/healthz")
@@ -4111,7 +4162,7 @@ def make_app(control: Control):
         """429: five wrong setup codes from this address (the page's count): when the next try is taken."""
         at = int(math.ceil(until))
         why = "Five wrong setup codes: the next try is taken at %s." % util.at(at)
-        body = {"error": why, "locked_until": at}
+        body = {"error": why, "locked_until": at, "reason": "code"}
         if wrong:
             body["wrong"] = {"code": why}
         return JSONResponse(body, status_code=429,
@@ -4205,7 +4256,7 @@ def make_app(control: Control):
         network made as the page's first-run setup makes it (Control.first_run); the controller key becomes
         the secret store's first controller. 400 {error, wrong: {field: why}}; 429 after five wrong codes."""
         from . import setup as setupmod
-        from .control import MIN_PASSWORD, first_controller_problems
+        from .control import first_controller_problems
         closed = first_run_closed()
         if closed:
             return closed
@@ -4306,6 +4357,18 @@ def make_app(control: Control):
             return JSONResponse({"error": why, "wrong": {"code": why}}, status_code=400)
         return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
+    async def hoster_answer(handle):
+        # Kiwi opens the login address from this first answer. It asks again only for the list of servers.
+        s = control.hoster_state(handle) or {}
+        for _ in range(150):
+            if s.get("state") != "starting":
+                break
+            await asyncio.sleep(0.1)
+            s = control.hoster_state(handle) or {}
+        return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
+                             "state": s.get("state") or "failed", "error": s.get("error") or ""},
+                            headers={"Cache-Control": "no-store"})
+
     @app.post("/api/setup/hoster")
     async def api_setup_hoster(request: Request):
         """{code, hoster} -> {handle, url, user_code, state, error}: the page's "Sign in and pick it", for the
@@ -4336,16 +4399,7 @@ def make_app(control: Control):
             handle = await run_in_threadpool(control.hoster_start, hoster, code, who)
         except KiwiError as e:
             return JSONResponse({"error": str(e), "wrong": {}}, status_code=400)
-        s = control.hoster_state(handle)
-        for _ in range(150):            # the page to open comes from the hosting provider: a moment
-            if s is None or s["state"] != "starting":
-                break
-            await asyncio.sleep(0.1)
-            s = control.hoster_state(handle)
-        s = s or {}
-        return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
-                             "state": s.get("state") or "failed", "error": s.get("error") or ""},
-                            headers={"Cache-Control": "no-store"})
+        return await hoster_answer(handle)
 
     @app.get("/api/setup/hoster/{handle}")
     def api_setup_hoster_state(handle: str):
@@ -4517,12 +4571,28 @@ def make_app(control: Control):
                 return await back("", keys)
             _recovery, token = await run_in_threadpool(control.restore_offsite, code, pw, url, user, str(form.get("offsite_password", "")),
                                                        str(form.get("recovery", "")), address(request), fp)
-        except KiwiError as e:
+        except NOT_FETCHED as e:
             await asyncio.sleep(1)
-            return await back(str(e))
+            return await back(not_fetched(e)[0])
         if not token:
             return login_page()
         return network_is_back(request, RedirectResponse("/", status_code=303), token)
+
+    # what the offsite host's address or answer can do to urllib, ssh-keyscan and sftp
+    NOT_FETCHED = (KiwiError, OSError, ValueError, subprocess.TimeoutExpired, http.client.HTTPException)
+
+    def not_fetched(e, offsite=True):
+        """(why no network backup was fetched, its fixed word). Only a refusal of our own is repeated: another's text may hold what
+        was typed. `offsite`: it was asked of an offsite host, not of a machine."""
+        if isinstance(e, KiwiError):
+            return str(e), getattr(e, "name", "")
+        kind = type(e).__name__
+        util.warn("restore: no network backup was fetched (%s)" % kind)
+        if offsite and isinstance(e, (ValueError, http.client.InvalidURL)):
+            return "that is no offsite address: a port that is no number, or a character it cannot hold", "offsite-address"
+        if offsite and isinstance(e, (subprocess.TimeoutExpired, TimeoutError, ConnectionError, http.client.HTTPException)):
+            return "the offsite host does not answer (%s)" % kind, "offsite-unreachable"
+        return "no network backup was fetched (%s)" % kind, ""
 
     def network_is_back(request, r, token):
         """The answer once the network is back: logged in, and a first look at the machines."""
@@ -4574,22 +4644,134 @@ def make_app(control: Control):
             return JSONResponse({"error": why, "reason": reason}, status_code=400 if status == 200 else status,
                                 headers={"Cache-Control": "no-store"})
 
-        async def done(recovery, _token, key):
-            control.look()
-            network = token = name = None
-            role, others = "", []
-            try:            # (whatever fails from here on: the network is back, and a new recovery key is shown this once)
-                network = await run_in_threadpool(control.first_network)
-                name = next(n for n, k in control.controllers() if k == key)
-                token, role = control.controller_token(name), control.role_of(name, controller=True)
-                control.note_kind(name, "phone")
-                others = [n for n in control.restored_who() if n != name]
+        async def done(recovery, _token, keys):
+            return await back_on_phone(recovery, keys)
+        return await restore_asked(request, again, done, phone=True)
+
+    PHONE = ("controller_name", "controller_key", "controller_key_pq")      # (the phone does not know the network's kind of keys)
+
+    async def back_on_phone(recovery, keys):
+        """The Kiwi app's answer once the network is back, whichever way it came: `keys` are the phone's controller keys, of which the
+        network has one."""
+        control.look()
+        return JSONResponse(await run_in_threadpool(phone_answer, recovery, keys), headers={"Cache-Control": "no-store"})
+
+    def phone_answer(recovery, keys):
+        got = {"recovery_key": recovery, "token": None, "network": None, "controller": None, "controller_key": None, "role": "",
+               "controllers": [], "error": ""}
+
+        def itself():
+            name, got["controller_key"] = next((n, k) for n, k in control.controllers() if k and k in keys)
+            got["controller"] = name
+            got.update(token=control.controller_token(name), role=control.role_of(name, controller=True))
+        # whatever fails from here on: the network is back, and a new recovery key is shown this once
+        for part in (lambda: got.update(network=control.first_network()), itself,
+                     lambda: got.update(controllers=[n for n in control.restored_who() if n != got["controller"]])):
+            try:
+                part()
             except Exception as e:      # noqa: BLE001
                 util.warn("restore: the network is back, but not all of the answer for the phone: %s" % e)
-            error = "" if network is not None and token is not None else "The network is back. Log in on the control page with the password."
-            return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "controller": name, "role": role,
-                                 "controllers": others, "error": error}, headers={"Cache-Control": "no-store"})
-        return await restore_asked(request, again, done, phone=True)
+                got["error"] = "The network is back. Log in on the control page with the password."
+        if got["token"] is None:
+            got["error"] = "The network is back. Log in on the control page with the password."
+        if got["controller"]:
+            try:
+                control.note_kind(got["controller"], "phone")
+            except OSError as e:
+                util.warn("restore: that %s is a phone was not noted: %s" % (got["controller"], e))
+        return got
+
+    def not_back(request, why, reason, status=400, **more):
+        """A refusal of the two ways below: {error, reason}. After five wrong tries 429, with `locked_until` too."""
+        until = control.setup_code_locked(address(request)) if reason == "code" else None
+        if until:
+            return code_waits(until, wrong=True)
+        said = why[:1].upper() + why[1:] + ("" if why.endswith((".", "?")) else ".")
+        return JSONResponse(dict(more, error=said, reason=reason), status_code=status, headers={"Cache-Control": "no-store"})
+
+    async def asked_by_phone(request):
+        """What the two ways below check first: ({field: text}, None), or (None, the refusal). The setup code comes before
+        anything else that was sent is looked at."""
+        closed = first_run_closed()
+        if closed:
+            return None, closed
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return None, not_back(request, "JSON only", "broken", 415)       # a form from another site cannot send it
+        wrong_code = "That is not the setup code. After five wrong tries, wait ten minutes."
+        if control.setup_code_locked(address(request)) is not None:
+            return None, not_back(request, wrong_code, "code", 429)
+        body = await api_body(request)
+        sent = {k: v for k, v in (body or {}).items() if isinstance(v, str)}
+        if body is None or any(re.search("[\ud800-\udfff]", v) for v in sent.values()):      # (half a character: no text)
+            return None, not_back(request, "a JSON object, each field a text", "broken")
+        if not control.setup_code_ok(sent.get("code", "").strip(), address(request)):
+            await asyncio.sleep(1)
+            return None, not_back(request, wrong_code, "code")
+        return sent, None
+
+    async def tried(request, run, *args, offsite=True):
+        """(what `run` gives, None), or (None, the refusal)."""
+        try:
+            return await run_in_threadpool(run, *args), None
+        except NOT_FETCHED as e:
+            closed = first_run_closed()     # (another restore was done first)
+            if closed:
+                return None, closed
+            await asyncio.sleep(1)
+            return None, not_back(request, *not_fetched(e, offsite))
+
+    async def brought_back(request, sent, run, *args, offsite=True):
+        """`run` (Control.restore_from or restore_offsite) for the phone that asks, and the answer to it."""
+        who = tuple(sent.get(k, "").strip() for k in PHONE)
+        got, no = await tried(request, functools.partial(run, *args, controller=who), offsite=offsite)
+        return no or await back_on_phone(got[0], who[1:])
+
+    @app.post("/api/setup/fetch")
+    async def api_setup_fetch(request: Request):
+        """/setup/fetch for the Kiwi app: {code, machine, recovery, password, controller_name, controller_key} -> what POST
+        /api/setup/restore answers (`recovery_key` is always null: no new one is made). `password`: the network's, as it was last.
+        The answer comes when the network is back, after copylogin.WAIT seconds and a restore at most. Refused: {error, reason};
+        `reason` is code (429 with `locked_until` after five wrong tries), broken (no JSON object), password (too short),
+        not-a-recovery-key, copy-address, copy-unreachable, copy-none (that machine keeps no network backup),
+        copy-login-refused (recovery key and password do not fit together), copy (what came is no network backup), copy-key-wrong,
+        copy-needs-passphrase, unsigned-copy, controller-name, controller-key or controller-refused; else "". 409: first_run_closed."""
+        sent, no = await asked_by_phone(request)
+        if no:
+            return no
+        if len(sent.get("password", "").strip()) < MIN_PASSWORD:        # (the network had none so short: nobody is asked)
+            return not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
+        return await brought_back(request, sent, control.restore_from, sent["code"].strip(), sent["password"],
+                                  sent.get("machine", "").strip(), sent.get("recovery", ""), address(request), offsite=False)
+
+    @app.post("/api/setup/offsite")
+    async def api_setup_offsite(request: Request):
+        """/setup/offsite for the Kiwi app: {code, url, user, offsite_password, recovery, password, again, fingerprint,
+        controller_name, controller_key} -> as /api/setup/fetch; `password`: the new one of the network. An sftp:// address without
+        `fingerprint` is refused with the reason offsite-confirm and `fingerprints`, the server's host keys as it shows them now
+        (`code` and `url` are enough for that, nothing else is looked at): a person compares them with the provider's, and the one
+        confirmed is sent as `fingerprint` with the rest. Refused as there; `reason` is code, broken, password (too short, or
+        `again` differs), not-a-recovery-key, offsite-address, offsite-confirm, offsite-host-key (not the one confirmed: nothing was sent
+        there), offsite-user, offsite-login, offsite-none (no network backup there), offsite-unreachable, offsite-answer (no WebDAV
+        server's), copy, copy-key-wrong, unsigned-copy, controller-name, controller-key or controller-refused; else ""."""
+        from . import offsite as offsitemod
+        sent, no = await asked_by_phone(request)
+        if no:
+            return no
+        code, url, user, fp = (sent.get(k, "").strip() for k in ("code", "url", "user", "fingerprint"))
+        pw = sent.get("password", "").strip()
+        where, no = await tried(request, offsitemod.where, url)
+        if not no and where[0] == "sftp" and not fp:
+            keys, no = await tried(request, control.offsite_host_keys, code, url, address(request))
+            no = no or not_back(request, "Is this the host key the SFTP server's provider shows? Confirm it first: no password was sent there.",
+                                "offsite-confirm", fingerprints=keys)
+        if no:
+            return no
+        if len(pw) < MIN_PASSWORD:
+            return not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
+        if pw != sent.get("again", "").strip():
+            return not_back(request, "The two passwords are not the same.", "password")
+        return await brought_back(request, sent, control.restore_offsite, code, pw, url, user, sent.get("offsite_password", ""),
+                                  sent.get("recovery", ""), address(request), fp)
 
     async def restore_asked(request, again, done, phone=False):
         """What both take: `again(why, code, status, reason)` answers that it was refused, `done(recovery key, session, the
@@ -4644,7 +4826,7 @@ def make_app(control: Control):
             return await again("The password needs 12 characters at least.", code, 200, "password")
         if pw != fields.get("again", "").strip():
             return await again("The two passwords are not the same.", code, 200, "password")
-        who = (fields.get("controller_name", "").strip(), fields.get("controller_key", "").strip()) if phone else None
+        who = tuple(fields.get(k, "").strip() for k in PHONE) if phone else None
         try:            # (the field takes the recovery key, or an older network backup's backup passphrase)
             recovery, token = await run_in_threadpool(control.restore_run, code, pw, files["copy"], fields.get("recovery", ""),
                                                       address(request), fields.get("unsigned") == "1", who)
@@ -4652,7 +4834,7 @@ def make_app(control: Control):
             await asyncio.sleep(1)
             said = str(e)
             return await again(said[:1].upper() + said[1:] + ("" if said.endswith(".") else "."), code, 200, getattr(e, "name", ""))
-        return await done(recovery, token, who[1] if who else "")
+        return await done(recovery, token, who[1:] if who else ())
 
     @app.post("/recovery-kept")
     def recovery_kept(request: Request, typed: str = Form(""), restored: str = Form(""), alone: str = Form(""), csrf: str = Form("")):
@@ -4677,16 +4859,12 @@ def make_app(control: Control):
 
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
-        was_locked = control.locked()
-        control.login_why = ""
-        token = control.login(password, address(request))    # needs the password itself: nothing to forge
+        token = control.login(password, address(request), look=True)    # needs the password itself: nothing to forge
         if not token:
             time.sleep(1)
             return page("login.html", locked=control.locked(), auto=control.auto_state(), emergency=control.password_emergency(),
                         account_login=bool(control.admin_client() and control.admin_back() and control.back_here()),
                         error=control.login_why or "Wrong password. After five tries, wait ten minutes.")
-        if was_locked:                          # just unlocked: look at the machines right away
-            control.look()
         r = RedirectResponse("/", status_code=303)
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
@@ -4726,8 +4904,11 @@ def make_app(control: Control):
                 fail = str(e)
         token = None if fail else control.login_person(person, address(request), groups)
         if not token:
-            return page("login.html", locked=control.locked(), auto=control.auto_state(),
-                        account_login=True, error=fail or "That account may not manage the network.")
+            r = page("login.html", locked=control.locked(), auto=control.auto_state(),
+                     account_login=True, error=fail or "That account may not manage the network.")
+            if verifier:
+                r.delete_cookie(ACCOUNT_STATE)
+            return r
         r = RedirectResponse("/", status_code=303)
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=True, max_age=12 * 3600)
         r.delete_cookie(ACCOUNT_STATE)
@@ -4758,12 +4939,16 @@ def make_app(control: Control):
         r = went(request, "/", "The new password is set: log in with it from now on.", who=(control.session(token), ""))
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
+        control.audit("admin", "login", address=address(request))
         return r
 
     @app.post("/logout")
     def logout(request: Request, csrf: str = Form("")):
         r = login_page()
         if posted(request, csrf):
+            token = request.cookies.get(COOKIE)
+            if token and not getattr(request.state, "lan_only", False) and util.same_mark(control.csrf(token), csrf):
+                control.logout(token)
             r.delete_cookie(COOKIE)
         return r
 
@@ -4978,8 +5163,8 @@ def make_app(control: Control):
                                            tunnel_choice=form.get("tunnel_choice") == "yes")
         except KiwiError as e:
             return add_one_page(request, kind=kind, way=way, error=str(e), name=name, group=group)
-        if made.get("config") and wgeasy.own_key(made["config"]):
-            return devices_page(request, own=wgeasy.OWN_KEY % made["name"])
+        if made.get("config") and wgconf.own_key(made["config"]):
+            return devices_page(request, own=wgconf.OWN_KEY % made["name"])
         return add_one_page(request, kind=kind, way=way, made=made,
                             say=made.get("said"), qr=markupsafe.Markup(control.qr_svg(made.get("link") or made.get("config") or "")))
 
@@ -5153,15 +5338,16 @@ def make_app(control: Control):
     def media(request: Request, name: str):
         if not user(request):
             return login_page()
-        m = control.media(name)
-        if not m:
+        state = control.media_state(name, sha=True)
+        if state["state"] != "ready":
             return RedirectResponse("/hosts/" + name, status_code=303)
-        control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
-        kind = "application/x-iso9660-image" if thin.name_of(m[0]).endswith(".iso") else "application/octet-stream"     # or a board's image
-        # (they hold the machine's keys: kept by no browser and no proxy, as the API's)
-        if m[0].endswith(thin.END):
-            return media_send(request, m[0], thin.sha256(m[0]), kind)[0]
-        return FileResponse(m[0], media_type=kind, filename=os.path.basename(m[0]), headers={"Cache-Control": "no-store"})
+        path = thin.find(os.path.join(control.media_dir(), name, state["file"])) or ""
+        answer, _part = media_send(request, path, state["sha256"], MEDIA_TYPES[state["kind"]])
+        if answer.status_code in (404, 409):
+            return went(request, "/hosts/" + name, error=json.loads(answer.body)["error"], status=answer.status_code)
+        if answer.status_code in (200, 206):
+            control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
+        return answer
 
     @app.post("/hosts/{name}/media/{what}")
     def media_do(request: Request, name: str, what: str, csrf: str = Form(""), back: str = Form("")):
@@ -5207,8 +5393,10 @@ def make_app(control: Control):
 
     def media_json(name, busy=None, sha=False, desktop=False):
         """{state, size, kind, file, sha256, url}: a machine's or desktop's install media for the API."""
-        return dict(control.media_state(name, sha=sha, building=busy),
-                    url="/api/%s/%s/media" % ("desktops" if desktop else "machines", urllib.parse.quote(name)))
+        state = control.media_state(name, sha=sha, building=busy, desktop=desktop)
+        if not sha:
+            state.pop("install", None)
+        return dict(state, url="/api/%s/%s/media" % ("desktops" if desktop else "machines", urllib.parse.quote(name)))
 
     def next_step(name, busy=None):
         """The machine's card under Setup steps (step_json), or None: what Kiwi shows after adding it."""
@@ -5435,17 +5623,7 @@ def make_app(control: Control):
             handle = await run_in_threadpool(control.hoster_start, provider, "", address(request), who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        control.audit(who, "signing in at the hosting provider %s" % provider, address=address(request))
-        s = control.hoster_state(handle)
-        for _ in range(150):            # the page to open comes from the hosting provider: a moment
-            if s is None or s["state"] != "starting":
-                break
-            await asyncio.sleep(0.1)
-            s = control.hoster_state(handle)
-        s = s or {}
-        return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
-                             "state": s.get("state") or "failed", "error": s.get("error") or ""},
-                            headers={"Cache-Control": "no-store"})
+        return await hoster_answer(handle)
 
     @app.get("/api/hosters/{provider}/login/{handle}")
     def api_hoster_login_state(request: Request, provider: str, handle: str):
@@ -5491,6 +5669,8 @@ def make_app(control: Control):
         if info_only:
             return JSONResponse(state, headers={"Cache-Control": "no-store"})
         if state["state"] != "ready":
+            if state["outdated"]:
+                return JSONResponse(dict(state, error=installmod.MAKE_AGAIN), status_code=409, headers={"Cache-Control": "no-store"})
             why = "its install media are being made" if state["state"] == "building" else "it has no install media here"
             return JSONResponse(dict(state, error=why), status_code=409 if state["state"] == "building" else 404,
                                 headers={"Cache-Control": "no-store"})
@@ -5504,10 +5684,12 @@ def make_app(control: Control):
         """(the answer with install media, whole or the range asked for; the range as it was asked, or ""). Read through
         thin.open_media: a thin file gives the whole image."""
         try:
-            fh = thin.open_media(path)      # held open: removed meanwhile, it is still sent whole
-        except (OSError, KiwiError):
+            fh = installmod.checked_media(path, sha) if kind == MEDIA_TYPES["iso"] else thin.open_media(path)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e), "state": "none"}, status_code=409), ""
+        except OSError:
             return JSONResponse({"error": "it has no install media here", "state": "none"}, status_code=404), ""
-        size = thin.size(path) if path.endswith(thin.END) else os.fstat(fh.fileno()).st_size
+        size = fh.seek(0, os.SEEK_END)      # a build may already have put another image under the same name
         span = media_range(request, size, sha)
         headers = {"Cache-Control": "no-store", "X-Content-SHA256": sha, "ETag": '"%s"' % sha,
                    "Accept-Ranges": "bytes", "Content-Disposition": 'attachment; filename="%s"' % thin.name_of(path)}
@@ -6149,7 +6331,7 @@ def make_app(control: Control):
             found = control.logins(name)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        control.audit(u, "logins shown", hosts=[name])
+        control.audit(u, "logins shown", hosts=[name], address=address(request))
         return JSONResponse({"host": name, "logins": found}, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/hosts/{name}/snapshots")
@@ -6848,7 +7030,7 @@ def make_app(control: Control):
 
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: list[str] = Form([]), csrf: str = Form(""), at: str = Form(""),
-            module: str = Form(""), only: str = Form(""), again: str = Form(""), peer_confirmed: str = Form("")):
+            module: str = Form(""), only: str = Form(""), again: str = Form(""), confirmed: str = Form(""), peer_confirmed: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -6875,7 +7057,7 @@ def make_app(control: Control):
                 got = control.export_person(at, module.split(",") if module else (), u)
                 return accounts_page(request, shown={"title": "Zip password for %s" % at, "value": got["password"], "job": got["job"],
                                                      "text": "Shown once. Give it apart from the file.", "note": "7-Zip opens the file."})
-            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only), again=again)
+            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only), again=again, confirmed=confirmed)
         except KiwiError as e:
             if action == "backup":              # said where the button is
                 return went(request, "/backups", error="No backup was made: %s" % e)
@@ -6952,7 +7134,9 @@ def make_app(control: Control):
         if len(hosts) > HOSTS_MOST:
             return went(request, "/machines", error="more than %d machines in one job" % HOSTS_MOST)
         try:
-            jid = await run_in_threadpool(control.start, action, hosts, user=u)
+            # (Power on: Unlock it too is on unless its question's switch was turned off)
+            at = "no-unlock" if action == "wake" and form.get("no-unlock") else ""
+            jid = await run_in_threadpool(control.start, action, hosts, user=u, at=at)
         except KiwiError as e:
             return went(request, "/machines", error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -6994,6 +7178,7 @@ def make_app(control: Control):
             fh = None
         if not fh:
             return JSONResponse({"error": "no export here"}, status_code=404)
+        control.audit(user(request), "a person's data downloaded", job=jid, address=address(request))
 
         def pieces():
             with fh:
@@ -7012,11 +7197,13 @@ def make_app(control: Control):
         j = control.job(jid)
         if not j:
             return RedirectResponse("/activity", status_code=303)
-        what = " ".join(j["hosts"]) or "all machines"
+        what = (", " if j["action"] == "wake" else " ").join(j["hosts"]) or "all machines"
         said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
         if j["action"] == "card" and len(j["hosts"]) == 2:          # (the board's image, the machine with the card reader)
             what = "%s in %s" % tuple(j["hosts"])
         title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("card", "status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "remove-erase", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load") else "")
+        if j["action"] == "update" and j.get("network_update") is False:
+            title = "Updating %s" % what
         say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
                "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": uimod.job_failed(j),
@@ -7064,6 +7251,10 @@ def make_app(control: Control):
                 say[j["state"]] = line          # (another failure, before its packet: as every job says it)
             if nxt:
                 woke = {"host": j["hosts"][0], "label": nxt["label"], "do": nxt["do"]}
+        woken = None
+        if j["action"] == "wake" and len(j["hosts"]) > 1 and j.get("state") in ("ok", "failed"):
+            line, woken = uimod.power_on_several((j.get("summary") or {}).get("steps") or [], j["state"] == "ok")
+            say[j["state"]] = line
         if j["action"] in ("build", "desk-build"):
             say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
             made = control.media(j["hosts"][0]) if j["action"] == "build" and len(j["hosts"]) == 1 else None
@@ -7095,7 +7286,7 @@ def make_app(control: Control):
                 else "/accounts" if j["action"] in ("erase", "export")
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
-        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke,
+        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
                     retry=retry, may_log=may_log, archive=archive)
 
     def may_retry(request, j):
@@ -7190,7 +7381,8 @@ def make_app(control: Control):
             route = "/api/routers" if action == "router" else "/api/machines/adopt"
             return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
         again = body.get("again", False)        # {"again": true}: Install at …, of one installed before too; false is no
-        why_not = not_taken(action, hosts, at, module, bool(body.get("only")), again)
+        only = body.get("only", False)          # {"only": true}: set up, never install
+        why_not = not_taken(action, hosts, at, module, only, again)
         if why_not:
             return JSONResponse({"error": why_not}, status_code=400)
         try:
@@ -7202,8 +7394,7 @@ def make_app(control: Control):
                     raise KiwiError("which desktop?")
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = await run_in_threadpool(control.start, action, hosts, user=who, at=at, module=module,
-                                          only=bool(body.get("only")),      # {"only": true}: set up, never install
-                                          again=again)
+                                          only=only, again=again, confirmed=body.get("confirmed") or "")
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"job": jid}
@@ -7325,9 +7516,38 @@ def make_app(control: Control):
         blob, sign = got
         return Response(content=blob, media_type="application/octet-stream", headers={"X-Kiwi-Sign": sign})
 
-    @app.post("/api/client/report")
-    @app.post("/api/desktops/report")          # the word list of 8 Dec 2026; the old name stays
-    @app.post("/api/client-report")         # (2.329.0's name)
+    desktop_checks, desktop_turn, desktop_waits = {}, asyncio.Condition(), [0]
+
+    async def desktop_check(request: Request):
+        # Wait on the loop, without a page thread. A free place at one site can go to it while another still waits.
+        who = address(request)
+        try:
+            await asyncio.wait_for(request.body(), DESKTOP_BODY)        # (kept for the handler)
+        except asyncio.TimeoutError:
+            raise HTTPException(408, "the report did not arrive: try again")
+        if desktop_waits[0] >= DESKTOP_QUEUE:
+            raise HTTPException(429, "too many at once: try again", headers={"Retry-After": "2"})
+        async with desktop_turn:
+            desktop_waits[0] += 1
+            try:
+                await asyncio.wait_for(desktop_turn.wait_for(lambda: desktop_checks.get(who, 0) < 4 and sum(desktop_checks.values()) < 12), DESKTOP_WAIT)
+            except asyncio.TimeoutError:
+                raise HTTPException(429, "too many at once: try again", headers={"Retry-After": "2"})
+            finally:
+                desktop_waits[0] -= 1
+            desktop_checks[who] = desktop_checks.get(who, 0) + 1
+        try:
+            yield
+        finally:
+            async with desktop_turn:
+                desktop_checks[who] -= 1
+                if not desktop_checks[who]:
+                    del desktop_checks[who]
+                desktop_turn.notify_all()
+
+    @app.post("/api/client/report", dependencies=[Depends(desktop_check)])
+    @app.post("/api/desktops/report", dependencies=[Depends(desktop_check)])          # the word list of 8 Dec 2026; the old name stays
+    @app.post("/api/client-report", dependencies=[Depends(desktop_check)])         # (2.329.0's name)
     async def client_report(request: Request):
         """A person's computer says how it is (clientagent.py). No login: signed with the client's
         own key, whose public half its enrolment brought. With X-Kiwi-Orders: which profile is its own, and its
@@ -7412,7 +7632,7 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
-    @app.get("/api/client/agent")
+    @app.get("/api/client/agent", dependencies=[Depends(desktop_check)])
     def client_agent(request: Request):
         """The newest agent for a person's computer, asked for with its own key, signed with the key of its answers."""
         h = request.headers
@@ -7422,7 +7642,7 @@ def make_app(control: Control):
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
 
-    @app.get("/api/client/profile")
+    @app.get("/api/client/profile", dependencies=[Depends(desktop_check)])
     def client_profile(request: Request):
         """A person's computer's profile (the network's CA, its VPN), asked for with its own key, no login; signed with the key
         of its answers."""
@@ -7433,7 +7653,7 @@ def make_app(control: Control):
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
 
-    @app.get("/api/client/near")
+    @app.get("/api/client/near", dependencies=[Depends(desktop_check)])
     def client_near(request: Request):
         """The nodes at the site a desktop is at (near.desk_lines), asked for with its own key, no login; signed with the key of
         its answers. It holds pre-shared keys: for this desktop only."""
@@ -7692,9 +7912,17 @@ def make_app(control: Control):
     OVER_VPN_KEY = ("3. At its first start its disk asks for a LUKS password: somebody types it at the machine. Then it comes onto the VPN by "
                     "itself. A few minutes later:")
     NOT_TAKEN_IN, AGAIN_WORDS = "It is not adopted yet: the last try failed.", "Leave it running as it is. Activity says what went wrong."
-    INSTALL_ASK = "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED."
     REACH_ASK = ("Nothing on your VPN could open the control page then: it moves to %s, and nobody can log in from the local network "
                  "any more. Set it up anyway?")
+
+    def without_media(m):
+        if m.get("media_wrong"):
+            return installmod.MAKE_AGAIN
+        if m.get("media_old"):
+            return MEDIA_OLD
+        if m.get("installed") and m["installs_at"]:
+            return "Its installation at %s was started before. Set up connects to it and erases nothing." % m["installs_at"]
+        return "Its install media are not here any more (they are kept in memory only)."
 
     def reach_words(reach, to):
         """Why the first machine's set-up waits (Control.page_reach), as its card says it."""
@@ -7715,9 +7943,16 @@ def make_app(control: Control):
         return "/machines/add?" + urllib.parse.urlencode({"kind": "home", "way": "debian", "address": str(m["address"]).split("/")[0],
                                                           "name": m["name"]})
 
-    env.globals.update(board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
+    def install_ask(name):
+        try:
+            plan = installmod.saved(control.fleet_path, name, control.media_dir())
+            return installmod.question(plan, loud=True), installmod.confirmed(plan)
+        except (OSError, KiwiError) as e:
+            return "Cannot check the install of %s. %s" % (name, e), ""
+
+    env.globals.update(replacement=installmod.REPLACEMENT, board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
                        board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
-    env.globals.update(adopt_href=adopt_href, adopted_words=uimod.ADOPTED_WORDS, not_adopted_words=uimod.NOT_ADOPTED_WORDS, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=INSTALL_ASK, moving_words=moving_words,
+    env.globals.update(adopt_href=adopt_href, adopted_words=uimod.ADOPTED_WORDS, not_adopted_words=uimod.NOT_ADOPTED_WORDS, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=install_ask, without_media=without_media, moving_words=moving_words,
                        media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
@@ -7735,8 +7970,10 @@ def make_app(control: Control):
         settings = {"label": "Open settings", "href": "/hosts/%s/settings" % name}
         setup = {"label": "Set up", "job": job("setup", only=True)}
         # (Install at …: the one job that installs a rented server again; Set up and a job's Retry never do)
-        install = [{"label": "Install at %s" % p, "job": job("setup", again=True),
-                    "confirm": INSTALL_ASK % (name, p)}] if p else []
+        install = []
+        if p and ph in ("build", "install"):
+            ask, confirmed = install_ask(name)
+            install = [{"label": "Install at %s" % p, "job": job("setup", again=True, confirmed=confirmed), "confirm": ask}]
         if m["address"] == "dhcp" and m["role"] != "master" and not m.get("over_vpn"):       # the card's field "IP address" (its DHCP lease)
             setup.update(needs=["at"], ask={"at": {"label": "IP address", "help": "The router's page lists it under the "
                                                    "name %s." % name}})
@@ -7768,7 +8005,7 @@ def make_app(control: Control):
             acts = [{"label": "Connect to VPN", "job": job("setup", only=True)}]
         elif ph == "build" and p:
             title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
-            text = "Everything on that server is erased. The first time, the job shows a page of %s to log in at." % p
+            text = (m["ram_boot"] or "Everything on that server is erased.") + " The first time, the job shows a page of %s to log in at." % p
             acts = install
         elif ph == "build" and m.get("target") == "armbian":
             title, text, info = addflow.board_build(m.get("builder"), m.get("kernel_build"))
@@ -7817,7 +8054,7 @@ def make_app(control: Control):
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
-            done = uimod.install_done_words(name, m["on_done"], "them" if master else "the USB stick")
+            done = [m["ram_boot"]] if m["ram_boot"] else uimod.install_done_words(name, m["on_done"], "them" if master else "the USB stick")
             more["links"] = uimod.said_links(done)
             title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
                                                               "site: write them to a USB stick)." if master
@@ -7832,13 +8069,15 @@ def make_app(control: Control):
                     {"label": "Remove install media", "href": "/hosts/%s" % name}] + (
                 [{"label": "Show LUKS password", "href": "/hosts/%s" % name}] if m.get("over_vpn") and m.get("luks_kept") else []) + [setup] + install
         elif ph == "install":
-            title = MEDIA_OLD if m.get("media_old") else "Its install media are not here any more (they are kept in memory only)."
+            title = without_media(m)
             text = "When the machine is installed and on:"
             acts = [setup, {"label": addflow.BUILD_IMAGE if m.get("target") == "armbian" else "Make install media",
                             "job": job("build")}]     # /hosts/NAME/media/make: a build
             acts += install if m.get("target") != "armbian" else []
         else:
             return None                             # set up, or a machine the fleet file no longer names
+        if ph == "build" and m.get("media_wrong"):
+            text = installmod.MAKE_AGAIN + " " + text
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
                      "text": text, "actions": acts, "here": m["here"], "media": media_json(name, busy)},
                     **({"provider": m["provider"]} if m["provider"] else {}), **more)
@@ -7861,7 +8100,8 @@ def make_app(control: Control):
             again = dict(m, phase="build" if m["installs_at"] or not m["media"] else "install")
             card, data = step_json(again, busy), uimod.rebuild_data_words(name, m["modules"], m["role"])
             # (what it gets back first, as the page's Rebuild… says it, its words that name a setting among the links)
-            return {"steps": [dict(card, rebuild=True, text="\n".join(x for x in (uimod.said_plain(data), card["text"]) if x),
+            first = installmod.REPLACEMENT if m["installs_at"] else ""
+            return {"steps": [dict(card, rebuild=True, text="\n".join(x for x in (first, uimod.said_plain(data), card["text"]) if x),
                                    links=uimod.said_links(data) + card.get("links", []))]}
         s = step_json(m, busy)
         return {"steps": [s] if s else []}
@@ -8512,8 +8752,8 @@ def make_app(control: Control):
                     raise KiwiError("There is no device called %s." % name)
                 config = control.set_device_split(name, not row["split"], u)
                 through = "VPN traffic of %s is now: %s" % (name, "Full tunnel" if row["split"] else "Split tunnel")
-                if wgeasy.own_key(config or ""):    # its key is on the phone: no code to scan, no file without it
-                    return devices_page(request, own=wgeasy.OWN_KEY % name, through=through)
+                if wgconf.own_key(config or ""):    # its key is on the phone: no code to scan, no file without it
+                    return devices_page(request, own=wgconf.OWN_KEY % name, through=through)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
                                     dns_domains=split_domains(), through=through)
             if what == "tunnel-choice":            # may its person change its tunnel (a controller's own phone)
@@ -8529,8 +8769,8 @@ def make_app(control: Control):
                 if desk:                        # a desktop: its Settings say it; its machine agent takes the config
                     return went(request, "/desktops/%s?tab=settings" % urllib.parse.quote(name), in_group(name, group.strip()))
                 moved = "%s is in the VPN group %s now" % (name, group.strip())
-                if wgeasy.own_key(config or ""):    # its key is on the phone: Kiwi there takes the new config
-                    return devices_page(request, own=wgeasy.OWN_KEY % name, through=moved)
+                if wgconf.own_key(config or ""):    # its key is on the phone: Kiwi there takes the new config
+                    return devices_page(request, own=wgconf.OWN_KEY % name, through=moved)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
                                     dns_domains=split_domains(), moved=moved)
             config = control.add_device(name, group, u, split=split == "yes") if what == "add" else control.device_config(name)
@@ -8538,8 +8778,8 @@ def make_app(control: Control):
             return devices_page(request, error=str(e))
         if not config:
             return devices_page(request, error="There is no device called %s." % name)
-        if wgeasy.own_key(config):              # QR code and download: its key is on the phone, the config here has none
-            return devices_page(request, own=wgeasy.OWN_KEY % name)
+        if wgconf.own_key(config):              # QR code and download: its key is on the phone, the config here has none
+            return devices_page(request, own=wgconf.OWN_KEY % name)
         if what != "add":                       # (its keys are in it: whoever sees it is named, as over /api/devices/NAME)
             control.audit(u, "VPN configuration shown", device=name, address=address(request))
         if what == "download":          # the file itself, as a download: works in every browser, no script
@@ -8597,7 +8837,7 @@ def make_app(control: Control):
         name = str(body.get("name") or "").strip().lower()
         split = body.get("split") is True
         key = body.get("public_key")
-        if key is not None and not wgeasy.is_public_key(key):
+        if key is not None and not wgconf.is_public_key(key):
             return JSONResponse({"error": "public_key is the phone's WireGuard public key: 44 letters and digits ending in ="},
                                 status_code=400)
         try:
@@ -8662,7 +8902,7 @@ def make_app(control: Control):
             out["qr"] = control.qr_svg(made["link"])
             out["app_link"] = addone.app_link(made["link"])     # kiwi://…: opens the Kiwi app on the phone itself
         elif made.get("config"):
-            out["qr"] = "" if wgeasy.own_key(made["config"]) else control.qr_svg(made["config"])
+            out["qr"] = "" if wgconf.own_key(made["config"]) else control.qr_svg(made["config"])
             out["dns_search"] = split_domains() if made.get("split") else ""
         if made.get("invite"):
             out["invite_qr"] = control.qr_svg(made["invite"])
@@ -8727,7 +8967,7 @@ def make_app(control: Control):
         try:
             await run_in_threadpool(control.set_person, name.strip().lower(), (body or {}).get("person"), who, True)
         except util.NamedError as e:
-            return JSONResponse({"error": str(e)}, status_code=404)
+            return JSONResponse({"error": str(e)}, status_code=409 if e.name == "first-person" else 404)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"controllers": controller_rows(who)}
@@ -8786,7 +9026,7 @@ def make_app(control: Control):
     def api_device(request: Request, name: str):
         """{name, config, split, sum, vpn_next, address, vpn_subnet, masters, vpn_dns, may_split}: a device's WireGuard config, for the Kiwi app
         that carries the phone's VPN; `sum` changes with the config, so a look tells whether it has to be taken again. The
-        fields: docs/control-reference.md (wgeasy.described, Control.device_vpn_next)."""
+        fields: docs/control-reference.md (wgconf.described, Control.device_vpn_next)."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -8892,15 +9132,18 @@ def make_app(control: Control):
             return RedirectResponse("/machines", status_code=303)
         try:
             server = control.vps_server(name)
-        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
-            server = {"error": "Its provider took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
+        except (KiwiError, OSError) as e:
+            server = {"error": str(e)}
         shown = None
         if request.query_params.get("show") == "rescue" and server.get("rescue_password") and not wants_json(request):
             need(request, "secrets")
             shown = control.rescue_password(name)
             if shown:
                 control.audit(user(request), "rescue password shown", hosts=[name], address=address(request))
-        return shared_place(request, "/machines", uimod.server_place(name, server, shown))
+        answer = shared_place(request, "/machines", uimod.server_place(name, server, shown))
+        if server.get("waiting") and not shown:
+            answer.headers["Refresh"] = "3"
+        return answer
 
     @app.get("/hosts/{name}/install-media")
     def install_media_page(request: Request, name: str):
@@ -9302,7 +9545,10 @@ def make_app(control: Control):
                                 status_code=400)
         try:
             from . import access as accessmod
-            made = str(body.get("new") or "").strip().lower()
+            made = "" if body.get("new") is None else body["new"]
+            if not isinstance(made, str):
+                raise KiwiError(accessmod.name_problem(made))
+            made = made.strip().lower()
             new_lan = str(body.get("new_lan") or "").strip()
             changes = accessmod.api_changes(control.access(), body.get("who") or {}, made, new_lan)
             done = await run_in_threadpool(control.save_access, changes, made, str(body.get("new_as") or "nothing"), who, new_lan)
@@ -10776,6 +11022,8 @@ def make_app(control: Control):
                 link = control.new_invite(base_url(request), u)
                 return controllers_page(request, invite=link, invite_qr=markupsafe.Markup(control.qr_svg(link)))
             if what == "remove":
+                if name == bearer(request):       # also when the page's login is sent beside the controller's token
+                    return went(request, "/controllers", error="That is the computer asking: remove it from another one.", status=409)
                 control.cred_reset().remove(name, u)
                 return went(request, "/controllers", "%s is removed." % name, removed=name)
             if what == "person":
@@ -10797,12 +11045,13 @@ def make_app(control: Control):
             if what == "password":
                 if new != again:
                     raise KiwiError("the two new passwords are not the same")
-                control.change_password(old, new, u)
-                if u != "admin":
+                # (a controller may be called admin: its token gets no login of the page)
+                page = u == "admin" and not any(c for _w, c in asking(request))
+                token = control.change_password(old, new, u, page=page)
+                if not page:
                     return controllers_page(request, changed=True)
                 # the logins made with the old password ended, this one too: a new one for who changed it, and the
                 # page anew (its forms carry the login's mark)
-                token = control.again_token()
                 r = went(request, "/controllers", "The password is changed.", who=(control.session(token), ""))
                 secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
                 r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
@@ -10965,7 +11214,10 @@ def make_app(control: Control):
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request) or {}
-        got = await run_in_threadpool(control.keys_move_state, move_id, str(body.get("key") or ""), who)
+        try:
+            got = await run_in_threadpool(control.keys_move_state, move_id, str(body.get("key") or ""), who)
+        except KiwiError as e:                  # (not known now: the computer asks again)
+            return JSONResponse({"error": str(e)}, status_code=503)
         if got is None:
             return JSONResponse({"error": "unknown"}, status_code=404)
         return got
@@ -11022,7 +11274,8 @@ def make_app(control: Control):
         """{recovery, new, again?} -> {changed: true}: a forgotten network password, as /recover does it (its checks, its
         words, its five tries), for a controller. The store may be closed: the recovery key opens it. Whose the controllers
         are is in the store too, so no role is asked: the recovery key is what counts. Neither goes into a log or an answer."""
-        if not bearer(request):
+        who = bearer(request)
+        if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
         if body is None or not all(isinstance(body.get(k, ""), str) for k in ("recovery", "new", "again")):
@@ -11033,10 +11286,10 @@ def make_app(control: Control):
         if len(new.strip()) < 12:           # (said before the key is tried: a short password costs no try)
             return JSONResponse({"error": "the password needs 12 characters at least"}, status_code=400)
         try:
-            token = await run_in_threadpool(control.reset_password, body.get("recovery") or "", new, address(request))
+            changed = await run_in_threadpool(control.reset_password, body.get("recovery") or "", new, address(request), who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        if not token:                       # (the login it gives is the page's: not handed on)
+        if not changed:
             await run_in_threadpool(time.sleep, 1)
             return JSONResponse({"error": "that is not this network's recovery key; after five wrong tries, wait ten minutes"}, status_code=400)
         await run_in_threadpool(control.look)
@@ -11287,7 +11540,13 @@ def make_app(control: Control):
 
     # ---- SCIM 2.0 (scim.py): Entra ID, Okta and HR tools change the accounts, through their agent inside the network --
     # (looked up at each call: the public pages' stand-in for the control node has neither)
-    scim_api = scimmod.Scim(lambda *argv: control.accounts(*argv, user="scim"), lambda *argv: control.accounts_read(*argv))
+    def before_scim_change():
+        # A reset can begin while the directory waits its turn or reads the account it is about to change.
+        if control.cred_reset().waits():
+            raise scimmod.ScimError(423, credreset.FROZEN)
+
+    scim_api = scimmod.Scim(lambda *argv: control.accounts(*argv, user="scim"), lambda *argv: control.accounts_read(*argv),
+                            before_change=before_scim_change)
 
     def scim_url(request):
         """The tenant URL Entra ID and Okta are given: https://control.<domain>/scim/v2, by the page's name on the network."""
@@ -11315,6 +11574,8 @@ def make_app(control: Control):
                                {"WWW-Authenticate": 'Bearer realm="scim"'})
         if control.locked():
             return scim_answer(503, scimmod.ScimError(503, "the control node's secret store is closed").body())
+        if request.method != "GET" and control.cred_reset().waits():    # SCIM changes the same accounts as the page
+            return scim_answer(423, scimmod.ScimError(423, credreset.FROZEN).body())
         body = None
         if request.method in ("POST", "PUT", "PATCH"):
             raw = await request.body()
@@ -11400,6 +11661,10 @@ def make_app(control: Control):
 
     def job_fields(j):
         out = {k: j.get(k) for k in JOB_FIELDS}
+        if "network_update" in j:
+            out["network_update"] = j["network_update"]
+        if j.get("self_job"):
+            out["self_job"] = j["self_job"]
         if j.get("said"):
             out["said"] = j["said"]
         return out
@@ -11618,7 +11883,10 @@ def make_app(control: Control):
                 raise ValueError("steps: a list")
         except (ValueError, AttributeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        state = await run_in_threadpool(control.take_state, steps)
+        try:
+            state = await run_in_threadpool(control.take_state, steps)
+        except KiwiError as e:                  # (its own file is unreadable: said, and the controller keeps what it has)
+            return JSONResponse({"error": str(e)}, status_code=503)
         return {"state": state}
 
     @app.put("/api/fleet")
@@ -11633,6 +11901,8 @@ def make_app(control: Control):
         except util.LockBusy as e:          # (another controller's push over SSH is not finished: this one took nothing)
             return JSONResponse({"error": str(e)}, status_code=503, headers={"Retry-After": "5", "Cache-Control": "no-store"})
         except (ValueError, KiwiError) as e:
+            if util.error_name(e) == "push-closed":
+                return JSONResponse({"error": str(e), "closed": True, "why": "store-closed"}, status_code=423)
             return JSONResponse({"error": str(e)}, status_code=400)
         if new is None:
             return JSONResponse({"error": "the fleet here is another than the one you built on"}, status_code=409)

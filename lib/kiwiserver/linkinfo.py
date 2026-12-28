@@ -76,7 +76,7 @@ def requests(fleet):
 
 def _our_alias(fleet):
     """What a linked network of this network's domain calls it (federation.our_alias)."""
-    return "%s.%s" % (federation.network_name(fleet.dir, _domain(fleet)), _domain(fleet))
+    return "%s.%s" % (federation.alias_label(federation.network_name(fleet.dir, _domain(fleet))), _domain(fleet))
 
 
 # ---- what this network says ----------------------------------------------------------------------
@@ -264,7 +264,7 @@ def next_ca(held_ca, was, ca, cross):
             and certs.public_key(cross) == certs.public_key(ca) and certs.subject(cross) == certs.subject(ca)):
         return None
     before, after = certs.ca_permitted(by), certs.ca_permitted(ca)
-    if before is not None and (after is None or not set(after) <= set(before)):
+    if before is not None and (not after or not set(after) <= set(before)):
         return None
     return ca, by
 
@@ -341,13 +341,15 @@ def take(fleet, name, got, now=None):
         if new is None:
             if not refused:
                 refused.append(OTHER % name)
-        elif (mark(new[0]), mark(new[1])) != (mark(ca), mark(entry.get("ca_was"))):
+        elif len(certs.certificates(ca)) > 1 or (mark(new[0]), mark(new[1])) != (mark(ca), mark(entry.get("ca_was"))):
+            # A link file taken during rotation has both in ca. The first report can come after the finish.
             changed = mark(new[0]) != mark(ca)
             federation.set_ca(fleet.dir, name, new[0], new[1], util.at(now, "%Y-%m-%d") if changed else None)
             ca = new[0]
-            if changed:
-                done.append("the new CA of %s is known here, and the one before until its rotation ends" % name if new[1] else
-                            "%s went back to the CA it had" % name)
+            if new[1]:
+                done.append("the new CA of %s is known here, and the one before until its rotation ends" % name)
+            elif changed:
+                done.append("%s went back to the CA it had" % name)
             else:
                 done.append("%s's rotation of its CA is over: the one before is forgotten" % name)
     alias = (entry.get("seen_as") or {}).get("domain")

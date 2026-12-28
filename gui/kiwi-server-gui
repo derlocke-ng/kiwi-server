@@ -1075,8 +1075,11 @@ class Form:
 
         def done(*_):
             new = name_row.get_text().strip()
-            if not re.match(r"^[a-z][a-z0-9-]*$", new):
-                self.win.toast("A group name: lowercase letters, digits and hyphens")
+            problem = accessmod.name_problem(new) if new != name else ""
+            if new != name and not problem and new[0].isdigit():
+                problem = "Start the group name with a lowercase letter."
+            if problem:
+                self.win.toast(problem)
                 return
             if new != name and new in groups:
                 self.win.toast("There is already a group called %s" % new)
@@ -2365,25 +2368,26 @@ class RebuildDialog(Adw.Dialog):
             host, st.get("modules") or [], role), self.follow))
         g = Adw.PreferencesGroup()
         self.address = None
+        self.ram = providersmod.ram_boot(st.get("scratch_disk")) if st.get("target") == "coreos-ram" else ""
+        if "backup" in (st.get("modules") or []):
+            row = long_row("First: back up its data", "If the machine still answers. Installed anew, it gets back what "
+                                                    "its last backup holds; what changed since would be gone.")
+            row.add_suffix(self.button("Back up now", lambda: (self.close(), win.spawn(
+                ["backups", win.doc.path, host, "--now"], "Backing up %s…" % host))))
+            g.add(row)
         if provider:
-            row = long_row("Install at %s" % provider, "The Kiwi Server app makes its install media, installs it there and "
-                                                          "starts it. Everything on that server is erased.")
+            row = long_row("Install at %s" % provider, installmod.REPLACEMENT + " " + (self.ram or
+                           "The Kiwi Server app makes its install media, installs it there and starts it. Everything on that server is erased."))
             row.add_suffix(self.button("Install…", self.install, provider))
             g.add(row)
         else:
-            if "backup" in (st.get("modules") or []):
-                row = long_row("First: back up its data", "If the machine still answers. Installed anew, it gets back what "
-                                                        "its last backup holds; what changed since would be gone.")
-                row.add_suffix(self.button("Back up now", lambda: (self.close(), win.spawn(
-                    ["backups", win.doc.path, host, "--now"], "Backing up %s…" % host))))
-                g.add(row)
             row = long_row("1. Make install media", "One file of about 1 GB.")
             row.add_suffix(self.button("Make…", lambda: (self.close(), win.confirm_build(host))))
             g.add(row)
             on_done = (win.doc.get(host, ("install", "on_done")) or win.doc.get("defaults", ("install", "on_done"))
                        or "poweroff")
             g.add(said_row(["2. Upload them as an ISO at your hosting provider, or write them to a USB stick. "] +
-                           uimod.install_done_words(host, on_done, "them"), self.follow))
+                           ([self.ram] if self.ram else uimod.install_done_words(host, on_done, "them")), self.follow))
             if st.get("address") == "dhcp" and role != "master":
                 self.address = Adw.EntryRow(title="IP address")
                 g.add(self.address)
@@ -2407,26 +2411,12 @@ class RebuildDialog(Adw.Dialog):
         self.win.follow(do)
 
     def install(self, provider):
-        dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (self.host, provider),
-                              body="Everything on that server is erased. It is installed anew and set up.")
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("go", "Install")
-        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.set_close_response("cancel")
-
-        def resp(_d, r):
-            if r == "go":
-                self.close()
-                # (asked for by name: a plain next never installs a rented server installed before)
-                self.win.spawn(["next", self.win.doc.path, self.host, "--yes", "--install-again"],
-                               "Installing %s at %s…" % (self.host, provider))
-        dlg.connect("response", resp)
-        dlg.present(self)
+        self.win.install_at(self.host, provider, self)
 
     def setup(self):
         import ipaddress
         if self.address is None:
-            args = ["next", self.win.doc.path, self.host, "--yes"]
+            args = ["next", self.win.doc.path, self.host, "--yes", "--set-up"]
         else:
             at = self.address.get_text().strip()
             try:
@@ -4897,7 +4887,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, jobsummary, machtable, partstandby, providers as providersmod, wgeasy  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, install as installmod, jobsummary, machtable, partstandby, providers as providersmod, wgconf  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, machtable, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
@@ -7178,7 +7168,7 @@ class DeviceDialog(Area):
         """Was the device's key made on it (docs/design/phone-vpn.md): its config here has no private key."""
         try:
             with open(conf, encoding="utf-8") as fh:
-                return wgeasy.own_key(fh.read())
+                return wgconf.own_key(fh.read())
         except OSError:
             return False
 
@@ -7395,7 +7385,7 @@ class DeviceDialog(Area):
         if untold:              # a master enroll did not reach: it gets the device with its next update (as the page says it)
             box.append(Gtk.Label(label=untold, wrap=True, xalign=0, css_classes=["warning"]))
         if self.own_key(conf):          # its key is on the phone: no code to scan, no file without its key
-            box.append(Gtk.Label(label=wgeasy.OWN_KEY % name, wrap=True, xalign=0))
+            box.append(Gtk.Label(label=wgconf.OWN_KEY % name, wrap=True, xalign=0))
             close = Gtk.Button(label="Done", css_classes=["suggested-action"], halign=Gtk.Align.CENTER)
             close.connect("clicked", lambda *_: self.finish())
             box.append(close)
@@ -9676,18 +9666,24 @@ class Window(Adw.ApplicationWindow):
         if phase in ("build", "install") and provider:
             # a hoster kiwi-server installs at by itself: `next` makes the media, installs the server and
             # starts it. (The guide spoke of a USB stick for every machine: the review of 1 Dec 2026.)
-            return ("The Kiwi Server app installs it at %s for you: it makes the install media, installs the server from them "
-                    "and starts it. Everything on that server is erased." % provider,
-                    "Install at %s…" % provider, lambda: self.install_at(h, provider))
+            words = (providersmod.ram_boot(st.get("scratch_disk")) if st.get("target") == "coreos-ram" else
+                     "The Kiwi Server app installs it at %s for you: it makes the install media, installs the server from them "
+                     "and starts it. Everything on that server is erased." % provider)
+            return words, "Install at %s…" % provider, lambda: self.install_at(h, provider)
         if phase == "build":
             return ("Make its install media: one file. " + (
                 "Your hosting provider starts the server from it (uploaded as an ISO), and it installs itself." if master else
                 "From a USB stick with it, the machine installs itself."), "Make install media", lambda: self.confirm_build(h))
         if phase == "install":         # (the page's sentence, its After install a link: 514 step 3)
+            media = self.media_file(h) or ""
+            image = installmod.saved_media(self.doc.path, h, media)
+            if not image and (not media or media.endswith(".iso")):     # (a board's disk image has no such record)
+                return (installmod.MAKE_AGAIN, "Set up", lambda: self.confirm_apply(h))
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
             # (a machine: its install media go onto a USB stick first, Write stick… beside the button does it)
-            words = uimod.install_done_words(h, on_done, "the install media") if master else (
-                ["Write its install media to a USB stick (Write stick…). "] + uimod.install_done_words(h, on_done, "the USB stick"))
+            words = [] if master else ["Write its install media to a USB stick (Write stick…). "]
+            words += ([providersmod.ram_boot(image["scratch"])] if image and image["target"] == "coreos-ram" else
+                      uimod.install_done_words(h, on_done, "the install media" if master else "the USB stick"))
             return (words + [" When it is on again:"],
                     "Set up", lambda: self.confirm_apply(h))
         if phase == "bare":
@@ -9730,7 +9726,7 @@ class Window(Adw.ApplicationWindow):
     def stick_button(self, h):
         """The Write stick… button of a machine that waits for its install and has its media here, or None."""
         media = self.media_file(h) if self.phase_of(h) == "install" and self.group_of(h) != "Masters" else None
-        if not media:
+        if not media or media.endswith(".iso") and not installmod.saved_media(self.doc.path, h, media):
             return None
         b = Gtk.Button(label="Write stick…", valign=Gtk.Align.CENTER)
         b.connect("clicked", lambda *_: self.write_stick(h, media))
@@ -9745,22 +9741,29 @@ class Window(Adw.ApplicationWindow):
             # each stick by its own name (/dev/disk/by-id/…): one plugged in under its /dev/sdX while this asks is not it;
             # and the size and model of a drive the system does not call removable (a USB disk)
             about = stickmod.about([d for d, _ in sticks]) if sticks else {}
-            GLib.idle_add(lambda: (self.ask_stick(h, media, sticks, about), False)[1])
+            try:
+                sha = installmod.digest(media) if sticks and not media.endswith(".iso") else None
+            except OSError:
+                GLib.idle_add(lambda: (self.toast(installmod.MAKE_AGAIN, "warning"), False)[1])
+                return
+            GLib.idle_add(lambda: (self.ask_stick(h, media, sticks, about, sha), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
-    def ask_stick(self, h, media, sticks, about):
+    def ask_stick(self, h, media, sticks, about, sha=None):
         if sticks is None:
             self.toast("The USB sticks could not be listed", "warning")
             return
         if not sticks:
             self.toast("No USB stick is plugged in", "warning")
             return
+        if media.endswith(".iso"):
+            sha = installmod.saved_media(self.doc.path, h, media).get("sha256")
         body = "%s's install media onto the stick. Everything on it is erased." % h
         dlg = Adw.AlertDialog(heading="Write USB stick?", body=body)
         pick = Gtk.DropDown.new_from_strings(["%s (%s)" % s for s in sticks])
 
         def picked(*_):
-            fixed = about.get(sticks[pick.get_selected()][0], ("", ""))[1]
+            fixed = about.get(sticks[pick.get_selected()][0], ("", "", ""))[1]
             dlg.set_body(body + ("\nThis drive is not removable: %s." % fixed if fixed else ""))
         pick.connect("notify::selected", picked)
         picked()
@@ -9772,8 +9775,15 @@ class Window(Adw.ApplicationWindow):
 
         def resp(_d, r):
             if r == "go":
+                if not sha or media.endswith(".iso") and installmod.saved_media(self.doc.path, h, media, sha=True).get("sha256") != sha:
+                    self.toast(installmod.MAKE_AGAIN, "warning")
+                    return
                 dev = sticks[pick.get_selected()][0]
-                self.spawn(["stick", media, about.get(dev, (dev,))[0], "--erase"], "Writing %s's install media to %s…" % (h, dev))
+                if dev not in about:            # (which drive it is was not said: another one may have its name by now)
+                    self.toast("The USB sticks could not be listed", "warning")
+                    return
+                name, _fixed, drive = about[dev]
+                self.spawn(["stick", media, name, "--erase", "--sha256", sha, "--drive", drive], "Writing %s's install media to %s…" % (h, dev))
         dlg.connect("response", resp)
         dlg.present(self)
 
@@ -10020,18 +10030,16 @@ class Window(Adw.ApplicationWindow):
         bar = uimod.ticked_bar()
         self.m_bar_label = Gtk.Label(xalign=0, wrap=True, hexpand=True, width_chars=18)     # (wraps: its one line was the widest thing of the window)
         self.m_bar.append(self.m_bar_label)
-        # its buttons from kiwiserver.ui (ticked_bar), as the control page has them; they wrap in a narrow window
-        self.m_bar_buttons, self.m_desk_buttons = [], []        # for the ticked machines, for the ticked desktops
-        wraps = (Adw.WrapBox(child_spacing=8, line_spacing=6, valign=Gtk.Align.CENTER) if hasattr(Adw, "WrapBox") else      # (libadwaita 1.7)
-                 Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=6, max_children_per_line=12))
-        for mine, buttons in ((self.m_bar_buttons, bar["machines"]), (self.m_desk_buttons, bar["desktops"])):
-            for x in buttons:
-                b = Gtk.Button(label=x["label"], tooltip_text=x["tip"])
-                b.connect("clicked", lambda _b, x=x: self.ui_then(x["do"], x["label"], x.get("ask"))())
-                b.ks_do = x["do"]
-                wraps.append(b)
-                mine.append(b)
-        self.m_bar.append(wraps)
+        # its buttons from kiwiserver.ui (ticked_bar), as the control page has them: one in sight, what fits the ticked
+        # ones (ticked_first), the others in the ⋮ beside it (backlog 575)
+        self.m_rows, self.m_first_do = {}, "ticked:apply"
+        self.m_first = Gtk.Button(valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+        self.m_first.connect("clicked", lambda *_: self.ticked_then(self.m_first_do)())
+        self.m_more = menu_button(self.ticked_menu, bar["more"])
+        acts = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        acts.append(self.m_first)
+        acts.append(self.m_more)
+        self.m_bar.append(acts)
         self.m_actionbar = Gtk.ActionBar(revealed=False)
         self.m_actionbar.set_center_widget(Adw.Clamp(child=self.m_bar, maximum_size=1040, tightening_threshold=760, hexpand=True))
         self.m_body = Column()
@@ -10086,6 +10094,7 @@ class Window(Adw.ApplicationWindow):
             child.set_focusable(False)          # (the button in it takes the keyboard, not its cell)
             child.set_halign(Gtk.Align.START)
         cols = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for k, _h, _t in t["cols"] if k != "name"}
+        self.m_rows = {r["name"]: r for g in t["groups"] for r in g["rows"] if not r.get("desk")}      # (the bar's Power on)
         parts = [self.ui_site(g, t, cols) for g in t["groups"]]
         if t["empty"]:
             none = caption(t["empty"])
@@ -10168,9 +10177,16 @@ class Window(Adw.ApplicationWindow):
             first.append(caption(" · ".join(r["tags"])))
         who.append(first)
         who.append(caption(r["sub"]))
-        state = Gtk.Box(valign=Gtk.Align.CENTER)
+        state = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
         state.set_size_request(112, -1)
-        state.append(pill(r["state"][0], r["state"][1], r["state"][2] or None))
+        word = pill(r["state"][0], r["state"][1], r["state"][2] or None)
+        word.set_halign(Gtk.Align.START)
+        state.append(word)
+        why = r.get("why")                  # why Power on cannot wake it (where that is set: its question names it with the way there)
+        if why:
+            badge = pill(why["badge"], "acc", why["line"])
+            badge.set_halign(Gtk.Align.START)
+            state.append(badge)
         if desk:
             system = caption(r["system"][0])
             system.set_max_width_chars(40)
@@ -10263,6 +10279,7 @@ class Window(Adw.ApplicationWindow):
         cols = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
                 for k in ("tick", "state", "parts", "use", "backup", "applied")}
         parts = [self.site_group(g, cols) for g in t["groups"]]
+        self.m_rows = {r["name"]: r for g in uimod.machines(self.ui_net())["parts"][0]["groups"] for r in g["rows"] if not r.get("desk")}
         if not ms:
             parts.append(caption("No machines yet. Add machine starts with a new one."))
         elif not t["shown"] and not t["desks"]:
@@ -10867,7 +10884,7 @@ class Window(Adw.ApplicationWindow):
         row = Gtk.ListBoxRow(activatable=False, selectable=False, css_classes=["ks-thead"])
         row.set_child(self.machine_cells([
             ("tick", every), ("name", th("MACHINE", hexpand=True)), ("state", th("STATE")), ("parts", th("APPS")),
-            ("use", th("LOAD", "CPU, memory and the fullest disk")), ("backup", th("BACKUP")),
+            ("use", th("CPU RAM SSD", "CPU load per core, RAM in use, the fullest disk")), ("backup", th("BACKUP")),
             ("applied", th("APPLIED", "Last apply"))], cols))
         return row
 
@@ -10920,7 +10937,7 @@ class Window(Adw.ApplicationWindow):
             bars.append(("RAM", 1 - f["memory"]["available"] / f["memory"]["total"]))
         disks = [d["used"] / d["size"] for d in f.get("disks") or [] if d.get("size")]
         if disks:
-            bars.append(("The fullest disk", max(disks)))
+            bars.append(("SSD", max(disks)))
         for label, used in bars:
             bar = meter(used, tooltip_text="%s %d %%" % (label, used * 100))
             bar.set_size_request(30, -1)
@@ -10955,17 +10972,86 @@ class Window(Adw.ApplicationWindow):
                             "%d desktop%s" % (d, "" if d == 1 else "s") if d else "") if x]
         self.m_bar_label.set_label(" and ".join(said) + " ticked:" if said else uimod.ticked_bar()["hint"])
         self.m_bar_label.set_css_classes(["heading"] if said else ["dim-label"])
-        for b in self.m_bar_buttons:
-            b.set_sensitive(bool(n))
-        pending = any(self.apply_pending(h) for h in self.ticked)
-        apply = next(b for b in self.m_bar_buttons if b.ks_do == "ticked:apply")
-        apply.set_label("Apply" if pending or not n else "Apply again")
-        apply.set_tooltip_text("Sets the ticked machines up the way the settings say now" if pending or not n else APPLY_AGAIN)
-        (apply.add_css_class if pending else apply.remove_css_class)("suggested-action")
-        for b in self.m_desk_buttons:
-            b.set_visible(bool(d))
+        wakes = self.ticked_wakes()[0]
+        self.m_first_do = uimod.ticked_first(n, sum(1 for h in self.ticked if (self.m_rows.get(h) or {}).get("away")), len(wakes))
+        x = self.ticked_button(self.m_first_do)
+        self.m_first.set_label("%s %d" % (x["label"], len(wakes)) if x["do"] == "ticked:wake" and len(wakes) > 1 else x["label"])
+        self.m_first.set_tooltip_text(x["tip"])
         if getattr(self, "m_actionbar", None) is not None:
             self.m_actionbar.set_revealed(bool(n or d))
+
+    def ticked_button(self, do):
+        """A button of the bar for the ticked ones, from kiwiserver.ui: Apply says Apply again where nothing waits for it."""
+        bar = uimod.ticked_bar()
+        x = next(b for b in bar["machines"] + bar["desktops"] if b["do"] == do)
+        if do == "ticked:apply" and self.ticked and not any(self.apply_pending(h) for h in self.ticked):
+            return dict(x, label="Apply again", tip=APPLY_AGAIN)
+        return x
+
+    def ticked_then(self, do):
+        x = self.ticked_button(do)
+        return self.ui_then(do, x["label"], x.get("ask"))
+
+    def ticked_wakes(self):
+        """The ticked machines Power on can wake, and the others with why not ([{name, line, go}])."""
+        wakes, no = [], []
+        for h in sorted(self.ticked):
+            r = self.m_rows.get(h) or {}
+            if r.get("wakes"):
+                wakes.append(h)
+            else:
+                no.append(dict(r.get("why") or {"line": uimod.POWER_ON_ALREADY, "go": ""}, name=h, away=bool(r.get("away"))))
+        return wakes, no
+
+    def ticked_menu(self):
+        """The bar's ⋮: every action for the ticked ones but the one in sight; Power on greyed where it can wake none."""
+        bar, out = uimod.ticked_bar(), []
+        for mine, buttons in ((self.ticked, bar["machines"]), (self.ticked_desks, bar["desktops"])):
+            if not mine:
+                continue
+            if out:
+                out.append(None)
+            for do in [b["do"] for b in buttons if b["do"] != self.m_first_do]:
+                line, then = "", self.ticked_then(do)
+                if do == "ticked:wake":
+                    wakes, no = self.ticked_wakes()
+                    if not wakes:
+                        line, then = no[0]["line"] if len(no) == 1 and no[0]["away"] else uimod.POWER_ON_NONE, None
+                out.append((None, self.ticked_button(do)["label"], line, then))
+        return out
+
+    def power_on_ticked(self):
+        """Power on for the ticked machines: who is woken, who is not and why, Unlock it too (ui.power_on_ask)."""
+        names = sorted(self.ticked)
+        wakes, no = self.ticked_wakes()
+        if not wakes or not self.ensure_saved():
+            return
+        q = uimod.power_on_ask(wakes, no)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.append(Gtk.Label(label=q["names"], xalign=0, wrap=True, css_classes=["heading"]))
+        dlg = Adw.AlertDialog(heading=q["heading"], body=q["body"], extra_child=box)
+        for x in q["not"]:
+            line = Gtk.Box(spacing=6)
+            line.append(Gtk.Label(label="%s: not woken" % x["name"], xalign=0, css_classes=["warning"]))
+            go = self.ui_action(x["go"]) if x["go"] else None
+            if go:                      # (it leads to where that is set)
+                b = Gtk.Button(label=x["line"], css_classes=["flat", "warning"], valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda _b, go=go: (dlg.close(), go()))
+            else:
+                b = Gtk.Label(label="· " + x["line"], xalign=0, wrap=True, css_classes=["warning"])
+            line.append(b)
+            box.append(line)
+        too = Adw.SwitchRow(title=q["switch"], active=True)
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], margin_top=6)
+        rows.append(too)
+        box.append(rows)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", q["verb"])
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            ["wake", self.doc.path] + names + ([] if too.get_active() else ["--no-unlock"]), "Powering on %s…" % ", ".join(wakes)))
+        dlg.present(self)
 
     def preview_ticked(self):
         names = sorted(self.ticked)
@@ -12051,7 +12137,7 @@ class Window(Adw.ApplicationWindow):
                                             "%s backs up to %s from now on…" % (host, rest.split(":")[0])),
             "prune": lambda: self.spawn(["prune", path, host], "Pruning %s…" % host),
             "ticked": lambda: {"status": self.poll, "plan": self.preview_ticked, "apply": self.apply_ticked,
-                               "update": self.update_ticked, "reboot": self.reboot_ticked,
+                               "update": self.update_ticked, "reboot": self.reboot_ticked, "wake": self.power_on_ticked,
                                "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
                                "desk-restart": lambda: self.desk_order(sorted(self.ticked_desks), "restart"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
@@ -12110,7 +12196,7 @@ class Window(Adw.ApplicationWindow):
                 status, got = api.call("GET", "/compliance/incident.md?" + urllib.parse.urlencode(typed), markdown=True)
                 if isinstance(got, tuple):
                     name, data = got
-                    GLib.idle_add(self.save_file, os.path.basename(name), data)
+                    GLib.idle_add(self.save_file, os.path.basename(name).strip(".") or "incident.md", data)
                 else:
                     GLib.idle_add(self.toast, got.get("error") or str(status), "bad")
             except (KiwiError, OSError) as e:
@@ -12253,7 +12339,7 @@ class Window(Adw.ApplicationWindow):
 
     # (what asks by itself before it does anything: the model's question is that one)
     UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",
-                      "desk-remove", "controller-roles", "ticked:apply", "ticked:update", "ticked:reboot")         # (these three name the ticked machines)
+                      "desk-remove", "controller-roles", "ticked:apply", "ticked:update", "ticked:reboot", "ticked:wake")         # (these name the ticked machines)
 
     def area_do(self, key, then):
         """An area's own dialogs and commands (Devices' QR code, Module sources' update) for a `do` of its rows: the
@@ -14520,6 +14606,7 @@ class Window(Adw.ApplicationWindow):
             if kind == "master":            # what `kiwi-server add` writes; wg_host is the user's to fill in
                 self.doc.set(name, ("target",), "debian")
                 self.doc.set(name, ("master", "modules"), ["vpn-server", "dns", "tor", "reverse-proxy"])
+                self.doc.set(name, ("master", "vpn-server", "wg_host"), "")     # never take another master's address from the defaults
                 exit_of, unused = "", []        # (a VPN provider of theirs: the first one's is the master's exit now, setup.onto_the_vpn)
                 for h in self.doc.hosts() if alone else []:     # its machines on site go onto its VPN
                     if self.doc.get(h, ("node", "vpn")) is False:
@@ -14853,7 +14940,7 @@ class Window(Adw.ApplicationWindow):
         # in steps, as the page's Update network (research, 13 Dec 2026: the question said "one machine after the
         # other" and the command was a plain apply --update of all at once)
         dlg.connect("response", lambda _d, r: r == "go" and
-                    self.spawn(["apply", self.doc.path, "--update", "--careful", "--reboot"] + names, "Updating the network…", network=True))
+                    self.spawn(["apply", self.doc.path, "--network-update", "--update", "--careful", "--reboot"] + names, "Updating the network…"))
         dlg.present(self)
 
     def confirm_apply(self, host):
@@ -14938,28 +15025,43 @@ class Window(Adw.ApplicationWindow):
         self.spawn(["next", self.doc.path, host, "--yes", "--set-up"] + (["--at", address] if address else []),
                    "Setting up %s…" % host)
 
-    def install_at(self, host, provider):
-        """A server at a hoster kiwi-server can drive: installed there in one go (`kiwi-server next`), asked first."""
+    def install_at(self, host, provider=None, dialog=None):
+        """Both Install buttons ask about the saved network. The last status check can be minutes behind it."""
         if not self.ensure_saved():
             return
+        path = self.doc.path
+        try:
+            plan = installmod.saved(path, host)
+        except (OSError, KiwiError) as e:
+            self.toast(str(e), "bad")
+            return
+        provider = providersmod.installs(plan["provider"])
+        if not provider:
+            self.toast("The hosting provider changed. Check the machine’s settings.", "bad")
+            return
+        words = installmod.question(plan)
         dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (host, provider),
-                              body="Everything on that server is erased. The Kiwi Server app makes its install media, installs "
-                                   "the server from them and starts it. If you are not logged in at %s yet, its login "
-                                   "page opens in your browser first." % provider)
+                              body=words + " If you are not logged in at %s yet, its login page opens in your browser first." % provider)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Install")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("cancel")
-        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
-            ["next", self.doc.path, host, "--yes", "--install-again"], "Installing %s at %s…" % (host, provider)))
-        dlg.present(self)
+
+        def resp(_d, r):
+            if r == "go":
+                if dialog:
+                    dialog.close()
+                self.spawn(["next", path, host, "--yes", "--install-again", "--confirmed=" + installmod.confirmed(plan)],
+                           "Installing %s at %s…" % (host, provider))
+        dlg.connect("response", resp)
+        dlg.present(dialog or self)
 
     def set_up_in_a_minute(self, args):
         """`next` gave a machine its disk's key, or installed it at its hoster, and it starts now: its
         set-up follows a minute later without anyone pressing a button (three times at most). Always
         with --set-up: the follow-up must never install anything (a server that is slow to start
         would be erased and installed again)."""
-        args = [a for a in args if a not in ("--set-up", "--install-again")] + ["--set-up"]
+        args = [a for a in args if a not in ("--set-up", "--install-again") and not a.startswith("--confirmed=")] + ["--set-up"]
         host = args[2]
         tries = getattr(self, "_setup_tries", {})
         tries[host] = tries.get(host, 0) + 1
@@ -15064,7 +15166,7 @@ class Window(Adw.ApplicationWindow):
             return
         Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(d).get_uri(), None)
 
-    def via_control_node(self, args, network=False):
+    def via_control_node(self, args):
         """An apply this computer would run itself, as a job on the control node instead, when this copy
         belongs to one and the preference says so: one admin, the node; its log comes here the same.
         None: run it here (a first apply over SSH, no control node, or the preference off)."""
@@ -15087,7 +15189,7 @@ class Window(Adw.ApplicationWindow):
             return ["control", "run", self.doc.path, "switch-gone" if gone else "switch", args[3], "--part", args[2]]
         hosts = [a for a in args[2:] if not a.startswith("-")]
         flags = {a for a in args[2:] if a.startswith("-")}
-        if flags - {"--changed", "--update", "--careful", "--reboot"}:
+        if flags - {"--changed", "--update", "--network-update", "--careful", "--reboot"}:
             return None
         if "--changed" in flags:
             hosts += [h for h in (self.fleet_info or {}).get("changed") or [] if h not in hosts]
@@ -15096,10 +15198,10 @@ class Window(Adw.ApplicationWindow):
             # out), or the machines named (the ticked ones: they ran here, from this computer, before 13 Dec 2026)
             if not hosts:
                 return None
-            return ["control", "run", self.doc.path, "update"] + ([] if network else hosts)
+            return ["control", "run", self.doc.path, "update"] + ([] if "--network-update" in flags else hosts)
         return ["control", "run", self.doc.path, "apply"] + hosts if hosts else None
 
-    def spawn(self, args, msg, secret=None, on_name=None, network=False):
+    def spawn(self, args, msg, secret=None, on_name=None):
         """The command as the window's one job: True where it started. `secret` (a password, the recovery key) goes on its stdin
         once and is dropped then, also where the command ended before it read it."""
         if self.busy:
@@ -15118,7 +15220,7 @@ class Window(Adw.ApplicationWindow):
         else:
             self._job_info = {"action": "", "hosts": [], "msg": msg}
         self._job_lines, self._jobbar_failed = [], None
-        args = self.via_control_node(args, network) or args
+        args = self.via_control_node(args) or args
         # several machines at once: the kiwi fills by the machine (each says ":: NAME: applied")
         many = [a for a in args[2:] if not a.startswith("-")] if args[:1] == ["apply"] else []
         self._job_steps = len(many) if len(many) > 1 else 0
@@ -15206,6 +15308,10 @@ class Window(Adw.ApplicationWindow):
         self.set_busy(False, "")
         if rc != 0 and args[:1] == ["apply"] and told(said, said, "host-key-changed", "host key is not the one on record"):
             self.other_host_key(args, said)
+        elif rc != 0 and args[:1] == ["next"] and "--install-again" in args and args[1] == self.doc.path \
+                and told(said, said, "install-changed"):
+            self.toast("The install changed. Check it again.", "warn")
+            self.install_at(args[2])
         elif rc == 0 and args[:1] == ["next"] and len(args) > 2 \
                 and told(said, said, "set-up-in-a-minute", "Run this again in a minute to set it up"):
             self.set_up_in_a_minute(args)
@@ -15215,7 +15321,7 @@ class Window(Adw.ApplicationWindow):
         elif rc != 0 and args[:1] in (["build"], ["next"]) and told(said, said, "tools-missing", "kiwi-server toolchain build"):
             self.offer_tools(list(args))        # the tools for install media are missing: offered here, not in Help
         elif args[:1] == ["wake"] and len(args) > 2:
-            self.power_on_ended(args[2], rc, said)
+            self.power_on_ended([x for x in args[2:] if not x.startswith("-")], rc, said)
         else:
             if args[:1] == ["next"] and len(args) > 2:
                 getattr(self, "_setup_tries", {}).pop(args[2], None)
@@ -15241,13 +15347,18 @@ class Window(Adw.ApplicationWindow):
                 self.spawn(media, "Making install media…")
         return False
 
-    def power_on_ended(self, name, rc, said):
+    def power_on_ended(self, names, rc, said):
         """How Power on went, as the job page says it (ui.power_on_ended): it is on, it waits for unlock with Unlock disk
         on its word, or it did not come up and why (backlog 459: never "done" for a packet alone)."""
         try:
-            step = next(iter(jobsummary.summarize([name], str(said).splitlines(), "ok" if rc == 0 else "failed")["steps"]), None)
+            steps = jobsummary.summarize(names, str(said).splitlines(), "ok" if rc == 0 else "failed")["steps"]
         except Exception:  # noqa: BLE001  (the word says less; the job is over)
-            step = None
+            steps = []
+        if len(names) > 1:                  # (one that waits for unlock has Unlock disk on its row and its page)
+            line, rows = uimod.power_on_several(steps, rc == 0)
+            line = " ".join([line] + ["%s: %s." % (r["name"], r["line"]) for r in rows if r["state"] == "off"])
+            return self.toast(line, "bad" if rc != 0 else "warn" if any(r["button"] for r in rows) else "ok")
+        name, step = names[0], next(iter(steps), None)
         line, nxt = uimod.power_on_ended(name, step, rc == 0)
         level = "bad" if rc != 0 else "warn" if nxt else "ok"
         if not nxt:

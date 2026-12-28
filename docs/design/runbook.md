@@ -35,13 +35,13 @@ even an earlier time after a clock correction or a restore. A restart or a short
 the count. After a week the control node can try again.
 
 A machine that says that no backup has worked yet, or gives a time in the future for the last one, is overdue `after` minutes after
-the control node first saw that. One that does not say is left alone. A try counts once its job is accepted. If the control node stops while a
-job waits, the job is lost and the count stays. A refused job does not count or stop the other machines getting theirs.
+the control node first saw that. One that does not say is left alone. A try counts when the backup command starts.
+If the control node stops while the job waits, the try is still available. A refused job does not count or stop the other machines getting theirs.
 
 `for`: `all`, a machine's name, `role:…`, `site:…`, `part:…`, as the control page's filters.
 The first line that fits wins, per container for `part-down`. For `machine-gone`, zero or no `after`
 uses the minutes in `recovery:`. Backup warnings depend on the age of the last backup or the lack of one.
-Using up `tries` sends no extra notification.
+If the last backup try fails, the control node sends one notification for that overdue backup.
 
 ## Who acts
 

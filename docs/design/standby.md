@@ -43,8 +43,7 @@ masters that share the load are two linked networks.
 
 ## Limits
 
-- The standby master is only as new as the last apply or the last device added or removed: a
-  device added on wg-easy's own admin page reaches it with the next apply of the master.
+- A standby master that misses a change to the peers gets it with the next update.
 - When the master comes back after the nodes moved, the devices still on the master do not
   reach the nodes until the nodes move back (ten minutes).
 - A standby master at home has no Tor: Tor does not leave from a home connection.

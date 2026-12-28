@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 import desktop_keys  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
 
-from kiwiserver import cli, clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, roles, wgeasy  # noqa: E402
+from kiwiserver import cli, clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, roles, wgconf  # noqa: E402
 
 
 def read(path):
@@ -56,7 +56,7 @@ class AtSite(Base):
     def network(self, groups=None, lan_groups=None, vpn=None):
         """A master; lime, nashi and kumquat at home on DHCP, papaya at the office, guest in a VPN group. Each machine's
         WireGuard config as the master issued it. `vpn`: more of the master's vpn-server settings."""
-        vs = dict({"wg_host": "vpn.example.org", "wg_password": "w"}, **({"groups": groups} if groups else {}), **(vpn or {}))
+        vs = dict({"wg_host": "vpn.example.org"}, **({"groups": groups} if groups else {}), **(vpn or {}))
         hosts = {"gate": {"role": "master", "network": {"dhcp": True},
                           "master": self.master(**({"vpn-server": vs} if groups or vpn else {}))}}
         for name, ip in self.at.items():
@@ -64,7 +64,7 @@ class AtSite(Base):
                            "node": {"modules": ["mesh", "reverse-proxy"], "mesh": {"config_a": "secrets/%s.kiwi.conf" % name}}}
             write(os.path.join(self.tmp, "secrets", name + ".kiwi.conf"),
                   "[Interface]\nPrivateKey = %s\nAddress = %s/24\n\n[Peer]\nPublicKey = %s\nEndpoint = vpn.example.org:51820\n"
-                  % (key_of(name), ip, wgeasy.public_key(key_of("gate"))))
+                  % (key_of(name), ip, wgconf.public_key(key_of("gate"))))
         d = self.base_defaults(master={"mesh_subnet": "10.8.0.0/16"}, **({"lan": {"groups": lan_groups}} if lan_groups else {}))
         return config.Fleet.load(self.fleet({"defaults": d, "hosts": hosts}).path)
 
@@ -116,13 +116,13 @@ class TestNeighbours(AtSite):
         lines = near.neighbours(f, told, "lime")
         self.assertEqual(self.names(lines), ["kumquat", "nashi"])                # not papaya (another site), never a master
         name, public, shared, vpn, lan = lines[1].split()
-        self.assertEqual((public, vpn, lan), (wgeasy.public_key(key_of("nashi")), "10.8.0.6", "192.168.1.21:51830"))
+        self.assertEqual((public, vpn, lan), (wgconf.public_key(key_of("nashi")), "10.8.0.6", "192.168.1.21:51830"))
         self.assertTrue(lines[0].endswith(" 10.8.0.7 192.168.1.77:51999"))       # the address and port it reports now
         # the pair's pre-shared key: the same on both sides, another one for every pair, as WireGuard writes a key
         back = dict((x.split()[0], x.split()[2]) for x in near.neighbours(f, told, "nashi"))
         self.assertEqual(back["lime"], shared)
         self.assertNotEqual(back["kumquat"], shared)
-        self.assertTrue(wgeasy.is_public_key(shared))                            # (44 characters, base64 of 32 bytes)
+        self.assertTrue(wgconf.is_public_key(shared))                            # (44 characters, base64 of 32 bytes)
         self.assertEqual(near.neighbours(f, told, "papaya"), [])                 # alone at its site
         self.assertEqual(near.neighbours(f, told, "gate"), [])
         self.assertEqual(near.neighbours(f, told, "nobody"), [])
@@ -145,16 +145,16 @@ class TestNeighbours(AtSite):
         self.assertEqual(near.total(""), "-")
 
     def test_a_machine_whose_key_was_made_on_it_stays_a_neighbour(self):
-        """After `rotate machine-key` its config names the public half only (wgeasy.with_own_key): the others get that one."""
+        """After `rotate machine-key` its config names the public half only (wgconf.with_own_key): the others get that one."""
         f = self.network()
         told = self.told(lime=report(HOME, lan="192.168.1.20"), nashi=report(HOME, lan="192.168.1.21"))
         before, own = near.neighbours(f, told, "nashi"), near.neighbours(f, told, "lime")
-        path, new = f.resolve_path("secrets/lime.kiwi.conf"), wgeasy.public_key(key_of("lime-2"))
+        path, new = f.resolve_path("secrets/lime.kiwi.conf"), wgconf.public_key(key_of("lime-2"))
         with open(path) as fh:
-            text = wgeasy.with_own_key(fh.read(), new, key_of("shared"))
-        self.assertEqual(wgeasy.private_key(text) or "", "")
+            text = wgconf.with_own_key(fh.read(), new, key_of("shared"))
+        self.assertEqual(wgconf.private_key(text) or "", "")
         write(path, text)
-        self.assertEqual(near.neighbours(f, told, "nashi"), [before[0].replace(wgeasy.public_key(key_of("lime")), new)])
+        self.assertEqual(near.neighbours(f, told, "nashi"), [before[0].replace(wgconf.public_key(key_of("lime")), new)])
         self.assertEqual(near.neighbours(f, told, "lime"), own)
 
     def test_no_direct_connection_where_the_access_rules_forbid_the_pair(self):
@@ -314,7 +314,7 @@ class AtHome(AtSite):
         for name, ip in (("desk", at), ("other", "10.8.6.3")):
             write(os.path.join(self.tmp, "secrets", "devices", name + ".conf"),
                   "[Interface]\nPrivateKey = %s\nAddress = %s/32\n\n[Peer]\nPublicKey = %s\nEndpoint = vpn.example.org:51820\n"
-                  "AllowedIPs = 10.8.0.0/16\n" % (key_of("pc-" + name), ip, wgeasy.public_key(key_of("gate"))))
+                  "AllowedIPs = 10.8.0.0/16\n" % (key_of("pc-" + name), ip, wgconf.public_key(key_of("gate"))))
         c = self.control(config.Fleet.load(f.path))
         self.reported(lime=report(HOME, lan="192.168.1.20"), nashi=report(HOME, lan="192.168.1.21"),
                       kumquat=report(HOME, lan="192.168.1.77"), papaya=report(OFFICE, lan="192.168.2.30"))
@@ -347,11 +347,11 @@ class TestAtHome(AtHome):
         c = self.with_desk()
         lines = {x.split()[0]: x.split() for x in c._client_near("desk").splitlines()}
         self.assertEqual(self.nodes_of(c), (["kumquat", "papaya"], ["lime", "nashi"]))      # (every gateway node, papaya at the office too)
-        self.assertEqual(lines["kumquat"][1:2] + lines["kumquat"][3:], [wgeasy.public_key(key_of("kumquat")), "10.8.0.7", "192.168.1.77:51830", "192.168.1.1"])
+        self.assertEqual(lines["kumquat"][1:2] + lines["kumquat"][3:], [wgconf.public_key(key_of("kumquat")), "10.8.0.7", "192.168.1.77:51830", "192.168.1.1"])
         self.assertEqual(lines["papaya"][5], "-")               # (on DHCP: the network's file knows no router)
         mine = self.lines(c, "lime", "desk ")
-        self.assertEqual(mine, ["desk %s %s 10.8.6.2 -" % (wgeasy.public_key(key_of("pc-desk")), lines["lime"][2])])
-        self.assertEqual(self.lines(c, "kumquat", "desk "), ["desk %s %s 10.8.6.2 - full -" % (wgeasy.public_key(key_of("pc-desk")), lines["kumquat"][2])])
+        self.assertEqual(mine, ["desk %s %s 10.8.6.2 -" % (wgconf.public_key(key_of("pc-desk")), lines["lime"][2])])
+        self.assertEqual(self.lines(c, "kumquat", "desk "), ["desk %s %s 10.8.6.2 - full -" % (wgconf.public_key(key_of("pc-desk")), lines["kumquat"][2])])
         self.assertEqual(len({x[2] for x in lines.values()}), 4)                            # another key for every pair
         self.assertEqual(self.told_to(c, "papaya"), ["desk"])                               # (it may come there at any time)
         self.assertEqual(self.told_to(c, "gate"), [])
@@ -556,7 +556,7 @@ class TestAtHome(AtHome):
             self.assertNotIn("uptime 7", read(clientagent.report_path(c.reports_dir, "desk")))
 
 
-PIXEL = wgeasy.public_key(key_of("pixel"))
+PIXEL = wgconf.public_key(key_of("pixel"))
 
 
 class Asker:
@@ -589,7 +589,7 @@ class TestPhoneAtHome(AtHome):
         data = yaml.safe_load(read(c.fleet_path))
         if two:
             data["hosts"]["gate-b"] = {"role": "master", "network": {"dhcp": True}, "master": self.master(
-                mesh_subnet="10.9.0.0/16", **{"vpn-server": {"wg_host": "vpn-b.example.org", "wg_password": "w"}})}
+                mesh_subnet="10.9.0.0/16", **{"vpn-server": {"wg_host": "vpn-b.example.org"}})}
         write(c.fleet_path, yaml.safe_dump(data, sort_keys=False))
         self.phone(split, address)
         write(os.path.join(self.tmp, "secrets", "devices", "pixel.pub"), PIXEL + "\n")
@@ -604,8 +604,8 @@ class TestPhoneAtHome(AtHome):
               "[Interface]\nPrivateKey =\nAddress = %s\nDNS = 10.8.254.53\n\n"
               "[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s\nEndpoint = vpn.example.org:51820\n\n"
               "[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.9.0.0/16\nEndpoint = vpn-b.example.org:51820\n"
-              % (address, wgeasy.public_key(key_of("gate")), a or self.A, "10.8.0.0/16" if split else "0.0.0.0/0, ::/0",
-                 wgeasy.public_key(key_of("gate-b")), self.B))
+              % (address, wgconf.public_key(key_of("gate")), a or self.A, "10.8.0.0/16" if split else "0.0.0.0/0, ::/0",
+                 wgconf.public_key(key_of("gate-b")), self.B))
 
     def asks(self, c, shared=None, **kw):
         """(body, its signature) or (None, why)."""
@@ -621,8 +621,8 @@ class TestPhoneAtHome(AtHome):
             self.assertEqual(sign, phone.signed("ab" * 16, body))
             lines = [x.split() for x in body.decode().splitlines()]
             self.assertEqual([x for x in lines if x[0] != "home"],
-                             [["kumquat", wgeasy.public_key(key_of("kumquat")), "-", "10.8.0.7,10.9.0.7", "192.168.1.77:51830", "192.168.1.1"],
-                              ["papaya", wgeasy.public_key(key_of("papaya")), "-", "10.8.0.30,10.9.0.30", "192.168.2.30:51830", "-"]])
+                             [["kumquat", wgconf.public_key(key_of("kumquat")), "-", "10.8.0.7,10.9.0.7", "192.168.1.77:51830", "192.168.1.1"],
+                              ["papaya", wgconf.public_key(key_of("papaya")), "-", "10.8.0.30,10.9.0.30", "192.168.2.30:51830", "-"]])
             tickets = [x for x in lines if x[0] == "home"]
             self.assertEqual([x[1:3] + x[4:5] for x in tickets],
                              [["10.8.0.1", "10.8.6.9", "10.8.0.7"], ["10.8.0.1", "10.8.6.9", "10.8.0.30"],
@@ -637,7 +637,7 @@ class TestPhoneAtHome(AtHome):
     def test_both_sides_work_out_the_pairs_key(self):
         c = self.with_phone()
         self.assertNotIn("pixel", self.told_to(c, "kumquat"))               # (it did not ask yet)
-        node = wgeasy.public_key(key_of("kumquat"))
+        node = wgconf.public_key(key_of("kumquat"))
         for shared in (self.A, self.B, self.A):                             # the one that signed the latest question
             self.asks(c, shared)
             self.assertEqual(self.lines(c, "kumquat", "pixel ")[0].split()[:6], ["pixel", PIXEL, Asker(shared).pair(node), "10.8.6.9", "-", "full"])
@@ -664,7 +664,7 @@ class TestPhoneAtHome(AtHome):
         c = self.control(config.Fleet.load(c.fleet_path))
         body, sign = self.asks(c, self.B, nonce="ab" * 16)
         self.assertEqual(sign, Asker(self.B).signed("ab" * 16, body))
-        node = wgeasy.public_key(key_of("kumquat"))
+        node = wgconf.public_key(key_of("kumquat"))
         self.assertEqual(self.lines(c, "kumquat", "pixel ")[0].split()[2], Asker(self.B).pair(node))
         self.assertEqual(self.asks(c, base64.b64encode(b"z" * 32).decode()), (None, "refused"))
         self.assertIsNotNone(self.asks(c, self.A)[0])                           # it scanned the new one
@@ -687,9 +687,9 @@ class TestPhoneAtHome(AtHome):
         for name, text in (("desk", desk), ("pixel-join", desk.replace(key_of("pc-desk"), key_of("one-time")))):
             write(os.path.join(self.tmp, "secrets", "devices", name + ".conf"), text)
         cases = {"another key's": Asker(base64.b64encode(b"z" * 32).decode()).headers(),
-                 "a device nobody knows": Asker(self.A, wgeasy.public_key(key_of("nobody"))).headers(),
-                 "a desktop": Asker(self.A, wgeasy.public_key(key_of("pc-desk"))).headers(),
-                 "a phone's one-time place": Asker(self.A, wgeasy.public_key(key_of("one-time"))).headers(),
+                 "a device nobody knows": Asker(self.A, wgconf.public_key(key_of("nobody"))).headers(),
+                 "a desktop": Asker(self.A, wgconf.public_key(key_of("pc-desk"))).headers(),
+                 "a phone's one-time place": Asker(self.A, wgconf.public_key(key_of("one-time"))).headers(),
                  "too old": good.headers(when=now - near.ASK_SKEW - 5), "too new": good.headers(when=now + near.ASK_SKEW + 5),
                  "another time than signed": dict(good.headers(when=now), **{"X-Kiwi-Time": str(now + 1)}),
                  "another nonce than signed": dict(good.headers(), **{"X-Kiwi-Nonce": "f" * 32}),
@@ -717,7 +717,7 @@ class TestPhoneAtHome(AtHome):
         self.assertEqual((self.told_to(c, "kumquat"), self.asks(c)), (["desk"], (None, "refused")))
         # another one of its name later: it did not ask
         self.phone()
-        write(os.path.join(self.tmp, "secrets", "devices", "pixel.pub"), wgeasy.public_key(key_of("pixel-2")) + "\n")
+        write(os.path.join(self.tmp, "secrets", "devices", "pixel.pub"), wgconf.public_key(key_of("pixel-2")) + "\n")
         self.assertEqual(self.told_to(c, "kumquat"), ["desk"])
 
     def test_one_device_that_cannot_be_read_takes_nobody_else_away(self):

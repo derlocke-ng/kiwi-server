@@ -658,7 +658,7 @@ def _known_keys(fleet, name, remote=None):
                     public(new)
                     if public(old) in keys or new in keys:
                         keys.update((old, new))
-            if re.match(r"^\s*#\s*PublicKey\b", line, re.I):
+            if re.match(r"^\s*#\s*PublicKey\s*=", line, re.I):
                 own.append(public(line.partition("=")[2].partition("#")[0].strip()))
             line = line.partition("#")[0].strip()
             if not line:

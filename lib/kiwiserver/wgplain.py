@@ -303,7 +303,7 @@ def without_peer(conf, state, key):
                 if ipaddress.ip_interface(address).network.prefixlen != 32:
                     raise ValueError
                 parts[i] = re.sub(rb"(?im)^([ \t]*PublicKey[^\r\n]*)", lambda m: m[1] + b"\nAllowedIPs = " + address.encode(), part)
-        if public == key.encode():
+        if public == key.encode() and i:
             # The split is at the header. Its label and the other comments just above it are still in the
             # preceding part. Left there, run.sh would give the next unnamed peer this one's id.
             parts[i - 1] = re.sub(rb"(?m)(?:^[ \t]*#[^\n]*\n)+\Z", b"", parts[i - 1])
@@ -357,15 +357,25 @@ echo
     return public.decode(), conf, live
 
 
+def conf_key(conf):
+    """The public key of the server whose wg0.conf this is; "" when it says none that can be read."""
+    try:
+        return wgconf.public_key(wgconf.private_key(conf.decode()))
+    except (KiwiError, ValueError, TypeError, AttributeError):
+        return ""
+
+
 def remove_on(tgt, setup, public, live, key, old, new):
     # Keep the original beside the new file until wg0 has let go of the key. After that, putting
     # it back would let run.sh put the peer back too.
     script = setup + _STOPPED + r"""
 set -e
 umask 077
-d=$(mktemp -d "$f.XXXXXXXX")
+d=
 done_wg=
 finish() {
+    set +e                          # (whatever fails here, no copy of the server's key stays beside it)
+    [ -n "$d" ] || return
     if [ -z "$done_wg" ]; then
         if [ -e "$d/wg0.conf.old" ] && [ "$f" -ef "$d/wg0.conf.new" ]; then
             mv "$d/wg0.conf.old" "$f"
@@ -382,8 +392,9 @@ check() { [ "$(sha256sum < "$1" | cut -c1-64)" = "$2" ] || exit 1; }
     script += '[ ! -L "$f" ] || exit 1\n' + ('check "$f" %s\n' % hashlib.sha256(old).hexdigest() if old else '[ ! -e "$f" ] || exit 1\n')
     if old != new:
         data = new
-        script += 'head -c %d > "$d/wg0.conf"\ncheck "$d/wg0.conf" %s\n' % (len(new), hashlib.sha256(new).hexdigest())
-        put = 'ln "$f" "$d/wg0.conf.old"\nln "$d/wg0.conf" "$d/wg0.conf.new"\nmv "$d/wg0.conf" "$f"\n'
+        script += 'd=$(mktemp -d "$f.XXXXXXXX")\nhead -c %d > "$d/wg0.conf"\ncheck "$d/wg0.conf" %s\n' % (len(new), hashlib.sha256(new).hexdigest())
+        # (on the disk before it takes the place: a power cut leaves the one or the other, never a cut one)
+        put = 'sync "$d/wg0.conf"\nln "$f" "$d/wg0.conf.old"\nln "$d/wg0.conf" "$d/wg0.conf.new"\nmv "$d/wg0.conf" "$f"\nsync "${f%/*}"\n'
 
     def peer_sum(keys):
         return hashlib.sha256("".join(k + "\n" for k in sorted(keys)).encode()).hexdigest()

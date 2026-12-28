@@ -14596,6 +14596,8 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
             if planned:
                 if unlock.wanted(h) and not by:
                     failed.append(name)
+                    with contextlib.suppress(KiwiError):        # (one may have heard it, and its reply is lost)
+                        tangkeys.shut(fleet, servers, [name], until=until)
                     change_state(fleet, lambda st: _window_end(st, name, until))     # (no restart: nothing opens)
                     util.warn("%s: none of its Tang servers could be told: it stays up until its next window" % name)
                 continue
@@ -15516,7 +15518,8 @@ def _remove_peer(master, key, audit):
                 continue
             if h is not master:
                 h = _master_of(fleet, rolesmod.discover(), modset(fleet), h.name)
-            if h.standby_of and copies[h.name][1] and json.loads(copies[h.name][1])["server"]["publicKey"] == public:
+            # (one that is stopped says it by its wg0.conf)
+            if h.standby_of and copies[h.name][1] and json.loads(copies[h.name][1])["server"]["publicKey"] == (public or wgplain.conf_key(there)):
                 owner = h.name
             if public and public != json.loads(copies[owner][1])["server"]["publicKey"]:
                 raise KiwiError("%s has a different VPN server key. Check it first." % h.name)
@@ -15559,6 +15562,12 @@ def _remove_peer(master, key, audit):
                 auditchain.append(os.path.join(directory, "audit.jsonl"), {
                     "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": getpass.getuser(), "what": "peer-remove",
                     "hosts": done, "key": key, "part": key[:8]}, auditchain.key_from_seed(fleet.dir))
+        # Its question said "from every master". A master in use still answers that peer: not done, whatever is done. (A standby
+        # master answers nobody; its file here is without the peer, and goes there with its next apply.)
+        left = [n for n, _why in late if n in [m.name for m in fleet.masters()]]
+        if left:
+            raise KiwiError("VPN peer %s is off %s, and not off %s yet. Remove it there when it answers." % (
+                key[:8], ", ".join(done), ", ".join(left)))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise KiwiError("%s: could not read or save the VPN peers. Check again." % name)
 

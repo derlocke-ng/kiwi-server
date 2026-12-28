@@ -1,7 +1,9 @@
 """Run careful apply with the fake networks used for the master and RAM-image tests."""
+import contextlib
 import os
 from pathlib import Path
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -116,6 +118,19 @@ class CarefulApply(Sequence):
         self.disarm.assert_called_once()
         self.close.assert_not_called()          # (it may still be starting: its planned minutes end by their timer)
         self.assertNotIn("role gate-b", self.net.events)
+
+    def test_a_tang_server_whose_reply_is_lost_does_not_stay_open(self):
+        """Each Tang server is asked on its own, and its error is kept there: `let` says nobody answered. One may have heard it."""
+        from kiwiserver import tangkeys, unlock, util
+        h, state = types.SimpleNamespace(name="lime", cfg={"unlock": {"minutes": 5}}), {}
+        fleet = types.SimpleNamespace(select=lambda names: [h])
+        with mock.patch.object(cli, "unlock_order", return_value=["lime"]), mock.patch.object(cli, "_window_lock", lambda *a: contextlib.nullcontext()), \
+                mock.patch.object(cli, "change_state", lambda f, change: change(state)), mock.patch.object(unlock, "wanted", return_value=True), \
+                mock.patch.object(tangkeys, "let", return_value={"lime": []}) as let, mock.patch.object(tangkeys, "shut", return_value={}) as shut, \
+                self.assertRaises(util.KiwiError):
+            cli.unlock_disks(fleet, {}, ["lime"], planned=True)
+        self.assertEqual(shut.call_args.kwargs["until"], let.call_args.kwargs["until"])
+        self.assertFalse(state.get("unlock_planned"))
 
     def test_error_opening_a_planned_restart_takes_back_its_minutes(self):
         from kiwiserver import tangkeys

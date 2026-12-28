@@ -733,12 +733,51 @@ exec /bin/mv "$@"
         self.server()
         other = self.another()
         del self.servers["core@crumble-b"]
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            self.remove(A)
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaisesRegex(util.KiwiError, "off crumble, and not off crumble-b yet"):
+            self.remove(A)          # (a master in use still answers it: the job is not "done")
         self.assertIn("crumble-b", err.getvalue())
         for path in other[-2:] + (self.live, self.conf, self.peers.path):
             self.assertNotIn(A, util.read_text(path))
             self.assertIn(B, util.read_text(path))
+
+    def test_a_stopped_standby_that_still_has_its_own_key_does_not_block_a_removal(self):
+        """It was a master in use before: its wg0.conf has its own server key, and a stopped server says none."""
+        self.server()
+        standby = util.read_text(self.path)
+        other = self.another()
+        write(self.path, standby)
+        self.f = config.Fleet.load(self.path)
+        self.assertTrue(self.f.hosts["crumble-b"].standby_of)
+        self.master = self.f.hosts["crumble"]
+        write(other[0] + ".stopped", "")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.remove(A)
+        self.assertNotIn("still to do", err.getvalue())
+        for path in other[1:3] + (self.live, self.conf, self.peers.path):
+            self.assertNotIn(A, util.read_text(path))
+
+    def test_the_new_file_is_on_the_disk_before_it_takes_the_place(self):
+        ran = []
+        with mock.patch.object(wgplain.remote, "run", lambda tgt, script, data, **kw: ran.append(script) or b""):
+            wgplain.remove_on("t", "", "", {A, B}, A, b"old", b"new")
+            wgplain.remove_on("t", "", "", {A, B}, A, b"", b"")
+        lines = ran[0].splitlines()
+        self.assertLess(lines.index('sync "$d/wg0.conf"'), lines.index('mv "$d/wg0.conf" "$f"'))
+        self.assertLess(lines.index('mv "$d/wg0.conf" "$f"'), lines.index('sync "${f%/*}"'))
+        self.assertIn("mktemp -d", ran[0])
+        self.assertNotIn("mktemp -d", ran[1])           # (nothing to write: no folder beside a file that may not be there)
+
+    def test_a_comment_about_a_key_is_no_key(self):
+        self.server()
+        text = util.read_text(self.conf)
+        for line, clean in (("# PublicKey of bob, see the list\n", True), ("# PublicKey = nonsense\n", False)):
+            with self.subTest(line=line):
+                write(self.conf, text + line)
+                if clean:
+                    self.assertTrue(masters.unknown_running(self.f, "crumble", [{"key": A}], util.read_bytes(self.conf)))
+                else:
+                    with self.assertRaises(util.KiwiError):
+                        masters.unknown_running(self.f, "crumble", [{"key": A}], util.read_bytes(self.conf))
 
     def test_a_peer_owned_only_on_the_other_master_blocks_the_whole_removal(self):
         self.server()
@@ -932,6 +971,19 @@ exec /bin/mv "$@"
         self.assertNotIn("still to do", err.getvalue())
 
     def test_cannot_read_the_enrolment_lock(self):
-        os.mkdir(self.f.resolve_path(".vpn.lock"))
-        with self.assertRaisesRegex(util.KiwiError, "VPN peer check failed"):
+        with mock.patch.object(config.util, "dir_lock", side_effect=PermissionError(13, "no")), \
+                self.assertRaisesRegex(util.KiwiError, "VPN peer check failed"):
             masters.unknown_running(self.f, "crumble", [{"key": A}])
+
+    def test_a_check_waits_for_a_change_before_any_lock_file_is_there(self):
+        """The first change of a network makes that file: a check that found none took no lock at all, and could read half of it."""
+        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import TimeoutError as Late
+        self.assertFalse(os.path.exists(self.f.resolve_path(".vpn.lock")))
+        with ThreadPoolExecutor(1) as pool:
+            with util.dir_lock(os.path.dirname(os.path.realpath(self.path)), None):        # (what a first writer holds meanwhile)
+                check = pool.submit(masters.unknown_running, self.f, "crumble", [{"key": A}])
+                with self.assertRaises(Late):
+                    check.result(timeout=0.5)
+            self.assertEqual([p["key"] for p in check.result(timeout=10)], [A])
+        self.assertFalse(os.path.exists(self.f.resolve_path(".vpn.lock")))      # (a check leaves no file)

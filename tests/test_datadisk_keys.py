@@ -792,7 +792,7 @@ class TestTheWayBack(OnTheMachine):
     def engine(self, before, new):
         """The agent's engine is told to run the pieces whose role is `new`, and runs the ones with the role `before`."""
         eng, body = os.path.join(self.t, "engine"), "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, machineagent.SCRIPT, re.S | re.M).group(0)
-                                                                for f in ("whole", "apply_lock", "run_pieces", "engine"))
+                                                                for f in ("whole", "apply_lock", "apply_pieces", "run_pieces", "engine"))
         for folder, role in (("aa-bb", before), ("sent", new)):
             for name, text in (("role.sh", role + "echo ran >> %s\n" % os.path.join(self.t, folder)), ("role.sum", folder), ("stack.sh", "")):
                 write(os.path.join(eng, folder, name), text)

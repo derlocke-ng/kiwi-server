@@ -7,6 +7,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -15,6 +17,8 @@ import test_kiwiserver as tk
 import test_storemove as moves
 from kiwiserver import cli, controlsync, merge, store, util
 from kiwiserver.util import KiwiError
+
+LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib")
 
 
 class Making(tk.StoreBase):
@@ -33,7 +37,7 @@ try:
 except util.LockBusy:
     print("busy")
 """
-                result = subprocess.check_output([sys.executable, "-c", code, st.dir], env=dict(os.environ, PYTHONPATH="../lib"), text=True, timeout=3)
+                result = subprocess.check_output([sys.executable, "-c", code, st.dir], env=dict(os.environ, PYTHONPATH=LIB), text=True, timeout=3)
                 self.assertEqual(result.strip(), "busy")
             return link(source, target)
         with mock.patch.object(os, "symlink", publish):
@@ -334,7 +338,7 @@ class Open(moves.Moves, tk.StoreBase):
 
     def test_keyring_lock_across_sessions(self):
         with store.keyring_lock():
-            env = dict(os.environ, XDG_RUNTIME_DIR=os.path.join(self.tmp, "elsewhere"), PYTHONPATH="../lib")
+            env = dict(os.environ, XDG_RUNTIME_DIR=os.path.join(self.tmp, "elsewhere"), PYTHONPATH=LIB)
             code = """from kiwiserver import store, util
 real = util.dir_lock
 util.dir_lock = lambda *a: real(*a, timeout=0)
@@ -361,7 +365,7 @@ with mock.patch.object(util.time, 'monotonic', side_effect=[0, 60]):
     except util.LockBusy as e:
         print(e)
 """
-            out = subprocess.check_output([sys.executable, "-c", code, self.tmp], env=dict(os.environ, PYTHONPATH="../lib"), text=True, timeout=2)
+            out = subprocess.check_output([sys.executable, "-c", code, self.tmp], env=dict(os.environ, PYTHONPATH=LIB), text=True, timeout=2)
         self.assertIn(str(os.getpid()), out)
         self.assertIn("60", out)
 
@@ -512,7 +516,7 @@ with controlsync.one_sync(st.dir):
         st = self.st
         st._write_journal({"phase": "staging", "files": []})
         with st.alone():
-            other = subprocess.Popen([sys.executable, "-c", code, st.dir], env=dict(os.environ, PYTHONPATH="../lib"), stdout=subprocess.PIPE, text=True)
+            other = subprocess.Popen([sys.executable, "-c", code, st.dir], env=dict(os.environ, PYTHONPATH=LIB), stdout=subprocess.PIPE, text=True)
             self.addCleanup(other.kill)
             self.assertEqual(other.stdout.readline().strip(), "ready")
             with mock.patch.object(util, "LOCK_WAIT", 1):

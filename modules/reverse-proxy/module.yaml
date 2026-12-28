@@ -37,6 +37,7 @@ derived:
   logs_cap_mb: "50"
 
 validate:
+  - { when: "rate_limit | int < 0", error: "reverse-proxy.rate_limit is a number of requests a second, 1 or more (0: no limit)" }
   - { when: "logs_days | int < 0", error: "logs_days is a number of days, 1 or more (0: today's and yesterday's)" }
   - { when: "public and not network_mode and not via", error: "reverse-proxy.public on a node needs a master that hands its public names on: kiwi-server sets that up in a fleet with a master (via)" }
   - { when: "module_config.get('onion', {}).get('tls') and not onion_fullchain_present", error: "onion.tls needs a certificate for the .onion addresses: kiwi-server issues one from the network's CA (reverse-proxy.onion_fullchain, onion_privkey)" }

@@ -131,6 +131,13 @@ def _address(value, version):
         return False
 
 
+def _network(value):
+    try:
+        return ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return None
+
+
 def _dnat_rule(rule):
     """port[-port][/protocol]:IPv4 address[:port], as post-rules.txt gives it to iptables."""
     m = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?(?:/(?:tcp|udp))?:([0-9.]+)(?::([0-9]{1,5}))?", str(rule))
@@ -348,6 +355,8 @@ def _jinja():
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
     env.tests["holding"] = _holding
+    # an address or a range, as nginx's allow and deny take it
+    env.tests["network"] = lambda value: isinstance(value, str) and "%" not in value and _network(value) is not None
     env.tests["dns_address"] = lambda value: isinstance(value, str) and "%" not in value and (_address(value, 4) or _address(value, 6))
     # what a VPN server's rules take: settings that reach iptables (vpn-server)
     env.tests.update(ipv4=_ipv4, vpn_group=_vpn_group, vpn_targets=_vpn_targets, vpn_links=_vpn_links)
@@ -1531,6 +1540,15 @@ class Renderer:
         return upstreams, servers
 
     @staticmethod
+    def check_names(spec, s):
+        """A name goes into the web server's configuration, into file names and scripts as it is: one with a slash, a space or two
+        dots in a row kept every site of the machine from starting, or named another folder."""
+        for name in (s["server_name"], s["alias"]):
+            if name and (len(name) > 253 or not re.fullmatch(r"[A-Za-z0-9*_-]+(\.[A-Za-z0-9_-]+)*", name)):
+                raise KiwiError("%s: %s: %r is not a host name (e.g. cloud.example.org, without https:// and /)" % (
+                    spec.hostname, s["module"], name))
+
+    @staticmethod
     def stays_inside(spec, s):
         """A site whose nginx block says `internal: true` (the network's own accounts) gets no name outside the network's domain and no onion service."""
         onions = (spec.module_config.get("reverse-proxy") or {}).get("onion") or {}
@@ -1776,6 +1794,7 @@ class Renderer:
         public = bool((spec.module_config.get("reverse-proxy") or {}).get("public"))
         for s in servers:
             s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
+            self.check_names(spec, s)
             self.stays_inside(spec, s)
         base["public_names"] = [s["server_name"] for s in servers if s["public"]]
         # the proxy as it is once the parts kept ready run here: a switch puts it in place
@@ -1785,6 +1804,7 @@ class Renderer:
             r_up, r_servers = self.nginx_blocks(spec, ordered, base)
             for s in r_servers:
                 s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
+                self.check_names(spec, s)
                 self.stays_inside(spec, s)
             ready_proxy = {"upstreams": r_up, "servers": r_servers}
         rp = spec.module_config.get("reverse-proxy") or {}

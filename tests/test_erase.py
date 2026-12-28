@@ -266,7 +266,7 @@ class TestErase(unittest.TestCase):
         got = self.erase(said=said)
         self.assertEqual(got, {"erase": "dora", "erased": ["cloud:7c9e6679@lychee", "git:7c9e6679@lychee", "immich:7c9e6679@lychee", "signup@lychee", "accounts@lychee"],
                                "kept": ["paperless:7c9e6679@lychee", "xmpp-join@lychee", "xmpp:jabber.lychee.kiwi@lychee"], "failed": [],
-                               "by_hand": ["vault@lychee"]})
+                               "by_hand": ["vault@lychee"], "waits": []})
         done = self.done()
         self.assertIn(["cloud", "nextcloud-aio-nextcloud", DORA], done)
         self.assertIn(["git", "kn-git", "5 dora"], done)

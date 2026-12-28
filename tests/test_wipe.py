@@ -1737,6 +1737,22 @@ class TestRemoveAndErase(Base):
             self.assertIn(("Disk sdb, 40 GB", "At its hosting provider: formatted"), rows)
             self.assertIn(("Server snapshot before", "At its hosting provider: deleted, of 2026-12-01"), rows)
 
+    def test_a_disk_with_the_same_name_can_change(self):
+        f = self.net()
+        client = mock.Mock()
+        client.state.return_value = "SHUTOFF"
+        client.snapshots.return_value = [{"name": "before"}]
+        disk = {"name": "disk1", "capacityInMiB": 1024, "id": 1, "uuid": "first"}
+        for change in ({"capacityInMiB": 4096}, {"id": 2}, {"uuid": "second"}):
+            with self.subTest(change=change):
+                client.disks.side_effect = [[disk], [dict(disk, **change)]]
+                shown = wipe.at_provider_now(client, {"id": 7})
+                with self.assertRaises(KiwiError):
+                    wipe.at_provider(f.hosts["quince"], client, shown)
+                client.delete_snapshot.assert_not_called()
+                client.format_disk.assert_not_called()
+
+
     def test_a_disk_or_a_snapshot_that_came_since_keeps_all_of_it(self):
         for more in ("disk", "snapshot"):
             f, api = self.rented()

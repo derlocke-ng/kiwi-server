@@ -92,6 +92,28 @@ class TestInstall(unittest.TestCase):
         self.assertTrue(pipe.poll(10), "the second command waited for the first")
         return pipe.recv()
 
+    def test_dropping_media_removes_only_their_own_files(self):
+        c = control.Control(self.path)
+        iso = self.f.resolve_path("output/gate/gate.iso")
+        for end in (".thin", ".renewal", ".mine"):
+            util.write_text(iso + end, "here")
+        c._drop_media("gate")
+        for end in ("", ".thin", ".id", ".install", ".bare", ".renewal"):
+            self.assertFalse(os.path.exists(iso + end), end)
+        self.assertEqual(util.read_text(iso + ".mine"), "here")
+
+    def test_a_snapshot_lookup_left_without_a_reader_expires(self):
+        c = control.Control(self.path)
+        with mock.patch.object(c, "locked", return_value=False), mock.patch.object(control.threading, "Thread") as thread, \
+                mock.patch.object(c, "clock", return_value=100) as clock:
+            self.assertTrue(c.vps_server("gate")["waiting"])
+            clock.return_value += 91
+            self.assertTrue(c.vps_server("sh3")["waiting"])
+            self.assertEqual(list(c._vps_looks), ["sh3"])
+            self.assertIn("error", c.vps_server("unknown"))
+            self.assertEqual(thread.call_count, 2)
+
+
     def test_interruption_after_attachment_is_explained(self):
         client = provider()
 
@@ -338,6 +360,38 @@ class TestInstall(unittest.TestCase):
                 client.upload_iso.assert_not_called()
                 self.assertNotIn("installed_media", cli.fleet_state(self.f))
 
+    def test_ignition_erases_more_than_the_system_disk(self):
+        h = self.f.hosts["gate"]
+        iso = self.f.resolve_path("output/gate/gate.iso")
+        for setting in ({"luks": {"device": "/dev/sdb", "wipe_volume": True}},
+                        {"luks": [{"device": "/dev/sdb", "wipe_volume": True}, {"device": "/dev/sdc"}]},
+                        {"boot_device": {"mirror": {"devices": ["/dev/sda", "/dev/sdb"]}}}):
+            with self.subTest(setting=setting):
+                h.cfg["coreos"].update(luks=None, boot_device=None)
+                installmod.made(h, iso)
+                answer = installmod.confirmed(installmod.plan(h, self.f.resolve_path("output")))
+                h.cfg["coreos"].update(setting)
+                p = installmod.plan(h, self.f.resolve_path("output"))
+                with self.assertRaises(util.KiwiError):
+                    installmod.check(p, answer)
+                self.assertTrue(p["build"])
+                self.assertFalse(installmod.manual(h, iso))
+                self.assertIn("/dev/sdb", installmod.question(p))
+                self.assertNotIn("/dev/sdc", installmod.question(p))
+                installmod.made(h, iso)
+                self.assertIn("/dev/sdb", installmod.question(installmod.plan(h, self.f.resolve_path("output"))))
+
+    def test_next_needs_yes_or_the_machine_name(self):
+        for word in ("cancel", "", "y", "go", "yes", "gate"):
+            with self.subTest(word=word), mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=word):
+                client = provider()
+                self.fresh()
+                cli.change_state(self.f, lambda s: s.clear())
+                rc, said = run(client, "next", self.path, "gate", "--install-again")
+                self.assertEqual(rc, 0, said)
+                self.assertEqual(client.upload_iso.called, word in ("yes", "gate"))
+
+
     def test_a_nickname_must_still_mean_the_same_server(self):
         util.write_text(self.path, util.read_text(self.path).replace("server: 7", "server: west"))
         client = provider()
@@ -495,6 +549,47 @@ class TestInstall(unittest.TestCase):
             c._release_job(start.call_args.args[0])
             c.start("setup", ["sh3"])
             self.assertEqual(start.call_count, 2)
+
+    def test_the_address_and_disks_must_still_belong_to_the_server(self):
+        saved = util.read_text(self.path).replace("vpn.example.org", "192.0.2.9").replace("server: 7", "server: rented")
+        for stage in ("wrong address", "upload", "attachment"):
+            for target in ("ucore", "coreos-ram"):
+                with self.subTest(stage=stage, target=target):
+                    cli.change_state(self.f, lambda s: s.clear())
+                    util.write_text(self.path, saved.replace("ucore", target).replace("    role: master", "    role: master\n    ram: {scratch_disk: /dev/sda}"))
+                    self.fresh()
+                    client = provider()
+                    server = {"id": 7, "ipv4Addresses": [{"ip": "192.0.2.7" if stage == "wrong address" else "192.0.2.9"}]}
+                    client.find.side_effect = lambda _: server
+                    client.disks.return_value = [{"name": "one", "storageDriver": "SATA"}]
+
+                    def attach(sid, key):
+                        client.attached_iso.return_value = key
+                        server["ipv4Addresses"] = [{"ip": "192.0.2.7"}]
+
+                    if stage == "upload":
+                        client.upload_iso.side_effect = lambda *a, **kw: setattr(client.disks, "return_value", [{"name": "two", "storageDriver": "SATA"}])
+                    if stage == "attachment":
+                        client.attach_iso.side_effect = attach
+                    rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+                    self.assertEqual(rc, 1, said)
+                    self.assertEqual(client.upload_iso.called, stage != "wrong address")
+                    self.assertEqual(client.power.call_args_list, [mock.call(7, False)] if stage == "attachment" else [])
+
+    def test_an_address_the_provider_does_not_list(self):
+        """IPv6 (it names a prefix), an address of a network of one's own, and a server written by its number (a failover address)
+        do not stop an install."""
+        saved = util.read_text(self.path)
+        for address, ref, warned in (("2001:db8::9", "rented", False), ("10.0.0.9", "rented", False), ("192.0.2.9", "7", True)):
+            with self.subTest(address=address):
+                cli.change_state(self.f, lambda s: s.clear())
+                util.write_text(self.path, saved.replace("vpn.example.org", '"%s"' % address).replace("server: 7", "server: " + ref))
+                self.fresh()
+                client = provider()
+                client.find.side_effect = lambda _: {"id": 7, "ipv4Addresses": [{"ip": "192.0.2.7"}], "ipv6Addresses": [{"networkPrefix": "2001:db8:1::"}]}
+                _rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+                self.assertTrue(client.upload_iso.called, said)
+                self.assertEqual(said.count("does not list %s" % address), 1 if warned else 0, said)
 
     def test_a_change_during_upload_stops_before_power_off(self):
         client = provider()
@@ -667,6 +762,32 @@ class TestInstall(unittest.TestCase):
         self.assertNotIn("disk stays", said)
         client.upload_iso.assert_not_called()
 
+    def test_two_media_folders_share_the_render_until_the_iso_is_made(self):
+        import concurrent.futures
+        h = self.f.hosts["gate"]
+        h.target = "coreos-ram"
+        out = self.f.resolve_path("render")
+        first, other = [cli.Renderer(self.f, {}, out, None, {}, self.f.resolve_path(name)) for name in ("one", "two")]
+
+        def render(renderer, host):
+            o = cli.Outputs(out, host, renderer.media_dir)
+            util.write_text(o.ign, "first" if renderer is first else "other")
+            return o, [o.ign]
+
+        def make(tc, host, ign, iso, cache):
+            # Try a second render without waiting for the first build to let go.
+            with concurrent.futures.ThreadPoolExecutor(1) as pool, contextlib.suppress(util.LockBusy):
+                pool.submit(other.render, h).result()
+            util.write_text(iso, util.read_text(ign))
+
+        lock = util.dir_lock
+        with mock.patch.object(util, "dir_lock", lambda d, name: lock(d, name, timeout=0)), \
+                mock.patch.object(cli.Renderer, "_render", render), mock.patch.object(cli.ram_t, "iso", make):
+            o = first.build(h, self.f.dir)
+            self.assertEqual(util.read_text(o.iso), "first")
+            self.assertEqual(util.read_text(other.render(h)[0].ign), "other")
+
+
     def test_a_build_needs_this_renders_ignition(self):
         original = util.read_text(self.path)
         for target in ("coreos-ram", "ucore"):
@@ -740,6 +861,28 @@ class TestInstall(unittest.TestCase):
         self.assertNotEqual(other.attached_iso.return_value, first)
         other.delete_iso.assert_called_once_with(first)
         self.assertFalse(cli.fleet_state(self.f)["server_installs"]["netcup:7"]["pending"])
+
+    def test_a_finished_ram_image_and_its_fallback_keep_their_scratch_setting(self):
+        saved = util.read_text(self.path).replace("ucore", "coreos-ram")
+        util.write_text(self.path, saved.replace("    role: master", "    role: master\n    ram: {scratch_disk: /dev/vda}"))
+        self.fresh()
+        first = provider()
+        self.assertEqual(run(first, "vps", "install", self.path, "gate", "--yes")[0], 0)
+        old = first.attached_iso.return_value
+        util.write_text(self.path, saved)
+        client = provider()
+        client.attached_iso.return_value = old
+        rc, said = run(client, "vps", "restart", self.path, "gate")
+        self.assertEqual(rc, 1, said)
+        client.power.assert_not_called()
+        self.fresh()
+        client.attach_iso.side_effect = util.KiwiError("refused")
+        self.assertEqual(run(client, "vps", "install", self.path, "gate", "--yes")[0], 1)
+        client.power.assert_called_once_with(7, False)
+        self.assertEqual(client.attached_iso.return_value, old)
+        self.assertEqual(run(client, "vps", "restart", self.path, "gate")[0], 1)
+        client.power.assert_called_once_with(7, False)
+
 
     def test_a_pending_ram_image_cannot_erase_a_removed_scratch_disk(self):
         saved = util.read_text(self.path).replace("ucore", "coreos-ram")
@@ -1128,6 +1271,24 @@ class TestRebuild(unittest.TestCase):
         self.assertEqual(label, "Set up")
         self.assertNotIn("Make them again", str(words))
         self.assertIsNotNone(self.ns["stick_button"](self.win, "gate"))
+
+    def test_the_stick_writer_cannot_lose_the_approved_sum(self):
+        from test_flatpak import Drives
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.win.doc.path = TestInstall.network(self, folder)
+        iso = os.path.join(folder, "output", "gate", "gate.iso")
+        self.gtk.DropDown.new_from_strings.return_value.get_selected.return_value = 0
+        self.ns["ask_stick"](self.win, "gate", iso, [("/dev/sdb", "stick")], {})
+        self.adw.AlertDialog.return_value.connect.call_args.args[1](None, "go")
+        args = cli.build_parser().parse_args(self.win.spawn.call_args.args[0])
+        util.write_text(iso, "bad")
+        os.unlink(iso + ".install")
+        bus = Drives(os.path.join(folder, "stick"))
+        with mock.patch.object(cli.stickmod, "Bus", return_value=bus), mock.patch.object(cli.stickmod, "usb_sticks", return_value=[]):
+            with self.assertRaises(util.KiwiError):
+                cli.cmd_stick(args)
+        self.assertEqual((bus.unmounted, bus.opened), ([], []))
+
 
     def test_only_writing_the_stick_checks_the_bytes(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())

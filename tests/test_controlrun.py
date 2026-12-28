@@ -72,6 +72,14 @@ class TestControlRun(unittest.TestCase):
         with mock.patch.object(cs.time, "monotonic", side_effect=range(0, 100000, 100)), self.assertRaises(KiwiError):
             self.run_with([(401, {})] * 10)
 
+    def test_install_needs_yes_or_the_machine_name(self):
+        install = {"confirm": "Install papaya?", "job": {"action": "setup", "confirmed": "same"}}
+        for word in ("cancel", "", "y", "papaya"):
+            with self.subTest(word=word), mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=word):
+                ok, _, page = self.run_with([(200, {"steps": [{"actions": [install]}]}), (200, {"state": "ok", "text": "", "offset": 0})], "setup")
+                self.assertEqual((ok, page.jobs), (word == "papaya", int(word == "papaya")))
+
+
     def test_setup_on_the_control_node_keeps_its_question(self):
         # A plain setup can be the first install. It must not turn into Install again.
         install = {"confirm": "Install papaya on server 7?", "job": {"action": "setup", "again": True, "confirmed": "same"}}

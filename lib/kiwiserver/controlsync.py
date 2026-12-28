@@ -1930,8 +1930,10 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
                         util.say(question)
                     elif not sys.stdin.isatty():
                         raise KiwiError(question + " Run this in a terminal or with --yes.")
-                    elif input(question + " [y/N] ").strip().lower() not in ("yes", "y"):
-                        return False
+                    else:
+                        from . import install
+                        if not install.ask(question, hosts[0]):
+                            return False
                     job["confirmed"] = answer
     status, out = api.call("POST", "/api/jobs", job)
     if status in (404, 405):

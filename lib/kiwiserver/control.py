@@ -8011,8 +8011,9 @@ class Control:
         for ext in (".iso", ".img", ".img.xz"):
             path = os.path.join(self.media_dir(), name, name + ext)
             thin.drop(path)
-            if ext in (".img", ".img.xz") and os.path.isfile(path + ".sha256"):
-                os.unlink(path + ".sha256")
+            for end in (".id", ".install", ".bare", ".renewal") if ext == ".iso" else (".sha256",):
+                if os.path.isfile(path + end):
+                    os.unlink(path + end)
 
     # what each kind of install media is, by the file's ending: an ISO, or a board's disk image
     MEDIA_KINDS = ((".iso", "iso"), (".img.xz", "img.xz"), (".img", "img"))
@@ -8275,9 +8276,14 @@ class Control:
         kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
         mark = os.stat(self.fleet_path).st_mtime_ns
         with self._vps_lock:
+            # A person can leave the page before it comes back for the answer.
+            now = self.clock()
+            self._vps_looks = {n: look for n, look in self._vps_looks.items() if look["mark"] == mark and now <= look["until"]}
+            if name not in fleet.hosts:
+                return {"error": "No such machine."}
             look = self._vps_looks.get(name)
-            if not look or look["mark"] != mark or self.clock() > look["until"]:
-                look = self._vps_looks[name] = {"mark": mark, "until": self.clock() + 90}
+            if not look:
+                look = self._vps_looks[name] = {"mark": mark, "until": now + 90}
 
                 def work():
                     try:

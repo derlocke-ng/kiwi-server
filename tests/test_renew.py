@@ -41,8 +41,10 @@ class World:
         self.refused = set()                                    # images the provider does not attach
         self.state, self.kept = {}, []
         self.containers = b""
-        self.fleet = types.SimpleNamespace(path=os.path.join(tmp, "fleet.yaml"), resolve_path=lambda p: os.path.join(tmp, p))
-        self.host = types.SimpleNamespace(name="trifle")
+        path = os.path.join(tmp, "trifle.yaml")
+        util.write_text(path, "hosts:\n  trifle: {target: coreos-ram, vps: {server: 7}}\n")
+        self.fleet = cli.config.Fleet.load(path)
+        self.host = self.fleet.hosts["trifle"]
 
     def op(self, what):
         """One thing that is done; the cut comes right before it, or right after."""
@@ -60,7 +62,7 @@ class World:
         if self.away:
             raise KiwiError("netcup is not reachable: no route")
 
-    def upload_iso(self, key, media, say=None):
+    def upload_iso(self, key, media, say=None, sha256=None):
         self._there()
         self.op("upload " + key)
         self.store[key] = NEW
@@ -149,10 +151,17 @@ class World:
         r.said = said
         return r
 
+    def media(self):
+        path = self.fleet.resolve_path(self.host.name + ".iso")
+        util.write_text(path, "RAM")
+        util.write_text(path + ".bare", "bare")
+        cli.installmod.made(self.host, path)
+        return path
+
     def begin(self, key="new.iso"):
         r = self.renewal()
         with mock.patch.object(thin, "size", lambda p: 1 << 30):
-            r.begin(7, "/media/trifle.iso", key, NEW, OLD)
+            r.begin(7, self.media(), key, NEW, OLD)
         return r
 
     def done(self):
@@ -239,7 +248,8 @@ class TestTheChange(Base):
         """The record before Kiwi noted the attachment. The old image was still attached but missing from the storage list."""
         w, key = self.w, "kiwi-trifle-1798123457.iso"
         w.store, w.power_on, w.role = {key: NEW}, False, False
-        w.state = {renew.KEY: {"trifle": {"phase": "switch", "server": 7, "new": key, "old": "", "version": NEW, "had": OLD,
+        image = dict(cli.installmod.built(w.media()), key=key, ref="7")
+        w.state = {renew.KEY: {"trifle": {"phase": "switch", "server": 7, "new": key, "old": "", "version": NEW, "had": OLD, "image": image,
                                            "drop": [], "tries": 0, "since": 1000, "before": [], "down": True, "at": 1000, "by": renew.me(w.fleet)}}}
         w.other_gone = "gate is down"
         self.assertEqual(w.renewal().through(), "done")
@@ -593,13 +603,47 @@ class TestTheChange(Base):
         self.assertTrue(r.step())
         self.settled(w, NEW)
 
+    def test_the_ram_image_is_checked_after_the_health_check_and_during_upload(self):
+        w = self.w
+        r, media = w.renewal(), w.media()
+        r.well = lambda: util.write_text(media, "disk installer") or []
+        with self.assertRaises(KiwiError):
+            r.begin(7, media, "new.iso", NEW, OLD)
+        self.assertEqual(w.done(), [])
+        with mock.patch.object(w, "upload_iso", wraps=w.upload_iso) as upload:
+            w.begin()
+            self.assertEqual(upload.call_args.kwargs["sha256"], util.sha256_file(media))
+
+    def test_an_update_checks_what_the_provider_attached(self):
+        r = self.w.begin()
+        r.client.attach_iso = mock.Mock()
+        with self.assertRaises(KiwiError):
+            r.step()
+        self.assertNotIn("on", self.w.done())
+
+    def only_image_left(self, w):
+        image = cli.installmod.built(w.fleet.resolve_path("trifle.iso"))
+        self.assertEqual(w.state, {"server_installs": {"netcup:7": dict(image, key=w.attached, ref="7", pending=False, media=image["id"])}})
+
+    def test_a_restart_after_an_update_checks_the_new_images_scratch_disk(self):
+        w = self.w
+        original = util.read_text(w.fleet.path)
+        util.write_text(w.fleet.path, original.replace("target:", "ram: {scratch_disk: /dev/vda}, target:"))
+        w.host = cli.config.Fleet.load(w.fleet.path).hosts["trifle"]
+        w.state["server_installs"] = {"netcup:7": dict(cli.installmod.disks(w.host), key=TRIFLE, media="first", pending=False, ref="7")}
+        self.assertEqual(w.begin().through(), "done")
+        cli.statemod._write(w.fleet.dir, w.state)
+        util.write_text(w.fleet.path, original)
+        with self.assertRaises(KiwiError):
+            cli.installmod.check_attached(w.fleet, w, 7, restart=True)
+
     def test_a_newer_image(self):
         w = self.w
         self.assertEqual(w.begin().through(), "done")
         self.assertEqual(w.done(), ["upload new.iso", "reboot", "off", "attach new.iso", "on", "role", "delete " + TRIFLE])
         self.settled(w, NEW)
         self.assertEqual(w.kept, [True, True])          # what it holds in RAM: after the upload, and right before it goes
-        self.assertEqual(w.state, {})
+        self.only_image_left(w)
 
     def test_an_image_that_does_not_start(self):
         w = self.w
@@ -619,7 +663,7 @@ class TestTheChange(Base):
         w.starts[NEW] = True
         self.assertEqual(w.begin("again.iso").through(), "done")
         self.settled(w, NEW)
-        self.assertEqual(w.state, {})
+        self.only_image_left(w)
 
     def test_an_image_on_which_it_is_not_well(self):
         w = self.w
@@ -647,7 +691,7 @@ class TestTheChange(Base):
         self.assertEqual(r.through(), "done")
         self.assertIn("the OS image before cannot be started", " ".join(r.said))
         self.settled(w, NEW)
-        self.assertEqual(w.state, {})
+        self.only_image_left(w)
 
     def test_not_well_on_the_new_one_and_the_one_before_is_gone(self):
         w = self.w
@@ -996,7 +1040,7 @@ class TestTheChange(Base):
         w = self.w
         real = w.upload_iso
 
-        def lost(key, media, say=None):
+        def lost(key, media, say=None, sha256=None):
             real(key, media)
             raise KiwiError("netcup is not reachable: timed out")
         w.upload_iso = lost
@@ -1031,7 +1075,7 @@ class TestItsStorage(Base):
     def test_a_refused_upload_never_deletes_the_image_that_got_there_first(self):
         w = self.w
 
-        def refused(key, media, say=None):
+        def refused(key, media, say=None, sha256=None):
             w.store[key] = "mine"
             raise KiwiError("netcup POST: 409 already exists")
         w.upload_iso = refused
@@ -1114,7 +1158,7 @@ class TestItsStorage(Base):
         w = self.w
         up = w.upload_iso
 
-        def slow(key, media, say=None):
+        def slow(key, media, say=None, sha256=None):
             up(key, media)
             w.state[renew.KEY]["trifle"].update(new="theirs.iso", by="another")
         w.upload_iso = slow
@@ -1145,12 +1189,12 @@ class TestACutAnywhere(Base):
                     with self.subTest(starts=starts, step=n, when=when, log=w.log[-3:]):
                         if w.power_on and w.renewal().rec().get("stopping"):
                             # A cut just before sending looks exactly like a cut just after acceptance. Only seeing it off
-                            # can settle that. No second request even if it stays on for the whole wait.
+                            # can settle that, or that nothing came of it for STOPPING seconds. No second request before.
                             before = w.done()
-                            self.assertRaises(KiwiError, w.renewal().through)
+                            self.assertRaises(KiwiError, w.renewal().step)
                             self.assertEqual(w.done(), before)
                             self.assertTrue(w.renewal().rec()["off"])
-                            w.power(7, False)
+                            w.now += renew.STOPPING
                         for _ in range(200):            # the look every minute, a new process each time
                             if w.renewal().step():
                                 break
@@ -1321,7 +1365,7 @@ class TestUpdateNetwork(tk.Base):
                       mock.patch.object(osimage, "latest", lambda stream: self.newest),
                       mock.patch.object(iso, "fcos_base_iso", lambda tc, stream, cache: "/c/fedora-coreos-%s-live-iso.x86_64.iso" % NEW),
                       mock.patch.object(iso, "room_for", lambda *a, **k: None), mock.patch.object(renew, "room", lambda *a, **k: None),
-                      mock.patch.object(cli.Renderer, "build", build), mock.patch.object(cli, "_image_store", lambda fleet, h: self.client()),
+                      mock.patch.object(cli.Renderer, "_build", build), mock.patch.object(cli, "_image_store", lambda fleet, h: self.client()),
                       mock.patch.object(renew, "Renewal", functools.partial(renew.Renewal, run=run, clock=lambda: self.now[0], sleep=nap)),
                       contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
                 st.enter_context(p)
@@ -1575,7 +1619,7 @@ class TestUpdateNetwork(tk.Base):
         tk.write(media, "left")             # a run that was ended while it made them, and then a person makes some
         tk.write(media + ".renewal", "left")
         self.assertEqual(self.run_cli("build", self.f.path, "gate")[0], 0)
-        self.assertEqual(sorted(f for f in os.listdir(folder) if ".iso" in f), ["gate.iso", "gate.iso.bare"])
+        self.assertEqual(sorted(f for f in os.listdir(folder) if ".iso" in f), ["gate.iso", "gate.iso.bare", "gate.iso.id", "gate.iso.install"])
         tk.write(media, "a person made these")
         self.w["gate"].store, self.w["gate"].attached, self.w["gate"].runs, self.newest = {"o-gate.iso": OLD}, "o-gate.iso", OLD, NEW
         self.assertEqual(self.update("gate")[0], 0)
@@ -1612,6 +1656,7 @@ class TestUpdateNetwork(tk.Base):
         w.store, w.attached, w.runs, w.power_on = {GATE: OLD, "new-gate.iso": NEW}, GATE, OLD, False
         cli.change_state(self.f, lambda st: st.setdefault(renew.KEY, {}).update(gate={
             "phase": "switch", "server": 7, "new": "new-gate.iso", "uploaded": "new-gate.iso", "old": GATE, "attached": w.attached, "version": NEW, "had": OLD, "drop": [],
+            "image": dict(cli.installmod.disks(self.f.hosts["gate"]), id="new", key="new-gate.iso", ref="7"),
             "tries": 0, "since": int(self.now[0]), "at": int(self.now[0]), "by": renew.me(self.f)}))
 
     def test_a_return_at_the_provider_stands_until_update(self):
@@ -1807,7 +1852,7 @@ class TestUpdateNetwork(tk.Base):
                 setattr(r.client, name, functools.partial(provider, method))
             try:
                 with mock.patch.object(thin, "size", return_value=1 << 30):
-                    r.begin(7, "/media/gate.iso", key, NEW, OLD)
+                    r.begin(7, w.media(), key, NEW, OLD)
                 if end == "back":
                     w.sick = ["ring:7500"]
                 r.through(every=30)

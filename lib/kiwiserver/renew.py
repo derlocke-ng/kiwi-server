@@ -26,7 +26,7 @@ import re
 import socket
 import time
 
-from . import facts, osimage, remote, thin, util
+from . import facts, install, osimage, remote, thin, util
 from .util import KiwiError
 
 KEY = "os_image"                # in the fleet's state: {machine: how far its new image is}
@@ -223,12 +223,15 @@ class Renewal:
         self.change(do)
 
     # -- while it runs --
-    def begin(self, server, media, key, version, had, update=True):
+    def begin(self, server, iso, key, version, had, update=True):
         """The new image into the provider's storage, what the machine holds in RAM into the network's data; then `step`.
         Until the end of this the machine runs as before, and whatever fails here leaves nothing behind."""
         rec = self.rec()
         if rec.get("off"):
             raise NotNow("the server must be switched back on before another OS image can be uploaded")
+        image = install.manual(self.host, iso)
+        if not image or image["target"] != "coreos-ram" or not image["bare"]:
+            raise KiwiError(install.MAKE_AGAIN)
         if rec and not self.clean(rec.get("drop") or [], force=True):
             raise KiwiError("an OS image of %s from before is still in the provider's storage, with its SSH host key, and cannot be "
                             "deleted now: no new one is uploaded. Nothing was changed" % self.host.name)
@@ -252,16 +255,20 @@ class Renewal:
             raise KiwiError("%s is not well now (%s): apply it first. Nothing was changed" % (self.host.name, ", ".join(before)))
         if before:
             self.say("not well before the new OS image, and not counted against it: %s" % ", ".join(before))
+        # A rebuild can replace both the file and its record while we ask the running machine how it is.
+        media = thin.find(iso)
+        if not media or install.digest(media) != image["sha256"]:
+            raise KiwiError(install.MAKE_AGAIN)
         # A name chosen for the upload is no receipt. The provider can still refuse it because somebody else got there first.
         until = os.environ.get("KIWI_UNTIL") or ""      # (kept with it: also for whoever goes on with it later)
         self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()),
-                  attached=attached, before=[careful.which(x) for x in before],
+                  attached=attached, before=[careful.which(x) for x in before], image=dict(image, key=key, ref=install.reference(self.host)),
                   **({"until": int(until)} if own and until.isdigit() else {}))
         made = True             # (its name is a random one: whatever is there under it came from here, also when the reply was lost)
         try:
             self.say("uploading its new OS image %s (%d MB); it runs meanwhile" % (version, thin.size(media) >> 20))
             try:
-                self.client.upload_iso(key, media, say=self.say)
+                self.client.upload_iso(key, media, say=self.say, sha256=image["sha256"])
             except KiwiError as e:
                 made = not re.match(r"netcup POST\b.*?: 4[0-9][0-9] ", str(e))      # refused: one of that name is somebody else's
                 raise
@@ -430,7 +437,15 @@ class Renewal:
                 self._changed(sid)
             self.note(attached=attached, last=key)
             self.client.attach_iso(sid, key)
+        # (no Stuck here: after some tries it goes back to the image before, instead of staying off)
+        if self.client.attached_iso(sid) != key:
+            raise KiwiError("Check the OS image attached to server %s before starting it." % sid)
+        if self.rec().get("attached") != key:
             self.note(attached=key)
+        if key == rec["new"]:
+            if (rec.get("image") or {}).get("key") != key:
+                raise KiwiError("Check the new OS image of %s before starting it." % self.host.name)
+            install.check_ram(self.fleet, rec["image"])
         return self._power_on(sid)
 
     def _look(self, rec):
@@ -522,6 +537,15 @@ class Renewal:
                                "why": str(rec.get("why") or "")[:160]}
             else:
                 marks.pop(name, None)
+                # A restart after cleanup must still check the scratch disk of the image that actually boots.
+                # Keep the original install and its key together, also when a sync follows the update.
+                server = "netcup:%s" % rec["server"]
+                installs = state.setdefault("server_installs", {})
+                image = dict(rec["image"], media=rec["image"]["id"], pending=False)
+                if server in installs:
+                    installs[server]["updated"] = image
+                else:
+                    installs[server] = image
             if not marks:
                 state.pop(FAILED, None)
         self.change(do)

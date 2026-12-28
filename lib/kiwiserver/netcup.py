@@ -363,14 +363,15 @@ def _check_attached(client, sid, key):
         raise KiwiError("Server %s no longer has %s attached. Check its install media at netcup before starting it." % (sid, key))
 
 
-def _boot(client, server, iso_path, key, say, check, sha256, live=False, previous=None):
+def _boot(client, server, iso_path, key, say, check, sha256, check_provider, live=False, previous=None):
     sid = server["id"]
     order = (server.get("serverLiveInfo") or {}).get("bootorder") or ["HDD", "CDROM", "NETWORK"]
     say("uploading %s (%d MB)" % (thin.name_of(iso_path), thin.size(iso_path) >> 20))
     client.upload_iso(key, iso_path, sha256=sha256)
-    check()
     old = client.attached_iso(sid)
     state = client.state(sid)
+    check_provider()
+    check()
     if state != "SHUTOFF":
         say("powering off")
         client.power(sid, False)
@@ -378,6 +379,7 @@ def _boot(client, server, iso_path, key, say, check, sha256, live=False, previou
         client.attach_iso(sid, key)
         if not live:
             say("booting the installer")
+        check_provider()
         _check_attached(client, sid, key)
         check()         # a sync can arrive even while netcup answers the last question
     except (KiwiError, OSError, KeyboardInterrupt):
@@ -392,6 +394,8 @@ def _boot(client, server, iso_path, key, say, check, sha256, live=False, previou
             if old and not attached:
                 client.attach_iso(sid, old)
             client.boot_order(sid, order)
+            if state == "RUNNING":
+                check_provider(old)
             _check_attached(client, sid, old)
             if state == "RUNNING":
                 client.power(sid, True)
@@ -403,10 +407,10 @@ def _boot(client, server, iso_path, key, say, check, sha256, live=False, previou
     return order, old
 
 
-def boot_live(client, server, iso_path, key, say, check, sha256, previous):
+def boot_live(client, server, iso_path, key, say, check, sha256, previous, check_provider=lambda restore=None: None):
     """A RAM master: its image stays attached and is what it boots, every time. A new image
     replaces the one attached before. Remove only an image we put there. It could be a person's own rescue ISO."""
-    _order, old = _boot(client, server, iso_path, key, say, check, sha256, live=True, previous=previous)
+    _order, old = _boot(client, server, iso_path, key, say, check, sha256, check_provider, live=True, previous=previous)
     say("booting the OS image from RAM")
     if old and old == previous and old != key:
         try:
@@ -415,12 +419,12 @@ def boot_live(client, server, iso_path, key, say, check, sha256, previous):
             say("the OS image before (%s) stays in netcup's storage: %s" % (old, e))
 
 
-def install(client, server, iso_path, key, say, check=lambda: None, sha256=None):
+def install(client, server, iso_path, key, say, check=lambda: None, sha256=None, check_provider=lambda restore=None: None):
     """Upload, attach, boot from it, wait for the installer's power-off, detach,
     the disk first in the boot order again, the ISO out of netcup's store, power on.
     The caller has recorded the install already: even a lost answer to attach can leave a bootable installer."""
     sid = server["id"]
-    order, _old = _boot(client, server, iso_path, key, say, check, sha256)
+    order, _old = _boot(client, server, iso_path, key, say, check, sha256, check_provider)
     started, ran = time.time(), False
     while time.time() - started < INSTALL_TIMEOUT:
         time.sleep(POLL_SECONDS)

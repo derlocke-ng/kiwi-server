@@ -1314,8 +1314,14 @@ class Renderer:
                 return
             raise KiwiError("rendered docker-compose.yml is invalid:\n  %s" % err.replace("\n", "\n  "))
 
+    @contextlib.contextmanager
+    def _building(self, host):
+        # An open secret store puts Ignition in one folder even when the ISOs go to different folders.
+        with util.dir_lock(self.media_dir, ".build-" + host.name), util.dir_lock(self.out_dir, ".build-" + host.name):
+            yield
+
     def render(self, host):
-        with util.dir_lock(self.media_dir, ".build-" + host.name):
+        with self._building(host):
             return self._render(host)
 
     def _render(self, host):
@@ -1407,7 +1413,7 @@ class Renderer:
         if host.target == "armbian":
             return Renderer._build(self, host, cache_dir)
         # A render into the same files between Ignition and the ISO would give the image another build's disks.
-        with util.dir_lock(self.media_dir, ".build-" + host.name):
+        with self._building(host):
             o = self._build(host, cache_dir)
             installmod.made(host, o.iso)
             return o
@@ -2899,7 +2905,7 @@ def cmd_next(args):
             raise KiwiError("%s Run this in a terminal or with --yes." % question)
         if args.yes:
             util.say(question)
-        if go(question):
+        if args.yes or installmod.ask(question, h.name):
             installmod.check(current(), installmod.confirmed(plan))
             if plan["build"] and not built:
                 util.say("%s needs new install media. Making them now." % h.name)
@@ -4347,7 +4353,7 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
                 return False
             if not kept:
                 util.write_text(base + ".renewal", "made for a change of its OS image\n", 0o600)
-            renewal.begin(server["id"], thin.find(r.build(h, cache).iso), _iso_key(h), version, had, update=r.updating)
+            renewal.begin(server["id"], r.build(h, cache).iso, _iso_key(h), version, had, update=r.updating)
         except (KiwiError, OSError) as e:
             raise renewmod.NotNow("its OS image stays as it is: %s" % (str(e).splitlines() or ["?"])[-1])
         finally:
@@ -4403,6 +4409,9 @@ def _bare_iso(fleet, h, plan):
                           "Make its install media again, without the role in them" % h.name)
 
 
+OWN_NETWORKS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")]
+
+
 def vps_install(args, fleet, client, server):
     h = fleet.hosts.get(args.target)
     if h is None:
@@ -4420,11 +4429,37 @@ def vps_install(args, fleet, client, server):
         raise KiwiError("%s has %d MiB of memory, and encrypting a CoreOS root copies the whole root into memory at the first boot: "
                         "it runs out and stops in emergency mode, with nothing to see from here. Give it about 4 GiB, or target: debian"
                         % (h.name, memory))
-    disks = [] if ram else client.disks(sid)
-    want = netcup.device_for(disks[0]) if disks else None
+    disks = client.disks(sid) if not ram or p["scratch"] else None
+    want = netcup.device_for(disks[0]) if disks and not ram else None
     if want and h.cfg.get("disk") not in (want, "auto"):
         raise KiwiError("%s: disk: says %s, but the server's disk is %s (%s): set disk: %s and build again"
                         % (h.name, h.cfg.get("disk"), want, disks[0].get("storageDriver"), want))
+
+    told = []
+
+    def check_server(current):
+        if netcup.untouchable(current):
+            raise KiwiError("%s is listed in KIWI_NEVER: nothing is changed there" % label)
+        if current["id"] != sid:
+            raise KiwiError("%s now names netcup server %s. Check the install again." % (p["ref"], current["id"]))
+        # A VPN host name can be set up later. A written public IPv4 address must already be the server's. For IPv6 the
+        # provider names a prefix, and an address of a network of one's own is not in its list.
+        try:
+            address = ipaddress.ip_address(p["address"])
+        except ValueError:
+            return
+        if address.version != 4 or any(address in n for n in OWN_NETWORKS):
+            return
+        if str(address) not in [a["ip"] for a in current.get("ipv4Addresses") or []]:
+            said = "The hosting provider does not list %s for server %s. Check the address." % (address, sid)
+            if not p["ref"].isdecimal():
+                raise KiwiError(said)
+            if said not in told:        # (the number was written by hand: it may be a failover address)
+                told.append(said)
+                util.warn(said)
+
+    label = server.get("nickname") or server.get("name") or str(sid)
+    check_server(server)
     iso = os.path.join(folder, h.name, h.name + ".iso")
     media = thin.find(iso)
     if not media:
@@ -4443,7 +4478,6 @@ def vps_install(args, fleet, client, server):
                 installmod.check_attached(fleet, client, sid)
             raise KiwiError((installmod.previous(p) + " " + why + " " + util.do("Make its install media again, then install.",
                             "Build it again, then install: kiwi-server build %s %s" % (typed_path(fleet.path), h.name))).strip())
-    label = server.get("nickname") or server.get("name") or str(sid)
     question = installmod.question(p)
     if args.dry_run:
         util.say("%s: %s Nothing done" % (label, question))
@@ -4464,11 +4498,17 @@ def vps_install(args, fleet, client, server):
         digest = installmod.digest(media)
         if digest != p["image"]["sha256"]:
             raise KiwiError("The install media changed. Make them again and check the install.")
-        current = vps_server(client, config.Fleet.load(fleet.path), h.name, args.server)
-        if netcup.untouchable(current):
-            raise KiwiError("%s is listed in KIWI_NEVER: nothing is changed there" % label)
-        if not ram and client.disks(sid) != disks:
-            raise KiwiError("The disks of server %s changed. Check them and ask again." % sid)
+
+        def check_provider(restore=None):
+            current = vps_server(client, config.Fleet.load(fleet.path), h.name, args.server)
+            check_server(current)
+            if disks is not None and client.disks(sid) != disks:
+                raise KiwiError("The disks of server %s changed. Check them and ask again." % sid)
+            if restore:
+                installmod.check_ram(fleet, previous)
+            return current
+
+        current = check_provider()
         over = old["key"] if ram and old and old["target"] == "coreos-ram" and old["pending"] else ""
         if not over:                    # (a RAM image whose start was not confirmed is what the server runs: no installer to wait for)
             installmod.check_attached(fleet, client, sid)
@@ -4483,6 +4523,12 @@ def vps_install(args, fleet, client, server):
         if old and (not old["pending"] or old.get("finished")):
             # A failed upload must not make the last installer new again, or forget which RAM image was ours.
             started["finished"] = old["finished"] if old["pending"] else {"media": old["media"], "key": old["key"]}
+        # Keep the disk settings of the RAM image still in the drive, even after a start whose reply was lost.
+        previous = None
+        if old and (old["target"] == "coreos-ram" or old.get("fallback") or old.get("updated")):
+            previous = installmod.ram_image(old, client.attached_iso(sid))
+            if previous:
+                started["fallback"] = {k: v for k, v in previous.items() if k not in ("finished", "fallback", "updated", "tried")}
         expected = dict(p["before"], server=started, installed=p["before"]["installed"] if ram else mid)
 
         def check_record(state, before):
@@ -4506,6 +4552,7 @@ def vps_install(args, fleet, client, server):
             done = state["server_installs"]["netcup:%s" % sid]
             done["pending"] = False
             done.pop("finished", None)
+            done.pop("fallback", None)
             done.pop("replaces", None)
             done.pop("tried", None)
 
@@ -4515,10 +4562,9 @@ def vps_install(args, fleet, client, server):
             raise KiwiError("Could not record the installation of %s (%s). The installer did not start." % (h.name, e)) from e
         say = lambda m: util.say("%s: %s" % (h.name, m))    # noqa: E731
         if ram:
-            netcup.boot_live(client, current, media, key, say, check_start, digest,
-                             over if over and client.attached_iso(sid) == over else (started.get("finished") or {}).get("key"))
+            netcup.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
         else:
-            netcup.install(client, current, media, key, say, check_start, digest)
+            netcup.install(client, current, media, key, say, check_start, digest, check_provider)
         try:
             statemod.change(fleet.dir, finish, strict=True)
         except OSError as e:
@@ -15098,19 +15144,20 @@ def cmd_stick(args):
     # the drive asked about is the drive written: another stick under that name later is refused (stick.pin)
     bus = stickmod.Bus()
     objects = bus.objects()
-    stickmod.check(objects, args.device, os.path.getsize(args.file))
-    drive, _stable, shown = stickmod.pin(objects, args.device)
-    what = dict(sticks or ()).get(shown, "")
-    if not args.erase:
-        fixed = stickmod.not_removable(objects, args.device)
-        if fixed:
-            util.say("%s is not removable: %s" % (shown, fixed))
-        if input("Write %s to %s%s? EVERYTHING ON IT IS ERASED. [y/N]: " % (
-                os.path.basename(args.file), shown, " (%s)" % what if what else "")).strip().lower() not in ("y", "yes"):
-            util.say("nothing written")
-            return
-    written = stickmod.write(args.file, args.device, bus=bus, drive=drive,
-                             progress=lambda done, total: util.say("%d %% written" % (done * 100 // total)))
+    with stickmod._source(args.file, args.sha256) as src:
+        stickmod.check(objects, args.device, os.fstat(src.fileno()).st_size)
+        drive, _stable, shown = stickmod.pin(objects, args.device)
+        what = dict(sticks or ()).get(shown, "")
+        if not args.erase:
+            fixed = stickmod.not_removable(objects, args.device)
+            if fixed:
+                util.say("%s is not removable: %s" % (shown, fixed))
+            if input("Write %s to %s%s? EVERYTHING ON IT IS ERASED. [y/N]: " % (
+                    os.path.basename(args.file), shown, " (%s)" % what if what else "")).strip().lower() not in ("y", "yes"):
+                util.say("nothing written")
+                return
+        written = stickmod.write_open(src, args.device, bus=bus, drive=drive,
+                                      progress=lambda done, total: util.say("%d %% written" % (done * 100 // total)))
     util.say("%s is on %s (%d MB): take the stick out and start the machine from it" % (
         os.path.basename(args.file), shown, written // 10 ** 6))
 
@@ -16552,6 +16599,7 @@ def build_parser():
     s = sub("stick", cmd_stick); s.add_argument("file", help="the install media: an .iso or .img file")
     s.add_argument("device", nargs="?", help="the USB stick, as /dev/sdX (without: the sticks plugged in now)")
     s.add_argument("--erase", action="store_true", help="write without asking first: everything on the stick is erased")
+    s.add_argument("--sha256", help="the expected SHA-256 of the install media")
     sub("doctor", cmd_doctor)
     sub("version", cmd_version)
     s = sub("helper", cmd_agent, aliases=["agent"])

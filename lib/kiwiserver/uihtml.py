@@ -475,10 +475,11 @@ def table(p, ctx):
                 "" if r["tick"] and (desks if r.get("desk") else many) else " disabled"))
             who = '<span class="c-name"><span class="n1"><a class="heading" href="%s">%s</a>%s</span><span class="caption dim">%s</span></span>' % (
                 esc(a.get("href") or "#"), esc(r["name"]), ('<span class="caption dim">%s</span>' % esc(" · ".join(r["tags"]))) if r["tags"] else "",
-                esc(r["sub"]) + _why(r.get("why"), ctx))
+                esc(r["sub"]))
             words, level, tip = r["state"]
             cells = ['<label class="c-tick">%s</label>' % tick, who,
-                     '<span class="c-state"><span class="ks-pill %s"%s>%s</span></span>' % (esc(level), (' title="%s"' % esc(tip)) if tip else "", esc(words))]
+                     '<span class="c-state"><span class="ks-pill %s"%s>%s</span>%s</span>' % (
+                         esc(level), (' title="%s"' % esc(tip)) if tip else "", esc(words), _why(r.get("why"), ctx))]
             if r.get("desk"):
                 cells += ['<span class="c-parts caption"%s>%s</span>' % ((' title="%s"' % esc(r["system"][1])) if r["system"][1] else "", esc(r["system"][0])),
                           '<span class="c-use"></span>', '<span class="c-backup"></span>', '<span class="c-applied"></span>']
@@ -514,12 +515,12 @@ def table(p, ctx):
 
 
 def _why(why, ctx):
-    """Why Power on cannot wake a machine that is away, after its kind under its name; it leads to where that is set."""
+    """Why Power on cannot wake a machine that is away, under its state; it leads to where that is set."""
     if not why:
         return ""
     to = (ctx.act(why["go"], why["line"]) or {}).get("href") if why["go"] else ""
-    return ' · ' + ('<a class="said warn-t" href="%s" title="%s">%s</a>' % (esc(to), esc(why["line"]), esc(why["line"])) if to else
-                    '<span class="warn-t" title="%s">%s</span>' % (esc(why["line"]), esc(why["line"])))
+    return ('<a class="said caption warn-t" href="%s" title="%s">%s</a>' % (esc(to), esc(why["line"]), esc(why["line"])) if to else
+            '<span class="caption warn-t" title="%s">%s</span>' % (esc(why["line"]), esc(why["line"])))
 
 
 def grid(p, ctx):
@@ -1101,12 +1102,12 @@ background:var(--adw-bg);border-top:1px solid var(--adw-shade)}
 .adw-mbar button:disabled{opacity:.5;cursor:default}.adw-mbar [hidden]{display:none!important}.adw-mbar .pop>span{display:block}
 .adw-alert-l{text-align:left;margin:10px 0 0;overflow-wrap:anywhere;max-height:30vh;overflow:auto}.adw-alert-l[hidden]{display:none}.adw-alert-l>div{padding:3px 0}.adw-alert-l a{color:inherit}
 .adw-mt{gap:24px;margin:-14px 0 0}.adw-site>summary{gap:8px}.adw-site>.boxed-list{margin-top:8px}
-.adw-tr{display:grid;grid-template-columns:28px minmax(0,1fr) 112px 274px 96px 72px 72px;column-gap:14px;align-items:center;padding:7px 12px;min-height:41px}
+.adw-tr{display:grid;grid-template-columns:28px minmax(0,1fr) 122px 274px 96px 72px 72px;column-gap:14px;align-items:center;padding:7px 12px;min-height:41px}
 .adw-tr.adw-thead{min-height:30px}
 .adw-tr[data-go]{cursor:pointer}.adw-tr[data-go]:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
 .boxed-list>.adw-tr+.adw-tr{border-top:1px solid var(--adw-shade)}
 .adw-thead>span{font-size:.7em;font-weight:700;opacity:.55;letter-spacing:.04em}.adw-thead>.c-tick{opacity:1}
-.c-name{display:flex;flex-direction:column;gap:1px;min-width:0}.c-name .n1{display:flex;align-items:baseline;gap:8px;min-width:0}
+.c-name{display:flex;flex-direction:column;gap:1px;min-width:0}.c-state{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.c-name .n1{display:flex;align-items:baseline;gap:8px;min-width:0}
 .c-name a.heading{color:inherit;text-decoration:none}.c-name .caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .c-parts{display:flex;gap:4px;overflow:hidden;white-space:nowrap}a.c-parts{color:inherit;text-decoration:none;border-radius:6px}a.c-parts:hover .ks-part{background:color-mix(in srgb,var(--adw-fg) 14%,transparent)}
 .ks-mh{display:inline-block;width:30px;text-align:center;letter-spacing:0}.c-load{display:none}.c-parts>.ks-part:not(.more){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:clip}.c-use{display:flex;gap:3px}
@@ -1115,8 +1116,8 @@ background:var(--adw-bg);border-top:1px solid var(--adw-shade)}
 .ks-meter{display:inline-block;width:30px;height:8px;border-radius:99px;background:color-mix(in srgb,currentColor 15%,transparent);overflow:hidden}
 .ks-meter>span{display:block;height:100%;border-radius:99px;background:var(--adw-accent-bg)}.ks-meter>.warn{background:var(--adw-warning-bg)}.ks-meter>.bad{background:var(--adw-error-bg)}
 .c-tick input{margin:0 0 0 6px;width:18px;height:18px}details.adw-fold{margin:0}.ok-t{color:var(--adw-success)}.warn-t,.caption.warning{color:var(--adw-warning)}.bad-t,.caption.error{color:var(--adw-error)}
-@media (max-width:1150px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 96px 72px}.hide-medium-parts .c-parts,.hide-medium-applied .c-applied{display:none}}
-@media (max-width:760px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 72px}.hide-narrow-use .c-use{display:none}}
+@media (max-width:1150px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 122px 96px 72px}.hide-medium-parts .c-parts,.hide-medium-applied .c-applied{display:none}}
+@media (max-width:760px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 122px 72px}.hide-narrow-use .c-use{display:none}}
 .adw-grid .adw-mline{gap:8px}.adw-fill{flex:1}.adw-grid .adw-tr{min-height:41px}.c-menu{display:flex;justify-content:flex-end}
 .adw-tr .mono{font-family:monospace;font-size:.82em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .adw-grid .adw-tr>span:not(.c-name){min-width:0}.adw-grid .adw-tr>.caption{overflow:hidden;text-overflow:ellipsis}

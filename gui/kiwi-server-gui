@@ -10165,15 +10165,20 @@ class Window(Adw.ApplicationWindow):
         if r["tags"]:                       # what it is for the others: gateway, control node, keeps backups
             first.append(caption(" · ".join(r["tags"])))
         who.append(first)
-        why = r.get("why")                  # why Power on cannot wake it, and where that is set
-        sub = caption(r["sub"] + (" · " + why["line"] if why else ""))
-        if why:
-            sub.set_css_classes(["caption", "warning"])
-            sub.set_tooltip_text(why["line"])
-        who.append(sub)
-        state = Gtk.Box(valign=Gtk.Align.CENTER)
+        who.append(caption(r["sub"]))
+        state = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
         state.set_size_request(112, -1)
-        state.append(pill(r["state"][0], r["state"][1], r["state"][2] or None))
+        word = pill(r["state"][0], r["state"][1], r["state"][2] or None)
+        word.set_halign(Gtk.Align.START)
+        state.append(word)
+        why = r.get("why")                  # why Power on cannot wake it (where that is set: its question names it with the way there)
+        if why:
+            line = caption(why["line"])
+            line.set_css_classes(["caption", "warning"])
+            line.set_ellipsize(Pango.EllipsizeMode.NONE)
+            line.set_wrap(True)
+            line.set_max_width_chars(16)
+            state.append(line)
         if desk:
             system = caption(r["system"][0])
             system.set_max_width_chars(40)

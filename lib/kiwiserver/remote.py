@@ -662,7 +662,9 @@ def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, slee
     body = "( %s\n) < /dev/null %s; echo $rc > %s.rc.new; mv %s.rc.new %s.rc" % (script, output % path, path, path, path)
     if unit:
         body += "; exit $rc"
-    run(tgt, START_UNIT % dict(names, body=shlex.quote(body)))
+    # (systemd fills in ${NAME} of a unit's command itself, with nothing where it knows no such name: the exit status went
+    # missing that way, and with it the end of every Update network, 29 December 2026. $$ is its word for a $)
+    run(tgt, START_UNIT % dict(names, body=shlex.quote(body.replace("$", "$$"))))
     seen, away, began = 0, None, time.time()
     while True:
         # (looked for again: a connection of its own, not the kept one, which may hang on the way that went away)
@@ -673,10 +675,10 @@ def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, slee
             raise KiwiError("ssh is not installed")
         end, blank = None, False
         for line in p.stdout:
-            if line.startswith(UNIT_END + " "):
-                end = line.split()[1]
-                break
             if not line.endswith("\n"):         # cut off in the middle: it comes whole the next time
+                break
+            if line.startswith(UNIT_END + " "):
+                end = line[len(UNIT_END):].strip()
                 break
             if blank:                           # (the empty line before the end is the follower's own)
                 _line(prefix, "")
@@ -696,6 +698,8 @@ def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, slee
             _timed(tgt, script, began)
             if end == "gone":
                 raise KiwiError("the machine restarted before it was through: what it did until then is in its log")
+            if not end.isdigit():
+                raise KiwiError("the machine did not say how it ended: what it did is in its log")
             return int(end), tgt
         if away is None:
             away = clock()

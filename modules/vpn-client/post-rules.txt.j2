@@ -7,11 +7,15 @@
 # a smaller MSS.
 iptables -t mangle -A FORWARD -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss {{ wg_mtu | int - 40 }}
 {% endif %}
-{# a node off the VPN (vpn: false) with a commercial VPN as its exit: its tunnel is the provider's,
-   nobody of the network comes in through it, so none of the mesh's ways in are opened there #}
-{% set mesh_here = node_type == 'master' or mesh_via %}
-{% set mesh_ssh_on = mesh_ssh and node_type != 'master' and mesh_here %}
-{% set dnat = mesh_here and (enable_vpn_dnat or extra_dnat_rules or module_rules or mesh_ssh_on) %}
+{# the network's own VPN comes in here on a node whose client has the config its master issued (custom, WireGuard), and nowhere else.
+   A provider's tunnel (vpn_provider, an .ovpn), another VPN's beside the mesh app, a node off the VPN (vpn: false), a master's exit:
+   nobody of the network comes in through those, so none of the mesh's ways in are opened there. A forward that somebody
+   wrote (extra_dnat_rules) is his own on a master and where this is the only tunnel. docker-compose.yml.j2 asks the same for
+   gluetun's own firewall #}
+{% set written_here = node_type == 'master' or (mesh_via and 'mesh' not in modules) %}
+{% set mesh_here = written_here and node_type != 'master' and vpn_provider == 'custom' and vpn_type == 'wireguard' %}
+{% set mesh_ssh_on = mesh_ssh and mesh_here %}
+{% set dnat = (written_here and extra_dnat_rules) or (mesh_here and (enable_vpn_dnat or module_rules or vpn_ports or mesh_ssh_on)) %}
 # forwarding (gluetun's policy is DROP): no hairpin on eth0; replies to what went out;
 # what the DNAT rules below redirect; the docker network out through the tunnel.
 iptables -A FORWARD -i eth0 -o eth0 -j REJECT
@@ -33,7 +37,7 @@ iptables -t nat -A PREROUTING -d {{ vpn_ip }} -p tcp --dport 80 -j DNAT --to-des
 # mesh SSH: port 22 of the mesh address to the machine's sshd (the docker gateway is the host)
 iptables -t nat -A PREROUTING -d {{ vpn_ip }} -p tcp --dport 22 -j DNAT --to-destination {{ docker_gateway }}:{{ ssh_port }}
 {% endif %}
-{% for r in (extra_dnat_rules if mesh_here else []) %}
+{% for r in (extra_dnat_rules if written_here else []) %}
 {% set portproto = r.split(':')[0] %}{% set dest = r.split(':', 1)[1] %}
 {# a range A-B is --dport A:B; a destination without a port keeps the port #}
 iptables -t nat -A PREROUTING -d {{ vpn_ip }} -p {{ portproto.split('/')[1] if '/' in portproto else 'tcp' }} --dport {{ portproto.split('/')[0] | replace('-', ':') }} -j DNAT --to-destination {{ dest }}

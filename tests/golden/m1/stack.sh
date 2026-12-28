@@ -26,7 +26,7 @@ KS_STACK_SYSCTL=('net.ipv4.ip_forward=1')
 KS_STACK_KMODS=('tun')
 KS_STACK_FILES=('docker-compose.yml:0600' 'kiwi/ca/kiwiCA.crt:0644' 'kiwi/env/kn-jdownloader.env:0600' 'kiwi/env/kn-pihole.env:0600' 'kiwi/env/kn-transmission.env:0600' 'kiwi/gw.sh:0755' 'kiwi/pihole-blocklist.sh:0755' 'kiwi/transmission/10-kiwi.sh:0755' 'kn-nginx/fullchain.pem:0644' 'kn-nginx/nginx.conf:0644' 'kn-nginx/privkey.pem:0600' 'kn-pihole/Corefile:0644' 'kn-pihole/names/kiwi.hosts:0644' 'kn-portainer/admin-password:0600' 'kn-sftp/users.conf:0600' 'kn-vpn-client/post-rules.txt:0644' 'kn-vpn-client/wg0.conf:0600')
 KS_STACK_SERVICES=('kn-vpn-client' 'kn-pihole' 'kn-dns-up' 'kn-dhcphelper' 'kn-nginx' 'kn-transmission' 'kn-jdownloader' 'kn-portainer' 'kn-sftp')
-KS_STACK_URLS=('Pi-hole admin: https://pihole.m1.home/admin (through the reverse proxy), http://127.0.0.1:8080/admin' 'Transmission: https://dl.m1.home' 'JDownloader: https://jd.m1.home' 'Portainer: https://portainer.m1.home or https://127.0.0.1:9443 on the machine' 'SFTP: sftp -P 2224 user@m1.home')
+KS_STACK_URLS=('Pi-hole admin: https://pihole.m1.home/admin (through the reverse proxy)' 'Pi-hole admin: http://127.0.0.1:8080/admin' 'Transmission: https://dl.m1.home' 'JDownloader: https://jd.m1.home' 'Portainer: https://portainer.m1.home or https://127.0.0.1:9443 on the machine' 'SFTP: sftp -P 2224 user@m1.home')
 KS_STACK_CHECKS=('kn-nginx|nginx -t')
 KS_STACK_LIVE=('kn-pihole/names/kiwi.hosts')
 KS_STACK_VPN_CONTAINER='kn-vpn-client'
@@ -39,7 +39,7 @@ KS_STACK_NTP=()
 KS_STACK_HOSTS=('10.8.0.1 gate.home' '10.8.0.1 pihole.gate.home' '127.0.0.1 m1.home' '127.0.0.1 pihole.m1.home' '127.0.0.1 dl.m1.home' '127.0.0.1 jd.m1.home' '127.0.0.1 portainer.m1.home' '10.8.0.25 sh3.home' '10.8.0.25 cloud.sh3.home' '10.8.0.25 vault.sh3.home' '10.8.0.25 portainer.sh3.home' '10.8.0.9 min.home')
 KS_STACK_RUNTIME='podman'
 KS_STACK_QUADLETS=('kiwi-stack.target' 'kn-dhcphelper.container' 'kn-dns-up.container' 'kn-jdownloader.container' 'kn-nginx.container' 'kn-pihole.container' 'kn-portainer.container' 'kn-sftp.container' 'kn-transmission.container' 'kn-vpn-client.container' 'knet-node.network')
-KS_STACK_NO_RESOLVED_STUB=0
+KS_STACK_NO_RESOLVED_STUB=1
 KS_STACK_IMAGES=('docker.io/coredns/coredns:1.15.0' 'docker.io/homeall/dhcphelper:2026.12.02' 'docker.io/jlesage/jdownloader-2:v26.12.1' 'docker.io/jmcombs/sftp:latest@sha256:60ce8b086d4da83e5599d019bc5da7dfb557ec95cb7b4d3ac44a0274d8166475' 'docker.io/library/nginx:1-alpine' 'docker.io/pihole/pihole:2026.11.0' 'docker.io/portainer/portainer-ce:2.45.5' 'docker.io/qmcgaw/gluetun:v3' 'lscr.io/linuxserver/transmission:4.1.5-r0-ls376')
 KS_STACK_DNS_IP='172.128.0.4'
 KS_STACK_AUTO_UPDATE='registry'

@@ -33,6 +33,7 @@ class Setting:
         # a secret the renderer makes up when it is empty: derived from the
         # fleet's seed, so every render gives the same value (see config.Fleet.seed)
         self.generate = bool(d.get("generate", False)) and self.type == "secret"
+        self.needed_when = str(d.get("needed_when") or "")   # when a machine without a seed must give this secret
         # how a generated secret takes a new value when the fleet's seed is replaced. "restart":
         # the containers read it at every start and keep it nowhere else, so new files and a
         # restart are all it takes. Empty: it lives somewhere (a database, an account), and

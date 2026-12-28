@@ -3979,8 +3979,9 @@ class AccountsDialog(Area):
         col.show(self.win.ui_draw(place["parts"], local=self.handlers))
         tb = Adw.ToolbarView(content=col.widget)
         tb.add_top_bar(Adw.HeaderBar())
-        self.push(Adw.NavigationPage(child=tb, title=place["title"]))
-        self.load()
+        page = Adw.NavigationPage(child=tb, title=place["title"])
+        page.connect("hidden", lambda *_: self.load())      # asking again replaces the whole view, including the one-time links
+        self.push(page)
 
     def create(self, name, kind=""):
         name = name.strip().lower()
@@ -12713,6 +12714,24 @@ class Window(Adw.ApplicationWindow):
         g.set_header_suffix(box)
         g.ks_fold = fold
 
+    def open_text(self, buf):
+        dlg = Gtk.FileDialog(title="Choose a file")
+
+        def read(f, res):
+            try:
+                _ok, data, _etag = f.load_contents_finish(res)
+                buf.set_text(data.decode("utf-8-sig"))
+            except (GLib.Error, UnicodeError):
+                self.toast("Could not read the file as UTF-8")
+
+        def done(d, res):
+            try:
+                f = d.open_finish(res)
+            except GLib.Error:
+                return
+            f.load_contents_async(None, read)
+        dlg.open(self, None, done)
+
     def ui_form(self, p):
         """A form of kiwiserver.ui: a group of entry rows (a choice: a combo row) and its button, which hands what was typed
         to its `do`, after its question where the button has one (as the page's form)."""
@@ -12721,6 +12740,19 @@ class Window(Adw.ApplicationWindow):
             g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
         typed, switches, watched = {}, {}, []
         for f in p["fields"]:
+            if f.get("kind") == "text" and f.get("file"):
+                r = Adw.ActionRow(use_markup=False, title=f["label"], subtitle=f.get("hint") or "")
+                tv = Gtk.TextView(monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR, css_classes=["ks-textbox"])
+                buf = tv.get_buffer()
+                buf.set_text(f.get("value") or "")
+                pick = Gtk.Button(icon_name="document-open-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"], tooltip_text="Choose a file")
+                pick.connect("clicked", lambda _b, buf=buf: self.open_text(buf))
+                r.add_suffix(pick)
+                g.add(r)
+                g.add(Gtk.ScrolledWindow(child=tv, min_content_height=110))
+                typed[f["name"]] = lambda buf=buf: buf.props.text
+                watched.append(buf)
+                continue
             if f.get("kind") == "choice":
                 values = [str(v) for v, _l in f.get("options") or []]
                 r = Adw.ComboRow(use_markup=False, title=f["label"], model=Gtk.StringList.new([str(lb) for _v, lb in f.get("options") or []]))

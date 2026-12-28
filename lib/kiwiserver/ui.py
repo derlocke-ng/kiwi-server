@@ -4706,7 +4706,7 @@ def account_imported_place(people):
     used = [row(p["name"], used_text(p["used"]), icon=bad, lines=0) for p in made if p.get("used")]
     parts = []
     if rows:
-        parts.append(group("Reset links", rows, desc="Shown once. One per person, valid for a day.", where="page", once=True))
+        parts.append(group("Reset links", rows, desc="Shown once. One per person, valid for a day.", once=True))
     if used:
         parts.append(group("Names in use before", used))
     if failed:

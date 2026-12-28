@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
@@ -85,6 +86,63 @@ class ImportPlacesTest(unittest.TestCase):
         self.assertEqual([(g["title"], [r["title"] for r in g["rows"]]) for g in got["parts"]],
                          [("Reset links", ["jonas", "lena"]), ("Names in use before", ["jonas"])])
         self.assertLessEqual(len(ui.used_text("2026-12-22")), 140)
+
+
+class ImportAppTest(unittest.TestCase):
+    """Kiwi Server's form and result, with stand-ins for GTK."""
+
+    def setUp(self):
+        from kiwiserver import ui
+        from test_app_changes import gui_part
+        self.gtk, self.adw = mock.Mock(), mock.Mock(ApplicationWindow=object, ExpanderRow=type)
+        self.gtk.Button.side_effect = lambda **kw: mock.Mock(**kw)
+        ns = gui_part("Window", "AccountsDialog", ns={"Gtk": self.gtk, "Adw": self.adw, "GLib": mock.Mock(Error=OSError),
+                      "Area": object, "Column": mock.Mock(), "uimod": ui, "CLASSIC_UI": False, "DOCS": "",
+                      "info_button": mock.Mock(), "enter_does": mock.Mock()})
+        self.win = object.__new__(ns["Window"])
+        self.win.current_scope, self.win.doc = ":accounts", mock.Mock(data={})
+        self.win.toast, self.win.get_clipboard = mock.Mock(), mock.Mock()
+        self.accounts = object.__new__(ns["AccountsDialog"])
+        self.accounts.win, self.accounts.push, self.accounts.load = self.win, mock.Mock(), mock.Mock()
+        self.accounts.handlers = {"account-import": mock.Mock()}
+
+    def emit(self, widget, signal):
+        name, callback = widget.connect.call_args.args
+        self.assertEqual(name, signal)
+        callback(widget)
+
+    def test_reset_links_until_back(self):
+        link = "https://id/reset?t=J"
+        self.accounts.imported(0, json.dumps({"people": [{"name": "jonas", "link": link}]}), "")
+        self.adw.ActionRow.assert_called_once_with(title="jonas", subtitle=link, use_markup=False, title_lines=0, subtitle_lines=0)
+        row = self.adw.PreferencesGroup.return_value.add.call_args.args[0]
+        row.set_subtitle_selectable.assert_called_once_with(True)
+        self.emit(row.add_suffix.call_args.args[0], "clicked")
+        self.win.get_clipboard.return_value.set.assert_called_once_with(link)
+        self.assertNotIn(link, str(self.win.toast.call_args_list))
+        self.accounts.load.assert_not_called()
+        self.emit(self.accounts.push.call_args.args[0], "hidden")
+        self.accounts.load.assert_called_once_with()
+
+    def test_file_fills_the_csv_field(self):
+        buf = self.gtk.TextView.return_value.get_buffer.return_value
+        buf.set_text.side_effect = lambda text: setattr(buf.props, "text", text)
+        self.accounts.sub("import")
+        row = self.adw.ActionRow.return_value
+        row.add_suffix.assert_called_once()
+        self.emit(row.add_suffix.call_args.args[0], "clicked")
+        dlg = self.gtk.FileDialog.return_value
+        file = dlg.open_finish.return_value
+        text = "name,display name\nanna,Anna Berg\ncarl,Carl Öz\n"
+        file.load_contents_finish.return_value = True, text.encode("utf-8-sig"), None
+        dlg.open.call_args.args[2](dlg, None)
+        file.load_contents_async.call_args.args[1](file, None)
+        self.assertEqual(buf.props.text, text)
+        send = self.accounts.handlers["account-import"]
+        send.assert_not_called()
+        buf.props.text += "ben,Ben\n"
+        self.emit(self.adw.PreferencesGroup.return_value.add.call_args.args[0], "clicked")
+        send.assert_called_once_with("", {"csv": text + "ben,Ben\n"})
 
 
 if __name__ == "__main__":

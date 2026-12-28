@@ -17,9 +17,9 @@ def too_long(x, where, out, seen):
     if isinstance(x, dict):
         for key, most in LIMITS.items():
             v = x.get(key)
-            if isinstance(v, str) and len(v) > most and (key, v) not in seen:
+            if isinstance(v, str) and longest(key, v) > most and (key, v) not in seen:
                 seen.add((key, v))
-                out.append((where, key, len(v), v))
+                out.append((where, key, longest(key, v), v))
         for v in x.values():
             too_long(v, where, out, seen)
     elif isinstance(x, (list, tuple)):
@@ -82,6 +82,12 @@ def data(place):
     return lambda v: ".onion" in v or any(w and w[:30] in v for w in said)
 
 
+def longest(key, text):
+    """What a limit counts: the text, and under a title each of two lines by itself (a disk: how full, then its model)."""
+    parts = text.split("\n")
+    return max(map(len, parts)) if key == "sub" and len(parts) == 2 else len(text)
+
+
 def tone(x, where, out, seen, is_data):
     import re
     if isinstance(x, dict):
@@ -92,8 +98,8 @@ def tone(x, where, out, seen, is_data):
             seen.add((key, v))
             text = re.sub(MOUNT, "", re.sub(NORMS, "", v)).strip()
             why = [b for b in BANNED if re.search(b, text, re.I)]
-            if len(text) > most:
-                why.append("%d > %d" % (len(text), most))
+            if longest(key, text) > most:
+                why.append("%d > %d" % (longest(key, text), most))
             if why:
                 out.append((where, key, v, why))
         for v in x.values():
@@ -120,6 +126,14 @@ class ShortTextsTest(unittest.TestCase):
         self.assertEqual(found("Erased now. At the next apply: xfs, mounted at /var/mnt/a-much-longer-path/data2, not encrypted."), [])
         self.assertEqual(found("Erased now. At the next apply: xfs with its new files, mounted at /mnt/data, not encrypted."), [["82 > 70"]])
         self.assertEqual(found("Erased now. At the next apply: xfs, put at /var/mnt/a-much-longer-path, not encrypted."), [["86 > 70"]])
+
+    def test_two_lines_under_a_title_count_each_and_three_as_one(self):
+        half = "x" * 50
+        for text, right in ((half + "\n" + half, True), (half + half + "\n" + half, False), (half + "\n" + half + "\n" + half, False)):
+            for walk in (lambda o: tone({"sub": text}, "x", o, set(), lambda v: False), lambda o: too_long({"sub": text}, "x", o, set())):
+                out = []
+                walk(out)
+                self.assertEqual(not out, right, text)
 
     def test_headlines_and_buttons_are_three_words_at_most(self):
         out, seen, known = [], set(), names()

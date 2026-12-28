@@ -1,0 +1,73 @@
+"""A master's VPN server for a test: a folder with its wg0.conf and a container runtime that runs wg0 from it. The real scripts of
+kiwiserver.wgplain run against it, in sh."""
+import os
+import re
+import subprocess
+
+from kiwiserver import wgconf
+from kiwiserver.util import KiwiError
+
+_RUNTIME = r"""#!/bin/sh
+T=@T@
+echo "$*" >> "$T/calls"
+[ ! -e "$T/broken" ] || exit 1
+load() { sed -n 's/^# PublicKey = //p' "$T/km-vpn-server/wg0.conf" > "$T/key"; sha256sum < "$T/km-vpn-server/wg0.conf" | cut -c1-64 > "$T/loaded"
+         sed -n 's/^PublicKey = //p' "$T/km-vpn-server/wg0.conf" > "$T/peers"; }
+case $1 in
+  ps) [ -e "$T/off" ] || echo km-vpn-server ;;
+  kill) [ -e "$T/stuck" ] || load ;;
+  exec) [ ! -e "$T/off" ] || exit 1
+    case "$*" in *public-key) cat "$T/key" ;; *peers) cat "$T/peers" ;; *kiwi-wg0.loaded) cat "$T/loaded" ;; esac ;;
+esac
+"""
+
+
+class FakeMaster:
+    """`run` stands in for remote.run. `lost`: how many scripts from now on do their work, and their answer does not come back;
+    `away`: it does not answer at all. Marks in its folder: off (its VPN server does not run), stuck (it loads nothing), broken
+    (its container runtime says nothing)."""
+
+    def __init__(self, folder, conf=b""):
+        self.dir, self.lost, self.away, self.scripts = str(folder), 0, False, []
+        os.makedirs(os.path.join(self.dir, "km-vpn-server"), exist_ok=True)
+        self.runtime = os.path.join(self.dir, "runtime")
+        with open(self.runtime, "w") as fh:
+            fh.write(_RUNTIME.replace("@T@", self.dir))
+        os.chmod(self.runtime, 0o755)
+        if conf:
+            with open(self.conf, "wb") as fh:
+                fh.write(conf)
+            subprocess.run([self.runtime, "kill"], check=True)
+
+    @property
+    def conf(self):
+        return os.path.join(self.dir, "km-vpn-server", "wg0.conf")
+
+    def mark(self, name, on=True):
+        path = os.path.join(self.dir, name)
+        if on:
+            open(path, "w").close()
+        elif os.path.exists(path):
+            os.remove(path)
+
+    def text(self):
+        with open(self.conf) as fh:
+            return fh.read()
+
+    def keys(self):
+        """(the key it runs with, the one its file has)"""
+        with open(os.path.join(self.dir, "key")) as fh:
+            running = fh.read().strip()
+        return running, wgconf.public_key(re.search(r"(?m)^PrivateKey = (\S+)$", self.text()).group(1))
+
+    def run(self, tgt, script, data=None, runner=None, **kw):
+        if self.away:
+            raise KiwiError("%s did not answer" % tgt)
+        self.scripts.append(script)
+        r = subprocess.run(["sh", "-c", script], input=data or b"", capture_output=True, env=dict(os.environ, STACK_RUNTIME=self.runtime))
+        if self.lost:
+            self.lost -= 1
+            raise KiwiError("%s: the connection ended" % tgt)
+        if r.returncode:
+            raise KiwiError("%s: %s" % (tgt, r.stderr.decode().strip() or "it failed"))
+        return r.stdout

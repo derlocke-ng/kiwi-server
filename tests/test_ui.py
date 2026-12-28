@@ -2017,6 +2017,13 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(re.findall(r'value="([^"]+)"', shown), ["wake", "apply", "desk-update"])
         self.assertEqual(shown.count(" hidden"), 3)                      # (TABLE_JS shows the one that fits)
 
+    def test_why_a_machine_cannot_be_woken_is_a_badge_beside_its_state(self):
+        """The owner, 28 Dec 2026: "a sign symbol, like suspended, warning, okay". Its whole reason when pointed at, and the way there."""
+        draw = lambda **why: uihtml._why(dict({"line": "Wake-on-LAN is off", "go": "", "badge": "WoL off"}, **why), SheetCtx())  # noqa: E731
+        self.assertEqual(draw(), '<span class="ks-pill acc" title="Wake-on-LAN is off">WoL off</span>')
+        self.assertRegex(draw(go="/hosts/quince?tab=settings&section=base:LAN"), '^<a class="ks-pill acc" href="[^"]+" title="Wake-on-LAN is off"')
+        self.assertEqual(uihtml._why(None, SheetCtx()), "")
+
     def test_power_on_for_several_ends_with_a_row_each(self):
         from kiwiserver import jobsummary
         said = ["guava: packet sent from lime (sent)", "quince: not woken: wake-on-LAN is off", "medlar: is on and waits for unlock: Unlock disk",

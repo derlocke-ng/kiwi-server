@@ -1782,7 +1782,8 @@ def machine_cells(m, net, now, masters):
             "waits": m["x"]["opens"].startswith("by a person"), "control": "control" in m["modules"],
             # for the bar's Power on: it does not answer, and whether a packet wakes it, or why not (wake.able)
             "away": away, "wakes": away and bool(wakes["can"]),
-            "why": {"line": wakes["line"] or NO_WAKE, "go": settings_at(m["name"], wakes["go"]) if wakes.get("go") else ""}
+            "why": {"line": wakes["line"] or NO_WAKE, "go": settings_at(m["name"], wakes["go"]) if wakes.get("go") else "",
+                    "badge": "WoL off" if wakes.get("why") in ("off", "", None) else "no WoL"}
             if away and not wakes["can"] else None,
             "sub": m["kind"], "tip": "%s reports from %s; its settings say %s" % (m["name"], m["site"], m.get("written_site"))
             if m.get("moved") else "",

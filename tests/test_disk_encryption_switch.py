@@ -19,7 +19,7 @@ class TestSwitch(unittest.TestCase):
     def opens(self, applied=False, **host):
         f = self.fleet(**host)
         if applied:
-            cli.change_state(f, lambda s: s.setdefault("applied", {}).update(kiwano="2026-12-22T07:00:00+01:00"))
+            cli.change_state(f, lambda s: s.setdefault("applied", {}).update(kiwano=1798000000.0))
         return cli.disk_opens(f, f.hosts["kiwano"])
 
     def test_what_the_list_says_before_and_after_the_install(self):

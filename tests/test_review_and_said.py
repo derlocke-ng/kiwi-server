@@ -136,7 +136,7 @@ class SaidWhereSet(unittest.TestCase):
                       "sentence(uimod.rebuild_data_words(m.name, m.modules, m.role))", "sentence(uimod.kept_words(backups))",
                       "uimod.said_plain(words)", "uimod.said_links(done)"):
             self.assertIn(words, page)
-        for words in ("uimod.install_done_words(h, on_done, \"the install media\")", "uimod.no_role_words(h)",
+        for words in ("uimod.install_done_words(h, on_done, \"the install media\" if master else \"the USB stick\")", "uimod.no_role_words(h)",
                       "uimod.rebuild_data_words(\n            host,", "uimod.install_done_words(host, on_done, \"them\")",
                       "uimod.kept_words(b)"):
             self.assertIn(words, app)

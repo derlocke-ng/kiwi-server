@@ -700,13 +700,14 @@ class TestEvidence(Base):
     def test_a_lost_site_never_reinstalls_the_other_one(self):
         """Review of 22 Dec 2026: the backup server at the other site was to be installed anew, which erases the backups."""
         got = self.steps(None, "home")
-        self.assertEqual(got["rebuild:sorbet"][0], "Only if it is lost too: it stands elsewhere")
+        self.assertTrue(got["rebuild:sorbet"][0].startswith("Only if it is lost too: it stands elsewhere. First set vps.server"), got["rebuild:sorbet"])
         self.assertEqual(got["rebuild:lychee"], ("Only if it was at the lost site", "It is at friend. Installed anew: data from its backups."))
         self.assertEqual(got["rebuild:papaya"], ("Only if it was at the lost site", "It is at home. Installed anew: data from its backups."))
 
     def test_a_lost_site_leaves_a_rented_node_alone(self):
         got = self.steps(self.rented(vps={"provider": "netcup"}), "home")
-        self.assertEqual(got["rebuild:lychee"], ("Only if it is lost too: it stands elsewhere", "Installed anew, it loses what it has now."))
+        self.assertTrue(got["rebuild:lychee"][0].startswith("Only if it is lost too: it stands elsewhere. First set vps.server"), got["rebuild:lychee"])
+        self.assertEqual(got["rebuild:lychee"][1], "Installed anew, it loses what it has now.")
         self.assertEqual(got["rebuild:papaya"][0], "New install media, data from its backups")
 
     def test_no_data_is_promised_from_backups_that_are_lost_too(self):

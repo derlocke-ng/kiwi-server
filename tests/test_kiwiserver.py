@@ -50,7 +50,7 @@ from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver import util  # noqa: E402
 from kiwiserver import tangkeys, wake as wakemod  # noqa: E402
 from kiwiserver import join as joinmod  # noqa: E402
-from kiwiserver import asleep as asleepmod  # noqa: E402
+from kiwiserver import asleep as asleepmod, install  # noqa: E402
 from kiwiserver import selfupdate as selfupdatemod  # noqa: E402
 from kiwiserver import shape  # noqa: E402
 from kiwiserver import watchdog as watchdogmod  # noqa: E402
@@ -27720,6 +27720,9 @@ class TestFirstRunPage(StoreBase):
             self.c.argv("build", [])                                    # never every machine at once
         iso = os.path.join(self.c.media_dir(), "fig", "fig.iso")
         write(iso, "an image")
+        self.assertEqual(self.ask("/hosts/fig/media", cookie=cookie)[0], 303)       # half a build, or one of before: not given out
+        write(iso + ".id", "0123456789abcdef")
+        install.made(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts["fig"], iso)
         self.assertEqual(self.ask("/hosts/fig/media")[:2], (303, "/login"))
         self.assertEqual(self.ask("/hosts/fig/media", cookie=cookie)[:2], (200, "an image"))
         self.assertEqual(self.ask("/hosts/fig/media/drop", {"csrf": csrf}, cookie=cookie)[0], 303)
@@ -31279,7 +31282,11 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('<a class="said" href="/hosts/%s?tab=settings&amp;section=parts">No backups</a>: it starts empty' % node, found)
         self.assertNotIn("First: back up its data", found)                         # nothing of it is saved anywhere
         self.assertNotIn(" open>", found[:80])
-        write(os.path.join(self.c.media_dir(), node, node + ".iso"), "an image")  # its media are made: the next steps
+        iso = os.path.join(self.c.media_dir(), node, node + ".iso")
+        write(iso, "an image")                                                  # half a build, or one of before: not taken
+        self.assertNotIn(" open>", section()[:120])
+        write(iso + ".id", "0123456789abcdef")
+        install.made(config.Fleet.load(fleet).hosts[node], iso)              # its media are made: the next steps
         found = section()
         self.assertIn(" open>", found[:120])
         self.assertIn('href="/hosts/%s/media"' % node, found)
@@ -32598,7 +32605,7 @@ class TestRecovery(Base):
         # install media, data from its backups" of every machine: installed anew for nothing)
         lost = {h["app"]: h["line"] for h in by["home"]["how"] if (h["app"] or "").startswith("rebuild:")}
         self.assertEqual({n: lost["rebuild:" + n] for n in ("sorbet", "papaya", "quince")}, {
-            "sorbet": recovery.REPLACEMENT + " Only if it is lost too: it stands elsewhere", "papaya": "New install media, starts empty: its backups were there too",
+            "sorbet": "Only if it is lost too: it stands elsewhere. " + recovery.REPLACEMENT, "papaya": "New install media, starts empty: its backups were there too",
             "quince": "New install media, starts empty: no backups"})
         self.assertEqual([h["app"] for h in ways(by["computer"])], [None, "rotate"])
         self.assertNotIn("offsite", by["computer"]["you"])                  # no offsite copy here: nothing to say of it

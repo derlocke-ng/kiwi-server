@@ -61,6 +61,7 @@ ACTIONS = {
         "probe": ("<machine|server>", "what a server really is, its disk among them", "--server --porcelain"),
         "install": ("<machine>", "wipe a netcup server and install the machine's built ISO",
                     "--yes --dry-run --server --output-dir"),
+        "detach": ("<machine|server> --name NAME", "detach install media that stayed attached", "--name --dry-run --server"),
         "restart": ("<machine|server>", "power it off and on; nothing on the server is touched", "--dry-run --server"),
         "snapshot": ("<machine|server>", "take a server snapshot while it runs", "--name --dry-run --server"),
         "snapshots": ("<machine|server>", "its server snapshots (--delete NAME: remove one)",

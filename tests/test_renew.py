@@ -261,7 +261,9 @@ class TestTheChange(Base):
                 w.attached = "mine.iso"
         w.power = changed
         r = w.begin()
-        self.assertRaises(renew.Stuck, r.step)
+        with self.assertRaises(renew.Stuck) as said:
+            r.step()
+        self.assertIn("the server is switched off now", str(said.exception))
         self.assertEqual((w.attached, w.done()), ("mine.iso", ["upload new.iso", "reboot", "off"]))
 
     def test_an_image_selected_again_stays_even_at_a_later_cleanup(self):
@@ -638,6 +640,43 @@ class TestItsStorage(Base):
         w.now += renew.CLEAN_AGAIN + 1
         self.assertTrue(r.step())
         self.settled(w, NEW)
+
+    def test_a_provider_that_is_away_at_the_clean_up_fails_no_update(self):
+        w = self.w
+        r = w.begin()
+        attached, gone = w.attached_iso, []
+
+        def away(sid):
+            if r.rec().get("phase") == "clean":
+                gone.append(1)
+                raise KiwiError("netcup did not answer")
+            return attached(sid)
+        w.attached_iso = away
+        r = w.renewal()
+        self.assertEqual(r.through(), "done")
+        self.assertTrue(gone)
+        self.assertEqual(renew.record(w.state, "trifle")["drop"], ["old.iso"])      # with a later look
+        w.attached_iso = attached
+        w.now += renew.CLEAN_AGAIN + 1
+        self.assertTrue(w.renewal().step())
+        self.settled(w, NEW)
+
+    def test_an_image_chosen_while_it_goes_down_leaves_it_on(self):
+        w = self.w
+        r = w.begin()
+        run = w.run
+
+        def chosen(tgt, script):
+            out = run(tgt, script)
+            if "systemctl reboot" in script:
+                w.attached = "mine.iso"
+            return out
+        w.run = chosen
+        r = w.renewal()
+        with self.assertRaises(renew.Stuck) as said:
+            r.step()
+        self.assertNotIn("switched off", str(said.exception))
+        self.assertTrue(w.power_on)
 
     def test_one_that_is_gone_already_is_deleted(self):
         w = self.w

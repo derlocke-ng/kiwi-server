@@ -274,10 +274,11 @@ class Renewal:
             except (KiwiError, OSError):
                 return
 
-    def _check_attachment(self, sid, expected):
-        """Switching it off can take long enough for a person to choose another image meanwhile."""
+    def _check_attachment(self, sid, expected, off=False):
+        """Its restart and switching it off can take long enough for a person to choose another image meanwhile."""
         if self.client.attached_iso(sid) != expected:
-            raise Stuck("%s has another OS image at its provider. It stays there" % self.host.name)
+            raise Stuck("%s has another OS image at its provider. It stays there%s" % (
+                self.host.name, ", and the server is switched off now: switch it on at its provider" if off else ""))
 
     def _start(self, rec, key):
         """The machine on this image: asked for twice, it is done once."""
@@ -312,8 +313,9 @@ class Renewal:
                     self.say("its OS update waits for a reboot: rebooting it from the new image")      # (jobsummary.py reads it)
                 self.note(down=True)
                 self._down()
+            self._check_attachment(sid, attached)
             self.client.power(sid, False)
-        self._check_attachment(sid, attached)
+        self._check_attachment(sid, attached, off=True)
         self.client.attach_iso(sid, key)
         self.client.power(sid, True)
 
@@ -352,10 +354,10 @@ class Renewal:
             return False
         left = []
         for key in dict.fromkeys(k for k in list(keys) + list(rec.get("drop") or []) if k):
-            if self.client.attached_iso(rec["server"]) == key:      # (a person chose it meanwhile: theirs from now on)
-                self.say("the OS image %s is in use: it stays in the provider's storage" % key)
-                continue
             try:
+                if self.client.attached_iso(rec["server"]) == key:      # (a person chose it meanwhile: theirs from now on)
+                    self.say("the OS image %s is in use: it stays in the provider's storage" % key)
+                    continue
                 self.client.delete_iso(key)
             except KiwiError as e:
                 if ": 404 " not in str(e):          # (not there any more: that is what was asked for)

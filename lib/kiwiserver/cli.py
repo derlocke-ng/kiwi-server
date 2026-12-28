@@ -4067,7 +4067,7 @@ def vps_boot_ram(args, fleet, client, server, h):
         netcup.boot_live(client, server, media, key, lambda m: util.say("%s: %s" % (h.name, m)))
         if rec:             # an update of its image broke off before: this start takes its place, and what it left goes
             renewal = _renewal(fleet, h, client)
-            renewal.note(phase="clean", attached=key, drop=[rec.get("new"), rec.get("old")] + (rec.get("drop") or []))
+            renewal.note(phase="clean", server=server["id"], drop=[k for k in [rec.get("new"), rec.get("old")] + (rec.get("drop") or []) if k])
             renewal.clean([], force=True)
     util.say("%s: next: kiwi-server ram-watch %s applies its role once it answers" % (h.name, typed_path(fleet.path)))
 
@@ -6470,7 +6470,7 @@ def cmd_apply(args):
                 util.say("%s: newer container images into use" % h.name)
                 if after_boot:
                     # The role already says ready. Even if the reply is lost, the next look must finish this update first.
-                    change_state(fleet, lambda state: state[renewmod.KEY][h.name].update(images_left=True))
+                    change_state(fleet, lambda state: ((state.get(renewmod.KEY) or {}).get(h.name) or {}).update(images_left=True))
                 image_rc, tgt = remote.run_apart(tgt, UPDATE_IMAGES, prefix=prefix, again=anew)
                 if image_rc != 0:
                     util.warn("%s: the container images were not updated — %s"

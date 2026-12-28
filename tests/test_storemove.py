@@ -1357,6 +1357,102 @@ class TestListOfKeys(TestMoveThroughTheNode):
         self.c.failures.clear()             # (the tries before are no guesses)
         return [p for p in passwords if self.c.login(p)]
 
+    def test_rotation_waits_to_send_to_both_nodes(self):
+        self.c.has_accounts = lambda: True
+        self.c._roles_put({"anna": ["admins"]})
+        self.c.set_person("desktop", "anna")
+        self.cli_ok("control", "pull", self.pc_fleet)
+        self.c.lock_store()
+        self.c.spare_knows = mock.Mock(return_value={"machine": "spare", "why": ""})
+        before = controlsync._stamp(self.pc)
+        path = os.path.join(self.pc_store.link, "deep", "key")
+        util.write_text(path, "new secret", 0o600)
+        self.changed("send this too")
+        with self.assertRaises(util.NamedError) as refused:
+            cli.spread(self.pc_fleet)
+        self.assertEqual(util.error_name(refused.exception), "push-closed")
+        self.c.spare_knows.assert_not_called()
+        self.assertEqual(controlsync._stamp(self.pc), before)
+        self.assertEqual(self.c.revision(), before[1])
+        self.assertIsNone(controlsync.pull_api(self.pc, "fleet.yaml"))
+        with mock.patch.dict(os.environ, KIWI_NAMES="1"):     # the app's Sync now runs pull, then push
+            rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
+            self.assertEqual(rc, 1, out + err)
+            self.assertTrue(util.told(err, err, "push-closed"), err)
+            self.assertIn("send", str(util.said(err)))
+        self.assertEqual(controlsync._stamp(self.pc), before)
+        self.assertEqual(util.read_text(path), "new secret")
+        self.assertIn("send this too", util.read_text(self.pc_fleet))
+        self.assertTrue(self.c.login(PW))
+        self.assertTrue(cli.spread(self.pc_fleet))
+        self.c.spare_knows.assert_called_once()
+        self.assertEqual(util.read_text(os.path.join(self.c.store.link, "deep", "key")), "new secret")
+        self.assertIn("send this too", util.read_text(self.c.fleet_path))
+        self.assertEqual(controlsync._stamp(self.pc), (controlsync.here_digest(self.pc, "fleet.yaml"), self.c.revision()))
+
+    def test_a_replacement_key_with_no_person(self):
+        secret, public = store.keygen(False)
+        self.pc_store.replace("desktop", public)
+        self.push()                                   # the old controller key still opens the challenge
+        self.assertTrue(store.keyring_put(self.sid, secret))
+        self.changed("with the new controller key")
+        self.push()
+        self.assertIn("with the new controller key", util.read_text(self.c.fleet_path))
+        self.assertEqual(dict(self.c.controllers())["desktop"], public)
+
+    def test_join_again_after_losing_a_keyring(self):
+        self.assertTrue(store.keyring_clear(self.sid))
+        public = self.pc_store.join()
+        self.assertTrue(store.keyring_put(self.sid, self.held))
+        self.pc_store.remove("laptop")
+        self.pc_store.add("laptop", public)
+        self.push()
+        self.assertEqual(dict(self.c.controllers())["laptop"], public)
+        self.assertTrue(self.c.challenge("laptop"))
+
+    def test_a_fresh_invite_after_losing_a_keyring(self):
+        self.pc_store.lock()
+        self.assertTrue(store.keyring_clear(self.sid))
+        here = os.path.join(self.tmp, "joined")
+        with mock.patch.object(self.c, "ca_pem", return_value="the network's CA"):
+            self.assertEqual(controlsync.join(here, self.c.new_invite(self.url), "desktop"), "desktop-2")
+        self.assertEqual(dict(self.c.controllers())["desktop"], store.public_of(self.held))
+        self.assertEqual(dict(self.c.controllers())["desktop-2"], store.public_of(store.keyring_get(self.sid)))
+        with open(os.path.join(here, "fleet.yaml"), "a") as f:
+            f.write("# after joining again\n")
+        self.assertGreater(controlsync.push_api(here, "fleet.yaml"), 0)
+        self.assertIn("after joining again", util.read_text(self.c.fleet_path))
+
+    def test_a_restored_controller_pushes_with_the_recovery_key(self):
+        self.assertTrue(store.keyring_clear(self.sid))
+        self.pc_store.lock()
+        self.pc_store.unlock(self.recovery)
+        name, why = cli.keyring_way(self.pc_store, "desktop")
+        self.assertEqual((name, why), ("desktop-2", None))
+        before = dict(self.c.controllers())["desktop"]
+        api = controlsync.Api(self.url)
+        api.login("recovery", self.recovery, self.pc)
+        controlsync._push_api(self.pc, "fleet.yaml", False, self.recovery, None, api=api)
+        self.assertEqual(dict(self.c.controllers())["desktop"], before)
+        self.assertEqual(dict(self.c.controllers())[name], store.public_of(store.keyring_get(self.sid)))
+        self.assertTrue(store.decrypt_file(self.recovery, self.c.store.file))
+
+    def test_push_before_and_after_a_hybrid_rekey(self):
+        self.needs_pq()
+        self.c.has_accounts = lambda: True
+        self.c._roles_put({"anna": ["admins"]})
+        self.c.set_person("desktop", "anna")
+        self.cli_ok("control", "pull", self.pc_fleet)
+        self.changed("before rekey")
+        rc, out, err = self.move(store.keygen(True)[0])
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("before rekey", util.read_text(self.c.fleet_path))
+        self.assertTrue(store.is_pq(dict(self.c.controllers())["desktop"]))
+        self.changed("after rekey")
+        self.push()
+        self.assertIn("after rekey", util.read_text(self.c.fleet_path))
+        self.assertEqual(self.c.controller_persons()["desktop"], "anna")
+
     def test_removed_after_a_sync_whose_answer_was_lost(self):
         call = controlsync.Api.call
 

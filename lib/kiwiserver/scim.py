@@ -408,14 +408,16 @@ class Scim:
     """The SCIM API over the network's accounts. `run(*argv)`: a change (`kiwi-server accounts NETWORK …`), `read(*argv)`:
     a read of the same, kept a while. Requests run one at a time: each is a login of its own at Kanidm."""
 
-    def __init__(self, run, read, clock=time.time):
+    def __init__(self, run, read, clock=time.time, before_change=None):
         self.run, self.read, self.clock = run, read, clock
+        self.before_change = before_change
         self.gate = threading.Lock()
 
     def handle(self, method, path, query=None, body=None, base=""):
         """(status, JSON body or None) of one request; `path`: what follows /scim/v2/ ("Users/anna")."""
         try:
             with self.gate:
+                self._writing = False
                 return self._handle(str(method).upper(), [p for p in str(path or "").split("/") if p], query or {}, body,
                                     base.rstrip("/"))
         except ScimError as e:
@@ -446,6 +448,10 @@ class Scim:
 
     # -- calls into the accounts --
     def _call(self, fn, *argv):
+        if fn is self.run and self.before_change and not self._writing:
+            # Check once, just before the first write. An inactive account takes create and disable together.
+            self.before_change()
+            self._writing = True
         try:
             return fn(*argv)
         except KiwiError as e:

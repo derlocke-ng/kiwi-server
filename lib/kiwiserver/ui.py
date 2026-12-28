@@ -4477,7 +4477,7 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
             field("Shared here", "share." + n, "entry", " ".join(p.get("share") or []), hint="e.g. cloud.papaya",
                   info="What %s may reach of this network: the same as its row under Access rules." % n),
             field("Allowed IPs", "from." + n, "entry", " ".join(p.get("from") or []), hint="empty: all of %s" % n,
-                  info="Addresses or networks of %s, like 10.10.3.0/24, that may come in." % n),
+                  info="VPN groups, addresses or networks of %s that may come in, like devices or 10.10.3.0/24." % n),
             field("Exit through %s" % n, "exit." + n, "switch", bool(ex),
                   sub="Egress via %s's master" % n,
                   info="%s has to allow that on its side." % n),
@@ -4507,7 +4507,8 @@ def federation_changes(partners, typed):
     return {n: {"share": str(typed["share." + n]).split() if "share." + n in typed else list((p or {}).get("share") or []),
                 "from": str(typed.get("from." + n, "")).split(),
                 "exit": (str(typed.get("exit_groups." + n, "")).split() or True) if "exit." + n in typed else False,
-                "internet": "internet." + n in typed} for n, p in partners.items()}
+                "internet": "internet." + n in typed} for n, p in partners.items()
+            if any(k + "." + n in typed for k in ("share", "from", "exit", "exit_groups", "internet"))}    # linked while the form was open
 
 
 # ---- Accounts ----

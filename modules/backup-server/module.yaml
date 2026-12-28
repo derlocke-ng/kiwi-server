@@ -190,6 +190,7 @@ settings:
   - key: offsite_key
     type: secret
     generate: true
+    needed_when: offsite_url
     group: Generated
     help: "Encrypts the offsite copy once more, names included (each machine's backups are encrypted with its own key already). From the network's seed: the seed brings the offsite copy back."
   - key: offsite_image

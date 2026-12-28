@@ -4,7 +4,7 @@ module:
   name: mesh
   title: WireGuard interfaces
   summary: "One VPN address, through each master and directly at a site"
-  version: 0.10.2
+  version: 0.10.3
   description: "The machine's one VPN address by the kernel's WireGuard: an interface per master in use (systemd-networkd, or by the app itself where the system has none), the VPN subnet routed through the first master that answers, and the machines at the same site as direct peers at their LAN addresses (docs/design/one-address.md)."
   category: network
   node_types: [node]
@@ -35,6 +35,10 @@ outputs:
   config_b: { path: "kiwi/mesh/b.conf", mode: 0600 }
 
 validate:
+  - when: "(standby_endpoints or []) | reject('standby_endpoint') | list"
+    error: "standby_endpoints takes address:WireGuard port:SSH port. Ports are 1 to 65535."
+  - when: "mesh_b and mesh_b is not ipv4"
+    error: "mesh_b must be an IPv4 range like 10.9.0.0/16."
   - when: "not config_a_present"
     error: "mesh needs its WireGuard config: `kiwi-server enroll <host>` fetches it from the master into secrets/<hostname>.conf"
   - when: "(site_port | int) < 1024 or (site_port | int) > 65535"
@@ -70,7 +74,7 @@ settings:
     label: The master and its standby masters
     help: "address:WireGuard port:SSH port of the first master, then of each standby master. Filled in by kiwi-server. The tunnel moves to the next one after three minutes without the master, and back once its machine has answered for ten."
     default: []
-    pattern: '[A-Za-z0-9.-]+:[0-9]{1,5}:[0-9]{1,5}'
+    pattern: '(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):[0-9]{1,5}:[0-9]{1,5}'
   - key: direct
     type: bool
     label: Direct connections

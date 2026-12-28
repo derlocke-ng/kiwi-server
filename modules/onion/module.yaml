@@ -5,7 +5,7 @@ module:
   title: Onion services (Tor)
   summary: "Opens your apps over Tor, for people without the VPN"
   version: 1.1.3
-  description: "Services of this machine as Tor onion services, for people who are not on the VPN. Tor leaves through the VPN client, never through the machine's own connection"
+  description: "Services of this machine as Tor onion services, for people who are not on the VPN. Tor uses the VPN client if present. Without one, Tor uses the machine's own connection on a hosted master (at_home: false) or when you set without_vpn: true. Otherwise Tor has no network. On a direct connection your internet provider can see that you use Tor"
   category: security
   node_types: [master, node]
 
@@ -57,7 +57,7 @@ settings:
   - key: without_vpn
     type: bool
     label: Tor without a VPN
-    help: "Off (the default): Tor only through a VPN, the network's or a commercial VPN's, so your internet provider never sees Tor traffic; a machine without a VPN client then runs no onion service. On: on a machine without a VPN client, Tor leaves through the machine's own connection: it works without any VPN, and your internet provider can see that you use Tor."
+    help: "Tor uses the VPN client if present. Without one, a hosted master (at_home: false) uses its own connection. On a node or a master at home without a VPN client, Tor has no network by default. Switch this on to let Tor use the machine's own connection. On a direct connection your internet provider can see that you use Tor."
     default: false
   - key: keys
     type: object

@@ -252,7 +252,7 @@ def check_request(key_text, name, when, sign, kind, now):
         return "its clock and this one's are more than 5 minutes apart"
     if kind not in KINDS + (NAMES, NEAR):
         return "no such piece"
-    if not hmac.compare_digest(request_signature(key_text, name, when, kind), str(sign or "").strip().lower()):
+    if not util.same_mark(request_signature(key_text, name, when, kind), str(sign or "").strip().lower()):
         return "the signature is not this machine's"
     return None
 

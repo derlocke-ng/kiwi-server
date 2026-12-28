@@ -2,7 +2,7 @@
 [
 {%- for pname, p in (federation or {}).items() if p.seen_as %}
   {"name": {{ pname | tojson }}, "alias": {{ (p.seen_as.domain or p.domain) | tojson }}, "real": {{ p.domain | tojson }},
-   "upstream": {{ (p.seen_as.dns or p.dns) | tojson }}, "mesh": {{ p.mesh | tojson }},
-   "seen_as": {{ (p.seen_as.mesh or none) | tojson }}}{{ ',' if not loop.last }}
+   "upstream": {{ (p.seen_as.dns or p.dns | parallel([p.mesh, p.seen_as.mesh]) | last) | tojson }}, "mesh": {{ p.mesh | network | tojson }},
+   "seen_as": {{ (p.seen_as.mesh | network if p.seen_as.mesh else none) | tojson }}}{{ ',' if not loop.last }}
 {%- endfor %}
 ]

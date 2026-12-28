@@ -5,7 +5,7 @@ module:
   title: XMPP (ejabberd)
   summary: "Your own messenger, with groups and calls"
   version: 2.0.4
-  description: "An XMPP (Jabber) server for your people: chats, group rooms, files, message history across devices. One service with up to three endpoints: the VPN (jabber.<hostname>), the Internet (a public domain) and Tor (an onion service). Or two separate servers, an internal and a public, that do not talk to each other. People make their own account in an XMPP app or on a page, after a CAPTCHA. It runs on a node or on the master; a node's public name comes in through the master"
+  description: "An XMPP (Jabber) server for your people: chats, group rooms, files, message history across devices. One service with up to three endpoints: the VPN (jabber.<hostname>), the Internet (a public domain) and Tor (an onion service). Or two separate servers, an internal and a public, that do not talk to each other. By default, people use an invite code or ask for an account at /join. With registration: true, anyone can sign up there or in an XMPP app after a CAPTCHA. It runs on a node or on the master; a node's public name comes in through the master"
   category: productivity
   node_types: [master, node]
 
@@ -111,7 +111,7 @@ pages:
 
 nginx:
   servers:
-    # the page of the service on the VPN: new accounts (/register), files, chat for web apps
+    # the page of the service on the VPN: new accounts (/join), files, chat for web apps
     - server_name: "{{ internal_host }}"
       # usable as an onion service: the page for new accounts and logins on 5222 were tried through Tor
       onion: true
@@ -282,7 +282,7 @@ settings:
     default: 365
   - key: onion
     type: object
-    advanced: true
+    group: Advanced
     label: Onion addresses
     help: "Filled in by kiwi-server when the onion app publishes this service (onion.services: jabber, or xmpp for the separate public one): service -> its .onion address. Apps then reach it at that address, and people without a way to check a certificate can have accounts @<address>.onion."
     default: {}

@@ -937,7 +937,9 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(self.c.controller_persons(), {})
         status, said = self.get("/api/controllers/pixel/person", {"Authorization": "Bearer " + self.c._controller_token("lime")}, "POST",
                                 {"person": "olga"})
-        self.assertEqual((status, "on the control page" in said["error"]), (404, True))
+        self.assertEqual((status, "on the control page" in said["error"]), (409, True))
+        self.assertEqual(self.get("/api/controllers/unknown/person", {"Authorization": "Bearer " + self.c._controller_token("lime")}, "POST",
+                                  {"person": "olga"})[0], 404)
         with self.assertRaisesRegex(util.KiwiError, "own controller"):
             self.c.set_person("lime", "anna", "lime", True)
         self.c.set_person("lime", "anna")                                       # on the page: it keeps its role

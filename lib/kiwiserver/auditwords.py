@@ -37,6 +37,7 @@ WORDS = (
     (r"deleted the secret store as it was .*", "Old store deleted", "From before the rekey"),
     (r"secrets kept in the store", "Secrets stored", "{name}"),
     (r"logins shown", "Logins shown", "{host}"),
+    (r"a person's data downloaded", "Data export downloaded", ""),
     (r"LUKS password shown", "LUKS password shown", "{host}"),
     (r"own LUKS password set", "LUKS password chosen", "{host}"),
     (r"asked for a credential reset", "Credential reset asked", "Network password and recovery key, in 24 hours"),

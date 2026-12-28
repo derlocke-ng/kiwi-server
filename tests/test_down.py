@@ -107,6 +107,7 @@ class DownTest(DownBase):
             self.assertIn("Nothing is wrong. 1 restarting", self.ask("/")[1])
             page = self.ask("/hosts/" + n)[1]
             self.assertIn("Restarting", page)
+            self.assertNotIn("kiwi:", page)             # (its details, extras and next step each came to their place)
             self.assertIn("Planned, by pixel-10a, ", page)
             said = json.loads(self.ask("/api/status")[1])
             self.assertEqual([x["name"] for x in said["down"]], [n])

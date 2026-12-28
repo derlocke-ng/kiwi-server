@@ -561,8 +561,10 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
         c = self.control("print(':: sh3 is switched off: skipped, nothing changed there (it takes the update when it is back)')")
         c.start("apply", ["sh3"], wait=True)
         self.assertEqual(c.waiting()["sh3"]["action"], "apply")
-        c.start("update", ["sh3"], wait=True)
+        jid = c.start("update", ["sh3"], wait=True)
         self.assertEqual(c.waiting()["sh3"]["action"], "update")
+        job = eventually(lambda: c.job(jid), lambda j: j["state"] not in ("waiting", "running"))
+        self.assertEqual((job["state"], job["said"]), ("ok", "Skipped, because switched off: sh3. The next check that finds it on applies it."))
         self.assertIsNone(c._apply_who_is_back({"sh3": {"state": "down"}}))
         c.start("update", ["sh3"], user="control", wait=True)
         self.assertEqual(c.waiting()["sh3"]["tries"], 0)    # a look while it was shutting down still had it up

@@ -1174,7 +1174,7 @@ control node remembers that address.</span></p>
 {% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Restart now</button></form>{% endif %}
 {% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}</p>{% endif %}
 {% if ui_tabs %}{{ ui_tabs }}{% else %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(m.name, tab) }}{% endif %}
-{% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->"|safe, overview_details())|replace("<!--kiwi:extras-->", overview_extras())|replace("<!--kiwi:next-step-->", overview_step()) }}</div>
+{% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->"|safe, overview_details())|replace("<!--kiwi:extras-->"|safe, overview_extras())|replace("<!--kiwi:next-step-->"|safe, overview_step()) }}</div>
 {% elif tab in ("services", "backups", "history") and ui_body %}<div class="adw-col adw-ov">{{ ui_body }}</div>
 {% elif tab == "overview" %}
 {% if m.bars %}<div class="stats">{% if m.facts.uptime is number and m.facts.uptime %}<div class="stat"><span class="lbl">Uptime</span>
@@ -6992,6 +6992,7 @@ def make_app(control: Control):
             fh = None
         if not fh:
             return JSONResponse({"error": "no export here"}, status_code=404)
+        control.audit(user(request), "a person's data downloaded", job=jid, address=address(request))
 
         def pieces():
             with fh:

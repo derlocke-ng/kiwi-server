@@ -29,6 +29,10 @@ for unit in kiwi-role kiwi-self-apply kiwi-stack-update; do
         running|start|start-pre|start-post) logger -t kiwi-asleep "not now: $unit runs"; exit 0 ;;
     esac
 done
+# an apply somebody started over SSH (remote.run_apart)
+if [ -n "$(systemctl list-units --no-legend --plain --state=activating,running 'kiwi-apply-*' 2>/dev/null)" ]; then
+    logger -t kiwi-asleep "not now: an apply runs"; exit 0
+fi
 # its own backup (restic, in a container: the host sees the process)
 if pgrep -x restic >/dev/null 2>&1; then logger -t kiwi-asleep "not now: a backup runs"; exit 0; fi
 # a backup coming in: a connection open in the backup server's container
@@ -54,9 +58,9 @@ kiwi_unit %(unit)s.service <<'KIWI_EOF'
 %(service)sKIWI_EOF
 kiwi_unit %(unit)s.timer <<'KIWI_EOF'
 %(timer)sKIWI_EOF
-# (systemd fires a running timer at once when a changed calendar has a time between its last run and now: tried 28 Dec 2026.
-# Stopped first and started anew, it waits for the next time)
-if [ -n "$kiwi_wrote" ] && systemctl is-active -q %(unit)s.timer; then systemctl stop %(unit)s.timer; fi
+# (systemd starts a timer at once when its new calendar has a time between its last run and now, also after a stop. Only a
+# stop and a disable make it forget the last run: tests/drills/image-timer-systemd.sh, and tried again on 28 Dec 2026)
+if [ -n "$kiwi_wrote" ] && systemctl is-active -q %(unit)s.timer; then systemctl stop %(unit)s.timer; systemctl disable -q %(unit)s.timer; fi
 kiwi_reload
 kiwi_enable --now %(unit)s.timer
 echo "Suspend from %(from)s until %(until)s (it wakes by its clock)"

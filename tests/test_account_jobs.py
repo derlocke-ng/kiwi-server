@@ -104,6 +104,14 @@ if '--password-stdin' in sys.argv:
                 self.assertIn("incomplete", r.read().decode())
             with urllib.request.urlopen(urllib.request.Request(self.url + act["download"], headers={"Authorization": "Bearer tok"})) as r:
                 self.assertEqual(r.read(), b"PK")
+        self.assertIn("a person's data downloaded", [e["what"] for e in self.c.audit_tail(50)])
+        # one nobody fetches does not stay on the disk for ever
+        for name, age in (("20261227-100000-aaaaaa.zip", 86500), ("20261228-100000-bbbbbb.zip", 60)):
+            with open(os.path.join(folder, name), "wb"):
+                pass
+            os.utime(os.path.join(folder, name), (self.c.clock() - age,) * 2)
+        self.c._sweep_jobs()
+        self.assertEqual(sorted(os.listdir(folder)), ["20261228-100000-bbbbbb.zip"])
 
     def test_account_jobs_take_the_name_and_chosen_apps(self):
         def start(action, hosts=(), **kw):

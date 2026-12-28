@@ -5936,6 +5936,11 @@ class Control:
                     said = self._enroll_said(meta["hosts"][0], self._log_lines(meta), job=True)
                     if said:
                         meta["said"] = said
+                elif meta["action"] in ("apply", "update") and rc == 0:
+                    from . import facts
+                    off = [m.group(1) for m in (re.search(r"(\S+) is switched off: skipped, nothing changed there", x) for x in self._log_lines(meta)) if m]
+                    if off:         # (an update of one machine that is off said Done, 28 Dec 2026)
+                        meta["said"] = "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))
                 if meta["state"] == "failed" and not meta.get("error"):
                     meta["error"] = self._why(meta) or refuse or ""
                 if meta["action"] in ("move", "old-data"):     # what a move left behind: its record, kept or ended
@@ -9121,6 +9126,13 @@ class Control:
             names = sorted((f[:-5] for f in os.listdir(self.jobs_dir) if f.endswith(".json")), reverse=True)
         except OSError:
             return
+        # A person's data nobody fetched does not stay: a day, then it is made again (Download their data).
+        exports = os.path.join(self.dir, "exports")
+        with contextlib.suppress(OSError):
+            for f in os.listdir(exports):
+                path = os.path.join(exports, f)
+                if f.split(".")[0] not in self._procs and self.clock() - os.path.getmtime(path) > 86400:
+                    os.remove(path)
         for jid in names[self.KEEP_JOBS:]:
             if jid in self._procs or (self.job(jid) or {}).get("state") in ("waiting", "running"):
                 continue

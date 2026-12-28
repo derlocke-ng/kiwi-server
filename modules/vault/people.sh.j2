@@ -16,7 +16,7 @@ u=http://127.0.0.1:${ROCKET_PORT:-80}/admin
 case ${ADMIN_TOKEN:-} in
 ''|'$argon2'*)
     for id; do      # who never signed in here with the accounts is in none of its files
-        [ -f /data/db.sqlite3 ] && ! cat /data/db.sqlite3 /data/db.sqlite3-wal 2>/dev/null | grep -aqF "/$id" || echo "open $id byhand"
+        [ -f /data/db.sqlite3 ] && ! cat /data/db.sqlite3 /data/db.sqlite3-wal 2>/dev/null | grep -aF "/$id" >/dev/null || echo "open $id byhand"
     done
     echo "done"; exit 0 ;;
 esac

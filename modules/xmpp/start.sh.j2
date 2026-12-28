@@ -91,6 +91,19 @@ account() {
 }
 account &
 
+# the setting history_days: once a day (and at a start) the messages older than that are deleted, those of the history of chats
+# and rooms and those that wait for someone who never came. ejabberd has no setting for it, only these two commands
+old_messages() {
+    while :; do
+        if ! as_ejabberd "ejabberdctl status" >/dev/null 2>&1; then sleep 60; continue; fi
+        for what in "delete_old_mam_messages all" delete_old_messages; do
+            as_ejabberd "ejabberdctl $what $1" >/dev/null 2>&1 || say "messages older than $1 days were not deleted ($what); tried again in a day"
+        done
+        sleep 86400
+    done
+}
+case ${KIWI_HISTORY_DAYS:-0} in 0* | *[!0-9]*) ;; *) old_messages "$KIWI_HISTORY_DAYS" & ;; esac
+
 # a new certificate: taken over and loaded without a restart. Within a minute during the first
 # hour (a public name starts on the fleet's certificate until Let's Encrypt's is there), within
 # the hour after that (a renewal)

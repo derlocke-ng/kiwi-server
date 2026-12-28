@@ -4,7 +4,7 @@ module:
   name: xmpp
   title: XMPP (ejabberd)
   summary: "Your own messenger, with groups and calls"
-  version: 2.0.4
+  version: 2.1.0
   description: "An XMPP (Jabber) server for your people: chats, group rooms, files, message history across devices. One service with up to three endpoints: the VPN (jabber.<hostname>), the Internet (a public domain) and Tor (an onion service). Or two separate servers, an internal and a public, that do not talk to each other. By default, people use an invite code or ask for an account at /join. With registration: true, anyone can sign up there or in an XMPP app after a CAPTCHA. It runs on a node or on the master; a node's public name comes in through the master"
   category: productivity
   node_types: [master, node]
@@ -73,6 +73,8 @@ derived:
   forwarded: "{{ 'yes' if xmpp_domain and node_type != 'master' and via else '' }}"
 
 validate:
+  - when: "history_days | int < 0"
+    error: "xmpp.history_days is a number of days, 1 or more (0: kept until the account or the room goes)"
   - when: "admins | reject('match', '^[a-z0-9][a-z0-9._-]{0,30}$') | list"
     error: "xmpp.admins: names before the @, lowercase letters, digits, dots and dashes"
   - when: "not admin_user is match('^[a-z0-9][a-z0-9._-]{0,30}$')"
@@ -278,8 +280,8 @@ settings:
   - key: history_days
     type: int
     label: History (days)
-    help: "How long messages are kept on the server, so that a new device shows them."
-    default: 365
+    help: "Older messages are deleted once a day, also ones not yet delivered. 0: they stay until the account or the room goes."
+    default: 0
   - key: onion
     type: object
     group: Advanced

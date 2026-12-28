@@ -1148,6 +1148,14 @@ class Renderer:
             before = values(b.get("before"), ctx, where)
             if any("\n" in x for x in before):
                 raise KiwiError("%s: before: one command a line" % where)
+            # commands backup.sh runs after the module came back and its services run again, one a line: Nextcloud's
+            # files scan takes in what was uploaded while the copy was made (kiwi-server backlog 210, 18 Dec 2026)
+            after = values(b.get("after_restore"), ctx, where)
+            # `aside: true`: the backup holds what `before:` exports from the running app and nothing of its own files, and
+            # `after_restore:` puts that into it again while it runs (Pi-hole). Nothing of it stops, so it can name nothing else
+            aside = b.get("aside", False)
+            if aside is not False and (aside is not True or set(b) - {"aside", "before", "after_restore"} or not (before and after)):
+                raise KiwiError("%s: aside: true goes with before: and after_restore:, and with nothing else" % where)
             dumps = ["%s/kiwi/backup/dumps/%s" % (ctx["docker_dir"], name)] if before else []
             # the secrets it keeps in its own data (`rotate: {in, run}`): the values it may have and how the one in force is set
             # there. Which one its data has goes into kiwi/backup/holds/<module>, as a sum, and is kept with the frozen part too:
@@ -1158,7 +1166,7 @@ class Renderer:
             secrets = [x for x in secrets if x["values"]]
             dumps += ["%s/kiwi/backup/holds/%s" % (ctx["docker_dir"], name)] if secrets else []
             sources.append({
-                "name": name, "services": bundle.module_services.get(name) or [],
+                "name": name, "aside": aside, "services": [] if aside else bundle.module_services.get(name) or [],
                 # a template may name several (one container per game server), a space between them
                 "freeze": [c for x in values(frozen.get("containers"), ctx, where) for c in x.split()],
                 "frozen": mounts(frozen, ctx, where) + ["%s:/source%s" % (d, d) for d in dumps],
@@ -1168,10 +1176,7 @@ class Renderer:
                 "no_restore": str(b.get("no_restore") or ""),
                 # a rebuilt machine does not bring it back by itself while one of these files is there: newer than any backup
                 "not_over": values(b.get("not_over"), ctx, where),
-                "before": before, "secrets": secrets,
-                # commands backup.sh runs after the module came back and its services run again, one a line: Nextcloud's
-                # files scan takes in what was uploaded while the copy was made (kiwi-server backlog 210, 18 Dec 2026)
-                "after_restore": [x for x in values(b.get("after_restore"), ctx, where) if x.strip()],
+                "before": before, "secrets": secrets, "after_restore": after,
             })
         return sources
 

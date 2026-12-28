@@ -2666,14 +2666,14 @@ class Control:
     def _note_seen(self, names, now=None):
         from . import config, rotate as rotatemod
         had = rotatemod._said(self._seen_path())
-        if had is None or any(had.get(n, 0) is not None for n in names) or any(isinstance(t, (str, dict, list)) for t in had.values()):
+        if had is None or any(had.get(n, 0) is not None for n in names) or not all(t is None or rotatemod._time(t) for t in had.values()):
             kept = rotatemod.seen_agents(self._seen_path(), config.Fleet.load(self.fleet_path), self.clock() if now is None else now)
             util.write_text(self._seen_path(), json.dumps(dict(kept, **dict.fromkeys(names))) + "\n", 0o600)
 
     def _keep_lists(self, now):
         """The two lists of who has to hear of a master's new key (rotate.seen_agents, phones_kept), at every round and not only while
         one is announced: who reports now, and a list that was lost written anew, so that its guesses end."""
-        from . import clientagent, rotate as rotatemod
+        from . import clientagent, config, rotate as rotatemod
         names = set()
         for d in (self.reports_dir, os.path.dirname(clientagent.report_path(self.reports_dir, "x"))):
             with contextlib.suppress(OSError):
@@ -2681,7 +2681,8 @@ class Control:
         try:
             self._note_seen(names, now)
             with self._phones_lock:
-                kept = self._phones_kept(now)
+                # (a network that cannot be read now: nothing is written, a lost list is not an empty one)
+                kept = rotatemod.phones_kept(self._phones_path(), lambda: config.Fleet.load(self.fleet_path), now)
                 if kept != rotatemod._said(self._phones_path()):
                     util.write_text(self._phones_path(), json.dumps(kept) + "\n", 0o600)
         except (KiwiError, OSError, ValueError) as e:
@@ -5503,7 +5504,7 @@ class Control:
                 if any(n not in named for n, _why in waits):
                     raise rotatemod.not_fetched(module, waits)
                 return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module, "--switch"] + (
-                    ["--named", ",".join(named)] if named else []) + auto
+                    ["--named=" + ",".join(named)] if named else []) + auto
             if at == "finish":              # refused while a machine, desktop or standby master is on the old key
                 waits = ((self.rotation_steps().get("wireguard") or {}).get(module) or {}).get("waits")
                 if waits:
@@ -13029,8 +13030,13 @@ class Control:
 
     def _phone_put(self, name, **what):
         """This of a phone, beside what is kept of it. Never a secret: the file is on this machine's disk."""
+        from . import config, rotate as rotatemod
         with self._phones_lock:
-            got = self._phones_kept()
+            try:
+                got = rotatemod.phones_kept(self._phones_path(), lambda: config.Fleet.load(self.fleet_path), self.clock())
+            except (KiwiError, OSError, ValueError) as e:       # (a list with this phone alone would say that there is no other)
+                util.warn("control: %s asked, which is not noted: %s" % (name, e))
+                return
             got[name] = dict({k: v for k, v in (got.get(name) or {}).items() if k != "unsure"}, **what)
             util.write_text(self._phones_path(), json.dumps(got) + "\n", 0o600)
 

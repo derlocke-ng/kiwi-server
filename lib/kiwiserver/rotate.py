@@ -18,6 +18,7 @@ import contextlib
 import copy
 import datetime
 import json
+import math
 import os
 import re
 import shlex
@@ -1642,6 +1643,10 @@ def _said(path):
     return dict.fromkeys(map(str, got)) if isinstance(got, list) else got if isinstance(got, dict) else None
 
 
+def _time(t):
+    return type(t) in (int, float) and math.isfinite(t)
+
+
 def _desktops(fleet):
     from . import clientagent
     try:
@@ -1658,7 +1663,7 @@ def reported(path):
 def seen_agents(path, fleet, now):
     """What agents-seen.json says, as {name: None, or since when it is only a guess}."""
     got = _said(path)
-    return got if got is not None and all(t is None or type(t) in (int, float) for t in got.values()) else dict.fromkeys(sorted(set(fleet.hosts) | _desktops(fleet)), now)
+    return got if got is not None and all(t is None or _time(t) for t in got.values()) else dict.fromkeys(sorted(set(fleet.hosts) | _desktops(fleet)), now)
 
 
 def agents_seen(path, fleet, now):
@@ -1670,12 +1675,14 @@ def phones_kept(path, fleet, now):
     """What kiwi-phones.json says: {name: {seen, told, near, ...}}, {"unsure": when it was lost} for a device it may have named. `fleet`: or
     what loads it, asked only then."""
     got = _said(path)
-    good = {n: e for n, e in (got or {}).items() if isinstance(e, dict) and isinstance(e.get("told") or [], list)}
+    good = {n: e for n, e in (got or {}).items() if isinstance(e, dict) and isinstance(e.get("told") or [], list)
+            and all(e.get(k) is None or _time(e[k]) for k in ("seen", "near", "unsure"))}
     if got is not None and good == got:
         return got
     fleet = fleet() if callable(fleet) else fleet
     p = fleet.resolve_path("secrets/devices")
-    names = {f[:-len(".conf")].split("@")[0] for f in (os.listdir(p) if os.path.isdir(p) else []) if f.endswith(".conf") and f[0] != "."}
+    names = {f[:-len(".conf")].split("@")[0] for f in (os.listdir(p) if os.path.isdir(p) else []) if f.endswith(".conf")}
+    names = {n for n in names if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", n)}        # (a file somebody put there: no device Kiwi made)
     return dict({n: {"unsure": now} for n in sorted(names - _desktops(fleet)) if not n.endswith("-join")}, **good)
 
 

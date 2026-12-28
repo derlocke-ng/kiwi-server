@@ -547,6 +547,7 @@ has=$(sed -n 's/^# Key = \\([0-9]\\{1,15\\}\\) @OWNER@$/\\1/p' "$f" 2>/dev/null 
 if [ "${has:-0}" -gt @NUMBER@ ]; then echo "newer $has"; exit 0; fi
 if [ -f "$f" ] && [ "$(sum "$f")" = @SUM@ ]; then echo same
 else sync "$f.new"; mv "$f.new" "$f" || exit 1; sync "${f%/*}"; echo put; fi
+rm -f "$f.new"; trap - EXIT        # (before the lock goes: the next one writes a file of the same name)
 exec 9>&-
 """
 

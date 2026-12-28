@@ -1,5 +1,6 @@
 """The peers in the network data, the master's wg0.conf and the end of a one-time place."""
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -348,6 +349,14 @@ class OneWriterTest(unittest.TestCase):
         wgplain.push(self.m, "t")
         self.assertGreater(time.time() - began, 0.4)
         self.assertIn("a-laptop", self.there.text())
+
+    def test_a_push_leaves_the_next_ones_file_alone(self):
+        """It waited for the VPN server after it gave the lock back, and then took the file away that the next one was writing."""
+        self.assertLess(wgplain.PUT_SH.index("trap - EXIT"), wgplain.PUT_SH.index("exec 9>&-"))
+        f = os.path.join(self.tmp, "x", "wg0.conf")
+        script = "f=%s\n" % f + wgplain.PUT_SH.replace("@SUM@", hashlib.sha256(b"new").hexdigest()).replace("@NUMBER@", "1").replace("@OWNER@", "gate")
+        r = subprocess.run(["sh", "-c", script + "echo next > \"$f.new\""], input=b"new", capture_output=True)
+        self.assertEqual((r.stdout, util.read_text(f), util.read_text(f + ".new")), (b"put\n", "new", "next\n"))
 
     def test_an_older_key_does_not_replace_a_newer_one(self):
         older = json.loads(json.dumps(self.peers.state))

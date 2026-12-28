@@ -685,7 +685,7 @@ class TestRotationRowsOnThePage(WebBase):
             self.assertEqual((code, out, started), (400, answer, []))
             self.assertEqual(self.api("/api/jobs", dict(body, at="switch-anyway"))[0], 200)
             self.assertEqual(self.api("/api/jobs", dict(body, at="switch-anyway:a-phone"))[0], 200)
-            self.assertEqual(started, [["gate", "--switch", "--named", "a-phone"]] * 2)
+            self.assertEqual(started, [["gate", "--switch", "--named=a-phone"]] * 2)
             code, out = self.api("/api/jobs", dict(body, at="switch-anyway:somebody-else"))[:2]
             self.assertEqual((code, out["reason"]), (400, "switch-waits"))
             form = {"action": "rotate-wireguard", "module": "gate", "csrf": self.c.csrf(self.cookie.split("=", 1)[1])}
@@ -701,7 +701,7 @@ class TestRotationRowsOnThePage(WebBase):
             self.assertIn("rotate:wireguard:gate:switch-anyway:a-phone", got)
             self.assertEqual(("rotate:wireguard:gate:back" in got, "rotate:wireguard:gate:cancel" in got), (cut, not cut))
         job = ui.rotate_job("wireguard:gate:switch-anyway:a-phone")
-        self.assertEqual((job["fields"]["at"], job["argv"]), ("switch-anyway:a-phone", ["wireguard", "gate", "--switch", "--named", "a-phone"]))
+        self.assertEqual((job["fields"]["at"], job["argv"]), ("switch-anyway:a-phone", ["wireguard", "gate", "--switch", "--named=a-phone"]))
 
     def test_the_rows_and_their_steps(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
@@ -1006,7 +1006,7 @@ class TestWhoARotationWaitsFor(_Rotations):
         err = io.StringIO()
         with mock.patch.object(remote, "reach", fakemaster.at), mock.patch.object(wgplain, "_conf_on", lambda h: conf(self.f.hosts[h.name])), \
                 mock.patch.object(cli, "spread", lambda *a: False), contextlib.redirect_stderr(err):
-            for more in ([], ["--named", "a-phone"]):
+            for more in ([], ["--named=a-phone"]):
                 self.assertNotEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--switch", *more), 0)
                 self.assertEqual(there["gate"].keys(), (self.old, self.old))
             self.assertIn("Not fetched yet: ", err.getvalue())
@@ -1356,7 +1356,8 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
             self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server " + self.old)
         self.report("fresh", "kiwi-engine agent 3", "kiwi-engine wg")
         self.assertEqual(self.behind(), {})                             # (both lists there, and nobody in them)
-        for bad in (None, "{", "[1", '"x"', '{"a-phone": 3}', '{"a-phone": {"seen": 1, "told": "x"}}'):
+        for bad in (None, "{", "[1", '"x"', '{"a-phone": 3}', '{"a-phone": {"seen": 1, "told": "x"}}', '{"a-phone": {"seen": "x"}}',
+                    '{"a-phone": {"near": NaN}}'):
             for path in (self.c._seen_path(), self.c._phones_path()):
                 write(path, bad) if bad else os.path.exists(path) and os.remove(path)
             with self.subTest(bad):
@@ -1364,6 +1365,14 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
                 self.assertIn("not known whether Kiwi on it", w["a-phone"])
                 self.assertIn("not known whether Kiwi on it", w["a-tablet"])
                 self.assertNotIn("a-place-join", w)                     # (nobody's device)
+        for bad in ("true", "NaN", '"x"'):
+            write(self.c._seen_path(), '{"fresh": %s}' % bad)
+            self.assertIn("has not reported", self.behind()["desk1"], bad)
+        os.remove(self.c._phones_path())
+        with mock.patch.object(config.Fleet, "load", side_effect=KiwiError("the store is busy")):
+            self.c._keep_lists(self.now)                                # (nothing it could not read is written as empty)
+            self.c._phone_put("a-phone", seen=self.now)
+        self.assertFalse(os.path.exists(self.c._phones_path()))
         os.remove(self.c._seen_path())
         self.assertIn("has not reported", self.behind()["desk1"])       # a desktop that was off when the control node lost it
         with mock.patch.object(self.c, "start", side_effect=lambda *a, **k: self.fail("it switched")):

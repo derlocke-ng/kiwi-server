@@ -11349,6 +11349,8 @@ def cmd_rotate(args):
             raise KiwiError("one of --switch, --finish, --back, --cancel")
         if (args.anyway or args.named) and not args.switch:
             raise KiwiError("--anyway and --named go with --switch")
+        if args.anyway and args.named:
+            raise KiwiError("one of --anyway, --named")
         if args.waive and not (args.finish or args.cancel):
             raise KiwiError("--skip goes with --finish and --cancel")
         step = next((k for k in ("switch", "finish", "back", "cancel") if getattr(args, k)), "")

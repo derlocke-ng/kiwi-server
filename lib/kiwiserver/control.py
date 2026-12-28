@@ -13171,7 +13171,8 @@ class Control:
         return self.device_config(name)
 
     def remove_device(self, name, user="admin"):
-        """A device off the VPN (a lost phone): the master forgets its key."""
+        """A device off the VPN (a lost phone): the master forgets its key. What the command warned of comes back, a machine that takes the
+        device until its next update say: "off the VPN" alone was not the whole truth."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if name not in self.devices() and not self.left_on(name):
@@ -13185,6 +13186,7 @@ class Control:
         with self.lock:
             self._own_put(name, key=None, until=0)      # (a controller's own phone: its place is gone, what an admin said of it stays)
         self.audit(user, "removed the device %s" % name)
+        return " ".join(ln[len("warning: "):].rstrip(".") + "." for ln in util.said(r.stderr).splitlines() if ln.startswith("warning: "))
 
     # ---- one "Add a phone or computer" (addone.py) ------------------------------------------
     def group_choices(self):

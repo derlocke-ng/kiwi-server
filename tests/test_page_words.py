@@ -629,6 +629,17 @@ class EveryCommandThePageRunsTest(unittest.TestCase):
         self.assertEqual((util.error_name(e.exception), str(e.exception)),
                          ("vpn-place-kept", "papaya is still on papaya: Remove again takes it off there"))
 
+    def test_a_machine_that_still_takes_a_removed_device_is_said(self):
+        """The page said "no longer connects" also while a standby master had not heard of it."""
+        self.fails_with("", "", "")
+        done = mock.Mock(returncode=0, stdout="", stderr="kiwi-note: x\nwarning: gateb does not answer: it accepts the WireGuard key of "
+                                                         "lost-phone until its next update, which takes it out\n")
+        with mock.patch("subprocess.run", return_value=done):
+            self.assertEqual(self.c.remove_device("lost-phone"), "gateb does not answer: it accepts the WireGuard key of lost-phone until "
+                                                                 "its next update, which takes it out.")
+            done.stderr = ""
+            self.assertEqual(self.c.remove_device("lost-phone"), "")
+
     def test_apply_over_ip_address_says_it_in_words(self):
         """A job's one line about a machine (jobsummary): the reason in words, the log keeps what it said."""
         cli, page, _n = pick(self.both, "its name papaya resolves on the VPN only")

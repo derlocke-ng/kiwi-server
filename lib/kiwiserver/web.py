@@ -8797,12 +8797,12 @@ def make_app(control: Control):
                 return went(request, "/devices", ordered_words(name, what.split("-", 1)[1]))
             if what == "remove":
                 try:
-                    control.remove_device(name, u)
+                    warned = control.remove_device(name, u)
                 except KiwiError as e:      # a master kept its place (it did not answer): Remove again, beside the words
                     if util.named(e, "vpn-place-kept"):
                         return devices_page(request, error=str(e), again=name)
                     raise
-                return went(request, "/devices", "%s is off the VPN: its WireGuard config no longer connects." % name)
+                return went(request, "/devices", "%s is off the VPN: its WireGuard config no longer connects.%s" % (name, " " + warned if warned else ""))
             if what == "through":               # what goes through its VPN, the other way round
                 row = next((d for d in control.device_rows() if d["name"] == name), None)
                 if row is None:
@@ -9144,10 +9144,10 @@ def make_app(control: Control):
             if control.may_own(who, "DELETE", "/api/devices/{name}", name.strip().lower()):
                 control.drop_own_join(who, name.strip().lower())
                 return {"removed": name.strip().lower()}
-            control.remove_device(name.strip().lower(), who)
+            warned = control.remove_device(name.strip().lower(), who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
-        return {"removed": name.strip().lower()}
+        return dict({"removed": name.strip().lower()}, **({"warning": warned} if warned else {}))
 
     @app.get("/backups/network.tar")
     def network_copy(request: Request):

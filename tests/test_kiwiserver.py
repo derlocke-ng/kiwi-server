@@ -3381,7 +3381,7 @@ class TestModules(Base):
         self.assertIn("kn-nginx", b.dirs)
         self.assertIn("knnc-data", b.dirs)  # inside the stack dir: kept relative
         self.assertEqual(sorted(b.ports), ["443/tcp", "80/tcp"])   # Talk's TURN port only with talk: true
-        self.assertEqual(list(b.units), ["kn-cloud-apps.service"])
+        self.assertEqual(list(b.units), ["kn-vpn-ports.service", "kn-cloud-apps.service"])
         self.assertEqual([n for _ip, n in spec.dns_records][:2], ["sh3.kiwi", "cloud.sh3.kiwi"])
 
     def test_cloud_switches_and_docker_runtime(self):
@@ -4047,7 +4047,7 @@ class TestModules(Base):
         self.assertNotIn("hostsdir=/etc/mullvad-socks", "\n".join(b.compose["services"]["kn-pihole"]["environment"]))
         self.assertNotIn("mullvad", "\n".join(b.compose["services"]["kn-pihole"]["volumes"]))
         self.assertNotIn("kiwi/mullvad-socks.sh", b.files)
-        self.assertEqual(sorted(b.units), ["kn-gateway.service", "kn-pihole-blocklist.service", "kn-pihole-blocklist.timer"])
+        self.assertEqual(sorted(b.units), ["kn-gateway.service", "kn-pihole-blocklist.service", "kn-pihole-blocklist.timer", "kn-vpn-ports.service"])
         self.assertFalse([d for d in b.dirs if "mullvad" in d])
         m = self.master()
         m["dns"]["mullvad_socks"] = False
@@ -4476,7 +4476,8 @@ class TestModules(Base):
         # podman runs the dump's command here, where pg_dumpall says how it was asked
         bindir, log = self.backup_stand_ins(d, **{
             "' inspect '*": '[[ " ${DOWN:-} " == *" ${*: -1} "* ]] && echo exited || echo running',
-            "' exec '*": '[[ -z ${FAIL:-} ]] || exit 1; shift 2; exec "$@"'})
+            "' exec '*": '[[ -z ${FAIL:-} ]] || exit 1; shift 2; exec "$@"',
+            "*' backup --host '*": "echo 'snapshot abcd1234 saved'"})
         write(os.path.join(bindir, "pg_dumpall"), '#!/bin/sh\necho "-- pg_dumpall $* (password ${PGPASSWORD:-none})"\n')
         os.chmod(os.path.join(bindir, "pg_dumpall"), 0o755)
 
@@ -31130,6 +31131,9 @@ class TestRecovery(Base):
             hosts[name] = block
         f = self.fleet({"defaults": d, "hosts": hosts})
         if installed:
+            for h in f.hosts.values():          # a master that ran has its VPN server's key in the network's data
+                if h.role == "master" and not os.path.exists(wgplain.state_path(f, h.name)):
+                    wgplain.Peers(f, h, new=True).save()
             cli.record_applied(f, *f.hosts)
         else:
             cli.change_state(f, lambda state: state.pop("applied", None))
@@ -32314,9 +32318,18 @@ class TestRecovery(Base):
         _r, checks = self.report(f)
         self.assertIs(checks["master-install:sorbet"]["ok"], True)
         self.assertIn("at netcup", checks["master-install:sorbet"]["text"])
-        self.assertIs(checks["master-vpn:sorbet"]["ok"], False)
-        self.assertEqual(checks["master-vpn:sorbet"]["do"], [{"label": "Apply", "do": "apply:sorbet"}])
-        write(f.resolve_path("secrets/wg-easy/sorbet.json"), '{"server": {"privateKey": "K"}}')
+        self.assertIs(checks["master-vpn:sorbet"]["ok"], True)
+        # its keys are gone from the network's data: an apply is refused, so none is offered
+        kept = f.resolve_path("secrets/wg-easy/sorbet.json")
+        os.rename(kept, kept + ".away")
+        _r, checks = self.report(f)
+        self.assertEqual((checks["master-vpn:sorbet"]["ok"], checks["master-vpn:sorbet"]["do"]), (False, []))
+        self.assertIn("Restore the network backup", checks["master-vpn:sorbet"]["fix"])
+        cli.change_state(f, lambda state: state["applied"].pop("sorbet"))
+        _r, checks = self.report(f)
+        self.assertNotIn("master-vpn:sorbet", checks)            # (not installed yet: nothing of it is a gap)
+        cli.record_applied(f, "sorbet")
+        write(kept, '{"server": {"privateKey": "K"}}')
         rep, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], True)
         master = next(k for k in rep["cases"] if k["id"] == "master")
@@ -32703,6 +32716,21 @@ class TestRecovery(Base):
     def test_an_unreadable_recovery_section_names_the_setting(self):
         with self.assertRaisesRegex(KiwiError, "defaults.recovery"):
             self.fleet({"defaults": self.base_defaults(recovery="later"), "hosts": {"fig": {}}})
+
+    def test_a_master_whose_keys_are_gone_stops_nothing_but_its_own_apply(self):
+        """Its WireGuard key and its peers are not in the network's data (a deleted file, half a restore): no new key is made for it, and
+        the list, which the page is made of, and every other machine go on."""
+        f = self.network()
+        os.unlink(f.resolve_path("secrets/wg-easy/sorbet.json"))
+        for command in ("list", "validate", "recovery"):
+            rc, out, err = self.run_cli(command, f.path, "--porcelain")
+            self.assertTrue(json.loads(out), (command, err))
+        rc, out, err = self.run_cli("render", f.path, "papaya")
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.run_cli("render", f.path, "sorbet")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Restore the network backup", err)
+        self.assertFalse(os.path.exists(f.resolve_path("secrets/wg-easy/sorbet.json")))
 
     def test_bad_minutes_are_named_without_breaking_the_listing_or_plan(self):
         f = self.fleet({"defaults": self.base_defaults(recovery={"master": {"after": float("inf")}, "node": {"after": float("nan")}}),

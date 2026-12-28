@@ -62,6 +62,9 @@ class TestServer(tk.Base):
         self.assertEqual(self.run_cli("list", f.path)[0], 0)
         os.unlink(path)
         rc, _out, err = self.run_cli("list", f.path)
+        self.assertEqual(rc, 0, err)                            # (looking at the network goes on, and says it)
+        self.assertRegex(err, "gate: its WireGuard key and its peers are gone.*cannot be updated until")
+        rc, _out, err = self.run_cli("render", f.path, "gate")
         self.assertEqual(rc, 1)
         self.assertRegex(err, "gate: its WireGuard key and its peers are gone.*Restore the network backup")
         self.assertFalse(os.path.exists(path))
@@ -84,6 +87,7 @@ class TestServer(tk.Base):
         with mock.patch.object(cli.remote, "reach", reach), mock.patch.object(wgplain, "push", lambda *a, **kw: True):
             rc, _out, err = self.run_cli("enroll", f.path, "annas-phone")
             self.assertEqual((rc, names()), (0, ["annas-phone"]), err)
+            cli.record_applied(f, "gate")                       # (a master that never ran accepts no key: gone at once)
             up.clear()
             rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--remove")
             self.assertEqual((rc, names(), list(waits())), (1, [], ["annas-phone"]))

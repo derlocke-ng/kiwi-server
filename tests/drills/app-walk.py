@@ -991,7 +991,7 @@ def script(win):
         box.set_active(True)
     yield from settled(300)
     if not FRESH:                       # a site's tick queues render_machines at idle
-        yield from until(lambda: all(b.get_sensitive() for b in win.m_bar_buttons), "the ticked machines' actions")
+        yield from until(lambda: win.ticked and win.m_first.get_sensitive(), "the ticked machines' action")
     if FRESH:                                   # nothing to tick: a machine that is not set up is not applied from the table
         if win.ticked:
             raise RuntimeError("a machine that is not set up yet could be ticked: %s" % sorted(win.ticked))

@@ -330,7 +330,7 @@ class TestOnTheMachines(unittest.TestCase):
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
     def test_the_vpn_servers_keys_are_written_for_root_only(self):
-        fleet = types.SimpleNamespace(resolve_path=lambda path: os.path.join(self.d, path), standbys=lambda name: [])
+        fleet = types.SimpleNamespace(dir=self.d, resolve_path=lambda path: os.path.join(self.d, path), standbys=lambda name: [])
         host = types.SimpleNamespace(name="m", fleet=fleet, module_settings={"vpn-server": {"server_ip": "10.8.0.1"}},
                                      role_settings={"docker_dir": self.d})
         with mock.patch.object(remote, "run", self.on_machine):

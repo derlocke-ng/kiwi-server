@@ -650,6 +650,9 @@ class Renderer:
             if not master.modules:          # (what it runs is known once its settings were read; they are read again after this)
                 with reachmod.unwatched(), contextlib.suppress(KiwiError):
                     self.prepare(master)
+            if wgplain.gone(self.fleet, master.name):
+                util.warn("%s: it cannot be updated until the network backup that has them is restored" % (wgplain.GONE % (master.name, master.name)))
+                continue            # (its own script is refused: script)
             if not util.there(wgplain.state_path(self.fleet, master.name)):
                 wgplain.Peers(self.fleet, master).save()
             wgplain.write_confs(self.fleet, master)
@@ -1234,6 +1237,8 @@ class Renderer:
         seen = set()
         with reachmod.reading(host.name, seen):       # the others' part-level data it reads (reach.py)
             role = self.prepare(host)
+            if "vpn-server" in (host.modules or []):
+                wgplain.there(self.fleet, wgplain.owner(host))
             self.use_cache(host, role)
             b = self.bundle(host, role)
             out = rolesmod.render_script(host, role, VERSION, bundle=b, ca_cert=self.ca_cert(host)), b
@@ -1249,6 +1254,8 @@ class Renderer:
         seen = set()
         with reachmod.reading(host.name, seen):
             role = self.prepare(host)
+            if "vpn-server" in (host.modules or []):
+                wgplain.there(self.fleet, wgplain.owner(host))
             self.use_cache(host, role)
             b = self.bundle(host, role)
             if b is not None:

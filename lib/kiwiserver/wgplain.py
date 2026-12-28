@@ -54,10 +54,8 @@ class Peers:
                 raise KiwiError("%s: %s is not a WireGuard state (missing peers)" % (self.name, self.path))
         else:
             from . import cli
-            if not new and (cli.fleet_state(fleet).get("applied") or {}).get(self.name):
-                # a new key and no peers would put every device off its VPN, this one too
-                raise KiwiError("%s: its WireGuard key and its peers are gone from the network's data (secrets/wg-easy/%s.json). Nothing "
-                                "was changed. Restore the network backup that has them" % (self.name, self.name))
+            if not new:
+                there(fleet, self.name)
             private, public = new_key()
             self.state = {"server": {"privateKey": private, "publicKey": public,
                                      "address": str(self.vs.get("server_ip") or cli.master_address(fleet, master) or "10.8.0.1")},
@@ -294,6 +292,27 @@ def push(host, tgt, runner=subprocess.run, loaded=None):
     return b"put" in out
 
 
+def applied(fleet, name):
+    """Did the machine `name` have an apply? Before its first one no VPN server of it runs."""
+    from . import cli
+    return bool((cli.fleet_state(fleet).get("applied") or {}).get(name))
+
+
+GONE = "%s: its WireGuard key and its peers are gone from the network's data (secrets/wg-easy/%s.json)"
+
+
+def gone(fleet, name):
+    """Did the master `name` have an apply, and is its key not in the network's data any more?"""
+    return not util.there(state_path(fleet, name)) and applied(fleet, name)
+
+
+def there(fleet, name):
+    """Refuses while the key of the master `name` is gone: a new key and no peers would put every device off its VPN, this one too.
+    Asked where something is made of it, not where the network is only looked at: the list, the page and every other machine go on."""
+    if gone(fleet, name):
+        raise KiwiError("%s. Nothing was changed. Restore the network backup that has them" % (GONE % (name, name)))
+
+
 def push_all(fleet, master, ssh=None, off="", loaded=None):
     """push() to the master and its standbys: [the ones that are not reached]. Those get it with their next update. `off`: the machine that
     leaves the VPN with it. `loaded`, for a join that waits for the masters: a dict that gets {the master's name: whether its running VPN
@@ -310,6 +329,8 @@ def push_all(fleet, master, ssh=None, off="", loaded=None):
             if push(h, tgt, loaded=loaded if h is master else None):
                 util.say("%s: its VPN server has the network's peers now" % h.name)
         except KiwiError as e:
+            if off and not applied(fleet, h.name):
+                continue        # it never ran: no VPN server of it accepts that key
             silent.append(h.name)
             util.warn("%s does not answer: it accepts the WireGuard key of %s until its next update, which takes it out" % (h.name, off) if off else
                       "%s: its VPN server gets the new peers with its next update (not reached now: %s)" % (h.name, e))

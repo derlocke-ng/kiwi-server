@@ -52,6 +52,7 @@ class RemoveBase(Base):
             write(f.resolve_path("secrets/%s.conf" % stem), "[Interface]\nAddress = 10.10.0.9/24\n")
             write(f.resolve_path("secrets/devices/%s.conf" % cli.conf_stem(f, m, "annas-phone")), "[Interface]\nAddress = 10.10.3.9/24\n")
             self.on[m.name] = util.read_text(wgplain.conf_path(f, m.name))
+        cli.record_applied(f, *[m.name for m in f.masters()])           # (both run)
         return f
 
     def load(self):

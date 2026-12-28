@@ -9784,12 +9784,26 @@ def note_vpn_off(fleet, master, names, done=False):
     change_state(fleet, do)
 
 
+def peers_again(fleet, h, tgt):
+    """After the apply of a master: the VPN peers as the network's data have them now. The role brought those of its beginning, minutes
+    ago: a phone taken off the VPN meanwhile was let in again, and one added was out."""
+    mine = wgplain.conf_path(fleet, h.name)
+    own = ((getattr(h, "module_settings", None) or {}).get("vpn-server") or {}).get("server_config")
+    if own and own != os.path.basename(mine) and os.path.realpath(fleet.resolve_path(own)) != os.path.realpath(mine) or not os.path.isfile(mine):
+        return                  # (a config of one's own is not the network's; the network's is its file's name alone: fallback_file)
+    try:
+        if wgplain.push(h, tgt):
+            util.say("%s: its VPN peers changed during the update, it has the new ones now" % h.name)
+    except KiwiError as e:
+        util.warn("%s: its VPN peers may be those from before the update until its next one (%s)" % (h.name, str(e).splitlines()[0]))
+
+
 def vpn_off_waiting(fleet, h, tgt):
     """After the apply of a master: the machines that were removed while it did not answer, off it now, by their keys (a new machine of the
     same name has another one)."""
     waits = (fleet_state(fleet).get("vpn_off") or {}).get(h.name)
     if not waits:
-        return
+        return peers_again(fleet, h, tgt)
     try:
         peers = wgplain.Peers(fleet, h)
         for c in [c for c in peers.clients() if c.get("publicKey") in waits.values()]:

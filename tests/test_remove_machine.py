@@ -93,6 +93,36 @@ class TestOffEveryMaster(RemoveBase):
         self.assertIn("its WireGuard key no longer works", said)
         self.assertEqual([x for x in os.listdir(f.resolve_path("secrets")) if x.startswith(host)], [])
 
+    def test_who_left_while_a_master_was_updated_stays_off_it(self):
+        """The role script holds the peers of the update's beginning and writes them minutes later: a lost phone was let in again."""
+        f = self.network()
+        brought = dict(self.on)
+        rc, said = self.cli("device", "remove", self.path, "annas-phone")
+        self.assertEqual(rc, 0, said)
+        self.assertNotIn("# annas-phone (", self.on["crumble"], said)
+        self.assertNotIn("vpn_off", cli.fleet_state(self.load()))   # (both said that it is off)
+        self.on.update(brought)                                     # the role script, begun before
+        f = self.load()
+        for m in ("crumble", "crumble-b"):
+            master, out = cli._master_of(f, self.roles, self.ms, m), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                cli.vpn_off_waiting(f, master, m)
+            self.assertNotIn("# annas-phone (", self.on[m])
+            self.assertIn("its VPN peers changed during the update", out.getvalue())
+            self.assertIn("# %s (" % f.hosts["papaya"].hostname, self.on[m])
+        self.silent, self.on["crumble"] = {"crumble"}, brought["crumble"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            cli.vpn_off_waiting(f, cli._master_of(f, self.roles, self.ms, "crumble"), "crumble")
+        self.assertIn("crumble: its VPN peers may be those from before the update until its next one", out.getvalue())
+        # a config of one's own is left alone
+        master = cli._master_of(f, self.roles, self.ms, "crumble")
+        write(os.path.join(self.tmp, "mine.conf"), "[Interface]\n")
+        master.module_settings["vpn-server"]["server_config"] = "mine.conf"
+        self.silent = set()
+        cli.vpn_off_waiting(f, master, "crumble")
+        self.assertEqual(self.on["crumble"], brought["crumble"])
+
     def test_one_that_does_not_answer_is_said_and_gets_it_with_its_next_update(self):
         f, host = self.network(), "papaya.kiwi"
         self.silent = {"crumble-b"}

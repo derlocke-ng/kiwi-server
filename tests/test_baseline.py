@@ -204,6 +204,20 @@ class TestRuleset(unittest.TestCase):
         self.assertNotIn("bogus", text)
         self.assertNotIn("70000", text)
 
+    def test_a_tang_host_gives_its_lists_to_its_lan(self):
+        """Port 7591 was closed on every Tang host: one that started while the control node was away got no list from the others."""
+        b = self.bundle(["7500/tcp"], ["tang"], {"7500/tcp": "tang"})
+        lan = {"dhcp": False, "address": "192.168.1.64/24"}
+        self.assertIn(" tcp dport 7591 accept ", baseline.ruleset(self.host(network=lan), b, ssh_ports=[22]))
+        line = '        ip saddr 192.168.1.0/24 tcp dport 7591 accept comment "%s"' % baseline.LISTS
+        self.assertIn(line, baseline.ruleset(self.host(network=lan), b, ssh_ports=[22]).splitlines())
+        self.nft_check(baseline.ruleset(self.host(network=lan), b, ssh_ports=[22]))
+        self.assertIn("KS_BASELINE_OPEN='tcp:7500 tcp:7591'", rolesmod.baseline_setting_lines(self.host(network=lan), b))
+        self.assertIn("KS_BASELINE_PORTS='7591/tcp'", rolesmod.baseline_setting_lines(self.host("ucore", network=lan), b))
+        # no fixed address: no other Tang host asks it (tangkeys.peers); and no Tang server, no port
+        for host, bundle in ((self.host(network={"dhcp": True}), b), (self.host(network=lan), self.bundle([], ["dns"]))):
+            self.assertNotIn("7591", baseline.ruleset(host, bundle, ssh_ports=[22]))
+
     def test_its_shape(self):
         text = baseline.ruleset(self.host(ssh_port=2222), None)
         # one table, replaced in one transaction; SSH ports left for the step

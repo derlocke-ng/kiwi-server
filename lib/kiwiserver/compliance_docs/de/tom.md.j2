@@ -242,7 +242,7 @@ sich mit einer neuen Version von kiwi-server, die die Maschinen von selbst über
 {% elif l.kind == "nextcloud" %}
 | Die Aktivitätsliste von Nextcloud | {{ l.machines|names("und") }} | was jeder Benutzer mit welcher Datei getan hat | {{ w.days(l.days, "in Nextcloud prüfen") }} |
 {% elif l.kind == "xmpp" %}
-| Der Nachrichtenverlauf von Jabber | {{ l.machines|names("und") }} | Nachrichten, für neue Geräte | {{ w.days(l.days, w.OPEN) }} |
+| Der Nachrichtenverlauf von Jabber | {{ l.machines|names("und") }} | Nachrichten, für neue Geräte | {{ w.days(l.days, w.OPEN) if l.days != 0 else "bis das Konto oder der Raum gelöscht wird" }} |
 {% elif l.kind == "audit" %}
 | Das Audit-Log der Kontrollseite | {{ l.machines|names("und") }} | wer was auf der Seite getan hat, wann | {{ w.days(l.days, "bis jemand es löscht") }} |
 {% endif %}

@@ -1210,8 +1210,7 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
     files themselves, from the operator's machine: the node does not hold the password. It
     comes in on stdin and lives in the container for as long as this takes.
     `moved`: the apps that left this machine (outlived); `fewer`: the shell line that tells the offsite copy that this
-    repository shrinks on purpose, after every step that took something away: what is missing without it counts as lost there
-    and fails its copy (kiwi-modules 0.243.0). `lock`: the backup server's offsite.lock, which its offsite copy holds while it runs:
+    repository shrinks on purpose. `lock`: the backup server's offsite.lock, which its offsite copy holds while it runs:
     what deletes waits for it ten minutes, then leaves its turn out (NamedError offsite-busy, no failure: the next try
     prunes). A prune during the copy kept that repository's new backups off the offsite host for a night, and the night's
     run failed (backlog 472)."""
@@ -1228,13 +1227,8 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
                 raise util.NamedError("offsite-busy", "the offsite copy of this store runs: pruned at the next try") from None
             raise
     rules = " ".join("--keep-%s %d" % (k, n) for k, n in keep.items())
-    # (the offsite copy hears of it once a step went through, and in the same turn of the lock: said before, a forget that failed
-    # left a word that a later loss of that repository was on purpose. Its own lines go to stderr: restic's answer is JSON)
-    told = "{\n%s\n} >&2" % fewer if fewer and not dry_run else ""
-    forget = "%s forget --json --group-by host,tags %s%s" % (restic, rules, " --dry-run" if dry_run else "")
-    if told:
-        forget = "out=$(%s) || exit\nprintf '%%s\\n' \"$out\"\ncase $out in *'\"remove\":[{'*) %s ;; esac" % (forget, told)
-    script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s" % (shlex.quote(repo), forget)
+    script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s forget --json --group-by host,tags %s%s" % (
+        shlex.quote(repo), restic, rules, " --dry-run" if dry_run else "")
     data = (password + "\n").encode()
     if not dry_run:
         # A restic killed half way, a power cut say, leaves its lock and this would wait on it
@@ -1245,14 +1239,15 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
     if old and not dry_run:
         if not all(re.fullmatch(r"[0-9a-f]{64}", i) for i in old):
             raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
-        run("%s forget %s%s" % (restic, " ".join(old), " && " + told if told else ""))
+        # (the offsite copy hears of it once the forget went through: said before, a forget that failed left a word that a
+        # later loss of that repository was on purpose)
+        run("%s forget %s%s" % (restic, " ".join(old), " && {\n%s\n}" % fewer if fewer else ""))
     result = {"kept": sum(len(g.get("keep") or []) for g in groups) - len(old),
               "removed": sum(len(g.get("remove") or []) for g in groups) + len(old), "freed": ""}
     if moved:
         result["moved"] = len(old)
     if not dry_run:         # (also when nothing was forgotten now: a prune that failed or waited after a forget had nothing left to call it)
-        # (it goes through only when every pack that is needed is there: what is missing after it went on purpose)
-        out = run("[ -d %s ] || exit 0\n%s prune%s" % (shlex.quote(repo), restic, " && " + told if told else "")).decode(errors="replace")
+        out = run("[ -d %s ] || exit 0\n%s prune" % (shlex.quote(repo), restic)).decode(errors="replace")
         result["freed"] = " ".join(ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.startswith("total prune:"))
     return result
 

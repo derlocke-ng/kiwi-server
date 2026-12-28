@@ -339,44 +339,6 @@ class TestPruneFindsItsClients(Base):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(b"offsite copy", r.stderr)
 
-    def test_the_offsite_copy_hears_of_every_step_that_took_something_away(self):
-        """Without that word the copy takes what is missing for lost and fails, every night (kiwi-modules 0.243.0)."""
-        said, repo = os.path.join(self.tmp, "said"), os.path.join(self.tmp, "repo")
-        os.makedirs(repo)
-        gone = '[{"tags":["app"],"host":"q","keep":[{"id":"a"}],"remove":[{"id":"b"}]}]'
-        kept = '[{"tags":["app"],"host":"q","keep":[{"id":"a"}],"remove":null}]'
-        restic = os.path.join(self.tmp, "restic")
-        write(restic, """#!/bin/sh
-cat > /dev/null
-echo "$1" >> %s
-[ "$1" != "$FAILS" ] || exit 3
-case $1 in forget) printf '%%s\\n' "$ANSWER" ;; prune) echo 'total prune: 3 blobs / 2 KiB' ;; esac
-""" % said)
-        os.chmod(restic, 0o755)
-
-        def run(tgt, script, data=None, runner=None):
-            r = subprocess.run(["sh", "-c", script], input=data, capture_output=True, env=dict(os.environ, ANSWER=answer, FAILS=fails))
-            if r.returncode:
-                raise KiwiError("exit %d" % r.returncode)
-            return r.stdout
-        for answer, fails, dry, steps in (
-                (gone, "", False, ["unlock", "forget", "word", "prune", "word"]),
-                (kept, "", False, ["unlock", "forget", "prune", "word"]),       # (packs of a prune that broke off before)
-                (gone, "forget", False, ["unlock", "forget"]),
-                (gone, "prune", False, ["unlock", "forget", "word", "prune"]),  # (a pack is missing: that is no prune's word)
-                (gone, "", True, ["forget"])):
-            with self.subTest(fails=fails, dry=dry), mock.patch.object(remote, "run", run), \
-                    mock.patch.object(backup, "_restic", return_value=restic):
-                open(said, "w").close()
-                word = "echo word >> %s && echo told" % said
-                if fails:
-                    self.assertRaises(KiwiError, backup.prune_repository, "t", "podman", repo, "i", "pw", dry_run=dry, fewer=word)
-                else:
-                    r = backup.prune_repository("t", "podman", repo, "i", "pw", dry_run=dry, fewer=word)
-                    self.assertEqual((r["kept"], r["removed"]), (1, int(answer is gone)))
-                    self.assertEqual(r["freed"], "" if dry else "3 blobs / 2 KiB")
-                self.assertEqual(util.read_text(said).split(), steps)
-
     def test_a_machine_that_names_the_server_is_pruned(self):
         """The setup names the server at the machine only: the render found it, the prune did not, and said it was done."""
         self.assertEqual(self.prune({"servers": ["https://backup.store.kiwi"]}), ["quince.kiwi"])

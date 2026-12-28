@@ -75,21 +75,28 @@ class WhatAStrangerMaySend(WebBase):
     def test_a_change_over_the_api_with_the_pages_login_comes_from_the_page(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
 
-        def stop(**headers):
-            req = urllib.request.Request(self.url + "/api/jobs/none/stop", data=b"", headers=dict({"Cookie": self.cookie}, **headers))
+        def stop(path="/api/jobs/none/stop", **headers):
+            req = urllib.request.Request(self.url + path, data=b"", headers=dict({"Cookie": self.cookie}, **headers))
             try:
                 with urllib.request.urlopen(req) as r:
                     return r.status
             except urllib.error.HTTPError as e:
                 with e:
                     return e.code
-        fine = stop()
+        fine = stop(Origin=self.url)
         self.assertNotEqual(fine, 403)
+        self.assertEqual(stop(), 403)
         self.assertEqual(stop(**{"Sec-Fetch-Site": "same-origin", "Origin": self.url}), fine)
-        self.assertEqual(stop(Origin="null"), fine)                                 # (a form under no-referrer)
+        self.assertEqual(stop(**{"Sec-Fetch-Site": "same-origin", "Origin": "null"}), fine)   # (a form under no-referrer)
+        self.assertEqual(stop(Origin="null"), 403)
+        self.assertEqual(stop(Origin=self.url.replace("http:", "https:")), 403)
+        self.assertEqual(stop(Origin="http://127.0.0.1:1"), 403)
         self.assertEqual(stop(**{"Sec-Fetch-Site": "same-site"}), 403)              # another app under this machine's name
         self.assertEqual(stop(**{"Sec-Fetch-Site": "cross-site"}), 403)
         self.assertEqual(stop(Origin="https://cloud.papaya.example"), 403)
+        self.assertEqual(stop(**{"X-Kiwi-CSRF": self.c.csrf(self.cookie.partition("=")[2])}), fine)
+        for path in ("/api/jobs/none/again", "/api/v1/jobs/none/stop", "/api/client/invite", "/api/v1/credential-reset/stop", "/api/credential-reset?what=stop"):
+            self.assertEqual(stop(path, Authorization="Bearer invalid"), 403, path)
 
     def test_the_recovery_key_stays_whatever_address_asks(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

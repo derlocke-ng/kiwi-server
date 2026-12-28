@@ -51,7 +51,7 @@ def _key(session_key):
 
 def token(session_key, name, now=None, hours=HOURS):
     now = int(now if now is not None else time.time())
-    body = "%s|%d" % (name, now + hours * 3600)
+    body = "%s|%d|%s" % (name, now + hours * 3600, pysecrets.token_hex(16))
     return "%s|%s" % (body, hmac.new(_key(session_key), body.encode(), hashlib.sha256).hexdigest())
 
 
@@ -59,14 +59,14 @@ def who(session_key, tok, now=None, ended=None):
     """The person a game page's token belongs to, or None. `ended(name)`: when their account was last disabled or deleted,
     or left the page's group; a token from before that is nobody's."""
     parts = (tok or "").split("|")
-    if len(parts) != 3 or not NAME.match(parts[0]):
+    if len(parts) != 4 or not NAME.match(parts[0]):
         return None
-    good = hmac.new(_key(session_key), ("%s|%s" % (parts[0], parts[1])).encode(), hashlib.sha256).hexdigest()
+    good = hmac.new(_key(session_key), "|".join(parts[:-1]).encode(), hashlib.sha256).hexdigest()
     try:
         alive = int(parts[1]) > (now if now is not None else time.time())
     except ValueError:
         return None
-    if not alive or not hmac.compare_digest(good, parts[2]):
+    if not alive or not hmac.compare_digest(good.encode(), parts[3].encode()):
         return None
     return None if ended and int(parts[1]) - HOURS * 3600 <= ended(parts[0]) else parts[0]
 

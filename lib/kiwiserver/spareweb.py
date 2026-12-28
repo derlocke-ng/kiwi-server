@@ -15,7 +15,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import VERSION, charge as chargemod, spare, takeover, util, web
+from . import VERSION, bodylimit, charge as chargemod, spare, takeover, util, web
 from .util import KiwiError
 
 SCREEN = """{% extends "base.html" %}{% block title %}Spare control node · Kiwi{% endblock %}{% block main %}
@@ -73,6 +73,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
     env = jinja2.Environment(loader=jinja2.DictLoader(dict(web.TEMPLATES, **{"spare.html": SCREEN})), autoescape=True)
     env.globals.update(nav=None, navitems=web.NAV, brand_name="", brand_accent="", version=VERSION, alone=True)
     app = FastAPI(title="Kiwi spare control node", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(bodylimit.BodyLimit)
     csrf = pysecrets.token_hex(16)          # in this page's form: another page cannot read it
     ticket = [""]                           # who started a takeover over the API asks with it how that goes
     lans = [ipaddress.ip_network(n, strict=False) for n in os.environ.get("KIWI_CONTROLLER_LANS", "").split()]
@@ -82,7 +83,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
 
     def from_lan(request):
         try:
-            ip = ipaddress.ip_address((request.client.host if request.client else "") or "")
+            ip = ipaddress.ip_address(util.client_address(request))
         except ValueError:
             return False
         return any(ip in n for n in lans)
@@ -149,7 +150,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
                                   chargemod.other(pages(fleet_dir), request.headers.get("host")))
 
     def take(request, password, anyway):
-        taker.start(password, (request.client.host if request.client else "") or "?", anyway)
+        taker.start(password, util.client_address(request), anyway)
 
     CODES = {"wrong-password": 403, "too-many-tries": 429, "taking-over": 409}
 

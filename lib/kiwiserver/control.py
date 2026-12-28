@@ -26,6 +26,7 @@ import re
 import secrets as pysecrets
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import sys
 import ipaddress
@@ -626,9 +627,11 @@ class Control:
         self._reads = {}                      # what a `--porcelain` read worked out, until the fleet changes (_read_once)
         self._gen = 0                         # counted up with every job that ends: nothing kept outlives one
         self.failures = {}                    # address -> [times] of failed logins
-        self.login_why = ""                   # why a right password did not log in (the network password for emergencies only)
+        self._login_why = contextvars.ContextVar("login_why", default="")   # a refusal belongs to this request alone
         self._moves_lock = threading.RLock()  # a computer's move begun, asked about, given up: one at a time
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
+        self._logged_out = {}                 # a login's id -> the latest end of any of its cookies
+        self._logout_lock = threading.Lock()
         self._ident = None                    # the key the password made, while the store is open (_identity)
         self._key_lock = threading.RLock()    # it is set, or the store closes: one of them (after answers.steady, never before)
         self._unsaved = ""                    # why the last save failed: the loop saves again, Overview says so until then
@@ -910,6 +913,8 @@ class Control:
             except Exception as e:      # noqa: BLE001 - said on the page, whatever it was
                 state.update(state="failed", error=util.in_words(e).replace("error: ", "")[:200])
         threading.Thread(target=work, daemon=True).start()
+        if user:
+            self.audit(user, "signing in at the hosting provider %s" % who.id, address=address)
         return handle
 
     def hoster_state(self, handle):
@@ -2032,18 +2037,16 @@ class Control:
             self.set_password(new)
             self._identity = self._password_key(new)
             self._for_the_keys_now()
-        self._ended["admin"] = int(self.clock())        # whoever is logged in with the old one: no longer
+        self._end_logins("admin")             # whoever is logged in with the old one: no longer
         self.audit(user, "changed the control password")
         self.cred_reset().proved(user)
         self.arm_auto()                     # the ring held the old password's key
 
     def again_token(self):
-        """A login by the network password for who just changed it. A session token says who and when, nothing per
-        login: one made in the second of the change is the same as any other of that second, so none of them stays,
-        and this one counts from the second after."""
-        return self._token("admin", self._ended.get("admin", int(self.clock()) - 1) + 1)
+        """A login by the network password for who just changed it, after the old logins ended."""
+        return self._token("admin", int(self.clock()))
 
-    def reset_password(self, recovery, new, address="?"):
+    def reset_password(self, recovery, new, address="?", user="admin"):
         """The recovery key in place of a forgotten password: it opens the store, and the page
         gets a new password. A session token, or None when the key is not the store's."""
         now = self.clock()
@@ -2057,7 +2060,7 @@ class Control:
                 raise KiwiError("not the recovery key")
         except KiwiError:
             recent.append(now)
-            self.audit("admin", "recovery failed", address=address)
+            self.audit(user, "recovery failed", address=address)
             return None
         if len((new or "").strip()) < MIN_PASSWORD:
             raise KiwiError("the password needs %d characters at least" % MIN_PASSWORD)
@@ -2068,11 +2071,14 @@ class Control:
             self.set_password(new)
             self._identity = self._password_key(new)
             self._for_the_keys_now()
-        self._ended["admin"] = int(self.clock())        # (as change_password: the old password's logins end)
-        self.audit("admin", "the recovery key set a new control password", address=address)
-        self.cred_reset().proved("admin")
+            self._held_closed = False
+            self._end_logins("admin")
+        self.audit(user, "the recovery key set a new control password", address=address)
+        self.cred_reset().proved(user)
         self.arm_auto()
-        return self.login(new, address)
+        # The recovery key proved this login already. The new password may be for emergencies only.
+        self.audit(user, "login", address=address)
+        return self.again_token()
 
     def try_recovery(self, typed, user="admin", address="?"):
         """The recovery key typed in to see that the one kept is this network's (docs/design/ways-in.md): True and the day
@@ -3219,11 +3225,16 @@ class Control:
     def _control_key(self):
         return next((key for name, key in self.store.ways() if name == "control"), None)
 
+    @property
+    def login_why(self):
+        return self._login_why.get()
+
     def login(self, password, address="?", who="admin"):
         """A session token, or None. The password is right when the key it makes opens the
         store (locked) or is the store's control key (open). Five wrong ones from one address
         in ten minutes: it waits until the oldest is ten minutes old. `who`: whom the audit log
         names (a controller that opens the store with the network password: open_store)."""
+        self._login_why.set("")
         now = self.clock()
         recent = [t for t in self.failures.get(address, []) if now - t < 600]
         self.failures[address] = recent
@@ -3257,20 +3268,19 @@ class Control:
             # (backlog 184: admins log in with their account; the password while the store is closed, the accounts are
             # down, or no account is an admin: the last admin is never locked out)
             self.audit(who, "login refused: network password is for emergencies", address=address)
-            self.login_why = "Key taken. Log in with your account." if brought else "Emergency only: log in with your account."
+            self._login_why.set("Key taken. Log in with your account." if brought else "Emergency only: log in with your account.")
             return None
         with self._key_lock:
             closed = self.locked()              # (Lock in this moment, or a push with another network password)
             if not closed:
                 self._held_closed = False
         if closed:
-            self.login_why = "The secret store was closed meanwhile. Log in again."
+            self._login_why.set("The secret store was closed meanwhile. Log in again.")
             return None
         self._note_copy_login(password)
         self.audit(who, "login", address=address)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
-        # (in the second the password changed: after it, or this login would have ended with the old one's)
-        return self._token("admin", max(int(now), self._ended.get("admin", -1) + 1))
+        return self._token("admin", int(now))
 
     def _admin_now(self):
         """Is an account an admin as the accounts say it this moment? The kept roles can be an hour old. An answer without any
@@ -3294,28 +3304,46 @@ class Control:
             return True
         return self.login(password, address, who=who) is not None
 
-    def _token(self, user, issued):
-        """user|issued|expires|mac: it ends SESSION_IDLE_MINUTES after its last use, and
-        SESSION_HOURS after the login whatever happens."""
+    def _end_logins(self, who):
+        """Two changes in one second must end the login made in between as well."""
+        self._ended[who] = max(int(self.clock()), self._ended.get(who, 0) + 1)
+
+    def _login_ends(self, user):
+        """The ends this login came after. The other computer that wrote the account's end may have a fast clock:
+        remember the time it wrote, without moving this login or its twelve hours into the future."""
+        return (self._ended.get(user, 0), self._ended.get("*", 0), self.ended_since(user[8:], raw=True) if user.startswith("account:") else 0)
+
+    def _token(self, user, issued, login=None, *ends):
+        """A new login has its own id, also in the same second as another. Refresh moves only its idle end."""
         expires = min(int(self.clock()) + SESSION_IDLE_MINUTES * 60, issued + SESSION_HOURS * 3600)
-        body = "%s|%d|%d" % (user, issued, expires)
+        body = "|".join(map(str, (user, issued, expires, login or pysecrets.token_hex(16), *(ends or self._login_ends(user)))))
         return "%s|%s" % (body, hmac.new(self._session_key, body.encode(), hashlib.sha256).hexdigest())
 
     def _parts(self, token):
-        """(user, issued, expires) of a token whose mark is ours, else None."""
+        """(user, issued, expires, login id, three ends) of a token whose mark is ours, else None."""
         parts = (token or "").split("|")
-        if len(parts) == 4:
-            user, issued, expires, mac = parts
-        elif len(parts) == 3:               # one made before 2.174.0: no idle end
-            (user, expires, mac), issued = parts, None
-        else:
+        if len(parts) != 8:
             return None
         body = "|".join(parts[:-1])
         good = hmac.new(self._session_key, body.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(good.encode(), parts[-1].encode()):
+            return None
         try:
-            return (user, int(issued) if issued is not None else None, int(expires)) if hmac.compare_digest(good, mac) else None
+            return (parts[0], int(parts[1]), int(parts[2]), parts[3], *map(int, parts[4:7]))
         except ValueError:
             return None
+
+    def end_login(self, login, until):
+        """Remember only the login that ended, until even its last refresh can no longer count."""
+        now = self.clock()
+        with self._logout_lock:
+            self._logged_out = {k: t for k, t in self._logged_out.items() if t >= now}
+            self._logged_out[login] = until
+
+    def logout(self, token):
+        got = self._parts(token)
+        if got:
+            self.end_login(got[3], got[1] + SESSION_HOURS * 3600)
 
     def session(self, token):
         """The user a token belongs to, or None. A locked store has no sessions: the password opens it."""
@@ -3329,15 +3357,16 @@ class Control:
     def refresh(self, token):
         """The token of a session that was just used, its idle end moved on; None when it has none."""
         got = self._parts(token)
-        if not got or got[1] is None or got[2] < self.clock() or self.locked() or self._has_ended(got):
+        if not got or got[2] < self.clock() or self.locked() or self._has_ended(got):
             return None
-        return self._token(got[0], got[1])
+        return self._token(got[0], got[1], *got[3:])
 
     def _has_ended(self, got):
-        since = max(self._ended.get(got[0]) or 0, self._ended.get("*") or 0, self.ended_since(got[0][8:]) if got[0].startswith("account:") else 0)
-        return bool(since) and (got[1] is None or got[1] <= since)
+        ends = self._login_ends(got[0])
+        # A local end counts even if the clock went back. An old end from another computer can age out of the file.
+        return got[3] in self._logged_out or got[4:6] != ends[:2] or (ends[2] != got[6] and ends[2] >= got[1])
 
-    def ended_since(self, name, key="ended"):
+    def ended_since(self, name, key="ended", raw=False):
         """When the rights of this account ended last, as the network's state has it (people.over): a computer's command
         line writes it there too. 0: never. Read again only when the file is another one."""
         path = os.path.join(self.fleet_dir, ".kiwi-state.json")
@@ -3350,7 +3379,8 @@ class Control:
             from . import fleetstate
             self._people_kept = (mark, fleetstate.read(self.fleet_dir).get("people") or {})
         at = (self._people_kept[1].get(key) or {}).get(name)
-        return min(int(at), int(self.clock())) if isinstance(at, (int, float)) else 0
+        at = int(at) if isinstance(at, (int, float)) else 0
+        return at if raw else min(at, int(self.clock()))
 
     def play_ended_since(self, name):
         """The same for a login at the game page: it ends with the account's rights, and with its place in the group there."""
@@ -3405,7 +3435,7 @@ class Control:
         """An account that may not manage the network any more: its logins here end now (they were good for up to
         SESSION_HOURS: the security scan of 20 Dec 2026). Every login ends with the process, so this needs no file."""
         who = "account:" + name
-        self._ended[who] = int(self.clock())
+        self._end_logins(who)
         self.withdraw_invites_of(who, name)         # nor may an invite it made let anyone in
         if self._live.pop(who, None) is not None:
             self.audit("control", "ended the logins of %s%s" % (who, ": " + why if why else ""))
@@ -3432,9 +3462,9 @@ class Control:
 
     def csrf(self, token):
         """What a form of this session carries, so that only a page of ours can post for it: of the
-        login (who and when), so a form stays good while the token's idle end moves on."""
+        login, so a form stays good while the token's idle end moves on."""
         got = self._parts(token)
-        stable = "%s|%s" % (got[0], got[1]) if got and got[1] is not None else (token or "")
+        stable = got[3] if got else (token or "")
         return hmac.new(self._session_key, ("csrf|%s" % stable).encode(), hashlib.sha256).hexdigest()
 
     def lock_store(self, user="admin"):
@@ -3646,17 +3676,23 @@ class Control:
                 self.roles_tick(now=True)
             except KiwiError:
                 pass                                # (the accounts do not answer: the login is what there is)
-            if self.account_role(user[8:]) != "admin" or (user in self._ended and user not in self._live):
-                raise KiwiError("%s may not manage the network any more" % user[8:])
         fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:util.CA_MARK_DIGITS]
         raw = "".join(pysecrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(20))
         code = "%s.%s" % (raw, fp)
-        now = self.clock()
-        self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
-        self._joins[hashlib.sha256(code.encode()).hexdigest()] = {
-            "id": pysecrets.token_hex(6), "expires": now + 900, "made": now, "by": user, "meta": dict(meta or {}),
-            # whose it is, also when it was made at a shared controller (withdraw_invites_of)
-            "person": user[8:] if str(user).startswith("account:") else self.person_of(user)}
+        with self.lock.turn(self._join_lock):
+            # The controller may have been removed or lost its role since the page let the request through.
+            if str(user).startswith("account:"):
+                if self.account_role(user[8:]) != "admin" or (user in self._ended and user not in self._live):
+                    raise KiwiError("%s may not manage the network any more" % user[8:])
+            elif ASKS.get() and user not in OWN_USERS:
+                if user not in dict(self.controllers()) or user in self.barred()[0] or self.role_of(user, controller=True) != "admin":
+                    raise KiwiError("%s may not manage the network any more" % user)
+            now = self.clock()
+            self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
+            self._joins[hashlib.sha256(code.encode()).hexdigest()] = {
+                "id": pysecrets.token_hex(6), "expires": now + 900, "made": now, "by": user, "meta": dict(meta or {}),
+                # whose it is, also when it was made at a shared controller (withdraw_invites_of)
+                "person": user[8:] if str(user).startswith("account:") else self.person_of(user)}
         self.audit(user, "made a controller invite" + (" for %s" % meta["as"] if (meta or {}).get("as") else ""))
         return "%s/#join=%s" % (base_url.rstrip("/"), code)
 
@@ -3706,6 +3742,23 @@ class Control:
             self.audit("control", "refused %s, who asked to manage the network" % w["name"], host=w["name"], fingerprint=w["fingerprint"])
             if w["meta"].get("bootstrap") and not any(o["code"] == w["code"] for o in self._waiting.values()):
                 self._phone_code_put(w["meta"]["bootstrap"], until=self.clock())        # its one-time VPN key ends
+
+    @contextlib.contextmanager
+    def _changing_controllers(self):
+        """A join or an Allow comes before the change or after the withdrawal. Take the join lock first, as join does.
+        The first person can change every controller's role. At a shared one it is Admin here that counts, not the
+        account named by the request making this change."""
+        with self.lock.turn(self._join_lock):
+            makers = {j["by"] for j in (*self._joins.values(), *self._waiting.values())}
+            before = {n: k for n, k in self.controllers() if n in makers} if makers else {}
+            try:
+                yield
+            finally:
+                if before:
+                    now, shared = dict(self.controllers()), self.admin_here()
+                    for n, key in before.items():
+                        if now.get(n) != key or (n not in shared and self.role_of(n, controller=True, kept=True) != "admin"):
+                            self._withdraw_invites_of(n, "")
 
     def barred(self):
         """(controllers, accounts) of the people who are being offboarded (offboard.py): refused from the moment it began.
@@ -3991,7 +4044,7 @@ class Control:
             raise KiwiError("roles need the Accounts app: an account's groups give them")
         if on:
             self._roles_known()
-        with self.lock:
+        with self._changing_controllers(), self.lock:
             whose = self._whose()
             if whose is not None and whose.get("roles") is bool(on):
                 return
@@ -4057,7 +4110,7 @@ class Control:
         gives = person not in ("", self.NOBODY) and self.has_accounts()
         if gives and not self.roles_on():
             self._roles_known()
-        with self.lock:
+        with self._changing_controllers(), self.lock:
             whose = self._whose()
             # the first person turns the roles on; not without the accounts app, whose groups give them: the audit log
             # names the person then, and every controller stays an admin
@@ -4112,7 +4165,7 @@ class Control:
         if asked_by == controller:
             raise util.NamedError("not-itself", "Admin here is set from another controller or on the control page, not on %s "
                                                 "itself" % controller)
-        with self.lock:
+        with self._changing_controllers(), self.lock:
             if self.controller_persons().get(controller) != self.SHARED or (controller in self.admin_here()) == bool(on):
                 return
             self._whose_put(lambda got: got["controllers"][controller].update(admin=bool(on)))
@@ -4539,6 +4592,8 @@ class Control:
     def remove(self, name, user="admin"):
         """Its key leaves the store: it reads nothing newer. What it read before, it knows
         (design/controllers.md, Rotation)."""
+        if name == user:
+            raise KiwiError("that is the computer asking: remove it from another one")
         if name == "control":
             raise KiwiError("that is the control node's own key in the secret store: a new password replaces it (Controllers)")
         if name == "recovery":          # (the page hides it and /api refused it; the form's address took it: scan of 20 Dec 2026)
@@ -4547,7 +4602,7 @@ class Control:
             raise KiwiError("the emergency key is not removed here: new parts replace it (Recovery plan, Emergency recovery)")
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        with self.lock:
+        with self._changing_controllers(), self.lock:
             if name in dict(self.store.ways()):
                 util.write_text(self._keys_note, "", 0o600)     # (a cut before the fleet files follow: the next opening does it)
                 self.store.remove(name)
@@ -4637,6 +4692,10 @@ class Control:
         """A controller's push: taken when it builds on what is here. Returns the new revision,
         or None when this node's copy is another than `base` (pull first). `since`: its last sync before this one,
         whose state is in what it sends (controlsync.KNOWN)."""
+        with self._changing_controllers():
+            return self._replace(base, files, name, since)
+
+    def _replace(self, base, files, name, since):
         from . import controlsync
         if set(files) - set(controlsync.ON_NODE) or not {"secrets.age", "secrets.recipients", "fleet.yaml.age"} <= set(files):
             raise KiwiError("not network data: %s" % ", ".join(sorted(files)))
@@ -4650,6 +4709,7 @@ class Control:
                 return None
             persons, roles, here = self.controller_persons(), self.roles_on(), self.admin_here()
             joined, gone = self._push_checked(files["secrets.recipients"])
+            self._push_persons(files["secrets.age"], name, persons, joined + gone)
             with self.store.alone():        # (no other command here saves the open store over it)
                 notes = []
                 if files["secrets.recipients"] != util.read_bytes(self.store.recipients):
@@ -4684,6 +4744,34 @@ class Control:
             for n in sorted(self.admin_here() ^ here):
                 self.audit(name, "%s: admin here %s" % (n, "off" if n in here else "on"))
         return new
+
+    def _push_persons(self, blob, name, persons, changed):
+        """Check before replacing even the first file. A sync may bring another controller and its person, but the
+        sender cannot speak for itself or its person's other controllers (set_person), or switch the roles here."""
+        who = self.person_of(name)
+        mine = {name} | {n for n, p in persons.items() if who and p == who}
+        if mine.intersection(changed, dict(self.controllers())):
+            raise KiwiError("Another admin changes your controller's key. Nothing was taken.")
+        if blob == util.read_bytes(self.store.file):
+            return
+        if self.locked():
+            raise KiwiError("Open the secret store first so the control node can check whose the controllers are.")
+        before = self._whose()
+        try:
+            with tempfile.TemporaryDirectory(dir=self.store.runtime()) as tree:
+                storemod.extract(storemod._decrypt_blob(self._key(), blob), tree)
+                path = os.path.join(tree, self.WHOSE)
+                if os.path.islink(path):
+                    raise KiwiError("The record of whose the controllers are must be a file. Nothing was taken.")
+                after = self._whose_read(path) if os.path.lexists(path) else {"controllers": {}}
+        except (tarfile.TarError, OSError) as e:
+            raise KiwiError("The control node could not read the secret store. Nothing was taken.") from e
+        if before is None or after is None or before.get("roles") != after.get("roles"):
+            raise KiwiError("Set Controller roles on the control page. Nothing was taken.")
+        for n in mine:
+            old, new = before["controllers"].get(n, {}), after["controllers"].get(n, {})
+            if any(old.get(k) != new.get(k) for k in ("person", "id", "keys", "key", "admin")):
+                raise KiwiError("Another admin sets your controller's person and Admin here. Nothing was taken.")
 
     def _push_checked(self, recipients):
         """([names with a new key], [names that are gone]) of a push's list of who opens the store. KiwiError, and nothing is
@@ -4856,7 +4944,7 @@ class Control:
                 fh.write(text + "\n")
             try:
                 self._audit_drop_old(path)
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 # a full disk, say: the line is written and what was done stands; the old lines
                 # go at the next look, and no half-written copy is left beside the log
                 with contextlib.suppress(OSError):
@@ -4965,13 +5053,17 @@ class Control:
         if not days:
             return
         cutoff, kept, dropped = now - days * 86400, [], 0
-        with open(path, errors="replace") as fh:
+        with open(path, encoding="utf-8", newline="") as fh:
             for x in fh:
                 when = self._audit_time(x)
                 if when is not None and when < cutoff:
                     dropped += 1
                 else:
-                    kept.append(x if x.endswith("\n") else x + "\n")
+                    kept.append(x)
+                    # Once a link stays, the whole chain after it must stay, even if the clock went back.
+                    if "prev" in json.loads(x):
+                        kept.extend(fh)
+                        break
         if dropped:
             util.write_text(path, "".join(kept), 0o600)     # whole or not at all: a page reads one or the other
 
@@ -7720,8 +7812,6 @@ class Control:
         if sorted(mine) != self.role_groups().get(person) or not self.account_role(person):    # (or read too long ago)
             self._roles_put(dict(self.role_groups(), **{person: mine}), said=person)
         who = "account:" + person
-        if self._ended.get(who) == int(self.clock()):       # (put back within the second its logins ended)
-            self._ended[who] -= 1
         self.audit(who, "login", address=address)
         first = self.first_admin()
         if first and first["name"] == person:           # its password is set: the link goes

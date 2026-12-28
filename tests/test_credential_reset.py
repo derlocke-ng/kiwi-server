@@ -195,7 +195,7 @@ class TestCredentialReset(WebBase):
         self.recovery = store.keygen(self.c.store.pq())[0]
 
     def api(self, method, path, who=None, body=None):
-        headers = {"Authorization": "Bearer " + self.c._controller_token(who)} if who else {"Cookie": self.cookie}
+        headers = {"Authorization": "Bearer " + self.c._controller_token(who)} if who else {"Cookie": self.cookie, "Origin": self.url}
         data = None
         if body is not None:
             data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
@@ -756,6 +756,7 @@ class TestCredentialReset(WebBase):
     def test_removed_while_the_store_is_closed(self):
         """Who asks again after every stop, and stops the others' requests, is out also when nobody can open the store."""
         c = self.c
+        self.assertEqual(self.api("POST", "/api/invite", "phone", {})[0], 200)
         self.do("ask", "phone")
         c._close()
         self.do("stop", "laptop")
@@ -764,6 +765,7 @@ class TestCredentialReset(WebBase):
         self.assertEqual(self.api("DELETE", "/api/controllers/tablet", "laptop")[0], 400)       # (only one that asked, or stopped one)
         status, got = self.api("DELETE", "/api/controllers/phone", "laptop")
         self.assertEqual((status, "phone" in [x["name"] for x in got["controllers"]]), (200, False))
+        self.assertEqual(c.invites_out(), [])
         self.assertFalse(self.r.waits())
         self.assertIsNone(c.challenge("phone"))
         with mock.patch.object(c, "_controller_token", return_value=token):

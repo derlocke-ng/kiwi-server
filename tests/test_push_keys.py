@@ -40,9 +40,11 @@ class PushKeysTest(WebBase):
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         self.c.set_person("lime", "anna")
 
-    def call(self, method, path, body=None, who="lime", token=None):
+    def call(self, method, path, body=None, who="lime", token=None, person=""):
         req = urllib.request.Request(self.url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Authorization": "Bearer " + (token or self.c._controller_token(who)), "Content-Type": "application/json"})
+        if person:
+            req.add_header("X-Kiwi-Person", person)
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.status, json.loads(r.read())
@@ -50,7 +52,7 @@ class PushKeysTest(WebBase):
             with e:
                 return e.code, json.loads(e.read())
 
-    def push(self, change, store=None):
+    def push(self, change, store=None, person=""):
         """What an admin's controller can send: every file encrypted for the list `change` makes of the node's. `store`: a
         change of the files in the secret store."""
         rev, files = self.c.export()
@@ -71,7 +73,7 @@ class PushKeysTest(WebBase):
                     out[n] = storemod.encrypt_bytes(there, plain)
                 except util.KiwiError:          # (age itself refuses that list: sent as it was)
                     pass
-        return self.call("PUT", "/api/fleet", {"base": rev, "files": {n: base64.b64encode(b).decode() for n, b in out.items()}})
+        return self.call("PUT", "/api/fleet", {"base": rev, "files": {n: base64.b64encode(b).decode() for n, b in out.items()}}, person=person)
 
     def test_a_push_may_wait_for_the_spare(self):
         """A rotation on another controller asks with its push whether the spare control node has it too (cli.spread)."""
@@ -85,6 +87,64 @@ class PushKeysTest(WebBase):
 
     def said(self, n=12):
         return [e["what"] for e in self.c.audit_tail(n)]
+
+    def test_a_push_leaves_its_own_person_and_the_roles_alone(self):
+        self.c.store.add("phone", storemod.keygen(self.c.store.pq())[1])
+        self.c.set_person("phone", "anna")
+        for change in ("lime", "phone", "roles", "missing"):
+            def changed(tree):
+                path = os.path.join(tree, "controllers.json")
+                got = json.loads(util.read_text(path))
+                if change == "missing":
+                    os.remove(path)
+                    return
+                if change == "roles":
+                    got["roles"] = False
+                else:
+                    got["controllers"][change]["person"] = "olga"
+                util.write_text(path, json.dumps(got))
+            before = self.c.export()[0]
+            self.assertEqual(self.push(lambda t: t, changed)[0], 400, change)
+            self.assertEqual(self.c.export()[0], before)
+            self.assertEqual(self.c.controller_persons(), {"lime": "anna", "phone": "anna"})
+            self.assertTrue(self.c.roles_on())
+
+    def test_a_shared_controller_leaves_admin_here_alone(self):
+        self.c.set_person("lime", "*")
+        self.c.set_admin_here("lime", True)
+        def changed(tree):
+            path = os.path.join(tree, "controllers.json")
+            got = json.loads(util.read_text(path))
+            del got["controllers"]["lime"]["admin"]
+            util.write_text(path, json.dumps(got))
+        self.assertEqual(self.push(lambda t: t, person="anna")[0], 200)
+        self.assertEqual(self.push(lambda t: t, changed, person="anna")[0], 400)
+        self.assertIn("lime", self.c.admin_here())
+
+    def test_a_changed_store_is_checked_before_it_replaces_a_closed_one(self):
+        self.c.lock_store()
+        rev, files = self.c.export()
+        body = {"base": rev, "files": {n: base64.b64encode(b).decode() for n, b in files.items()}}
+        self.assertEqual(self.call("PUT", "/api/fleet", body)[0], 200)
+        self.assertEqual(self.push(lambda t: t)[0], 400)       # encrypted anew: the node cannot read it yet
+        self.assertEqual(self.c.export()[0], rev)
+        self.assertEqual(self.call("POST", "/api/store/open", {"password": self.PW})[0], 200)
+        self.assertEqual(self.push(lambda t: t)[0], 200)
+
+    def test_a_push_can_change_another_person_and_takes_back_their_invite(self):
+        self.c.store.add("phone", storemod.keygen(self.c.store.pq())[1])
+        self.c._roles_put({"anna": ["admins"], "bert": ["admins"], "olga": ["operators"]})
+        self.c.set_person("phone", "bert")
+        for controller in ("lime", "phone"):
+            self.assertEqual(self.call("POST", "/api/invite", {}, controller)[0], 200)
+        def changed(tree):
+            path = os.path.join(tree, "controllers.json")
+            got = json.loads(util.read_text(path))
+            got["controllers"]["phone"]["person"] = "olga"
+            util.write_text(path, json.dumps(got))
+        self.assertEqual(self.push(lambda t: t, changed)[0], 200)
+        self.assertEqual(self.c.controller_persons()["phone"], "olga")
+        self.assertEqual([j["by"] for j in self.call("GET", "/api/invites")[1]["invites"]], ["lime"])
 
     def test_a_push_brings_no_second_key_for_a_kept_name(self):
         hidden, public = storemod.keygen(self.c.store.pq())

@@ -60,11 +60,16 @@ def last_hash(path):
             fh.seek(0, os.SEEK_END)
             size = fh.tell()
             back = min(size, 65536)
-            fh.seek(size - back)
-            lines = [x for x in fh.read().split(b"\n") if x.strip()]
+            while True:
+                fh.seek(size - back)
+                lines = fh.read().split(b"\n")
+                # The first line of the piece may have its beginning further back.
+                if back == size or any(x.strip() for x in lines[1:]):
+                    break
+                back = min(size, back * 2)
     except OSError:
         return ""
-    return line_hash(lines[-1]) if lines else ""
+    return next((line_hash(x) for x in reversed(lines) if x.strip()), "")
 
 
 def entry(fields, prev, key=None):

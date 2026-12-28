@@ -589,6 +589,19 @@ class WebTest(WebBase):
         self.assertIn("SCIM token made", whats)
         self.assertIn("SCIM token withdrawn", whats)
 
+    def test_during_a_credential_reset_the_directory_may_read_only(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        token = self.call("POST", "/api/scim/token", "tok", {})[2]["token"]
+        with mock.patch.object(self.c.cred_reset(), "waits", return_value=True):
+            self.assertEqual(self.call("GET", "/scim/v2/Users", token)[0], 200)
+            for method, path, body in (("POST", "Users", {"userName": "carla"}), ("PUT", "Users/anna", {"userName": "anna", "active": False}),
+                                       ("PATCH", "Users/anna", {"Operations": [{"op": "replace", "path": "active", "value": False}]}),
+                                       ("DELETE", "Users/anna", None)):
+                status, headers, got = self.call(method, "/scim/v2/" + path, token, body)
+                self.assertEqual((status, got["status"]), (423, "423"), method)
+                self.assertIn("application/scim+json", headers["content-type"])
+            self.assertEqual(self.users, [])
+
     def test_while_the_store_is_closed(self):
         tok = self.c.scim_token("kiwi-phone")
         status, _h, got = self.call("GET", "/scim/v2/Users", tok)

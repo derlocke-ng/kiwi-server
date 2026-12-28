@@ -239,7 +239,8 @@ class TestJoinWaitsApi(StoreBase):
         self.init()
         self.c = controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", "pass"], run_dir=os.path.join(self.tmp, "ram"))
         self.c.join_approval = True
-        self.enterContext(mock.patch.object(self.c, "controller", lambda t: "laptop" if t == "tok" else None))
+        self.c.store.add("laptop", storemod.keygen(self.c.store.pq())[1])
+        self.token = self.c._controller_token("laptop")
         self.server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
 
@@ -257,7 +258,7 @@ class TestJoinWaitsApi(StoreBase):
 
     def test_join_waits_hello_says_so_and_a_yes_lets_it_in(self):
         code = self.c.new_invite("https://control.test", "admin", {"as": "pixel"}).split("#join=", 1)[1]
-        st, other = self.call("POST", "/api/invite", {}, token="tok")             # the device that makes a code knows its id
+        st, other = self.call("POST", "/api/invite", {}, token=self.token)             # the device that makes a code knows its id
         self.assertEqual((st, other["id"]), (200, self.c.invite_id(other["link"])))
         self.assertIn(other["id"], [i["id"] for i in self.c.invites_out()])
         mine = self.c.invite_id("https://control.test/#join=%s&as=pixel&group=admins" % code)
@@ -269,18 +270,18 @@ class TestJoinWaitsApi(StoreBase):
                          (200, {"name": "pixel", "waits": True, "fingerprint": fp}))
         self.assertEqual(self.call("POST", "/api/controller/hello", {"name": "pixel"}), (403, {"error": "waits", "fingerprint": fp}))
         self.assertEqual(self.call("GET", "/api/controllers/waiting")[0], 401)
-        st, got = self.call("GET", "/api/controllers/waiting", token="tok")
+        st, got = self.call("GET", "/api/controllers/waiting", token=self.token)
         self.assertEqual([(w["name"], w["fingerprint"], w["again"], w["invite"]) for w in got["waiting"]], [("pixel", fp, False, mine)])
-        self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": "yes"}, token="tok")[0], 400)
+        self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": "yes"}, token=self.token)[0], 400)
         # with the fingerprint that was shown, only that key
-        st, no = self.call("POST", "/api/controllers/waiting/pixel", {"allow": True, "fingerprint": "AAAA-BBBB"}, token="tok")
+        st, no = self.call("POST", "/api/controllers/waiting/pixel", {"allow": True, "fingerprint": "AAAA-BBBB"}, token=self.token)
         self.assertEqual((st, got["waiting"][0]["fingerprint"] in no["error"]), (400, True), no)
-        self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": True, "fingerprint": got["waiting"][0]["fingerprint"]}, token="tok"),
+        self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": True, "fingerprint": got["waiting"][0]["fingerprint"]}, token=self.token),
                          (200, {"name": "pixel", "allowed": True}))
         st, got = self.call("POST", "/api/controller/hello", {"name": "pixel"})
         self.assertEqual(st, 200)
         self.assertIn("challenge", got)
-        self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": True}, token="tok")[0], 404)
+        self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": True}, token=self.token)[0], 404)
 
 
 if __name__ == "__main__":

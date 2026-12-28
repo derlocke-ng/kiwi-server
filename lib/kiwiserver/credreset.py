@@ -209,6 +209,8 @@ class CredentialReset:
         ended the last one, is refused everywhere from now on (Control.barred) and removed once the store is open: else it asks
         again after every stop, and stops every request of the others."""
         c, w = self.control, self.wait
+        if name == by:
+            raise KiwiError("that is the computer asking: remove it from another one")
         self.may_remove(name)
         key, last = dict(c.controllers()).get(name), w.last or {}
         asked = {(w.request or {}).get("name"), last.get("name"), last.get("by")} - set(storemod.OWN_WAYS)
@@ -216,6 +218,7 @@ class CredentialReset:
             c.remove(name, by)
         else:
             w.put_out(name, key, by)
+            c.withdraw_invites_of(name)
             self.audit(by, "removed controller %s: refused from now on, its key leaves the secret store when it opens" % name)
         self.look()
 
@@ -349,7 +352,7 @@ class CredentialReset:
                 util.warn("control: the credential reset's last step waits for the disk: %s" % e)
                 return False
             self.wait.load()
-            c._ended["*"] = c._ended["admin"] = int(c.clock())
+            c._end_logins("*")
         self.audit("control", "the credential reset's last step is finished")
         return True
 
@@ -381,4 +384,4 @@ class CredentialReset:
                 c._age[n] = util.sha256_file(c._fleet_file(n) + ".age")
         c._note_files()
         c._reads.pop("recovery", None)
-        c._ended["*"] = c._ended["admin"] = int(c.clock())              # every login of the page
+        c._end_logins("*")              # every login of the page

@@ -764,20 +764,24 @@ class TestPeople(unittest.TestCase):
         from kiwiserver import control as controlmod, fleetstate
         c = controlmod.Control.__new__(controlmod.Control)
         c.fleet_dir, c._ended, c._people_kept, c.clock = self.net.tmp, {}, (None, {}), time.time
-        login = ("account:anna", int(time.time()) - 60, 0)
+        c._session_key, c._logged_out = b"k", {}
+        def signed_in(user):
+            return c._parts(c._token(user, int(time.time())))
+        login = signed_in("account:anna")
+        ben, admin = signed_in("account:ben"), signed_in("admin")
         self.assertFalse(c._has_ended(login))
         fleetstate.change(self.net.tmp, lambda s: people.over(s.setdefault("people", {}), ["anna"], time.time()))
         self.assertTrue(c._has_ended(login))
-        self.assertFalse(c._has_ended(("account:ben", login[1], 0)))
-        self.assertFalse(c._has_ended(("admin", login[1], 0)))
-        self.assertFalse(c._has_ended(("account:anna", int(time.time()) + 2, 0)))       # logged in again after Enable
+        self.assertFalse(c._has_ended(ben))
+        self.assertFalse(c._has_ended(admin))
+        self.assertFalse(c._has_ended(signed_in("account:anna")))       # logged in again after Enable
 
         # at the game page the same, and one that ended there alone (left its group; "*": the group is gone)
         now = int(time.time())
         fleetstate.change(self.net.tmp, lambda s: people.over(s["people"], ["ben"], now - 30, "play_ended"))
         self.assertGreaterEqual(c.play_ended_since("anna"), now - 1)
         self.assertEqual([c.play_ended_since(x) for x in ("ben", "carla")], [now - 30, 0])
-        self.assertFalse(c._has_ended(("account:ben", login[1], 0)))
+        self.assertFalse(c._has_ended(ben))
         fleetstate.change(self.net.tmp, lambda s: people.over(s["people"], ["*"], now - 5, "play_ended"))
         self.assertEqual([c.play_ended_since(x) for x in ("ben", "carla")], [now - 5] * 2)
 

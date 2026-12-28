@@ -154,8 +154,8 @@ if [ -z "$v" ] || ! $rt exec "$v" wg show interfaces 2>/dev/null | grep -q .; th
 else
     list=$($rt exec "$v" wg show all latest-handshakes 2>/dev/null) || list=
     now=" $(printf '%s\n' "$list" | awk -v now="$(date +%s)" 'NF == 3 && $NF > now - 180 {print $2}' | tr '\n' ' ')"
-    if [ "$HEARD" = any ]; then
-        [ "$now" = " " ] || n=1
+    if [ "$HEARD" = any ]; then         # (a machine or a device: the link to the other master is another interface)
+        printf '%s\n' "$list" | awk -v now="$(date +%s)" 'NF == 3 && $1 == "wg0" && $NF > now - 180 { x = 1 } END { exit !x }' && n=1
     else
         for k in $HEARD; do case $now in *" $k "*) n=$((n + 1)) ;; esac; done
     fi

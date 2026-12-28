@@ -670,7 +670,7 @@ def let(fleet, servers, names, minutes, person=True, until=None):
         for n in who:
             if until is None:
                 done[n].add(s.name)
-            elif r in fleet.hosts[n].cfg["unlock"]["rings"]:     # a server from an older binding may still answer too
+            elif str(r) in [str(x) for x in fleet.hosts[n].cfg["unlock"]["rings"]]:     # a server from an older binding may still answer too
                 done[n].add(r)
     _each(_theirs(fleet, servers, names), call)
     return {n: sorted(v) for n, v in done.items()}

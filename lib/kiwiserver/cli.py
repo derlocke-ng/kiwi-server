@@ -14729,13 +14729,15 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                 by = (tangkeys.let(fleet, servers, [name], mins, person=False, until=until) if planned else
                       tangkeys.let(fleet, servers, [name], mins, person=person)).get(name) or []
             if planned:
-                # Only a person opens the emergency key. The controller's own Tang server is forwarded, outside this list.
+                # Only a person opens the emergency key, and nobody forwards the controller's own Tang server for a planned restart:
+                # as many of the others as its disk asks for (all of them, where it has fewer)
                 u = h.cfg["unlock"]
-                need = 1 if unlock.OPERATOR in (u.get("rings") or []) else int(u.get("threshold") or 1)
+                need = max(1, min(int(u.get("threshold") or 1), len([r for r in u.get("rings") or [] if str(r) != unlock.OPERATOR])))
                 if unlock.wanted(h) and len(set(by)) < need:
                     failed.append(name)
                     with contextlib.suppress(KiwiError):        # (one may have heard it, and its reply is lost)
-                        tangkeys.shut(fleet, servers, [name], until=until)
+                        for (ring, _m), why in sorted((tangkeys.shut(fleet, servers, [name], until=until) or {}).items()):
+                            util.warn("%s: its Tang server %s may answer for it for %d more minutes (%s)" % (name, ring, mins, why))
                     change_state(fleet, lambda st: _window_end(st, name, until))     # (no restart: nothing opens)
                     util.warn("%s: %s of its Tang servers could be told: it stays up until its next window" % (name, "too few" if by else "none"))
                 continue

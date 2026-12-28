@@ -164,6 +164,10 @@ class CarefulApply(Sequence):
         self.assertFalse(cli.fleet_state(fleet).get("unlock_planned"))
         with mock.patch.object(cli.unlock, "ring_servers", return_value=servers), mock.patch.object(tangkeys, "ask"):
             self.assertTrue(cli.planned_open(fleet, {}, None, h))
+        # nobody forwards the controller's own Tang server then: the two others are both needed
+        h.cfg["unlock"]["rings"] = ["operator", "home", "infra"]
+        with mock.patch.object(cli.unlock, "ring_servers", return_value=servers), mock.patch.object(tangkeys, "ask", ask):
+            self.assertFalse(cli.planned_open(fleet, {}, None, h))
 
     def test_error_opening_a_planned_restart_takes_back_its_minutes(self):
         from kiwiserver import tangkeys

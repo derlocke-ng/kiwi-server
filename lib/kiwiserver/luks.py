@@ -493,7 +493,8 @@ def _swap(host, tgt, keep):
         if disks and _read(seen_path) == "%s %s" % (mark, " ".join(disks)):
             return then()           # asked before: these disks are not the ones this key is for
     current, pending = current_key(host), _read(next_path)
-    new = pending or _make(next_path, KEY_LENGTH, chosen(host))
+    # (a chosen one that the disk in the machine may have already cannot tell that disk from the one of the install: it goes in after)
+    new = pending or _make(next_path, KEY_LENGTH, "" if chosen(host) == current else chosen(host))
     keep()
 
     def unused():       # no disk took the one made just now. One from a run cut off on another SD card may be that card's only password
@@ -534,11 +535,15 @@ def _swap(host, tgt, keep):
     # The previous system disk can still need that password even on a machine without a separate data disk.
     if current != new:
         keep_earlier(host, current)
-    if once:
-        _set_in_the_settings(host, new)     # (before the one-time one goes: a run that is cut off comes by here again)
+    waited = _path(host.fleet, host.name, "renew")
+    if once and _read(waited):              # a change that was cut off on the disk before this one: that disk may have it
+        keep_earlier(host, _read(waited))
+        os.remove(waited)
     if once and wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())
+    if once:
+        _set_in_the_settings(host, new)     # (before the one-time one goes: a run that is cut off comes by here again)
     util.settle(next_path, key_path)
     if once:
         os.remove(once_file(host))

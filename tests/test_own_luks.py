@@ -437,6 +437,42 @@ class TestOwnLuks(Base):
             luks.swap(h, "core@fig")
         self.assertEqual((new.key, luks.current_key(h), self.left(h)), (OWN, OWN, ["fig.key"]))
 
+    def test_a_change_cut_off_on_the_card_before_is_not_lost_with_the_new_card(self):
+        """The old card took the waiting one, and the run was cut off before it was on record. Then a new card went in."""
+        h = self.board(once="image password", key="old-old-old-1")
+        write(luks.key_file(h)[:-3] + "renew", "the old card has this")
+        new = Disk("image password")
+        with mock.patch.object(remote, "run", new.run):
+            luks.swap(h, "core@fig")
+        self.assertEqual((new.key, luks.current_key(h)), (OWN, OWN))
+        self.assertLessEqual({"old-old-old-1", "the old card has this"}, set(luks.earlier_keys(h)))
+
+    def test_the_card_in_the_board_is_not_taken_for_the_new_one_when_its_own_password_is_chosen_again(self):
+        h, old = self.board(once="image password", key="old-old-old-1"), Disk("old-old-old-1")
+        write(luks.key_file(h)[:-3] + "renew", "never reached the card")
+        luks.choose(h, "old-old-old-1")
+        with mock.patch.object(remote, "run", old.run):
+            luks.swap(h, "core@fig")
+        self.assertEqual((old.key, luks.current_key(h), luks.one_time_key(h)), ("old-old-old-1", "old-old-old-1", "image password"))
+
+    def test_a_card_put_back_after_a_cut_off_first_apply_keeps_its_password(self):
+        h = self.board(once="image password", key="old-old-old-1")
+        h.cfg["armbian"]["reencrypt"] = True
+        new, old = Disk("image password"), Disk("old-old-old-1")
+
+        def cut(tgt, script, data=None, **kw):
+            if script == luks.REENCRYPT_SCRIPT:
+                raise KiwiError("fig: the connection broke")
+            return new.run(tgt, script, data)
+        with mock.patch.object(remote, "run", cut), self.assertRaises(KiwiError):
+            luks.swap(h, "core@fig")
+        with mock.patch.object(remote, "run", old.run):
+            luks.swap(h, "core@fig")
+        self.assertEqual((old.key, luks.chosen(h)), ("old-old-old-1", ""))
+        with mock.patch.object(remote, "run", lambda tgt, script, data=None, **kw: b"uuid-2 " if script == luks.DISKS_SCRIPT else new.run(tgt, script, data)):
+            luks.swap(h, "core@fig")
+        self.assertEqual((new.key, luks.current_key(h)), (OWN, OWN))
+
     def test_a_debian_reinstall_with_a_one_time_password_keeps_the_previous_password(self):
         h = self.machine(key="old disk")
         debian.preseed(h, "test")

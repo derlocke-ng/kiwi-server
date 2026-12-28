@@ -457,8 +457,9 @@ class Scim:
         have = {_short(m) for m in _vals((self.all_groups().get("admins") or {}).get("member"))}
         left = {n for n in have if n in people and active(people[n], now)}
         if left and not left - set(off) - set(out):
-            raise ScimError(400, "%s is the network's last admin: make another one first, or do it on the control page"
-                                 % ", ".join(sorted(left)), "mutability")
+            raise ScimError(400, "%s: make another one first, or do it on the control page"
+                                 % (("%s is the network's last admin" if len(left) == 1 else "%s are the network's last admins")
+                                    % ", ".join(sorted(left))), "mutability")
 
     # -- calls into the accounts --
     def _call(self, fn, *argv):
@@ -650,6 +651,10 @@ class Scim:
                 people, now = self.people(), self.clock()
                 if not any(n in people and active(people[n], now) for n in want - have):    # (they go in first)
                     self._an_admin_stays(out=have - want)
+                else:                   # and only once they are really in, the others go
+                    self._members(name, sorted(want - have), [])
+                    self._an_admin_stays(out=have - want)
+                    have |= want
             if self._members(name, sorted(want - have), sorted(have - want)):
                 a = self.group(name)
             return 200, trim(group_of(a, base), query.get("attributes"), query.get("excludedAttributes"))

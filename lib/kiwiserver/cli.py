@@ -2038,9 +2038,10 @@ def say_erase_question(q):
         util.warn("only on %s: %s (%s)" % (q["host"], x["what"], x["why"]))
 
 
-def file_without(fleet, name, unlocks):
+def file_without(fleet, name, unlocks, roles=None):
     """The fleet file as it is without this machine, checked: nothing of the network changes before this stands. What clearly goes with it
-    goes along: its Tang servers out of the others' unlocking (`unlocks`, rings.without), and its line in backup.hosts."""
+    goes along: its Tang servers out of the others' unlocking (`unlocks`, rings.without), its name in unlock.openers, and its line in
+    backup.hosts."""
     import yaml
     path = fleet.path
     waits = [x.name for x in fleet.standbys(name)]
@@ -2065,6 +2066,14 @@ def file_without(fleet, name, unlocks):
                             "first" % (name, x.name, path))
         text = new
     raw = yaml.safe_load(text) or {}
+    for at, block in [(("defaults",), raw.get("defaults"))] + [(("hosts", n), b) for n, b in (raw.get("hosts") or {}).items()]:
+        opens, where = ((block or {}).get("unlock") or {}).get("openers"), at + ("unlock", "openers")
+        if isinstance(opens, list) and name in map(str, opens):         # (an empty list stays: nobody opens the way, never everybody)
+            new = fleettext.put(text, where, [x for x in opens if str(x) != name])
+            if new is None:
+                raise KiwiError("%s is named in unlock.openers of %s, and that could not be changed in %s as text: take it out there first"
+                                % (name, at[-1], path))
+            text = new
     keeps = ((raw.get("defaults") or {}).get("backup") or {}).get("hosts")
     if isinstance(keeps, list) and name in map(str, keeps):
         rest, where = [x for x in keeps if str(x) != name], ("defaults", "backup", "hosts")
@@ -2075,7 +2084,11 @@ def file_without(fleet, name, unlocks):
     try:
         data = yaml.safe_load(text)
         fedmod.inject(fleet.dir, data)          # (as Fleet.load reads the file)
-        bad = [e for e in config.Fleet(path, data).errors if e not in fleet.errors]
+        after = config.Fleet(path, data)
+        bad = [e for e in after.errors if e not in fleet.errors]
+        if not bad:             # (what each machine's own settings say, as its apply checks them)
+            known = {(x.name, e) for x in fleet.hosts.values() for e in x.validate(roles)}
+            bad = ["%s: %s" % (x.name, e) for x in after.hosts.values() for e in x.validate(roles) if (x.name, e) not in known]
     except KiwiError as e:
         bad = [str(e)]
     if bad:
@@ -2112,7 +2125,7 @@ def cmd_remove(args):
         unlocks, words = ringsmod.without(fleet, h, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
     except KiwiError as e:
         unlocks, words = {}, ["whether it unlocked other machines could not be worked out: %s" % e]
-    file_without(fleet, name, unlocks)
+    file_without(fleet, name, unlocks, roles)
     erase, lose = getattr(args, "erase", None), []
     if erase is not None:
         if wipe.never(h) and not getattr(args, "dry_run", False):
@@ -2240,7 +2253,7 @@ def cmd_remove(args):
     forget_tang_keys(fleet, roles, ms, name)
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
-    util.write_text(fleet.path, file_without(fleet, name, unlocks), 0o600)      # (as the file is now: another change since stays in it)
+    util.write_text(fleet.path, file_without(fleet, name, unlocks, roles), 0o600)      # (as the file is now: another change since stays in it)
     # Only now is its name free. A standby uses its master's certificates, and a longer name may be another machine's.
     if not h.standby_of and h.hostname not in ("", ".", "..") and os.path.basename(h.hostname) == h.hostname:
         ca = fleet.resolve_path("secrets/ca")

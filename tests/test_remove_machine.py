@@ -243,6 +243,30 @@ class TestCheckedFirst(RemoveBase):
             self.assertIn(said_, said)
             self.assertEqual((self.load().errors, yaml.safe_load(util.read_text(self.path))["defaults"]["backup"].get("hosts")), ([], left))
 
+    def test_its_name_in_unlock_openers_goes_with_it(self):
+        """Backlog 646, 2.12: it stayed there, and no apply of the other machine passed the check any more."""
+        for opens, left in (("[papaya, crumble-b]", ["crumble-b"]), ("[papaya]", [])):          # (none left: nobody opens the way, never everybody)
+            self.network()
+            text = util.read_text(self.path)
+            write(self.path, text.replace("  crumble:\n", "  crumble:\n    unlock:\n      openers: %s    # mine\n" % opens, 1))
+            self.assertEqual(self.load().validate(self.roles), [])
+            rc, said = self.remove()
+            self.assertEqual(rc, 0, said)
+            self.assertEqual(self.load().validate(self.roles), [])
+            self.assertEqual(yaml.safe_load(util.read_text(self.path))["hosts"]["crumble"]["unlock"]["openers"], left)
+
+    def test_a_machine_whose_settings_would_not_be_valid_without_it_is_refused_first(self):
+        self.network()
+        before, real = self.snapshot(), config.Host.validate
+
+        def validate(host, roles):
+            return real(host, roles) + (["it needs papaya"] if host.name == "crumble" and "papaya" not in host.fleet.hosts else [])
+        with mock.patch.object(config.Host, "validate", validate):
+            rc, said = self.remove()
+        self.assertEqual(rc, 1, said)
+        self.assertIn("Without papaya the network's settings would not be valid: crumble: it needs papaya. Change that first", said)
+        self.assertEqual(self.snapshot(), before)
+
     def test_a_network_that_would_not_be_valid_without_it_is_refused_first(self):
         self.network()
         before, real = self.snapshot(), config.Fleet

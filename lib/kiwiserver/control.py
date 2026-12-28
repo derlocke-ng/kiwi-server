@@ -6381,7 +6381,8 @@ class Control:
 
     def _erase_said(self, meta):
         """What an erase did, from its last words (`accounts erase` prints them as JSON): the account's
-        name and the parts by name, erased, kept, failed and left to their admin page. {} without."""
+        name and the parts by name, erased, kept, failed, left to their admin page, and where a login is not ended yet
+        (`waits`). {} without."""
         try:
             with open(self._log_path(meta["id"])) as fh:
                 lines = fh.read()[-20000:].splitlines()
@@ -6394,7 +6395,7 @@ class Control:
                 except ValueError:
                     return {}
                 return {"name": str(said.get("erase") or ""), **{k: [str(x) for x in said.get(k) or []][:50]
-                                                                  for k in ("erased", "kept", "failed", "by_hand")}}
+                                                                  for k in ("erased", "kept", "failed", "by_hand", "waits")}}
         return {}
 
     def _export_said(self, meta):
@@ -9161,7 +9162,9 @@ class Control:
                 for kept in (self._boots, self._reported_at, self._reported_to, self._engine_said, self._host_keys_asked, self._noted,
                              self._names_held):
                     kept.pop(n, None)
-                self.opened().pop(n, None)
+                with self._opened_lock:
+                    if self.opened().pop(n, None) is not None:
+                        util.write_text(os.path.join(self.dir, "opened.json"), json.dumps(self._opened, sort_keys=True) + "\n", 0o600)
                 self._keep_held(n, False)
 
     def _write(self, meta):
@@ -10951,6 +10954,10 @@ class Control:
         if r.returncode != 0:
             raise util.failed(r.stderr or r.stdout, "the desktop was not removed")
         self._forget_reports([name], desktops=True)
+        try:                        # its install media: a code that is dead, and the LUKS password of a desktop that is gone
+            self._drop_media(name)
+        except OSError as e:
+            util.warn("control: the install media of the removed desktop %s stay until the control node restarts: %s" % (name, e))
         self.audit(user, "removed the desktop %s" % name)
 
     def set_computer_kind(self, name, managed, user="admin"):
@@ -12747,6 +12754,14 @@ class Control:
             return []
         return sorted(f[:-5] for f in os.listdir(d) if f.endswith(".conf") and HOST.match(f[:-5]))
 
+    def left_on(self, name):
+        """The masters a removed device is still on (secrets/devices/NAME@MASTER.conf without its own file): one did not answer
+        when it was removed. It is no device any more, and Remove again takes it off there."""
+        d = os.path.join(self.fleet_dir, "secrets", "devices")
+        if self.locked() or not HOST.match(name or "") or not os.path.isdir(d) or os.path.isfile(os.path.join(d, name + ".conf")):
+            return []
+        return sorted(f[len(name) + 1:-5] for f in os.listdir(d) if f.startswith(name + "@") and f.endswith(".conf"))
+
     def device_rows(self):
         """Every device with what its file says: [{name, address, group, split, places, internet}]. Its address and
         what goes through the tunnel are read; its key stays where it is. With two masters in use (two-masters.md):
@@ -13041,7 +13056,7 @@ class Control:
         """A device off the VPN (a lost phone): the master forgets its key."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        if name not in self.devices():
+        if name not in self.devices() and not self.left_on(name):
             raise util.NamedError("no-such-device", "there is no device called %s" % name)
         with self.lock:
             r = subprocess.run(list(self.kiwi) + ["enroll", self.fleet_path, name, "--remove"], capture_output=True,

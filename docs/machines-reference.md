@@ -872,6 +872,10 @@ hosts:
   Wake-on-LAN off (in its settings or at its network interface), a network interface
   without it, or Wi-Fi. Its row says why, and leads to its settings (LAN). A machine
   that never said is tried, and its row says that it is not known.
+- Where the network interface of the default route cannot wake the machine, another wired one of
+  it that can is used: one with a cable, on the same subnet or without an address. Without an
+  address the machine cannot tell which LAN the cable leads to; Power on then says if it did not
+  come up. The machine's row names the interface that wakes it, or the one that has no cable.
 - After the packet, Power on waits up to 5 minutes for the machine to answer. It ends
   with *is on*, with *is on and waits for unlock* (then **Unlock disk**), or with *did
   not come up* and the likely reason. A machine that answers already is sent nothing.

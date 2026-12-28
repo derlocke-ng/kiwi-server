@@ -2375,7 +2375,7 @@ class RebuildDialog(Adw.Dialog):
         super().__init__(title="%s is lost" % host, content_width=560)
         self.win, self.host = win, host
         st = win.status.get(host) or {}
-        provider, role = st.get("provider") or "", st.get("role") or ""
+        provider, role = providersmod.installs(st.get("provider") or ""), st.get("role") or ""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         # (the page's Rebuild… sentence, its words that name a setting links there: 514 step 3)
@@ -2435,7 +2435,9 @@ class RebuildDialog(Adw.Dialog):
         def resp(_d, r):
             if r == "go":
                 self.close()
-                self.win.spawn(["next", self.win.doc.path, self.host, "--yes"], "Installing %s at %s…" % (self.host, provider))
+                # (asked for by name: a plain next never installs a rented server installed before)
+                self.win.spawn(["next", self.win.doc.path, self.host, "--yes", "--install-again"],
+                               "Installing %s at %s…" % (self.host, provider))
         dlg.connect("response", resp)
         dlg.present(self)
 
@@ -4916,7 +4918,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, jobsummary, machtable, partstandby, wgeasy  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, jobsummary, machtable, partstandby, providers as providersmod, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
@@ -5726,7 +5728,7 @@ class AddMachineDialog(Adw.Dialog):
         w = addflow.way(kind, way, not self.master, self.master) if way else None
         fields, given = (), {}
         if w:
-            from kiwiserver import providers as providersmod, setup as setupmod
+            from kiwiserver import setup as setupmod
             presets = addflow.starts(getattr(self.win, "roles", None) or []) or [("minimal", "VPN only", [])]
             at = providersmod.PROVIDERS.get(w["key"])
             fields = addflow.fields(w["form"], setupmod.router_on_record(self.win.doc.data), presets, provider=(at.id, at.name) if at else None,
@@ -5765,7 +5767,6 @@ class AddMachineDialog(Adw.Dialog):
         def after():
             win.open_path(path, sync=False)
             if server:          # the install knows where and which, and keeps the login, as the page's add does
-                from kiwiserver import providers as providersmod
                 keep = os.path.join(os.path.dirname(path), providersmod.get("netcup").token_file())
                 try:
                     os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
@@ -9681,7 +9682,11 @@ class Window(Adw.ApplicationWindow):
             return ("It has to be put on the VPN first. The master has to be running for that.", "Connect to VPN",
                     lambda: self.spawn(["enroll", self.doc.path, h], "Connecting %s to the VPN…" % h))
         st = self.status.get(h) or {}
-        provider, master = st.get("provider") or "", self.group_of(h) == "Masters"
+        provider, master = providersmod.installs(st.get("provider") or ""), self.group_of(h) == "Masters"
+        if phase == "install" and provider and st.get("installed"):
+            # its installation was started before: Install at …, beside it, would erase it once more (beside_button)
+            return ("Its installation at %s was started before. Set up connects to it and erases nothing. Install at %s… erases it "
+                    "and installs it again." % (provider, provider), "Set up", lambda: self.confirm_apply(h))
         if phase in ("build", "install") and provider:
             # a hoster kiwi-server installs at by itself: `next` makes the media, installs the server and
             # starts it. (The guide spoke of a USB stick for every machine: the review of 1 Dec 2026.)
@@ -9722,14 +9727,18 @@ class Window(Adw.ApplicationWindow):
         if b:
             row.add_suffix(b)
 
-    def set_up_button(self, h):
-        """Set up beside Install at … of a rented server whose install media are made: it may be installed and starting,
-        and is then set up only, never installed again (`next --set-up`, as the page's Set up). None for any other."""
+    def beside_button(self, h):
+        """The other one of Set up and Install at … beside a rented server's step (guide_step) once its install media are made:
+        Set up (`next --set-up`: never installs) where no installation of it is on record, for it may have been installed by
+        hand; Install at … (asks, then erases it) where one is. None for any other."""
         st = self.status.get(h) or {}
-        if self.phase_of(h) != "install" or not st.get("provider") or st.get("target") == "armbian":
+        provider = providersmod.installs(st.get("provider") or "")
+        if self.phase_of(h) != "install" or not provider or st.get("target") == "armbian":
             return None
-        b = Gtk.Button(label="Set up", valign=Gtk.Align.CENTER)
-        b.connect("clicked", lambda *_: self.confirm_apply(h))
+        label, act = (("Install at %s…" % provider, lambda: self.install_at(h, provider)) if st.get("installed") else
+                      ("Set up", lambda: self.confirm_apply(h)))
+        b = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+        b.connect("clicked", lambda *_: act())
         return b
 
     def stick_button(self, h):
@@ -9799,7 +9808,7 @@ class Window(Adw.ApplicationWindow):
             b.connect("clicked", lambda _b, a=action: a())
             row.add_suffix(b)
             self.add_stick(row, h)
-            s = self.set_up_button(h)
+            s = self.beside_button(h)
             if s:
                 row.add_suffix(s)
             g.add(row)
@@ -12919,7 +12928,7 @@ class Window(Adw.ApplicationWindow):
             g = Adw.PreferencesGroup(title=p["title"])
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
-            g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name), self.set_up_button(name)) if w]))
+            g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name), self.beside_button(name)) if w]))
             return g
 
         def details(_p):            # (its settings are the fold's Settings group above: ui.system_settings)
@@ -13177,7 +13186,7 @@ class Window(Adw.ApplicationWindow):
             g = Adw.PreferencesGroup(title="Next step")
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
-            g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name), self.set_up_button(name)) if w]))
+            g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name), self.beside_button(name)) if w]))
             parts.append(g)
         if problems:
             parts.append(self.attention_group([(name, lv, t) for lv, t in problems], False))
@@ -14844,7 +14853,7 @@ class Window(Adw.ApplicationWindow):
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("cancel")
         dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
-            ["next", self.doc.path, host, "--yes"], "Installing %s at %s…" % (host, provider)))
+            ["next", self.doc.path, host, "--yes", "--install-again"], "Installing %s at %s…" % (host, provider)))
         dlg.present(self)
 
     def set_up_in_a_minute(self, args):
@@ -14852,7 +14861,7 @@ class Window(Adw.ApplicationWindow):
         set-up follows a minute later without anyone pressing a button (three times at most). Always
         with --set-up: the follow-up must never install anything (a server that is slow to start
         would be erased and installed again)."""
-        args = [a for a in args if a != "--set-up"] + ["--set-up"]
+        args = [a for a in args if a not in ("--set-up", "--install-again")] + ["--set-up"]
         host = args[2]
         tries = getattr(self, "_setup_tries", {})
         tries[host] = tries.get(host, 0) + 1

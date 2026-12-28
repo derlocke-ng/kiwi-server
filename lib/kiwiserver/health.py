@@ -231,12 +231,13 @@ def update(state, machines, services, happened, now, after=600, acks=None, opene
         if not item["told"] and now - item["since"] >= soon.get(key, after):
             item["told"], item["last"] = True, now
             events.append(dict({"kind": "wrong", "level": "emergency" if key in urgent else level, "text": text, "key": key},
-                               **({"hint": said[4]} if len(said) > 4 and said[4] else {})))
+                               **({"hint": said[4]} if len(said) > 4 and said[4] else {}),
+                               **({"go": "/hosts/%s" % key.split(":", 1)[1]} if key in urgent else {})))
             if kind in ("machine", "service"):
                 state.setdefault("incidents", []).append({"key": key, "text": text, "from": item["since"], "to": None})
         elif item.get("emergency") and item["told"] and not item.get("acked") and now - (item.get("last") or item["since"]) >= EMERGENCY_AGAIN:
             item["last"] = now
-            events.append({"kind": "wrong", "level": "emergency", "key": key,
+            events.append({"kind": "wrong", "level": "emergency", "key": key, "go": "/hosts/%s" % key.split(":", 1)[1],
                            "text": "Still, for %s, and nobody acknowledged it: %s" % (duration(now - item["since"]), text)})
     for key in [k for k in items if k not in seen]:
         if services is None and key.startswith("service:"):

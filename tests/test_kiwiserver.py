@@ -13632,8 +13632,9 @@ class TestManage(Base):
             write(os.path.join(luksd, n), "k-" + n)
         rc, out, err = self.run_cli("remove", f.path, "sh3", "--yes", "--api", api.url)
         self.assertEqual(rc, 0, err)
-        day = time.strftime("%Y-%m-%d")
         self.assertEqual(sorted(os.listdir(luksd)), ["gate.key", "removed", "sh3x.key"])     # a new sh3 makes its own
+        (day,) = os.listdir(os.path.join(luksd, "removed"))         # (the day of the removal: the clock may say the next one by now)
+        self.assertRegex(day, r"^\d{4}-\d\d-\d\d$")
         self.assertEqual(util.read_text(os.path.join(luksd, "removed", day, "sh3.key")), "k-sh3.key")  # set aside, not lost
         self.assertIn("its LUKS passwords set aside", out + err)
         kept = json.loads(util.read_text(pins))
@@ -16971,7 +16972,7 @@ peers=4 3
         p = problem("update_postponed=2026-12-13T00:10:00Z")
         self.assertEqual((p["level"], p["text"]), ("warn", "apps not updated: a registry did not answer (tried again in 6 h)"))
         p = problem("update_missed=docker.io/dockurr/tor docker.io/pihole/pihole")
-        self.assertEqual(p["text"], "apps not updated: tor, pihole (a full disk; tried again in 6 h)")
+        self.assertEqual(p["text"], "apps not updated: tor, pihole (the pull failed, tried again in 6 h)")
         self.assertIn("tries again by itself", p["hint"])
         self.assertIn("/run/kiwi-stack/update-not-done", facts.PROBE)
         self.assertIn("update-missed", facts.QUIETABLE)
@@ -19119,6 +19120,25 @@ class TestControl(StoreBase):
             c.save_settings("a", {("keyboard",): "us"})
         with self.assertRaisesRegex(KiwiError, "closed"):
             c.settings("a")
+
+    def test_what_a_look_found_is_written_through_one_next_file(self):
+        """28 Dec 2026, CI's log: "status.json.TID.tmp.PID-TID.tmp", a next file of a next file. The first one stayed when the second
+        rename failed, and nobody knew its name for a next file (util.names)."""
+        import errno
+        c, real, moved = self.control(), os.replace, []
+        path = os.path.join(c.run, "status.json")
+        c._put(path, "old")
+
+        def replace(a, b):
+            moved.append((os.path.basename(a), os.path.basename(b)))
+            if b == path:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(a, b)
+        with mock.patch.object(os, "replace", replace), self.assertRaises(OSError):
+            c._put(path, "new")
+        self.assertEqual([(util.NEXT.sub("", a), b) for a, b in moved], [("status.json", "status.json")])
+        self.assertEqual([n for n in os.listdir(c.run) if n.startswith("status.json")], ["status.json"])
+        self.assertEqual(util.read_text(path), "old")
 
     def test_login_opens_the_locked_store_and_lock_closes_it(self):
         self.init()
@@ -26573,6 +26593,14 @@ class TestFirstRunPage(StoreBase):
         self.server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
 
+    def tearDown(self):
+        # the look that a login or a job's end starts writes into the folder that goes now, a second control node's too: it ends
+        # first (28 Dec 2026, a traceback in CI's log)
+        for t in threading.enumerate():
+            if t.name.endswith("(refresh_status)"):
+                t.join(30)
+        super().tearDown()
+
     def ask(self, path, form=None, cookie=""):
         """(status, body or Location, the session cookie it set)."""
         import urllib.error
@@ -26688,7 +26716,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("The recovery key is no longer shown", body)
         self.assertNotIn(key, body)
         # at rest: the encrypted files only; the fleet file is a link into RAM
-        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
+        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)) and n != ".push.lock")    # (an empty lock)
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertTrue(os.path.islink(os.path.join(self.dir, "fleet.yaml")))
         fleet = config.Fleet.load(os.path.join(self.dir, "fleet.yaml"))
@@ -26971,7 +26999,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(master["vps"], {"provider": "netcup", "server": 7})  # the install knows where and which
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "secrets", "netcup.token")))  # sealed with the others
         self.assertFalse(os.path.exists(os.path.join(self.c.run, "hoster")))   # nothing of it left beside
-        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
+        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)) and n != ".push.lock")    # (an empty lock)
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertIsNone(self.c.hoster_state(handle))
 
@@ -27133,7 +27161,7 @@ class TestFirstRunPage(StoreBase):
         """Nothing readable beside the link, after whatever the page just did."""
         self.assertTrue(os.path.islink(os.path.join(self.dir, "fleet.yaml")))
         self.assertEqual([n for n in os.listdir(self.dir) if ".tmp" in n], [])
-        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
+        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)) and n != ".push.lock")    # (an empty lock)
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
 
     def test_disks_it_has_adds_a_data_disk(self):

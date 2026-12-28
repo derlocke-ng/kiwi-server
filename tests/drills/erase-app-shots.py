@@ -71,7 +71,7 @@ def script(win):
         NOW["answer"] = answer(state)
         win.select_scope(NOW["answer"]["host"])
         yield from settled()
-        win.remove_host_dialog()
+        win.remove_host_dialog(NOW["answer"]["host"])
         yield 1500
         dlg = win.get_visible_dialog()
         yield from shot("%d-app-%s" % (n if n < 16 else n + 1, state[3:]), win)          # (16 is 03's, ticked and typed)
@@ -103,7 +103,7 @@ def script(win):
     NOW["answer"] = answer("03-only-here")
     win.select_scope("medlar")
     yield from settled()
-    dlg = win.remove_host_dialog()
+    dlg = win.remove_host_dialog("medlar")
     yield 1500
     for w in walk(dlg):
         if isinstance(w, Adw.SwitchRow):

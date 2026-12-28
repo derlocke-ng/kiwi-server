@@ -1102,7 +1102,7 @@ HINTS = {
     "restart-held-backup": "Its next maintenance window reboots it without waiting for the backup jobs; Reboot does it now.",
     "restart-held-master": "One of two masters stays up. It reboots in its next window, also without the other one once that is away for two days.",
     "restart-held-standby": "Each window waits for an answer of its warm standby's machine or the control node. Reboot does it now; its apps then wait for that word.",
-    "os-held": "Apps that ran before the update did not run in the new OS image: its runbook went back by itself (its Log says which). "
+    "os-held": "Apps that ran before the update did not run in the new OS image: its runbook asked to go back (its Log says which). "
                "It takes OS updates again on that day.",
     "self-unlock-stuck": "It tries again every minute. Off removes the key slot; the machine's log says why it stays.",
     "reboot-waits": "Its maintenance window did not reboot it. Reboot it when it suits; its Details say what held it.",
@@ -1456,9 +1456,9 @@ def assess(f, quiet=(), now=None):
         problems.append(warn("failed units: %s" % ", ".join(f["failed_units"]), "failed-units", listed(f["failed_units"])))
     # an update of its apps that did not finish (the research of 13 Dec 2026: a postponed one was told to nobody)
     if f.get("update_missed"):
-        problems.append(warn("apps not updated: %s (a full disk; tried again in 6 h)"
+        problems.append(warn("apps not updated: %s (the pull failed, tried again in 6 h)"
                              % ", ".join(i.rsplit("/", 1)[-1] for i in f["update_missed"]), "update-missed",
-                             "The disk is full. Tried again in 6 h"))
+                             "The pull failed. Tried again in 6 h"))
     elif f.get("update_postponed"):
         problems.append(warn("apps not updated: a registry did not answer (tried again in 6 h)", "update-missed",
                              "A registry did not answer. Tried again in 6 h"))
@@ -1618,9 +1618,9 @@ def assess(f, quiet=(), now=None):
         notes.append(Note("Self-unlock until %s" % util.at(self_on["until"]), "Self-unlock", "Until %s" % util.at(self_on["until"]), selfunlock.INFO,
                           go="/unlock"))
     if f.get("os_held"):
-        problems.append(warn("an OS update failed: the image before it runs again, and OS updates wait until %s"
+        problems.append(warn("an OS update failed: OS updates wait until %s"
                              % util.at(f["os_held"] + 7 * 86400, "%d %b"), "os-held",
-                             "Rolled back. No OS updates until %s" % util.at(f["os_held"] + 7 * 86400, "%d %b")))
+                             "No OS updates until %s" % util.at(f["os_held"] + 7 * 86400, "%d %b")))
     if f.get("reboot") and (f.get("reboot_age") or 0) >= REBOOT_WAITS:
         # weeks: its window did not take it (a guard, a lock, no window); the research of 13 Dec 2026: only a note
         problems.append(warn("an update has waited %d days for a reboot" % (f["reboot_age"] // 86400), "reboot-waits",

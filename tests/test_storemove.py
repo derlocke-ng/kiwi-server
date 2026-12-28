@@ -1112,7 +1112,7 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
 
         def clearing(name):                     # (the key of before goes while this copy's sync lock is held)
             if name == self.sid + store.BEFORE:
-                held.append(os.path.realpath(os.path.join(self.pc, "control")) in (getattr(util._held, "dirs", None) or ()))
+                held.append((os.path.realpath(os.path.join(self.pc, "control")), ".kiwi-lock") in (getattr(util._held, "dirs", None) or ()))
             return clear(name)
         with mock.patch.object(controlsync, "_pull_api", once), mock.patch.object(store, "keyring_clear", clearing):
             rc, out, err = self.move(rec)

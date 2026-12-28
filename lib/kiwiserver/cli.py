@@ -6290,7 +6290,6 @@ def cmd_apply(args):
                         VERSION, os.environ.get("KIWI_ACTOR") or socket.gethostname())))
                 except KiwiError:
                     pass
-                asleepmod.after_apply(h, tgt)   # asleep by day, awake for the night's backups (asleep), or always awake
                 if servers:     # (also one that uses no Tang server itself: the first machine on site runs one and has none, and
                     #             its network's master stayed locked while the control node was away; the lab, 16 Dec 2026)
                     from . import opener as openermod
@@ -8620,10 +8619,11 @@ def cmd_status(args):
             here = place is not None or ((asleepmod.now_asleep(h) or h.cfg.get("on_demand"))
                                          and h.name in relaymod.participants(fleet) and any(dials_from(h)))
             if not here and asleepmod.now_asleep(h):       # sleeping, as it should by its window: no problem, no message
+                until = asleepmod.window(h)[1]
+                early = "Wake-on-LAN wakes it earlier" if wakemod.came(h, wakemod.known(fleet).get(h.name))[0] else ""
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
-                        "problems": [], "notes": ["suspended until %s (by its clock; Wake-on-LAN wakes it earlier)"
-                                                  % asleepmod.window(h)[1]], "facts": {},
-                        "details": [{"title": "Suspended", "line": "Until %s" % asleepmod.window(h)[1], "info": "Wake-on-LAN wakes it earlier."}]}
+                        "problems": [], "notes": ["suspended until %s (by its clock%s)" % (until, "; " + early if early else "")], "facts": {},
+                        "details": [{"title": "Suspended", "line": "Until %s" % until, "info": early + "." if early else ""}]}
             if not here and h.cfg.get("on_demand"):        # off unless someone wants it (a workstation's AI): its normal state
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["off: on demand"], "facts": {},

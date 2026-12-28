@@ -1234,7 +1234,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
             lines.append("KS_FILES[quadlet/%s]=%s" % (name, _q(util.b64(text))))
             file("quadlet/" + name, text)
     from . import config
-    from . import unlock, wake
+    from . import asleep, unlock, wake
     mounts = config.mounts_of(host.cfg, system_plain=unlock.plain_system(host))
     # the role's own steps come after the machine's: the watchdog, and the data disks its services need
     body = body.replace("ks_role_apply ()", "ks_role_apply()", 1).replace("ks_role_apply()", "ks_role_apply_role()", 1)
@@ -1247,6 +1247,9 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += journal_lines()
     lines += motd_lines()
     lines += wake.role_lines()
+    lines += asleep.role_lines(host)
+    if asleep.window(host):
+        data.append("asleep %s %s" % asleep.window(host))
     lines += window_lines()
     lines += os_updates_lines()
     if base:
@@ -1258,7 +1261,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         data += ["disk " + row for row in mount_rows(mounts, ways)]
     else:
         lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too
-    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_wol", "    ks_mounts",
+    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_wol", "    ks_asleep", "    ks_mounts",
               "    ks_role_apply_role", "}", ""]
     lines += [
               "# ---- post script (fleet.yaml post_script) -----------------------------",

@@ -291,6 +291,25 @@ class TestApiForms(FormsBase):
         from kiwiserver import may
         self.assertEqual(may.takes("GET", "/api/unlock/{name}/tunnel"), "secrets")
 
+    def test_a_finished_job_keeps_which_app_or_model_it_was(self):
+        from kiwiserver import ui
+        self.log_in()
+        for job, action, part, result in (("j1", "move", "immich", "ok"), ("j2", "ai-load", "ai: lab/model", "ok"),
+                                          ("j3", "move", "nextcloud", "failed")):
+            hosts = ["papaya", "sorbet"] if action == "move" else ["papaya"]
+            self.c.audit("admin", action, hosts=hosts, job=job, part=part)
+            self.c.audit("admin", action, hosts=hosts, job=job, result=result, error="no room" if result == "failed" else "")
+        phone = self.call("GET", "/api/timeline")[1]
+        items = [i for day in phone["days"] for i in day["items"] if i["job"] in ("j1", "j2", "j3")]
+        self.assertCountEqual([i["what"] for i in items], ["Moved an app · immich", "Loaded a model on · ai: lab/model", "Move failed · nextcloud"])
+        self.assertEqual([(i["job"], i["detail"]) for i in items if i["state"] == "failed"], [("j3", "no room")])
+        page = self.ask("/activity")[1]
+        got = self.call("GET", "/api/activity")[1]         # Kiwi Server reads the lines, newest first, and puts them together itself
+        app = ui.audit_log(timeline.merge(jobs=got["jobs"], log=got["entries"]))
+        for part in ("immich", "ai: lab/model", "nextcloud"):
+            self.assertIn(part, page)
+            self.assertIn(part, json.dumps(app))
+
     def test_the_audit_log_as_its_page_shows_it(self):
         self.history_setup()
         st, out, _h = self.call("GET", "/api/timeline")

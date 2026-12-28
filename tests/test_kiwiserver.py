@@ -9889,6 +9889,64 @@ class TestJoinOverVpn(Base):
 class TestAsleep(Base):
     """asleep: {from, until} (asleep.py): it sleeps by day and wakes for the night's backups."""
 
+    def test_the_role_brings_the_window_and_takes_it_away(self):
+        """Run the role, both as the agent gets it and in one file. Only the suspend step has a machine to work on."""
+        lib = r'''
+ks_say() { :; }
+ks_warn() { echo "$*" >&2; }
+ks_main() {
+    for f in ks_whose ks_watchdog ks_journal_days ks_motd ks_wol ks_mounts; do eval "$f() { :; }"; done
+    ks_role_apply_role() { echo applied; }
+    ks_role_apply
+    exit 0
+}
+'''
+        write(os.path.join(self.tmp, rolesmod.FOLDER_LIB), lib)
+        for tool in ("systemctl", "rtcwake"):
+            path = os.path.join(self.tmp, tool)
+            write(path, '#!/bin/sh\necho "%s $*"\ncase "$1" in is-*) test -f active;; esac\n' % tool)
+            os.chmod(path, 0o755)
+        service, timer, script = [os.path.join(self.tmp, p) for p in ("kiwi-asleep.service", "kiwi-asleep.timer", "sbin/kiwi-asleep")]
+
+        def apply(times, folder):
+            h = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": {"asleep": times}}}).hosts["fig"]
+            rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
+            role = rolesmod.render_script(h, self.roles[h.role], VERSION, lib_text=lib, folder=folder)
+            path = os.path.join(self.tmp, "role.sh")
+            write(path, role.replace("/etc/systemd/system", self.tmp).replace("/usr/local/sbin", self.tmp + "/sbin"))
+            r = subprocess.run(["bash", path, "--force"], cwd=self.tmp, capture_output=True, text=True,
+                               env=dict(os.environ, PATH=self.tmp + ":" + os.environ["PATH"]))
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            self.assertIn("applied", r.stdout)                       # nothing to remove must not end the role
+            self.assertNotRegex(r.stdout, r"rtcwake|systemctl (?:\S*start|enable .*--now|suspend)")
+            return r.stdout, rolesmod.data_print_of(role), cli._system_print(role)
+
+        for folder in (True, False):
+            off, data, system = apply({}, folder)
+            self.assertEqual(off, "applied\n")
+            on, changed, whole = apply({"from": "23:12", "until": "06:00"}, folder)
+            self.assertIn("enable -q kiwi-asleep.timer", on)
+            self.assertIn("OnCalendar=*-*-* 23:12:00", util.read_text(timer))
+            self.assertIn("ExecStart=" + script, util.read_text(service))
+            self.assertTrue(os.access(script, os.X_OK))
+            self.assertNotEqual(data, changed)
+            self.assertNotEqual(system, whole)
+            active = os.path.join(self.tmp, "active")
+            write(active, "")                                # after a boot: left running unless its calendar changes
+            same, _, _ = apply({"from": "23:12", "until": "06:00"}, folder)
+            self.assertNotIn("systemctl stop", same)
+            self.assertNotIn("daemon-reload", same)
+            said, moved, again = apply({"from": "23:12", "until": "07:00"}, folder)
+            self.assertLess(said.index("stop kiwi-asleep.timer"), said.index("daemon-reload"))
+            os.unlink(active)
+            self.assertNotEqual(changed, moved)
+            self.assertNotEqual(whole, again)
+            self.assertIn("until 07:00", util.read_text(service))
+            gone, back, _ = apply({}, folder)
+            self.assertIn("disable --now -q kiwi-asleep.timer", gone)
+            self.assertEqual(back, data)
+            self.assertFalse(any(os.path.exists(p) for p in (script, service, timer)))
+
     def test_its_window_is_checked_and_crosses_midnight(self):
         self.assertEqual(asleepmod.problems({"asleep": {"from": "06:00", "until": "02:30"}}), [])
         self.assertIn("asleep.until must be HH:MM (24h)", asleepmod.problems({"asleep": {"from": "06:00", "until": "2:30"}}))
@@ -9973,6 +10031,20 @@ class TestAsleep(Base):
         h = json.loads(out)["hosts"][0]
         self.assertEqual((h["state"], h["problems"]), ("asleep", []))
         self.assertIn("suspended until 23:59", h["notes"][0])
+
+    def test_suspended_says_what_wakes_it_only_when_power_on_worked_on_this_card(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "fig": {"network": {"wol": True}, "asleep": {"from": "22:00", "until": "07:00"}}}})
+        mac = "02:00:00:00:00:01"
+        for woke in (None, "02:00:00:00:00:02", mac):
+            card = {"mac": mac, "wol": "g", "woken": {"mac": woke, "at": 1000}, "failed": {"mac": mac, "at": 2000}}
+            with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "waiting_place", lambda h: None), \
+                    mock.patch.object(asleepmod, "now_asleep", lambda h: True), mock.patch.object(wakemod, "known", lambda fleet: {"fig": card}):
+                rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
+            h = json.loads(out)["hosts"][0]
+            self.assertEqual(h["details"][0]["line"], "Until 07:00")
+            for text in (h["notes"][0], h["details"][0]["info"]):
+                self.assertEqual("Wake-on-LAN wakes it earlier" in text, woke == mac, text)
 
 
 class TestCompletion(unittest.TestCase):

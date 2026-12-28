@@ -9,7 +9,7 @@ readable — and the same directory is what `render` leaves next to it.
 import ipaddress
 import shlex
 
-from .. import datadisk, luks, unlock
+from .. import bootrelay, datadisk, luks, unlock
 from . import AGENT_INSTALL, AGENT_INSTALL_KEY, ROLE_DIR, ROLE_SCRIPT, WINDOW_SCRIPT, agent_files, on_calendar, role_unit, window_restart_sh
 
 CDROM_DIR = "/cdrom/kiwi-server"
@@ -218,6 +218,7 @@ def late_script(host):
         L.append("sed -i 's/^KEYMAP=.*/KEYMAP=y/' $T/etc/initramfs-tools/initramfs.conf")
         if _ssh_at_boot(host):
             L += [
+                "in-target sh -ec %s" % shlex.quote(bootrelay.DEBIAN_PRIVATE),
                 "D=$T/etc/dropbear/initramfs",
                 "cp $S/dropbear-authorized_keys $D/authorized_keys",
                 "chmod 0600 $D/authorized_keys",

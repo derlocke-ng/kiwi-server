@@ -27,7 +27,7 @@ import shlex
 import subprocess
 import time
 
-from .. import config, luks, util
+from .. import bootrelay, config, luks, util
 from ..util import KiwiError
 
 CONTAINER = "kiwi-armbian-build"
@@ -170,25 +170,45 @@ exit $rc
 '''
 
 
-# Keep draining the build's log if ssh goes away: docker exec must wait for compile.sh. Only the name, sum and image
-# go to stdout. A previous build can have left an image of the same board here, even under the same name.
+# Keep draining the build's log if ssh goes away: docker exec must wait for compile.sh. A previous build can have left an
+# image of the same board here, even under the same name. The size lets the controller answer on the same locked connection.
 FETCH = r'''
-images() { stat -c '%%z %%n' "$w"/output/images/*.img.xz 2>/dev/null || true; }
-had=$(images)
+stamp() { stat -c '%%i %%z %%n' -- "$@"; }
+had=$(stamp "$w"/output/images/*.img.xz "$w"/output/images/*.img.xz.sha 2>/dev/null || true)
 (
 %(build)s
 ) 2>&1 | { cat >&2 || cat >/dev/null; }
 rc=${PIPESTATUS[0]}
 [ "$rc" = 0 ] || exit "$rc"
-candidates=$(ls -t "$w"/output/images/*.img.xz | grep -iF -- %(board)s | grep -F -- '-crypt_' || true)
-while IFS= read -r src; do
-    [ -n "$src" ] || continue
-    grep -Fxq -- "$(stat -c '%%z %%n' "$src")" <<<"$had" && continue
-    echo "$src"
-    echo "$(awk 'NF { print $1; exit }' "$src.sha" 2>/dev/null || true)"
-    cat "$src"
-    break
-done <<<"$candidates"
+src= board=%(board)s
+for f in "$w"/output/images/*.img.xz; do
+    name=${f##*/}
+    [[ -f $f && ! -L $f && ${name,,} == *"$board"* && $name == *-crypt_* ]] || continue
+    grep -Fxq -- "$(stamp "$f")" <<<"$had" && continue
+    if [[ -z $src || $f -nt $src ]]; then src=$f; fi
+done
+[ -n "$src" ] || exit 0
+printf '%%s\n' "$src"
+sum=
+if [[ -f $src.sha && ! -L $src.sha ]] && ! grep -Fxq -- "$(stamp "$src.sha")" <<<"$had"; then
+    pair=$(stamp "$src" "$src.sha")
+    sum=$(awk 'NF { print $1; exit }' "$src.sha")
+fi
+printf '%%s\n' "$sum"
+[ -n "$sum" ] || exit 1
+stat -c %%s "$src"
+cat "$src" || exit 1
+[ "$pair" = "$(stamp "$src" "$src.sha")" ] || exit 1
+echo sent
+# No answer (a cut, a full disk or a different sum): both files stay. Never take a later file of the same name.
+IFS= read -r answer
+[ "$answer" = checked ] && [ "$pair" = "$(stamp "$src" "$src.sha")" ] || exit 1
+# On a builder reached as an ordinary user the container can own the images folder.
+if [ -w "$w/output/images" ]; then
+    rm -- "$src" "$src.sha"
+else
+    docker exec "$c" rm -- "/armbian/output/images/${src##*/}" "/armbian/output/images/${src##*/}.sha"
+fi
 '''
 
 
@@ -245,7 +265,7 @@ def customize(host):
     unlock at a known address); root takes the fleet admin's key, so `adopt` needs no password,
     and Armbian's first-login questions are skipped (adopt locks root's password). Nothing secret."""
     net = host.cfg.get("network") or {}
-    lines = ["#!/bin/bash", "# kiwi-server: for %s" % host.name, "set -e"]
+    lines = ["#!/bin/bash", "# kiwi-server: for %s" % host.name, "set -e", bootrelay.DEBIAN_PRIVATE]
     pub = host.fleet.resolve_path("secrets/admin_ed25519.pub")
     if os.path.isfile(pub):
         key = " ".join(util.read_text(pub).split()[:2])
@@ -304,7 +324,7 @@ def image(host, out_img):
         key = luks.install_key(host)             # the one-time key: the first apply replaces it
         try:
             p.stdin.write(("\0".join((keys.rstrip("\n") + "\n", customize(host), key)) + "\0").encode())
-            p.stdin.close()
+            p.stdin.flush()
         except BrokenPipeError:
             raise KiwiError("%s: the one-time LUKS password did not reach the build container on %s" % (host.name, builder.name))
         util.say("%s: building its encrypted disk image on %s (%s)" % (host.name, builder.name, "minutes, or hours where Armbian has no "
@@ -321,6 +341,11 @@ def image(host, out_img):
                 raise KiwiError("%s: no encrypted disk image of %s in %s/output/images" % (host.name, board, wdir))
             raise KiwiError("%s: Armbian's build failed on %s (its log: %s/output/logs)" % (host.name, builder.name, wdir))
         want = p.stdout.readline().decode(errors="replace").strip().lower()
+        if not want:
+            raise KiwiError("%s: nothing to compare the disk image with. No SHA-256 in the build's .sha file on %s" % (host.name, builder.name))
+        size = p.stdout.readline().strip()
+        if not size.isdigit() or not int(size):
+            raise KiwiError("%s: the disk image could not be fetched from %s" % (host.name, builder.name))
         util.say("%s: fetching %s" % (host.name, os.path.basename(src)))
         os.makedirs(os.path.dirname(out_img), exist_ok=True)
         digest = hashlib.sha256()
@@ -329,22 +354,35 @@ def image(host, out_img):
             with contextlib.suppress(OSError):
                 if time.time() - os.path.getmtime(old) > 86400:
                     os.unlink(old)
+        fd = os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            with open(part, "xb") as fh:
-                for chunk in iter(lambda: p.stdout.read(1 << 20), b""):
+            with os.fdopen(fd, "wb") as fh:
+                left = int(size)
+                while left:
+                    chunk = p.stdout.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
                     digest.update(chunk)
                     fh.write(chunk)
-                rc = p.wait()
+                    left -= len(chunk)
+            if left or p.stdout.readline() != b"sent\n":
+                raise KiwiError("%s: the disk image could not be fetched from %s" % (host.name, builder.name))
+            if digest.hexdigest() != want:
+                raise KiwiError("%s: the disk image could not be fetched from %s: its SHA-256 is not the one the build wrote" % (
+                    host.name, builder.name))
+            util.settle(part, out_img)
         except BaseException:           # a full disk here, a job that was ended
             with contextlib.suppress(OSError):
                 os.unlink(part)
             raise
-    if rc != 0 or (want and digest.hexdigest() != want):
-        os.unlink(part)
-        raise KiwiError("%s: the disk image could not be fetched from %s%s" % (
-            host.name, builder.name, "" if rc else ": its SHA-256 is not the one the build wrote"))
-    os.chmod(part, 0o600)
-    os.replace(part, out_img)
+        try:
+            p.stdin.write(b"checked\n")
+            p.stdin.close()
+            cleared = p.wait() == 0
+        except BrokenPipeError:
+            cleared = False
+        if not cleared:
+            util.warn("%s: check whether the disk image and its .sha are still on %s" % (host.name, builder.name))
     size = os.path.getsize(out_img)
     util.say("%s: its disk image is ready, %s (%d MB, SHA-256 %s)" % (host.name, os.path.basename(out_img), size >> 20, digest.hexdigest()))
     from .. import addflow          # (the lines Image ready shows after it, built once: addflow.BOARD_STEPS)

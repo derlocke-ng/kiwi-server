@@ -33,11 +33,12 @@ import re
 import shlex
 import subprocess
 import tarfile
+import tempfile
 import time
 from urllib.parse import urlparse
 
 from . import atrest, iso as isomod, remote, util
-from .targets import coreos as coreos_t, debian as debian_t
+from .targets import debian as debian_t
 from .util import KiwiError
 
 CONTAINER = "kn-netboot"
@@ -377,18 +378,12 @@ def coreos_piece(tc, host, ign_path, cache_dir, mac, https, ca_pem):
     stock = fcos_pxe_files(tc, host.cfg["coreos"]["stream"], cache_dir, arts)["initramfs"]
     # the options of its install media, without their power-off: the machine starts from its disk afterwards
     # (the netboot node answers it no more), as nobody has to take a stick out
-    opts, mid, live_bu = isomod.customize_args(host, ign_path, poweroff=False)
-    work = util.parent(ign_path)
-    live_ign = os.path.join(work, host.name + ".live.ign")
-    coreos_t.to_ignition(tc, live_bu, live_ign)
-    custom = os.path.join(work, host.name + ".pxe-initramfs.img")
-    tail, stub_ign, stub_img = (os.path.join(work, host.name + x) for x in (".pxe-own.img", ".pxe-stub.ign", ".pxe-stub.img"))
-    for f in (custom, stub_img):
-        if os.path.exists(f):
-            os.unlink(f)
-    try:
-        tc.run(["coreos-installer", "pxe", "customize"] + opts + ["--live-ignition", live_ign, "-o", custom, stock],
-               mounts=[work, cache_dir])
+    with tempfile.TemporaryDirectory(dir=util.parent(ign_path)) as work:
+        opts, mid = isomod.customize_args(tc, host, ign_path, work, poweroff=False)
+        custom = os.path.join(work, host.name + ".pxe-initramfs.img")
+        tail, stub_ign, stub_img = (os.path.join(work, host.name + x) for x in (".pxe-own.img", ".pxe-stub.ign", ".pxe-stub.img"))
+        tc.run(["coreos-installer", "pxe", "customize"] + opts + ["-o", custom, stock],
+               mounts=[util.parent(ign_path), cache_dir])
         util.write_bytes(tail, tail_of(custom, stock, arts["initramfs"]["sha256"]), 0o600)
         own = tc.run(["coreos-installer", "pxe", "ignition", "unwrap", tail], mounts=[work], capture=True).stdout
         own = own.encode() if isinstance(own, str) else own
@@ -402,10 +397,6 @@ def coreos_piece(tc, host, ign_path, cache_dir, mac, https, ca_pem):
         util.write_text(stub_ign, json.dumps(stub), 0o644)
         tc.run(["coreos-installer", "pxe", "ignition", "wrap", "-i", stub_ign, "-o", stub_img], mounts=[work])
         stub_bytes = util.read_bytes(stub_img)
-    finally:
-        for f in (custom, tail, stub_ign, stub_img):
-            if os.path.exists(f):
-                os.unlink(f)
     kargs = ["coreos.live.rootfs_url=@BASE@/%s" % shared(arts["rootfs"]["location"]),
              "ignition.firstboot", "ignition.platform.id=metal", bootif(mac), "console=tty0"]
     kargs += consoles(["console=%s" % host.cfg["coreos"]["console"]] if host.cfg["coreos"].get("console") else [])

@@ -22,7 +22,7 @@ import threading
 import time
 import urllib.parse
 
-from . import atrest, bootopen, luks, remote, selfunlock, unitsh, util
+from . import atrest, bootopen, bootrelay, luks, remote, selfunlock, unitsh, util
 from .util import KiwiError
 
 DEBIAN_PACKAGES = "clevis clevis-luks clevis-initramfs"
@@ -359,6 +359,8 @@ set -eu
 keys=$(cat)
 # (before its package: what it puts in goes into the mark, the lab of 26 Dec 2026)
 boot_lock || exit 1
+changed=
+''' + bootrelay.DEBIAN_PRIVATE.replace("%", "%%") + r'''
 dpkg_left
 # (in, not only known: a purge that stopped halfway leaves it "config-files". Its install makes the running kernel's boot
 # system at once, which fails on a full /boot once the package is in: every kernel's is looked at below and said by its name)
@@ -369,7 +371,6 @@ fi
 d=/etc/dropbear/initramfs
 # the files below first, then every kernel's boot system made with them where it lacks them (boot_images: a failed
 # update-initramfs, /boot full, or a cut is found by the image, not by what this run changed; the review of 24 Dec 2026)
-changed=
 if [ "$(cat $d/authorized_keys 2>/dev/null)" != "$keys" ]; then
     printf '%%s\n' "$keys" > $d/authorized_keys; chmod 0600 $d/authorized_keys; changed=1
 fi
@@ -1793,7 +1794,15 @@ dpkg_left
 there=
 case $(pkg_state dropbear-initramfs) in ''|not-installed) ;; *) there=1 ;; esac
 for f in $files /etc/dropbear/initramfs /etc/dropbear-initramfs @ON_MACHINE@ $due; do if [ -e "$f" ]; then there=1; fi; done
-if [ -n "$there" ]; then : > $due; fi
+if [ -n "$there" ]; then
+    : > $due
+    # The mark for a boot without SSH must be made without its UMASK file. Until every image is clear, keep the protection.
+    still_private() {
+        [ -e "$due" ] || return 0
+''' + bootrelay.DEBIAN_PRIVATE + r'''
+    }
+    trap still_private EXIT
+fi
 # (its purge makes the running kernel's boot system at once: on a full /boot that fails once its hook is gone, the package left
 # "config-files" for the next apply. Every kernel's is looked at below and said by its name)
 purged=yes e=$(mktemp)
@@ -1890,6 +1899,8 @@ def boot_ssh_off(host, tgt, images=None):
         util.warn("%s: its Boot SSH is off, but still in its boot system: %s. The next apply tries again" % (host.name, str(e).splitlines()[-1][:160]))
         return False
     bootrelay.no_boot_ssh(host)
+    if debian_like(host) and images_left(host)[0]:
+        return False          # a failed purge or an old boot image can still let those controllers in
     got = _json_at(host.fleet, CONTROLLER_KEYS_IN)          # (no controller's key is in its boot system any more)
     if host.name in got:
         del got[host.name]

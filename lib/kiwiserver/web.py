@@ -10837,7 +10837,7 @@ def make_app(control: Control):
                 return controllers_page(request, invite=link, invite_qr=markupsafe.Markup(control.qr_svg(link)))
             if what == "remove":
                 if name == bearer(request):       # also when the page's login is sent beside the controller's token
-                    return went(request, "/controllers", error="That is the computer asking. Remove it from another one.", status=409)
+                    return went(request, "/controllers", error="That is the computer asking: remove it from another one.", status=409)
                 control.cred_reset().remove(name, u)
                 return went(request, "/controllers", "%s is removed." % name, removed=name)
             if what == "person":

@@ -200,7 +200,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
     else:
         state, line = "partly", "Kept %s; chained from its next entry" % kept
     add("audit", "Audit log", state, line, [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.1.5"), ("NIS2", NIS2 % "2")],
-        "Each entry has the hash of the one before. The control node signs entries while the secret store is open.", "/activity")
+        "Each entry holds the hash of the one before, signed while the secret store is open.", "/activity")
     # people's rights and records: what a person has to do is said, not counted as done
     by_hand = sorted({_title(facts, x["part"]) for x in there(facts.get("by_hand"))})
     add("erase", "Erase a person", "partly" if by_hand or not acc else "ok",

@@ -35,14 +35,14 @@ import time
 import urllib.parse
 import yaml
 
-from . import VERSION, charge as chargemod, credreset, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
+from . import VERSION, charge as chargemod, credreset, iso as isomod, pagelock, partmove, selfupdate, spare, store as storemod, thin, util
 from . import shape as shapemod
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 FLEET_FILES = ("fleet.yaml", "federation.yaml")     # at rest on the node: <name>.age
 SESSION_HOURS = 12             # a login lasts this long at most
-SESSION_IDLE_MINUTES = 30      # and ends this long after its last use (the page's own looks do not count)
+SESSION_IDLE_MINUTES = 30      # where the page never locks, it ends this long after its last use (the page's own looks do not count)
 MIN_PASSWORD = 12
 FIRST_RUN = "first-run.json"     # which files a first run is writing, while it does (Control._first_run_cut_off)
 # what a page may start: the command and whether it takes hosts
@@ -651,6 +651,10 @@ class Control:
         self._login_why = contextvars.ContextVar("login_why", default="")   # a refusal belongs to this request alone
         self._moves_lock = threading.RLock()  # a computer's move begun, asked about, given up: one at a time
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
+        self._logins = {}           # login id -> its token's parts as last used (_token): one login, whichever of its cookies asks
+        self._page_locked = set()   # login ids that are locked until somebody unlocks them (pagelock.py)
+        self._lock_after_kept = (None, pagelock.DEFAULT)
+        self._taken_no, self._taken_lock = 0, threading.Lock()      # until when the login page need not ask again
         self._logged_out = set()              # as long as this process can check the cookie, even after a clock correction
         self._logout_lock = threading.Lock()
         self._ident = None                    # the key the password made, while the store is open (_identity)
@@ -3423,8 +3427,7 @@ class Control:
             finally:
                 self.lock.release()
         self.reload_if_pushed(wait=False)
-        if not opened and who == "admin" and self.password_emergency() and self.accounts_answer() \
-                and self._admin_now() and set(self.admin_accounts()) & self.accounts_been():
+        if not opened and who == "admin" and not self.password_taken():
             # (backlog 184: admins log in with their account; the password while the store is closed, the accounts are
             # down, or no account is an admin: the last admin is never locked out. An admin who never logged in with the
             # account may not have a password for it yet)
@@ -3448,6 +3451,33 @@ class Control:
             self._look_after_login()            # (a thread of its own, but "looking" counts before the page that follows is drawn)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
         return token
+
+    def password_taken(self):
+        """Does the network password log in at this moment, with the store open? Not with Emergency only, while the accounts answer
+        and an admin who logged in here before can do so again (login)."""
+        return not (self.password_emergency() and self.accounts_answer() and self._admin_now()
+                    and set(self.admin_accounts()) & self.accounts_been())
+
+    def password_shown(self):
+        """Does the login page show the network password? As password_taken says it. It asks the accounts, and this page is anybody's:
+        a no counts for half a minute, one asks at a time, and accounts that take longer than five seconds count as down."""
+        if self.locked() or not self.password_emergency():
+            return True
+        if self._taken_no > self.clock():
+            return False
+        if self._taken_lock.acquire(blocking=False):
+            done = threading.Event()
+
+            def ask():
+                try:
+                    if not self.password_taken():
+                        self._taken_no = self.clock() + 30
+                finally:
+                    self._taken_lock.release()
+                    done.set()
+            threading.Thread(target=ask, daemon=True).start()
+            done.wait(5)
+        return self._taken_no <= self.clock()
 
     def _look_after_login(self):
         try:
@@ -3488,13 +3518,19 @@ class Control:
         return (self._ended.get(user, 0), self._ended.get("*", 0), self.ended_since(user[8:], raw=True) if user.startswith("account:") else 0)
 
     def _token(self, user, issued, login=None, *ends):
-        """A new login has its own id, also in the same second as another. Refresh moves only its idle end."""
-        expires = min(int(self.clock()) + SESSION_IDLE_MINUTES * 60, issued + SESSION_HOURS * 3600)
-        body = "|".join(map(str, (user, issued, expires, login or pysecrets.token_hex(16), *(ends or self._login_ends(user)))))
+        """A new login has its own id, also in the same second as another. Refresh moves only the time of its last use."""
+        got = (user, issued, int(self.clock()), login or pysecrets.token_hex(16), *(ends or self._login_ends(user)))
+        if not login:
+            old = self.clock() - SESSION_HOURS * 3600
+            for k in [k for k, g in list(self._logins.items()) if g[1] < old]:
+                self._logins.pop(k, None)
+                self._page_locked.discard(k)
+        self._logins[got[3]] = got
+        body = "|".join(map(str, got))
         return "%s|%s" % (body, hmac.new(self._session_key, body.encode(), hashlib.sha256).hexdigest())
 
     def _parts(self, token):
-        """(user, issued, expires, login id, three ends) of a token whose mark is ours, else None."""
+        """(user, issued, last use, login id, three ends) of a token whose mark is ours, else None."""
         parts = (token or "").split("|")
         if len(parts) != 8:
             return None
@@ -3507,6 +3543,92 @@ class Control:
         except ValueError:
             return None
 
+    # ---- the control page locks itself (pagelock.py; docs/design/page-lock.md). A login is open, locked or ended: a locked one is
+    # nobody's (session) until its password or its account's login was given again, and then goes on as it was. ----
+    def lock_after(self):
+        """Minutes without use after which the page locks: the network's setting security.lock_after. 0: never."""
+        try:
+            st = os.stat(self.fleet_path)
+            mark = (st.st_mtime_ns, st.st_size, st.st_ino)
+            if self._lock_after_kept[0] != mark:
+                data = yaml.safe_load(util.read_text(self.fleet_path)) or {}
+                self._lock_after_kept = (mark, pagelock.minutes((data.get("defaults") if isinstance(data, dict) else None) or {}))
+        except (OSError, ValueError, yaml.YAMLError):
+            pass                    # (as it was read last)
+        return self._lock_after_kept[1]
+
+    def _state(self, got):
+        """(open, locked or "" for ended; seconds until it locks or ends) of a login by its token's parts. The time of its last
+        use is the login's, not the cookie's: a stream that was opened with an older cookie stays while the page is used."""
+        now = self.clock()
+        if not got or now > got[1] + SESSION_HOURS * 3600 or self.locked() or self._has_ended(got):
+            return "", 0
+        used, after = max(got[2], self._logins.get(got[3], got)[2]), self.lock_after() * 60
+        left = used + (after or SESSION_IDLE_MINUTES * 60) - now
+        if not after and left < 0:
+            return "", 0
+        # (a clock that was put back must not keep a page open for as long)
+        if got[3] in self._page_locked or (after and (left <= 0 or used > now + 60)):
+            self._page_locked.add(got[3])
+            return "locked", 0
+        return "open", left
+
+    def page_state(self, token):
+        return self._state(self._parts(token))
+
+    def page_mark(self, token):
+        """Which login this is, for the page's script: says nothing that lets anybody in."""
+        got = self._parts(token)
+        return hmac.new(self._session_key, ("page|%s" % got[3]).encode(), hashlib.sha256).hexdigest()[:32] if got else ""
+
+    def lock_page(self, token):
+        """Lock now. True: this login is locked."""
+        got = self._parts(token)
+        if self._state(got)[0] == "open":
+            self._page_locked.add(got[3])
+        return self._state(got)[0] == "locked"
+
+    def page_login(self, token):
+        """(who, login id) of a login that is open or locked, or (None, None)."""
+        got = self._parts(token)
+        return (got[0], got[3]) if self._state(got)[0] else (None, None)
+
+    def _login_goes_on(self, login, address):
+        """The token of a login that goes on, or None when it ended meanwhile."""
+        got = self._logins.get(login)
+        if not self._state(got)[0]:
+            return None
+        self._page_locked.discard(login)
+        self.audit(got[0], "unlocked the control page", address=address)
+        return self._token(got[0], got[1], *got[3:])
+
+    def unlock_page(self, token, password, address="?"):
+        """The same login goes on, opened with the network password: its new token, or None (login_why). Wrong ones count as
+        wrong logins do. An account's login is not opened by it (unlock_person)."""
+        self._login_why.set("")
+        user, login = self.page_login(token)
+        if not login or user.startswith("account:"):
+            return None
+        if len(self._tries(address, self.clock())) >= 5:
+            return None
+        try:
+            right = storemod.public_of(self._password_key(password)) == self._control_key()
+        except KiwiError:
+            right = False
+        if not right:
+            self._failed(address)
+            self.audit(user, "login failed", address=address)
+            return None
+        return self._login_goes_on(login, address)
+
+    def unlock_person(self, login, person, address="?", groups=()):
+        """The locked login of an account goes on, once its person logged in anew at the accounts: its new token. None when it
+        is somebody else's, ended, or the account may not log in any more."""
+        got = self._logins.get(login or "")
+        if not got or got[0] != "account:" + (person or "") or not self._state(got)[0] or not self._person_may(person, address, groups):
+            return None
+        return self._login_goes_on(login, address)
+
     def end_login(self, login):
         """A clock put ahead and then back must not bring a login back with it."""
         with self._logout_lock:
@@ -3518,18 +3640,18 @@ class Control:
             self.end_login(got[3])
 
     def session(self, token):
-        """The user a token belongs to, or None. A locked store has no sessions: the password opens it."""
+        """The user a token belongs to, or None. A closed store has no sessions: the password opens it. A locked page has none."""
         got = self._parts(token)
-        if not got or got[2] < self.clock() or self.locked() or self._has_ended(got):
+        if self._state(got)[0] != "open":
             return None
         if got[0].startswith("account:"):
             self._live[got[0]] = self.clock()
         return got[0]
 
     def refresh(self, token):
-        """The token of a session that was just used, its idle end moved on; None when it has none."""
+        """The token of a session that was just used, the time of its last use moved on; None when it has none, or is locked."""
         got = self._parts(token)
-        if not got or got[2] < self.clock() or self.locked() or self._has_ended(got):
+        if self._state(got)[0] != "open":
             return None
         return self._token(got[0], got[1], *got[3:])
 
@@ -8219,22 +8341,28 @@ class Control:
         been = self._password_kept().get("been")
         return {str(n) for n in been} if isinstance(been, list) else set(self.last_logins(sys.maxsize))
 
+    def _person_may(self, person, address, groups):
+        """May this person, who just logged in at the accounts, log in here? Its role is its groups' (may.GROUPS)."""
+        from . import may
+        if self.locked() or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", person or ""):
+            return False
+        if person in self.barred()[1]:          # being offboarded: not while the accounts have not disabled it either
+            self.audit("account:" + person, "login refused: being offboarded", address=address)
+            return False
+        mine = {str(g).split("@")[0] for g in groups or ()} & set(may.GROUPS)
+        if not mine:
+            self.audit("account:" + person, "login refused: no role", address=address)
+            return False
+        if sorted(mine) != self.role_groups().get(person) or not self.account_role(person):    # (or read too long ago)
+            self._roles_put(dict(self.role_groups(), **{person: mine}), said=person)
+        return True
+
     def login_person(self, person, address="?", groups=()):
         """A session for a person who signed in with their account: the audit log names them, account:<name>. `groups`:
         the account's groups as the sign-in just said them; its role is theirs (may.GROUPS), and without one there is
         no login. Only while the store is open."""
-        from . import may
-        if self.locked() or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", person or ""):
+        if not self._person_may(person, address, groups):
             return None
-        if person in self.barred()[1]:          # being offboarded: not while the accounts have not disabled it either
-            self.audit("account:" + person, "login refused: being offboarded", address=address)
-            return None
-        mine = {str(g).split("@")[0] for g in groups or ()} & set(may.GROUPS)
-        if not mine:
-            self.audit("account:" + person, "login refused: no role", address=address)
-            return None
-        if sorted(mine) != self.role_groups().get(person) or not self.account_role(person):    # (or read too long ago)
-            self._roles_put(dict(self.role_groups(), **{person: mine}), said=person)
         who = "account:" + person
         self.audit(who, "login", address=address)
         if person not in (self._password_kept().get("been") or []):

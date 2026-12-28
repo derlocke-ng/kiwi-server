@@ -532,9 +532,22 @@ again (the control app's `control_hostname`) and apply the control node.
 The control node makes a network backup automatically once a day (to `backup.hosts`, or to every
 machine that is set up), beside the one each Apply makes and **Back up now**.
 
-A login ends 30 minutes after you last did something on the page (its own
-refreshes do not count), and 12 hours after you logged in whatever you do: a
-browser left open at a computer nobody watches does not stay logged in.
+The page locks 5 minutes after the last click or key (its own refreshes do not
+count). `security.lock_after` under `defaults` in the network file, or
+**Settings**, *Security*, **Lock after**, sets it for everybody: `5`, `15`, `30`,
+`60` minutes or `never`.
+
+- The control node decides, not the page: a locked login gets `423` for every page,
+  every API answer and the live updates, until it is unlocked.
+- The network password unlocks the login *admin*. An account's login takes the
+  account: its password and second factor, asked for anew also when the browser
+  is still signed in at the accounts.
+- Wrong tries count as wrong logins do: five from one address, then ten minutes.
+- What is on the page underneath is kept in the browser's memory, not shown. Against
+  somebody with the browser's developer tools only the computer's own screen lock helps.
+- Jobs go on. Kiwi, Kiwi Server and the machines have tokens of their own and are not locked by this.
+- 12 hours after the login it ends, locked or not. With `never` it also ends after 30
+  minutes without use.
 
 - The network backup is opened in memory. On the disk are only the encrypted files, as
   after a first-run setup.

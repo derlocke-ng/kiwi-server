@@ -85,6 +85,11 @@ What a role does not do:
 - **A log can hold a secret.** An app that writes a password into its log shows it to operators too.
 - **A shared computer** counts as an operator's at most, unless an admin turns on **Admin here** for it.
 
+## The control page locks
+
+After 5 minutes without a click or a key the control page locks ([how](control-reference.md)). It does not replace the screen lock of your
+computer: lock that too when you leave it.
+
 ## Keys that may be known
 
 If a phone, a computer or a machine is lost or stolen, rotate the keys it knew and remove it: **Controllers**, the ⋮ at the lost one,

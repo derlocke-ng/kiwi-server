@@ -135,6 +135,8 @@ ROUTES.update(_routes(
     OPEN,
     # the login, the first run, a network brought back
     "GET:/login POST:/login GET:/login/account GET:/login/back GET:/recover POST:/recover",
+    # the lock screen: the login itself is looked at, also a locked one (pagelock.py)
+    "GET:/page-lock POST:/page-used POST:/lock-page POST:/unlock-page",
     "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/offsite POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
     "GET:/api/setup POST:/api/setup POST:/api/setup/code POST:/api/setup/restore POST:/api/setup/hoster GET:/api/setup/hoster/{handle}",
     "POST:/api/setup/fetch POST:/api/setup/offsite",

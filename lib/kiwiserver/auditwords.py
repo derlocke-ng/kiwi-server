@@ -18,6 +18,7 @@ WORDS = (
     (r"network password: emergency only", "Network password restricted", "For an emergency only"),
     (r"network password: daily login", "Network password allowed", "For the daily login"),
     (r"login refused: network password is for emergencies", "Login refused", "The network password is for emergencies"),
+    (r"unlocked the control page", "Page unlocked", ""),
     (r"login refused: being offboarded", "Login refused", "Being offboarded"),
     (r"ended the logins of (.+?)(?:: (.+))?", "{0} logged out", "Account {1}"),
     (r"signed in on the game page", "Game page login", ""),

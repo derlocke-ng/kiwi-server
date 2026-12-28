@@ -8,7 +8,7 @@ import copy
 import re
 import yaml
 
-from . import access, machtable, util
+from . import access, machtable, pagelock, util
 from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
@@ -198,6 +198,11 @@ BASE_GROUPS = [
         dict(path=("privacy", "audit_days"), type="int", label="Audit retention (d)", scope="defaults", default=None,
              help="Days of audit log on the control node. Empty: unlimited.",
              doc="docs/security.md"),
+    ]),
+    ("Security", [
+        dict(path=("security", "lock_after"), type="enum", label="Lock after", scope="defaults", options=list(pagelock.AFTER),
+             labels=pagelock.LABELS, default=str(pagelock.DEFAULT),
+             help="The control page locks after this time without a click or a key", doc="docs/security.md"),
     ]),
     ("Firewall", [
         dict(path=("firewall",), type="bool", label="Firewall", default=True, on=("debian", "armbian", "coreos", "coreos-ram"),

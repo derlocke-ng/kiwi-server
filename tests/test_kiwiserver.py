@@ -21821,13 +21821,13 @@ class TestWeb(WebBase):
         client = {"client": "control-page-a", "secret": "s", "issuer": "https://id.a.kiwi/oauth2/openid/control-page-a"}
         got = {}
 
-        def signed_in(conf, cl, secret, code, verifier, back, ca):
+        def signed_in(conf, cl, secret, code, verifier, back, ca, since=None):
             got.update(code=code, back=back)
             return "anna", {"admins", "games"}
         with mock.patch.object(self.c, "admin_client", lambda: client), \
                 mock.patch.object(self.c, "admin_back", lambda: "https://control.a.kiwi/login/back"), \
                 mock.patch.object(self.c, "play_conf", lambda issuer: {"authorization_endpoint": "https://id.a.kiwi/ui/oauth2"}), \
-                mock.patch.object(playmod, "verifier_of", lambda *a: "v"), mock.patch.object(playmod, "signed_in", signed_in):
+                mock.patch.object(playmod, "begun", lambda *a: ("v", 0, "")), mock.patch.object(playmod, "signed_in", signed_in):
             mine, self.cookie = self.cookie, None
             self.assertIn('href="/login/account">Log in with account', self.ask("/login")[1])
             code, where = self.ask("/login/account")[:2]

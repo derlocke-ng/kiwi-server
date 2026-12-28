@@ -11,7 +11,11 @@ button for what to do about it. It runs on a machine at your own site, the *cont
 2. Open `https://control.<domain>`, for example `https://control.home`.
 3. Log in with the network password you chose at setup or with your admin account.
 
-The page logs you out after 30 minutes without a click, and 12 hours after the login at most. If you lost the password, choose **Forgot the password?** on the login page, or in
+The page locks after 5 minutes without a click or a key, in every tab. Unlock it with what you logged in with: it goes on where it was, and
+what you typed is still there. **Switch user** logs you out and shows the login page. **Lock now** is in the ☰ menu. 12 hours after the login
+you are logged out. Another time, or never: **Settings**, *Security*, **Lock after**.
+
+If you lost the password, choose **Forgot the password?** on the login page, or in
 Kiwi Server **Controllers**, *Network password*, **New…**. Both ask for your recovery key and let you choose a new one.
 If the recovery key is lost too, a controller can ask for both anew: Kiwi Server, **Controllers**, *Credential reset*. It takes 24 hours
 ([how it works](control-reference.md#the-password-and-the-recovery-key-are-both-lost)).

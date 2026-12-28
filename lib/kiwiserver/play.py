@@ -25,6 +25,7 @@ from .util import KiwiError, same_mark
 COOKIE = "kiwi_play"
 STATE_COOKIE = "kiwi_play_state"
 HOURS = 12                      # a sign-in lasts this long
+STATE_SECONDS = 600             # and may take this long at the accounts
 ACTIONS = ("start", "stop", "restart", "logs")
 CONTAINER = re.compile(r"^k[nm]-[a-z0-9][a-z0-9-]{0,40}$")
 NAME = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
@@ -75,33 +76,43 @@ def csrf(session_key, tok):
     return hmac.new(_key(session_key), ("csrf|%s" % (tok or "")).encode(), hashlib.sha256).hexdigest()
 
 
-def begin(session_key, client, issuer_conf, back, scope="openid profile groups"):
+def begin(session_key, client, issuer_conf, back, scope="openid profile groups", fresh=False, about=""):
     """(where the browser goes to sign in, the state cookie that remembers it): PKCE S256, a
-    state and a nonce, the verifier kept in the signed cookie for the way back."""
+    state and a nonce, the verifier kept in the signed cookie for the way back. `fresh`: the accounts ask for the password again,
+    also of somebody who is signed in there (signed_in's `since` checks it). `about`: kept in the cookie (begun)."""
     verifier = pysecrets.token_urlsafe(48)
     state = pysecrets.token_urlsafe(24)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     q = {"response_type": "code", "client_id": client, "redirect_uri": back, "scope": scope,
          "state": state, "nonce": pysecrets.token_urlsafe(16), "code_challenge": challenge, "code_challenge_method": "S256"}
-    body = "%s|%s|%d" % (state, verifier, int(time.time()) + 600)
+    if fresh:
+        q["prompt"] = "login"
+    body = "%s|%s|%d" % (state, verifier, int(time.time()) + STATE_SECONDS)
+    if about:
+        body += "|" + about
     cookie = "%s|%s" % (body, hmac.new(_key(session_key), ("state|" + body).encode(), hashlib.sha256).hexdigest())
     return issuer_conf["authorization_endpoint"] + "?" + urllib.parse.urlencode(q), cookie
 
 
 def verifier_of(session_key, cookie, state):
     """The PKCE verifier of a sign-in that this page began, for this state, not older than ten minutes."""
-    parts = (cookie or "").split("|")
-    if len(parts) != 4:
-        return None
-    body = "|".join(parts[:3])
+    return begun(session_key, cookie, state)[0]
+
+
+def begun(session_key, cookie, state):
+    """(the PKCE verifier, when it began, what it is about) of a sign-in that this page began, for this state; else three times None."""
+    parts, none = (cookie or "").split("|"), (None, None, None)
+    if len(parts) not in (4, 5):
+        return none
+    body = "|".join(parts[:-1])
     good = hmac.new(_key(session_key), ("state|" + body).encode(), hashlib.sha256).hexdigest()
     try:
         fresh = int(parts[2]) > time.time()
     except ValueError:
-        return None
-    if fresh and same_mark(good, parts[3]) and same_mark(parts[0], state):
-        return parts[1]
-    return None
+        return none
+    if fresh and same_mark(good, parts[-1]) and same_mark(parts[0], state):
+        return parts[1], int(parts[2]) - STATE_SECONDS, parts[3] if len(parts) == 5 else ""
+    return none
 
 
 def _context(ca):
@@ -138,10 +149,28 @@ def finish(conf, client, secret, code, verifier, back, ca, group, opener=None):
     return name
 
 
-def signed_in(conf, client, secret, code, verifier, back, ca, opener=None):
+def asked_since(token, issuer, client, since, now=None):
+    """KiwiError unless the accounts asked for the password (and the second factor) after `since`: what their ID token says, read
+    as it came from their token endpoint over TLS. Its times are all of the accounts' clock, so a clock that differs from this
+    node's changes nothing: the login there must not be longer ago than `since` is here."""
+    now = time.time() if now is None else now
+    try:
+        part = str(token).split(".")[1]
+        c = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        aud = c.get("aud")
+        if c.get("iss") != issuer or client not in (aud if isinstance(aud, list) else [aud]):
+            raise ValueError("another issuer or client")
+        ago, valid = int(c["iat"]) - int(c["auth_time"]), int(c["exp"]) - int(c["iat"])
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise KiwiError("The accounts did not say when you logged in.")
+    if valid <= 0 or not -2 <= ago <= now - since + 2:          # (whole seconds, rounded on both sides)
+        raise KiwiError("The accounts did not ask for your password.")
+
+
+def signed_in(conf, client, secret, code, verifier, back, ca, opener=None, since=None):
     """(the person who signed in, their groups), once the accounts gave the code back: the code traded for a
     token over TLS (the client's secret with it; a public client has none, PKCE stands for it), then the
-    person's name and groups asked for."""
+    person's name and groups asked for. `since`: only a login at the accounts after that time counts (asked_since)."""
     auth = base64.b64encode(("%s:%s" % (urllib.parse.quote(client, safe=""), urllib.parse.quote(secret, safe=""))).encode()).decode()
     form = urllib.parse.urlencode({"grant_type": "authorization_code", "code": code, "redirect_uri": back,
                                    "code_verifier": verifier, "client_id": client}).encode()
@@ -149,6 +178,8 @@ def signed_in(conf, client, secret, code, verifier, back, ca, opener=None):
     tok = _get(conf["token_endpoint"], ca, dict(head, **{"Content-Type": "application/x-www-form-urlencoded"}), form, opener=opener)
     if not tok.get("access_token"):
         raise KiwiError("the accounts gave no token")
+    if since is not None:
+        asked_since(tok.get("id_token"), conf.get("_issuer") or conf.get("issuer"), client, since)
     me = _get(conf["userinfo_endpoint"], ca, {"Authorization": "Bearer " + tok["access_token"]}, opener=opener)
     name = str(me.get("preferred_username") or "").split("@")[0]
     groups = {str(g).split("@")[0] for g in me.get("groups") or []}

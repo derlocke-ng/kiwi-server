@@ -631,7 +631,7 @@ class RoutesTest(WebBase):
             self.assertIn("Your role is viewer.", body)
             self.assertEqual(self.ask("/")[0], 200)
             self.assertEqual(self.ask("/refresh", {"csrf": self.csrf, "back": "/"})[0], 403)
-            self.assertEqual(self.ask("/logout", {"csrf": self.csrf}), (303, "/login"))
+            self.assertEqual(self.ask("/logout", {"csrf": self.csrf}), (303, "/login?out=1"))
 
     def test_nothing_changed_for_an_admin(self):
         # (the role every login has today: no route's answer is the gate's)
@@ -819,6 +819,7 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(self.c.role_groups(), {"anna": ["admins"], "vik": ["operators"]})
 
     def test_the_accounts_do_not_answer(self):
+        self.c.lock_after = lambda: 30
         self.read()
         self.c.set_person("pixel", "olga")
         olga = self.login("olga", ["operators"])
@@ -839,6 +840,7 @@ class WhoHasWhichRoleTest(WebBase):
         again.accounts_read.assert_not_called()                      # (asking for a role never waits for the accounts)
 
     def test_a_role_that_changes_while_logged_in(self):
+        self.c.lock_after = lambda: 30              # (she is at work for ten minutes without a click)
         self.read()
         self.c.set_person("pixel", "olga")
         olga = self.login("olga", ["operators"])

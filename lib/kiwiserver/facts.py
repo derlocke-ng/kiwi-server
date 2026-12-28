@@ -453,6 +453,8 @@ FRAGMENT_SHOWN = 3600              # seconds for which packets cut into pieces a
 BACKUP_FULL_SOON = 30              # days of free space left on a backup node before it is a problem
 CERTIFICATE_LATE = 21 * 86400    # renewal starts at 30 days: this many left and it has been failing
 CERTIFICATE_BAD = 7 * 86400
+# the network's own CA: every machine reports it, so no warning for a whole year; each device needs the new one before the end
+CA_NOTED, CA_WARNED = 365 * 86400, 90 * 86400
 STANDBY_LATE = 600               # seconds: a copy kept ready is fetched every minute
 
 
@@ -1720,11 +1722,14 @@ def assess(f, quiet=(), now=None):
         if done and all(t["ok"] or t.get("untested") for t in tests):
             ago = lasts_s(min(t["age"] for t in done))
             notes.append(Note("restore last tested %s ago" % ago, "Restore test", "OK, %s ago" % ago))
-    if "ca_left" in f and f["ca_left"] <= 365 * 86400:
+    if "ca_left" in f and f["ca_left"] <= CA_NOTED:
         left = f["ca_left"]
         when = "has expired" if left <= 0 else "expires in %s" % util.count(int(left / 86400), "day")
-        problems.append(problem("bad" if left < CERTIFICATE_BAD else "warn",
-                                "the network's CA certificate %s. Run kiwi-server rotate NETWORK ca" % when, "ca-certificate", when.capitalize()))
+        if left <= CA_WARNED:
+            problems.append(problem("bad" if left < CERTIFICATE_BAD else "warn",
+                                    "the network's CA certificate %s. Run kiwi-server rotate NETWORK ca" % when, "ca-certificate", when.capitalize()))
+        else:
+            notes.append(Note("the network's CA certificate %s" % when, "CA certificate", when.capitalize()))
     for c in f.get("certificates", []):
         days = int(c["left"] / 86400)
         if c["left"] < CERTIFICATE_BAD:

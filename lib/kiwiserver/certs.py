@@ -173,10 +173,11 @@ def chain(ca_dir):
     under way (a client that trusts only the old CA follows it there), else the CA's own."""
     # Trust changes before the machines do. CROSS itself goes into place last at begin and goes away
     # last at finish or undo, so it alone cannot say which chain to write.
-    trusted = util.read_text(os.path.join(ca_dir, "kiwiCA.pem"))
-    if len(certificates(trusted)) > 1:
-        cross = os.path.join(ca_dir, CROSS)
-        return util.read_text(cross if under_way(ca_dir) else cross + ".new")
+    trusted, cross = util.read_text(os.path.join(ca_dir, "kiwiCA.pem")), os.path.join(ca_dir, CROSS)
+    if len(certificates(trusted)) > 1:              # (or a CA of one's own with what signed it: no cross certificate then)
+        for path in (cross, cross + ".new"):
+            if os.path.isfile(path):
+                return util.read_text(path)
     return first_cert(trusted)
 
 

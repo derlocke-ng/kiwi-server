@@ -92,7 +92,16 @@ class Renew(server.Base):
     def test_onion_own(self):
         self.check_render(True, own=True)
 
-    def test_status_warns_a_year_before_the_signing_ca_ends(self):
+    def test_a_ca_of_ones_own_with_what_signed_it(self):
+        """Two certificates in kiwiCA.pem and no exchange under way: the machines get the first one, as before."""
+        _, pem = certs.ensure_ca(self.ca, key_type="ecdsa-p256")
+        first = util.read_text(pem)
+        _, other = certs.ensure_ca(self.ca + "-above", key_type="ecdsa-p256")
+        util.write_text(pem, first + util.read_text(other), 0o644)
+        _key, full = certs.ensure_host_cert(self.ca, "lime.home")
+        self.assertEqual(certs.certificates(util.read_text(full))[1:], certs.certificates(first))
+
+    def test_status_notes_the_cas_end_a_year_before_and_warns_ninety_days_before(self):
         _, pem = certs.ensure_ca(self.ca, key_type="ecdsa-p256", days=10)
         certs.begin_rotation(self.ca, "ecdsa-p256", days=400)
         end = certs.lifetime(pem)[1]
@@ -101,9 +110,11 @@ class Renew(server.Base):
 
         def status(left):
             now = end - left
-            return facts.assess(facts.parse("now=%d\napplied=x\nclock=yes\n" % now + data, local_now=now))[:2]
-        self.assertEqual(status(365 * 86400 + 1), ("ok", []))
-        state, problems = status(365 * 86400)
+            return facts.assess(facts.parse("now=%d\napplied=x\nclock=yes\n" % now + data, local_now=now))
+        noted = lambda left: [n for n in status(left)[2] if "CA certificate" in str(n)]  # noqa: E731
+        self.assertEqual((status(365 * 86400 + 1)[:2], noted(365 * 86400 + 1)), (("ok", []), []))
+        self.assertEqual((status(365 * 86400)[:2], len(noted(365 * 86400))), (("ok", []), 1))      # (every machine reports it: no warning for a year)
+        state, problems = status(90 * 86400)[:2]
         self.assertEqual(state, "warn")
         self.assertIn("CA certificate", problems[0]["text"])
         self.assertIn("kiwi-server rotate", problems[0]["text"])

@@ -242,6 +242,22 @@ def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the
     return held()
 
 
+@contextlib.contextmanager
+def unlocked(d, name):
+    """This thread goes on inside as if it held dir_lock(d, name): for a close that must not wait for its holder. Nothing that the
+    lock guards may be written meanwhile."""
+    if getattr(_held, "dirs", None) is None:
+        _held.dirs = set()
+    key = os.path.realpath(d), name
+    new = key not in _held.dirs
+    _held.dirs.add(key)
+    try:
+        yield
+    finally:
+        if new:
+            _held.dirs.discard(key)
+
+
 def tmp_name(path):
     """A temporary name beside `path` that no other process or thread writing `path` at the same
     moment uses: two writers on one shared ".tmp" interleave, and the one renamed last may be

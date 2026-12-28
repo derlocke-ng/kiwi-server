@@ -266,6 +266,37 @@ class Restarted(WebBase):
         self.assertEqual(self.c.job(self.c.start("apply", ["a"], user="admin", wait=True))["state"], "ok")
         self.assertTrue(self.has("pushed.conf"))
 
+    def test_lock_beside_a_push_over_ssh_that_stalled(self):
+        self.locks_beside_a_push(True)
+
+    def test_lock_beside_a_stalled_push_with_nothing_to_keep(self):
+        self.locks_beside_a_push(False)
+
+    def locks_beside_a_push(self, changed):
+        """The store closes, nothing is written over the network data, and what was never saved is kept beside it, encrypted."""
+        import fcntl
+        self.restart()
+        folder, control = self.c.fleet_dir, os.path.join(self.c.fleet_dir, "control")
+        had = set(os.listdir(control))
+        if changed:
+            util.write_text(os.path.join(folder, "secrets", "never-saved.conf"), "never saved")
+            path = os.path.realpath(self.c.fleet_path)
+            util.write_text(path, util.read_text(path) + "# never saved\n")
+        before = [util.read_bytes(os.path.join(folder, n)) for n in ("secrets.age", "fleet.yaml.age")]
+        with open(os.path.join(folder, ".push.lock"), "a") as push, mock.patch.object(storemod.Store, "CLOSE_WAIT", 0.3):
+            fcntl.flock(push, fcntl.LOCK_EX)
+            began = time.monotonic()
+            self.c.lock_store()
+            self.assertLess(time.monotonic() - began, 30)
+            self.assertTrue(self.c.locked())
+        self.assertFalse(os.path.lexists(os.path.join(folder, "secrets")))
+        self.assertEqual([util.read_bytes(os.path.join(folder, n)) for n in ("secrets.age", "fleet.yaml.age")], before)
+        kept = sorted(n for n in set(os.listdir(control)) - had if ".unsaved-" in n)
+        self.assertEqual([n.split(".age")[0] for n in kept], ["fleet.yaml", "secrets"] if changed else [])
+        for n in kept:
+            self.assertIn(b"never saved", storemod.decrypt_file(self.secret, os.path.join(control, n)))
+            self.assertNotIn(b"never saved", util.read_bytes(os.path.join(control, n)))
+
     def test_what_a_job_changed_and_could_not_be_saved_is_said(self):
         self.restart()
         real = self.c._wait

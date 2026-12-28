@@ -860,6 +860,23 @@ class Store:
             with util.dir_lock(self.runtime(), read=read) if self.is_open() else contextlib.nullcontext():
                 yield
 
+    CLOSE_WAIT = 5      # seconds a close waits for a push over SSH, at most
+
+    @contextlib.contextmanager
+    def closing(self):
+        """alone(), to close the store. A push holds .push.lock while it receives, and one whose connection stalled holds it for
+        long: the store does not stay open for that. False then: nothing may be saved, what was changed is kept beside (keep,
+        close_kept)."""
+        with contextlib.ExitStack() as stack:
+            free = True
+            try:
+                stack.enter_context(util.dir_lock(self.dir, ".push.lock", timeout=self.CLOSE_WAIT))
+            except util.LockBusy:
+                free = False
+                stack.enter_context(util.unlocked(self.dir, ".push.lock"))
+            with self.alone():
+                yield free
+
     @contextlib.contextmanager
     def settled(self):
         """The list of keys and the store's file, read as they fit together. Refused after a cut in the middle of a change, while closed."""

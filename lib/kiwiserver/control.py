@@ -1957,15 +1957,15 @@ class Control:
         return os.path.join(self.dir, "keys-change")
 
     def _close(self, rescued=False):
-        with self.store.alone():
-            pushed = self._pushed()
+        with self.store.closing() as free:
+            pushed = not free or self._pushed()
             lost = pushed and not rescued and self._changed_here()
             kept = self._keep_unsaved() if lost else None
             if not pushed:
                 self.save_fleet()
             # Leave the links in place until the save or the encrypted copy has succeeded.
             with self.answers.steady(), self._key_lock:
-                if kept is not None:
+                if kept is not None or not free:
                     self.store.close_kept(kept)
                 else:
                     self.store.lock()
@@ -1975,7 +1975,7 @@ class Control:
                     os.remove(self._fleet_file(name))
             self._saved, self._age = {}, {}
             self._unsaved = ""
-            self._say_replaced(lost)
+            self._say_replaced(lost and free)
 
     def locked(self):
         return not self.store.is_open()

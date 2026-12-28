@@ -13,7 +13,8 @@ The minimum Entra ID and Okta send, by their docs:
   true takes the expiry away.
 - Groups: GET (filter `displayName eq "x"`, excludedAttributes=members), GET /Groups/ID, POST, PUT, PATCH (members add,
   remove, replace; displayName), DELETE. Kanidm's own groups (idm_*, system_*, domain_*) do not exist here; the
-  network's own groups (admins, computers, tech, jabber) keep standing, only their members change.
+  network's own groups (admins, computers, tech, jabber) keep standing, only their members change. The last admin
+  who can log in is not taken out, switched off or deleted by a directory (the owner, 28 Dec 2026): 400.
 - Entra's older PATCH forms are taken too: `op` in any case ("Replace"), booleans as strings ("False"), members removed
   with a value list, several attributes in one value object without a path.
 
@@ -446,6 +447,17 @@ class Scim:
             raise ScimError(501, "%s is not offered here" % parts[0])
         raise ScimError(404, "under /scim/v2: Users, Groups, ServiceProviderConfig, ResourceTypes, Schemas")
 
+    def _an_admin_stays(self, off=(), out=()):
+        """A directory never takes the network's last admin away: a wrong filter there would leave nobody who manages the
+        network with an account. `off`: accounts that go or are switched off, `out`: accounts that leave the group. The control
+        page can, asked first."""
+        people, now = self.people(), self.clock()
+        have = {_short(m) for m in _vals((self.all_groups().get("admins") or {}).get("member"))}
+        left = {n for n in have if n in people and active(people[n], now)}
+        if left and not left - set(off) - set(out):
+            raise ScimError(400, "%s is the network's last admin: make another one first, or do it on the control page"
+                                 % ", ".join(sorted(left)), "mutability")
+
     # -- calls into the accounts --
     def _call(self, fn, *argv):
         if fn is self.run and self.before_change and not self._writing:
@@ -520,6 +532,7 @@ class Scim:
             return 200, self.user_patch(uid, body, base)
         if method == "DELETE":
             self.person(uid)
+            self._an_admin_stays(off=[uid.lower()])
             self._call(self.run, "delete", uid.lower())
             return 204, None
         raise ScimError(405, "Users/ID: GET, PUT, PATCH or DELETE")
@@ -551,6 +564,8 @@ class Scim:
         mails = [m.lower() for m in _vals(a.get("mail"))]
         m = mail if mail and mail.lower() != (mails[0] if mails else "") else ""
         changed = False
+        if on is False and active(a, self.clock()):
+            self._an_admin_stays(off=[name])            # (before anything is written)
         if d or m:
             self._call(self.run, "update", name, d, m)
             changed = True
@@ -628,6 +643,10 @@ class Scim:
             name = _first(a, "name")
             have = {_short(m) for m in _vals(a.get("member"))}
             want = self._put_members(name, have, body) if method == "PUT" else self._patch_members(name, have, body)
+            if name == "admins" and have - want:
+                people, now = self.people(), self.clock()
+                if not any(n in people and active(people[n], now) for n in want - have):    # (they go in first)
+                    self._an_admin_stays(out=have - want)
             if self._members(name, sorted(want - have), sorted(have - want)):
                 a = self.group(name)
             return 200, trim(group_of(a, base), query.get("attributes"), query.get("excludedAttributes"))

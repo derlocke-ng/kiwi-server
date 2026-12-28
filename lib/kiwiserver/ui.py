@@ -4874,6 +4874,7 @@ OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting
                    "skipped": ("not rotated", "dim"), "begun": ("under way", "dim")}
 OFFBOARD_NONE = "None is set as theirs: Controllers, Person…"
 OFFBOARD_LAST = "Network password is emergency only: no page login is left"
+LAST_ADMIN = "The last admin: only the network password logs in then"
 
 
 def offboard_named(c):
@@ -5184,9 +5185,10 @@ def accounts(v, now=None):
     if left:
         parts.append(group("App access", left, info=OPEN_INFO))
     rows = []
-    ruling = [p["name"] for p in people if p["admin"] and not p.get("off")] if v.get("emergency_only") else []
+    ruling = [p["name"] for p in people if p["admin"] and not p.get("off")]
     for p in people:
-        last = OFFBOARD_LAST + "." if ruling == [p["name"]] else ""      # (nobody else could log in at the page then)
+        # (nobody else could log in at the page with an account then)
+        last = (OFFBOARD_LAST if v.get("emergency_only") else LAST_ADMIN) + "." if ruling == [p["name"]] else ""
         rights = [x for x, on in ((p.get("role") or "admin", p.get("role") or p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
         inside = [row("Admin", "Forgejo, Nextcloud, Immich, desktops",
                       info="An admin of Forgejo, Nextcloud and Immich from the next login there; sudo on the managed desktops. Off: at once.",
@@ -5293,7 +5295,7 @@ def admins_group(a):
                             buttons=[button("Set password", p["link"], "suggested")] if p.get("link") else [],
                             menu=[{"label": "Remove…", "line": "The account stays", "apart": True, "do": "account-group:admins:off:%s" % p["name"],
                                    "ask": ["Remove %s from admins?" % p["name"], "The account stays." + (
-                                       " %s." % OFFBOARD_LAST if a.get("emergency_only") and len(a["people"]) == 1 else ""), "Remove"]}]))
+                                       " %s." % (OFFBOARD_LAST if a.get("emergency_only") else LAST_ADMIN) if len(a["people"]) == 1 else ""), "Remove"]}]))
         if st == "on" and not a.get("people"):
             rows.append(row("No admins yet", "Add admin… makes one", lines=0))
     rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO,

@@ -96,6 +96,11 @@ class ScimBase(unittest.TestCase):
         json.dumps(out)                                  # (always JSON, or nothing)
         return status, out
 
+    def another_admin(self, off=False):
+        self.acc.people["carla"] = {"name": ["carla"], "displayname": ["Carla"], "mail": ["carla" + DOMAIN],
+                                    **({"account_expire": ["1970-01-01T00:00:00Z"]} if off else {})}
+        self.acc.groups["admins"].add("carla")
+
     def assertScimError(self, got, status, kind=None, said=""):
         self.assertEqual(got[0], status, got)
         self.assertEqual(got[1]["schemas"], ["urn:ietf:params:scim:api:messages:2.0:Error"])
@@ -230,6 +235,7 @@ class UsersTest(ScimBase):
         self.assertEqual(self.acc.calls, [])
 
     def test_entra_disables_with_a_string_and_a_capital_op(self):
+        self.another_admin()
         # without Entra's aadOptscim062020 flag (its docs: "Requests made to disable users")
         old = {"schemas": [scim.PATCH], "Operations": [{"op": "Replace", "path": "active", "value": "False"}]}
         status, u = self.ask("PATCH", "Users/anna", old)
@@ -245,6 +251,7 @@ class UsersTest(ScimBase):
         self.assertEqual(len(self.acc.calls), 2)
 
     def test_okta_deactivates_without_a_path(self):
+        self.another_admin()
         body = {"schemas": [scim.PATCH], "Operations": [{"op": "replace", "value": {"active": False}}]}
         self.assertFalse(self.ask("PATCH", "Users/anna", body)[1]["active"])
         self.assertEqual(self.acc.calls, [("disable", "anna")])
@@ -316,6 +323,43 @@ class UsersTest(ScimBase):
         got = self.ask("PATCH", "Users/anna", {"Operations": [{"op": "replace", "path": "emails", "value": [{"value": "x@y.example"}]}]})
         self.assertScimError(got, 400, "invalidValue")
         self.assertEqual(got[1]["detail"], "Kanidm did not take the address x@y.example")      # (not the machine's address)
+
+
+class LastAdminTest(ScimBase):
+    """A directory that filters wrongly took the network's only admin away (the owner, 28 Dec 2026: refused)."""
+
+    ways = (("DELETE", "Users/anna", None),
+            ("PATCH", "Users/anna", {"schemas": [scim.PATCH], "Operations": [{"op": "replace", "path": "active", "value": False}]}),
+            ("PUT", "Users/anna", {"schemas": [scim.USER], "userName": "anna", "displayName": "Other", "active": False}),
+            ("PUT", "Groups/admins", {"schemas": [scim.GROUP], "displayName": "admins", "members": []}),
+            ("PUT", "Groups/admins", {"schemas": [scim.GROUP], "displayName": "admins", "members": [{"value": "bert"}]}),
+            ("PATCH", "Groups/admins", {"schemas": [scim.PATCH], "Operations": [{"op": "remove", "path": 'members[value eq "anna"]'}]}))
+
+    def test_a_directory_does_not_take_the_last_admin_away(self):
+        for method, path, body in self.ways:                # (bert is switched off: an admin who cannot log in is none)
+            self.assertScimError(self.ask(method, path, body), 400, "mutability", "anna is the network's last admin")
+        self.assertEqual(self.acc.calls, [])                # (and nothing else of the request was written)
+        self.another_admin(off=True)
+        for method, path, body in self.ways[:4]:
+            self.assertScimError(self.ask(method, path, body), 400, "mutability", "anna is the network's last admin")
+        self.assertEqual(self.acc.calls, [])
+
+    def test_with_another_admin_it_does(self):
+        for method, path, body in self.ways[:3] + self.ways[5:]:        # (the two lists of members leave the other one out as well)
+            self.setUp()
+            self.another_admin()
+            self.assertLess(self.ask(method, path, body)[0], 300, (method, path))
+            self.assertTrue(self.acc.calls)
+
+    def test_a_directory_hands_the_role_over_in_one_request(self):
+        self.acc.people["carla"] = {"name": ["carla"], "displayname": ["Carla"], "mail": ["carla" + DOMAIN]}
+        got = self.ask("PUT", "Groups/admins", {"schemas": [scim.GROUP], "displayName": "admins", "members": [{"value": "carla"}]})
+        self.assertEqual((got[0], self.acc.groups["admins"]), (200, {"carla"}))
+        self.assertEqual([c[2] for c in self.acc.calls], ["add", "remove"])
+
+    def test_a_network_without_an_admin_account_is_not_held_up(self):
+        self.acc.groups["admins"] = set()
+        self.assertEqual(self.ask("DELETE", "Users/anna")[0], 204)
 
 
 class GroupsTest(ScimBase):

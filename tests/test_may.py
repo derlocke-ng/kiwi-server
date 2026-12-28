@@ -62,6 +62,12 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(may.role_of_groups(["viewers@id.papaya.example", "tech@id.papaya.example"]), "viewer")
         self.assertEqual((may.role_of_groups(["games", "tech", "idm_admins"]), may.role_of_groups([]), may.role_of_groups(None)), ("", "", ""))
 
+    def test_a_computers_kill_switch_is_enforced_by_admins_only(self):
+        """On the page and through the API that Kiwi Server uses (the owner, 28 Dec 2026)."""
+        self.assertEqual(may.order_needs("enforce"), "settings")
+        self.assertEqual(may.LEAST[may.order_needs("enforce")], "admin")
+        self.assertEqual(may.ROUTES[("POST", "/desktops/{name}/{what}")].get("enforce", may.ROUTES[("POST", "/desktops/{name}/{what}")][""]), "settings")
+
     def test_every_job_and_every_order_has_its_rule(self):
         orders = set(machineagent.ORDERS) | set(clientagent.ORDERS)
         self.assertEqual(may.problems(list(may.ROUTES), controlmod.ACTIONS, orders), [])

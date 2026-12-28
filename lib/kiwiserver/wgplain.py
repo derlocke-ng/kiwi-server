@@ -19,7 +19,7 @@ import subprocess
 import time
 import uuid
 
-from . import remote, util, wgeasy
+from . import remote, util, vpnserver, wgeasy
 from .util import KiwiError
 
 # what wg-easy 7 put into every client config, and what the plain master does the same
@@ -273,9 +273,7 @@ def _conf_on(host):
 
 # after a push: the master's run.sh is told to load the conf now (USR1) and says what it has loaded (/run/kiwi-wg0.loaded, the
 # conf's SHA-256), waited for up to five seconds. A VPN server that says nothing (it does not run: a standby) is not waited for
-LOADED_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
-rt=${STACK_RUNTIME:-podman} c=${STACK_PREFIX:-km}-vpn-server
-want=$(sha256sum < @CONF@ | cut -c1-64)
+LOADED_SH = vpnserver.ENV_SH + """want=$(sha256sum < @CONF@ | cut -c1-64)
 got=$("$rt" exec "$c" cat /run/kiwi-wg0.loaded 2>/dev/null)
 if [ -n "$got" ] && [ "$got" != "$want" ]; then
   "$rt" kill --signal USR1 "$c" >/dev/null 2>&1
@@ -296,12 +294,12 @@ def push(host, tgt, runner=subprocess.run, loaded=None):
     {host's name: whether its running VPN server has this conf now} (else it does within ten seconds)."""
     text = util.read_bytes(conf_path(host.fleet, host.name))
     state = util.read_bytes(state_path(host.fleet, owner(host)))
-    f = shlex.quote(_conf_on(host))
-    j = shlex.quote(_conf_on(host)[:-len(".conf")] + ".json")
-    script = ('mkdir -p "$(dirname %s)"\numask 077\nhead -c %d > %s.new\ncat > %s.new\n'
-              'cmp -s %s.new %s || mv %s.new %s\nrm -f %s.new\n'
-              'if cmp -s %s.new %s; then rm -f %s.new; echo same; else mv %s.new %s; echo put; fi\n'
-              % (f, len(state), j, f, j, j, j, j, j, f, f, f, f, f)) + LOADED_SH.replace("@CONF@", f)
+    f, j = _conf_on(host), _conf_on(host)[:-len(".conf")] + ".json"
+    qf, qj = shlex.quote(f), shlex.quote(j)
+    script = (vpnserver.take_sh((j, len(state)), (f, len(text)))
+              + 'cmp -s "$n1" %s || %s' % (qj, vpnserver.put_sh(j))
+              + 'if cmp -s "$n2" %s; then echo same; else\n%secho put; fi\n' % (qf, vpnserver.put_sh(f, 2))
+              + vpnserver.LET_GO_SH + LOADED_SH.replace("@CONF@", qf))
     out = remote.run(tgt, script, state + text, runner=runner)
     if loaded is not None:
         loaded[host.name] = b"loaded" in out

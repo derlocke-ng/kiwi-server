@@ -271,7 +271,7 @@ class TestWireguardRotation(Base):
         self.assertEqual(devices, ["phone"])
         self.assertEqual(self.on_master["server"]["publicKey"], e["new"])
         self.assertEqual(self.on_master["clients"], self.state["clients"])          # its devices as they were
-        self.assertIn("systemctl try-restart km-vpn-server.service", self.scripts[-1])
+        self.assertIn('systemctl try-restart "$c.service"', self.scripts[-1])
         self.assertEqual(json.loads(util.read_text(self.f.resolve_path("secrets/wg-easy/gate.json")))["server"]["publicKey"], e["new"])
         for rel in ("secrets/papaya.kiwi.conf", "secrets/devices/phone.conf", "secrets/devices/desk.conf"):
             self.assertIn("PublicKey = %s\n" % e["new"], util.read_text(self.f.resolve_path(rel)), rel)

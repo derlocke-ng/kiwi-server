@@ -12564,7 +12564,7 @@ class TestManage(Base):
                               "publicKey": "B-PUB-" + c["id"]} for c in b.clients}}).encode()
             if "cat > " in script:
                 written[tgt] = json.loads(data)
-                restarted.append("try-restart km-vpn-server" in script)
+                restarted.append('systemctl try-restart "$c.service"' in script)
                 return b"given\n"
             return b""
         api = "gate=%s,gate-b=%s" % (a.url, b.url)
@@ -12835,7 +12835,7 @@ class TestManage(Base):
         def run(tgt, script, data=None, runner=None, options=(), timeout=None):
             folder, b = bins[tgt]
             r = subprocess.run(["sh", "-c", script.replace(where, folder)], input=data, capture_output=True,
-                               env=dict(os.environ, PATH=b + os.pathsep + os.environ["PATH"]))
+                               env=dict(os.environ, PATH=b + os.pathsep + os.environ["PATH"], STACK_RUNTIME="docker"))
             if r.returncode != 0:
                 raise KiwiError("%s: %s" % (tgt, r.stderr.decode()[-300:]))
             return r.stdout

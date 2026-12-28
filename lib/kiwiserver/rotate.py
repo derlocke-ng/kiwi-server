@@ -1248,7 +1248,7 @@ def _master_put(h, tgt, private, public, runner):
     """The master's VPN server (wg-easy) with this server key; it starts again with it (its tunnels stop for a
     few seconds). The state file as it is there now, with the new key, is returned."""
     import json
-    from . import backup as backupmod, wgplain
+    from . import backup as backupmod, vpnserver, wgplain
     if wgplain.plain(h):            # plain WireGuard: the network's data, loaded there without a restart (wg syncconf)
         peers = wgplain.Peers(h.fleet, h)
         peers.set_server_key(private)       # (also when the state names it: a cut can have left the conf behind)
@@ -1256,11 +1256,10 @@ def _master_put(h, tgt, private, public, runner):
         return peers.state
     st = backupmod.wireguard_state(h, tgt, runner)
     st["server"]["privateKey"], st["server"]["publicKey"] = private, public
-    f = shlex.quote(backupmod._wireguard_file(h))
-    script = ('umask 077\ncat > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && mv %s.new %s\n'
-              'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
-              'echo given' % (f, f, f, f, f, f))
-    out = remote.run(tgt, script, (json.dumps(st, indent=2) + "\n").encode(), runner=runner)
+    f, data = backupmod._wireguard_file(h), (json.dumps(st, indent=2) + "\n").encode()
+    script = (vpnserver.take_sh((f, len(data))) + vpnserver.put_sh(f, as_it_was=True) + vpnserver.LET_GO_SH
+              + vpnserver.ENV_SH + vpnserver.RESTART_SH + "echo given")
+    out = remote.run(tgt, script, data, runner=runner)
     if b"given" not in out:
         raise KiwiError("%s: its VPN server did not take the new WireGuard key" % h.name)
     return st

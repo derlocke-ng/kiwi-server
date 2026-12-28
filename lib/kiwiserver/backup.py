@@ -1428,29 +1428,26 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
     (wgplain) gets its wg0.conf with its pieces: nothing to put back. A state there that is another master's
     (other_masters_keys) goes first: the network's data keeps that master's copy, and this one gets its own back
     from its copy, or its wg-easy makes new keys at its next start."""
-    from . import wgplain
+    from . import vpnserver, wgplain
     if wgplain.plain(host):
         return False
     path = _wireguard_copy(host)
     others = other_masters_keys(host)
     if not os.path.isfile(path) and not others:
         return False
+    state = util.read_bytes(path) if os.path.isfile(path) else None
     f = shlex.quote(_wireguard_file(host))
-    foreign = "".join("grep -qF -- %s %s 2>/dev/null && { rm -f %s; echo foreign; }\n" % (shlex.quote(k), f, f) for k in others)
-    # (a master back from plain WireGuard: its peers are the network's data, wg-easy's file there may be older)
-    was_plain = shlex.quote(_wireguard_file(host)[:-len(".json")] + ".conf")
-    script = ('grep -q "^# The VPN server of" %s 2>/dev/null || { [ -s %s ] && { echo present; exit 0; }; }\n'
-              'mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new && mv %s.new %s && echo restored'
-              % (was_plain, f, f, f, f, f))     # (not written, a full disk: no word that it was, and the run fails)
-    if getattr(host, "standby_of", None):       # a standby: the master's peers, whenever they changed
-        script = ('mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new || exit 1\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
-                  'mv %s.new %s || exit 1\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
-                  'echo restored' % (f, f, f, f, f, f, f))
-    if os.path.isfile(path):
-        with open(path, "rb") as stored:
-            out = remote.run(tgt, foreign + script, stored.read(), runner=runner)
-    else:
-        out = remote.run(tgt, foreign + "true", runner=runner)
+    script = "".join("grep -qF -- %s %s 2>/dev/null && { rm -f %s; echo foreign; }\n" % (shlex.quote(k), f, f) for k in others)
+    take, put = vpnserver.take_sh((_wireguard_file(host), len(state or b""))), vpnserver.put_sh(_wireguard_file(host)) + vpnserver.LET_GO_SH
+    if state is None:
+        script += "true"
+    elif getattr(host, "standby_of", None):     # a standby: the master's peers, whenever they changed
+        script += take + 'cmp -s "$n1" %s && { echo present; exit 0; }\n' % f + put + vpnserver.ENV_SH + vpnserver.RESTART_SH + "echo restored"
+    else:                       # (a master back from plain WireGuard: its peers are the network's data, wg-easy's file there may be older)
+        was_plain = shlex.quote(_wireguard_file(host)[:-len(".json")] + ".conf")
+        script += ('grep -q "^# The VPN server of" %s 2>/dev/null || { [ -s %s ] && { echo present; exit 0; }; }\n' % (was_plain, f)
+                   + take + put + "echo restored")
+    out = remote.run(tgt, script, state, runner=runner)
     if b"foreign" in out:
         util.say("%s: the VPN server keys of another master are off it: it %s" % (
             host.name, "has its own again" if b"restored" in out else "makes its own at its next start"))
@@ -1479,6 +1476,7 @@ def _put_keys(host, tgt, state, changes, runner):
     """`changes` ({client id: (private, public)}) into wg-easy's state file and into the running interface, with no
     restart: in wg0.conf the client's PublicKey line, then wg syncconf. Only when that cannot be done is the VPN
     server started again (its peers are gone for a few seconds). "live" or "restarted"."""
+    from . import vpnserver
     f = _wireguard_file(host)
     conf = f[:-len(".json")] + ".conf"
     lines, odd = [], False
@@ -1492,8 +1490,8 @@ def _put_keys(host, tgt, state, changes, runner):
                 odd = True
         c["privateKey"], c["publicKey"] = private, public
         c["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-    q, qc = shlex.quote(f), shlex.quote(conf)
-    script = 'umask 077\ncat > %s.new\nchmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new\nmv %s.new %s\n' % (q, q, q, q, q, q)
+    qc, data = shlex.quote(conf), (json.dumps(state, indent=2) + "\n").encode()
+    script = vpnserver.take_sh((f, len(data))) + vpnserver.put_sh(f, as_it_was=True) + vpnserver.LET_GO_SH + vpnserver.ENV_SH
     if odd:
         live = "false"
     elif not lines:
@@ -1505,13 +1503,9 @@ def _put_keys(host, tgt, state, changes, runner):
         edits = " ".join("-e 's#^\\([[:space:]]*PublicKey[[:space:]]*=[[:space:]]*\\)%s[[:space:]]*$#\\1%s#'" % (old, new)
                          for old, new in lines)
         live = ("{ [ -f %s ] && %s && sed %s %s > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && "
-                "mv %s.new %s && { { command -v docker >/dev/null 2>&1 && docker exec km-vpn-server %s; } || "
-                "{ command -v podman >/dev/null 2>&1 && podman exec km-vpn-server %s; }; }; }"
-                % (qc, found, edits, qc, qc, qc, qc, qc, qc, qc, _WG_SYNC, _WG_SYNC))
-    script += ('if %s; then echo live; else\n'
-               'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
-               'echo restarted; fi\necho given' % live)
-    done = remote.run(tgt, script, (json.dumps(state, indent=2) + "\n").encode(), runner=runner)
+                "mv %s.new %s && \"$rt\" exec \"$c\" %s; }" % (qc, found, edits, qc, qc, qc, qc, qc, qc, qc, _WG_SYNC))
+    script += 'if %s; then echo live; else\n%secho restarted; fi\necho given' % (live, vpnserver.RESTART_SH)
+    done = remote.run(tgt, script, data, runner=runner)
     if b"given" not in done:
         raise KiwiError("%s: the WireGuard key was not written" % host.name)
     return "live" if b"live" in done else "restarted"
@@ -1563,7 +1557,7 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
     failed try is tried again (two minutes later, for a day). Set again, its timer is re-armed with the new end.
     `now`: its end has passed: the service runs now. Plain WireGuard (wgplain): the peer is taken off the running
     interface and out of wg0.conf there; the control node takes it out of the network's data (sweep_phone_codes)."""
-    from . import wgplain
+    from . import vpnserver, wgplain
     unit = end_unit(client)
     if not _WG_KEY.fullmatch(public or ""):
         raise KiwiError("%s: not a WireGuard public key" % client)
@@ -1571,8 +1565,7 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
     plain = wgplain.plain(host)
     conf = shlex.quote(wgplain._conf_on(host)) if plain else ""
     plain_script = None if not plain else ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
-                    "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
-                    "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
+                    "%sex() { \"$rt\" exec -i \"$c\" \"$@\"; }\n"
                     "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"
                     "k=%s\nf=%s\n%s"      # (the list of what is not loaded: wg0.conf may come back as it was until the control node knows)
                     "ex wg set wg0 peer \"$k\" remove || exit 1\n"
@@ -1580,20 +1573,19 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
                     "\"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\"\n"
                     "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
                     "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
-                    % (client, shlex.quote(public), conf, wgplain.NEVER_LOAD_SH, shlex.quote(public), unit, unit, unit, unit, client))
+                    % (client, vpnserver.ENV_SH, shlex.quote(public), conf, wgplain.NEVER_LOAD_SH, shlex.quote(public), unit, unit, unit, unit, client))
     script = plain_script if plain else ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
-              "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
-              "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
+              "%sex() { \"$rt\" exec -i \"$c\" \"$@\"; }\n"
               "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"
               "new=$(ex sh -c 'wg genkey | wg pubkey') && [ -n \"$new\" ] || exit 1\n"
               "ex node -e %s %s \"$new\" || exit 1\n"
-              "ex %s || systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n"
+              "ex %s || %s"
               "ex node -e %s %s || exit 1\n"
               "ex %s || true\n"
               "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
               "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
-              % (client, shlex.quote(_END_SWAP), shlex.quote(public), _WG_SYNC, shlex.quote(_END_DROP), shlex.quote(client),
-                 _WG_SYNC, unit, unit, unit, unit, client))
+              % (client, vpnserver.ENV_SH, shlex.quote(_END_SWAP), shlex.quote(public), _WG_SYNC, vpnserver.RESTART_SH, shlex.quote(_END_DROP),
+                 shlex.quote(client), _WG_SYNC, unit, unit, unit, unit, client))
     timer = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n[Timer]\nOnCalendar=%s\n"
              "Persistent=true\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n" % (client, when))
     service = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n"

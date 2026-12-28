@@ -51,13 +51,16 @@ class TestBoardBuild(unittest.TestCase):
             luks.swap(h, "root@opi")
         ran.assert_not_called()
         once = luks.install_key(h)
-        self.assertTrue(luks.at_first_boot(h))
-        self.assertEqual(luks.shown_key(h), once)
-        self.assertEqual(logins.disk(h)[0]["password"], once)
-        self.assertNotEqual(luks.current_key(h), typed)
-        sent = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+        self.assertNotEqual(once, typed)
+        self.assertFalse(luks.at_first_boot(h))
+        self.assertEqual(luks.shown_key(h), typed)
+        self.assertEqual(logins.disk(h)[0]["password"], typed)
+        self.assertTrue(unlock.password_over_ssh(h))
+        sent = mock.Mock(side_effect=[subprocess.CompletedProcess([], 255, b"", b"Host key verification failed"),
+                                      subprocess.CompletedProcess([], 0)])
         with mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(unlock, "_unlock_key", return_value="id"):
             unlock.type_key(h, runner=sent, ways=[("192.168.1.2", 2222, None)])
+        self.assertIn("StrictHostKeyChecking=yes", sent.call_args_list[0].args[0])
         self.assertEqual(sent.call_args.kwargs["input"], once.encode())
         self.assertIn("StrictHostKeyChecking=accept-new", sent.call_args.args[0])
         util.write_text(luks.key_file(h), "already-on-the-disk")    # an image built for a later install
@@ -67,6 +70,56 @@ class TestBoardBuild(unittest.TestCase):
             luks.swap(h, "root@opi")
         self.assertEqual(ran.call_count, 2)
         self.assertEqual((luks.current_key(h), luks.one_time_key(h)), ("already-on-the-disk", once))
+
+    def test_a_finished_or_failed_build_changes_nothing_for_the_card_in_the_board(self):
+        h, old = self.host, " by hand "
+        self.cfg["passphrase"] = old
+        uploaded = []
+
+        def ssh(builder, script, stream=False):
+            if stream:
+                return status, ""
+            if "ls -t" in script:
+                return 0, "new.img.xz"
+            return 0, ""
+
+        def put(argv, input, **kw):
+            uploaded.append(input)
+            return subprocess.CompletedProcess(argv, 0)
+        for status in (1, 0):
+            with mock.patch.object(armbian_build, "_ssh", ssh), mock.patch.object(subprocess, "run", put), \
+                    mock.patch.object(unlock, "authorized_line", return_value="pub"), mock.patch.object(subprocess, "Popen") as fetch:
+                fetch.return_value.stdout.read.side_effect = [b"image", b""]
+                fetch.return_value.wait.return_value = 0
+                dest = self.d + "/opi.img.xz"
+                if status:
+                    with self.assertRaisesRegex(util.KiwiError, "build failed"):
+                        armbian_build.image(h, dest)
+                else:
+                    self.assertEqual(armbian_build.image(h, dest), dest)
+            once = luks.one_time_key(h)
+            self.assertEqual(uploaded[-1], once.encode())
+            self.assertNotEqual(once, old)
+            self.assertEqual((luks.shown_key(h), logins.disk(h)[0]["password"]), (old, old))
+            self.assertTrue(unlock.password_over_ssh(h))
+            sent = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+            with mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(unlock, "_unlock_key", return_value="id"):
+                unlock.type_key(h, runner=sent, ways=[("192.168.1.2", 2222, None)])
+            self.assertEqual(sent.call_args.kwargs["input"], old.encode())
+            self.assertIn("StrictHostKeyChecking=yes", sent.call_args.args[0])
+
+            def running(tgt, script, data=None):
+                if script == luks.DISKS_SCRIPT:
+                    return b"old"
+                return b"current /dev/sda" if data.decode().splitlines()[2] == old else b"none"
+            with mock.patch.object(remote, "run", running):
+                luks.swap(h, "root@opi")
+            self.assertEqual((luks.current_key(h), luks.one_time_key(h)), (old, once))
+        with mock.patch.object(remote, "run", side_effect=[b"new", b"swapped /dev/sda"]):
+            luks.swap(h, "root@opi")
+        self.assertIn(old, luks.earlier_keys(h))
+        self.assertEqual(luks.shown_key(h), util.read_text(luks.key_file(h)))
+        self.assertFalse(luks.one_time_key(h))
 
     def test_a_password_of_an_image_made_by_hand_stays(self):
         self.cfg.update(builder=None, passphrase="by hand", reencrypt=True)
@@ -91,6 +144,25 @@ class TestBoardBuild(unittest.TestCase):
                     unlock.type_key(self.host, runner=sent, ways=ways)
                 self.assertEqual(sent.call_args.kwargs["input"], once.encode())
                 self.assertNotIn(once, str(error.exception))
+
+    def test_boot_ssh_masks_the_raw_reply_before_taking_its_last_line(self):
+        for target in ("debian", "armbian"):
+            self.host.target = target
+            password = " trailing space "
+            self.host.cfg[target]["passphrase"] = password
+            for status in (1, 255):
+                for echo in (password, password.replace("space", "sp\033[0mace")):
+                    with self.subTest(target=target, status=status, echo=echo):
+                        reply = subprocess.CompletedProcess([], status, b"", ("boot\ndisk refused" + echo + "\n").encode())
+                        sent = mock.Mock(return_value=reply)
+                        ticks = iter(range(50))
+                        with mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(unlock, "_unlock_key", return_value="id"), \
+                                self.assertRaisesRegex(util.KiwiError, "disk refused") as error:
+                            unlock.type_key(self.host, runner=sent, ways=[("192.168.1.2", 2222, None)], timeout=2,
+                                            clock=lambda: next(ticks), sleep=lambda s: None)
+                        self.assertEqual(sent.call_args.kwargs["input"], password.encode())
+                        self.assertNotIn("trailing", str(error.exception))
+                        self.assertIn("********", str(error.exception))
 
     def test_booting_the_old_card_keeps_the_new_cards_password_after_a_cut(self):
         h = self.host
@@ -161,7 +233,52 @@ class TestBoardBuild(unittest.TestCase):
             self.assertIn(fields[key], section)
             self.assertIn("`armbian.%s`" % key, guide)
 
-    def build(self, line, rc=0, channel=2):
+    def test_two_builds_on_one_builder_each_get_their_own_password_and_image(self):
+        # A local builder. Its docker remembers the mount and the password per container. compile.sh stands for an image
+        # by putting the password in it. A second build runs between the first one's upload and its compile.sh.
+        self.cfg["builder_dir"] = self.d + "/build"
+        other = config.Fleet(self.d + "/fleet.yaml", {"hosts": {"pear": {"target": "armbian", "armbian": self.cfg}}}).hosts["pear"]
+        util.write_text(self.d + "/docker", """#!/bin/bash
+set -eu
+case "$1" in
+    info|stop) ;;
+    run)
+        for arg; do
+            [[ $arg == *:/armbian ]] && w=${arg%:/armbian}
+            if [[ $arg == --name ]]; then name=yes; elif [[ ${name:-} == yes ]]; then c=$arg; name=no; fi
+        done
+        echo "$w" > "$HOME/$c.dir"
+        mkdir -p "$w/userpatches" "$w/output/images" ;;
+    inspect)
+        if [[ $2 != -f ]]; then test -f "$HOME/$2.dir"
+        elif [[ $3 == *Source* ]]; then cat "$HOME/$4.dir"; else echo true; fi ;;
+    exec)
+        shift
+        if [[ $1 == -i ]]; then
+            [[ $2 == -e ]] || cat > "$HOME/$2.pass"
+        elif [[ $2 == bash ]]; then
+            w=$(cat "$HOME/$1.dir")
+            cat "$HOME/$1.pass" > "$w/output/images/x_rockpi-e_trixie-crypt_min.img.xz"
+        fi ;;
+esac
+""", 0o755)
+        real = armbian_build._ssh
+        work = []
+
+        def ssh(builder, script, stream=False):
+            if stream and not work:
+                work.append("pear")
+                armbian_build.image(other, self.d + "/pear.img.xz")
+            return real(builder, script, stream=stream)
+        with mock.patch.dict(os.environ, HOME=self.d, PATH=self.d + ":" + os.environ["PATH"], KIWI_DEV=self.d), \
+                mock.patch.object(armbian_build.Builder, "run", lambda b, cmd: ["bash", "-c", cmd]), \
+                mock.patch.object(armbian_build, "_ssh", ssh), mock.patch.object(unlock, "authorized_line", return_value="key"):
+            armbian_build.image(self.host, self.d + "/opi.img.xz")
+        for h in (self.host, other):
+            self.assertEqual(util.read_text(self.d + "/" + h.name + ".img.xz"), luks.one_time_key(h))
+        self.assertEqual(len({util.read_text(self.d + "/" + n) for n in os.listdir(self.d) if n.endswith(".dir")}), 2)
+
+    def build(self, line, rc=0, channel=2, shown=None):
         # A device whose permissions changed, and the builder's docker: only the build runs, in the test folder.
         util.write_text(self.d + "/node", "", 0o600)
         util.write_text(self.d + "/cleanup", "")
@@ -194,7 +311,7 @@ exit "$RESULT"
             if not stream:
                 if "ls -t" in script:
                     self.fetch = True
-                else:
+                elif not script.startswith("docker stop"):
                     self.prepare = script
                 return 0, ""
             script = script.replace("/tmp/dev", self.d + "/dev").replace("cd /armbian", "cd " + self.d).replace("/secret/pass", self.d + "/pass")
@@ -208,7 +325,7 @@ exit "$RESULT"
             armbian_build.image(self.host, self.d + "/opi.img.xz")
         log = self.result.stdout + self.result.stderr
         self.assertIn("starting", log)
-        self.assertIn(line.replace("once", "********"), log)
+        self.assertIn(shown or line.replace("once", "********"), log)
         self.assertNotIn("once", log)
         self.assertFalse(os.path.exists(self.d + "/pass"))
         return str(err.exception), log
@@ -217,6 +334,9 @@ exit "$RESULT"
         error, log = self.build("warning: CRYPTROOT_PASSPHRASE=once (once)", rc=1)
         self.assertIn("Armbian's build failed", error)
         self.assertIn("warning: CRYPTROOT_PASSPHRASE=******** (********)", log)
+
+    def test_build_masks_a_password_even_with_a_colour_change_in_it(self):
+        self.build("warning: on\033[0mce (once)", rc=1, shown="warning: ******** (********)")
 
     def test_a_kernel_miss_stops_the_build_and_gives_the_devices_back(self):
         coloured = "[ warn ] " + MISS.replace("kernel-", "\033[33mkernel-").replace(" ]", "\033[0m ]")

@@ -9188,7 +9188,7 @@ def make_app(control: Control):
                                 status_code=400)
         try:
             from . import access as accessmod
-            made = body.get("new", "")
+            made = "" if body.get("new") is None else body["new"]
             if not isinstance(made, str):
                 raise KiwiError(accessmod.name_problem(made))
             made = made.strip().lower()

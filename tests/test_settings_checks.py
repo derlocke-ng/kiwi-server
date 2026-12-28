@@ -9,7 +9,7 @@ from unittest import mock
 import yaml
 
 import test_kiwiserver as server
-from kiwiserver import access, backup, certs, cli, config, ddns, form, luks, recovery, setup, ui, unlock, util
+from kiwiserver import access, backup, certs, cli, config, ddns, form, luks, recovery, remote, roles, setup, ui, unlock, util
 from kiwiserver.util import KiwiError
 
 
@@ -39,6 +39,13 @@ class Settings(server.Base):
         board = {"board": "rockpi-e", "encrypt": True, "builder": "lime", "passphrase": "only-in-the-file"}
         f = self.fleet({"defaults": self.base_defaults(install={"xyz": False}),
                         "hosts": {"fig": {"target": "armbian", "armbian": board, "notify": {"web_hook": None}}}})
+        rc, out, err = self.run_cli("validate", f.path, "--porcelain")
+        self.assertEqual(rc, 0, out + err)
+        warnings = " ".join(json.loads(out)["warnings"])
+        for what in ("defaults.install", "xyz", "fig.notify", "web_hook", "armbian.passphrase", "one-time"):
+            self.assertIn(what, warnings)
+        self.assertIn("installed disk", warnings)
+        self.assertNotIn(board["passphrase"], out + err)
         rc, out, err = self.run_cli("preview", f.path, "fig", "--porcelain")
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(json.loads(out)["hosts"], [{"host": "fig", "stack": False}])
@@ -70,6 +77,40 @@ class Settings(server.Base):
             self.assertNotEqual(rc, 0)
             self.assertIn("defaults.notify", " ".join(json.loads(out)["errors"]) if flags else err)
         self.assertIn((f.path, "fleet.yaml"), backup.fleet_files(f))
+        with self.assertRaisesRegex(KiwiError, "defaults.notify"):
+            cli.notify_config(f)
+
+    def test_show_masks_notifications_and_the_standbys_own_settings(self):
+        notify = {"mail": {"password": "mail-secret"}, "ntfy": {"token": "token-secret"}, "team": {"ntfy_token": "team-secret"}}
+        spare = {"endpoint": "203.0.113.8", "master": {"dns": {"pihole_password": "dns-secret"},
+                 "vpn-server": {"wg_password": "vpn-secret"}}, "notify": {"ntfy": {"token": "standby-secret"}}}
+        f = self.fleet({"defaults": self.base_defaults(notify=notify), "hosts": {
+            "gate": {"role": "master", "master": self.master(), "standby": {"dns": spare}}}})
+        self.assertEqual(self.run_cli("validate", f.path)[0], 0)
+        self.assertEqual(cli.notify_config(f)["team"]["ntfy_token"], "team-secret")
+        for name in ("gate", "dns"):
+            for flags in ((), ("--porcelain",)):
+                rc, out, err = self.run_cli("show", f.path, name, *flags)
+                self.assertEqual(rc, 0, err)
+                for secret in ("mail-secret", "token-secret", "team-secret", "dns-secret", "vpn-secret", "standby-secret"):
+                    self.assertNotIn(secret, out + err)
+                data = json.loads(out) if flags else yaml.safe_load(out)
+                cfg = data["config"]
+                for block, key in (("mail", "password"), ("ntfy", "token"), ("team", "ntfy_token")):
+                    self.assertEqual(cfg["notify"][block][key], "********")
+                shown = cfg["standby"]["dns"]["master"] if name == "gate" else data["module_settings"]
+                self.assertEqual(shown["dns"]["pihole_password"], "********")
+                self.assertEqual(shown["vpn-server"]["wg_password"], "********")
+        self.assertEqual(config.Fleet.load(f.path).hosts["dns"].cfg["notify"]["ntfy"]["token"], "standby-secret")
+
+    def test_show_masks_nested_module_settings_even_in_lists(self):
+        value = [[{"dns": [[{"pihole_password": "nested-secret"}]], "notify": {"team": [{"ntfy_token": "nested-secret"}]}}]]
+        f = self.fleet({"defaults": self.base_defaults(armbian=value), "hosts": {"fig": {}}})
+        for flags in ((), ("--porcelain",)):
+            rc, out, err = self.run_cli("show", f.path, "fig", *flags)
+            self.assertEqual(rc, 0, err)
+            self.assertNotIn("nested-secret", out + err)
+            self.assertEqual(yaml.safe_load(out)["config"]["armbian"][0][0]["dns"][0][0]["pihole_password"], "********")
 
     def test_show_with_no_armbian_settings(self):
         for target in ("debian", "armbian"):
@@ -127,7 +168,8 @@ class Settings(server.Base):
         self.assertEqual(util.read_text(self.luks_file("once")), self.ONCE)
         new = util.read_text(self.luks_file("next"))
         self.assertFalse(os.path.exists(self.luks_file("key")))
-        self.assertNotIn(board["passphrase"], out + err + str(calls))
+        self.assertEqual(calls[0][1].decode().splitlines()[2], board["passphrase"])    # checked on stdin, just like a .key
+        self.assertNotIn(board["passphrase"], out + err + calls[0][0] + str(calls[1:]))
         rc, out, err, calls = self.luks_apply(f, state="already /dev/mmcblk0p2", pending=False)
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(calls[0][1].decode().splitlines()[:2], [self.ONCE, new])
@@ -139,6 +181,71 @@ class Settings(server.Base):
         rc, out, err, calls = self.luks_apply(f, pending=False)
         self.assertEqual(rc, 0, out + err)
         self.assertFalse(any(s in (luks.SWAP_SCRIPT, luks.REENCRYPT_SCRIPT) for s, _ in calls))
+
+    def test_set_up_opens_a_replacement_and_adopts_only_a_fresh_board(self):
+        address = "192.168.1.23"
+        for target in ("armbian", "debian"):
+            block = {"board": "rockpi-e", "encrypt": True, "builder": "lime"} if target == "armbian" else {"encrypt": True}
+            f = self.fleet({"defaults": self.base_defaults(), "hosts": {"d": {"target": target, target: block}}})
+            util.write_text(self.luks_file("key"), "old disk")
+            once = luks.install_key(f.hosts["d"])
+            for waiting, installed in ((True, False), (False, False), (True, True), (False, True)):
+                calls, main = [], cli.main
+                with mock.patch.object(cli, "next_step", return_value=("applied", "")), \
+                        mock.patch.object(remote, "speaks_ssh", side_effect=lambda a, p: waiting == (p == 2222)), \
+                        mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(cli, "_has_started", return_value=True), \
+                        mock.patch.object(remote, "shows_key_from", return_value=installed), mock.patch.object(remote, "run_ok", return_value=False), \
+                        mock.patch.object(cli, "main", side_effect=lambda argv: calls.append(argv) or 0):
+                    self.assertEqual(main(["next", f.path, "d", "--yes", "--set-up", "--at", address]), 0)
+                adopt = target == "armbian" and not installed
+                self.assertEqual([c[0] for c in calls], (["unlock"] if waiting else []) + ["adopt" if adopt else "apply"])
+                self.assertIn(("root@" if adopt else "core@") + address, calls[-1])
+                self.assertEqual((luks.current_key(f.hosts["d"]), luks.one_time_key(f.hosts["d"])), ("old disk", once))
+
+    def test_set_up_also_finds_the_debian_installer_with_a_supplied_password(self):
+        h = server.TestManage.luks_host(self, passphrase="new disk").hosts["d"]
+        util.write_text(luks.key_file(h), "old disk")
+        cli.debian_t.preseed(h, "test")
+        main, calls = cli.main, []
+        with mock.patch.object(cli, "next_step", return_value=("applied", "")), \
+                mock.patch.object(remote, "speaks_ssh", side_effect=lambda a, p: p == 2222), \
+                mock.patch.object(remote, "_answers", return_value=False), mock.patch.object(cli, "_has_started", return_value=False), \
+                mock.patch.object(cli, "main", side_effect=lambda argv: calls.append(argv) or 0):
+            self.assertEqual(main(["next", h.fleet.path, "d", "--yes", "--set-up", "--at", "192.168.1.23"]), 0)
+        self.assertEqual(calls, [["unlock", h.fleet.path, "d", "--manual", "--address", "192.168.1.23"]])
+
+    def test_no_run_warns_and_still_uploads_the_role(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"d": {"target": "debian", "debian": {"encrypt": True}}}})
+        rc, out, err, calls = self.luks_apply(f, flags=("--no-run",))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("--no-run", err)
+        self.assertIn("one-time LUKS password", err)
+        self.assertNotIn(self.ONCE, out + err)
+        self.assertTrue(server.TestManage.sent_role(self, calls))
+        self.assertFalse(any(s == luks.SWAP_SCRIPT for s, _ in calls))
+        self.assertEqual(util.read_text(self.luks_file("once")), self.ONCE)
+
+    def test_a_masters_address_is_trimmed_before_discovery_and_use(self):
+        for source in ("defaults", "host"):
+            name, written = "vpn.example.org", " \tvpn.example.org  "
+            block = self.master(modules=["vpn-server", "tang"], tang={"rings": {"house": 8123}}, **{"vpn-server": {"wg_host": written}})
+            f = self.fleet({"defaults": self.base_defaults(master=block if source == "defaults" else {}),
+                            "hosts": {"gate": {"role": "master", "master": block if source == "host" else {}}}})
+            h = f.hosts["gate"]
+            rings = unlock.ring_servers(f, lambda m: roles.resolve_settings(self.roles[m.role], m, self.ms))
+            self.assertIn("house", rings)
+            self.assertEqual(h.module_settings["vpn-server"]["wg_host"], name)
+            self.assertEqual(h.cfg["master"]["vpn-server"]["wg_host"], name)
+            self.assertEqual(remote.public_address(h), name)
+            self.assertTrue(ddns.is_name(written))
+            resolve, update = mock.Mock(return_value="192.0.2.1"), mock.Mock(return_value=(200, "ok"))
+            with mock.patch.object(ddns, "template", return_value="https://dns.example/{name}"):
+                ddns.point(f, written, "192.0.2.2", opener=update, resolve=resolve)
+            resolve.assert_called_once_with(name)
+            update.assert_called_once_with("https://dns.example/" + name)
+            self.assertEqual(self.run_cli("validate", f.path)[0], 0)
+            data = yaml.safe_load(util.read_text(f.path))
+            self.assertEqual((data["defaults"] if source == "defaults" else data["hosts"]["gate"])["master"]["vpn-server"]["wg_host"], written)
 
     def test_a_masters_address_is_one_string(self):
         for address in ("123", "yes", "2001:db8::1", "vpn.example, wg_port: 42", 'a } # "b"\nc', "  vpn.example.org  ", "  "):
@@ -160,7 +267,7 @@ class Settings(server.Base):
         self.assertEqual(yaml.safe_load(util.read_text(f.path)), before)
 
     def test_a_missing_endpoint_can_be_set(self):
-        for address in ("", "   ", "<its public address or name>"):
+        for address in ("", "   ", "<its public address or name>", "vpn. example.org"):
             with self.subTest(address=address):
                 defaults = self.base_defaults(master={"vpn-server": {"wg_host": "other.example.org"}})
                 f = self.fleet({"defaults": defaults, "hosts": {"gate": {"role": "master", "master":
@@ -188,6 +295,8 @@ class Settings(server.Base):
                     self.assertIn("wg_host", checks[0]["fix"])
 
     def test_new_group_names_are_whole_words(self):
+        for name in (None, ""):
+            self.assertEqual(access.change_argv({"who": []}, {}, new=name), [])
         for name in (123, 0, [], "apps\n", "ok\n", "-a", "a" * 32):
             with self.subTest(name=name):
                 with self.assertRaisesRegex(KiwiError, "31"):
@@ -195,6 +304,14 @@ class Settings(server.Base):
                 with self.assertRaisesRegex(KiwiError, "31"):
                     access.change_argv({"who": []}, {}, new=name)
         self.assertFalse(access.name_problem("9" + "-x" * 15))
+
+    def test_a_line_end_in_an_existing_lan_name_is_reported_without_losing_the_group(self):
+        lan = {"guests\n": {"subnet": "192.168.44.0/24", "reach": ["apps"]}}
+        f = self.fleet({"defaults": self.base_defaults(lan={"groups": lan}), "hosts": {"fig": {}}})
+        self.assertEqual(f.errors, [])
+        self.assertEqual(f.defaults["lan"]["groups"], lan)
+        self.assertEqual(len([w for w in f.warnings if "guests\\n" in w]), 1)
+        self.assertTrue(access.name_problem("guests\n"))
 
     def test_an_existing_group_keeps_its_name_and_members(self):
         for name in ("apps", "nodes", "all", "nothing"):
@@ -215,6 +332,10 @@ class Settings(server.Base):
         path = ("master", "vpn-server", "groups")
         for name in access.RESERVED:
             row = {"subnet": "10.8.7.0/24", "reach": ["apps"]}
+            data = {"defaults": {"master": {"vpn-server": {"groups": {name: row}}}}, "hosts": {"gate": {"role": "master"}}}
+            found = form.groups(schema(), list(config.TARGETS), data, "gate")
+            changed = {name: dict(row, peers=False)}
+            self.assertEqual(form.changes(found, {".".join(path): yaml.safe_dump(changed)}), ({path: changed}, {}))
             for old, new in (("family", name), (name, name), (name, "family"), (name, None)):
                 data = {"hosts": {"gate": {"role": "master", "master": self.master(**{"vpn-server": {"groups": {old: row}}})}}}
                 found = form.groups(schema(), list(config.TARGETS), data, "gate")

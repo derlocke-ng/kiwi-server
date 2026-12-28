@@ -215,6 +215,17 @@ password in `secrets/luks/<host>.key`; losing that file locks the disk, so keep 
 backup. When replacing the one-time password, `apply` also asks for a new volume key
 if `debian.reencrypt` is on (the default on a master). This can take some minutes.
 
+**`apply --no-run` uploads the role script with its secrets and leaves the
+one-time LUKS password in place.** This applies to Debian and to a board
+installed from an encrypted disk image. Kiwi Server warns before the upload.
+Run `apply` without `--no-run` to replace the password.
+
+Making install media leaves the installed disk's password in use. If you
+supply `debian.passphrase`, Kiwi Server keeps the installer's password in
+`secrets/luks/<host>.install`. Apply checks that it opens the system disk
+before putting it in `<host>.key`. The previous disk's password stays in
+`<host>.before` or under `secrets/luks/removed/`.
+
 **Other encrypted disks in a machine**, like another system on a laptop's inner disk, are left alone. Kiwi Server looks only at
 the disk the machine's own system runs from. It tries no password on the others and changes nothing on them. A machine whose
 system is spread over more than one encrypted disk is refused with their names, and nothing is changed. Its own data
@@ -293,9 +304,12 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   instead).
 - `kiwi-server status` says when a machine is Waiting for unlock like this,
   which it knows by the SSH host key its initramfs shows.
-- A reinstalled machine shows a new SSH host key there: `unlock --manual` gives
-  it the one-time LUKS password of its new install media and nothing else, and
-  no Tang server is forwarded to it before its first apply.
+- A reinstalled machine shows a new Boot SSH key. On a direct connection
+  `unlock --manual` can give it the one-time password from its install media.
+  If you supplied `debian.passphrase`, check the new fingerprint and accept
+  the key first, or type the password at the console. The old disk keeps
+  its own Boot SSH key until Apply checks the new disk. No Tang server is
+  forwarded to the new installation before its first Apply.
 - **Rotate a Tang server's keys**: `kiwi-server rotate fleet.yaml ring house`
   (in Kiwi Server and on the control page: a controller's ⋮, **Lost or stolen…**,
   then **Rotate…** at the Tang server under **Tang keys**). The Tang server makes new Tang keys and keeps the old ones

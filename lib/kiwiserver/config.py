@@ -484,6 +484,10 @@ def _kind(value):
         else "a mapping" if isinstance(value, dict) else "nothing"
 
 
+def wg_host(address):
+    return address.strip() if isinstance(address, str) else address
+
+
 def _sections(block, where):
     """`block` (the defaults, or a machine's own settings) with its sections as mappings."""
     out = dict(block)
@@ -495,6 +499,11 @@ def _sections(block, where):
         elif not isinstance(value, dict):
             raise KiwiError("%s.%s holds its settings on lines under it (a mapping); it is written as %s"
                             % (where, key, _kind(value)))
+    # Recovery and SSH read the master's address even before its role is resolved. Leave the file's own copy alone.
+    for role, settings in block.items():
+        vpn = settings.get("vpn-server") if isinstance(settings, dict) else None
+        if isinstance(vpn, dict) and "wg_host" in vpn:
+            out[role] = {**settings, "vpn-server": dict(vpn, wg_host=wg_host(vpn["wg_host"]))}
     return out
 
 
@@ -765,8 +774,8 @@ class Host:
             if ab.get("encrypt") and ab.get("passphrase"):
                 if ab.get("builder"):
                     self.warnings.append("armbian.passphrase is in plain text in the fleet file. At build time the builder uses "
-                                         "a one-time LUKS password in secrets/luks/%s.once. For its disk image, choose your own under LUKS password… "
-                                         "in the machine's menu." % self.name)
+                                         "a one-time LUKS password in secrets/luks/%s.once. LUKS password… in the machine's menu "
+                                         "changes the password of the installed disk." % self.name)
                 else:
                     self.warnings.append("armbian.passphrase puts the LUKS password in plain text in the fleet file")
         elif not self.cfg.get("disk"):
@@ -974,6 +983,9 @@ class Fleet:
             mesh = ((self.defaults.get("master") or {}).get("mesh_subnet")) or ""
             errs = accessmod.lan_problems(lan, mesh)
             self.errors += errs
+            # A final newline used to pass the name check. Keep an existing group's rules in force.
+            self.warnings += ["lan.groups: the name %r ends with a line break" % n for n in lan
+                              if accessmod.NAME.match(str(n)) and not accessmod.NAME.fullmatch(str(n))]
             # the other ranges the network uses (backlog 98): a LAN group made or changed is refused in one (`access`);
             # one that was there before is said, and the network goes on as it went
             self.warnings += [] if errs else accessmod.lan_problems(lan, mesh, ranges=self.ranges_in_use())
@@ -1401,7 +1413,7 @@ class Fleet:
         if not names:
             return list(self.hosts.values())
         out = []
-        for n in names:
+        for n in dict.fromkeys(names):       # two applies of the same machine would run side by side
             if n not in self.hosts:
                 import difflib
                 near = difflib.get_close_matches(n, list(self.hosts), n=1, cutoff=0.7)

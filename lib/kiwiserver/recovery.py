@@ -736,7 +736,7 @@ def endpoint_check(fleet, roles, master):
     nobody finds it at another one. Said while the network hangs on this master alone, or a machine stands somewhere else
     than the others: that one is reached through the VPN only. Nothing with a second master and every machine at one place."""
     from . import ddns
-    at = str(((master.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or "").strip()
+    at = str(((master.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or "")
     if not at or master.name not in [m.name for m in fleet.masters()]:      # (a standby has its master's)
         return []
     n, title = master.name, "Public endpoint of %s" % master.name

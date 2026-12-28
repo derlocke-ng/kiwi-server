@@ -295,7 +295,7 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
             raise KiwiError("%r is not a subnet on site, like 192.168.20.0/24" % text)
         return str(text)
     todo = []
-    if new != "":
+    if new not in ("", None):
         problem = name_problem(new)
         if problem:
             raise KiwiError(problem)

@@ -78,14 +78,14 @@ def keep_opens(host, key, said):
         util.write_bytes(opens_path(host), line.encode(), 0o600)
 
 
-# stdin: the one-time key, the key to replace it with, the key last given (may be empty).
+# stdin: the one-time key (empty: only check), the key to replace it with, the key last given (may be empty).
 # stdout: swapped|already|current <device>, or none; several <device>...: its system is on more than one (atrest.OWN_DISKS).
 SWAP_SCRIPT = _PRELUDE + atrest.OWN_DISKS + r'''
 IFS= read -r once; IFS= read -r next; IFS= read -r current
 printf %s "$once" > "$d/once"; printf %s "$next" > "$d/next"; printf %s "$current" > "$d/current"
 opens() { cryptsetup open --test-passphrase --key-file="$2" "$1" >/dev/null 2>&1; }
 own_disk
-if opens "$dev" "$d/once"; then
+if [ -s "$d/once" ] && opens "$dev" "$d/once"; then
     if ! cryptsetup luksChangeKey --batch-mode --key-file="$d/once" "$dev" "$d/next"; then
         echo "$dev: the key could not be replaced" >&2; exit 3
     fi
@@ -136,7 +136,7 @@ def _aside(path, to):
         os.replace(path, to)
 
 
-_KEYS = ("before", "key", "renew", "next", "once")
+_KEYS = ("before", "key", "renew", "next", "once", "install")
 
 
 def aside_keys(host, most=12):
@@ -163,7 +163,7 @@ def drop(fleet, name):
 
 def _read(path):
     try:
-        return util.read_bytes(path).decode().strip()
+        return util.read_bytes(path).decode().rstrip("\r\n")       # spaces can be part of a password from the fleet file
     except (FileNotFoundError, NotADirectoryError):
         return ""
     except OSError as e:
@@ -195,12 +195,41 @@ def once_file(host):
     return _path(host.fleet, host.name, "once")
 
 
+def supplied_key(host):
+    """The password put on a Debian installer, even if the setting has changed since."""
+    return _read(_path(host.fleet, host.name, "install")) if host.target == "debian" and atrest.written(host) else ""
+
+
+def install_boot_file(host):
+    return _path(host.fleet, host.name, "boot")
+
+
+def _forget_install_boot(host):
+    # A Boot SSH key accepted for one installation cannot vouch for the next one.
+    if os.path.isfile(install_boot_file(host)):
+        os.remove(install_boot_file(host))
+
+
 def install_key(host):
-    """The key the installer formats the disk with: made on first use, the
-    same until the machine's first apply replaces it."""
+    """The installer may still be on the shelf when the old disk next answers. Keep its password separately."""
+    with _lock(host):
+        if host.target == "debian" and host.cfg["debian"].get("passphrase"):
+            key = str(host.cfg["debian"]["passphrase"])
+            path = _path(host.fleet, host.name, "install")
+            previous = _read(path)
+            if previous != key:
+                keep_earlier(host, previous)        # someone may have used the previous installer already
+                _forget_install_boot(host)
+                _make(path, 0, key)
+            return key
+        return _one_time(host)
+
+
+def _one_time(host):
     path = once_file(host)
     key = _read(path)
     if not key:
+        _forget_install_boot(host)
         key = _make(path, ONCE_LENGTH)
         # stderr: `script` and --porcelain keep stdout for their payload
         print(":: made %s — %s's disk asks for this LUKS password at its first boot; the first apply replaces it"
@@ -209,13 +238,9 @@ def install_key(host):
 
 
 def current_key(host):
-    """The ordinary LUKS password on record. A board installed by hand may have a builder now, but until an image
-    is built it has no one-time password. Never send its old password to a new image at first boot."""
+    """Making install media says nothing about the disk that is in the machine."""
     block = host.cfg.get("armbian" if host.target == "armbian" else "debian") or {}
-    key = _read(key_file(host))
-    if key or (host.target == "armbian" and block.get("passphrase") and uses_one_time_key(host) and one_time_key(host)):
-        return key
-    return str(block.get("passphrase") or "")
+    return _read(key_file(host)) or str(block.get("passphrase") or "")
 
 
 def one_time_key(host):
@@ -224,7 +249,7 @@ def one_time_key(host):
 
 def at_first_boot(host):
     """Installed with a one-time key and not yet applied: there is no key on record but that."""
-    return uses_one_time_key(host) and bool(one_time_key(host)) and not _read(key_file(host))
+    return uses_one_time_key(host) and bool(one_time_key(host)) and not current_key(host)
 
 
 def shown_key(host):
@@ -374,7 +399,17 @@ def _disks(tgt):
         return []
 
 
+def _lock(host):
+    return util.dir_lock(host.fleet.resolve_path("secrets/luks.d/" + host.name))
+
+
 def swap(host, tgt, keep=lambda: None):
+    # Two applies that both read an absent .next can leave the disk with one password and the store with the other.
+    with _lock(host):
+        return _swap(host, tgt, keep)
+
+
+def _swap(host, tgt, keep):
     """At first contact, before the role's secrets reach the machine: the
     one-time key out, a generated one in. The new key is in the secret store's
     file here before the machine changes (`keep` writes it: the open store itself
@@ -387,32 +422,33 @@ def swap(host, tgt, keep=lambda: None):
     the answer is kept with the disks' ids (secrets/luks/<host>.seen), and an apply asks again
     only when the machine has other disks (it was installed anew) or another one-time key."""
     def then():             # one that a person chose since, for a disk that has another: it goes in now
-        if chosen(host) and _read(key_file(host)):
+        if chosen(host) and current_key(host):
             try:
                 renew(host, tgt, keep)
             except KiwiError as e:      # the machine's own set-up goes on; the chosen one goes on waiting
                 util.warn(str(e) if util.named(e, "data-disk-old-password") else    # (its system disk has it)
                           "%s: the LUKS password chosen for it waits: %s" % (host.name, e))
-    if not uses_one_time_key(host):
+    once = one_time_key(host) if uses_one_time_key(host) else ""
+    supplied = supplied_key(host) if not once else ""
+    if not once and not supplied:
         return then()
-    once = _read(once_file(host))
-    if not once:
-        return then()
-    next_path, key_path = _path(host.fleet, host.name, "next"), _path(host.fleet, host.name, "key")
-    seen_path, mark = _path(host.fleet, host.name, "seen"), hashlib.sha256(once.encode()).hexdigest()[:16]
+    next_path, key_path = _path(host.fleet, host.name, "install" if supplied else "next"), key_file(host)
+    seen_path, mark = _path(host.fleet, host.name, "seen"), _mark(once)
     disks = None
-    if _read(seen_path).startswith(mark + " "):
+    if once and _read(seen_path).startswith(mark + " "):
         disks = _disks(tgt)
         if disks and _read(seen_path) == "%s %s" % (mark, " ".join(disks)):
             return then()           # asked before: these disks are not the ones this key is for
-    pending = _read(next_path)
+    current, pending = current_key(host), _read(next_path)
     new = pending or _make(next_path, KEY_LENGTH, chosen(host))
     keep()
-    out = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n%s\n" % (once, new, _read(key_path))).encode())
+    out = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n%s\n" % (once, new, current)).encode())
     words = out.decode(errors="replace").split()
     state = words[0] if words else "none"
     several(host, out.decode(errors="replace"))
     if state == "current":          # a render made a key for a later install: this disk is not it
+        if supplied:
+            return then()
         if not pending:             # a run cut off on another SD card may have left its only password here
             os.remove(next_path)
         disks = _disks(tgt) if disks is None else disks
@@ -421,22 +457,29 @@ def swap(host, tgt, keep=lambda: None):
         return then()
     if os.path.isfile(seen_path):
         os.remove(seen_path)
+    if supplied and state != "already":
+        raise KiwiError("%s: neither the LUKS password on record nor the one on its install media opens its disk" % host.name)
     if state not in ("swapped", "already"):
         raise KiwiError("no disk on the machine opens with %s or the LUKS password on record — installed from older install media? "
                         "Build new install media, or remove that file if the LUKS password was changed by hand" % once_file(host))
-    from . import unlock
-    # A board's previous SD card can still need that password, even on a machine without a separate data disk.
-    if host.target == "armbian" or unlock.data_rows(host) or data_ids(host):
-        keep_earlier(host, _read(key_path))     # unlock.data_disks puts the new one in its place on the data disks
-    if wants_reencrypt(host):
+    # The previous system disk can still need that password even on a machine without a separate data disk.
+    if current != new:
+        keep_earlier(host, current)
+    if once and wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())
     util.settle(next_path, key_path)
-    os.remove(once_file(host))
+    if once:
+        os.remove(once_file(host))
+    if os.path.isfile(install_boot_file(host)):
+        from . import unlock
+        unlock.record_boot_key(host, util.read_text(install_boot_file(host)).splitlines())
+        _forget_install_boot(host)
     _chosen_is_on(host)
     keep()
-    util.say("%s: the one-time LUKS password is replaced; the machine asks for the LUKS password in %s at every boot until it has a Clevis binding"
-             % (host.name, key_path))
+    if once:
+        util.say("%s: the one-time LUKS password is replaced; the machine asks for the LUKS password in %s at every boot until it has a Clevis binding"
+                 % (host.name, key_path))
     then()                              # (chosen while a run before this one, cut off, had made another)
 
 
@@ -455,8 +498,8 @@ def renew(host, tgt, keep=lambda: None, anew=False):
     One that a person chose (choose) is the new one. The disk may have the one that waits from a run that was cut off: that
     run is finished first here too. `anew` drops it: who left may know it as well.
 
-    One run at a time (a lock in secrets/luks): the new one on record is always the one its disk took."""
-    with util.dir_lock(os.path.dirname(_path(host.fleet, host.name, "renew"))):
+    One run at a time, including the first apply: the new one on record is always the one its disk took."""
+    with _lock(host):
         return _renew(host, tgt, keep, anew)
 
 

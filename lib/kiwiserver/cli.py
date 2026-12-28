@@ -80,7 +80,7 @@ def make_tc(args):
 
 
 def mask(value):
-    return "********" if value else value
+    return "********" if value not in (None, "") else value
 
 
 def static_lan(host):
@@ -2712,11 +2712,12 @@ def cmd_next(args):
                        "In a minute, set it up without installing again: kiwi-server next %s %s --set-up%s" % (
                            typed_path(path), h.name, " --at " + shlex.quote(given) if given else ""))
 
-    if addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
+    first = luks.at_first_boot(h)
+    media = first or (luks.uses_one_time_key(h) and luks.one_time_key(h)) or luks.supplied_key(h)
+    if addr and media and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
             and not remote.speaks_ssh(addr, remote.ssh_port(h)):
-        # installed encrypted, its first start waits for the one-time key of its media (its initramfs
-        # answers, its system not yet; that initramfs's key is on record only after the first apply)
-        if go("%s waits for its LUKS password at %s. Give it the one-time LUKS password of its install media?" % (h.name, addr)):
+        # Either disk may be in the machine. Unlock checks which boot system answers.
+        if go("%s waits for its LUKS password at %s. Unlock its disk?" % (h.name, addr)):
             run("unlock", path, h.name, "--manual", *(["--address", addr] if given else []))
             if not _has_started(h, addr):
                 util.say("%s starts now. %s" % (h.name, in_a_minute()), "set-up-in-a-minute")
@@ -2725,7 +2726,13 @@ def cmd_next(args):
             return
     if addr and (remote._answers(addr, 22) or remote._answers(addr, remote.ssh_port(h))):
         if go("%s answers at %s. Set it up now (a few minutes; it downloads what it runs)?" % (h.name, addr)):
-            if h.target == "armbian" and luks.at_first_boot(h):
+            board = h.target == "armbian" and media
+            if board and not first:
+                # The installed board still has its SSH host key or its admin login. A failed login alone says little.
+                port = remote.ssh_port(h)
+                board = not remote.shows_key_from(addr, port, remote.KNOWN_HOSTS, names=unlock.boot_names(h, addr, port)) \
+                    and not remote.run_ok(remote.target(h, tgt))
+            if board:
                 # a board from the encrypted image built for it (targets/armbian_build.py): Armbian's own system with the
                 # network's SSH key for root and no admin user yet; adopt puts those on and applies (backlog 539)
                 run("adopt", path, h.name, "--as", "root@%s" % addr, "--new-host-key")
@@ -3421,20 +3428,16 @@ def cmd_show(args):
         try:
             rolesmod.resolve_settings(roles[h.role], h, ms)
             errs += [p for p in [tls_problem(h)] if p]
-            role_settings = dict(h.role_settings)
-            for s in roles[h.role].settings:
-                if s.type == "secret":
-                    role_settings[s.key] = mask(role_settings.get(s.key))
-            for m, vals in h.module_settings.items():
-                vals = dict(vals)
-                for s in ms.get(m).settings:
-                    if s.type == "secret":
-                        vals[s.key] = mask(vals.get(s.key))
-                module_settings[m] = vals
+            role_settings, module_settings = h.role_settings, h.module_settings
         except KiwiError as e:
             errs.append(str(e))
 
-    hidden = {"admin": ("password", "password_hash"), "debian": ("passphrase",), "armbian": ("passphrase",)}
+    hidden = {"admin": {"password", "password_hash"}, "debian": {"passphrase"}, "armbian": {"passphrase"}}
+    for channel, key in NOTIFY_SECRETS + (("team", "ntfy_token"),):
+        hidden.setdefault(channel, set()).add(key)
+    for schemas in (roles, ms.modules):
+        for name, schema in schemas.items():
+            hidden.setdefault(name, set()).update(s.key for s in schema.settings if s.type == "secret")
 
     def masked(value, section="", parents=()):
         # A master's copy still holds each standby's settings. Even a misplaced list can hold a password.
@@ -3449,10 +3452,10 @@ def cmd_show(args):
     cfg = masked(h.cfg)
     for r in roles:
         cfg.pop(r, None)
-    cfg["updates"] = h.updates()        # its maintenance window as it keeps it (windows.py)
+    cfg["updates"] = masked(h.updates())        # its maintenance window as it keeps it (windows.py)
     data = {"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role,
-            "modules": list(h.modules), "config": cfg, "role_settings": role_settings,
-            "module_settings": module_settings, "errors": errs, "warnings": h.warnings,
+            "modules": list(h.modules), "config": cfg, "role_settings": masked(role_settings, h.role),
+            "module_settings": masked(module_settings), "errors": errs, "warnings": h.warnings,
             "maintenance_window": {"window": windowsmod.words(h.updates()), "why": windowsmod.why(windowsmod.of(h)),
                                    "overlap": windowsmod.of(h)["overlap"]}}
     if args.porcelain:
@@ -6186,6 +6189,9 @@ def cmd_apply(args):
                 luks.swap(h, tgt, keep=lambda: st.exists() and st.sync())
                 if h.target == "armbian" and h.cfg["armbian"].get("encrypt"):
                     unlock.grow(h, tgt)     # before the role: its images do not fit the image's 2 GB root
+            elif luks.uses_one_time_key(h) and luks.one_time_key(h):
+                util.warn("%s: apply --no-run sends the role script with its secrets without replacing the one-time LUKS password. "
+                          "Run apply on the new installation to replace it." % h.name)
             script = scripts[h.name]
             if not args.no_run and backupmod.carries_wireguard(h) and backupmod.put_back_wireguard(h, tgt):
                 util.say("%s: its WireGuard identity is back from the network data" % h.name)

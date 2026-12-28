@@ -309,10 +309,11 @@ hosts:
 
 Every night from `offsite_time` (05:30) until `offsite_until` (07:00) rclone brings the offsite copy up to date:
 what is new goes there, what was pruned goes there too and is kept there for another
-30 days, in `.gone`. When this store has less than half of the backups of a machine that the
-offsite copy has, nothing is deleted there and the copy counts as failed until somebody
-looked: something may have been lost here. `kiwi/backup-offsite.sh fewer lime.home` says that it
-was on purpose. Before anything leaves,
+30 days, in `.gone`. Kiwi's clean-up notes each file it takes from this store, and only those go
+there. When any other file of a machine's backups is missing here, or this store has less than half
+of what the offsite copy has of a machine, nothing is deleted there and the copy counts as failed
+until somebody looked: something may have been lost here. `kiwi/backup-offsite.sh fewer lime.home`
+says that it was on purpose, also after a `restic forget` or `prune` by hand. Before anything leaves,
 it is encrypted once more with a key from the network's seed, names included,
 on top of each machine's own encryption: the offsite server sees files with
 names it cannot read, not which machines they are of. `offsite_bwlimit` (the
@@ -324,9 +325,10 @@ way is finished: nothing at the offsite host is left half-written. What is left 
 on the next night, so a first offsite copy larger than one night is staged over
 several. Each night takes the store as it was when the run began, in three steps, each
 only after the one before ended whole: the data (restic's packs), then the indexes, then
-the backups (snapshots). What the store lost since the last complete copy (by its own
-lists, read whole, never a repository's config or keys) then goes into `.gone` there. A copy that stopped anywhere holds only backups whose data is
-there: the offsite host alone restores each. A backup that ends while the copy runs
+the backups (snapshots). What a clean-up took here since the last complete copy (never a
+repository's config or keys) then goes into `.gone` there. After a clean-up that was cut off, by a
+power cut say, nothing goes there until the next one has gone through. A copy that stopped anywhere
+holds only backups whose data is there: the offsite host alone restores each. A backup that ends while the copy runs
 waits for the next night. The control node's prune and the copy do not meet: the prune
 waits up to ten minutes for a copy under way and else leaves its turn to the next try,
 and a copy waits up to twenty minutes for a prune and else leaves the night out, each

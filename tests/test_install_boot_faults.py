@@ -9,8 +9,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from kiwiserver import netboot
+from kiwiserver import cli, luks, netboot, remote, roles as rolesmod, tangkeys, unlock
 from kiwiserver.targets import debian
+from kiwiserver.toolchain import Toolchain
+from kiwiserver.util import KiwiError
 from test_kiwiserver import Base, VERSION, write
 
 
@@ -87,6 +89,60 @@ class TestTheInstallersFiles(Base):
                 self.assertEqual(("went on" in said, "the network again" in said), (goes_on, goes_on))
         with tarfile.open(fileobj=io.BytesIO(served)) as t:
             self.assertIn("guard.sh", t.getnames())
+
+
+class TestTheFirstBoot(Base):
+    def test_no_tang_server_is_forwarded_before_the_first_apply(self):
+        """Its boot system's host key is on nobody's record then: whoever answered at its address got the way to the Tang server."""
+        d = self.base_defaults(network={"dhcp": False, "gateway": "192.168.2.1", "dns": ["9.9.9.9"]})
+        node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        f = self.fleet({"defaults": d, "hosts": {
+            "papaya": {"network": {"address": "192.168.2.30/16"}, "disk": "/dev/sda", "role": "node",
+                       "node": dict(node, modules=["vpn-client", "reverse-proxy", "tang"])},
+            "lychee": {"target": "debian", "network": {"address": "192.168.2.61/16"}, "disk": "/dev/sda", "debian": {"encrypt": True},
+                       "unlock": {"rings": ["infra"], "via": {"infra": "http://127.0.0.1:7500"}, "ssh": True},
+                       "role": "node", "node": dict(node, preset="minimal")}}})
+        h = f.hosts["lychee"]
+        write(luks.once_file(h), "onetimekey\n")
+        self.assertTrue(luks.at_first_boot(h))
+        servers = unlock.ring_servers(f, lambda x: rolesmod.resolve_settings(self.roles[x.role], x, self.ms))
+        ran = []
+
+        def runner(argv, input=None, **kw):
+            ran.append((argv, input))
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        now = iter(range(0, 10 ** 6, 50))
+        with mock.patch.object(remote, "_answers", lambda *a, **k: True):
+            with self.assertRaisesRegex(KiwiError, "no Tang server is forwarded to it before its first apply"):
+                unlock.open_disk(h, servers, runner=runner, clock=lambda: next(now), sleep=lambda s: None)
+            self.assertEqual(ran, [])
+            self.assertTrue(unlock.type_key(h, runner=runner, sleep=lambda s: None))         # the one-time password goes as before
+        self.assertEqual([x[1] for x in ran], [b"onetimekey"])
+        self.assertFalse([a for a in ran[0][0] if "7500" in a])
+        # Unlock disk of such a machine: its one-time password, at once
+        typed = []
+        with mock.patch.object(tangkeys, "let", lambda *a, **k: {"lychee": ["infra"]}), mock.patch.object(remote, "_answers", lambda *a, **k: True), \
+                mock.patch.object(unlock, "waiting_place", lambda *a, **k: ("192.168.2.61", 2222, None)), \
+                mock.patch.object(unlock, "type_key", lambda host, **k: typed.append(host.name)):
+            cli.unlock_disks(f, servers, ["lychee"], timeout=1)
+        self.assertEqual(typed, ["lychee"])
+
+    def test_ucore_that_a_tang_server_is_forwarded_to_starts_with_its_tpm_first(self):
+        """It restarts twice on its way to uCore, before the apply that brings Boot SSH: with no way to a Tang server and no
+        LUKS password it waited at the first restart for good."""
+        tang = [{"url": "http://127.0.0.1:7500", "thp": "thp", "adv": "{}"}]
+        for target, via, want in (("ucore", {"home": "http://127.0.0.1:7500"}, "tpm2"), ("ucore", {}, "tang"),
+                                  ("coreos", {"home": "http://127.0.0.1:7500"}, "tang")):
+            with self.subTest(target=target, via=via):
+                f = self.fleet({"defaults": self.base_defaults(target=target, admin={"user": "core", "password": "pw", "ssh_keys": ["ssh-ed25519 AAAA x"]}),
+                                "hosts": {"fig": {"role": "bare", "network": {"dhcp": False, "address": "192.168.2.61/24", "gateway": "192.168.2.1"},
+                                                  "unlock": {"rings": ["home"], "via": via}}}})
+                r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out-" + target + str(len(via))), Toolchain(mode="native"), self.ms)
+                with mock.patch.object(unlock, "pins", lambda host, servers: tang), \
+                        mock.patch.object(unlock, "ring_servers", lambda *a: {}):
+                    r._render(f.hosts["fig"])
+                luks_of = cli.coreos_t.build_butane(f.hosts["fig"], "echo role\n")["boot_device"]["luks"]
+                self.assertEqual(sorted(k for k in luks_of if k in ("tang", "tpm2")), [want])
 
 
 if __name__ == "__main__":

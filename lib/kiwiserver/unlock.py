@@ -3045,7 +3045,10 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
     use, and needs no key or tunnel of its own on the unencrypted boot partition. A disk that is not bound to that Tang
     server (set up before it ran, or its Tang keys are others) never opens so: after TANG_TAKES that is said, where its LUKS
     password can be sent instead, and after `timeout` in any case (the lab, 16 Dec 2026: a new master waited for good, the
-    control node holding the line)."""
+    control node holding the line). Never before its first apply: its host key is on nobody's record yet, and its disk is bound
+    to no Tang server (docs/security-reference.md); type_key gives it the one-time password then."""
+    if luks.at_first_boot(host):
+        raise KiwiError("%s: no Tang server is forwarded to it before its first apply: its one-time LUKS password opens it" % host.name)
     name, forward = _forward(host, servers, ring)
     util.say("%s: waiting for its initramfs; forwarding the Tang server %s" % (host.name, name))
     ways = ways_in(host, address, port, tunnels)

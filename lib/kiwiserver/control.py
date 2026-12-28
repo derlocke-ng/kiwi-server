@@ -1765,7 +1765,8 @@ class Control:
         """Did someone else replace an encrypted file on disk (`control push`)? The store
         knows its own file; the fleet files' are remembered here."""
         try:
-            self.store._unchanged_on_disk()
+            if self.store.is_open():        # (a closed one, or none at all, holds nothing older than the disk)
+                self.store._unchanged_on_disk()
         except KiwiError:
             return True
         return self._fleet_pushed()

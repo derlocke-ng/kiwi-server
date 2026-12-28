@@ -660,7 +660,7 @@ class Command(StoreBase):
         class Out(io.StringIO):
             def fileno(self):
                 return 1
-        with mock.patch.dict(os.environ, env), mock.patch.object(cli, "save_store", lambda args: False), \
+        with mock.patch.dict(os.environ, env), mock.patch.object(cli, "save_store", lambda args, busy=None: False), \
                 mock.patch.object(cli, "cmd_list", does), mock.patch.object(os, "dup2", lambda *a: None), \
                 contextlib.redirect_stdout(Out()), contextlib.redirect_stderr(io.StringIO()):
             return cli.main(["list", self.f.path])

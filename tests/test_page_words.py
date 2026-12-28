@@ -684,15 +684,18 @@ class RemoveAgainTest(StoreBase):
         d = os.path.join(self.c.fleet_dir, "secrets", "devices")
         os.makedirs(d, exist_ok=True)
         util.write_text(os.path.join(d, "lost-phone@sorbet-b.conf"), "[Interface]\n", 0o600)
-        ran = []
+        ran, real = [], subprocess.run
 
         def run(cmd, *a, **k):
+            if "enroll" not in cmd:
+                return real(cmd, *a, **k)
             ran.append(cmd[-3:])
             return subprocess.CompletedProcess(cmd, 0, "", "")
         self.enterContext(mock.patch.object(self.c, "save_fleet", lambda *a, **k: None))
         self.assertEqual((self.c.left_on("lost-phone"), self.c.left_on("lost"), self.c.left_on("../x")), (["sorbet-b"], [], []))
         with mock.patch("kiwiserver.control.subprocess.run", run):
-            self.assertEqual(self.call("DELETE", "/api/devices/lost-phone")[0], 200)
+            got = self.call("DELETE", "/api/devices/lost-phone")
+            self.assertEqual(got[0], 200, got)
             self.assertEqual(ran, [[self.c.fleet_path, "lost-phone", "--remove"]])
             self.assertEqual(self.call("DELETE", "/api/devices/lost")[0], 404)          # (never a part of a name)
             self.assertEqual(len(ran), 1)

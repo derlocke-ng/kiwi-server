@@ -110,11 +110,13 @@ def rotations(all_data, seen, rot, disks, desks=()):
     return out
 
 
-def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept=(), added=None, desks=None):
+def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept=(), added=None, desks=None, others=(), offsite=()):
     """What only a person can change: [{key, title, why, do}]. `keys`: the names of the SSH keys somebody put into the
     settings (admin.ssh_keys): the rotation leaves them in, and one of them may be this person's own. `apps`, `kept`:
     the apps whose own admin password no rotation changes, and the other generated secrets none changes (rotate.kept),
-    for who held the network's data. `added`: {device: day}, the VPN devices they added that are still there."""
+    for who held the network's data. `added`: {device: day}, the VPN devices they added that are still there; `others`: the
+    ones somebody else added, one of which may be theirs. `offsite`: the backup servers with an offsite copy: its login is
+    the provider's, and was in the data they held."""
     out = []
     if keys:
         said = ", ".join(keys)
@@ -126,12 +128,20 @@ def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept
         out.append({"key": "recovery", "title": "Recovery key", "why": "They made it on %s" % seen["recovery"], "do": "/controllers"})
     for d, day in sorted((added or {}).items()):
         out.append({"key": "added:%s" % d, "title": d, "why": "VPN device they added on %s" % day, "do": "device-remove:%s" % d})
+    if others:
+        said = ", ".join(others)
+        out.append({"key": "devices", "title": "VPN devices", "why": "Is one theirs? %s" % said if len(said) < 34
+                    else "Is one of these %d theirs?" % len(others), "do": "/devices"})
     for d, day in sorted((desks or {}).items()):        # (a desktop they added and enrolled: its person may be them)
         out.append({"key": "desk:%s" % d, "title": d, "why": "Desktop they added on %s" % day, "do": "/desktops/%s" % d})
     for h, day in sorted(seen["logins"].items()):
         out.append({"key": "logins:%s" % h, "title": "Logins: %s" % h, "why": "Shown to them on %s" % day, "do": "logins:%s" % h})
     for a in apps if all_data else ():
         out.append({"key": "app:%s" % a, "title": "Admin login: %s" % a, "why": "Change its password in the app", "do": ""})
+    if all_data:            # (each machine makes its new one itself, machinekey.py: no step of its own until that ran on real machines)
+        out.append({"key": "machine-key", "title": "WireGuard keys", "why": "The machines' own. Rotate them on Controllers", "do": "/controllers"})
+    for h in offsite if all_data else ():
+        out.append({"key": "offsite:%s" % h, "title": "Offsite login: %s" % h, "why": "They held it. Change it at its provider", "do": ""})
     if kept and all_data:
         out.append({"key": "kept", "title": "Other secrets (%d kinds)" % len(kept), "why": "No rotation changes them yet",
                     "do": "", "info": ", ".join(kept)})
@@ -243,7 +253,14 @@ class Offboarding:
                 "hand": by_hand(all_data, seen, bool(person.get("admin")), shared, bool(person.get("jabber")),
                                 os.path.isfile(os.path.join(self.c.fleet_dir, "secrets", "netcup.token")), self._keys(), apps, kept,
                                 {d: day for d, day in seen["devices"].items() if d in devices and d not in theirs},
-                                {d: day for d, day in seen["desktops"].items() if d in desktops})}
+                                {d: day for d, day in seen["desktops"].items() if d in desktops},
+                                [d for d in devices if d not in theirs and d not in seen["devices"] and d not in have], self._offsite())}
+
+    def _offsite(self):
+        from . import backup, config
+        with contextlib.suppress(KiwiError, OSError, ValueError):
+            return sorted(h.name for h in backup.offsite_hosts(config.Fleet.load(self.c.fleet_path)))
+        return []
 
     def _keys(self):
         from . import config, rotate

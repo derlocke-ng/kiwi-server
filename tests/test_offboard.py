@@ -95,6 +95,21 @@ class WordsTest(unittest.TestCase):
             self.assertLessEqual(len(h["title"]), ui.TEXT_LIMITS["title"], h)
             self.assertLessEqual(len(h["why"]), ui.TEXT_LIMITS["sub"], h)
 
+    def test_what_no_step_changes_is_said(self):
+        """Who held the network's data also held the machines' own WireGuard keys and the offsite login; and a phone somebody else
+        added for them stayed on the VPN, unsaid."""
+        seen = offboard.knew("carla", [], [])
+        hand = {h["key"]: h for h in offboard.by_hand(True, seen, False, [], False, False, others=["carlas-ipad"], offsite=["fig"])}
+        self.assertEqual(sorted(hand), ["devices", "machine-key", "offsite:fig", "password"])
+        self.assertEqual((hand["machine-key"]["do"], hand["devices"]["do"]), ("/controllers", "/devices"))
+        self.assertEqual(hand["devices"]["why"], "Is one theirs? carlas-ipad")
+        # who held nothing of it: only the devices, and their number where the names are long
+        less = offboard.by_hand(False, seen, False, [], False, False, others=["phone-%d" % i for i in range(9)], offsite=["fig"])
+        self.assertEqual([(h["key"], h["why"]) for h in less], [("devices", "Is one of these 9 theirs?")])
+        for h in list(hand.values()) + less:
+            self.assertLessEqual(len(h["title"]), ui.TEXT_LIMITS["title"], h)
+            self.assertLessEqual(len(h["why"]), ui.TEXT_LIMITS["sub"], h)
+
     def test_a_rotation_is_told_from_another_by_its_marks(self):
         """(1): what tells one rotation from another, as the state keeps it. Never a time to compare: the stamps have no
         time zone, and the file is network data any controller writes."""

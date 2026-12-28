@@ -1175,7 +1175,8 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    key. After an hour it fails with the names, and **Retry** applies those machines.
 3. **By hand** lists what the control node cannot change: SSH keys added to the settings,
    the network password, the apps' own admin logins, VPN devices the person added (with
-   **Remove…**), desktops they added, install media and a rescue password they fetched, a login that was shown
+   **Remove…**), the other VPN devices, one of which may be theirs, the machines' own WireGuard
+   keys and the login of an offsite copy for who held the network's data, desktops they added, install media and a rescue password they fetched, a login that was shown
    to them, the hosting provider's API token, and shared controllers, which keep their
    data. **Done** ticks one off.
 
@@ -1344,8 +1345,8 @@ kiwi-server accounts ~/kiwi/fleet.yaml erase alice --yes
 `--only cloud@papaya,paperless@papaya` names the apps to erase, as `where` lists
 them; without it, the ticked ones. `cloud@papaya` is what has the id of this account there. Every
 other row has a key of its own, for example `cloud:1a2b3c4d@papaya` for an earlier account. The
-account is erased too, unless you name only what belongs to other accounts, or only a user that an
-app keeps by itself (`cloud:own-1a2b3c4d@papaya`). The accounts keep the
+account is erased too, unless you name only what belongs to other accounts, or only a user of
+the app's own (`cloud:own-1a2b3c4d@papaya`). The accounts keep the
 name and the id of a deleted account noted, so that its data is found. The note goes when
 Nextcloud, Paperless, Immich and Forgejo keep nothing under the name, and every app has ended the
 account's logins.

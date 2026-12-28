@@ -28,7 +28,8 @@ def disks(h):
 
 
 def matches(h, image):
-    return all(image.get(k) == v for k, v in disks(h).items())
+    # (a record from before these two were noted: nothing was said about them)
+    return all((image.get(k) or [] if k in ("erase", "mirror") else image.get(k)) == v for k, v in disks(h).items())
 
 
 def media_id(iso):
@@ -237,7 +238,7 @@ def previous(p):
 
 
 def ask(question, name):
-    return input("%s Type yes or %s to go ahead: " % (question, name)).strip() in ("yes", name)
+    return input("%s Type yes or %s to go ahead: " % (question, name)).strip().lower() in ("yes", name)
 
 
 def question(p, loud=False):
@@ -249,9 +250,9 @@ def question(p, loud=False):
     warning = "Everything on that server is erased."
     disk = providers.ram_boot(media_settings["scratch"]) if target == "coreos-ram" else "Disk %s. %s" % (
         media_settings["disk"], warning.upper() if loud else warning)
-    if media_settings["erase"]:
+    if media_settings.get("erase"):
         disk += " Setting up LUKS erases %s." % ", ".join(media_settings["erase"])
-    if media_settings["mirror"]:
+    if media_settings.get("mirror"):
         disk += " Mirroring the system disk erases %s." % ", ".join(media_settings["mirror"])
     if media_settings["data"]:
         disk += " Data disks: %s." % ", ".join(media_settings["data"])

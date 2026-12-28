@@ -621,6 +621,35 @@ class TestTheChange(Base):
             r.step()
         self.assertNotIn("on", self.w.done())
 
+    def test_settings_that_changed_since_keep_the_master_running(self):
+        """Its scratch disk set after the image was made: the new image never goes to the server, and it is not switched off for it.
+        Set while it goes off: the image before starts again, also when it is not known by its name."""
+        original = util.read_text(self.w.fleet.path)
+        other = original.replace("target:", "ram: {scratch_disk: /dev/vda}, target:")
+        for late in (False, True):
+            for known in (True, False):
+                with self.subTest(late=late, known=known):
+                    util.write_text(self.w.fleet.path, original)
+                    w = World(self.tmp)
+                    r = w.begin()
+                    if not known:
+                        r.note(old="")
+                    if late:
+                        off = r._switch_off
+                        r._switch_off = lambda *a: (off(*a), util.write_text(w.fleet.path, other))[0]
+                    else:
+                        util.write_text(w.fleet.path, other)
+                    for _ in range(renew.TRIES + 3):
+                        with contextlib.suppress(KiwiError):
+                            r.step()
+                        w.now += 60
+                    self.assertTrue(w.power_on)
+                    self.assertEqual(w.runs, OLD)
+                    self.assertFalse([x for x in w.done() if x.startswith("attach") and x != "attach " + str(r.rec().get("old") or TRIFLE)])
+                    if not late:
+                        self.assertNotIn("off", w.done())
+        util.write_text(self.w.fleet.path, original)
+
     def only_image_left(self, w):
         image = cli.installmod.built(w.fleet.resolve_path("trifle.iso"))
         self.assertEqual(w.state, {"server_installs": {"netcup:7": dict(image, key=w.attached, ref="7", pending=False, media=image["id"])}})

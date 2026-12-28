@@ -13,7 +13,7 @@ from . import facts, util
 _PREFIX = re.compile(r"^(?:::\s+|warning:\s+|error:\s+)")
 _ORDER = re.compile(r"^one after the other, each asked before the next: (.+)$")
 _UPDATING = re.compile(r"^Updating (?:the network|[a-z0-9-]+(?:, [a-z0-9-]+)*)$")
-_COMPLETE = re.compile(r"^([a-z0-9-]+): update complete$")
+_COMPLETE = re.compile(r"^([a-z0-9-]+): (?:update complete$|it has no service to ask now: it applies itself)")     # (the control node, last)
 _BEHIND = re.compile(r"^([a-z0-9-]+): (.+) \(OS image update postponed\)$")
 _SENDING = re.compile(r"^([a-z0-9-]+): sending the role script")
 _OK = re.compile(r"^([a-z0-9-]+): (?:its \d+ services? answers?|it has no service to ask|back from its reboot|not waited for)")

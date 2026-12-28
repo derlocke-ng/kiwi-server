@@ -487,6 +487,16 @@ class TestTheScriptOnTheMachine(unittest.TestCase):
         ask(0, "close:123", "papaya", "quince")
         self.assertFalse(self.s.answers("papaya"))
         self.assertTrue(self.s.answers("quince") and self.s.answers("quince.now"))
+        ask(0, "close", "quince")
+        # the other way round: a person's hour first, then the update's minutes, its end, and the next update's
+        ask(60, "open", "quince")
+        for tag in ("456", "789"):
+            ask(15, "open:" + tag, "papaya", "quince")
+            ask(0, "close:" + tag, "papaya", "quince")
+            self.assertFalse(self.s.answers("papaya"))
+            self.assertTrue(self.s.answers("quince"))
+        ask(0, "close", "quince")
+        self.assertFalse(self.s.answers("quince"))
 
     def test_minutes_end_by_a_timer_there(self):
         up = os.path.join(self.s.root, "uptime")

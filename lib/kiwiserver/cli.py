@@ -1317,7 +1317,9 @@ class Renderer:
     @contextlib.contextmanager
     def _building(self, host):
         # An open secret store puts Ignition in one folder even when the ISOs go to different folders.
-        with util.dir_lock(self.media_dir, ".build-" + host.name), util.dir_lock(self.out_dir, ".build-" + host.name):
+        with contextlib.ExitStack() as stack:
+            for folder in sorted({os.path.realpath(d) for d in (self.media_dir, self.out_dir)}):     # (always in one order)
+                stack.enter_context(util.dir_lock(folder, ".build-" + host.name))
             yield
 
     def render(self, host):
@@ -4435,7 +4437,7 @@ def vps_install(args, fleet, client, server):
         raise KiwiError("%s: disk: says %s, but the server's disk is %s (%s): set disk: %s and build again"
                         % (h.name, h.cfg.get("disk"), want, disks[0].get("storageDriver"), want))
 
-    told = []
+    told, listed = [], set()
 
     def check_server(current):
         if netcup.untouchable(current):
@@ -4450,11 +4452,13 @@ def vps_install(args, fleet, client, server):
             return
         if address.version != 4 or any(address in n for n in OWN_NETWORKS):
             return
-        if str(address) not in [a["ip"] for a in current.get("ipv4Addresses") or []]:
+        if str(address) in [a.get("ip") for a in current.get("ipv4Addresses") or []]:
+            listed.add(address)
+        else:
             said = "The hosting provider does not list %s for server %s. Check the address." % (address, sid)
-            if not p["ref"].isdecimal():
+            if address in listed:       # (it was the server's when the question was asked)
                 raise KiwiError(said)
-            if said not in told:        # (the number was written by hand: it may be a failover address)
+            if said not in told:        # (from the start: it may be a failover address, and the question names the server)
                 told.append(said)
                 util.warn(said)
 
@@ -7028,7 +7032,7 @@ def cmd_apply(args):
                     with _window_lock(fleet, h.name):
                         opened = planned_open(fleet, roles, ms, h)     # Planned restarts: its Tang servers answer for it first
                         if opened:
-                            until = (fleet_state(fleet).get("unlock_windows") or {}).get(h.name)
+                            until = ((fleet_state(fleet).get("unlock_planned") or {}).get(h.name) or {}).get("until")
                     try:
                         why = carefulmod.kept_from_restart(h, remote.reach(h), opened=opened)
                         if not why and h.name in images and unlock.images_left(h)[1]:
@@ -14449,21 +14453,35 @@ def _window_lock(fleet, name):
     return util.dir_lock(fleet.resolve_path("output"), ".unlock-" + name)
 
 
+def _window_open(st, name, until, planned):
+    """The end of Unlock disk's minutes, for this machine. A planned restart's never shorten those a person gave, and it notes its
+    own beside: they alone go when it is over."""
+    windows = st.setdefault("unlock_windows", {})
+    if planned:
+        had = windows.get(name) or 0
+        st.setdefault("unlock_planned", {})[name] = {"until": until, "had": had}
+        until = max(had, until)
+    windows[name] = until
+
+
+def _window_end(st, name, until):
+    """A planned restart's minutes are over: what a person gave before or meanwhile stays."""
+    windows, mine = st.get("unlock_windows") or {}, (st.get("unlock_planned") or {}).pop(name, None) or {}
+    if until is None or windows.get(name) == until:
+        windows.pop(name, None)
+        if (mine.get("had") or 0) > time.time():
+            windows[name] = mine["had"]
+
+
 def planned_over(fleet, roles, ms, h, until=None):
     """After the restart of an update, once the machine runs again, or when it was not restarted after all: what planned_open put
     in is taken back at once (docs/design/unlock.md), so that a power cut in its minutes does not open it. One that cannot be
     told ends them by its timer."""
     from . import tangkeys
     # (and the control node no longer sends its LUKS password by itself: a restart after this one is no planned one)
-    def end(st):
-        windows = st.get("unlock_windows") or {}
-        if until is not None and windows.get(h.name) != until:
-            return False               # Unlock disk gave it its own minutes meanwhile
-        windows.pop(h.name, None)
-        return True
     with _window_lock(fleet, h.name):
-        if not change_state(fleet, end):
-            return
+        until = until or ((fleet_state(fleet).get("unlock_planned") or {}).get(h.name) or {}).get("until")
+        change_state(fleet, lambda st: _window_end(st, h.name, until))
         try:
             servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
             failed = tangkeys.shut(fleet, servers, [h.name], until=until) if until is not None else tangkeys.shut(fleet, servers, [h.name])
@@ -14524,7 +14542,7 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
             mins = max(mins, PLANNED_MINUTES)
         with _window_lock(fleet, name):
             until = time.time() + mins * 60
-            change_state(fleet, lambda st: st.setdefault("unlock_windows", {}).__setitem__(name, until))
+            change_state(fleet, lambda st: _window_open(st, name, until, planned))
             by = []
             if unlock.wanted(h):
                 by = (tangkeys.let(fleet, servers, [name], mins, person=False, until=until) if planned else
@@ -14532,7 +14550,7 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
             if planned:
                 if unlock.wanted(h) and not by:
                     failed.append(name)
-                    change_state(fleet, lambda st: (st.get("unlock_windows") or {}).pop(name, None))     # (no restart: nothing opens)
+                    change_state(fleet, lambda st: _window_end(st, name, until))     # (no restart: nothing opens)
                     util.warn("%s: none of its Tang servers could be told: it stays up until its next window" % name)
                 continue
         place = unlock.waiting_place(h, tunnels=tunnels) if unlock.takes_password(h) and address is None else None

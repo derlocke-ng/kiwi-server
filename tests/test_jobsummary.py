@@ -34,6 +34,15 @@ class SummaryTest(unittest.TestCase):
                          {"crumble-b": "ok", "crumble": "ok", "damson": "ok", "lime": "skipped"})
         self.assertEqual(got["steps"][-1]["error"], "unreachable: no route to host")
 
+    def test_the_control_node_updates_itself_last(self):
+        """It says no "update complete": it restarts the page that shows the job."""
+        lines = [":: Updating the network", ":: crumble: sending the role script to core@a", ":: crumble: its 3 services answer",
+                 ":: damson: sending the role script to core@b"]
+        states = lambda more: {x["name"]: x["state"] for x in jobsummary.summarize(["crumble", "damson"], lines + more)["steps"]}  # noqa: E731
+        self.assertEqual(states([]), {"crumble": "running", "damson": "running"})
+        self.assertEqual(states([":: crumble: update complete", ":: damson: it has no service to ask now: it applies itself and restarts the control page"]),
+                         {"crumble": "ok", "damson": "ok"})
+
     def test_a_job_of_several_names_its_failed_ones_at_its_end(self):
         lines = [":: a: sending the role script to core@a", ":: b: sending the role script to core@b",
                  "error: the role script failed on b", "failed: b"]

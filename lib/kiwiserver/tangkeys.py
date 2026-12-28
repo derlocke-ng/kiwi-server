@@ -142,7 +142,12 @@ open|open:*)   # MINUTES NAME... (NAME.now: its emergency key): it answers for t
         [ "$had" -le "$e" ] || e=$had
         # Another controller can ask for Unlock disk while the update still checks the machine. Its open takes
         # the update's name off these minutes, even when both gave the same number of minutes.
-        if [ "$cmd" = open ]; then rm -f "/dev/shm/kiwi/${x%.old}.owner"; else echo "${cmd#open}" > "/dev/shm/kiwi/${x%.old}.owner"; fi
+        # Minutes a person gave before stay theirs too.
+        o=/dev/shm/kiwi/${x%.old}
+        if [ "$cmd" = open ]; then rm -f "$o.owner"
+        elif [ -e "$o.owner" ] || [ -e "$o.lent" ] || [ -e "$o.old.lent" ] || { [ ! -e "$o.min" ] && [ ! -e "$o.old.min" ]; }; then
+            echo "${cmd#open}" > "$o.owner"
+        fi
         echo "$e" > "/dev/shm/kiwi/$x.min"; rm -f "/dev/shm/kiwi/$x.lent"; into "$x"; echo "open $x"
     done; done ;;
 lend)   # MINUTES NAME...: it answers for them while a new binding is proven (unlock._rebind), and `unlend` ends that. One it

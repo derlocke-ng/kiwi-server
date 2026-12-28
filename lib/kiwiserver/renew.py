@@ -429,10 +429,12 @@ class Renewal:
                 if rec.get("off") and not rec.get("starting") and (not its or self._look(rec)[0] != its):
                     raise NotNow("the provider has not switched the server off yet")
                 return True
+            self._fits(rec, key)            # (while it still runs)
             self._switch_off(rec, attached)
         if self.rec().get("stopping"):
             self.note(stopping=False)       # confirmed off, even if the attachment or the start loses its reply
         if attached != key:
+            self._fits(rec, key)
             if self.client.attached_iso(sid) != attached:
                 self._changed(sid)
             self.note(attached=attached, last=key)
@@ -442,11 +444,15 @@ class Renewal:
             raise KiwiError("Check the OS image attached to server %s before starting it." % sid)
         if self.rec().get("attached") != key:
             self.note(attached=key)
+        return self._power_on(sid)
+
+    def _fits(self, rec, key):
+        """The new image is for the machine and the disks as they are set now. Asked before the server goes off and before the
+        image is attached: from then on it can only start from it."""
         if key == rec["new"]:
             if (rec.get("image") or {}).get("key") != key:
                 raise KiwiError("Check the new OS image of %s before starting it." % self.host.name)
             install.check_ram(self.fleet, rec["image"])
-        return self._power_on(sid)
 
     def _look(self, rec):
         version, state = self.look()
@@ -541,11 +547,12 @@ class Renewal:
                 # Keep the original install and its key together, also when a sync follows the update.
                 server = "netcup:%s" % rec["server"]
                 installs = state.setdefault("server_installs", {})
-                image = dict(rec["image"], media=rec["image"]["id"], pending=False)
-                if server in installs:
-                    installs[server]["updated"] = image
-                else:
-                    installs[server] = image
+                if rec.get("image"):
+                    image = dict(rec["image"], media=rec["image"]["id"], pending=False)
+                    if server in installs:
+                        installs[server]["updated"] = image
+                    else:
+                        installs[server] = image
             if not marks:
                 state.pop(FAILED, None)
         self.change(do)

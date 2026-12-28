@@ -552,14 +552,14 @@ class TestInstall(unittest.TestCase):
 
     def test_the_address_and_disks_must_still_belong_to_the_server(self):
         saved = util.read_text(self.path).replace("vpn.example.org", "192.0.2.9").replace("server: 7", "server: rented")
-        for stage in ("wrong address", "upload", "attachment"):
+        for stage in ("upload", "attachment"):
             for target in ("ucore", "coreos-ram"):
                 with self.subTest(stage=stage, target=target):
                     cli.change_state(self.f, lambda s: s.clear())
                     util.write_text(self.path, saved.replace("ucore", target).replace("    role: master", "    role: master\n    ram: {scratch_disk: /dev/sda}"))
                     self.fresh()
                     client = provider()
-                    server = {"id": 7, "ipv4Addresses": [{"ip": "192.0.2.7" if stage == "wrong address" else "192.0.2.9"}]}
+                    server = {"id": 7, "ipv4Addresses": [{"ip": "192.0.2.9"}]}
                     client.find.side_effect = lambda _: server
                     client.disks.return_value = [{"name": "one", "storageDriver": "SATA"}]
 
@@ -573,14 +573,14 @@ class TestInstall(unittest.TestCase):
                         client.attach_iso.side_effect = attach
                     rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
                     self.assertEqual(rc, 1, said)
-                    self.assertEqual(client.upload_iso.called, stage != "wrong address")
+                    self.assertTrue(client.upload_iso.called)
                     self.assertEqual(client.power.call_args_list, [mock.call(7, False)] if stage == "attachment" else [])
 
     def test_an_address_the_provider_does_not_list(self):
         """IPv6 (it names a prefix), an address of a network of one's own, and a server written by its number (a failover address)
         do not stop an install."""
         saved = util.read_text(self.path)
-        for address, ref, warned in (("2001:db8::9", "rented", False), ("10.0.0.9", "rented", False), ("192.0.2.9", "7", True)):
+        for address, ref, warned in (("2001:db8::9", "rented", False), ("10.0.0.9", "rented", False), ("192.0.2.9", "7", True), ("192.0.2.9", "rented", True)):
             with self.subTest(address=address):
                 cli.change_state(self.f, lambda s: s.clear())
                 util.write_text(self.path, saved.replace("vpn.example.org", '"%s"' % address).replace("server: 7", "server: " + ref))
@@ -883,6 +883,15 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(run(client, "vps", "restart", self.path, "gate")[0], 1)
         client.power.assert_called_once_with(7, False)
 
+
+    def test_a_record_from_before_the_erased_disks_were_noted(self):
+        """A RAM master that an earlier version installed restarts as before; one with a disk to erase that nobody was told of does not match."""
+        util.write_text(self.path, util.read_text(self.path).replace("ucore", "coreos-ram"))
+        h = cli.config.Fleet.load(self.path).hosts["gate"]
+        old = {k: v for k, v in installmod.disks(h).items() if k not in ("erase", "mirror")}
+        self.assertTrue(installmod.matches(h, old))
+        with mock.patch.object(installmod, "disks", return_value=dict(old, erase=["/dev/sdb"], mirror=[])):
+            self.assertFalse(installmod.matches(h, old))
 
     def test_a_pending_ram_image_cannot_erase_a_removed_scratch_disk(self):
         saved = util.read_text(self.path).replace("ucore", "coreos-ram")

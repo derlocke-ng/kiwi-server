@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -340,8 +341,19 @@ class TestUpdateTakesThemInTurn(Base):
                 over.assert_called_once()
                 closed.assert_called_once()
 
-    def test_a_stopped_update_leaves_a_persons_unlock_window(self):
+    def stopped_update(self, needs):
+        """An update of gate that stops at its last look, with `needs` as careful.needs_restart: the calls that end its minutes."""
         from kiwiserver import tangkeys, unlock
+        with mock.patch.object(careful, "needs_restart", needs), mock.patch.object(careful, "kept_from_restart", return_value=""), \
+                mock.patch.object(tangkeys, "acts", return_value="planned"), mock.patch.object(unlock, "wanted", return_value=True), \
+                mock.patch.object(unlock, "waiting_place", return_value=None), mock.patch.object(unlock, "ring_servers", return_value={}), \
+                mock.patch.object(tangkeys, "let", return_value={"gate": ["lime"]}), mock.patch.object(tangkeys, "shut", return_value={}) as close:
+            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate")
+        self.assertEqual(rc, 1, out + err)
+        return [c.kwargs["until"] for c in close.call_args_list]
+
+    def test_a_stopped_update_leaves_a_persons_unlock_window(self):
+        """Unlock disk pressed while the update still checks the machine."""
         windows = []
 
         def needs(h, tgt):
@@ -352,15 +364,28 @@ class TestUpdateTakesThemInTurn(Base):
             cli.unlock_disks(self.f, {}, [h.name], minutes=60)
             windows.append(cli.fleet_state(self.f)["unlock_windows"][h.name])
             raise KiwiError("no boot ID")
-        with mock.patch.object(careful, "needs_restart", needs), mock.patch.object(careful, "kept_from_restart", return_value=""), \
-                mock.patch.object(tangkeys, "acts", return_value="planned"), mock.patch.object(unlock, "wanted", return_value=True), \
-                mock.patch.object(unlock, "waiting_place", return_value=None), mock.patch.object(unlock, "ring_servers", return_value={}), \
-                mock.patch.object(tangkeys, "let", return_value={"gate": ["lime"]}), mock.patch.object(tangkeys, "shut") as close:
-            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate")
-        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(self.stopped_update(needs), [windows[0]])      # (the update's own minutes at its Tang servers, by their name)
         self.assertGreater(windows[1], windows[0])
         self.assertEqual(cli.fleet_state(self.f)["unlock_windows"].get("gate"), windows[1])
-        close.assert_not_called()
+
+    def test_a_window_from_before_the_update_stays(self):
+        """An hour of Unlock disk, or its last five minutes, and then the update's minutes: only those end with it."""
+        for left in (3600, 300, -5):
+            with self.subTest(left=left):
+                had, looked = time.time() + left, []
+                cli.change_state(self.f, lambda st: st.setdefault("unlock_windows", {}).__setitem__("gate", had))
+
+                def needs(h, tgt):
+                    looked.append(cli.fleet_state(self.f)["unlock_windows"][h.name])
+                    if len(looked) > 1:
+                        raise KiwiError("no boot ID")
+                    return True, BOOT
+                ended = self.stopped_update(needs)
+                self.assertEqual(len(ended), 1)
+                self.assertNotEqual(ended, [had])
+                self.assertEqual(looked[1], max(had, ended[0]))
+                self.assertEqual(cli.fleet_state(self.f)["unlock_windows"].get("gate"), had if left > 0 else None)
+                self.assertFalse(cli.fleet_state(self.f).get("unlock_planned"))
 
     def test_a_new_boot_needs_its_own_unlock_checks(self):
         second = "721b3293-7abf-4dc7-b836-133ad2ac431d"

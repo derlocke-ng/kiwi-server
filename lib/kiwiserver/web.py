@@ -3293,7 +3293,7 @@ def make_app(control: Control):
                 and COOKIE not in (response.headers.get("set-cookie") or ""):
             new = control.refresh(tok)
             if new and new != tok:
-                secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+                secure = request.url.scheme == "https"
                 response.set_cookie(COOKIE, new, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         return response
 
@@ -3756,7 +3756,8 @@ def make_app(control: Control):
         get an account, and where the status page and the network's CA are. No login, no admin page,
         no setting: what the status page shows. `machine`: one machine's part."""
         now = time.time()
-        h = healthmod.public(control.health(), now, strangers=strangers)
+        state = control.health()
+        h = healthmod.public(state, now, strangers=strangers)
         found = [] if strangers else games()
         one = None
         if machine and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", machine) and not strangers:
@@ -3765,11 +3766,15 @@ def make_app(control: Control):
             h["services"] = [x for x in h["services"] if x.get("host") == machine]
             found = [g for g in found if g["machine"] == machine]
         info = control.fleet_info() or {}
-        base = "https://%s/" % (request.headers.get("host") or "").split(",")[0].strip()
+        name = state.get("public_status_hostname" if strangers else "status_hostname")
+        base = "https://%s/" % (name or page_host(request.headers.get("host") or request.url.netloc))
+        join = h.get("join") or ""
+        if strangers and join and join.split("/")[2].endswith("." + str(info.get("domain") or "home")):
+            join = ""
         return {"kind": "kiwi-registry", "version": 1, "network": (os.environ.get("KIWI_BRAND") if strangers else "") or "Kiwi",
                 "domain": "" if strangers else info.get("domain") or "", "checked": h.get("checked") or 0,
                 "status": base, "machine": one,
-                "join": h.get("join") if (not strangers or h.get("join_public")) else "",
+                "join": join,
                 "play": ("https://%s/" % PLAY_HOST) if PLAY_HOST and not strangers else "",
                 "ca": "" if strangers else base + "api/ca",
                 "ca_mark": "" if strangers else ca_mark(control.ca_pem() or ""),
@@ -3791,11 +3796,7 @@ def make_app(control: Control):
 
     @app.get("/api/registry/public")
     def api_registry_public(request: Request):
-        r = registry(request, strangers=True)
-        h = healthmod.public(control.health(), time.time(), strangers=True)
-        join = h.get("join") or ""
-        r["join"] = join if join and not join.split("/")[2].endswith("." + str((control.fleet_info() or {}).get("domain") or "home")) else ""
-        return r
+        return registry(request, strangers=True)
 
     def status_frame(h, strangers=False, play="", games=False):
         """The status page in the control page's frame: itself, the website, the sign-up, the game page."""
@@ -3825,17 +3826,19 @@ def make_app(control: Control):
     SITE_HOST, SITE_REPO, SITE_COMMIT = sitemod.settings()
     SITE_CDN = sitemod.cdn() if SITE_HOST else ""
     SITE = {}
+    site_lock = threading.Lock()       # two first visitors must not both fetch the same pin
 
     def the_site():
         """The site at its pin: fetched once, kept; None while it cannot be had (said in the log)."""
-        if "got" not in SITE or SITE_COMMIT == "dir":       # a folder being written: read anew each time
-            try:
-                SITE["got"] = sitemod.fetch(SITE_REPO, SITE_COMMIT, os.path.join(control.run, "site"),   # fetched again after a restart
-                                            sitemod.assets_base(SITE_CDN))
-            except (KiwiError, OSError) as e:
-                util.warn("the website %s at %s: %s" % (SITE_REPO, SITE_COMMIT[:12], e))
-                return None
-        return SITE["got"]
+        with site_lock:
+            if "got" not in SITE or SITE_COMMIT == "dir":       # a folder being written: read anew each time
+                try:
+                    SITE["got"] = sitemod.fetch(SITE_REPO, SITE_COMMIT, os.path.join(control.run, "site"),   # fetched again after a restart
+                                                sitemod.assets_base(SITE_CDN))
+                except (KiwiError, OSError) as e:
+                    util.warn("the website %s at %s: %s" % (SITE_REPO, SITE_COMMIT[:12], e))
+                    return None
+            return SITE["got"]
 
     SITE_ICONS = {"home": "home", "join": "people", "terms": "shield", "rules": "shield", "privacy": "shield", "about": "help"}
 
@@ -3851,7 +3854,10 @@ def make_app(control: Control):
             there = next(("https://%s/" % x["site"] for x in h["services"] if x["site"].startswith("status.")), "")
             return RedirectResponse(there, status_code=302) if there else status_public()
         if path in ("/api/registry", "/.well-known/kiwi"):
-            return JSONResponse(registry(request, True))
+            try:
+                return JSONResponse(api_registry_public(request))
+            except HTTPException as e:       # the website answers before FastAPI handles a bad Host
+                return JSONResponse({"detail": e.detail}, status_code=e.status_code)
         site = the_site()
         if site is None:
             return status_public()          # the front page there is, until the site can be had
@@ -3861,7 +3867,10 @@ def make_app(control: Control):
                 return Response("Not here.", status_code=404, media_type="text/plain")
             with open(found[0], "rb") as fh:       # a pinned commit's file never changes: kept a year when asked with ?v=
                 keep = "public, max-age=31536000, immutable" if request.query_params.get("v") else "public, max-age=86400"
-                return Response(fh.read(), media_type=found[1], headers={"Cache-Control": keep})
+                headers = {"Cache-Control": keep}
+                if found[1] == "image/svg+xml":       # a picture opened on its own must not run a script on the website
+                    headers["Content-Security-Policy"] = "sandbox; script-src 'none'"
+                return Response(fh.read(), media_type=found[1], headers=headers)
         home = site["pages"][0]["slug"] if site["pages"] else ""
         slug = path.strip("/") or home
         pg = next((p for p in site["pages"] if p["slug"] == slug), None)
@@ -3940,7 +3949,7 @@ def make_app(control: Control):
         return "https://%s/back" % PLAY_HOST
 
     def play_secure(request):
-        return request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+        return request.url.scheme == "https"
 
     @app.get("/play/")
     def play_home(request: Request, did: str = ""):
@@ -4472,7 +4481,7 @@ def make_app(control: Control):
         mine = control.csrf(token) if token else ""
         control.recovery_shown(recovery, mine)
         r = page("recovery.html", recovery=recovery, alone=answers.get("master_where") == "none", csrf=mine)
-        secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+        secure = request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         return r
 
@@ -4597,7 +4606,7 @@ def make_app(control: Control):
     def network_is_back(request, r, token):
         """The answer once the network is back: logged in, and a first look at the machines."""
         control.look()
-        secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+        secure = request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         return r
 
@@ -4866,7 +4875,7 @@ def make_app(control: Control):
                         account_login=bool(control.admin_client() and control.admin_back() and control.back_here()),
                         error=control.login_why or "Wrong password. After five tries, wait ten minutes.")
         r = RedirectResponse("/", status_code=303)
-        secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+        secure = request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         return r
 
@@ -4937,7 +4946,7 @@ def make_app(control: Control):
             return page("recover.html", error="That is not this network's recovery key. After five wrong tries, wait ten minutes.")
         control.look()
         r = went(request, "/", "The new password is set: log in with it from now on.", who=(control.session(token), ""))
-        secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+        secure = request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         control.audit("admin", "login", address=address(request))
         return r
@@ -10073,8 +10082,7 @@ def make_app(control: Control):
 
     # ---- computers (design/controllers.md) -------------------------------------------------
     def base_url(request):
-        proto = "https" if request.headers.get("x-forwarded-proto") == "https" else request.url.scheme
-        return "%s://%s" % (proto, request.headers.get("host") or request.url.netloc)
+        return control.page_url() or "%s://%s" % (request.url.scheme, page_host(request.headers.get("host") or request.url.netloc))
 
     def controllers_page(request, **kw):
         if not classic(request):
@@ -11044,7 +11052,7 @@ def make_app(control: Control):
                 # the logins made with the old password ended, this one too: a new one for who changed it, and the
                 # page anew (its forms carry the login's mark)
                 r = went(request, "/controllers", "The password is changed.", who=(control.session(token), ""))
-                secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+                secure = request.url.scheme == "https"
                 r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
                 return r
         except KiwiError as e:
@@ -11576,8 +11584,7 @@ def make_app(control: Control):
                 body = json.loads(raw or b"null")
             except ValueError:
                 return scim_answer(400, scimmod.ScimError(400, "the body is no JSON", "invalidSyntax").body())
-        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-        base = "%s://%s/scim/v2" % (proto, request.headers.get("host") or request.url.netloc)
+        base = "%s://%s/scim/v2" % (request.url.scheme, page_host(request.headers.get("host") or request.url.netloc))
         status, out = await run_in_threadpool(scim_api.handle, request.method, rest, dict(request.query_params), body, base)
         return scim_answer(status, out)
 
@@ -11940,6 +11947,19 @@ def fingerprint(cert):
     return ":".join("%02X" % b for b in hashlib.sha256(der).digest())
 
 
+def page_host(host, https_port=None):
+    """A name or an IP address with an optional port. At first-run setup there is no list of names to choose from."""
+    m = re.fullmatch(r"([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.?|\[[0-9a-fA-F:.]+(?:%[A-Za-z0-9_.-]+)?\])(?::([0-9]{1,5}))?", host)
+    if not m or (m[2] and not 0 < int(m[2]) <= 65535):
+        raise HTTPException(400, "Invalid host name or port.")
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(m[1][1:-1])
+        except ValueError:
+            raise HTTPException(400, "Invalid IPv6 address.")
+    return "%s:%d" % (m[1], https_port) if m[2] and https_port else host
+
+
 def redirect_app(https_port):
     """Plain HTTP that only sends the browser to the HTTPS page: nothing typed there travels unencrypted."""
     from fastapi import FastAPI
@@ -11948,11 +11968,8 @@ def redirect_app(https_port):
 
     @app.api_route("/{path:path}", methods=["GET", "HEAD", "POST"])
     def anywhere(request: Request, path: str):
-        host = (request.headers.get("host") or "kiwi.local").strip()
-        name, _, port = host.rpartition(":") if host.count(":") == 1 else (host, "", "")
-        name = name or host
         # asked on port 80 (no port in the name): HTTPS on 443, which leads to the page; else its own port
-        target = "https://%s%s/%s" % (name, ":%d" % https_port if port else "", path)
+        target = "https://%s/%s" % (page_host(request.headers.get("host", "kiwi.local"), https_port), path)
         return Redirect(target, status_code=308)
     return app
 
@@ -11963,7 +11980,7 @@ def serve_public(folder, listen="0.0.0.0:8741"):
     from . import publicpages
     host, port = listen.rsplit(":", 1)
     uvicorn.run(make_app(publicpages.PublicControl(folder)), host=host.strip("[]"), port=int(port), log_level="warning",
-                proxy_headers=True, forwarded_allow_ips=util.forwarded_allow())
+                proxy_headers=bool(util.proxies()), forwarded_allow_ips=util.forwarded_allow())
 
 
 LOOK_WAIT = 10      # seconds a request waits for a starting node's look whether another one took over (Control.looks_first)
@@ -11987,13 +12004,13 @@ def serve(control: Control, listen="127.0.0.1:8740", https=None, tls_dir=None):
             if not (os.path.isfile(key) and os.path.isfile(cert)):     # made by the caller already, who said its fingerprint
                 key, cert, _fp = self_signed(tls_dir)
             plain = uvicorn.Server(uvicorn.Config(redirect_app(int(sport)), host=host.strip("[]"), port=int(port),
-                                                  log_level="warning"))
+                                                  log_level="warning", proxy_headers=False))
             threading.Thread(target=plain.run, daemon=True).start()
             uvicorn.run(make_app(control), host=shost.strip("[]"), port=int(sport), log_level="warning",
-                        ssl_keyfile=key, ssl_certfile=cert, proxy_headers=True, forwarded_allow_ips=util.forwarded_allow(),
+                        ssl_keyfile=key, ssl_certfile=cert, proxy_headers=bool(util.proxies()), forwarded_allow_ips=util.forwarded_allow(),
                         timeout_graceful_shutdown=STOP_WAIT)
         else:
             uvicorn.run(make_app(control), host=host.strip("[]"), port=int(port), log_level="warning",
-                        proxy_headers=True, forwarded_allow_ips=util.forwarded_allow(), timeout_graceful_shutdown=STOP_WAIT)
+                        proxy_headers=bool(util.proxies()), forwarded_allow_ips=util.forwarded_allow(), timeout_graceful_shutdown=STOP_WAIT)
     finally:
         stop.set()

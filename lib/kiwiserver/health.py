@@ -427,6 +427,7 @@ def for_strangers(state):
         "days": {k: v for k, v in (state.get("days") or {}).items() if k in sites},
         "incidents": [dict(i) for i in state.get("incidents") or [] if any(n in i.get("text", "") for n in names)],
         "onion": {k: v for k, v in (state.get("onion") or {}).items() if k in sites},
+        "public_status_hostname": state.get("public_status_hostname") or "",
         "join": state.get("join") or "",
     }
 

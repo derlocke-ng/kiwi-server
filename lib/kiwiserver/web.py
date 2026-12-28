@@ -2876,7 +2876,7 @@ def make_app(control: Control):
         for this machine (its disk may wait for its LUKS password after), and without a command."""
         from . import power as powermod
         said = powermod.words(action, master=m.get("role") == "master", control="control" in (m.get("modules") or []),
-                              opens=m.get("opens") or "", ssh=bool(m.get("unlock_ssh")), wol=bool(m.get("wol")),
+                              opens=m.get("opens") or "", ssh=bool(m.get("unlock_ssh")), wake=uimod.wake_of(m),
                               rented=bool(m.get("provider")), self_unlock=self_unlock)
         return "%s %s%s? %s" % ("Reboot" if action == "restart" else "Power off", m.get("name") or "it",
                                 " with self-unlock" if self_unlock else "", " ".join(said))

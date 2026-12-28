@@ -2,9 +2,7 @@
 when it says nothing, and how the text of a form becomes YAML. The control page builds its
 settings form from here (control.py, web.py).
 
-The app (gui/kiwi-server-gui) still carries its own copy of BASE_GROUPS, SECTION_TARGETS,
-to_text and from_text. A test (TestForm) holds the two copies of the data equal until the app
-reads them from `kiwi-server roles --porcelain` ("base") instead.
+Kiwi Server imports BASE_GROUPS and SECTION_TARGETS from here. It has its own to_text and from_text.
 """
 import copy
 import re

@@ -703,9 +703,6 @@ class Form:
         if pick is not None:
             self.side.select_row(pick)
 
-    def effective_target(self):
-        return self.doc.get(self.scope, ("target",)) or self.doc.get("defaults", ("target",)) or "coreos"
-
     # ---- helpers ----
     def inherited(self, field):
         """What the value is when this scope does not set it."""
@@ -941,27 +938,6 @@ class Form:
         if not switches:
             exp.add_row(Adw.ActionRow(title="No Tang server", use_markup=False))
         return exp
-
-    def ring_picker(self, row):
-        """A menu of the network's rings at a rings field: ticking one writes its name into the field."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6,
-                      margin_start=6, margin_end=6)
-        rings = self.known_rings()
-        chosen = set(row.get_text().split())
-        if not rings:
-            box.append(Gtk.Label(label="No Tang server", css_classes=["dim-label"]))
-        for ring, machine in rings.items():
-            check = Gtk.CheckButton(label="%s  (on %s)" % (ring, machine), active=ring in chosen)
-
-            def toggled(c, r=ring):
-                names = [n for n in row.get_text().split() if n != r]
-                if c.get_active():
-                    names.append(r)
-                row.set_text(" ".join(names))
-            check.connect("toggled", toggled)
-            box.append(check)
-        return Gtk.MenuButton(icon_name="view-list-symbolic", popover=Gtk.Popover(child=box), valign=Gtk.Align.CENTER,
-                              css_classes=["flat"], tooltip_text="The network's Tang servers")
 
     def entry_row(self, field):
         cls = Adw.PasswordEntryRow if field["type"] == "secret" else Adw.EntryRow
@@ -1593,15 +1569,6 @@ class Form:
             find.set_text(self.parts_query)
             found()
         return groups
-
-    def _field(self, path, s, default):
-        doc = "modules/%s/module.yaml" % path[1] if len(path) == 3 else "roles/%s/role.yaml" % path[0]
-        f = dict(path=path, type=s["type"], label=s["label"] + (" *" if s.get("required") else ""),
-                 help=s.get("help", ""), options=s.get("options") or [], default=default,
-                 placeholder=s.get("placeholder", ""), doc=doc)
-        if s.get("targets"):
-            f["help"] = (f["help"] + " (%s only)" % "/".join(s["targets"])).strip()
-        return f
 
     def rebuild_role_group(self):
         """After the role, its preset, its apps or its operating system changed: every section again from the model,
@@ -9158,9 +9125,6 @@ class Window(Adw.ApplicationWindow):
             return found
         return found + [(p["level"], p["text"]) for p in live["problems"]]
 
-    def next_of(self, name):
-        return (self.status.get(name) or {}).get("next") or ""
-
     def machine_line(self, name):
         if self.locked():
             return "secret store closed"
@@ -9236,18 +9200,6 @@ class Window(Adw.ApplicationWindow):
                   for x in (self.fleet_info or {}).get("linked") or []]
         return NetworkPicture(self, {"name": master[0], "state": master[1], "cap": cap},
                               [machine(r) for r in masters[1:] + rest], standbys, linked)
-
-    def fleet_line(self):
-        n = self.numbers()
-        if not n["hosts"]:
-            fresh = [h for h in self.doc.hosts() if self.is_new(h)]
-            return "%d to install" % len(fresh) if fresh else "no machines yet"
-        if self.locked():
-            return "secret store closed"
-        if not n["answers"]:
-            return "checking…" if self.polling else "%d machines" % n["hosts"]
-        line = "%d of %d reachable" % (n["online"], n["hosts"]) + (" · %d suspended" % n["asleep"] if n["asleep"] else "")
-        return line + (" · %d with warnings" % len(n["attention"]) if n["attention"] else " · all OK")
 
     # ---- sidebar ----
     def section_header(self, row, before):

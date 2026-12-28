@@ -264,8 +264,10 @@ offer it otherwise. Until 2.332.0 every new network with a machine on site got t
 A disk can unlock itself at boot with network unlock (NBDE, Network-bound disk encryption): Clevis binds the
 disk to one or more Tang servers, and at boot the disk unlocks when they answer. *Disk unlock* on the control
 page and in Kiwi Server shows it for every machine; a machine's own settings are in its *Settings*, *Disk unlock*
-(*At boot*: *Automatic* or *Manual*, its *Tang servers* and the *Required responses*, Clevis's threshold). The `tang` app
-on one node runs a *Tang server*, and another machine's `unlock:` block binds its disk to it:
+(*At boot*, *Tang servers* and *Required responses*, Clevis's threshold).
+For *At boot* choose *Automatic* (`at_boot: automatic`), *Planned restarts* (`at_boot: planned`)
+or *On demand* (`at_boot: on-demand`) under `unlock:`.
+The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` block binds its disk to it.
 
 ```yaml
     papaya: { node: { modules: [mesh, tang] } }                # serves the ring infra on port 7500
@@ -666,8 +668,11 @@ kiwi-server compliance ~/kiwi/fleet.yaml --lang de --zip ~/pruefunterlagen.zip
   written at all.
 - **They leave no machine out.** A machine whose apps cannot be worked out from its
   settings stops them, with the reason, so that no document says it holds nothing.
-- **They name the known gaps:** what kiwi-server does not do yet, such as a retention time
-  for its logs, an automated restore test, or an archive that cannot be changed.
+- **Check the gaps for your network.** Compare the drafts with [how long logs are kept](#how-long-logs-are-kept).
+  The backup concept lists machines without a restore test. If you choose backups during first-run
+  setup, you get `restore_test: weekly`. Each machine restores and checks one app a week in a separate folder.
+  Without that setting the backup app uses `restore_test: "off"`. A backup alone does not give you
+  an archive that cannot be changed.
 
 ## Vulnerabilities, fixes and the SBOM
 

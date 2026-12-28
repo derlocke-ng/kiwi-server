@@ -14,11 +14,11 @@ README, which is encrypted. The password is five groups of four
 characters that are on the same keys on German and US keyboards, made with `secrets`, given once
 to whoever asked for the file and kept nowhere.
 
-Step 1 takes the account (Kanidm) with its groups, the sign-up page's request, and the control
-node's audit lines that name them. Step 3 takes Nextcloud: the user's details, each calendar and
+The export takes the account (Kanidm) with its groups, the sign-up request and the control
+node's audit lines that name them. From Nextcloud it takes the user's details, each calendar and
 address book as one file, and their files with older versions and the trash as one tar, streamed
-into its encrypted entry (its file names are inside it, so encrypted too). The other apps (Immich,
-...) come in the next steps; until then the README names them as not in it."""
+into its encrypted entry (its file names are inside it, so encrypted too). It also asks Immich,
+Paperless, Forgejo and ejabberd. The README says what each app supplied and what was left out."""
 import contextlib
 import json
 import os

@@ -109,7 +109,7 @@ ACTIONS = {
 }
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
-ORDERED = {"card", "move", "move-gone", "switch", "switch-gone", "keep-ready"}
+ORDERED = {"card", "move", "move-gone", "switch", "switch-gone"}
 MANY = ("apply", "update", "status", "plan", "reboot")      # what several machines may be asked for in one job
 HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
 # What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
@@ -9913,9 +9913,9 @@ class Control:
 
     def bind_tick(self, now=None):
         """A machine whose disk is not bound to all its Tang servers yet: the master of a new network, set up before the first
-        machine on site ran one, and both when a second machine on site gets one. Only the disk is bound (unlock --automated
-        on), as soon as they answer; nothing else of the network is applied. Where the machine's own agent does it (a
-        machine on site that is bound already, cli.ring_tree_files), this leaves it alone. The job, or None."""
+        machine on site ran one, and both when a second machine on site gets one. As soon as they answer, unlock --bind
+        binds the disk without an apply. Where the machine agent can replace a binding itself (cli.ring_tree_files),
+        this leaves it alone. The job, or None."""
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
@@ -10678,16 +10678,6 @@ class Control:
         script = clientagent.join_script(fleet, name, url, ca, clientagent.enrol_begin(fleet, name, int(self.clock()) + self.INVITE_HOURS * 3600))
         self._sync_store()       # (a control node that starts again in between still knows it)
         return script
-
-    def _last_fact(self, host, key):
-        """One fact of a machine's last report, however old ("" when it never said it)."""
-        try:
-            for line in util.read_text(os.path.join(self.reports_dir, host + ".txt")).splitlines():
-                if line.startswith(key + "="):
-                    return line[len(key) + 1:].strip()
-        except OSError:
-            pass
-        return ""
 
     def _accounts_url(self, fleet):
         """Where the network's accounts are (the machine with the accounts module), or None."""

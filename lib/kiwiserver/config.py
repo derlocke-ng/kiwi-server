@@ -239,7 +239,7 @@ DEFAULTS = {
         # the owner, 18 Dec 2026). 0: kept
         "old_data_days": 30,
     },
-    # per part, what happens to it when its machine stops: {part: {lost, need}} (policy.py)
+    # how much the network needs each app: {part: {need}} (policy.py ignores an old lost key)
     "parts": {},
     # what happens in which case, as the admins wrote it beforehand (runbook.py, design/runbook.md)
     "runbook": [],

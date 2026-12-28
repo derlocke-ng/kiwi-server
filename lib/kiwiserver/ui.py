@@ -5987,8 +5987,8 @@ def page_warning(listed, installed=True):
     return re.sub(r" ?\((?:[a-z][a-z_-]*\.)+[a-z_]+[^()]*\)", "", util.without_command(said[0])).strip() if said else ""
 
 
-# settings whose effect only an apply carries out (cli.cmd_apply's steps after the role script), not the pieces a machine
-# fetches itself: the Clevis binding to its Tang servers, a warm standby's link, the runbook, the SSH port
+# settings that may need an apply beyond the pieces a machine fetches itself: its first Clevis binding to Tang servers,
+# a warm standby's link, the runbook, the SSH port
 # (docs/design/engine.md, "The steps that needed SSH"). Save and apply is the next step for them, Save for the rest.
 APPLY_ONLY = (("unlock",), ("keep_ready",), ("admin", "ssh_port"), ("runbook",), ("tang",))
 

@@ -1598,9 +1598,13 @@ under *Not applied yet*.
 What this needs: a control node that is logged in (its secret store open; a closed one hands
 out nothing), and machines applied once with kiwi-server 2.336.0 or later, which brings their
 machine agent up to it. A machine whose machine agent is older applies its apps only, and stays
-under *Not applied yet* for the rest. Not this way yet: its disk's Clevis binding to
-Tang servers and its SSH certificate, which still come with an apply. The design, and what is
-still to build, is in [design/engine.md](design/engine.md).
+under *Not applied yet* for the rest. Since 2.341.0 the machine agent also installs the SSH host certificate.
+It can replace a Clevis binding when the Tang URLs or the required responses change, if the
+old binding still opens the disk. It cannot make the first binding. For a disk with only a
+LUKS password, the control node can bind it over SSH when the Tang servers answer
+(`kiwi-server unlock FLEET MACHINE --bind`). An apply can also bind it. On Fedora CoreOS,
+Ignition can make the first binding at install time. See
+[The steps that needed SSH](design/engine.md#the-steps-that-needed-ssh).
 
 The secrets bundle goes only to a machine whose disk is encrypted, or accepted as it is
 ([Encrypted disks](security-reference.md#encrypted-disks)).

@@ -221,7 +221,7 @@ a device without a name. The kind of a machine is readable in every log line.
 ## Exits
 
 A master is a WireGuard server with an exit, and the exit has three modes.
-The first two exist today; the setting that names them does not yet.
+The third uses a linked network. The three names below are from the design.
 
 - **`provider`**, today's master: the VPN client (gluetun) holds a
   commercial VPN provider's WireGuard config, and the server's default route
@@ -377,14 +377,12 @@ to try again.
 
 ## Secrets
 
-Agreed in November 2026; nothing here is built yet. Today the network
-directory is plain files: literal passwords in the fleet file; the seed, the
-CA key and the WireGuard configurations in `secrets/`; each machine's
-generated files and the install media in `output/`. Full install media take
-the LUKS password and the commercial VPN provider's WireGuard key wherever
-they go, a hosting provider's media store among them. Two
-moves: get the secrets off the media and out of the fleet file, then encrypt
-what cannot be removed.
+The [secret store](../security-reference.md#the-secret-store) encrypts the network's secrets in `secrets.age`.
+With a control node, bare install media carry a key of their own. At first contact the machine agent
+uses it to get the machine's key and can then fetch its bundles. [A new machine](engine.md#a-new-machine)
+describes the checks. **Offline media carry the role's secrets.** Keep them safe.
+
+The rest of this section records the November 2026 design, including the proposed join token.
 
 **What install media carry.** Install media with a join token, an ISO or a
 script, hold only:

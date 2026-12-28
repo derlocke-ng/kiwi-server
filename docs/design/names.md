@@ -1,12 +1,8 @@
 # Names are asked, not copied (design, 8 December 2026)
 
-Step 3 of [engine.md](engine.md). Today every machine carries a copy of every name of the
-network, so one changed name or address means new pieces for nearly every machine. After this
-step the names are one file, the **zone**: the network's DNS records, made on the control node
-and fetched only by the machines that answer for names, the masters and each site's gateway.
-Every other machine asks them. The owner's answers of 8 December 2026 are worked in; it waits for his
-word. Built so far: the control node makes the zone (`lib/kiwiserver/zone.py`, which describes
-its format) and offers it to every machine with a stack; their agents take it and keep it. Since
+Step 3 of [engine.md](engine.md). The control node makes the **zone**, one file of DNS records
+(`lib/kiwiserver/zone.py`). Every machine with a stack fetches it. Masters with DNS and gateway nodes
+with DNS answer from it. Since
 18 December (backlog 4) the servers have moved: once a server's agent says it holds a zone, its
 render leaves the records out of its Pi-hole's names files and sets `STACK_NAMES_VIEW`, and
 kiwi-stack writes its view (at the apply, before the files, and at every report of the agent). The
@@ -14,7 +10,7 @@ other machines move the same way: once a machine's agent holds a zone, its rende
 `STACK_NAMES_ASK`, kiwi-stack sets systemd-resolved up with it, and its hosts block keeps only
 the control node's names and its own.
 
-## Why it is copied today
+## Before the zone
 
 - Every machine with a stack has every name in its `/etc/hosts` (kiwi-stack's `ks_stack_hosts`).
   The hosts file is read before DNS, so a stale copy there wins.

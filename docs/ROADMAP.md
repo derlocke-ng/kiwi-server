@@ -1,15 +1,12 @@
 # Roadmap and known issues
 
-This page says where kiwi-server stands and what comes next. Its first two
-sections are the current picture (20 November 2026, kiwi-server 2.279.0; what
-was built until 2.355.0 is marked with its release). The sections after them
-are the roadmap as it grew from 2.4.0 on: the problems that were found and how
-each one was fixed, and the items as they were raised. They
-stay for their history. Where one of them has been built since, a note in
-italics says so. [CHANGELOG.md](https://github.com/derlocke-ng/kiwi-server/blob/main/CHANGELOG.md) has every release.
-The words this page uses are explained in [the glossary](words.md).
+This page keeps the history of the roadmap from 2.4.0 on. The first two sections
+describe the network on 20 November 2026 (2.279.0), with later notes through 2.355.0.
+Some of the work listed as open has since shipped. See the [documentation](README.md)
+for what works today and the [changelog](https://github.com/derlocke-ng/kiwi-server/blob/main/CHANGELOG.md)
+for each release. The [glossary](words.md) explains the names.
 
-## Where it stands
+## Where it stood
 
 - **Machines install themselves.** Fedora CoreOS, uCore and Debian from
   unattended install media; Armbian boards adopted as they are (`adopt`) or
@@ -99,9 +96,9 @@ The words this page uses are explained in [the glossary](words.md).
   everything it holds in a WebDAV folder (1&1 SmartDrive, a Nextcloud) or an
   SFTP account (a storage box), names encrypted too.
 
-## Open, in order
+## Open at the time, in order
 
-This section sums up what is open. The designs and the order to build in are in
+The designs and the order proposed at the time are in
 [Many machines, and services that move](design/scale.md) and
 [The control page, Kiwi Server and Kiwi as server management](design/ui.md).
 
@@ -143,7 +140,7 @@ This section sums up what is open. The designs and the order to build in are in
    modules (the owner: not yet).
 
 *Taken off this list on 13 December 2026, built since and described under
-"Where it stands": netboot, DNS, DHCP and the default gateway twice, the
+"Where it stood": netboot, DNS, DHCP and the default gateway twice, the
 encrypted Armbian image, two masters in use, Kiwi Agent, and Kiwi's use of the
 control node's API.*
 

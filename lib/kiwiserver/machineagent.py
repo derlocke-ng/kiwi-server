@@ -5,7 +5,7 @@ sends its output over the network's own HTTPS, signed with a key of the machine'
 derives from the seed. The control node then knows a machine is up the moment it starts, and
 looks at it without a login.
 
-This is its first step: it reports. Taking orders and watching its neighbours come on top of it.
+The agent runs signed orders and fetches changes to its bundles, the network's names and its VPN peers.
 """
 import base64
 import hashlib

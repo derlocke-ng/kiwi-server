@@ -3450,19 +3450,17 @@ def make_app(control: Control):
     # pages a controller cannot draw (classic, a secret shown and typed back): null in its acts, so Kiwi leaves the row
     # out (Kiwi's session, 13 Dec 2026: a secret shown once is never a place)
     PAGE_ONLY = {"/controllers/recovery"}
-    # (media-file:NAME was one: since backlog 539 its act is the download itself, file_act's shape, which Kiwi takes)
-    PAGE_ONLY_DO = re.compile(r"(?!)")
 
     def no_way(do, got, act):
         """Is `do` a button the page has no way for (Kiwi Server's own: Render every machine, Make all media…)? Then a
         controller is not sent it. `got`: what `act` (page_act) made of it; one the role may not use (act.refused) is
         sent, with a null act."""
-        return got is None and do not in act.refused and do not in PAGE_ONLY and not PAGE_ONLY_DO.match(do)
+        return got is None and do not in act.refused and do not in PAGE_ONLY
 
     def sent_act(do, way):
         """A button's act as a controller is sent it (a place's `acts`, a settings field's `buttons`): `way(do)`, null
         for one only the page draws."""
-        return None if do in PAGE_ONLY or PAGE_ONLY_DO.match(do) else way(do)
+        return None if do in PAGE_ONLY else way(do)
 
     def kw_once(kw):
         """What a page shows once, from what it was given (an enrolment code, a controller invite, a device's
@@ -10297,13 +10295,6 @@ def make_app(control: Control):
         if kw.get("invite") or kw.get("cert"):
             resp.headers["Cache-Control"] = "no-store"
         return resp
-
-    def shared_overview(request, m, net):
-        """A machine's hero and Overview from kiwiserver.ui; what the page keeps of its own (its Details with the role
-        script, Rebuild and Remove; its setup steps) goes into the slots."""
-        place = uimod.machine_place(net, m["name"])
-        x = next(y for y in net["machines"] if y["name"] == m["name"])
-        return place, x
 
     @app.post("/api/controllers/password")
     async def api_password_mode(request: Request):

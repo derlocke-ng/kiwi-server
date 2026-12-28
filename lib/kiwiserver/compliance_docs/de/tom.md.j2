@@ -118,8 +118,9 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 - **Die Kontrollseite** auf {{ f.control.machine }} antwortet nur im VPN{{ " und in einem weiteren Netz aus ihren Einstellungen" if f.control.more }}.
   Eine Anmeldung gilt höchstens {{ f.control.hours }} Stunden und endet nach {{ f.control.idle }} Minuten ohne Nutzung; das
   Passwort hat mindestens {{ f.control.min_password }} Zeichen. Was dort getan wird, steht mit der Zeit in ihrem Audit-Log.
-- **Lücke:** die Kontrollseite hat ein Passwort für alle, die das Netzwerk verwalten, ohne
-  zweiten Faktor, und ihr Audit-Log kann ändern, wer diese Maschine betreibt.
+- **Prüfen**, ob die Admins eigene Konten mit zweitem Faktor nutzen oder das Netzwerkpasswort teilen.
+  Ein gemeinsames Passwort allein bietet keinen zweiten Faktor. Wer die Maschine betreibt, kann das Audit-Log ändern.
+  Die signierte Kette der Einträge auf Änderungen prüfen.
 {% endif %}
 {% if f.netcopy.store %}
 - **Computer, die das Netzwerk verwalten,** öffnen seinen Geheimnisspeicher jeder mit einem
@@ -231,24 +232,23 @@ sich mit einer neuen Version von kiwi-server, die die Maschinen von selbst über
 |---|---|---|---|
 {% for l in f.logs %}
 {% if l.kind == "journal" %}
-| Das Systemjournal (journald) | jeder Maschine | Dienste, Anmeldungen, Fehler | wie journald es nach Größe begrenzt; kiwi-server setzt keine Grenze |
+| Das Systemjournal (journald) | jeder Maschine | Dienste, Anmeldungen, Fehler | `privacy.logs_days` und die Größenbegrenzung von journald |
 {% elif l.kind == "pihole" %}
-| Das Abfrageprotokoll von Pi-hole | {{ l.machines|names("und") }} | die Namen, die jedes Gerät abfragt, mit seiner Adresse | 91 Tage (Vorgabe von Pi-hole) |
+| Das Abfrageprotokoll von Pi-hole | {{ l.machines|names("und") }} | die Namen, die jedes Gerät abfragt, mit seiner Adresse | `privacy.dns_days` oder die eigene Einstellung der DNS-App |
 {% elif l.kind == "nginx" %}
-| Das Zugriffsprotokoll von nginx | {{ l.machines|names("und") }} | die Anfragen an die Webseiten, mit Adressen | nach Größe rotiert, nicht nach Tagen |
+| Das Zugriffsprotokoll von nginx | {{ l.machines|names("und") }} | die Anfragen an die Webseiten, mit Adressen | `privacy.logs_days` oder die eigene Einstellung des Reverse-Proxys |
 {% elif l.kind == "fail2ban" %}
-| fail2ban | {{ l.machines|names("und") }} | gesperrte Adressen | wie fail2ban sie aufbewahrt |
+| fail2ban | {{ l.machines|names("und") }} | gesperrte Adressen | `privacy.logs_days` oder die eigene Einstellung von fail2ban. Lange Sperren können länger gespeichert bleiben. |
 {% elif l.kind == "nextcloud" %}
 | Die Aktivitätsliste von Nextcloud | {{ l.machines|names("und") }} | was jeder Benutzer mit welcher Datei getan hat | 365 Tage (Vorgabe von Nextcloud) |
 {% elif l.kind == "xmpp" %}
 | Der Nachrichtenverlauf von Jabber | {{ l.machines|names("und") }} | Nachrichten, für neue Geräte | wie seine Einstellungen sagen |
 {% elif l.kind == "audit" %}
-| Das Audit-Log der Kontrollseite | {{ l.machines|names("und") }} | wer was auf der Seite getan hat, wann | bis jemand es löscht |
+| Das Audit-Log der Kontrollseite | {{ l.machines|names("und") }} | wer was auf der Seite getan hat, wann | `privacy.audit_days` (ohne Angabe unbegrenzt) |
 {% endif %}
 {% endfor %}
 
-**Lücke:** kiwi-server setzt für diese Protokolle noch keine eigene Aufbewahrungsdauer. Wie
-lange jedes aufbewahrt wird: {{ w.OPEN }}
+Netzwerkeinstellungen und die Einstellungen jeder Maschine prüfen. Die Aufbewahrungsdauer je Protokoll hier eintragen. {{ w.OPEN }}
 
 ## 10. Organisatorische Maßnahmen
 

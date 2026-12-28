@@ -25,7 +25,6 @@ import os
 import re
 import secrets as pysecrets
 import shutil
-import signal
 import subprocess
 import tarfile
 import tempfile
@@ -7625,17 +7624,27 @@ class Control:
 
     OPEN_MOST = 285         # seconds of one look into a backup (the proxy waits five minutes)
 
-    def open_backup(self, host, ask, stop=None):
-        """What a machine's backups hold, read on its backup servers (openbackup.py): the answer to `ask` ({what: open|ls, source,
-        app, id, root, path, sort, cursor}); openbackup.Refused with its words and status. `stop`: an Event; set, the look ends
-        (who asked is gone), and with it the command, its SSH connection and restic there."""
+    def _opens(self, host, errors):
+        """`kiwi-server backups … --open`, which waits for its question, in a process group of its own (its ssh too)."""
         from . import openbackup
         if self.locked():
             raise openbackup.Refused(423, "The secret store is closed: log in.")
         if not HOST.match(host or "") or host not in {h.get("name") for h in (self.fleet_info() or {}).get("hosts") or []}:
             raise openbackup.Refused(404, "No such machine.")
-        p = subprocess.Popen(list(self.kiwi) + ["backups", self.fleet_path, host, "--open", "--porcelain"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, cwd=self.fleet_dir, env=self._env(), start_new_session=True)
+        return subprocess.Popen(list(self.kiwi) + ["backups", self.fleet_path, host, "--open", "--porcelain"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=errors, cwd=self.fleet_dir, env=self._env(), start_new_session=True)
+
+    def download_backup(self, host, ask, stop=None):
+        """Files out of a backup: an openbackup.Download, whose bytes are read as they come. `ask` and `stop` as open_backup's."""
+        from . import openbackup
+        return openbackup.Download(self._opens(host, subprocess.DEVNULL), ask, host, self.OPEN_MOST, stop)
+
+    def open_backup(self, host, ask, stop=None):
+        """What a machine's backups hold, read on its backup servers (openbackup.py): the answer to `ask` ({what: open|ls, source,
+        app, id, root, path, sort, cursor}); openbackup.Refused with its words and status. `stop`: an Event; set, the look ends
+        (who asked is gone), and with it the command, its SSH connection and restic there."""
+        from . import openbackup
+        p = self._opens(host, subprocess.PIPE)
         until, data = time.monotonic() + self.OPEN_MOST, json.dumps(ask).encode()
         try:
             while True:
@@ -7647,15 +7656,7 @@ class Control:
                     if time.monotonic() > until or (stop is not None and stop.is_set()):
                         raise openbackup.Refused(504, "The backup server did not answer in time.") from None
         finally:
-            if p.poll() is None:
-                with contextlib.suppress(OSError):
-                    os.killpg(p.pid, signal.SIGTERM)       # (its ssh too: a process group of its own)
-                try:
-                    p.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    with contextlib.suppress(OSError):
-                        os.killpg(p.pid, signal.SIGKILL)
-                    p.communicate()
+            openbackup.end(p)
         try:
             said = json.loads(out)
             if "answer" in said:

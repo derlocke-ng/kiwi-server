@@ -2372,6 +2372,7 @@ def backup_files_place(name, got, titles=None, error=""):
     rest = [(x, to(path=path[:i + 1])) for i, x in enumerate(path) if i >= top]
     crumbs += rest
     rows, month = [], None
+    here = {k: v for k, v in base.items() if k != "sort"}         # (the folder: ticks count for it, whatever its order and page)
     if people and not path and not got["begin"]:          # the shared folders stand beside the people
         shared = [(r["label"], to(root=r["root"], path=[])) for r in b["roots"] if r["label"]]
     else:
@@ -2381,12 +2382,16 @@ def backup_files_place(name, got, titles=None, error=""):
         if when and when != month:
             month = when
             rows.append({"month": "%s · %s" % (month_words(month), util.count(got["months"][month], "file"))})
+        # (what a tick and the arrow take: the entry by its name; a shared folder, which has a place of its own, by its number)
         inside = path + [e["name"]] + (["files"] if people and not path else [])
         folder = e["type"] == "dir"
         rows.append({"icon": "folder" if folder else "link" if e["type"] == "link" else KIND_OF.get(e["name"].rsplit(".", 1)[-1].lower(), "doc"),
                      "name": e["name"], "changed": backup_day(e["mtime"], clock=not folder) if e["mtime"] else "",
-                     "size": size_short(e["size"]) if e["type"] == "file" else "", "q": to(path=inside) if folder and e["opens"] else None})
-    rows += [{"icon": "folder", "name": said, "changed": "", "size": "Shared folder", "q": q} for said, q in shared]
+                     "size": size_short(e["size"]) if e["type"] == "file" else "", "q": to(path=inside) if folder and e["opens"] else None,
+                     "pick": e["name"] if e["download"] else None, "bytes": e["size"] if e["type"] == "file" else None,
+                     "get": dict(here, names=[e["name"]], **{"as": e["download"]}) if e["download"] else None})
+    rows += [{"icon": "folder", "name": said, "changed": "", "size": "Shared folder", "q": q, "pick": q["root"], "bytes": None,
+              "get": dict(here, names=[q["root"]], **{"as": "zip"})} for said, q in shared]
     n, years = got["count"], got["years"]
     first = next((e["month"][:4] for e in got["entries"] if e.get("month")), "") if got["begin"] else years[0][0] if years else ""
     jump = [{"label": y, "q": to(cursor=c), "on": y == first} for y, c in years[:5]]
@@ -2398,7 +2403,7 @@ def backup_files_place(name, got, titles=None, error=""):
         """The same folder in another backup; from the top where that one does not have the shared folder."""
         at = next((r["root"] for r in x["roots"] if r["label"] == label.get(got["root"])), None)
         return to(source=x["source"], id=x["id"], root=at, path=path if at is not None else [])
-    part = {"kind": "files", "do": "backup-ls:%s" % name,
+    part = {"kind": "files", "do": "backup-ls:%s" % name, "get": "backup-get:%s" % name, "here": here,
             "day": backup_day(b["time"]),
             "days": [{"label": backup_day(x["time"]), "sub": "On %s" % x["source"] if many else "",
                       "q": then(x), "on": (x["id"], x["source"]) == (b["id"], b["source"])} for x in got["backups"]],

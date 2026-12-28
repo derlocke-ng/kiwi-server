@@ -6,24 +6,42 @@ restic runs on the backup server (kiwi/backup-open.sh of the module backup-serve
 password go on standard input, never into a command. Every question is checked here against the network's data and against what
 restic says is in the backup: which server, which backup, which folder. A name out of a backup is data, whatever it says.
 
-Which files of an app a person may open is said in APPS, app by app: the others hold passwords and keys beside the files."""
+Which files of an app a person may open is said in APPS, app by app: the others hold passwords and keys beside the files.
+
+A download (`download`) is a stream from restic to the browser: one file as it is, several or a folder as one ZIP that is made here
+(zipstream.py) out of what restic says of each. restic reads one path a run, and each run takes most of a second, or two on a
+small board: so many files of one folder come in one run over the whole folder where what is left out of it is little (`plan`)."""
 import concurrent.futures
 import contextlib
+import datetime
 import hashlib
+import itertools
 import json
+import os
 import re
+import select
 import shlex
+import signal
+import subprocess
+import threading
+import time
 
-from . import backup, cli, remote, roles as rolesmod, util
+from . import backup, cli, remote, roles as rolesmod, util, zipstream
 from .util import KiwiError
 
 ROWS = 200                      # entries an answer
 ENTRIES = 100000                # read of one folder: a larger one is refused
-ASKED_MOST = 64 << 10           # bytes of a question
+ASKED_MOST = 256 << 10          # bytes of a question
+TICKS = 500                     # files and folders of one download, named one by one
+NAMES_MOST = 32 << 20           # bytes of the names in one ZIP
+PATHS_MOST = 512 << 10          # ...and of the paths asked of the backup server at once (the script takes twice that)
+FEW = 5                         # so many come one by one, whatever else is in their folder
+SKIP = 60 << 20                 # bytes read for nothing that take as long as a run of restic (measured: 0.65 s, 230 MB/s; a disk is slower)
+SKIP_MOST = 4 << 30             # ...in one download: the browser hears nothing meanwhile
 LINE_MOST = 1 << 20             # of one record of restic's
 LIST_MOST = 32 << 20            # of its list of backups
 PATH_MOST = 4096                # of a path in a backup (the script takes no more)
-SECONDS = {"snapshots": 100, "ls": 175}         # an answer may take: both come before control.OPEN_MOST, so that a server that
+SECONDS = {"snapshots": 100, "ls": 175, "tree": 175}    # an answer may take: both come before control.OPEN_MOST, so that a server that
                                 # hangs is said beside the good answer of another
 KINDS = ("frozen", "bulk")      # the two parts of a run (the backup app's tags)
 SORTS = ("changed", "name")
@@ -82,6 +100,13 @@ def allowed(whose, path):
     return whose == "all"
 
 
+def whole(whose, path):
+    """May everything below this folder be taken as it is? Not where keys lie beside a person's files."""
+    if whose == "people":
+        return allowed(whose, path) and len(path) > (2 if path[1:2] == ["files_trashbin"] else 1)
+    return whose == "all"
+
+
 def shown(whose, path, entry):
     """Is this entry of an allowed folder one to list?"""
     if whose == "people" and (len(path) < 2 or path[1:] == ["files_trashbin"]):
@@ -89,27 +114,37 @@ def shown(whose, path, entry):
     return True
 
 
+def pick_ok(name):
+    """May this name be asked for in a download? As name_ok, and with : and \\ in it (pictures named after a time have them):
+    restic gets it as it is, and in the ZIP and in the file's name it is cleaned."""
+    return isinstance(name, str) and name_ok(re.sub(r"[\\:]", "_", name))
+
+
 # ---- the question ------------------------------------------------------------------------------------------------------
 
 def question(data):
-    """What was asked, checked: {what, source, app, id, root, path, sort, cursor}; Refused for anything else."""
+    """What was asked, checked: {what, source, app, id, root, path, sort, cursor}, for a download names and as; Refused for
+    anything else. names: what is wanted of the folder `path`, by name, or a shared folder by its number; none: the folder itself."""
     if len(data) > ASKED_MOST:
         raise Refused(400, "The question is too long.")
     try:
         q = json.loads(data.decode("utf-8"))
     except (ValueError, RecursionError):
         raise Refused(400, "The question is no JSON.") from None
-    if not isinstance(q, dict) or set(q) - {"what", "source", "app", "id", "root", "path", "sort", "cursor"}:
+    if not isinstance(q, dict) or set(q) - ({"what", "source", "app", "id", "root", "path", "sort", "cursor"} | (
+            {"names", "as"} if q.get("what") == "download" else set())):
         raise Refused(400, "The question has fields nobody knows.")
-    q = dict({"source": "", "app": "", "id": "", "root": None, "path": [], "sort": "changed", "cursor": ""},
+    q = dict({"source": "", "app": "", "id": "", "root": None, "path": [], "sort": "changed", "cursor": "", "names": [], "as": ""},
              **{k: v for k, v in q.items() if v is not None})
-    if q.get("what") not in ("open", "ls") or not all(isinstance(q[k], str) for k in ("source", "app", "id", "sort", "cursor")):
+    if q.get("what") not in ("open", "ls", "download") or not all(isinstance(q[k], str) for k in ("source", "app", "id", "sort", "cursor", "as")):
         raise Refused(400, "The question has a field of the wrong kind.")
     if q["source"] and not NAME.fullmatch(q["source"]):
         raise Refused(400, "Not a backup server's name.")
     if q["id"] and not ID.fullmatch(q["id"]):
         raise Refused(400, "Not a backup's full ID.")
-    if q["what"] == "ls" and (q["app"] not in APPS or bool(q["source"]) != bool(q["id"])):
+    if q["what"] == "download" and not (q["id"] and q["root"] is not None):
+        raise Refused(400, "A download names its backup and its folder.")
+    if q["what"] != "open" and (q["app"] not in APPS or bool(q["source"]) != bool(q["id"])):
         raise Refused(400, "Its files cannot be opened here." if q["app"] not in APPS else "A backup is named by its server and its ID.")
     if q["what"] == "ls" and not q["id"] and (q["root"] is not None or q["path"] or q["cursor"]):
         raise Refused(400, "A folder is named with its backup.")
@@ -117,6 +152,12 @@ def question(data):
         raise Refused(400, "The question has a field of the wrong kind.")
     if not isinstance(q["path"], list) or not all(name_ok(x) for x in q["path"]) or len("/".join(q["path"]).encode()) > PATH_MOST:
         raise Refused(400, "Not a folder's path.")
+    if not isinstance(q["names"], list) or q["as"] not in ("", "file", "zip"):
+        raise Refused(400, "The question has a field of the wrong kind.")
+    if len(q["names"]) > TICKS:
+        raise Refused(413, "At most %d files and folders in one download. Download the whole folder instead." % TICKS)
+    if not all(type(x) is int and 0 <= x < 1000 or pick_ok(x) for x in q["names"]) or len({repr(x) for x in q["names"]}) != len(q["names"]):
+        raise Refused(400, "One of the names cannot be asked for.")
     return q
 
 
@@ -145,7 +186,7 @@ def begin(host, q):
 ENDS = {10: (404, "{on} holds no backups of {of}."), 11: (409, "The backups on {on} are being pruned. Try again in some minutes."),
         12: (502, "The password of {of}'s backups on {on} is another one than the network's."),
         66: (503, "The backup disk of {on} is not mounted."), 67: (503, "{on} does not have restic yet. Apply {on}, then try again."),
-        75: (429, "{on} is reading another backup. Try again in a moment."),
+        75: (429, "{on} is reading another backup. Try again when that is done."),
         124: (504, "{on} did not answer in time."), 125: (503, "{on} could not start restic."),
         127: (503, "{on} cannot open backups yet. Apply {on}, then try again.")}
 
@@ -180,8 +221,9 @@ class Source:
             raise Refused(503, "The password of %s's backups is not here." % self.host.name)
         data = "%s\0%s\0%s\0%s\n" % (self.host.hostname, ident, path, self.password)
         self.tgt = self.tgt or remote.reach(self.server)
-        most = SECONDS[mode]
-        return remote.Pieces(self.tgt, "exec bash %s %s" % (shlex.quote(self.script), mode), data.encode("utf-8"), first=most, quiet=most, total=most)
+        most = SECONDS.get(mode)            # (a download: Pieces' own limits)
+        return remote.Pieces(self.tgt, "exec bash %s %s" % (shlex.quote(self.script), mode), data.encode("utf-8"),
+                             **({"first": most, "quiet": most, "total": most} if most else {}))
 
     def backups(self):
         """Its finished backups of the machine, newest first: [{id, time, app, kind, paths, size}]. One that is not as the backup
@@ -217,13 +259,11 @@ class Source:
                          "paths": [str(p) for p in s.get("paths") or []], "size": size if type(size) is int and size >= 0 else None})
         return sorted(rows, key=lambda r: r["at"], reverse=True)
 
-    def folder(self, ident, top):
-        """What is right in a folder of a backup, record by record as restic says it: {name, type, size, mtime}. Refused (404)
-        where there is no such folder: restic goes through folders only, so its record of the folder itself says that every
-        step to it is one, and none a link."""
-        there, head = False, False
+    def nodes(self, mode, ident, path):
+        """restic's records of what is in a backup, one by one: (path, name, {name, type, size, mtime})."""
+        head = False
         try:
-            with self.pieces("ls", ident, top) as out:
+            with self.pieces(mode, ident, path) as out:
                 for line in lines(out):
                     try:
                         r = json.loads(line.decode("utf-8", "replace"))
@@ -234,21 +274,54 @@ class Source:
                         if r.get("id") != ident:
                             raise Refused(502, "The answer of %s is about another backup." % self.server.name)
                         head = True
-                    elif what == "node" and head:
-                        path, name = r.get("path"), r.get("name")
-                        if path == top:
-                            there = r.get("type") == "dir"
-                        elif there and isinstance(name, str) and path == "%s/%s" % (top.rstrip("/"), name):
-                            size = r.get("size")
-                            yield {"name": name, "type": {"dir": "dir", "file": "file", "symlink": "link"}.get(r.get("type"), "other"),
-                                   "size": size if type(size) is int and size >= 0 else 0 if r.get("type") == "file" else None,
-                                   "mtime": str(r.get("mtime") or "")[:40]}
+                    elif what == "node" and head and isinstance(r.get("path"), str) and isinstance(r.get("name"), str):
+                        size = r.get("size")
+                        yield r["path"], r["name"], {
+                            "name": r["name"], "type": {"dir": "dir", "file": "file", "symlink": "link"}.get(r.get("type"), "other"),
+                            "size": size if type(size) is int and size >= 0 else 0 if r.get("type") == "file" else None,
+                            "mtime": str(r.get("mtime") or "")[:40]}
         except Refused:
             raise
         except KiwiError as e:
             raise why(e, self.server, self.host) from None
+
+    def folder(self, ident, top):
+        """What is right in a folder of a backup, record by record as restic says it: {name, type, size, mtime}. Refused (404)
+        where there is no such folder: restic goes through folders only, so its record of the folder itself says that every
+        step to it is one, and none a link."""
+        there = False
+        with contextlib.closing(self.nodes("ls", ident, top)) as nodes:
+            for path, name, e in nodes:
+                if path == top:
+                    there = e["type"] == "dir"
+                elif there and path == "%s/%s" % (top.rstrip("/"), name):
+                    yield e
         if not there:
             raise Refused(404, "This folder is not in this backup.")
+
+    def tree(self, ident, paths):
+        """What is at these paths of a backup, down to the last file: {path: [(its steps from there on, entry)]}, the first of each
+        the file or folder itself. Refused where one is not there, or where it is too much for one ZIP. In the order restic
+        goes through a folder in, which is the one it writes a tar of it in."""
+        found, at, read, size, asked = {}, None, 0, 0, set(paths)
+        with contextlib.closing(self.nodes("tree", ident, "".join(p + "\0" for p in paths))) as nodes:
+            for path, name, e in nodes:
+                read, size = read + 1, size + len(path)
+                if read > ENTRIES + len(paths) or size > 8 * NAMES_MOST:
+                    raise Refused(413, "More than %s files and folders: too many for one ZIP. Take a smaller folder." % format(ENTRIES, ","))
+                if path in asked:
+                    at = path
+                    found[at] = [((), e)]
+                    continue
+                if at is None or not path.startswith(at + "/"):
+                    continue                # (the way to it)
+                steps = tuple(path[len(at) + 1:].split("/"))
+                if not all(x and x not in (".", "..") for x in steps) or steps[-1] != name:
+                    raise Refused(502, "The answer of %s could not be read." % self.server.name)
+                found[at].append((steps, e))
+        if set(found) != asked:
+            raise Refused(404, "What was chosen is not in this backup.")
+        return found
 
 
 def lines(pieces):
@@ -375,7 +448,7 @@ def answer_ls(host, found, missed, q):
     if at and at >= len(rows):
         raise Refused(400, "This page belongs to another folder.")
     page = [{"name": e["name"], "type": e["type"], "size": e["size"], "mtime": e["mtime"] or None, "month": e.get("month") or None,
-             "opens": e["type"] == "dir" and name_ok(e["name"]), "download": None} for e in rows[at:at + ROWS]]
+             "opens": e["type"] == "dir" and name_ok(e["name"]), "download": taken(root["whose"], q["path"], e)} for e in rows[at:at + ROWS]]
     return {"backup": listed(host, source, row), "root": q["root"], "path": q["path"], "sort": q["sort"], "whose": root["whose"],
             "entries": page, "begin": at, "count": {"folders": len(folders), "files": len(files), "size": sum(e["size"] or 0 for e in files)},
             "months": {k: v for k, v in months.items() if k}, "years": [[y, cursor(host, q, i) if n else ""] for n, (y, i) in enumerate(years)],
@@ -383,6 +456,334 @@ def answer_ls(host, found, missed, q):
             "next": cursor(host, q, at + ROWS) if len(rows) > at + ROWS else None,
             "backups": [listed(host, s, r) for _at, s, r in every[:ROWS]], "missed": missed}
 
+
+# ---- a download --------------------------------------------------------------------------------------------------------
+
+def steps_of(whose, path, name):
+    """The steps to an entry of a folder as it is taken: a person's folder is their files, as it opens."""
+    return path + [name] + (["files"] if whose == "people" and not path else [])
+
+
+def taken(whose, path, e):
+    """How an entry of a listing can be downloaded: "file", "zip" or None."""
+    if not pick_ok(e["name"]) or e["type"] not in ("file", "dir") or not whole(whose, steps_of(whose, path, e["name"])):
+        return None
+    return "file" if e["type"] == "file" else "zip"
+
+
+class Chosen:
+    """What a download has in it: [(its name for a person, its path in the backup)], the folder they are all in, when that may be
+    read as a whole, and a name for the ZIP."""
+
+    def __init__(self, host, row, q):
+        mine = roots(host, row)
+        root = next((r for r in mine if r["root"] == q["root"]), None)
+        if root is None or not allowed(root["whose"], q["path"]):
+            raise Refused(403, "This folder cannot be opened here.")
+        whose, path = root["whose"], q["path"]
+        self.items = []
+        for name in q["names"]:
+            if isinstance(name, int):       # a shared folder, which stands beside the people
+                other = next((r for r in mine if r["root"] == name and r["whose"] == "all"), None) if whose == "people" and not path else None
+                if other is None:
+                    raise Refused(403, "This folder cannot be opened here.")
+                self.items.append((other["label"] or "Files", other["path"]))
+            else:
+                steps = steps_of(whose, path, name)
+                if not whole(whose, steps):
+                    raise Refused(403, "This cannot be downloaded here.")
+                self.items.append((name, "/".join([root["path"]] + steps)))
+        self.folder = "/".join([root["path"]] + path) if whole(whose, path) else ""
+        # (a person's folder is their files: named after them)
+        label = path[0] if whose == "people" and path[1:] == ["files"] else path[-1] if path else root["label"]
+        if not self.items:
+            if not self.folder:
+                raise Refused(403, "This cannot be downloaded here.")
+            self.items = [(label or "Files", self.folder)]
+        self.label = self.items[0][0] if len(self.items) == 1 else label or "Files"
+        size = [len(p.encode()) for _n, p in self.items]
+        if max(size) > PATH_MOST or sum(size) > PATHS_MOST:
+            raise Refused(413, "Too many long names for one download. Download the whole folder instead.")
+        paths = sorted(p + "/" for _n, p in self.items)
+        if any(b.startswith(a) for a, b in zip(paths, paths[1:])):
+            raise Refused(400, "One of the chosen folders lies in another one.")
+
+
+def plan(source, ident, chosen):
+    """How the chosen files come out of the backup: (paths for the script's `data`, each with f or d before it; and for each
+    of them its files in the order they come, as (its name for a person, its steps, entry, wanted))."""
+    paths, label = [p for _n, p in chosen.items], {p: n for n, p in chosen.items}
+    top = chosen.folder
+    if len(paths) > FEW and top and all(p.rpartition("/")[0] == top for p in paths):
+        try:
+            every = source.tree(ident, [top])[top]
+        except Refused as e:
+            if e.status != 413:
+                raise
+            every = []                      # (too many beside them: one by one)
+        mine = {p[len(top) + 1:] for p in paths}
+        there = {steps[0] for steps, _e in every if len(steps) == 1}
+        if every and not mine <= there:
+            raise Refused(404, "What was chosen is not in this backup.")
+        rest = sum(e["size"] or 0 for steps, e in every if steps and steps[0] not in mine)
+        if every and rest <= min(SKIP * (len(paths) - 1), SKIP_MOST):
+            return [("d" + top, [(steps[0], steps[1:], e, steps[0] in mine) for steps, e in every if steps])]
+    found = source.tree(ident, paths)
+    if not all(rows[0][1]["type"] in ("dir", "file") for rows in found.values()):
+        raise Refused(400, "A link is no file to download.")
+    return [(("d" if rows[0][1]["type"] == "dir" else "f") + p, [(label[p], steps, e, True) for steps, e in rows]) for p, rows in found.items()]
+
+
+def local(mtime):
+    """(seconds since 1970, how far the network's clock was ahead then) of restic's time, or (None, 0)."""
+    try:
+        t = backup.taken({"time": mtime})
+        return t.timestamp(), int((t.astimezone(util.zone()).utcoffset() or datetime.timedelta(0)).total_seconds())
+    except (ValueError, OverflowError, OSError):
+        return None, 0
+
+
+LEFT = "Not in this ZIP.txt"
+
+
+def packed(runs, single):
+    """The entries of the ZIP, and for each run its files as they come: ([Entry], [[(name in the tar, size, Entry or None)]]). A name is
+    cleaned (zipstream.Names). What is neither file nor folder (a link) has nothing to pack: it is named in a text beside the files."""
+    names, entries, coming, left, bytes_ = zipstream.Names(), [], [], [], 0
+    for _path, rows in runs:
+        files, into = [], {}                # (into: a folder's steps in the backup -> its name in the ZIP)
+        for label, steps, e, wanted in rows:
+            entry, key = None, (label,) + steps
+            if wanted:
+                # one folder alone: its content is at the top. One of several has a folder of its own
+                if single and not steps and e["type"] == "dir":
+                    into[key] = ""
+                elif e["type"] in ("dir", "file"):
+                    folder = into.get(key[:-1], "") if steps else ""
+                    if steps and key[:-1] not in into:
+                        raise Refused(502, "The answer of the backup server could not be read.")
+                    at, ahead = local(e["mtime"])
+                    said = names.free(folder, key[-1], "/" if e["type"] == "dir" else "")
+                    entry = zipstream.Entry(said, e["size"] if e["type"] == "file" else 0, at, ahead)
+                    bytes_ += len(said)
+                    if e["type"] == "dir":
+                        into[key] = said
+                    entries.append(entry)
+                    if len(entries) > ENTRIES or bytes_ > NAMES_MOST:
+                        raise Refused(413, "More than %s files and folders: too many for one ZIP. Take a smaller folder." % format(ENTRIES, ","))
+                else:
+                    left.append("/".join(steps if single else key))
+            if e["type"] == "file":
+                files.append((e["name"], e["size"], entry))
+        coming.append(files)
+    if left:
+        text = "These are links or devices in the backup, not files:\n\n" + "".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", "_", x) + "\n" for x in left)
+        text = text.encode("utf-8", "replace")
+        entries.append(zipstream.Entry(names.free("", LEFT), len(text)))
+        coming.append([(None, text, entries[-1])])
+    return entries, coming
+
+
+class Broken(Exception):
+    """What came is not what restic said would come."""
+
+
+END = b"\nkiwi-part-end\n"             # after each path that restic read to its end (backup-open.sh)
+
+
+class Reader:
+    """The bytes of an answer, as many as asked for."""
+
+    def __init__(self, pieces):
+        self.it, self.have = iter(pieces), memoryview(b"")
+
+    def some(self, most):
+        if not self.have:
+            self.have = memoryview(next(self.it, b""))
+            if not self.have:
+                raise Broken("too short")
+        got, self.have = self.have[:most], self.have[most:]
+        return got
+
+    def exactly(self, n):
+        out = b""
+        while len(out) < n:
+            out += self.some(n - len(out))
+        return out
+
+    def body(self, n):
+        while n:
+            got = self.some(n)
+            n -= len(got)
+            yield got
+
+    def ended(self):
+        """This path was read to its end, says the script."""
+        if self.exactly(len(END)) != END:
+            raise Broken("no end")
+
+    def over(self):
+        """Nothing more comes, and restic, the script and ssh ended well (Pieces raises otherwise)."""
+        if self.have or next(self.it, None) is not None:
+            raise Broken("too long")
+
+
+def tar_member(r):
+    """The next member of a tar as restic writes it (Go's archive/tar: ustar, with a pax record where that is too small):
+    (is it a file, its last step's name, its size), or None at the end. What follows its header is the caller's to read."""
+    more = {}
+    while True:
+        h = r.exactly(512)
+        if not any(h):
+            if any(r.exactly(512)):
+                raise Broken("a tar with a hole")
+            return None
+        if h[257:262] != b"ustar" or h[124] & 0x80:
+            raise Broken("no tar")
+        try:
+            size = int(h[124:136].strip(b"\0 ") or b"0", 8)
+        except ValueError:
+            raise Broken("no tar") from None
+        kind = h[156:157]
+        if kind == b"x":
+            if size > 4 << 20:
+                raise Broken("a header too large")
+            text, more = r.exactly(size), {}
+            r.exactly(-size % 512)
+            while text:
+                n, _sp, _rest = text.partition(b" ")
+                if not n.isdigit() or not len(n) + 1 < int(n) <= len(text):
+                    raise Broken("no pax record")
+                k, _eq, v = text[len(n) + 1:int(n) - 1].partition(b"=")
+                more[k], text = v, text[int(n):]
+            continue
+        name = more.get(b"path") or h[:100].split(b"\0")[0]
+        if b"size" in more:
+            size = int(more[b"size"])
+        return kind in (b"0", b"\0"), name.rstrip(b"/").rpartition(b"/")[2].decode("utf-8", "replace"), size
+
+
+def same(a, b):
+    """The same name, said by restic as JSON and in a tar: bytes that are no UTF-8 are said in two ways."""
+    return a == b or re.sub("\ufffd+", "\ufffd", a) == re.sub("\ufffd+", "\ufffd", b)
+
+
+def bodies(r, runs, coming):
+    """body(entry) and done() for zipstream.write: the files as they come from the script, each checked against what restic
+    listed; what is not wanted is read and dropped. The ZIP gets the list at its end only after restic and ssh ended well."""
+    def files():
+        for (path, _rows), wanted in zip(runs, coming):
+            if path[0] == "f":
+                (_name, size, entry), = wanted
+                yield entry, size
+            else:
+                wanted = iter(wanted)
+                while True:
+                    m = tar_member(r)
+                    if m is None:
+                        break
+                    is_file, name, size = m
+                    if is_file:
+                        said, there, entry = next(wanted, (None, None, None))
+                        if said is None or size != there or not same(said, name):
+                            raise Broken("another file than listed")
+                        if entry is None:
+                            for _piece in r.body(size):
+                                pass
+                        else:
+                            yield entry, size
+                    elif size:
+                        raise Broken("a member with a size that is no file")
+                    r.exactly(-size % 512)
+                if next(wanted, None) is not None:
+                    raise Broken("a file is missing")
+            r.ended()
+        r.over()
+        for wanted in coming[len(runs):]:
+            for _name, text, entry in wanted:
+                yield entry, text
+    each = files()
+
+    def body(entry):
+        got, what = next(each, (None, None))
+        if got is not entry:
+            raise Broken("another file than listed")
+        if isinstance(what, bytes):
+            yield what
+        else:
+            yield from r.body(what)
+
+    def done():
+        if next(each, None) is not None:
+            raise Broken("a file too many")
+    return body, done
+
+
+def held(pieces):
+    """The pieces, the last one only once all of it ended well."""
+    last = None
+    for p in pieces:
+        if not len(p):
+            continue
+        if last is not None:
+            yield last
+        last = p
+    if last is not None:
+        yield last
+
+
+def download(host, found, q):
+    """({name, type, length}, its bytes piece by piece) of what was chosen. One file comes as it is, everything else as a ZIP."""
+    row = next(((s, r) for s, rows in found for r in rows if r["app"] == q["app"] and (s.server.name, r["id"]) == (q["source"], q["id"])), None)
+    if row is None:
+        raise Refused(404, "This backup is not there any more.")
+    source, row = row
+    chosen = Chosen(host, row, q)
+    runs = plan(source, row["id"], chosen)
+    file = len(chosen.items) == 1 and runs[0][0][0] == "f"
+    if q["as"] == "file" and not file:
+        raise Refused(400, "This is no single file.")
+    paths = "".join(p + "\0" for p, _rows in runs)
+    if file and q["as"] != "zip":
+        size = runs[0][1][0][2]["size"]
+
+        def one(r):
+            yield from r.body(size)
+            r.ended()
+            r.over()
+        head, make = {"name": file_name(chosen.label), "type": "application/octet-stream", "length": size}, one
+    else:
+        entries, coming = packed(runs, len(chosen.items) == 1 and not file)
+
+        def make(r):
+            yield from zipstream.write(entries, *bodies(r, runs, coming))
+        head = {"name": file_name(chosen.label, ".zip"), "type": "application/zip", "length": zipstream.length(entries)}
+
+    def pieces():
+        try:
+            with source.pieces("data", row["id"], paths) as out:
+                yield from held(make(Reader(out)))
+        except Refused:
+            raise
+        except (Broken, ValueError):
+            raise Refused(502, "The backup on %s could not be read." % source.server.name) from None
+        except KiwiError as e:
+            raise why(e, source.server, host) from None
+    return head, pieces()
+
+
+def file_name(name, end=""):
+    """A name out of a backup as the name of a file on the computer of who downloads it: no path, nothing hidden, nothing that Windows
+    keeps for itself, 150 bytes at most with its ending kept."""
+    name = re.sub(r'[*?"<>|]', "_", zipstream.clean(name)).strip(" ").lstrip(".").rstrip(". ") or "file"
+    stem, dot, ext = name.rpartition(".")
+    stem, ext = (stem, dot + ext) if stem and not end and len(ext) <= 16 else (name, "")
+    if re.fullmatch(r"(?i)con|prn|aux|nul|com[0-9]|lpt[0-9]", stem.partition(".")[0]):
+        stem = "_" + stem
+    return stem.encode()[:150 - len((ext + end).encode())].decode("utf-8", "ignore") + ext + end
+
+
+# ---- both --------------------------------------------------------------------------------------------------------------
 
 def answer(fleet, roles, ms, host, q):
     """The answer to a checked question."""
@@ -407,19 +808,116 @@ def answer(fleet, roles, ms, host, q):
                 raise got
             else:
                 missed.append({"source": s.server.name, "error": str(got)})
+    if q["what"] == "download":
+        return download(host, found, q)
     return (answer_open if q["what"] == "open" else answer_ls)(host, found, missed, q)
 
 
 def command(fleet, roles, ms, host, data, out):
-    """`backups --open`: one line of JSON, {"answer": …} or {"error": words, "status": the HTTP status}. No seed is made: a
-    password made up here would open nothing."""
+    """`backups --open`: one line of JSON, {"answer": …} or {"error": words, "status": the HTTP status}. After the line of a
+    download come its bytes, `length` of them: fewer where it broke off. No seed is made: a password made up here would open
+    nothing."""
     fleet.make_seed = False
+    pieces, first = None, b""
     try:
-        said = {"answer": answer(fleet, roles, ms, host, question(data))}
+        q = question(data)
+        said = {"answer": answer(fleet, roles, ms, host, q)}
+        if q["what"] == "download":
+            said["answer"], pieces = said["answer"]
+            first = next(pieces, b"")       # (what fails before its first byte is said in words)
     except Refused as e:
         said = {"error": str(e), "status": e.status}
     except KiwiError as e:
         util.warn("open a backup: %s" % e)
         said = {"error": "The backups of %s could not be opened." % host.name, "status": 503}
     out.write(json.dumps(said) + "\n")
-    return 0 if "answer" in said else 1
+    if "answer" not in said:
+        return 1
+    if pieces is not None:
+        out.flush()
+        try:
+            with contextlib.closing(pieces):
+                for piece in itertools.chain((first,), pieces):
+                    out.buffer.write(piece)
+            out.buffer.flush()
+        except KiwiError:
+            util.warn("open a backup: the download broke off")
+            return 1
+    return 0
+
+
+# ---- the control page's side of a download -----------------------------------------------------------------------------
+
+def end(p, reading=None):
+    """End a `backups --open` and what it started, and wait for it. `reading`: the lock of who reads from it: its pipe closes after
+    that (another file could get its number meanwhile)."""
+    if p.poll() is None:
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGTERM)
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+    with reading or contextlib.nullcontext():
+        for f in (p.stdin, p.stdout, p.stderr):
+            if f:
+                with contextlib.suppress(OSError, ValueError):
+                    f.close()
+
+
+class Download:
+    """A running `backups --open` that sends files: `name`, `type`, `length`, then read() until it gives b"". Fewer bytes than
+    `length`: it broke off. It ends with close(), or on its own where nobody reads for STALLS seconds: a browser that stopped
+    taking the bytes would hold restic, its lock and the only download of that backup server."""
+    STALLS = 600
+    SILENT = 300            # seconds without a byte from the backup server (it says so itself after 60)
+
+    def __init__(self, p, ask, host, most, stop=None):
+        self.p, self.used, self.shut = p, time.monotonic(), threading.Event()
+        self.reading = threading.Lock()
+        try:
+            with contextlib.suppress(BrokenPipeError):
+                p.stdin.write(json.dumps(ask).encode())
+                p.stdin.close()
+            said, until = b"", time.monotonic() + most
+            while not said.endswith(b"\n"):
+                if select.select([p.stdout], [], [], 0.5)[0]:
+                    got = os.read(p.stdout.fileno(), 1)         # (the line's end and no further: the files follow)
+                    if not got:
+                        break
+                    said += got
+                elif time.monotonic() > until or (stop is not None and stop.is_set()):
+                    raise Refused(504, "The backup server did not answer in time.")
+            try:
+                said = json.loads(said)
+                if "answer" not in said:
+                    raise Refused(int(said["status"]), str(said["error"]))
+                self.name, self.type, self.length = (said["answer"][k] for k in ("name", "type", "length"))
+            except (ValueError, KeyError, TypeError):
+                raise Refused(502, "The backups of %s could not be read." % host) from None
+        except BaseException:
+            self.close()
+            raise
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def _watch(self):
+        while not self.shut.wait(min(30, self.STALLS / 4)):
+            if time.monotonic() - self.used > self.STALLS:
+                self.close()
+
+    def read(self):
+        """The next bytes, at most 64 KiB; b"" at the end, or where it broke off."""
+        with self.reading:
+            self.used = time.monotonic()
+            try:
+                if self.shut.is_set() or not select.select([self.p.stdout], [], [], self.SILENT)[0]:
+                    return b""
+                return os.read(self.p.stdout.fileno(), remote.PIECE)
+            finally:
+                self.used = time.monotonic()
+
+    def close(self):
+        self.shut.set()
+        end(self.p, self.reading)

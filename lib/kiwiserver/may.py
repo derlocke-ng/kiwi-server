@@ -279,8 +279,8 @@ ROUTES.update(_routes(
     "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/hosts/{name}/logins",
     "GET:/api/machines/{name}/logins GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
     "POST:/api/sshca/sign",
-    # what a backup holds (openbackup.py): the names of other people's files, deleted ones too
-    "POST:/api/machines/{name}/backups/open POST:/api/machines/{name}/backups/ls",
+    # what a backup holds (openbackup.py): other people's files and their names, deleted ones too
+    "POST:/api/machines/{name}/backups/open POST:/api/machines/{name}/backups/ls POST:/api/machines/{name}/backups/download",
     # a device's VPN configuration (its keys are in it)
     "GET:/api/devices/{name}"))
 

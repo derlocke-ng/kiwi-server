@@ -2879,6 +2879,37 @@ def in_a_thread(route):
     return run
 
 
+class BackupFiles(Response):
+    """Files out of a backup (openbackup.Download) on their way to who asked: the next piece is read once the one before is taken, so
+    nothing piles up here. Where it breaks off, the connection ends short of the length it announced, and the browser says
+    that the download failed. However it ends, what reads the backup ends too."""
+
+    def __init__(self, got, headers, broke):
+        super().__init__(None, media_type=got.type, headers=dict(headers, **{"Content-Length": str(got.length)}))
+        self.got, self.broke = got, broke
+
+    async def __call__(self, scope, receive, send):
+        got, sent, left = self.got, 0, asyncio.ensure_future(receive())     # (its body is read: what comes next is its end)
+        try:
+            await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+            while sent < got.length:
+                piece = asyncio.ensure_future(run_in_threadpool(got.read))
+                await asyncio.wait({piece, left}, return_when=asyncio.FIRST_COMPLETED)
+                if left.done():
+                    return
+                piece = await piece
+                sent += len(piece)
+                if not piece or sent > got.length:
+                    self.broke()
+                    raise ConnectionError("a download from a backup broke off")
+                await send({"type": "http.response.body", "body": piece, "more_body": sent < got.length})
+            if not got.length:
+                await send({"type": "http.response.body", "body": b""})
+        finally:
+            left.cancel()
+            threading.Thread(target=got.close, daemon=True).start()        # (it waits for the end of restic's ssh: not here)
+
+
 def make_app(control: Control):
     env = jinja2.Environment(loader=jinja2.DictLoader(TEMPLATES), autoescape=True)
     # the network's own name, colour and words on the pages for everyone (the control module's settings)
@@ -3448,7 +3479,7 @@ def make_app(control: Control):
             if not act:             # (the page's net once, and only for a place with buttons)
                 act.append(page_act(page_net()[0], where, role(request)))
             if do not in known:         # (what a backup holds: a part only the browser draws so far, backlog 604)
-                known[do] = act[0](do) if not do.startswith(("backup-open:", "backup-files:", "backup-ls:")) else None
+                known[do] = act[0](do) if not do.startswith(("backup-open:", "backup-files:", "backup-ls:", "backup-get:")) else None
             return known[do]
 
         def offered(x):
@@ -6371,12 +6402,21 @@ def make_app(control: Control):
         address, a log or Activity."""
         return await look_into(request, name, "ls")
 
+    @app.post("/api/machines/{name}/backups/download")
+    async def api_backups_download(request: Request, name: str):
+        """Files out of a backup, as they come from the backup server: {source, app, id, root, path, names, as}. One file as it is
+        (as: "file"), several or a folder as one ZIP; names: what of the folder `path`, none for the folder itself. The answer
+        is an attachment of a known length, and shorter where it broke off. The page's form: the ticks in `pick`."""
+        return await look_into(request, name, "download")
+
     async def look_into(request, name, what):
         program = "application/json" in (request.headers.get("content-type") or "")
+        picks, mark = [], ""
         if program:
             raw, csrf = await request.body(), request.headers.get("x-kiwi-csrf") or ""
         else:
             form = await request.form()
+            picks, mark = [str(x) for x in form.getlist("pick")], str(form.get("mark") or "")
             raw, csrf = str(form.get("q") or "{}").encode("utf-8", "replace"), str(form.get("csrf") or "")
         gone = threading.Event()
 
@@ -6395,6 +6435,13 @@ def make_app(control: Control):
                     raise openbackup.Refused(400, "The question is no JSON.") from None
                 if not isinstance(asked, dict):
                     raise openbackup.Refused(400, "The question is no JSON.")
+                if what == "download" and not program and "names" not in asked:      # (the bar's button: what is ticked)
+                    try:
+                        asked["names"] = [json.loads(x) for x in picks]
+                    except (ValueError, RecursionError):
+                        raise openbackup.Refused(400, "The question is no JSON.") from None
+                    if not picks:
+                        raise openbackup.Refused(400, "Nothing is ticked.")
                 asked = openbackup.question(json.dumps(dict(asked, what=what)).encode())
                 # which backup, by its server and ID: never a path or a name in it
                 rid = pysecrets.token_hex(4)
@@ -6402,12 +6449,18 @@ def make_app(control: Control):
                 try:
                     if what == "open":
                         control.audit(u, "list of backups opened", **where)
+                    elif what == "download":
+                        control.audit(u, "files of a backup downloaded: %s on %s" % (asked["app"], asked["source"]), backup=asked["id"],
+                                      chosen=len(asked["names"]) or 1, **where)
                     else:
                         control.audit(u, "folder of a backup opened: %s%s" % (asked["app"], " on " + asked["source"] if asked["source"] else ""),
                                       backup=asked["id"] or "newest", **where)
                 except OSError:
                     raise openbackup.Refused(507, "Activity cannot be written, so nothing is opened. Is the disk full?") from None
                 try:
+                    if what == "download":
+                        return attached(control.download_backup(name, asked, stop=gone), mark,
+                                        lambda: control.audit(u, "download from a backup broke off", **where))
                     got = control.open_backup(name, asked, stop=gone)
                 except (openbackup.Refused, KiwiError, OSError) as e:
                     with contextlib.suppress(OSError):
@@ -6420,15 +6473,29 @@ def make_app(control: Control):
             head = {"Cache-Control": "no-store"}
             if program and error:
                 return JSONResponse({"error": error}, status_code=status, headers=head)
+            if mark:                # (the page waits for the download in a frame that nobody sees, and says this)
+                return HTMLResponse('<!doctype html><title>Download</title><p id="said">%s</p>' % markupsafe.escape(error), status_code=status, headers=head)
             titles = module_titles()
             place = (uimod.backup_apps_place if what == "open" else uimod.backup_files_place)(name, got, titles, error)
             if program:
                 return JSONResponse(dict(got, place=place), headers=head)
-            r = shared_place(request, "/backups", place, error=error or None,
-                             said=markupsafe.Markup(uihtml.files_js(request.url.path, raw.decode("utf-8", "replace"))))
+            r = shared_place(request, "/backups", place, error=error or None, said="" if what == "download" else
+                             markupsafe.Markup(uihtml.files_js(request.url.path, raw.decode("utf-8", "replace"))))
             r.status_code = status
             r.headers.update(head)
             return r
+        def attached(got, mark, broke):
+            """Always a file to keep, never something the browser shows: what is in a backup is somebody's, a page too."""
+            plain = re.sub(r"[^A-Za-z0-9 ._()-]", "_", got.name)
+            head = {"Content-Disposition": "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (plain, urllib.parse.quote(got.name, safe="")),
+                    "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+            if re.fullmatch(r"[0-9a-f]{16}", mark):       # (tells the page that the browser has it now)
+                head["Set-Cookie"] = "kiwi-download=%s; Path=/; Max-Age=60; SameSite=Strict" % mark
+
+            def said():
+                with contextlib.suppress(OSError):
+                    broke()
+            return BackupFiles(got, head, said)
         # Cancel, or a closed tab: restic on the backup server ends too. (The body is read, so the next message is the end of the
         # connection. request.is_disconnected() never sees it here: the middlewares between lose the message it peeks for)
         look, left = asyncio.ensure_future(run_in_threadpool(answer)), asyncio.ensure_future(request.receive())
@@ -10321,6 +10388,8 @@ def make_app(control: Control):
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
             if verb == "run":
                 return run(rest.split(":")[0])
+            if verb == "backup-get":
+                return {"post": "/api/machines/%s/backups/download" % rest, "fields": {}}
             if verb in ("backup-open", "backup-files", "backup-ls"):     # (openbackup.py: what is asked goes in the form, never in an address)
                 machine, _c, q = rest.partition(":")
                 if verb == "backup-files":          # backup-files:APP:MACHINE, the app's files as its newest backup has them

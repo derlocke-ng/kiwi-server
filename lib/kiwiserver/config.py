@@ -241,7 +241,7 @@ DEFAULTS = {
         # the owner, 18 Dec 2026). 0: kept
         "old_data_days": 30,
     },
-    # per part, what happens to it when its machine stops: {part: {lost, need}} (policy.py)
+    # how much the network needs each app: {part: {need}} (policy.py ignores an old lost key)
     "parts": {},
     # what happens in which case, as the admins wrote it beforehand (runbook.py, design/runbook.md)
     "runbook": [],
@@ -329,7 +329,6 @@ EXTEND_LISTS = {
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", re.I)
 _USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-_TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-", "sk-ssh-ed25519@", "sk-ecdsa-sha2-")
 
 
@@ -729,18 +728,8 @@ class Host:
             errs += accessmod.vlan_problems(n["vlans"], n.get("address") or "",
                                             (fd.get("master") or {}).get("mesh_subnet") or "",
                                             (fd.get("lan") or {}).get("groups") or {})
-        u = c["updates"]
-        for d in u.get("days") or []:
-            if str(d) not in DAYS:
-                errs.append("updates.days entries must be %s" % "/".join(DAYS))
-        if not _TIME.match(str(u.get("time") or "")):
-            errs.append("updates.time must be HH:MM (24h)")
-        try:
-            if int(u.get("length_minutes") or 0) <= 0:
-                raise ValueError
-        except (TypeError, ValueError):
-            errs.append("updates.length_minutes must be a positive integer")
         from . import windows
+        errs += windows.problems(c["updates"])
         self.warnings += windows.of(self)["warnings"]       # a window kept where a Tang server's machine restarts
         try:
             mounts_of(self.cfg)
@@ -971,7 +960,16 @@ class Fleet:
             self.errors.append("backup.keep must be a positive integer")
         from . import privacy as privacymod
         self.errors += privacymod.problems(self.defaults_raw)
-        days = (self.defaults.get("recovery") or {}).get("old_data_days")
+        from . import watchdog
+        recovery = self.defaults.get("recovery") or {}
+        if not isinstance(recovery, dict):
+            raise KiwiError("defaults.recovery holds its settings on lines under it (a mapping)")
+        for kind in watchdog.DEFAULT:        # a machine's own line may replace it, so a bad default need not block an apply
+            try:
+                watchdog.policy(self, kind)
+            except KiwiError as e:
+                self.warnings.append(str(e))
+        days = recovery.get("old_data_days")
         if days is not None and (isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= 3650):
             self.errors.append("recovery.old_data_days is a number of days, 0 to 3650; 0 keeps a moved app's old data (got %r)"
                                % (days,))

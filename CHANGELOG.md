@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.448.0 — 2.448.0: updates take turns more carefully, actions hit the machine they name
+
+- Updates: the other master asked again before each step, and a reboot waits for a backup or firmware update.
+- Control node: a save beside a controller's sync writes the settings and the secret store together or not at all. A sync that stalls is named where it holds something up: the page answers "try again" instead of waiting, and a job waits 20 seconds for it, not 5 minutes.
+- Control node: when a controller's network data replaces changes that were never saved, Overview, the audit log and the API say so.
+- Masters: a turn that could not be given back keeps its timer and is tried again.
+- Kiwi Server: Find's Reboot and Power off act on the machine they name, not on the one that is open. Remove and "New LUKS password" name their machine.
+- Command line: `unlock` asks before every option that changes something (`--pause`, `--at-boot`, `--all`, `--settle`, `--tang`); so do `backups --to` and `control controllers --person` / `--admin-here`.
+- The settings API gives a setting of the kind object (Tagged VLANs, a proxy's sites) also as the text it takes back, so Kiwi (Android) can change it.
+- A rented server that was installed once is never installed again by `kiwi-server next`, Retry or a follow-up; *Install at …* and `--install-again` ask for it by name, and Kiwi Server offers *Set up* first.
+- Wake-on-LAN: where the network interface of the default route cannot wake a machine, another wired one that can is used, and the machine's row names it or says why none can.
+- The runbook, the recovery plan and incident notifications say what really happens: a machine is rebooted only where its page says so, `tries` for an overdue backup count per week and are kept across restarts, `after` counts as six hours at least, a master's own runbook line is read, and the team's notification links to the machine.
+- Control node: the six-hourly looks (certificates, overdue backups) go on after a clock that was ahead is put back, and one that fails does not keep the next from its turn.
+
+## 2.447.0 — 2.447.0: passwords stay in the secret store, Power on says what happened
+
+- The first-run setup (Linux, the control page and Kiwi) keeps the VPN provider's key and the offsite password in the secret store, never in plain text in fleet.yaml or the network's fleet data. A first run whose secret store cannot be made leaves no store, no key and none of its files behind, and says so.
+- Kiwi Server offers Set up beside Install at netcup once the install media are made, as the control page does; after an install, `next` says to set up only, never to install again.
+- The first-network guide and the first-run texts say what the code does: TPM 2.0 and 4 GB for an encrypted node, Later makes no backup, the phone on the VPN before the first node, the LUKS password to keep before a power cut.
+- Restore: a controller's keyring key is kept (its password too); a key the network backup does not list is added to the restored store; one of the other kind (classic, hybrid) is kept and the restore goes on.
+- Restore and join: a keyring that does not answer, or holds something that is no key, is never written over; a key removed from the network before the backup is not let in again; a computer named emergency gets another name; when this controller gets no key of its own the restore still ends.
+- Secrets: opening notes the sum of the very bytes it decrypted; a private copy's save no longer lets an older open store save over it; a save by another controller while the store opens is no longer written over by the next save here.
+- Restore all leaves an app whose data came another way and is newer, such as the control node's network data, and tells an app whose move broke off to leave it too (with kiwi-modules backup 1.7.4).
+- Prune: the offsite copy is told of a shrink only after the forget worked, and only for that repository.
+- A machine's System fold says its settings in one group on the page, in Kiwi Server and in Kiwi: each row leads to where it is set; Automatic OS updates is a switch there and the maintenance window's days, start and length are chosen in place.
+- Devices, Access rules, a desktop's pages and Backups: a device's exit, a device in no group, a desktop's tunnel and disk unlock, and a warm standby lead to where they are set.
+- Power on (Wake-on-LAN) goes by what the machine last said of its network card: where Wake-on-LAN is off, the card has none or it is on Wi-Fi, it sends nothing and its row says why, with the way to its setting; a machine that never said is tried, and that is said.
+- Power on waits for the machine to answer and ends "is on", "is on and waits for unlock" (Unlock disk next) or "did not come up" with the likely cause; a machine that answers already is sent nothing.
+- A machine's report says its network card's Wake-on-LAN (ethtool), and `list --porcelain` has `wake` for each machine.
+- Kiwi Server: Protect and the control node's setup show the recovery key also when a step after the secret store was made failed; what went wrong never repeats the key.
+- Docs: network backup file, offsite network backups, backup retries, two backup servers, Nextcloud external storage, service passwords.
+
 ## 2.446.0 — 2.446.0: a CA rotation no longer locks phones out
 
 - A CA rotation no longer locks phones and older Java clients out: a new CA and the cross certificate of a rotation carry the name constraint without a leading dot (home, not .home), as RFC 5280 writes it. Android 16, Java 21.0.1 and Java 17.0.9 refused the dotted form (measured); OpenSSL, Go and Java 21.0.13 take both. The domain's own name is now permitted too. A rotation begun before this release keeps its dotted cross certificate: undo it and begin another one.

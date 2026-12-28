@@ -8,6 +8,8 @@ import shutil
 import tempfile
 import unittest
 
+from kiwi_test import own_network
+
 import yaml
 
 from kiwiserver import cli, config, recovery, roles as rolesmod, setup
@@ -30,6 +32,7 @@ class FirstUse(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-first-use-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
 
     def network(self, a):
         data, _made = setup.make(a, self.tmp)
@@ -196,12 +199,10 @@ class FirstUse(unittest.TestCase):
         import urllib.error
         import urllib.request
         from unittest import mock
-        try:
-            from test_kiwiserver import serve_app
-            from kiwiserver import control, web
-            import fastapi          # noqa: F401
-        except ImportError as e:
-            self.skipTest(str(e))
+        from test_kiwiserver import _have_web, serve_app
+        if not _have_web():
+            self.skipTest("fastapi or uvicorn not installed")
+        from kiwiserver import control, web
         path = os.path.join(self.tmp, "node", "fleet.yaml")
         os.makedirs(os.path.dirname(path))
         c = control.Control(path, run_dir=os.path.join(self.tmp, "ram"))

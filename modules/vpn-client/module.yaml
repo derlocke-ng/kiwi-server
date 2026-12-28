@@ -4,7 +4,7 @@ module:
   name: vpn-client
   title: VPN client (gluetun)
   summary: "Connects the machine to your VPN"
-  version: 1.2.0
+  version: 1.2.1
   description: "gluetun — the tunnel every node hangs off: to the master (custom WireGuard config) or to a commercial VPN (the master's exit)"
   category: core
 
@@ -29,6 +29,12 @@ env:
     DOT_PROVIDERS: "cloudflare"
 
 validate:
+  - when: "(extra_dnat_rules or []) | reject('dnat_rule') | list"
+    error: "extra_dnat_rules takes port/protocol:IPv4 address[:port]. Ports are 1 to 65535, the lower one first."
+  - when: "(standby_endpoints or []) | reject('standby_endpoint') | list"
+    error: "standby_endpoints takes address:WireGuard port:SSH port. Ports are 1 to 65535."
+  - when: "standby_ping and standby_ping is not host"
+    error: "standby_ping takes the master's VPN address (an IPv4 address or a host name)."
   - when: "reconnect and (reconnect | string) is not match('^([01][0-9]|2[0-3]):[0-5][0-9]$')"
     error: "vpn-client.reconnect is a time of day like 07:00"
   - when: "vpn_type == 'openvpn' and vpn_provider == 'custom' and not openvpn_config_present"

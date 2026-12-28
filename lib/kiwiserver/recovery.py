@@ -20,6 +20,7 @@ Two parts:
 import getpass
 import hashlib
 import json
+import math
 import os
 import sys
 import textwrap
@@ -183,7 +184,7 @@ def rebuild_commands(h, fleet_arg):
     router gives an address is set up at the address it has right now."""
     f = fleet_arg
     if (h.cfg.get("vps") or {}).get("provider") in providers.PROVIDERS:
-        return "kiwi-server next %s %s --yes" % (f, h.name)        # makes the media and installs it there
+        return "kiwi-server next %s %s --yes --install-again" % (f, h.name)     # makes the media and installs it there
     if _lan_ip(h) or h.role == "master":
         last = "kiwi-server next %s %s --yes" % (f, h.name)
     else:
@@ -788,27 +789,35 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
         # a master that stops answering: told about, or restarted at its provider (watchdog.py)
         from . import watchdog
         try:
-            after, do = watchdog.policy(fleet, "master")
-        except KiwiError:
-            after, do = 15, "tell"
+            after, do = watchdog.policy(fleet, watchdog.kind(h, roles), h)       # its own runbook line first, as the control node reads it
+            delay = util.count(math.ceil(after), "minute")      # the look counts whole minutes
+            checked = "Checked after %s, not rebooted" % delay
+            detail = "After %s the control node checks why %s is unreachable. Outage alerts have their own delay." % (delay, n)
+            if any(s.standby_endpoint for s in fleet.standbys(n)):
+                detail += " Devices may use the standby master even without a reboot."
+        except KiwiError as e:
+            do, error = None, str(e)
         if n in applied and not control:
             out.append(_check("master-gone:" + n, False, ("Outage of %s" % n, "Nobody is told: no control node"), "Nothing checks whether %s is reachable: this network has no "
                               "control node." % n, "A control node runs a status check every ten minutes and "
                               "says so on its page.", (("Set up control node…", "control-setup"),)))
+        elif n in applied and do is None:
+            out.append(_check("master-gone:" + n, False, ("Outage of %s" % n, "Runbook cannot be read"),
+                              "The control node cannot read the runbook for %s (%s)." % (n, error), "Check the runbook in the fleet file."))
+        elif n in applied and not watchdog.at_provider(h):
+            out.append(_check("master-gone:" + n, None, ("Outage of %s" % n, checked),
+                              detail + " It cannot reboot it through a hosting provider.",
+                              "Reboot it yourself where it stands or in its hosting provider's panel."))
         elif n in applied and do == "tell":
-            out.append(_check("master-gone:" + n, None, ("Outage of %s" % n, "Reported after %d minutes, not rebooted" % after), "When %s is unreachable, the control node says so on its page "
-                              "after %d minutes. It does nothing else automatically." % (n, after),
-                              "It can reboot the server at its hosting provider: the runbook's unreachable master, restart. "
-                              "It has to be logged in there, in the master's settings.",
+            out.append(_check("master-gone:" + n, None, ("Outage of %s" % n, checked), detail + " It does not reboot it.",
+                              "To allow a reboot, choose Restart in the runbook and log in at the hosting provider.",
                               (("Runbook", "/settings?section=base:Runbook"), ("Its settings", _settings(n, "base:Machine")))))
         elif n in applied:
-            known = os.path.isfile(fleet.resolve_path("secrets/netcup.token"))
-            out.append(_check("master-gone:" + n, True if known else False, ("Outage of %s" % n, "Rebooted at its provider after %d minutes" % after if known
-                                                                                  else "No login at its hosting provider"),
-                              ("When %s is unreachable for %d minutes, the control node reboots it at its hosting provider, "
-                               "at most three times a day." % (n, after)) if known else
-                              ("The control node may reboot %s when it is unreachable, but nobody is logged in at its "
-                               "hosting provider from here." % n),
+            known = watchdog.rebootable(h)
+            line = "Reboot attempted after %s" % delay if known else "No login at its hosting provider"
+            out.append(_check("master-gone:" + n, bool(known), ("Outage of %s" % n, line),
+                              detail + (" It tries to reboot it at its hosting provider, at most three times a day. The login must still work."
+                                        if known else " It cannot reboot it without a login at its hosting provider."),
                               "" if known else "Log in once, in the master's settings.",
                               () if known else (("Its settings", _settings(n, "base:Machine")),)))
         where = (h.cfg.get("vps") or {}).get("provider")
@@ -1059,12 +1068,11 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
         you.append("Make its install media, start the server from them (at a hosting provider: upload them as an ISO), then Set up.")
     you.append("A new server with another public IP address: change the master's address in its settings first. Your "
                "devices find it again automatically only when that address is a name you point to the new server.")
-    out.append({"id": "master", "title": "Master lost", "auto": "Machines keep running, devices have no VPN",
+    out.append({"id": "master", "title": "Master lost", "auto": "Machines keep running, devices may lose the VPN",
                 "more": ("%s: devices connect as before once it is back." % names(kept_vpn)) if kept_vpn else "",
-                "by_itself": "The machines on site keep running and keep their data. Until the master is back, nothing "
-                             "reaches them from outside, and your devices have no VPN. A control node says so on "
-                             "its page, and reboots the server at its hosting provider when its runbook allows it (Runbook: "
-                             "unreachable master)."
+                "by_itself": "The machines on site keep running and keep their data. Devices lose the VPN unless they can use another "
+                             "master. The control node can send them to a standby master even when the runbook says only to tell you. "
+                             "When the runbook allows a reboot, it tries to reboot the server at its hosting provider."
                 + (" %s runs in memory: after a reboot it is applied again automatically when a control node or a timer "
                    "watches it." % names(ram) if ram else "")
                 + (" The network keeps a copy of the VPN state of %s: set up again, your devices and machines connect as "

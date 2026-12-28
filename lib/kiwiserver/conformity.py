@@ -193,12 +193,14 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
         state, line = "partly", "Kept %s; chained on the control node" % kept
     elif audit["broken"]:
         state, line = "open", "Changed: %d lines do not match" % len(audit["broken"])
+    elif audit["signed"] < audit["chained"]:
+        state, line = "partly", "%d of %d chained entries are unsigned" % (audit["chained"] - audit["signed"], audit["chained"])
     elif audit["chained"]:
         state, line = "ok", "Chained and signed since %s" % timeline.said_at(audit["since"], "%Y-%m-%d")
     else:
         state, line = "partly", "Kept %s; chained from its next entry" % kept
     add("audit", "Audit log", state, line, [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.1.5"), ("NIS2", NIS2 % "2")],
-        "Each entry has the hash of the one before, signed with the network's key.", "/activity")
+        "Each entry holds the hash of the one before, signed while the secret store is open.", "/activity")
     # people's rights and records: what a person has to do is said, not counted as done
     by_hand = sorted({_title(facts, x["part"]) for x in there(facts.get("by_hand"))})
     add("erase", "Erase a person", "partly" if by_hand or not acc else "ok",

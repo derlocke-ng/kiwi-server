@@ -5,7 +5,7 @@ sends its output over the network's own HTTPS, signed with a key of the machine'
 derives from the seed. The control node then knows a machine is up the moment it starts, and
 looks at it without a login.
 
-This is its first step: it reports. Taking orders and watching its neighbours come on top of it.
+The agent runs signed orders and fetches changes to its bundles, the network's names and its VPN peers.
 """
 import base64
 import hashlib
@@ -1021,7 +1021,7 @@ def check_netboot_fetch(key_text, name, when, sign, mac, now):
         return "no time"
     if abs(now - t) > SKEW:
         return "its clock and this one's are more than 5 minutes apart"
-    if not hmac.compare_digest(netboot_fetch_signature(key_text, name, when, mac), str(sign or "").strip().lower()):
+    if not util.same_mark(netboot_fetch_signature(key_text, name, when, mac), str(sign or "").strip().lower()):
         return "the signature is not this machine's"
     return None
 
@@ -1078,7 +1078,7 @@ def check_first_key(key_text, name, when, boot, media, sign, now=None):
         return "no time"
     if abs((time.time() if now is None else now) - t) > SKEW:
         return "its clock is off by more than %d seconds" % SKEW
-    if not hmac.compare_digest(first_key_signature(key_text, name, when, boot, media), str(sign or "").strip().lower()):
+    if not util.same_mark(first_key_signature(key_text, name, when, boot, media), str(sign or "").strip().lower()):
         return "not signed with its install media's key"
     return None
 
@@ -1107,7 +1107,7 @@ def check(key_text, name, when, boot, sign, body, now=None):
         return "its clock and this one's are more than %d minutes apart" % (SKEW // 60)
     if len(body) > LIMIT:
         return "too big"
-    if not hmac.compare_digest(signature(key_text, name, when, boot, body), str(sign or "").strip().lower()):
+    if not util.same_mark(signature(key_text, name, when, boot, body), str(sign or "").strip().lower()):
         return "the signature is not this machine's"
     return None
 

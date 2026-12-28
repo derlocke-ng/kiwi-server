@@ -11,6 +11,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+from test_kiwiserver import WebBase  # noqa: E402
 from test_ui import made_up_net  # noqa: E402
 from kiwiserver import ui, uihtml  # noqa: E402
 
@@ -153,19 +154,7 @@ class Overview(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(ui.home_json(net)))["banner"]["level"], "bad")
 
 
-def _web():
-    try:
-        from test_kiwiserver import WebBase, _have_web, have
-    except ImportError:             # (as the other page tests: without fastapi only these are skipped)
-        return unittest.TestCase, False
-    return WebBase, have("age") and have("age-keygen") and _have_web()
-
-
-_BASE, _WEB = _web()
-
-
-@unittest.skipUnless(_WEB, "age, fastapi or uvicorn not installed")
-class OnThePage(_BASE):
+class OnThePage(WebBase):
     def setUp(self):
         super().setUp()
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

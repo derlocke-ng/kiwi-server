@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_card import CARD, MB, card, sample, util  # noqa: E402
 from kiwiserver import cli, control  # noqa: E402
@@ -16,6 +18,7 @@ class Jobs(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        own_network(self)
         self.folder = tmp.name
         self.path = os.path.join(self.folder, "fleet.yaml")
         util.write_text(self.path, "hosts: {}\n")
@@ -45,6 +48,14 @@ sys.exit(cli.main(sys.argv[1:]))
         self.c = control.Control(self.path, kiwi_cmd=[sys.executable, "-c", code], run_dir=os.path.join(self.folder, "run"))
         self.c.locked = lambda: False
         self.c.status = lambda: {"hosts": [{"host": "fig", "facts": {"drives": [{"is": "data", "serial": "C542CARD"}]}}]}
+
+    def test_each_ordered_job_makes_a_command(self):
+        for action in control.ORDERED:
+            with self.subTest(action=action):
+                hosts = ["loquat"] if action.startswith("switch") else ["loquat", "lime"]
+                at, module = (CARD, "seen-" + self.mark) if action == "card" else ("", "paste")
+                argv = self.c.argv(action, hosts, at, module)
+                self.assertEqual([arg for arg in argv if arg in hosts], hosts)
 
     def test_control_at_either_end_keeps_order_and_reported_disks(self):
         for me in ("loquat", "lime"):

@@ -25,8 +25,8 @@ table inet kiwi_vpn_ports {
     }
     chain open {
         meta l4proto { icmp, ipv6-icmp } accept
-        tcp dport { 80, 443 } accept comment "reverse-proxy"
-        tcp dport { 22 } accept comment "ssh"
+        meta nfproto ipv4 tcp dport { 80, 443 } accept comment "reverse-proxy"
+        meta nfproto ipv4 tcp dport { 22 } accept comment "ssh"
     }
     chain to {
         type nat hook prerouting priority -109; policy accept;
@@ -54,7 +54,7 @@ table inet kiwi_vpn_ports {
         iifname != { "kiwi-mesh-a", "kiwi-mesh-b", "kiwi-mesh-site" } accept
         ct state established,related accept
         meta l4proto { icmp, ipv6-icmp } accept
-        tcp dport { 22 } accept
+        meta nfproto ipv4 tcp dport { 22 } accept
         counter drop
     }
 }

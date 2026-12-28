@@ -1,12 +1,16 @@
 """The audit log's words (auditwords.py): every sentence the control node writes has a title and a line of its own, short,
 and no title is cut from a sentence (the owner, 22 Dec 2026)."""
 import ast
+import json
 import os
 import re
+import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.join(HERE, "..", "lib", "kiwiserver")
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+from kiwiserver import timeline, ui  # noqa: E402
 
 
 def texts(node):
@@ -110,6 +114,24 @@ class AuditWordsTest(unittest.TestCase):
                                                 "install media used while it ran"}
         self.assertEqual([w for w in Control.ODD if w not in have], [])
         self.assertTrue(all(auditwords.said({"what": w, "hosts": ["fig"]}) for w in Control.ODD if not w.startswith(("disk", "boot"))))
+
+
+class WhichMachineTest(unittest.TestCase):
+    def rows(self, state, **more):
+        """The Activity rows of one job whose end is not in the log yet (28 Dec 2026: "Loaded a model on · ai: … 1 machine")."""
+        log = [dict({"time": "2026-12-28T04:18:54+01:00", "what": "ai-load", "user": "admin", "hosts": ["guava"], "job": "j1",
+                     "part": "ai: unsloth/Qwen3-8B-GGUF:UD-Q4_K_XL"}, **more)]
+        jobs = [{"id": "j1", "action": log[0]["what"], "hosts": log[0]["hosts"], "state": state, "user": "admin", "started": log[0]["time"]}]
+        page = ui.audit_log(timeline.merge(jobs=jobs, log=log))
+        return [r for g in page["parts"] for r in g.get("rows") or [] if "guava" in json.dumps(r) or "quince" in json.dumps(r)]
+
+    def test_the_machine_stands_right_after_the_words(self):
+        for state, title in (("ok", "Loaded a model on guava"), ("running", "Loading a model on guava")):
+            r, = self.rows(state)
+            self.assertEqual(r["title"], title)
+            self.assertIn("unsloth/Qwen3-8B-GGUF:UD-Q4_K_XL", json.dumps(r))        # which model: said beside it, never lost
+        r, = self.rows("ok", what="reboot", part="with self-unlock", hosts=["quince"])
+        self.assertEqual(r["title"], "Rebooted quince · with self-unlock")          # (short enough: in the title)
 
 
 if __name__ == "__main__":

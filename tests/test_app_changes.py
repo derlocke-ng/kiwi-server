@@ -13,9 +13,10 @@ import tempfile
 import unittest
 from unittest import mock
 
+from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT           # (this checkout's roles and modules, not an installed kiwi-server's)
 
 import yaml  # noqa: E402
 
@@ -925,6 +926,7 @@ class TestControlSettings(unittest.TestCase):
     """`kiwi-server control settings NETWORK`: the bodies on stdin to the control node, then this copy follows."""
 
     def setUp(self):
+        own_network(self)
         self.tmp = tempfile.mkdtemp(prefix="kiwi-control-settings-")
         self.path = os.path.join(self.tmp, "fleet.yaml")
         util.write_text(self.path, yaml.safe_dump(NET, sort_keys=False))

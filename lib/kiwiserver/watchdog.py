@@ -11,8 +11,8 @@ A machine that is there but waits at boot with its disk locked gets its unlock r
 (`recovery: { unlock: false }` switches that off): the ring lives at home, and the control
 node is what stays in the house. That is how a rented master comes back after a restart.
 
-`tell` says it (the page shows it). `restart` is a power cycle through the machine's
-provider: it destroys nothing. `reinstall` is not built yet and is read as `restart`.
+`tell` reports the outage without a reboot. Devices can still go to a standby master.
+`restart` asks the hosting provider for a power cycle. `reinstall` is not built yet and is read as `restart`.
 
 A part is never moved by itself to another machine: what a machine held when it went silent is
 not on any other (a copy kept ready is a minute behind, and the machine, back, would hold a second
@@ -23,6 +23,9 @@ it answered in between: then the act worked, and a new outage is a new one) nor 
 three times a day, and nothing is done when the provider cannot be asked, since then this
 computer is the one that is cut off.
 """
+import math
+import os
+
 from . import util
 from .util import KiwiError
 
@@ -45,10 +48,40 @@ def _waits_for_a_person(host):
     return unlock.waits_for_a_person(host) or (bool(u.get("rings")) and rings.held_off(host))
 
 
+def kind(host, roles):
+    """Which of `recovery:` is for it: "master", or "node" (a standby master too)."""
+    r = roles.get(host.role)
+    return "master" if r is not None and r.node_type == "master" and not host.standby_of else "node"
+
+
+def at_provider(host):
+    """Can it be power-cycled at its hosting provider: it has a server there (vps.server, or its public address), one that
+    kiwi-server knows (providers.py), and stands not at home. Whether the login is there: rebootable."""
+    from . import providers, remote
+    where = host.provider()
+    if (where and where not in providers.PROVIDERS) or (host.role_settings_raw or {}).get("at_home"):
+        return False
+    return bool((host.cfg.get("vps") or {}).get("server") or remote.public_address(host))
+
+
+def rebootable(host):
+    """Its server or public address when a reboot can be tried, else None. The listing, recovery plan and cmd_recover
+    look for the same login file. Only a request to the hosting provider says whether the login still works."""
+    from . import providers, remote
+    if not at_provider(host):
+        return None
+    if not os.path.isfile(host.fleet.resolve_path(providers.get(host.provider() or "netcup").token_file())):
+        return None             # nobody signed in to the provider from here
+    return (host.cfg.get("vps") or {}).get("server") or remote.public_address(host)
+
+
 def policy(fleet, kind, host=None):
     """(minutes, what to do) for a master or a node; for `host`, its runbook's line for a machine that
     does not answer wins (runbook.py, docs/design/runbook.md), `recovery:` is what is left."""
-    cfg = dict(DEFAULT[kind], **(((fleet.defaults.get("recovery") or {}).get(kind)) or {}))
+    rule = (fleet.defaults.get("recovery") or {}).get(kind) or {}
+    if not isinstance(rule, dict):
+        raise KiwiError("recovery.%s needs a map with after and do" % kind)
+    cfg = {**DEFAULT[kind], **rule}
     if host is not None and getattr(host, "overrides", None) is not None:
         from . import runbook
         line = runbook.for_machine(host).get("machine-gone")
@@ -56,10 +89,13 @@ def policy(fleet, kind, host=None):
             cfg = dict(cfg, do=line["do"], **({"after": line["after"]} if line.get("after") else {}))
     try:
         after = float(cfg.get("after"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise KiwiError("recovery.%s.after is a number of minutes" % kind)
+    if not math.isfinite(after):
+        raise KiwiError("recovery.%s.after must be a finite number of minutes" % kind)
     if cfg.get("do") not in DO or after < 1:
-        raise KiwiError("recovery.%s: do is one of %s, after at least 1 (minutes)" % (kind, ", ".join(DO)))
+        raise KiwiError("recovery.%s: do is one of %s (reinstall only reboots: not built yet), after at least 1 (minutes)"
+                        % (kind, ", ".join(DO)))
     return after, cfg["do"]
 
 
@@ -77,7 +113,8 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
     """One look. `kinds`: {machine: "master"|"node"} for the machines that have their role;
     `said`: {machine: bool} whether it answered just now; `state`: the fleet's state, changed
     in place (`gone`: since when, `acted`: when); `restart(name)` does a power cycle and may
-    raise KiwiError; `where(name)` says what the machine is at its provider, or None. `locked`: {machine: bool}
+    raise KiwiError; `where(name)` says what the machine is at its provider, or None (rebootable; without `where`, none
+    is rebooted). `locked`: {machine: bool}
     whether it waits at boot with its disk locked; `unlock(name)` forwards its ring and may raise
     KiwiError. More kinds of events then: unlocked, locked. `point(address)` points the master's
     name (wg_host) at an address and returns the one it had, or raises KiwiError: with it, a master
@@ -176,9 +213,13 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
         # not before the last look that saw it answer (an agent that stopped reporting while the machine ran on)
         since = gone.setdefault(name, min(now, max(since, seen_ok.get(name, 0))))
         minutes = int((now - since) / 60)
-        after, do = policy(fleet, kind, fleet.hosts.get(name))
         what = "%s%s has been unreachable for %d minute%s" % (name, " (the master)" if kind == "master" else "", minutes,
                                                         "" if minutes == 1 else "s")
+        try:
+            after, do = policy(fleet, kind, fleet.hosts.get(name))
+        except KiwiError as e:          # a bad line must not lose what was already done for another machine
+            events.append({"host": name, "kind": "held", "text": "%s. Its runbook cannot be read (%s)" % (what, e)})
+            continue
         case = cases.setdefault(name, {"opened": since, "did": []})
         checks = []
 
@@ -243,7 +284,8 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
                 continue
         # 4. what does its provider say? Switched off there: the restart below starts it. Running and silent: it hangs
         ps = None
-        if provider and (where(name) if where else (fleet.hosts[name].cfg.get("vps") or {}).get("server")):
+        ref = where(name) if where else None
+        if provider and ref:
             try:
                 ps = provider(name)
             except KiwiError:
@@ -258,7 +300,6 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
         if do == "tell":
             events.append({"host": name, "kind": "tell", "text": what})
             continue
-        ref = where(name) if where else (fleet.hosts[name].cfg.get("vps") or {}).get("server")
         if not ref:
             events.append({"host": name, "kind": "tell",
                            "text": what + ". It is not known at a hosting provider, so it cannot be rebooted from here"})
@@ -283,7 +324,8 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
             continue
         times.append(now)
         case["did"].append("rebooted at its hosting provider")
-        events.append({"host": name, "kind": "restarted", "text": what + ": rebooted at its hosting provider"})
+        events.append({"host": name, "kind": "restarted", "text": what + ": rebooted at its hosting provider"
+                       + (" (its recovery setting says reinstall, which is not built yet)" if do == "reinstall" else "")})
     for e in events:        # since when it is silent: the messages count from then (health.update)
         if e.get("host") in gone:
             e.setdefault("since", gone[e["host"]])

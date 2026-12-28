@@ -11,11 +11,12 @@ import tempfile
 import time
 import unittest
 
+from kiwi_test import checkout as setUpModule  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
-os.environ["KIWI_SERVER_HOME"] = ROOT
 
 from kiwiserver import facts, partstandby as ps, targets  # noqa: E402
 from test_standby_dead import VAULT, Machine  # noqa: E402

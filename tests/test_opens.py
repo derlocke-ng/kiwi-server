@@ -16,7 +16,7 @@ from kiwiserver import luks, unlock  # noqa: E402
 
 class TestOpens(unittest.TestCase):
     def setUp(self):
-        self.d = tempfile.mkdtemp()
+        self.d = self.enterContext(tempfile.TemporaryDirectory())
         os.makedirs(self.d + "/bin")
         os.makedirs(self.d + "/dev")
         os.makedirs(self.d + "/fleet/secrets/luks")
@@ -93,7 +93,7 @@ class TestLowMemory(unittest.TestCase):
     `cryptsetup open --test-passphrase` and lets its stdout through) and from luksAddKey. The binding's key is "share";
     the disk takes a new key only when it is given that one."""
     def setUp(self):
-        self.d = tempfile.mkdtemp()
+        self.d = self.enterContext(tempfile.TemporaryDirectory())
         os.makedirs(self.d + "/bin")
         open(self.d + "/disk", "w").close()
         with open(self.d + "/keys", "w") as f:

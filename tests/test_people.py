@@ -6,12 +6,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import types
 import unittest
 
+from kiwi_test import own_network
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import people, play                 # noqa: E402
-from kiwiserver.modules import modules_dir          # noqa: E402
 from kiwiserver.util import KiwiError               # noqa: E402
 
 ANNA, BEN, CARLA, DORA = ("%s-1111-4111-8111-111111111111" % (x * 8) for x in "abcd")
@@ -113,6 +115,7 @@ class TestPeople(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
+        own_network(self)
         self.net = Network(t.name, [host("mango", "git", plain=("accounts",)), host("fig", "cloud", "vault")])
         for name, app in (("mango", "git"), ("fig", "cloud"), ("fig", "vault")):
             self.net.put(name, app, {ANNA: "on", BEN: "on"})
@@ -574,7 +577,6 @@ class TestPeople(unittest.TestCase):
                 cli.main(words[:1] + [args.fleet] + words[1:])
         self.assertEqual(asked, [{"mango"}] * 4)
 
-    @unittest.skipUnless(os.path.isdir(os.path.join(modules_dir(), "accounts-public")), "until a kiwi-modules release with accounts-public is vendored")
     def test_the_command_with_public_means_the_public_accounts(self):
         """The same name there is somebody else, and logs in to no page of ours."""
         from kiwiserver import fleetstate
@@ -762,21 +764,33 @@ class TestPeople(unittest.TestCase):
         """`accounts disable` on a computer or in a terminal here writes the state file: the next request sees it."""
         from kiwiserver import control as controlmod, fleetstate
         c = controlmod.Control.__new__(controlmod.Control)
-        c.fleet_dir, c._ended, c._people_kept, c.clock = self.net.tmp, {}, (None, {}), time.time
-        login = ("account:anna", int(time.time()) - 60, 0)
+        now = int(time.time())
+        c.fleet_dir, c._ended, c._people_kept, c.clock = self.net.tmp, {}, (None, {}), lambda: now
+        c._session_key, c._logged_out, c._logout_lock = b"k", set(), threading.Lock()
+        def signed_in(user):
+            return c._parts(c._token(user, now))
+        login = signed_in("account:anna")
+        ben, admin = signed_in("account:ben"), signed_in("admin")
         self.assertFalse(c._has_ended(login))
-        fleetstate.change(self.net.tmp, lambda s: people.over(s.setdefault("people", {}), ["anna"], time.time()))
+        fleetstate.change(self.net.tmp, lambda s: people.over(s.setdefault("people", {}), ["anna"], now))
         self.assertTrue(c._has_ended(login))
-        self.assertFalse(c._has_ended(("account:ben", login[1], 0)))
-        self.assertFalse(c._has_ended(("admin", login[1], 0)))
-        self.assertFalse(c._has_ended(("account:anna", int(time.time()) + 2, 0)))       # logged in again after Enable
+        self.assertFalse(c._has_ended(ben))
+        self.assertFalse(c._has_ended(admin))
+        self.assertFalse(c._has_ended(signed_in("account:anna")))       # logged in again after Enable
+        path = fleetstate.path(self.net.tmp)
+        os.rename(path, path + ".away")
+        try:
+            while_away = signed_in("account:anna")
+            self.assertTrue(c._has_ended(login))
+        finally:
+            os.rename(path + ".away", path)
+        self.assertFalse(c._has_ended(while_away))      # the same file coming back is no new end
 
         # at the game page the same, and one that ended there alone (left its group; "*": the group is gone)
-        now = int(time.time())
         fleetstate.change(self.net.tmp, lambda s: people.over(s["people"], ["ben"], now - 30, "play_ended"))
         self.assertGreaterEqual(c.play_ended_since("anna"), now - 1)
         self.assertEqual([c.play_ended_since(x) for x in ("ben", "carla")], [now - 30, 0])
-        self.assertFalse(c._has_ended(("account:ben", login[1], 0)))
+        self.assertFalse(c._has_ended(ben))
         fleetstate.change(self.net.tmp, lambda s: people.over(s["people"], ["*"], now - 5, "play_ended"))
         self.assertEqual([c.play_ended_since(x) for x in ("ben", "carla")], [now - 5] * 2)
 

@@ -8,7 +8,8 @@ step that fails is a finding for docs/ROADMAP.md, not something to work around.
 ## Machines
 
 - **VPS** (the master): Debian 13 or Ubuntu 24.04 with podman ≥ 4.4, root over
-  SSH. No LUKS until the Tang work exists.
+  SSH. For an encrypted disk, check [Disk unlock](security-reference.md#disk-unlock)
+  and keep the LUKS password at hand before restarting.
 - **A machine on a LAN or a bridged VM** (a gateway node or a cloud node),
   reachable from the VPS through a reverse tunnel
   (`ssh -N -R 2222:localhost:22 user@vps` on that machine; then
@@ -99,9 +100,11 @@ for `/dev/vda`). A good run installs and powers off within a minute.
 Boot it, walk away, come back: the machine has installed and **powered
 off** (`install.on_done: poweroff`, the default). Remove the USB stick or
 detach the ISO file, power it on: `kiwi-role.service` runs (`journalctl -u kiwi-role
--f`), and step 3's checks pass. The install guard against a second boot of
-the install media is still a roadmap item (problem 14); the power-off is what
-keeps a forgotten USB stick from reinstalling.
+-f`), and step 3's checks pass. If the same install media start again, the installer
+looks for their ID on the boot partition before it erases anything. With a matching ID
+it skips the install. On Fedora CoreOS it tries to boot from disk with UEFI, otherwise
+it powers off. **New install media have a new ID and can erase the disk.**
+The kernel option `kiwi.reinstall` skips this check.
 
 ## 5. Re-apply, remove, change the runtime
 

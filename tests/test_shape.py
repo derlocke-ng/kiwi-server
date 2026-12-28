@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-from kiwiserver import VERSION, control, shape, web  # noqa: E402
+from kiwiserver import VERSION, control, shape  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
@@ -43,6 +43,7 @@ class TestShape(unittest.TestCase):
     def test_what_the_guard_did_is_said_once(self):
         """Each of its lines with its own word: the Audit log and the machine's chip said "went back" also when
         nothing went back (the review of 22 Dec 2026)."""
+        from test_kiwiserver import web_module
         self.assertEqual(shape.said(self.d), ("", ""))
         for word, result in (("back", "went back"), ("unread", "cannot go back"), ("gone", "no earlier image")):
             with open(os.path.join(self.d, shape.SAID), "w") as f:
@@ -53,8 +54,9 @@ class TestShape(unittest.TestCase):
                 control.Control._say_guard(node)
             node.audit.assert_called_once_with("control", "update", hosts=["mango"], result=result,
                                                error="the control page does not answer: and more (x:2.1.0)")
-            chip = web.machine_chips({"phase": "applied"}, [{"what": "update", "result": result}])
-            self.assertEqual([(c["text"], c["level"]) for c in chip], [("last apply: " + result, "bad")])
+            with self.subTest(result):
+                chip = web_module().machine_chips({"phase": "applied"}, [{"what": "update", "result": result}])
+                self.assertEqual([(c["text"], c["level"]) for c in chip], [("last apply: " + result, "bad")])
 
     def test_the_control_node_and_its_guard_use_it(self):
         with open(os.path.join(ROOT, "lib", "kiwiserver", "control.py")) as f:

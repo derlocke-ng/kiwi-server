@@ -222,8 +222,7 @@ class TestLease(unittest.TestCase):
     def test_a_boot_forgets_the_permissions_before_it(self):
         # a clock that is behind at boot would keep an old permission good (the review of 22 Nov 2026)
         self.put("bootid", "one")
-        os.environ["KIWI_LEASE_BOOT"] = os.path.join(self.net, "bootid")
-        self.addCleanup(os.environ.pop, "KIWI_LEASE_BOOT", None)
+        self.enterContext(mock.patch.dict(os.environ, KIWI_LEASE_BOOT=os.path.join(self.net, "bootid")))
         self.minutes(2)
         self.assertTrue(self.may_run())
         self.put("bootid", "two")                       # it booted again, before any vote came

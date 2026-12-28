@@ -1,6 +1,10 @@
 # Emergency recovery by other people (design, 23 December 2026)
 
-Status: a proposal. Nothing of it is in Kiwi Network yet. Decided on 23 December: three parts, any two of
+The code to split and check an emergency key, add it to the secret store and sign network backups is in place.
+A machine that receives a network backup can also keep an encrypted copy on its boot partition.
+The sheets, the recovery stick and the vault's emergency account are still plans. There is no *Make parts* button yet.
+
+Decided on 23 December: three parts, any two of
 them; the vault by an emergency account of its own. Amended on 25 December: the scheme compared with what exists, 256 bits
 instead of 128, the sample sheet, the program's origin, the offsite host since 2.433.0, a second signature, the yearly try,
 the vault's limits, dual control, machines carried off, and what is not protected. Amendments are marked *(25 Dec)*.
@@ -14,7 +18,7 @@ whoever finds one sheet of paper or demands it.
 ## Today
 
 The recovery key and a network backup rebuild the whole network ([Recovery](../recovery.md)). Whoever has both has
-everything. Without the recovery key and the network password nobody has anything.
+everything. A controller that still has its key can also open the secret store.
 
 ## The emergency key and its parts
 
@@ -239,7 +243,7 @@ parts would see the vaults' key. The stick writes the day and which parts were t
 put into a controller for its newer network backup, that day goes to the Recovery plan. Each holder's sheet is tried in
 turn over the years: parts 1 and 2, then 2 and 3, then 3 and 1.
 
-## In the interface
+## Planned in the interface
 
 **Recovery plan** gets one group, *Emergency recovery*: `3 parts, 2 needed · made 23 Dec · not tried`, with *Make parts*, *Letter* and
 *Stick*. Without parts, it is one line. It is offered in the first-run setup after the recovery key, and can be skipped.

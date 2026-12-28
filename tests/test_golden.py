@@ -14,10 +14,11 @@ import tempfile
 import unittest
 from unittest import mock
 
+from kiwi_test import checkout as setUpModule  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT
 
 import yaml  # noqa: E402
 

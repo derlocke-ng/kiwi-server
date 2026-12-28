@@ -49,7 +49,7 @@ class WithAccountsTest(unittest.TestCase):
 class FirstAdminTest(unittest.TestCase):
     def control(self):
         from kiwiserver import control as controlmod
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         c = controlmod.Control.__new__(controlmod.Control)
         c.fleet_dir, c.dir = tmp, os.path.join(tmp, "control")
         os.makedirs(c.dir)

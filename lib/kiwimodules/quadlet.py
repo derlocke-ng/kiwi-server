@@ -69,6 +69,24 @@ def _env_items(env):
     return out
 
 
+def publish_port(port):
+    """Quadlet takes only Compose's short form, [address:][host:]target[/protocol]."""
+    if not isinstance(port, dict):
+        return str(port)
+    if not port.get("target"):
+        raise KiwiError("a port needs a target in the container")
+    host = port.get("host_ip") or ""
+    if ":" in host and not host.startswith("["):
+        host = "[%s]" % host
+    published = port.get("published") or ""
+    target = str(port["target"])
+    if port.get("protocol"):
+        target += "/" + port["protocol"]
+    if host:
+        return "%s:%s:%s" % (host, published, target)
+    return "%s:%s" % (published, target) if published else target
+
+
 def _unit_name(service):
     return service + ".service"
 
@@ -232,7 +250,9 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
             raise KiwiError("quadlet: %s: long-form volumes are not translated" % service)
         container.append("Volume=%s" % v)
     for p in body.get("ports") or []:
-        container.append("PublishPort=%s" % p)
+        container.append("PublishPort=%s" % publish_port(p))
+    for p in body.get("expose") or []:
+        container.append("ExposeHostPort=%s" % p)
     entrypoint = body.get("entrypoint")
     if isinstance(entrypoint, list) and len(entrypoint) == 1:
         entrypoint = entrypoint[0]

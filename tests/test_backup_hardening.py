@@ -92,6 +92,69 @@ class TestTwoAtOnce(Base):
         self.assertEqual(sorted(backup.read_prune(f)["each"]), ["lychee", "quince"])
 
 
+class TestRemoteStorage(Base):
+    def setUp(self):
+        super().setUp()
+        self.here = os.path.join(self.tmp, "remote")
+        self.away = os.path.join(self.here, "offsite")
+        self.enterContext(mock.patch.multiple(backup, REMOTE_DIR=self.here, OFFSITE_DIR=self.away))
+
+    def test_a_machine_without_any_archives_has_no_newest_one(self):
+        with self.assertRaisesRegex(KiwiError, "keeps no network backups"):
+            backup.fetch_remote("t", runner=node)
+
+    def test_only_stale_uploads_are_cleaned_up(self):
+        for store, folder, name in ((backup.store_remote, self.here, "fleet-new.tar"),
+                                    (backup.store_offsite, self.away, "20261225T030000Z.age")):
+            recent, old = (os.path.join(folder, ".incoming." + x) for x in ("Ab1234", "Cd5678"))
+            write(recent, "still arriving")
+            write(old, "interrupted")
+            os.utime(old, (1, 1))
+            store(b"new", "t", name, runner=node)
+            self.assertFalse(os.path.exists(old))
+            self.assertEqual(util.read_text(recent), "still arriving")
+
+    def test_a_failed_sync_before_or_after_the_rename_prunes_nothing(self):
+        sync = os.path.join(self.tmp, "bin", "sync")
+        for store, folder, old, new in ((backup.store_remote, self.here, "fleet-old.tar", "fleet-new.tar"),
+                                        (backup.store_offsite, self.away, "20261224T030000Z.age", "20261225T030000Z.age")):
+            write(os.path.join(folder, old), "old")
+            for after in (False, True):
+                # Fail only the file sync, then only the filesystem sync.
+                write(sync, '#!/bin/sh\n[ "$1" %s -f ]\n' % ("!=" if after else "="))
+                os.chmod(sync, 0o755)
+                with mock.patch.dict(os.environ, PATH=os.path.dirname(sync) + os.pathsep + os.environ["PATH"]), \
+                        self.assertRaises(KiwiError):
+                    store(b"new", "t", new, keep=1, runner=node)
+                self.assertEqual(util.read_text(os.path.join(folder, old)), "old")
+                self.assertEqual(os.path.exists(os.path.join(folder, new)), after)
+
+    def test_a_keep_below_one_still_keeps_just_the_new_copy(self):
+        write(os.path.join(self.here, "fleet-old.tar"), "old")
+        self.assertEqual(backup.store_remote(b"new", "t", "fleet-new.tar", keep=-1, runner=node), ["fleet-new.tar"])
+
+    def test_pruning_offsite_leaves_other_files_alone(self):
+        write(os.path.join(self.away, "notes.age"), "mine")
+        write(os.path.join(self.away, "20261224T030000Z.age"), "old")
+        kept = backup.store_offsite(b"new", "t", "20261225T030000Z.age", keep=1, runner=node)
+        self.assertEqual(sorted(kept), ["20261225T030000Z.age", "notes.age"])
+
+    def test_an_offsite_copy_without_recipients_stops_before_encryption(self):
+        with mock.patch.object(backup, "read_copy", return_value=({}, {})), \
+                self.assertRaisesRegex(KiwiError, "names no keys"):
+            backup.for_offsite(None, b"copy")
+
+    def test_offsite_only_goes_to_active_servers_with_a_destination_and_set_up(self):
+        def host(name, modules, url="https://example.org", standby=None):
+            return types.SimpleNamespace(name=name, modules=modules, standby_of=standby,
+                                         module_settings={"backup-server": {"offsite_url": url}})
+        server = ["backup-server"]
+        hosts = [host("a", server), host("b", server, standby="a"), host("c", server, ""), host("d", []), host("e", server)]
+        fleet = types.SimpleNamespace(hosts={h.name: h for h in hosts})
+        self.assertEqual(backup.offsite_hosts(fleet, {"a", "b", "c", "d"}), [hosts[0]])
+        self.assertEqual(backup.offsite_hosts(fleet, set()), [])
+
+
 @unittest.skipUnless(have("openssl"), "openssl not installed")
 class TestRestoreIntoAFolder(Base):
     def older_kind(self, files):
@@ -172,6 +235,25 @@ class TestRestoreIntoAFolder(Base):
 
 @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
 class TestTheStoreAsItRests(StoreBase):
+    def test_roles_are_saved_before_a_restore_returns_even_when_the_fleet_is_unreadable(self):
+        self.init()
+        st = backup.storemod.Store.for_fleet(self.f.path)
+        with mock.patch.object(util, "warn") as warned:
+            self.assertEqual(backup.roles_restored(os.path.join(self.tmp, "missing.yaml"), st), "again")
+        self.assertIn("could not be told", warned.call_args[0][0])
+        self.assertEqual(json.loads(util.read_text(os.path.join(self.secrets, backup.WHOSE))), {"controllers": {}, "roles": True})
+        self.assertFalse(st.changed())
+
+    def test_a_bad_roles_record_gives_no_controller_a_role_and_stays_as_it_was(self):
+        self.init()
+        st = backup.storemod.Store.for_fleet(self.f.path)
+        path = os.path.join(self.secrets, backup.WHOSE)
+        for controllers, roles in (([], False), ({}, "off")):
+            text = json.dumps({"controllers": controllers, "roles": roles})
+            util.write_text(path, text, 0o600)
+            self.assertEqual(backup.roles_restored(self.f.path, st), "again")
+            self.assertEqual(util.read_text(path), text)
+
     def test_a_store_cut_short_on_the_disk_is_no_network_backup(self):
         """Unchanged in RAM, sync wrote nothing: the file on the disk went into the backup as it was, signed."""
         self.init()
@@ -203,6 +285,27 @@ class TestTheStoreAsItRests(StoreBase):
 
 
 class TestPruneFindsItsClients(Base):
+    def test_a_failed_prune_is_shown_only_on_its_own_machine(self):
+        fleet = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}, "b": {}}})
+        self.assertEqual(backup.prune_words(fleet, "a"), ("Never pruned from here",))
+        backup.record_prune(fleet, ["a", "b"], ["repo"], now=1000, failed_by={"a": ["repo"]})
+        self.assertEqual(backup.prune_words(fleet, "a", now=1001), ("The last one failed, today",))
+        self.assertEqual(backup.prune_words(fleet, "b", now=1001), ("Last pruned today",))
+
+    def test_turning_off_a_timer_that_is_already_gone_leaves_other_units_alone(self):
+        path = os.path.join(self.tmp, "other.timer")
+        write(path, "another network")
+        with mock.patch.object(backup, "_user_units", return_value=self.tmp):
+            backup.prune_timer(os.path.join(self.tmp, "fleet.yaml"), "off", systemctl=mock.Mock())
+        self.assertEqual(util.read_text(path), "another network")
+
+    def test_a_timer_that_did_not_start_is_said_so(self):
+        def systemctl(*args):
+            return subprocess.CompletedProcess(args, int(args[0] == "enable"), "", "no user bus")
+        with mock.patch.object(backup, "_user_units", return_value=self.tmp), \
+                self.assertRaisesRegex(KiwiError, "timer did not start: no user bus"):
+            backup.prune_timer(os.path.join(self.tmp, "fleet.yaml"), "week", systemctl=systemctl)
+
     def prune(self, backup_settings):
         """`prune` of a backup server whose fleet file lists no client: whose repositories it looked at."""
         looked = []
@@ -380,6 +483,143 @@ class TestMastersState(Base):
             self.assertTrue(ram_t.keep(h, "core@crumble", runner=self.machine(self.bin(tar='echo "all of it"\n'), tree)))
             self.assertEqual(util.read_text(path), "all of it\n")
 
+    def vpn_copy(self, standby=False):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        host = types.SimpleNamespace(name="b2" if standby else "b", standby_of="b" if standby else None, fleet=f,
+                                     modules=["vpn-server"], module_settings={"vpn-server": {"wg_easy": True}},
+                                     role_settings={"docker_dir": self.tmp})
+        write(f.resolve_path("secrets/wg-easy/b.json"), '{"clients": {}}')
+        return host, backup._wireguard_file(host)
+
+    def test_back_from_plain_wireguard_the_stored_peers_replace_the_old_ones(self):
+        master, path = self.vpn_copy()
+        write(path, '{"clients": {"old": {}}}')
+        write(os.path.splitext(path)[0] + ".conf", "# The VPN server of b\n")
+        self.assertTrue(backup.put_back_wireguard(master, "t", runner=self.machine(self.bin())))
+        self.assertEqual(json.loads(util.read_text(path))["clients"], {})
+
+    def test_an_empty_state_is_not_read_over_the_masters_copy(self):
+        master, path = self.vpn_copy()
+        write(path, "")
+        log = os.path.join(self.tmp, "read")
+        run = self.machine(self.bin(cat='echo read > %s\n' % shlex.quote(log)))
+        self.assertIsNone(backup.keep_wireguard(master, "t", runner=run))
+        self.assertFalse(os.path.exists(log))
+        self.assertEqual(util.read_text(backup._wireguard_copy(master)), '{"clients": {}}')
+
+    def test_a_master_that_had_anothers_keys_says_they_were_replaced(self):
+        master, path = self.vpn_copy()
+        key = "A" * 43 + "="
+        write(path, json.dumps({"server": {"publicKey": key}}))
+        with mock.patch.object(backup, "other_masters_keys", return_value=[key]), mock.patch.object(util, "say") as say:
+            self.assertTrue(backup.put_back_wireguard(master, "t", runner=self.machine(self.bin())))
+        self.assertIn("keys of another master", say.call_args[0][0])
+        self.assertIn("has its own again", say.call_args[0][0])
+        self.assertNotIn(key, util.read_text(path))
+
+    def test_existing_peers_stay_on_the_master_and_only_changed_peers_go_to_the_standby(self):
+        master, path = self.vpn_copy()
+        standby, _path = self.vpn_copy(standby=True)
+        # (cmp is on every machine, the control image lacks it)
+        run = self.machine(self.bin(systemctl="exit 0\n", cmp='[ "$(cat "$2" 2>&1)" = "$(cat "$3" 2>&1)" ]\n'))
+        write(path, '{"clients": {"one": {}}}')
+        self.assertFalse(backup.put_back_wireguard(master, "t", runner=run))
+        self.assertIn("one", json.loads(util.read_text(path))["clients"])
+        self.assertTrue(backup.put_back_wireguard(standby, "t", runner=run))
+        self.assertEqual(json.loads(util.read_text(path))["clients"], {})
+        before = os.stat(path)
+        self.assertFalse(backup.put_back_wireguard(standby, "t", runner=run))
+        self.assertTrue(os.path.samestat(before, os.stat(path)))
+        self.assertFalse(os.path.exists(path + ".new"))
+
+    def test_a_failed_write_never_moves_the_staging_path_into_place(self):
+        run = self.machine(self.bin(systemctl="exit 0\n"))
+        for standby in (False, True):
+            host, path = self.vpn_copy(standby)
+            os.makedirs(path + ".new", exist_ok=True)     # the shell cannot write the new file
+            with self.assertRaises(KiwiError):
+                backup.put_back_wireguard(host, "t", runner=run)
+            self.assertFalse(os.path.exists(path))
+
+    def test_the_vpn_state_needs_a_list_of_clients_by_id(self):
+        host, path = self.vpn_copy()
+        for text in ("{", "{}", '{"clients": []}'):
+            write(path, text)
+            with self.assertRaisesRegex(KiwiError, "not wg-easy"):
+                backup.wireguard_state(host, "t", runner=node)
+
+    def test_only_one_matching_public_key_can_be_changed_live(self):
+        host, path = self.vpn_copy()
+        conf = os.path.splitext(path)[0] + ".conf"
+        run = self.machine(self.bin(systemctl="exit 0\n"))
+        good, new = "A" * 43 + "=", "B" * 43 + "="
+        for old, copies in ((good, 2), ("partial", 1)):
+            before = ("[Peer]\nPublicKey = %s\n" % old) * copies
+            write(conf, before)
+            state = {"clients": {"phone": {"publicKey": old}}}
+            self.assertEqual(backup._put_keys(host, "t", state, {"phone": ("", new)}, run), "restarted")
+            self.assertEqual(util.read_text(conf), before)
+            self.assertEqual(json.loads(util.read_text(path))["clients"]["phone"]["publicKey"], new)
+
+    def test_a_disabled_peer_changes_only_in_the_state_file(self):
+        host, path = self.vpn_copy()
+        os.makedirs(os.path.dirname(path))
+        state = {"clients": {"phone": {"enabled": False, "publicKey": "old"}}}
+        self.assertEqual(backup._put_keys(host, "t", state, {"phone": ("", "new")}, node), "live")
+        self.assertEqual(json.loads(util.read_text(path))["clients"]["phone"]["publicKey"], "new")
+
+    def test_the_conf_must_be_a_file_before_the_key_is_looked_up(self):
+        host, path = self.vpn_copy()
+        state = {"clients": {"phone": {"publicKey": "A" * 43 + "="}}}
+        with mock.patch.object(remote, "run", return_value=b"live\ngiven\n") as run:
+            backup._put_keys(host, "t", state, {"phone": ("", "B" * 43 + "=")}, None)
+        script = run.call_args[0][1]
+        self.assertLess(script.index("[ -f %s.conf ]" % os.path.splitext(path)[0]), script.index("grep -c"))
+
+    def test_the_live_reload_waits_for_a_private_state_and_a_completed_configuration(self):
+        host, path = self.vpn_copy()
+        conf = os.path.splitext(path)[0] + ".conf"
+        state = {"clients": {"phone": {"publicKey": "A" * 43 + "="}}}
+        with mock.patch.object(remote, "run", return_value=b"live\ngiven\n") as run:
+            backup._put_keys(host, "t", state, {"phone": ("", "B" * 43 + "=")}, None)
+        script = run.call_args[0][1]
+        self.assertIn("|| chmod 600 %s.new\nmv" % path, script)
+        self.assertIn("> %s.new && { chmod" % conf, script)
+        self.assertIn("mv %s.new %s && {" % (conf, conf), script)
+
+    def test_a_key_whose_end_has_passed_starts_the_service_now(self):
+        host, _path = self.vpn_copy()
+        unit = backup.end_unit("phone")
+        for now, expected in ((True, "start --no-block %s.service" % unit), (False, "restart %s.timer" % unit)):
+            with mock.patch.object(remote, "run", return_value=b"ends\n") as run:
+                backup.end_key_at(host, "t", "phone", "A" * 43 + "=", 2000000000, now=now)
+            self.assertIn("systemctl %s && echo ends" % expected, run.call_args[0][1])
+
+    def test_a_listing_without_an_id_cannot_identify_a_key_to_give_back(self):
+        host, _path = self.vpn_copy()
+        state = {"clients": {"": {"publicKey": "new"}, "1": {"publicKey": "one"}}}
+        listed = [{"id": "", "publicKey": "previous"}, {"id": 1, "publicKey": "old"}]
+        with mock.patch.object(backup, "wireguard_state", return_value=state):
+            self.assertEqual(backup.keys_pending(host, "t", listed), {"1": ("", "one")})
+
+    def test_a_quiet_machine_confirms_neither_a_key_change_nor_its_end(self):
+        host, _path = self.vpn_copy()
+        state = {"clients": {"phone": {"publicKey": "old"}}}
+        with mock.patch.object(remote, "run", return_value=b""):
+            with self.assertRaisesRegex(KiwiError, "key was not written"):
+                backup._put_keys(host, "t", state, {"phone": ("", "new")}, None)
+            with self.assertRaisesRegex(KiwiError, "was not set there"):
+                backup.end_key_at(host, "t", "phone", "A" * 43 + "=", 2000000000)
+
+    def test_no_keys_to_give_back_means_no_read_and_unchanged_keys_mean_no_write(self):
+        host, _path = self.vpn_copy()
+        state = {"clients": {"phone": {"publicKey": "own"}}}
+        with mock.patch.object(remote, "run", return_value=json.dumps(state).encode()) as run:
+            self.assertIsNone(backup.give_back(host, "t", {}))
+            run.assert_not_called()
+            self.assertIsNone(backup.give_back(host, "t", {"phone": ("", "own"), "gone": ("", "old")}))
+            self.assertEqual(run.call_count, 1)
+
     def test_a_vpn_state_that_was_not_written_is_not_said_written(self):
         tmp = os.path.join(self.tmp, "master")
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
@@ -499,6 +739,13 @@ class TestOffsiteLogin(unittest.TestCase):
 
 
 class TestBackupInputs(Base):
+    def test_stopping_a_restore_interrupts_it_and_puts_the_handler_back(self):
+        import signal
+        before = signal.getsignal(signal.SIGTERM)
+        with self.assertRaises(KeyboardInterrupt), backup.stopped_as_interrupt():
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
     def test_a_signature_counts_only_for_its_own_key_and_list(self):
         manifest = {"fleet": "a.yaml"}
         manifest["signature"] = backup._signature("ours", manifest)
@@ -521,6 +768,18 @@ class TestBackupInputs(Base):
             data = backup.pack("fleet.yaml", {})
         with self.assertRaisesRegex(KiwiError, "newer kiwi-server"):
             backup.read_copy(data)
+
+    def test_a_tar_without_a_readable_file_list_is_no_copy(self):
+        for contents in (None, b"{", b'{"format": 2, "fleet": "fleet.yaml"}'):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tar:
+                if contents is not None:
+                    info = tarfile.TarInfo(backup.MANIFEST)
+                    info.size = len(contents)
+                    tar.addfile(info, io.BytesIO(contents))
+            with self.assertRaisesRegex(KiwiError, "no list of its files") as err:
+                backup.read_copy(buf.getvalue())
+            self.assertTrue(util.named(err.exception, "copy"))
 
     def test_a_file_named_in_the_list_may_not_be_missing(self):
         files = {"secrets.age": b"store", "secrets.recipients": b"age1" + b"a" * 58, "fleet.yaml.age": b"fleet"}

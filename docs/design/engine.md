@@ -6,7 +6,7 @@ and pushed over SSH. Built in 2.335.0: step 1, and of step 2 the bundles, the ma
 that fetches and applies them, restarts that wait for the maintenance window, and the control
 page's view of each machine. Built in 2.336.0: the machine's own OS settings (users, firewall,
 update policy) through the bundles, with kiwi-stack and the machine agent itself. Built in
-2.341.0: the three steps that needed SSH (the machine binds its disk to its Tang servers itself,
+2.341.0: the three steps that needed SSH (the machine can replace an existing Clevis binding itself,
 its SSH host certificate travels in its bundle, the backup servers learn their clients from it).
 Built in 2.342.0: a machine's first contact from its install media. The steps at the end say the
 order.
@@ -14,7 +14,7 @@ order.
 The owner, 7 December: the network is static in many places and needs steps by hand all the
 time, and a machine's role script is a wall of long lines with its secrets in them.
 
-## Why it is static today
+## Before machines fetched their bundles
 
 1. **Each machine gets a finished copy, and only a push changes it.** The role script holds
    every file of the machine. A machine cannot bring itself up to date; its machine agent
@@ -181,7 +181,7 @@ choice:
 | The VPN | WireGuard: Curve25519, with a pre-shared key per device (none on the federation link) | an option per network, off by default: Rosenpass, whose post-quantum exchange renews the link's pre-shared key every two minutes ([federation.md](federation.md)); phones keep their fixed key |
 | HTTPS inside the network | whatever OpenSSL offers by default | as it is: OpenSSL 3.5's default puts `X25519MLKEM768` first and still takes classic X25519 (deb2's nginx, 8 Dec 2026); nothing forced |
 | SSH | OpenSSH's default | as it is: OpenSSH 9.9 and later offer `mlkem768x25519-sha256` first and still take classic ones (the lab's Debian 13 and CoreOS machines, 8 Dec 2026); nothing forced |
-| The secret store | age keys of one kind: classical since 2.335, because age does not encrypt for both kinds at once and the network password made a classical key | built, as an option (2.337.2): a secret store made with hybrid keys (first-run setup, advanced; `secrets init --combined-keys`) uses age's hybrid keys (ML-KEM-768 with X25519) for every way to open it; classic stays the default. The network password makes a hybrid key from the same 32 bytes. A controller key added later is of the secret store's kind. With an older age a new secret store stays classical, and `secrets init` says so. A controller whose age is older uses the age in kiwi-server's build tools image or the control image |
+| The secret store | Each store has one kind of key. Existing classic keys keep working. | Since 2.344.0 new stores use hybrid keys by default where age 1.3 or later is available. See [The secret store](../security-reference.md#the-secret-store). |
 | The secrets bundle | AES-256 with a bundle key from the seed, inside HTTPS | as it is: a 256-bit key is not what a quantum computer breaks |
 
 A secret store that is classical today stays classical and keeps working. Rekeying it to hybrid

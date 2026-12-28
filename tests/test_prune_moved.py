@@ -37,6 +37,26 @@ def group(snapshots):
 
 
 class TestOutlived(unittest.TestCase):
+    def test_without_a_later_copy_even_a_tighter_rule_drops_nothing(self):
+        old = group([snap(10), snap(11)])
+        moved = [{"part": "cloud", "begin": 0, "end": ago(5), "later": []}]
+        self.assertEqual(backup.outlived(old, moved, {"daily": 1}, now=ago(0)), [])
+
+    def test_a_message_after_the_snapshots_does_not_replace_the_list(self):
+        snapshots = [snap(1)]
+        lines = ["started", json.dumps(snapshots), "finished"]
+        self.assertEqual(backup._answer(lines, "t", "/repo"), snapshots)
+
+    def test_a_cut_short_list_of_snapshots_is_not_an_empty_one(self):
+        with self.assertRaisesRegex(backup.KiwiError, "could not be read"):
+            backup._answer(["started", '[{"id":'], "t", "/repo")
+
+    def test_only_the_requested_apps_snapshots_count_on_the_new_machine(self):
+        cloud, vault = snap(1), snap(2, part="vault")
+        with mock.patch.object(remote, "run", return_value=json.dumps([cloud, vault]).encode()):
+            got = backup.snapshots_in("t", "podman", "/repo", "image", "pw", "quince", "cloud")
+        self.assertEqual(got, [cloud])
+
     def gone(self, old, later, end, begin=0.0, part="cloud"):
         return backup.outlived(group(old), [{"part": part, "begin": begin, "end": end, "later": later}], KEEP, now=NOW.timestamp())
 

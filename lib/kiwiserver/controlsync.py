@@ -327,8 +327,8 @@ class Api:
             return _At(host, self.address, port or 443, ctx, timeout)
         return _Https(host, port or 443, ctx, timeout)
 
-    def call(self, method, path, body=None, timeout=None):
-        """(status, parsed JSON or {}). `timeout`: seconds for this call (default 60)."""
+    def call(self, method, path, body=None, timeout=None, markdown=False):
+        """(status, parsed JSON or {}). A Markdown download gives (filename, bytes) on success, JSON on refusal."""
         headers = {"Host": self.u.netloc, "Accept": "application/json"}
         data = None
         if body is not None:
@@ -347,6 +347,8 @@ class Api:
             raise util.NamedError("control-node-silent", "the control node at %s does not answer: %s" % (self.u.netloc, e))
         finally:
             conn.close()
+        if markdown and r.status == 200 and r.headers.get_content_type() == "text/markdown":
+            return r.status, (r.headers.get_filename() or "incident.md", raw)
         try:
             got = json.loads(raw or b"{}")
         except ValueError:
@@ -464,6 +466,7 @@ class Api:
     def login(self, name, key, scratch_dir):
         """Open the node's challenge with this controller's key; the token in it is the pass. `self.again`: to say that
         the other control node is gone (gone_api), which one that was replaced takes too."""
+        self.token = None           # a new hello after a 401 must not bring the expired token along
         for wait in (1, 2, 4, 0):
             code, out = self.call("POST", "/api/controller/hello", dict({"name": name}, **({"again": True} if self.again else {})))
             if code != 429 or not wait:
@@ -1850,7 +1853,8 @@ def waiting_api(fleet_dir, key=None):
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node refused (%s)" % _said(status, out))
     said = out.get("waiting") or {k: out.get(k) or [] for k in ("changed", "newer_release")}    # (an older node: as listed)
-    return dict({k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}, restored=out.get("restored"))
+    return dict({k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}, restored=out.get("restored"),
+                release=out.get("release"))
 
 
 def restored_api(fleet_dir, key=None, publish=False, remove=()):
@@ -2241,6 +2245,8 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None,
         **({"timeout": SPARE_KNOWS} if spare is not None else {}))
     if status == 409:
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
+    if status == 423 and out.get("closed"):
+        raise util.NamedError("push-closed", out["error"])
     if status != 200:
         raise KiwiError("the control node did not take the push (%s)" % _said(status, out))
     if spare is not None:

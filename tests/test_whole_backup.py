@@ -7,6 +7,7 @@ import socket
 import stat
 import sys
 import tarfile
+import tempfile
 import threading
 import unittest
 from unittest import mock
@@ -108,6 +109,21 @@ def plain(fleet):
 
 
 class TestNetworkBackup(Case):
+    def test_build_output_and_unfinished_files_in_an_extra_folder_stay_here(self):
+        for name in ("output/build", ".work/log", ".git/config", "__pycache__/x.pyc", "boot.iso", "one.tmp", "two.part"):
+            write(os.path.join(self.dir, "notes", name), "left here")
+        self.assertEqual(sorted(n for n in plain(self.network()) if n.startswith("notes/")), ["notes/a.txt", "notes/b.txt"])
+
+    def test_an_extra_from_elsewhere_has_a_name_inside_the_archive(self):
+        with tempfile.TemporaryDirectory() as other:
+            path = os.path.join(other, "router.txt")
+            write(path, "settings")
+            fleet = self.network()
+            fleet.defaults["backup"]["extra"] = [path]
+            files = plain(fleet)
+            self.assertEqual(files["outside/" + path.lstrip("/")], b"settings")
+            self.assertFalse(any(n.startswith("/") or ".." in n.split("/") for n in files))
+
     def test_what_is_replaced_or_renamed_in_that_moment_is_in_it(self):
         secrets, notes = os.path.join(self.dir, "secrets"), os.path.join(self.dir, "notes")
         write(os.path.join(secrets, "seed"), "a seed")

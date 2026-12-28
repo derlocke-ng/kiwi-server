@@ -2,9 +2,7 @@
 when it says nothing, and how the text of a form becomes YAML. The control page builds its
 settings form from here (control.py, web.py).
 
-The app (gui/kiwi-server-gui) still carries its own copy of BASE_GROUPS, SECTION_TARGETS,
-to_text and from_text. A test (TestForm) holds the two copies of the data equal until the app
-reads them from `kiwi-server roles --porcelain` ("base") instead.
+Kiwi Server imports BASE_GROUPS and SECTION_TARGETS from here. It has its own to_text and from_text.
 """
 import copy
 import re
@@ -15,7 +13,7 @@ from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
 TARGETS = {"ucore": "uCore", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian", "coreos-ram": "Fedora CoreOS in RAM"}
-GONE_DO = {"tell": "Alert only", "restart": "Restart"}
+GONE_DO = {"tell": "Alert only", "restart": "Restart", "reinstall": "Restart (reinstall is not built yet)"}
 
 # ---------------------------------------------------------------------------
 # base fields: (path, type, label, help, scope)   scope: all | defaults | host
@@ -85,7 +83,7 @@ BASE_GROUPS = [
         dict(path=("network", "interface"), type="string", label="Network interface", default="",
              help="Empty: the first wired one"),
         dict(path=("network", "wol"), type="bool", label="Wake-on-LAN", default=False,
-             help="Wake-on-LAN from another machine on its LAN. May need enabling in firmware."),
+             help="Power on from another machine on its LAN. PCs may need it in their firmware too; many boards cannot."),
         dict(path=("network", "mac"), type="string", label="MAC address", scope="host", default="",
              help="Empty: learned at each apply. Only for a machine that has not been applied yet, like aa:bb:cc:dd:ee:ff"),
         dict(path=("keep_ready",), type="object", label="Warm standby", scope="host", default={},
@@ -112,13 +110,13 @@ BASE_GROUPS = [
     ("Runbook", [
         dict(path=("recovery", "master", "do"), type="enum", label="Master down", options=["tell", "restart"],
              labels=GONE_DO, scope="defaults", default="tell",
-             help="Restart: power-cycle at the provider (needs provider login)."),
+             help="A reboot needs a login at the hosting provider. Devices can go to a standby master with either choice."),
         dict(path=("recovery", "master", "after"), type="int", label="Master delay (min)", scope="defaults", default=15,
-             help="How long a master must be unreachable before that happens"),
+             help="Minutes before the runbook checks the cause. Notifications have their own delay."),
         dict(path=("recovery", "node", "do"), type="enum", label="Node down", options=["tell", "restart"],
              labels=GONE_DO, scope="defaults", default="tell", help="Restart: for a node at a provider only"),
         dict(path=("recovery", "node", "after"), type="int", label="Node delay (min)", scope="defaults", default=60,
-             help="How long a node must be unreachable before that happens"),
+             help="Minutes before the runbook checks the cause, also for a standby master. Notifications have their own delay."),
         dict(path=("recovery", "old_data_days"), type="int", label="Moved app data (d)", scope="defaults", default=30,
              help="Days a moved app's old data stays on the machine it left before the control node removes it; 0 keeps it."),
     ]),
@@ -436,7 +434,7 @@ def _field(doc, host, path, spec, default):
     cur, inh = doc.get(host, path), doc.inherited(host, path, default)
     return {"path": list(path), "name": ".".join(path), "type": ftype, "label": spec["label"], "help": spec.get("help", ""),
             "options": _options(spec.get("options") or [], spec.get("labels")), "placeholder": spec.get("placeholder", ""),
-            "group": spec.get("group", ""),
+            "group": spec.get("group", ""), "labels": spec.get("labels") or {},
             "value": None if secret else cur, "inherited": None if secret else inh, "secret": secret,
             "set": cur is not None, "inherited_set": bool(inh), "more": False,
             "default": None if secret else default, "doc": spec.get("doc", "")}
@@ -663,7 +661,7 @@ def groups(schema, targets, data, host=None, fleet_dir=None):
     for g in out:
         for f in g["fields"]:       # what is set stays in the list: a form sent back untouched must not drop it
             if f["type"] == "enum" and f["value"] is not None and str(f["value"]) not in [o["value"] for o in f["options"]]:
-                f["options"].append({"value": str(f["value"]), "label": str(f["value"])})
+                f["options"].append({"value": str(f["value"]), "label": str(f["labels"].get(str(f["value"]), f["value"]))})
     return [g for g in out if not g["advanced"]] + [g for g in out if g["advanced"]]
 
 

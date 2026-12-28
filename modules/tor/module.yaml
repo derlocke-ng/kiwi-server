@@ -23,6 +23,10 @@ firewall:
   scope: self
   rules: []
 
+validate:
+  - when: "socks_bind and ((socks_bind | string) is not whole('[^\\n]*') or not 0 <= socks_bind | socks_port <= 65535)"
+    error: "Choose a port from 1 to 65535 in socks_bind or use 0 to turn it off."
+
 templates:
   compose: docker-compose.yml.j2
   torrc: torrc.j2

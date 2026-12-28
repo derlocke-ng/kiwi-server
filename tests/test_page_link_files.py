@@ -90,6 +90,40 @@ class LinkFilesOnThePageTest(StoreBase):
     def csrf(self):
         return re.search(r'name="csrf" value="([^"]+)"', self.page("/federation")[1]).group(1)
 
+    def test_allowed_ips_keep_the_group_through_a_save_and_a_new_link_file(self):
+        self.network()
+        take = "/api/federation/accept"
+        self.assertEqual(self.call("POST", take, {"card": link.their_card()})[0], 200)
+        path = "/api/federation"
+        st, out, _h = self.call("POST", path, {"kiwi2": {"from": ["devices", "10.77.0.2"]}})
+        self.assertEqual(st, 200, out)
+        self.assertEqual(self.call("POST", path, {"kiwi2": {"share": ["mango"]}})[0], 200)
+        self.assertEqual(self.call("GET", path)[1]["kiwi2"]["from"], ["devices", "10.77.0.2"])
+        shown = re.search(r'name="from.kiwi2" value="([^"]+)"', self.page("/federation")[1]).group(1)
+        self.assertEqual(shown, "devices 10.77.0.2")
+        self.assertEqual(self.page("/federation", {"csrf": self.csrf(), "from.kiwi2": shown, "share.kiwi2": "mango"})[0], 303)
+        moved = link.their_card(groups={"devices": "10.77.8.0/24"})
+        self.assertEqual(self.call("POST", take, {"card": moved, "again": True})[0], 200)
+        self.assertEqual(fedmod.partners(self.dir)["kiwi2"]["from"], ["10.77.8.0/24", "10.77.0.2/32"])
+        st, out, _h = self.call("POST", path, {"kiwi2": {"from": ["nobody"]}})
+        self.assertEqual(st, 400)
+        self.assertIn("taking its link file again", out["error"])
+        self.assertNotIn("kiwi-server", out["error"])
+        self.assertEqual(self.call("GET", path)[1]["kiwi2"]["from"], ["devices", "10.77.0.2"])
+
+    def test_saving_the_page_keeps_a_link_made_while_it_was_open(self):
+        self.network()
+        take, path = "/api/federation/accept", "/api/federation"
+        self.assertEqual(self.call("POST", take, {"card": link.their_card()})[0], 200)
+        form = {"csrf": self.csrf(), "share.kiwi2": "mango", "from.kiwi2": ""}
+        third = link.their_card("kiwi3", endpoint="192.0.2.4", public_key=link.key(9), mesh="10.78.0.0/16")
+        self.assertEqual(self.call("POST", take, {"card": third})[0], 200)
+        self.assertEqual(self.call("POST", path, {"kiwi3": {"from": ["10.78.0.9"], "exit": ["family"]}})[0], 200)
+        self.assertEqual(self.page("/federation", form)[0], 303)
+        got = self.call("GET", path)[1]
+        self.assertEqual(got["kiwi2"]["share"], ["mango"])
+        self.assertEqual((got["kiwi3"]["from"], got["kiwi3"]["exit"]), (["10.78.0.9"], ["family"]))
+
     def same_domain_card(self):
         """kiwi2's link file with this network's domain and a certificate request for its machine papaya."""
         theirs = os.path.join(self.tmp, "theirs-ca")
@@ -124,6 +158,18 @@ class LinkFilesOnThePageTest(StoreBase):
         self.no_leftovers()
         # the page as it is drawn again: shown once, kept nowhere
         self.assertNotIn("Send this back", self.page("/federation")[1])
+
+    def test_the_classic_page_returns_the_signed_file_too(self):
+        self.network()
+        _domain, card = self.same_domain_card()
+        status, body, _c = self.page("/federation/card?look=classic", {"card": card, "csrf": self.csrf()})
+        self.assertEqual(status, 200)
+        got = re.search(r'href="data:application/yaml;charset=utf-8,([^"]+)" download="node.signed-for-kiwi2.yaml"', body)
+        self.assertIsNotNone(got)
+        sent = yaml.safe_load(urllib.parse.unquote(got.group(1)))
+        self.assertEqual((sent["by"], sent["for"], sorted(sent["certs"])), ("node", "kiwi2", ["papaya"]))
+        self.assertNotIn("node.signed-for-kiwi2.yaml", self.page("/federation?look=classic")[1])
+        self.no_leftovers()
 
     def test_kiwi_gets_the_certificates_from_link_network(self):
         self.network()

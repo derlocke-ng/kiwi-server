@@ -37,6 +37,7 @@ WORDS = (
     (r"deleted the secret store as it was .*", "Old store deleted", "From before the rekey"),
     (r"secrets kept in the store", "Secrets stored", "{name}"),
     (r"logins shown", "Logins shown", "{host}"),
+    (r"a person's data downloaded", "Data export downloaded", ""),
     (r"LUKS password shown", "LUKS password shown", "{host}"),
     (r"own LUKS password set", "LUKS password chosen", "{host}"),
     (r"asked for a credential reset", "Credential reset asked", "Network password and recovery key, in 24 hours"),
@@ -65,6 +66,7 @@ WORDS = (
     (r"said that this is the control node: (.+)", "Control node confirmed", "{0}"),
     (r"this spare control node took over", "Spare took over", "It is the control node now"),
     (r"(.+) took over: this machine is the spare control node now", "Now the spare", "{0} took over"),
+    (r"the network data here was not saved before (.+) took over", "Data not saved", "{0} took over. The last changes here may be missing"),
     # controllers
     (r"made a controller invite(?: for (.+))?", "Controller invite made", "For {0}"),
     (r"withdrew the controller invite(?: for (.+))?", "Controller invite withdrawn", "For {0}"),
@@ -96,6 +98,7 @@ WORDS = (
     (r"the (?:network backup|secret store) had two keys for (.+?): .*", "Second key removed", "One is left for {0}"),
     (r"pushed the network data", "Network data pushed", ""), (r"took the pushed network data", "Network data taken", ""),
     (r"the changes that were not saved are saved now", "Changes saved", "The disk had not taken them before"),
+    (r"the changes that were not saved are gone: .*", "Changes not saved", "A controller's network data replaced them. Make them again"),
     (r"another key for the answers to desktops: not taken", "Signing key refused", "For the desktops: not this control node's"),
     (r"fetched the fleet", "Network data fetched", ""),
     (r"a controller's network data is taken in; .*", "Controller's data taken", "Unsaved changes from here are kept beside it"),

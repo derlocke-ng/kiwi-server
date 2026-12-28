@@ -145,7 +145,7 @@ class TestCareful(unittest.TestCase):
         self.assertEqual(careful.names_of(r, host("medlar")), ["git.medlar.home", "paste.medlar.home"])
 
     def test_the_script_counts_a_login_or_a_redirect_as_an_answer(self):
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         with open(os.path.join(d, "curl"), "w") as f:
             f.write('#!/bin/sh\nfor a in "$@"; do u=$a; done\ncase $u in *ok*) printf 200 ;; *login*) printf 401 ;; *moved*) printf 302 ;; '
                     '*down*) printf 502 ;; *) exit 7 ;; esac\n')
@@ -160,10 +160,6 @@ class TestCareful(unittest.TestCase):
         r = subprocess.run(["sh", "-c", "NAMES='ok.m.home'\n" + careful.VERIFY_SCRIPT],
                            capture_output=True, text=True, env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
         self.assertEqual(r.stdout.splitlines()[0], "bad kn-vault:unhealthy")
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestRestartInSteps(unittest.TestCase):
@@ -278,3 +274,7 @@ class RestartGuardTest(unittest.TestCase):
         self.assertIn("did not say", careful.kept_from_restart(host(), "t", run=silent))           # no answer: not rebooted
         self.assertEqual(careful.kept_from_restart(host()), "")                                    # (not asked: the fleet's word)
         self.assertIn("/usr/local/sbin/kiwi-key-only", careful.GUARDS_SCRIPT % {"key": "/usr/local/sbin/kiwi-key-only", "rings": "/r"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,12 +3,14 @@ import base64
 import contextlib
 import datetime
 import hashlib
+import hmac
 import os
 import re
 import shlex
 import stat
 import subprocess
 import sys
+import time
 import warnings
 
 
@@ -47,6 +49,13 @@ PARENT_SAVES = "KIWI_PARENT_SAVES"      # in the environment of a command the co
 class Unsaved(NamedError):
     """A change on the control node that was refused before it began, or was not saved at its end (control.Gate). Its text names
     no file: the page says it to whoever asked."""
+
+
+class LockBusy(Unsaved):
+    """A lock another process holds was not free in the time its caller had for it (dir_lock)."""
+
+    def __init__(self, message="another process holds the lock"):
+        super().__init__("lock-busy", message)
 
 
 class Busy(Exception):
@@ -169,15 +178,16 @@ def forwarded_allow():
 _held = __import__("threading").local()
 
 
-def dir_lock(d):
-    """One writer at a time in folder `d`, across processes and threads (flock on d/.kiwi-lock).
-    The same thread may take it again inside (a certificate that makes the CA first)."""
+def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the lock"):
+    """One writer at a time in folder `d`, across processes and threads (flock on d/.kiwi-lock by default).
+    The same thread may take it again inside (a certificate that makes the CA first). `timeout`: seconds to wait for it at
+    most (0: one look), then LockBusy, which says `busy`, and nothing inside it ran."""
     import contextlib
     import fcntl
 
     @contextlib.contextmanager
     def held():
-        key = os.path.realpath(d)
+        key = os.path.realpath(d), name
         mine = getattr(_held, "dirs", None)
         if mine is None:
             mine = _held.dirs = set()
@@ -186,9 +196,21 @@ def dir_lock(d):
             return
         guard_store_dir(d)                  # never the store's folder on disk (a locked store)
         os.makedirs(d, mode=0o700, exist_ok=True)
-        fd = os.open(os.path.join(d, ".kiwi-lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(os.path.join(d, name), os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            if timeout is None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                end = time.monotonic() + timeout
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        left = end - time.monotonic()
+                        if left <= 0:
+                            raise LockBusy(busy) from None
+                    time.sleep(min(0.1, left))
             mine.add(key)
             yield
         finally:
@@ -239,7 +261,6 @@ def walk(root):
 def whole(root, read):
     """read(root), a folder that others write into, with every file of it: when one goes away on the way (another writer renamed or
     removed it), all is read once more. After five times, or when the folder itself is gone: FileNotFoundError, never a part."""
-    import time
     for left in (4, 3, 2, 1, 0):
         try:
             was = os.stat(root)
@@ -326,10 +347,15 @@ def _write(path, data, mode, binary):
         os.makedirs(d, exist_ok=True)
     tmp = tmp_name(path)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with (os.fdopen(fd, "wb") if binary else os.fdopen(fd, "w", encoding="utf-8")) as f:
-        f.write(data)
-    os.chmod(tmp, mode)
-    settle(tmp, path)
+    try:
+        with (os.fdopen(fd, "wb") if binary else os.fdopen(fd, "w", encoding="utf-8")) as f:
+            f.write(data)
+        os.chmod(tmp, mode)
+        settle(tmp, path)
+    except BaseException:           # a full disk, or stopped half way: the half-written file goes, `path` is as it was
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
 
 
 class Made:
@@ -599,6 +625,11 @@ def sha512_crypt(password, salt):
         except (OSError, subprocess.CalledProcessError):
             continue
     raise KiwiError("cannot hash a password: need python crypt_r/crypt, openssl or mkpasswd")
+
+
+def same_mark(a, b):
+    """Marks are ASCII. compare_digest raises on other text, even in a form that should just be refused."""
+    return isinstance(a, str) and isinstance(b, str) and a.isascii() and b.isascii() and hmac.compare_digest(a, b)
 
 
 def sha256_file(path):

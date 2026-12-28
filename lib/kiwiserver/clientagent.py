@@ -6,7 +6,7 @@ Signed with a key pair of its own, made on the computer: the control node has th
 listens on the computer. A client is the installed system, not the
 box: the same SSD booted on two machines is one client on two boxes.
 
-This is its first step: it reports. Its profile (CA, VPN, DNS mode) and its orders come next.
+The agent checks the control node's signatures before it applies a new profile or runs an order.
 """
 import base64
 import hashlib

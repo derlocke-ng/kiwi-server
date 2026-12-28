@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 from kiwiserver import cli, front  # noqa: E402
@@ -144,6 +146,7 @@ class Home(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
         self.home = os.path.join(self.tmp, "home")
         self.conf = os.path.join(self.home, ".config")
         os.makedirs(self.conf)
@@ -483,6 +486,45 @@ class TestTheDefaultIsNeverSilent(Home):
                       ["secrets", "password", "--off"], ["vps", "snapshots", "sorbet", "--delete", "x"]):
             with self.subTest(words):                                           # the recheck's list: asked
                 self.assertIn("wants a yes at a terminal", str(self.said(*words)[0]))
+
+    # what `unlock` takes that only says what to ask and how; every other option of it is asked about (backlog 578: a list of
+    # those that change something lacked --pause, --at-boot and --all, and they changed the default network unasked)
+    UNLOCK_ONLY_READS = {"--addresses", "--tunnel", "--through", "--address", "--port", "--timeout", "--no-tunnel", "--porcelain", "--quiet",
+                         "--verbose", "--output-dir", "--cache", "--toolchain", "--image"}
+
+    def test_every_option_of_unlock_that_changes_something_asks(self):
+        net = self.network()
+        sub, asked = front._subs(self.parser)["unlock"], set()
+        for a in sub._actions:
+            opt = next((o for o in a.option_strings if o.startswith("--")), "")
+            if opt in ("", "--help"):
+                continue
+            value = [] if a.nargs in (0, "?") else [str(list(a.choices)[0]) if a.choices else "5"]
+            for words in (["unlock", opt] + value, ["unlock", opt + "=" + value[0]] if value else ["unlock", opt],
+                          ["unlock", "--addresses", opt] + value, ["unlock", "papaya", "--tunnel", opt] + value):
+                with self.subTest(words):
+                    got, err = self.said(*words)
+                    if opt in self.UNLOCK_ONLY_READS:
+                        self.assertIn(net, got)
+                        continue
+                    asked.add(opt)
+                    self.assertIn("wants a yes at a terminal", str(got))
+                    got, err = self.said(*words, answer="y")
+                    self.assertIn("acts on the network ~/kiwi/fleet.yaml (the only one here). Go on? [y/N]", err)
+                    self.assertIn(net, got)
+        self.assertTrue({"--pause", "--at-boot", "--all", "--settle", "--tang", "--self", "--accept-boot-key"} <= asked, asked)
+        for words in (["disk", "unlock", "--pause", "on"], ["unlock", "--pau", "on"], ["unlock", "papaya"]):
+            self.assertIn("wants a yes at a terminal", str(self.said(*words)[0]), words)
+
+    def test_other_changes_that_ran_unasked(self):
+        """Found beside unlock's: a machine's backup server, whose controller one is, admin here."""
+        net = self.network()
+        for words in (["backups", "papaya", "--to", "fig"], ["control", "controllers", "--person", "tablet=anna"],
+                      ["control", "controllers", "--admin-here", "tablet=on"]):
+            with self.subTest(words):
+                self.assertIn("wants a yes at a terminal", str(self.said(*words)[0]))
+        for words in (["backups", "papaya"], ["control", "controllers"]):
+            self.assertIn(net, self.said(*words)[0])
 
     def test_the_working_folders_network_is_never_passed_by(self):
         default = self.network("kiwi")

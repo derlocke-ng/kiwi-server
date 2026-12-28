@@ -28,7 +28,7 @@ MACHINES = [{"name": "papaya", "hostname": "papaya.home", "role": "node", "modul
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
-class TestApiForms(WebBase):
+class FormsBase(WebBase):
     def setUp(self):
         super().setUp()
         self.enterContext(mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None))
@@ -87,30 +87,17 @@ class TestApiForms(WebBase):
             return "\n".join(texts)
         return everything
 
-    # ---- who may ask -----------------------------------------------------------------------------------------
-    def test_a_change_needs_a_controller_and_a_read_takes_the_page_login_too(self):
-        self.log_in()
-        writes = (("POST", "/api/control/password"), ("POST", "/api/sshca/sign"),
-                  ("POST", "/api/store/lock"), ("POST", "/api/store/close"))
-        reads = ("/api/store", "/api/sshca", "/api/timeline", "/api/machines/papaya/history", "/api/hosts/papaya/history")
-        for method, path in writes:
-            for token, cookie in ((None, False), ("not-a-token", False), (None, True)):
-                self.assertEqual(self.call(method, path, {}, token=token, cookie=cookie)[0], 401, (path, token, cookie))
-        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": MACHINES}))
-        with mock.patch.object(self.c, "own_history", lambda name, days=30: []):
-            for path in reads:
-                self.assertEqual(self.call("GET", path, token=None)[0], 401, path)
-                self.assertEqual(self.call("GET", path, token="not-a-token")[0], 401, path)
-                self.assertEqual(self.call("GET", path, token=None, cookie=True)[0], 200, path)
-                self.assertEqual(self.call("GET", path)[0], 200, path)
-        self.assertFalse(self.c.locked())                                   # nothing above closed it
+
+class TestRekey(FormsBase):
+    def init(self):
+        with mock.patch.object(store, "pq_possible", lambda: False):      # a classic store even with a newer age
+            return super().init()
 
     # ---- the plan of Rekey to hybrid ---------------------------------------------------------------------------
     def test_the_store_says_what_a_rekey_would_do(self):
         self.log_in()
         st = self.c.store
-        if st.pq():
-            self.skipTest("this age makes hybrid keys by default")
+        self.assertFalse(st.pq())
         for name in ("laptop", "phone"):
             st.add(name, store.keygen()[1])
         self.c.note_kind("phone", "phone")                                 # a phone joins again like any controller
@@ -129,6 +116,26 @@ class TestApiForms(WebBase):
             self.assertFalse(out["can"])
             self.assertIn("age 1.3 or later", out["why"])
             self.assertIn(out["why"], html.unescape(self.ask("/controllers/move")[1]))     # the page's words
+
+
+class TestApiForms(FormsBase):
+    # ---- who may ask -----------------------------------------------------------------------------------------
+    def test_a_change_needs_a_controller_and_a_read_takes_the_page_login_too(self):
+        self.log_in()
+        writes = (("POST", "/api/control/password"), ("POST", "/api/sshca/sign"),
+                  ("POST", "/api/store/lock"), ("POST", "/api/store/close"))
+        reads = ("/api/store", "/api/sshca", "/api/timeline", "/api/machines/papaya/history", "/api/hosts/papaya/history")
+        for method, path in writes:
+            for token, cookie in ((None, False), ("not-a-token", False), (None, True)):
+                self.assertEqual(self.call(method, path, {}, token=token, cookie=cookie)[0], 401, (path, token, cookie))
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": MACHINES}))
+        with mock.patch.object(self.c, "own_history", lambda name, days=30: []):
+            for path in reads:
+                self.assertEqual(self.call("GET", path, token=None)[0], 401, path)
+                self.assertEqual(self.call("GET", path, token="not-a-token")[0], 401, path)
+                self.assertEqual(self.call("GET", path, token=None, cookie=True)[0], 200, path)
+                self.assertEqual(self.call("GET", path)[0], 200, path)
+        self.assertFalse(self.c.locked())                                   # nothing above closed it
 
     # ---- History and the Audit log -----------------------------------------------------------------------------
     def history_setup(self):
@@ -283,6 +290,25 @@ class TestApiForms(WebBase):
         self.assertEqual(self.call("GET", path + "?master=--porcelain")[0], 400)
         from kiwiserver import may
         self.assertEqual(may.takes("GET", "/api/unlock/{name}/tunnel"), "secrets")
+
+    def test_a_finished_job_keeps_which_app_or_model_it_was(self):
+        from kiwiserver import ui
+        self.log_in()
+        for job, action, part, result in (("j1", "move", "immich", "ok"), ("j2", "ai-load", "ai: lab/model", "ok"),
+                                          ("j3", "move", "nextcloud", "failed")):
+            hosts = ["papaya", "sorbet"] if action == "move" else ["papaya"]
+            self.c.audit("admin", action, hosts=hosts, job=job, part=part)
+            self.c.audit("admin", action, hosts=hosts, job=job, result=result, error="no room" if result == "failed" else "")
+        phone = self.call("GET", "/api/timeline")[1]
+        items = [i for day in phone["days"] for i in day["items"] if i["job"] in ("j1", "j2", "j3")]
+        self.assertCountEqual([i["what"] for i in items], ["Moved an app · immich", "Loaded a model on · ai: lab/model", "Move failed · nextcloud"])
+        self.assertEqual([(i["job"], i["detail"]) for i in items if i["state"] == "failed"], [("j3", "no room")])
+        page = self.ask("/activity")[1]
+        got = self.call("GET", "/api/activity")[1]         # Kiwi Server reads the lines, newest first, and puts them together itself
+        app = ui.audit_log(timeline.merge(jobs=got["jobs"], log=got["entries"]))
+        for part in ("immich", "ai: lab/model", "nextcloud"):
+            self.assertIn(part, page)
+            self.assertIn(part, json.dumps(app))
 
     def test_the_audit_log_as_its_page_shows_it(self):
         self.history_setup()

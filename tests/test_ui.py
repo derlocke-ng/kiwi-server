@@ -320,6 +320,7 @@ def places():
                              apply=["sorbet"]), ("page",)
     yield ui.linked_networks(made_up_partners(), made_up_cas(), saved=True, apply=["sorbet", "papaya"]), ("page",)    # (after Save)
     yield ui.accounts(made_up_accounts()), ("app", "page")
+    yield ui.accounts(made_up_accounts(export=True)), ("page",)
     yield ui.accounts({"available": False}), ("app", "page")
     # Remove… of a machine (Kiwi Server draws it as its dialog, with the same fields)
     disk = {"at": "", "size": "", "fate": "goes"}
@@ -1154,7 +1155,8 @@ class PlacesTest(unittest.TestCase):
         # the app hands ui.machine all of `list`'s fields, the page only those of web.LISTED: one missing there and the page
         # said "At boot: Automatic" for a machine set to On demand (25 Dec 2026)
         import inspect
-        from kiwiserver import web
+        from test_kiwiserver import web_module
+        web = web_module()
         read = {a or b for a, b in re.findall(r'listed\.get\("(\w+)"\)|listed\["(\w+)"\]', inspect.getsource(ui.machine))}
         self.assertIn("at_boot", read)
         # (the page sets these itself; the System fold's settings it takes from the listing as it is: page_net)
@@ -1895,7 +1897,8 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(rows["Finish"]["off"])
         self.assertIn("deb2", rows["Finish"]["sub"])
         self.assertIn("deb2 (accounts restarts", rows["CA certificate"]["info"])       # (why: behind the ⓘ beside it)
-        self.assertEqual(rows["kiwiCA.pem"]["where"], "page")
+        for side in ("page", "app"):
+            self.assertIn("/api/client/ca", dos(dict(busy, parts=ui.for_side(busy["parts"], side))))
         self.assertEqual(rows["crumble"]["sub"], "Switch: window, 2026-12-13 03:30")
         self.assertEqual(rows["sorbet"]["buttons"][0]["do"], "rotate:wireguard:sorbet:finish")
         self.assertIn("annas-pixel", rows["crumble: devices to update"]["sub"])
@@ -2096,20 +2099,16 @@ class SharedPageTest(unittest.TestCase):
     ?look=classic still the page's own."""
 
     def test_the_page_draws_the_shared_places(self):
-        try:
-            import test_kiwiserver as t
-        except ImportError as e:
-            self.skipTest(str(e))
+        import test_kiwiserver as t
         if not t._have_web():
             self.skipTest("fastapi or uvicorn not installed")
         if not (t.have("age") and t.have("age-keygen")):
             self.skipTest("age not installed")
-        os.environ["KIWI_UI"] = "shared"
-        self.addCleanup(os.environ.pop, "KIWI_UI", None)
+        self.enterContext(mock.patch.dict(os.environ, KIWI_UI="shared"))
         case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
+        self.addCleanup(case.doCleanups)
         case.setUp()
         self.addCleanup(case.tearDown)
-        self.addCleanup(case.doCleanups)
         case.ask("/login", {"password": case.PW})
         status, body = case.ask("/")
         self.assertEqual(status, 200)
@@ -2233,7 +2232,6 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn('<a href="/hosts/papaya/settings" class="on" aria-current="page">', body)
         self.assertIn('<div class="adw-spage adw-col" id="s-base-LAN" data-sec="base:LAN">', body)       # (the one asked for)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
-        from unittest import mock
         saved = []                          # (the same handler as the page's own form: only what changed is written)
         with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
             code, where = case.ask("/hosts/papaya/settings", {"csrf": csrf, "then": "", "f:timezone": "Europe/Paris"})[:2]
@@ -2258,7 +2256,10 @@ class SharedPageTest(unittest.TestCase):
             code, where = case.ask("/hosts/lychee/settings", {"csrf": csrf, "f:network.site": "friend"})[:2]
         self.assertEqual((code, where.split("&answer=")[0]), (303, "/hosts/lychee/settings?saved=1"))
         self.assertEqual(saved, [("lychee", {("network", "site"): "friend"})])
-        self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
+        status, body = case.ask("/hosts/papaya/settings?look=classic")
+        self.assertEqual(status, 200)
+        self.assertIn('<form method="post" action="/hosts/papaya/settings"', body)
+        self.assertIn('href="/hosts/papaya/settings?only=set"', body)
         case.c.accounts = madeup.accounts                       # Accounts: the made-up sign-up (as page-tour.py)
         case.c._accounts_kept = {}                              # (Controllers asked the stand-in before, which is no accounts app)
         case.c.has_jabber_join = lambda: True
@@ -2276,7 +2277,6 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn('<details class="adw-group adw-gfold" id="who-family">', body)
         self.assertIn('name="apps.family" value="yes" checked', body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
-        from unittest import mock
         asked = []
         with mock.patch.object(case.c, "save_access", lambda changes, **kw: asked.append((changes, kw)) or []):
             code, where = case.ask("/access", {"csrf": csrf, "apps.family": "yes", "p.family": ""})[:2]

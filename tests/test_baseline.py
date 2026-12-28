@@ -13,10 +13,11 @@ import tempfile
 import types
 import unittest
 
+from kiwi_test import checkout as setUpModule  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT
 
 import yaml  # noqa: E402
 
@@ -31,7 +32,9 @@ class TestWhatIsOpen(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.g = test_golden.TestGolden("test_every_preset_matches_its_golden_output")
+        cls.addClassCleanup(cls.g.doCleanups)
         cls.g.setUp()
+        cls.addClassCleanup(cls.g.tearDown)
         fleet = copy.deepcopy(test_golden.FLEET)
         for name in ("m1", "sh3"):
             fleet["hosts"][name]["target"] = "debian"
@@ -48,10 +51,6 @@ class TestWhatIsOpen(unittest.TestCase):
         cls.fleet = config.Fleet.load(path)
         r = cli.Renderer(cls.fleet, cls.g.roles, os.path.join(cls.g.tmp, "out"), Toolchain(mode="native"), cls.g.ms)
         cls.out = {n: r.script(h) for n, h in cls.fleet.hosts.items()}
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.g.tearDown()
 
     def ports(self, name):
         return baseline.open_ports(self.fleet.hosts[name], self.out[name][1])

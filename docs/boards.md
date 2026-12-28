@@ -203,8 +203,8 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
   with the builder's kernel until its next reboot.
 - A build takes about five minutes when Armbian's cache has the board's kernel (the Rock Pi E,
   22 November 2026).
-- Writing a card in a machine of the network is not built: the image is downloaded and
-  written by you.
+- [Write card…](write-card.md) can write the image over SSH to a card in a machine of the network.
+  You can also download the image and write it yourself.
 - The image comes as `NAME.img.xz` with the SHA-256 the framework wrote beside it; the
   fetch checks it.
 - At its first start **Set up** (`kiwi-server next`) gives the one-time LUKS password (in

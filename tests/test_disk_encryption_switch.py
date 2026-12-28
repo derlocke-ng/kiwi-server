@@ -11,7 +11,7 @@ from kiwiserver import cli, config, form, util
 
 class TestSwitch(unittest.TestCase):
     def fleet(self, **host):
-        self.path = os.path.join(tempfile.mkdtemp(), "fleet.yaml")
+        self.path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "fleet.yaml")
         with open(self.path, "w") as f:         # (JSON is YAML too)
             json.dump({"defaults": {"admin": {"user": "core"}}, "hosts": {"kiwano": dict({"role": "bare"}, **host)}}, f)
         return config.Fleet.load(self.path)

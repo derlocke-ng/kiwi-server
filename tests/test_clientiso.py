@@ -160,7 +160,7 @@ class TestClientIso(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("xorriso"), "no xorriso here")
     def test_an_iso_is_remastered_with_the_kickstart(self):
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         tree = os.path.join(d, "tree")
         os.makedirs(os.path.join(tree, "EFI", "BOOT"))
         with open(os.path.join(tree, "EFI", "BOOT", "grub.cfg"), "w") as f:

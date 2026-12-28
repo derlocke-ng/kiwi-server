@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import control as controlmod, jobsummary, util, web  # noqa: E402
+from kiwiserver import control as controlmod, jobsummary, util  # noqa: E402
 from test_kiwiserver import WebBase, _have_web, eventually, have, serve_app  # noqa: E402
 
 # an update of two machines, as `apply --update --careful` says it
@@ -65,6 +65,7 @@ class TestJobLogKept(WebBase):
         return self.control()
 
     def page(self, c, path):
+        from kiwiserver import web
         _server, port = serve_app(self, web.make_app(c), log_level="error")
         self.url, self.cookie = "http://127.0.0.1:%d" % port, ""
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

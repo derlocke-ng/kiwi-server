@@ -151,6 +151,14 @@ class TestEmergencyKey(StoreBase):
 
     # ---- the second signature ----
 
+    def test_a_closed_store_has_no_second_signature_to_warn_about(self):
+        self.made()
+        self.st.lock()
+        with mock.patch.object(util, "warn") as warned:
+            manifest, _files = backup.read_copy(backup.create_copy(self.fleet))
+        self.assertNotIn(backup.SECOND, manifest)
+        warned.assert_not_called()
+
     def test_every_network_backup_gets_the_second_signature_and_either_key_checks_it(self):
         made = self.made()
         data = backup.create_copy(self.fleet)
@@ -214,6 +222,16 @@ class TestEmergencyKey(StoreBase):
         manifest, files = backup.read_copy(backup.create_copy(self.fleet))
         swapped = backup.pack(manifest["fleet"], files, key=made.copy_key)
         self.assertEqual(named(backup.open_copy, swapped, identity, emergency=True)[0], "unsigned-copy")
+
+    def test_a_missing_emergency_copy_key_is_said_and_only_the_recovery_key_signs(self):
+        self.made()
+        os.remove(os.path.join(self.st._tree(), storemod.EMERGENCY_COPY_KEY))
+        with mock.patch.object(util, "warn") as warned:
+            data = backup.create_copy(self.fleet)
+        warned.assert_any_call(backup.NO_SECOND)
+        manifest, _files = backup.read_copy(data)
+        self.assertNotIn(backup.SECOND, manifest)
+        self.assertIn("signature", manifest)
 
     def test_a_copy_key_for_another_key_signs_nothing_and_is_said(self):
         made = self.made()

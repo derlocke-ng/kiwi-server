@@ -36,16 +36,19 @@ peers() {       # load: wg0.conf without the peers that were cut off; cut: the k
   awk -v list="$cut" -v want="$1" '
     function done_with() { if (!out) { if (want == "load") printf "%s", text } else if (want == "cut") print key; text = ""; out = 0 }
     BEGIN { while ((getline line < list) > 0) gone[line] = 1 }
-    /^# .* \([0-9A-Za-z-]+\)$/ { id = substr($NF, 2, length($NF) - 2); next_of = "" }
-    /^# Next = / { next_of = $4 }
+    /^# .* \([0-9A-Za-z._-]+\)$/ { id = substr($NF, 2, length($NF) - 2); next_of = "" }
+    # (the next key is named before the first block ends: a cut against either key takes both blocks out)
+    /^# Next = / { next_of = $4; if ((id " " $5) in gone) out = 1 }
     /^\[/ { done_with(); first = next_of; next_of = "" }
-    /^PublicKey = / { key = $3; if ((id " " (first != "" ? first : key)) in gone) out = 1 }
+    /^PublicKey = / { key = $3; if ((id " " key) in gone || (first != "" && (id " " first) in gone)) out = 1 }
     { text = text $0 "\n" }
     END { done_with() }' "$conf"
 }
-to_load() {     # the file to load. One that did not come out whole is not used: all of wg0.conf then, and drop right after
-  if [ -s "$cut" ] && (umask 077; mkdir -p "${ready%/*}" && peers load > "$ready") 2>/dev/null \
-     && [ $(($(grep -c '^\[Peer\]' "$ready") + $(peers cut | grep -c .))) = "$(grep -c '^\[Peer\]' "$conf")" ]; then echo "$ready"; else echo "$conf"; fi
+to_load() {     # the file to load; fails when the one without the cut peers did not come out whole
+  if [ ! -s "$cut" ]; then echo "$conf"; return 0; fi
+  (umask 077; mkdir -p "${ready%/*}" && peers load > "$ready") 2>/dev/null || return 1
+  [ $(($(grep -c '^\[Peer\]' "$ready") + $(peers cut | grep -c .))) = "$(grep -c '^\[Peer\]' "$conf")" ] || return 1
+  echo "$ready"
 }
 drop() {        # off wg0, whatever put them there: a cut may come while wg0.conf is being loaded
   [ -s "$cut" ] || return 0
@@ -54,7 +57,8 @@ drop() {        # off wg0, whatever put them there: a cut may come while wg0.con
 }
 look() { sha256sum "$conf" 2>/dev/null && { sha256sum "$cut" 2>/dev/null || true; }; }
 have=$(look)
-from=$(to_load)
+# at a start, all of wg0.conf when that file did not come out whole, and drop right after
+from=$(to_load) || from=$conf
 wg-quick up "$from" || { [ "$from" != "$conf" ] && wg-quick up "$conf"; } || exit 1
 rm -f "$ready"
 drop
@@ -105,7 +109,10 @@ while :; do
   asked='' nap=''
   now=$(look) || continue
   if [ "$now" = "$have" ]; then next; drop; continue; fi
-  if wg syncconf wg0 <(wg-quick strip "$(to_load)"); then
+  # with a change, never the file that still has a cut peer, nor one that did not come out whole (an empty one would take
+  # every peer off; the key is there however it is spaced, as wg reads it): wg0 keeps the peers it has then
+  if from=$(to_load) && stripped=$(wg-quick strip "$from") && grep -qE '^[[:blank:]]*PrivateKey[[:blank:]]*=[[:blank:]]*[^[:blank:]]' <<< "$stripped" \
+     && wg syncconf wg0 <(printf '%s\n' "$stripped"); then
     drop
     have=$now
     said "${have%% *}"
@@ -113,7 +120,8 @@ while :; do
     [ ! -s /etc/wireguard/home.conf ] || bash /etc/wireguard/home.sh again      # (and a PC's at home to its node)
     echo "vpn-server: wg0 has the peers of $conf now ($(wg show wg0 peers | grep -c .))"
   else
-    echo "vpn-server: wg syncconf refused $conf; wg0 keeps the peers it had" >&2
+    drop
+    echo "vpn-server: $conf did not load; wg0 keeps the peers it had" >&2
   fi
   rm -f "$ready"
 done

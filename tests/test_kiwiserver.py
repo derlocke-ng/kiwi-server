@@ -1813,14 +1813,19 @@ class TestAdopt(Base):
                                    env=env, capture_output=True, text=True)
             return r.returncode, r.stdout.split()
         self.assertEqual(run(0), (0, ["updated"]))
-        self.assertEqual(run(cli.NOT_UP), (76, ["updated"]))        # and the unit still says that something is down
+        self.assertEqual(run(cli.NOT_UP), (0, ["updated"]))
         self.assertEqual(run(1), (1, []))
-        self.assertEqual(run(cli.NOT_UP, update=False), (76, []))
-        self.assertIn("KS_NOT_UP=%d\n" % cli.NOT_UP, util.read_text(os.path.join(ROOT, "roles", "common", "lib.sh")))
-        # another machine, over SSH: the same, and the job fails as before
-        src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py"))
-        there = src[src.index("if rc == NOT_UP and update:"):]
-        self.assertLess(there.index("UPDATE_IMAGES"), there.index('raise KiwiError("the role script exited with'))
+        self.assertEqual(run(cli.NOT_UP, update=False), (0, []))
+        self.assertEqual(run(75), (1, []))      # only an update's 75 gets another try
+        lib = os.path.join(ROOT, "roles", "common", "lib.sh")
+        role = subprocess.run(["bash", "-c", '. "$1"; ks_not_up "an image waits"; exit 0', "role", lib], capture_output=True)
+        self.assertEqual(role.returncode, cli.NOT_UP)
+        for rc in (0, 75, 1, 76):
+            update = cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "(exit %d)" % rc).replace(cli.OWN_LOOK, ":")
+            with mock.patch.object(cli, "UPDATE_OWN_GUARDED", update), mock.patch.object(cli, "OWN_NOTED", "own_note() { :; }"), \
+                    mock.patch.object(cli, "OWN_LOOK", ":"):
+                r = subprocess.run(["bash", "-c", cli.self_apply(True, role="true")], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, rc, r.stderr)
 
     def test_the_control_nodes_own_update_goes_back_when_the_new_page_does_not_answer(self):
         """The unit names an exact release, so the role itself brings a newer one and restarts the page onto it. What
@@ -29586,13 +29591,18 @@ class TestFirstRunPage(StoreBase):
             util.write_text(os.path.join(m, "hold"), "")
             was = len(whole())
             change()
-            write(os.path.join(m, "rc"), "76")
+            write(os.path.join(m, "rc"), "1")
             tick()
             self.assertEqual((applied()[-1], os.path.join(eng, back) in whole()[was:]), (os.path.join(eng, back), whole_role))
             self.assertEqual(set(util.read_text(os.path.join(m, "hold")).split()), {"1"})
-            os.remove(os.path.join(m, "rc"))
+            # With only an image waiting, keep the new pieces and finish the agent install.
+            write(os.path.join(m, "rc"), "76")
+            before = len(applied())
             tick()
+            self.assertEqual(len(applied()), before + 1)
+            self.assertNotEqual("-".join(reported()["runs"]), back)
             self.assertNotIn("failed", {k: v for k, v in reported().items() if v})
+            os.remove(os.path.join(m, "rc"))
 
         # a disk that is not encrypted gets no secrets bundle (atrest.py), unless a person accepted that
         util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.12"), 0o600)
@@ -30160,6 +30170,9 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual((handed["user"], handed["from"], handed["to"]), ("anna", VERSION, later))
             self.assertTrue(handed["ended"])
             self.assertIsNone(self.c.handed_tick(now=time.time()))            # it waits for the restart
+            with self.assertRaisesRegex(KiwiError, "under way already"):     # a second one does not take its place
+                self.c.start("update", user="ben")
+            self.assertEqual(selfupdate.read(self.c.dir), handed)
             # back on the newer release. Its update ends before start() returns (backlog 92: it ended unnamed, and the
             # hand-over stayed), and the hand-over is taken before the job's end is written (seen as it was a moment)
             start, write_meta, at_end = self.c.start, self.c._write, []
@@ -30294,7 +30307,7 @@ class TestFirstRunPage(StoreBase):
         write(os.path.join(kept, meta["id"] + ".json"), json.dumps(meta))
         write(os.path.join(self.c.jobs_dir, meta["id"] + ".log"),
               ":: one after the other, each asked before the next: %s, %s\n:: %s: sending the role script to x\n"
-              ":: %s: its 2 services answer, no container reports unhealthy\n" % (a, b, a, a))
+              ":: %s: its 2 services answer, no container reports unhealthy\n:: %s: update complete\n" % (a, b, a, a, a))
         again = controlmod.Control(self.c.fleet_path, run_dir=self.c.run, kiwi_cmd=self.c.kiwi)
         got = json.loads(util.read_text(os.path.join(kept, meta["id"] + ".json")))
         self.assertEqual(got["state"], "restarted")

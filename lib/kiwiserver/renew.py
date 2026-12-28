@@ -41,6 +41,10 @@ STOCK = re.compile(r"^fedora-coreos-(\d+\.\d+\.\d+\.\d+)-live(?:-iso)?\.([a-z0-9
 LOOK = 'echo "image $(. /etc/os-release; echo "${OSTREE_VERSION:-}")"\n'
 
 
+class ImagesWaiting(KiwiError):
+    """The role worked. Keep both OS images until the container update and checks have finished."""
+
+
 class NotNow(KiwiError):
     """Nothing was taken down, and this is no fault of the image: the other master went away meanwhile."""
 
@@ -426,6 +430,8 @@ class Renewal:
             before, now = self.rec().get("before") or [], self.well()
             self.left = [x for x in now if careful.which(x) in before]
             return ", ".join(x for x in now if x not in self.left)
+        except ImagesWaiting:
+            raise
         except (KiwiError, OSError) as e:
             return (str(e).splitlines() or ["its role failed"])[-1][:160]
 
@@ -576,6 +582,8 @@ class Renewal:
                         raise Stuck("%s is on its previous OS image but its role failed %d times" % (self.host.name, tries))
                     try:
                         self._apply()
+                    except ImagesWaiting:
+                        raise
                     except (KiwiError, OSError) as e:
                         self.say("its role failed: %s" % (str(e).splitlines() or ["?"])[-1][:160])
                         self.note(tries=tries + 1)
@@ -641,7 +649,7 @@ class Renewal:
                     raise Stuck("it cannot go back to its previous OS image yet. %s" % e)
                 self._role_back()
                 raise
-            except Stuck:
+            except (Stuck, ImagesWaiting):
                 raise
             except KiwiError as e:
                 away = away or self.clock()

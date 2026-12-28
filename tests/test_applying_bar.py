@@ -28,6 +28,11 @@ NINE = [("sorbet", "ok"), ("papaya", "ok"), ("lychee", "ok"), ("quince", "ok"), 
 
 
 class TheBar(unittest.TestCase):
+    def test_an_unfinished_update_counts_only_finished_machines(self):
+        wait = job(state="stopped", action="update", steps=[("lime", "ok"), ("pear", "waiting")])
+        bar = ui.applying([dict(wait, rc=75)])
+        self.assertEqual((bar["title"], bar["count"], bar["failed"]), ("Update unfinished", "1 of 2", ""))
+
     def test_a_running_apply_says_how_far_and_what_failed_and_leads_to_its_job(self):
         b = ui.applying([job(steps=NINE)])
         self.assertEqual((b["level"], b["title"], b["count"], b["failed"], b["go"], b["button"]),

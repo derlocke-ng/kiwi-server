@@ -267,6 +267,11 @@ def _one_per_job(log):
         if item["part"] and not first["part"] and item["action"] == first["action"]:
             first["part"] = item["part"]
             first["what"] += " · %s" % item["part"]
+        # A network update can end with one result per machine. A finished one cannot speak for the others.
+        if item["action"] == "update":
+            first["hosts"] += [h for h in item["hosts"] if h not in first["hosts"]]
+            if first["state"] == "failed" or first["state"] == "stopped" and item["state"] != "failed":
+                continue
         if item["state"]:
             first["state"] = item["state"]
         if item["detail"]:
@@ -315,6 +320,8 @@ def merge(own=None, jobs=(), log=()):
         i.pop("merged", None)
         if i["state"] in ("running", "waiting") and i.get("action"):       # still going: said as going
             i["what"] = DOING.get(i["action"], i["what"]) + (" · %s" % i["part"] if i.get("part") else "")
+        elif i["state"] in ("stopped", "restarted") and i.get("action") in ("update", "self-update"):
+            i["what"] = "Update unfinished"
         elif i["state"] == "failed" and i.get("action") in FAILED:          # failed: said as failed
             i["what"] = FAILED[i["action"]] + (" · %s" % i["part"] if i.get("part") else "")
     return items

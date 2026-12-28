@@ -1295,6 +1295,30 @@ class TestUpdateNetwork(tk.Base):
         self.assertIn("its role failed", err)
         self.assertNotIn("the container images were not updated", err)
 
+    def test_a_role_with_something_waiting_is_applied(self):
+        self.roles = lambda name: 76
+        rc, out, err = self.run_cli("apply", self.f.path, "gate")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("tries again", out + err)
+        self.assertIn("gate", cli.fleet_state(self.f)["applied"])
+        updates = []
+        self.images = lambda name: updates.append(name) or 0
+        rc, out, err = self.update("gate")
+        self.assertEqual((rc, updates), (0, ["gate", "gate"]), out + err)
+        self.assertIn("gate: update complete", out)
+
+    def test_waiting_after_boot_keeps_both_os_images_and_its_tries(self):
+        self.images = lambda name: 75 if self.w[name].runs == NEW else 0
+        rc, out, err = self.update("gate")
+        self.assertEqual(rc, 75, out + err)
+        rec = renew.record(cli.fleet_state(self.f), "gate")
+        self.assertEqual((rec["phase"], rec["tries"], rec["images_left"]), ("boot", 0, True))
+        self.assertIn(GATE, self.w["gate"].store)
+        self.assertNotIn("update complete", out)
+        self.images = lambda name: 0
+        self.assertEqual(self.update("gate")[0], 0)
+        self.assertFalse(renew.record(cli.fleet_state(self.f), "gate"))
+
     def test_container_images_failed_after_the_ram_reboot(self):
         w = self.w["gate"]
         self.images = lambda name: int(name == "gate" and w.runs == NEW)
@@ -1484,6 +1508,10 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual((rc, self.log), (1, ["gate: role", "gate-b: role"]))
         self.assertIn("gate: its OS image stays as it is: no API token of its hosting provider is here", err)
         self.assertIn("not on the newest OS image: gate, gate-b", err)
+        summary = jobsummary.summarize(["gate", "gate-b"], (_out + err).splitlines(), "failed")
+        job = {"summary": summary, "action": "update", "state": "failed", "ask": {}}
+        self.assertEqual(controlmod.Control.retry(job)["hosts"], ["gate", "gate-b"])
+        self.assertIn("token", summary["steps"][0]["error"])
 
     def broken_off(self):
         """The control node restarts while gate is off: what the network remembers of it."""

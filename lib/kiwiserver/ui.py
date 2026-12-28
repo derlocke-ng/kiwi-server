@@ -429,6 +429,8 @@ def bar_job(job):
             else timeline.FAILED.get(action) or "%s failed" % capital(action)
         title = title if len(title) <= TEXT_LIMITS["title"] else title[:TEXT_LIMITS["title"] - 1] + "…"
         count = "waiting" if job.get("state") == "waiting" else ""
+    if job.get("rc") == 75 and job.get("state") == "stopped":
+        title = "Update unfinished"
     return {"level": "run" if running else "bad", "title": title, "count": count,
             "failed": "%d failed" % failed_n if failed_n else "", "fraction": (done / total) if total and running else None,
             "go": "/jobs/%s" % job["id"], "button": "Open job", "job": job["id"]}

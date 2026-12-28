@@ -19,7 +19,7 @@ from test_kiwiserver import WebBase, _have_web, eventually, have, serve_app  # n
 UPDATE = ("print(':: one after the other, each asked before the next: b, a')\n"
           "print(':: b: sending the role script to core@b')\n"
           "print('warning: b: its clock is 2 s off')\n"
-          "print(':: b: its 2 services answer')\n"
+          "print(':: b: its 2 services answer')\nprint(':: b: update complete')\n"
           "print(':: a: sending the role script to core@a', flush=True)\n")
 
 
@@ -72,7 +72,7 @@ class TestJobLogKept(WebBase):
         return self.ask(path)
 
     def test_the_log_is_there_after_the_service_restarted(self):
-        self.c.kiwi = [sys.executable, "-c", UPDATE + "print(':: a: applying itself, detached (this page may drop for a moment)')"]
+        self.c.kiwi = [sys.executable, "-c", UPDATE + "print(':: a: applying itself and updating its container images')\nprint(':: a: update complete')"]
         jid = self.c.start("update", ["b", "a"], wait=True)
         self.assertEqual(self.c.job(jid)["state"], "ok")
         whole = self.c.log(jid)[0]
@@ -98,6 +98,19 @@ class TestJobLogKept(WebBase):
         got = json.loads(self.ask("/api/jobs/%s/log?offset=0" % jid)[1])
         self.assertEqual((got["text"], got["state"]), (whole, "ok"))
         self.assertNotIn("kept in memory only", self.ask("/jobs/" + jid)[1])
+
+    def test_the_unfinished_update_still_offers_retry_after_a_restart(self):
+        self.c.kiwi = [sys.executable, "-c", UPDATE + "print(':: a: image waits: photo — needs more disk space')\n"
+                       "print(':: a: update waits: The machine tries again in six hours.')\nraise SystemExit(75)"]
+        jid = self.c.start("update", ["b", "a"], wait=True)
+        c = self.restarted()
+        code, page = self.page(c, "/jobs/" + jid)
+        self.assertEqual(code, 200)
+        for word in ("Update unfinished", "photo — needs more disk space", "six hours", ">Retry<"):
+            self.assertIn(word, page)
+        self.assertEqual(c.retry(c.job(jid))["hosts"], ["a"])
+        got = json.loads(self.ask("/api/jobs/%s/log" % jid)[1])
+        self.assertEqual((got["state"], got["rc"]), ("stopped", 75))
 
     def test_the_job_list_is_there_after_the_service_restarted(self):
         """22 Dec 2026: after a restart Activity and GET /api/jobs were empty, with every ended job on the disk."""
@@ -156,8 +169,8 @@ class TestJobLogKept(WebBase):
     LONG = ("import os, sys, time\n"
             "print(':: one after the other, each asked before the next: b, c, d, a')\n"
             "for i in range(300): print('line %03d of what a machine printed at the start' % i)\n"
-            "print(':: b: sending the role script to core@b')\nprint(':: b: applied')\nprint(':: b: its 2 services answer')\n"
-            "print(':: c: sending the role script to core@c')\nprint(':: c: applied')\nprint(':: c: its 1 service answers')\n"
+            "print(':: b: sending the role script to core@b')\nprint(':: b: applied')\nprint(':: b: its 2 services answer')\nprint(':: b: update complete')\n"
+            "print(':: c: sending the role script to core@c')\nprint(':: c: applied')\nprint(':: c: its 1 service answers')\nprint(':: c: update complete')\n"
             "for i in range(900): print('line %03d of what a machine printed' % i)\n"
             "print(':: d: sending the role script to core@d', flush=True)\n")
 
@@ -179,7 +192,7 @@ class TestJobLogKept(WebBase):
                                       "error: d failed: stopped here. Not touched: a\n"))
         self.assertRegex(text, r"\n\[\.\.\. \d+ kB of this log were cut here: its start, its end and how each machine went are kept \.\.\.\]\n")
         self.assertNotIn("line 450 ", text)
-        self.assertIn(":: b: applied\n:: b: its 2 services answer\n:: c: sending the role script to core@c\n:: c: applied\n", text)
+        self.assertIn(":: b: applied\n:: b: its 2 services answer\n:: b: update complete\n:: c: sending the role script to core@c\n:: c: applied\n", text)
         self.assertEqual(text.count("\n"), len(text.splitlines()))                  # whole lines
         self.assertEqual([(s["name"], s["state"]) for s in c.summary(c.job(jid))["steps"]], want)      # read from what is kept
         self.assertEqual(c.job(jid)["summary"], self.c.job(jid)["summary"])

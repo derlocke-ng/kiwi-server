@@ -35,13 +35,38 @@ _APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|update complete\s*$|applyi
 STEP = {"running": "applying", "rebooting": "rebooting"}
 
 
+_COMPLETE = re.compile(r"^([a-z0-9-]+): update complete$")
+_WAIT = re.compile(r"^([a-z0-9-]+): update waits: (.+)$")
+_IMAGE = re.compile(r"^([a-z0-9-]+): image waits: (.+)$")
+ROLE_WAIT = re.compile(r"^([a-z0-9-]+): (applied\. .+tries again.*)$")
+_DEFERRED = re.compile(r"^([a-z0-9-]+): (?:skipped: )?(its OS image .+)$")
+AGAIN = "The machine tries again in six hours."
+
+
+def image_waits(line, most=140):
+    """What still waits in kiwi-stack's last line. Compose can fetch an image without starting it."""
+    waits = []
+    if line.startswith("images: "):
+        for pair in line.split()[1:]:
+            name, _, result = pair.partition("=")
+            if not name or not result or result in ("new", "current", "here", "held", "back"):
+                continue
+            why = {"network": "could not reach the image server", "rate-limit": "the image server limits downloads",
+                   "no-space": "needs more disk space", "unavailable": "the earlier image is unavailable",
+                   "backup": "waits for a backup"}.get(result.removeprefix("fetched-"), "could not fetch the image")
+            if result.startswith("fetched-"):
+                why = "downloaded but not in use (%s)" % why
+            waits.append("%s — %s" % (_one_line(name, most - 3 - len(why)), why))
+    return waits
+
+
 def counts(line):
     """Does how a job went hang on this line of its log? The lines the summary reads (the order, a machine begun, well,
     restarted, skipped, the stop), the ones the book of waiting applies reads (applied), and a command's words as JSON
     (a move's record, what an erase or an export did)."""
     text = _PREFIX.sub("", line.strip())
     return line.startswith('{"') or bool(_NOT_TOLD.match(line) or _STANDBY.match(line)) or any(
-        p.match(text) for p in (_ORDER, _SENDING, _POSTPONED, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED,
+        p.match(text) for p in (_ORDER, _SENDING, _POSTPONED, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED, _WAIT, _IMAGE, ROLE_WAIT, _DEFERRED,
                                 _WOKE_SENT, _WOKE, _WOKE_NOT))
 
 
@@ -93,12 +118,15 @@ class Kept:
             + b"".join(self.tail) + self.part
 
 
-def summarize(hosts, lines, state="running"):
+def summarize(hosts, lines, state="running", update=None):
     """{steps: [{name, state, step, error}], stopped, left}: `hosts` the job's machines, `lines` its log so far, `state`
     the job's (running, ok, failed)."""
     order = [h for h in hosts if not h.startswith("-")]
     steps = {h: {"name": h, "state": "waiting", "step": "", "error": ""} for h in order}
     stopped, left = "", []
+    waits, applied = {}, {}
+    if update is None:
+        update = any(line.startswith(":: Updating ") or _COMPLETE.match(_PREFIX.sub("", line.strip())) for line in lines)
 
     def at(name):
         if name not in steps:
@@ -111,6 +139,34 @@ def summarize(hosts, lines, state="running"):
         if m:
             named = [x.strip() for x in m.group(1).split(",") if x.strip()]
             order = named + [h for h in order if h not in named]
+            continue
+        m = _COMPLETE.match(line)
+        if m:
+            at(m.group(1)).update(state="ok", step="", error="")
+            waits.pop(m.group(1), None)
+            continue
+        m = _IMAGE.match(line)
+        if m:
+            at(m.group(1)).setdefault("images", []).append(m.group(2))
+            continue
+        m = _WAIT.match(line)
+        if m:
+            waits[m.group(1)] = m.group(2)
+            at(m.group(1))
+            continue
+        m = ROLE_WAIT.match(line)
+        if m:
+            applied[m.group(1)] = m.group(2)
+            continue
+        m = update and _DEFERRED.match(line)
+        if m:
+            at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2), 140))
+            continue
+        m = update and _APPLIED.match(line)
+        if m:
+            if "applying itself" in line:
+                waits[m.group(1)] = "The machine has not confirmed this update."
+            at(m.group(1)).update(state="running", step="updating")
             continue
         m = _SENDING.match(line)
         if m:
@@ -126,7 +182,7 @@ def summarize(hosts, lines, state="running"):
         if m:
             at(m.group(1)).update(state="running", step=STEP["rebooting"])
             continue
-        m = _OK.match(line)
+        m = not update and _OK.match(line)
         if m:
             at(m.group(1)).update(state="ok", step="")
             continue
@@ -156,7 +212,11 @@ def summarize(hosts, lines, state="running"):
             left = [x.strip() for x in rest.split(",") if x.strip() and x.strip() != "none"]
             stopped = "%s failed: stopped there" % name
             continue
-    if state in ("ok", "failed"):
+    for h, why in waits.items():
+        s = at(h)
+        if s["state"] != "failed":
+            s.update(state="waiting", step="", said="Update unfinished", error=_one_line(why, 140))
+    if state in ("ok", "failed", "stopped"):
         named = {}
         if state == "failed" and not stopped:
             m = _FAILED_LIST.search(" ".join(lines[-20:]))
@@ -167,8 +227,13 @@ def summarize(hosts, lines, state="running"):
                 s.update(state="left", step="")
             elif h in named:
                 s.update(state="failed", error=s["error"] or _one_line(reason(lines, h)))
+            elif h in waits:
+                continue
             elif s["state"] in ("waiting", "running"):
-                if state == "ok":
+                if update:
+                    # A service can answer before a change of OS image even begins.
+                    now = "failed" if s["state"] == "running" else "left"
+                elif state == "ok":
                     now = "ok"
                 elif named or left:             # the failed ones are named: one that ran went through
                     now = "ok" if s["state"] == "running" else "left"
@@ -177,6 +242,9 @@ def summarize(hosts, lines, state="running"):
                 s.update(state=now, step="", error=_one_line(reason(lines, h)) if now == "failed" else s["error"])
         if state == "failed" and not stopped:
             stopped = reason(lines)
+        for h, said in applied.items():
+            if h in steps and steps[h]["state"] == "ok":
+                steps[h]["said"] = said
     return {"steps": [steps[h] for h in order], "stopped": _one_line(stopped), "left": left}
 
 

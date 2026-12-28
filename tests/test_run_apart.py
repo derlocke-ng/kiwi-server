@@ -71,6 +71,26 @@ class TestRunApart(unittest.TestCase):
         self.assertEqual(self.go("echo one; echo; echo two >&2; exit 3"), ((3, "core@m"), ["one", "", "two"]))
         self.assertEqual(self.go("printf 'no newline'", prefix="m"), ((0, "core@m"), ["m | no newline"]))
 
+    def test_self_updates_follow_only_their_own_answer(self):
+        answers = []
+        for result, rc in (("network", 75), ("new", 0)):
+            got, lines = self.go("echo here; echo images: photo=%s; exit %d" % (result, rc), unit="kiwi-self-apply", images=answers)
+            self.assertEqual((got, lines), ((rc, "core@m"), ["here"]))
+        self.assertEqual(answers, ["images: photo=network", "images: photo=new"])
+
+    def test_image_answers_are_read_without_losing_the_log(self):
+        from kiwiserver import jobsummary
+        answers = []
+        (rc, _), lines = self.go("echo warning: hello; echo 'images: a=new b=network c=fetched-rate-limit d=no-space e=held f=here g=current h=back i=backup j=unavailable k=failed'; exit 75", images=answers)
+        self.assertEqual((rc, lines), (75, ["warning: hello"]))
+        waits = jobsummary.image_waits(answers[-1])
+        self.assertEqual([x.split()[0] for x in waits], list("bcdijk"))
+        for line, word in zip(waits, ("reach", "download", "space", "backup", "available", "fetch")):
+            self.assertIn(word, line)
+            self.assertLessEqual(len(line), 140)
+        self.assertIn("not in use", waits[1])
+        self.assertNotIn("rate-limit", str(waits))
+
     def test_the_connection_goes_and_it_goes_on(self):
         """Every line once, in order, and the target that answers now comes back."""
         self.put("cut", "0.6")

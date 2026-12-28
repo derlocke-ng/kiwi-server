@@ -106,8 +106,8 @@ of=/dev/sdX bs=4M conv=fsync`.
 | `armbian.release` | `trixie` | |
 | `armbian.branch` | `current` | |
 | `armbian.variant` | `minimal` | or `server` |
-| `armbian.reencrypt` | on for a master | `true`: the first apply also gives the disk a new volume key |
-| `armbian.passphrase` | — | the LUKS password of a disk image made by hand (no builder). It is not the password of an image built on a builder |
+| `armbian.reencrypt` | on for a master | Ask for a new [volume key](#the-disks-volume-key) when replacing the builder's one-time LUKS password |
+| `armbian.passphrase` | — | A LUKS password for a board installed by hand, in plain text in the fleet file |
 | `armbian.image_url` | — | another `.img.xz`, its `.sha` beside it (Armbian's own image only) |
 
 A board with a static IP address (`network.address`, `dhcp: false`) gets that
@@ -117,6 +117,34 @@ NetworkManager. An encrypted board's initramfs takes it too, so its disk is firs
 unlocked at that address.
 
 Odroid N2/N2+: the boot switch must be on MMC, not SPI.
+
+### The disk's volume key
+
+The builder uses the one-time LUKS password in `secrets/luks/NAME.once` even
+when `armbian.passphrase` is set. Changing that setting leaves the disk as it
+is. To choose a password for the builder's image, use **LUKS password…** in
+the machine's menu. Keep the password of a board already installed until you
+know which one opens it.
+
+The disk image includes a copy of the LUKS header. Changing the password
+alone leaves the volume key in use. Anyone with the image and its one-time
+password could still read later copies of the disk.
+
+With `armbian.reencrypt: true` (the default on a master), the first `apply`
+that replaces the builder's one-time password also asks `cryptsetup` to
+encrypt the system disk again with a new volume key. This needs a LUKS2
+header that supports the change while the disk is in use. A board encrypted
+by hand skips this step. After success, another `apply` skips it too.
+Turning it on after the password was replaced has no effect on that install.
+
+If interrupted, keep both `NAME.once` and `NAME.next` in `secrets/luks/`.
+The new password in `NAME.next` may already be the one to type at the
+console. Once the board is running, repeat `apply` with the same settings.
+`cryptsetup` can continue from the LUKS2 header. A power cut may require
+recovery. If the disk finished but the reply was lost, the change can run
+again. On success Kiwi Server keeps the new password in `NAME.key`.
+If you changed cards, the previous card's password from `NAME.key` stays in
+`NAME.before` or with the passwords set aside under `secrets/luks/removed/`.
 
 ## Adopt a running board
 

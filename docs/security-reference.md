@@ -207,12 +207,13 @@ where the warning is shown, or the tick in *Add machine*). The machine then gets
 and private keys as before, and its page keeps the note.
 
 A Debian machine on site is always set up with an encrypted disk (`debian.encrypt`), as the
-master is. **Encrypted Debian disks** install with a one-time LUKS password. Type the one in
+master is. **Encrypted Debian disks** install with a one-time LUKS password unless
+you supply `debian.passphrase`. With a one-time password, type the one in
 `secrets/luks/<host>.once` at the first boot, and the first `apply` replaces
 it before anything secret reaches the machine. From then on the disk asks for the LUKS
 password in `secrets/luks/<host>.key`; losing that file locks the disk, so keep a network
-backup. A master also gets a new volume key at that apply, which takes
-some minutes (`debian.reencrypt`).
+backup. When replacing the one-time password, `apply` also asks for a new volume key
+if `debian.reencrypt` is on (the default on a master). This can take some minutes.
 
 **Other encrypted disks in a machine**, like another system on a laptop's inner disk, are left alone. Kiwi Server looks only at
 the disk the machine's own system runs from. It tries no password on the others and changes nothing on them. A machine whose

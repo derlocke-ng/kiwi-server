@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-from kiwiserver import config, form, luks, remote, util  # noqa: E402
+from kiwiserver import config, form, logins, luks, remote, unlock, util  # noqa: E402
 from kiwiserver.targets import armbian_build  # noqa: E402
 
 MISS = ("Artifact is not available in remote cache [ ghcr.io/armbian/os/kernel-rockchip64-current:"
@@ -35,28 +35,95 @@ class TestBoardBuild(unittest.TestCase):
         self.cfg.update(build_ref="main", kernel_build="false")
         self.assertIn("armbian.kernel_build", " ".join(self.host.validate(None)))
 
-    def test_a_password_in_the_settings_of_a_built_board_is_said_to_open_nothing(self):
-        """armbian.passphrase beside a builder (backlog 579): the image is made with the one-time LUKS password all the same,
-        and the first apply does not replace it. It is said; what opens the disk is not changed by it."""
-        def said(**armbian):
-            self.cfg.update(dict({"builder": "lime", "passphrase": None}, **armbian))
-            self.host.warnings.clear()
-            self.assertEqual(self.host.validate(None), [])
-            return [w for w in self.host.warnings if "armbian.passphrase" in w]
+    def test_the_builder_uses_the_one_time_password_even_with_a_passphrase(self):
         typed = "a made-up password"
-        warned = said(passphrase=typed)
-        self.assertEqual(len(warned), 1, self.host.warnings)
-        self.assertIn("secrets/luks/opi.once", warned[0])
-        self.assertNotIn(typed, warned[0])
-        self.assertFalse(luks.uses_one_time_key(self.host))
-        self.assertEqual(said(), [])
-        self.assertEqual(said(builder=None, passphrase=typed), [])          # an image made by hand: it is the disk's
-        self.assertEqual(luks.current_key(self.host), typed)
+        h = self.host
+        self.cfg["passphrase"] = typed
+        for _ in range(2):
+            self.assertEqual(h.validate(None), [])
+            warned = [w for w in h.warnings if "armbian.passphrase" in w]
+            self.assertEqual(len(warned), 1, h.warnings)
+            self.assertIn("secrets/luks/opi.once", warned[0])
+            self.assertNotIn(typed, warned[0])
+        self.assertFalse(luks.at_first_boot(h))                  # no build yet, possibly installed by hand
+        self.assertEqual(luks.current_key(h), typed)
+        with mock.patch.object(remote, "run") as ran:
+            luks.swap(h, "root@opi")
+        ran.assert_not_called()
+        once = luks.install_key(h)
+        self.assertTrue(luks.at_first_boot(h))
+        self.assertEqual(luks.shown_key(h), once)
+        self.assertEqual(logins.disk(h)[0]["password"], once)
+        self.assertNotEqual(luks.current_key(h), typed)
+        sent = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+        with mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(unlock, "_unlock_key", return_value="id"):
+            unlock.type_key(h, runner=sent, ways=[("192.168.1.2", 2222, None)])
+        self.assertEqual(sent.call_args.kwargs["input"], once.encode())
+        self.assertIn("StrictHostKeyChecking=accept-new", sent.call_args.args[0])
+        util.write_text(luks.key_file(h), "already-on-the-disk")    # an image built for a later install
+        self.assertFalse(luks.at_first_boot(h))
+        self.assertEqual(luks.shown_key(h), "already-on-the-disk")
+        with mock.patch.object(remote, "run", side_effect=[b"current /dev/mmcblk0p2", b"uuid"]) as ran:
+            luks.swap(h, "root@opi")
+        self.assertEqual(ran.call_count, 2)
+        self.assertEqual((luks.current_key(h), luks.one_time_key(h)), ("already-on-the-disk", once))
+
+    def test_a_password_of_an_image_made_by_hand_stays(self):
+        self.cfg.update(builder=None, passphrase="by hand", reencrypt=True)
+        self.assertEqual(self.host.validate(None), [])
+        self.assertIn("armbian.passphrase", " ".join(self.host.warnings))
+        self.assertNotIn("by hand", " ".join(self.host.warnings))
+        self.assertEqual(luks.current_key(self.host), "by hand")
+        with mock.patch.object(remote, "run") as ran:
+            luks.swap(self.host, "root@opi")
+        ran.assert_not_called()
+
+    def test_booting_the_old_card_keeps_the_new_cards_password_after_a_cut(self):
+        h = self.host
+        self.cfg["reencrypt"] = True
+        util.write_text(luks.key_file(h), "old-card")
+        once = luks.install_key(h)
+        with mock.patch.object(remote, "run", side_effect=[b"swapped /dev/mmcblk0p2", util.KiwiError("cut off")]) as ran:
+            with self.assertRaisesRegex(util.KiwiError, "cut off"):
+                luks.swap(h, "root@opi")
+        new = ran.call_args_list[0].args[2].decode().splitlines()[1]
+        # The old card answers on the next apply. Only the new card can say whether it took the new password.
+        with mock.patch.object(remote, "run", side_effect=[b"current /dev/mmcblk0p2", b"old-uuid"]):
+            luks.swap(h, "root@opi")
+        self.assertEqual((luks.current_key(h), luks.one_time_key(h)), ("old-card", once))
+        self.assertEqual(util.read_text(self.d + "/secrets/luks/opi.next"), new)
+        with mock.patch.object(remote, "run", side_effect=[b"new-uuid", b"already /dev/mmcblk0p2", b""]) as ran:
+            luks.swap(h, "root@opi")
+        self.assertEqual(ran.call_args_list[1].args[2].decode().splitlines()[1], new)
+        self.assertEqual(luks.current_key(h), new)
+        self.assertIn("old-card", luks.earlier_keys(h) + luks.aside_keys(h))
+
+    def test_a_new_card_does_not_cost_the_old_one_its_password(self):
+        h = self.host
+        util.write_text(luks.key_file(h), "old-card")
+        luks.install_key(h)
+        with mock.patch.object(remote, "run", return_value=b"swapped /dev/mmcblk0p2"):
+            luks.swap(h, "root@opi")
+        self.assertNotEqual(luks.current_key(h), "old-card")
+        self.assertIn("old-card", luks.earlier_keys(h) + luks.aside_keys(h))
+
+    def test_reencrypt_says_when_a_number_stands_for_a_switch(self):
+        for target in ("armbian", "debian"):
+            for value in (0, 1, 0.0, 1.0):
+                self.host.cfg[target]["reencrypt"] = value
+                self.assertEqual(self.host.validate(None), [])
+                self.assertIn(target + ".reencrypt", " ".join(self.host.warnings))
+            self.host.cfg[target]["reencrypt"] = None
+        self.host.target = "debian"
+        self.cfg["reencrypt"] = "no"
+        self.assertEqual(self.host.validate(None), [])
+        self.assertIn("armbian.reencrypt", " ".join(self.host.warnings))
 
     def test_a_new_volume_key_can_be_asked_for_as_on_debian(self):
-        for value, wanted in ((None, False), (False, False), (True, True)):
+        for role, value, wanted in (("bare", None, False), ("bare", False, False), ("bare", True, True),
+                                    ("master", None, True), ("master", False, False)):
             fleet = config.Fleet(self.d + "/fleet.yaml", {"hosts": {"opi": {
-                "target": "armbian", "admin": {"password": "pw"},
+                "target": "armbian", "role": role, "admin": {"password": "pw"},
                 "armbian": {"board": "rockpi-e", "encrypt": True, "builder": "lime", "reencrypt": value}}}})
             host = fleet.hosts["opi"]
             self.assertEqual(host.validate(None), [], value)

@@ -18029,13 +18029,13 @@ class TestCli(Base):
         self.assertIn("hosts.x: unknown key 'rol' (did you mean role?)", err)
         self.assertIn("hosts.x: unknown key 'tsl' (did you mean tls?)", err)
         self.assertIn("hosts.x.admin: unknown key 'shh_keys' (did you mean ssh_keys?)", err)
-        # every block whose keys are fixed (backlog 579: these were read past without a word)
+        # A misspelling in one of these blocks used to be read past without a word. It still lets the machine run.
         for block, bad, good in (("install", "on_don", "on_done"), ("recovery", "old_data_day", "old_data_days"),
                                  ("notify", "web_hook", "webhook"), ("lan", "group", "groups")):
             f = self.fleet({"defaults": self.base_defaults(**{block: {bad: {}}}), "hosts": {"x": {}}})
             rc, out, err = self.run_cli("validate", f.path)
-            self.assertEqual(rc, cli.EXIT_INVALID, block)
-            self.assertIn("defaults.%s: unknown key %r (did you mean %s?)" % (block, bad, good), err)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("warning: defaults.%s: unknown key %r (did you mean %s?)" % (block, bad, good), err)
         # a role block and the known blocks pass
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})
         rc, out, err = self.run_cli("validate", f.path)

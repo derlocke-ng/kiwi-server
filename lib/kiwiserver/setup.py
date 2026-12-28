@@ -511,13 +511,14 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
     if target:
         lines.append("    target: %s" % target)
     if role == "master":
+        address = str(address or "").strip()     # one YAML string, even a name like yes or 123
         if target in ("", "debian"):        # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
             rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
             lines += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (
                 ", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)) if rings else "")]
         lines += ["" if target else "    target: debian", "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
-                  "      vpn-server: { wg_host: %s }" % address if address else     # (empty: `validate` asks for it)
+                  "      vpn-server: { wg_host: %s }" % json.dumps(address) if address else     # (empty: `validate` asks for it)
                   '      vpn-server: { wg_host: "" }        # its public address or name']
     elif role == "node" and off:
         lines += ["    node:", "      preset: %s" % (preset or "minimal"), "      vpn: false"]

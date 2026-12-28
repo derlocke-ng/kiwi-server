@@ -1,12 +1,10 @@
 """The disk's one-time key.
 
-A Debian install with `encrypt: true` formats the disk with a key that has to
-be on the ISO, so the key must not outlive the install: kiwi-server makes a
-short one per install (secrets/luks/<host>.once), and the first `apply`
-replaces it with a generated one (secrets/luks/<host>.key) before anything
-secret reaches the machine. A master also gets a new volume key: replacing a
-passphrase keeps the old one, and whoever held the ISO and the disk during the
-install, as a provider does, could otherwise still decrypt later snapshots.
+An encrypted Debian install without a supplied password and an encrypted
+board image from the builder use a one-time password (secrets/luks/<host>.once).
+When apply replaces it (secrets/luks/<host>.key), it can also ask for a new
+volume key, by default on a master. A password change alone leaves the old
+volume key usable with a copy of the original header and password.
 
 Keys reach the machine on stdin, into a directory on tmpfs, never on a command
 line. Design: docs/design/control-plane.md, Secrets.
@@ -101,7 +99,7 @@ if [ -s "$d/current" ] && opens "$dev" "$d/current"; then echo "current $dev"; e
 echo none
 '''
 
-# stdin: the disk's key, the device. Resumes by itself if an earlier run was cut off.
+# stdin: the disk's key, the device. cryptsetup can resume from a LUKS2 header. A lost reply after success can start another run.
 REENCRYPT_SCRIPT = _PRELUDE + r'''
 IFS= read -r key; IFS= read -r dev
 printf %s "$key" > "$d/key"
@@ -187,7 +185,7 @@ def uses_one_time_key(host):
     or an encrypted board whose image kiwi-server built (armbian.encrypt with a builder)."""
     if host.target == "armbian":
         a = host.cfg.get("armbian") or {}
-        return bool(a.get("encrypt") and a.get("builder")) and not a.get("passphrase")
+        return bool(a.get("encrypt") and a.get("builder"))     # armbian_build.image always uses install_key
     d = host.cfg["debian"]
     return host.target == "debian" and bool(d.get("encrypt") or d.get("partitioning") == "crypto") \
         and not d.get("passphrase")
@@ -211,9 +209,13 @@ def install_key(host):
 
 
 def current_key(host):
-    """The key that opens the disk now, if there is one on record."""
+    """The ordinary LUKS password on record. A board installed by hand may have a builder now, but until an image
+    is built it has no one-time password. Never send its old password to a new image at first boot."""
     block = host.cfg.get("armbian" if host.target == "armbian" else "debian") or {}
-    return _read(_path(host.fleet, host.name, "key")) or str(block.get("passphrase") or "")
+    key = _read(key_file(host))
+    if key or (host.target == "armbian" and block.get("passphrase") and uses_one_time_key(host) and one_time_key(host)):
+        return key
+    return str(block.get("passphrase") or "")
 
 
 def one_time_key(host):
@@ -403,14 +405,16 @@ def swap(host, tgt, keep=lambda: None):
         disks = _disks(tgt)
         if disks and _read(seen_path) == "%s %s" % (mark, " ".join(disks)):
             return then()           # asked before: these disks are not the ones this key is for
-    new = _read(next_path) or _make(next_path, KEY_LENGTH, chosen(host))
+    pending = _read(next_path)
+    new = pending or _make(next_path, KEY_LENGTH, chosen(host))
     keep()
     out = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n%s\n" % (once, new, _read(key_path))).encode())
     words = out.decode(errors="replace").split()
     state = words[0] if words else "none"
     several(host, out.decode(errors="replace"))
     if state == "current":          # a render made a key for a later install: this disk is not it
-        os.remove(next_path)
+        if not pending:             # a run cut off on another SD card may have left its only password here
+            os.remove(next_path)
         disks = _disks(tgt) if disks is None else disks
         if disks:
             util.write_bytes(seen_path, ("%s %s" % (mark, " ".join(disks))).encode(), 0o600)
@@ -421,8 +425,9 @@ def swap(host, tgt, keep=lambda: None):
         raise KiwiError("no disk on the machine opens with %s or the LUKS password on record — installed from older install media? "
                         "Build new install media, or remove that file if the LUKS password was changed by hand" % once_file(host))
     from . import unlock
-    if unlock.data_rows(host) or data_ids(host):    # a data disk of the installation before still has that one's password: it opens it,
-        keep_earlier(host, _read(key_path))     # and unlock.data_disks puts the new one in its place
+    # A board's previous SD card can still need that password, even on a machine without a separate data disk.
+    if host.target == "armbian" or unlock.data_rows(host) or data_ids(host):
+        keep_earlier(host, _read(key_path))     # unlock.data_disks puts the new one in its place on the data disks
     if wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())

@@ -1921,6 +1921,8 @@ def _cmd_add(args):
     """A new host in the fleet file, named after a fruit (a node) or a fruit dish (a master)
     unless a name is given."""
     import yaml
+    if args.role == "master":
+        args.address = (args.address or "").strip()
     if add_on_node(args):
         return
     data = yaml.safe_load(util.read_text(args.fleet)) or {}
@@ -3427,11 +3429,18 @@ def cmd_show(args):
                 module_settings[m] = vals
         except KiwiError as e:
             errs.append(str(e))
-    cfg = json.loads(json.dumps(h.cfg))
-    cfg["admin"]["password"] = mask(cfg["admin"].get("password"))
-    cfg["admin"]["password_hash"] = mask(cfg["admin"].get("password_hash"))
-    for target in ("debian", "armbian"):        # (a LUKS password)
-        cfg[target]["passphrase"] = mask(cfg[target].get("passphrase"))
+
+    def masked(block):
+        # A master's copy still holds each standby's settings. Even a misplaced list can hold a password.
+        for section, keys in (("admin", ("password", "password_hash")), ("debian", ("passphrase",)), ("armbian", ("passphrase",))):
+            settings = block.get(section)
+            for entry in settings if isinstance(settings, list) else [settings]:
+                if isinstance(entry, dict):
+                    for key in keys:
+                        if key in entry:
+                            entry[key] = mask(entry[key])
+        return block
+    cfg = json.loads(json.dumps(h.cfg, default=str), object_hook=masked)
     for r in roles:
         cfg.pop(r, None)
     cfg["updates"] = h.updates()        # its maintenance window as it keeps it (windows.py)
@@ -4818,10 +4827,18 @@ def admin_password_into_store(path, st):
 NOTIFY_SECRETS = (("mail", "password"), ("ntfy", "token"))
 
 
+def _notify_settings(fleet):
+    # Check here where the block is read. A mistake in it must still let the network be backed up.
+    block = fleet.defaults.get("notify") or {}
+    if not isinstance(block, dict):
+        raise KiwiError("defaults.notify holds its settings on lines under it (a mapping)")
+    return block
+
+
 def notify_config(fleet):
     """The defaults' notify settings, a password or token kept in the secret store (`secrets keep`,
     pins notify/mail/password, notify/ntfy/token) filled in where the fleet file leaves it out."""
-    cfg = json.loads(json.dumps(fleet.defaults.get("notify") or {}))
+    cfg = json.loads(json.dumps(_notify_settings(fleet)))
     pins = fleet.pins()
     for channel, key in NOTIFY_SECRETS:
         kept = pins.get("notify/%s/%s" % (channel, key))
@@ -4832,7 +4849,7 @@ def notify_config(fleet):
 
 def literal_notify_secrets(fleet):
     """[(channel, key, value)] written in the fleet file's notify settings."""
-    n = fleet.defaults.get("notify") or {}
+    n = _notify_settings(fleet)
     return [(c, k, str(n[c][k])) for c, k in NOTIFY_SECRETS if isinstance(n.get(c), dict) and n[c].get(k) not in (None, "")]
 
 
@@ -11031,6 +11048,9 @@ def _access_lan(args, fleet, master, lan, groups, partners, found, domain, mesh,
         raise KiwiError("no group called %s; a new LAN group: --new --lan 192.168.20.0/24" % args.who)
     had = dict(lan.get(args.who) or {})
     if new:
+        problem = accessmod.name_problem(args.who)
+        if problem:
+            raise KiwiError(problem)
         lan = dict(lan, **{args.who: {"subnet": args.lan, "reach": []}})
     elif args.lan:
         lan = dict(lan, **{args.who: dict(lan[args.who] or {}, subnet=args.lan)})

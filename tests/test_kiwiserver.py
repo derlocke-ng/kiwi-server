@@ -553,7 +553,7 @@ class TestDebian(Base):
         it on the installed system's /boot, and its guard looks for it before anything is erased."""
         self.assertNotEqual(iso.media_id(), iso.media_id())                    # a new one each time media are made
         host, ps, files = self.make()
-        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh || {", ps)       # a named disk too
+        self.assertIn("d-i partman/early_command string [ -s /cdrom/kiwi-server/guard.sh ] && sh /cdrom/kiwi-server/guard.sh || {", ps)       # a named disk too
         self.assertIn("guard.sh", files)
         self.assertIn("$(cat $S/media-id)", files["late.sh"][0])
         self.assertIn("> $T/boot/kiwi-installed", files["late.sh"][0])
@@ -667,7 +667,7 @@ class TestDebian(Base):
     def test_disk_auto_lets_the_installer_find_the_one_disk(self):
         _h, ps, _files = self.make(disk="auto")
         self.assertNotIn("d-i partman-auto/disk string", ps)
-        self.assertRegex(ps, r"d-i partman/early_command string sh /cdrom/kiwi-server/guard\.sh \|\| \{ [^\n]* done; \}; D=\$\(for d in \$\(list-devices disk\)")
+        self.assertRegex(ps, r"d-i partman/early_command string \[ -s /cdrom/kiwi-server/guard\.sh \] && sh /cdrom/kiwi-server/guard\.sh \|\| \{ [^\n]* done; \}; D=\$\(for d in \$\(list-devices disk\)")
         self.assertIn('debconf-set partman-auto/disk "$D"', ps)       # only when there is exactly one
         self.assertIn("readlink -f /sys/block/${d##*/} | grep -q /usb ||", ps)   # a USB backup disk is never chosen
         from kiwiserver import iso

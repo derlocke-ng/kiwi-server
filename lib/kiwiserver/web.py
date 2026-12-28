@@ -7270,6 +7270,9 @@ def make_app(control: Control):
         if j["action"] == "remove-erase" and j.get("kept"):        # (wipe.not_erased: the machine is out, and not called erased)
             from . import wipe
             say["ok"] = "%s is out of the network. %s. Erase that disk yourself." % (what, wipe.not_erased(j["kept"]))
+        if j["action"] == "remove-erase" and j.get("left"):
+            from . import wipe
+            say["ok"] = " ".join([say["ok"] if j.get("kept") else "%s is erased and out of the network." % what] + wipe.besides(j["left"]))
         if j["action"] == "erase":
             say["ok"] = "Done. The lines below say what was erased and what was kept."
             if j.get("waits"):

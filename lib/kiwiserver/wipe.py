@@ -961,6 +961,7 @@ COPY_STAYS = ("Not deleted: the network backup on its boot partition (%s/%s), en
               % (backup.BOOT, backup.BOOT_FOLDER))
 COPY_UNKNOWN = ("Not known whether deleted: the network backup on its boot partition (%s/%s), encrypted for the secret store's keys. "
                 "Delete it yourself where it is there." % (backup.BOOT, backup.BOOT_FOLDER))
+ISO_STAYS = "Not deleted: its ISO %s at its hosting provider. Delete it there."
 
 
 def stays(host, ms):
@@ -1124,6 +1125,13 @@ def not_erased(kept):
     return "Not erased: %s" % "; ".join("data disk %s (%s)" % (d["disk"], d["why"]) for d in kept) if kept else ""
 
 
+def besides(got):
+    """What an erase left beside the disks, in sentences, from its note (KEPT): the network backup on its boot partition, and ISOs at
+    its hosting provider."""
+    copy = str(got.get("copy") or "")
+    return [COPY_STAYS] * (copy == "stays") + [COPY_UNKNOWN] * (copy == "unknown") + [ISO_STAYS % k for k in got.get("isos") or []]
+
+
 def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=False):
     """Erase it: [what is left somewhere, in sentences] when it is erased. A KiwiError says what stands instead: nothing was
     erased and it works on, or it was told to and did not confirm it, or its provider's part is still to do. The same
@@ -1154,6 +1162,7 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=Fals
     left = kept(found, None, False, luks.data_ids(host))           # (a rented server's: until its provider formatted its disks)
     done = rec.get("step") in (PART, ERASED)
     boot = (found or {}).get("booted") or was.get("boot") or ""         # (the start it is in, kept with the record)
+    stay = []                                                           # (its ISOs that are still at its provider)
     if found is not None and (found["ram"] or not cannot(host, found)):
         # how many key slots each disk had before the first try: with all of them it lost nothing
         slots = {d["uuid"]: d["slots"] for d in found["system"] + found["data"]}
@@ -1194,8 +1203,10 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=Fals
                          for d in found["data"] if d["uuid"] in got["left"]]
                 rest += ["Not known whether its LUKS keys are gone: the data disk at %s. Erase it yourself." % (d["at"] or d["dev"])
                          for d in found["data"] if d["uuid"] in got["unsure"]]
+                stay = isos(fleet_state(fleet), host)       # (nobody could ask its provider)
+                rest += [ISO_STAYS % k for k in stay]
             left = kept(found, got, False, luks.data_ids(host))
-            note(fleet, host, ERASED if server is None else PART, server, rest=rest, kept=left, boot=boot, copy=copy)
+            note(fleet, host, ERASED if server is None else PART, server, rest=rest, kept=left, boot=boot, copy=copy, isos=stay)
             done = True
             say("%s: the LUKS keys of %s are gone, it was told to power off" % (name, util.count(len(got["gone"]), "disk"))
                 if got["gone"] else "%s runs in RAM: it was told to power off" % name)
@@ -1211,7 +1222,9 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=Fals
             raise KiwiError("%s. %s, and it is still in the network: Remove and erase it again" % (
                 e, part_said(name, left) if done else "%s is not confirmed as erased" % name))
         left = formatted(left)
-        note(fleet, host, ERASED, server, provider=True, rest=rest, kept=left, boot=boot)
+        stay = isos_gone(host, client, server["id"], isos(fleet_state(fleet), host, server), say)
+        rest = rest + [ISO_STAYS % k for k in stay]
+        note(fleet, host, ERASED, server, provider=True, rest=rest, kept=left, boot=boot, isos=stay)
     return rest
 
 
@@ -1333,3 +1346,44 @@ def at_provider(host, client, server, say=util.say, wait=True):
         say("%s: disk %s formatted at the provider" % (host.name, d["name"]))
     another()
     return done
+
+
+def isos(state, host, server=None):
+    """The names of the ISOs that Kiwi put at the provider for this server and that can still be there, by the network's own record of
+    its install: a RAM master starts from its ISO every time, and an install that broke off leaves its own. Another one there is nobody's
+    here. `server` None (its provider was not asked): the server its settings or the record name."""
+    from . import install, renew
+    sid = server["id"] if server is not None else install.number(state, host.name, str((host.cfg.get("vps") or {}).get("server") or ""))
+    rec, out = (state.get("server_installs") or {}).get("netcup:%s" % sid) or {}, []
+    if rec.get("pending") or rec.get("target") == "coreos-ram" or rec.get("updated"):
+        out = [rec.get("key"), rec.get("replaces")] + [(rec.get(k) or {}).get("key") for k in ("updated", "fallback", "finished")]
+    new = renew.record(state, host.name)            # (an update of its OS image that broke off)
+    if str(new.get("server")) == str(sid):
+        out.append(new.get("uploaded"))
+    return list(dict.fromkeys(k for k in out if k))
+
+
+def isos_gone(host, client, sid, ours, say=util.say):
+    """Its ISOs (`ours`) out of its drive and out of the provider's storage: [the ones that stay]. Its disks are erased by now, so what the
+    provider refuses here is said and stops nothing."""
+    if not ours:
+        return []
+    try:
+        attached, stored = client.attached_iso(sid), client.stored_isos()
+    except KiwiError as e:
+        say("%s: %s" % (host.name, e))
+        return list(ours)
+    stay = []
+    for key in ours:
+        try:
+            if key == attached:
+                client.detach_iso(sid)
+            if key in stored:
+                client.delete_iso(key)
+        except KiwiError as e:
+            say("%s: %s" % (host.name, e))
+            stay.append(key)
+            continue
+        if key == attached or key in stored:
+            say("%s: its ISO %s deleted at the provider" % (host.name, key))
+    return stay

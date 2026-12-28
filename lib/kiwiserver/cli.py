@@ -2172,23 +2172,24 @@ def cmd_remove(args):
     on_boot = boot_copy_of(fleet_state(fleet), name) if not (erased or part) else ""      # (Remove alone leaves it on its boot partition)
     # (what its erase left of the network backup on its boot partition, wipe.copy_left: its provider formats a rented one's disks)
     boot_left = str(after.get("copy") or "") if erased and not after.get("provider") else ""
+    isos_left = list(after.get("isos") or []) if erased else []         # (its ISOs that its provider still has, wipe.isos)
 
     def keep(state):            # (noted before anything else of it goes: a Delete network that goes on reads it, wipe.KEPT)
-        if stayed or boot_left:     # (each note its own: one written again with the same disks is a new one, netdelete._removed)
+        if stayed or boot_left or isos_left:     # (each note its own: one written again with the same disks is a new one, netdelete._removed)
             state.setdefault(wipe.KEPT, {})[name] = dict({"at": int(time.time()), "id": os.urandom(8).hex(), "disks": stayed},
-                                                         **({"copy": boot_left} if boot_left else {}))
+                                                         **({"copy": boot_left} if boot_left else {}), **({"isos": isos_left} if isos_left else {}))
         elif name in (state.get(wipe.KEPT) or {}):
             state[wipe.KEPT].pop(name)
             if not state[wipe.KEPT]:
                 state.pop(wipe.KEPT)
-    if stayed or boot_left or name in (fleet_state(fleet).get(wipe.KEPT) or {}):
+    if stayed or boot_left or isos_left or name in (fleet_state(fleet).get(wipe.KEPT) or {}):
         try:
             change_state(fleet, keep)
         except OSError as e:
             if stayed:
                 raise KiwiError("%s: what its erase did not take could not be noted (%s). %s. It is still in the network: the same command "
                                 "goes on" % (name, e, wipe.not_erased(stayed))) from None
-            util.warn("what the network remembers of %s could not be %s (%s)" % (name, "noted" if boot_left else "cleared", e))
+            util.warn("what the network remembers of %s could not be %s (%s)" % (name, "noted" if boot_left or isos_left else "cleared", e))
     # who still counts on it: said, not changed (their settings are the owner's)
     # (a standby master has its master's host name: what is kept under that is the master's, and stays)
     for x in others if not h.standby_of else []:

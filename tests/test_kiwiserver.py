@@ -15899,6 +15899,7 @@ class FakeNetcup:
         self.snaps, self.snap_problems, self.reverted = [], [], None
         self.rescue = False
         self.disks, self.formatted = ["sda"], 0
+        self.stored, self.keeps = [], []            # (the ISOs in its storage; the ones it does not delete)
         fake = self
         AUTH, API = "/realms/scp/protocol/openid-connect", "/scp-core/api/v1"
         task = {"uuid": "t1", "state": "RUNNING"}
@@ -16002,6 +16003,11 @@ class FakeNetcup:
                     name = urllib.parse.unquote(self.path.split("/")[-1])
                     fake.snaps = [x for x in fake.snaps if x["name"] != name]
                     return self._send(202, task)
+                if self.path.startswith(API + "/users/94774/isos/"):
+                    name = urllib.parse.unquote(self.path.split("/")[-1])
+                    if name in fake.keeps:
+                        return self._send(500, {"message": "not now"})
+                    fake.stored = [x for x in fake.stored if x != name]
                 self._send(204)
 
             def do_GET(self):
@@ -16025,6 +16031,8 @@ class FakeNetcup:
                     return self._send(200, {"active": fake.rescue, "password": "rescue-pw-of-the-test" if fake.rescue else None})
                 if path == API + "/servers/7/disks":
                     return self._send(200, [{"name": d, "capacityInMiB": 40960, "storageDriver": fake.driver} for d in fake.disks])
+                if path == API + "/users/94774/isos":
+                    return self._send(200, [{"key": x} for x in fake.stored])
                 if path == API + "/servers/7/iso":
                     return self._send(200, {"isoAttached": bool(fake.attached), "iso": fake.attached})
                 if path == API + "/tasks/t1":

@@ -6267,6 +6267,8 @@ class Control:
                         got = (fleetstate.read(self.fleet_dir).get(wipe.KEPT) or {}).get(meta["hosts"][0])
                         if isinstance(got, dict) and got.get("disks"):
                             meta["kept"] = list(got["disks"])
+                        if isinstance(got, dict) and got.get("isos"):       # (its ISOs that its provider still has)
+                            meta["left"] = {"isos": list(got["isos"])}
                 if meta["action"] in ("apply", "update") or meta["action"] == "self-update" and rc == 75:
                     try:
                         if self._note_applied(meta) and rc == 0:
@@ -6359,6 +6361,7 @@ class Control:
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
                            **(self._export_said(meta) if meta["action"] == "export" else {}),
                            **({"kept": meta["kept"]} if meta.get("kept") else {}),
+                           **({"left": meta["left"]} if meta.get("left") else {}),
                            **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}),
                            **({"part": meta["module"]} if meta["action"] == "old-data" and meta.get("module") else {}))
         try:

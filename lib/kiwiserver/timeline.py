@@ -202,6 +202,10 @@ def _logged(e):
         from . import wipe
         what, detail = "Removed · Disk not erased", wipe.not_erased(e["kept"])[:200]
         info = detail + "."
+    if a == "remove-erase" and e.get("left"):          # (its network backup on /boot, its ISO at its provider)
+        from . import wipe
+        info = " ".join([x for x in (info,) if x] + wipe.besides(e["left"]))
+        detail = detail if e.get("kept") else info[:200]
     if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person
         what += " · %s" % e["name"]
     # told later than it happened (an unlock while the control node itself was down): in its place by when it happened

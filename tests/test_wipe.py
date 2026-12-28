@@ -2,6 +2,7 @@
 cryptsetup, lsblk, findmnt and blkid, which keep what a disk holds in a file; the command against a machine and a hosting
 provider that are both made up. No disk is ever touched."""
 import contextlib
+import html
 import io
 import json
 import os
@@ -1447,6 +1448,57 @@ class TestRemoveAndErase(Base):
         self.assertEqual((self.m.slots()[SYS], api.snaps, api.formatted), (0, [], 1))
         self.assertIn("quince is erased and out of", said)
 
+    def started_from(self, f, key="kiwi-quince-1-aa.iso", **more):
+        """quince starts from an ISO that Kiwi put at its provider (netcup.boot_live), as the network's state has it."""
+        image = {"name": "quince", "target": "coreos-ram", "disk": "", "scratch": "", "key": key, "media": "0123456789abcdef", "ref": "7",
+                 "pending": False}
+        cli.change_state(f, lambda s: s.setdefault("server_installs", {}).__setitem__("netcup:7", dict(image, **more)))
+
+    def test_the_iso_that_a_server_starts_from_goes_with_it_and_no_other(self):
+        """Backlog 646, 2.2: a RAM master's ISO stayed attached and stored at netcup, and the erased server started from it again."""
+        f, api = self.rented()
+        self.started_from(f, updated={"key": "kiwi-quince-2-bb.iso"})
+        api.attached, api.stored = "kiwi-quince-2-bb.iso", ["kiwi-quince-1-aa.iso", "kiwi-quince-2-bb.iso", "kiwi-quince-3-cc.iso", "my-rescue.iso"]
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertEqual((api.attached, api.stored, api.formatted), (None, ["kiwi-quince-3-cc.iso", "my-rescue.iso"], 1))    # (on no record: a person's)
+        self.assertNotIn("Not deleted", said)
+        self.assertNotIn("quince", cli.fleet_state(f).get(wipe.KEPT) or {})
+
+    def test_a_persons_iso_in_its_drive_stays_there(self):
+        f, api = self.rented()
+        self.started_from(f)
+        api.attached, api.stored = "my-rescue.iso", ["kiwi-quince-1-aa.iso", "my-rescue.iso"]
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, api.attached, api.stored), (0, "my-rescue.iso", ["my-rescue.iso"]), said)
+
+    def test_an_iso_that_its_provider_keeps_is_named_and_stops_nothing(self):
+        f, api = self.rented()
+        self.started_from(f)
+        api.attached, api.stored, api.keeps = "kiwi-quince-1-aa.iso", ["kiwi-quince-1-aa.iso"], ["kiwi-quince-1-aa.iso"]
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, api.attached, self.there(f)), (0, None, False), said)
+        self.assertIn("quince: " + wipe.ISO_STAYS % "kiwi-quince-1-aa.iso", said)
+        self.assertEqual(cli.fleet_state(f)[wipe.KEPT]["quince"]["isos"], ["kiwi-quince-1-aa.iso"])
+        self.assertIn("Not deleted: its ISO", ui.job_ended("Erasing and removing quince…", True, said))
+
+    def test_an_iso_is_named_where_nobody_can_ask_the_provider(self):
+        f, api = self.rented()
+        self.started_from(f)
+        os.remove(f.resolve_path("secrets/netcup.token"))
+        api.attached, api.stored = "kiwi-quince-1-aa.iso", ["kiwi-quince-1-aa.iso"]
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, api.stored), (0, ["kiwi-quince-1-aa.iso"]), said)
+        self.assertIn(wipe.ISO_STAYS % "kiwi-quince-1-aa.iso", said)
+
+    def test_only_an_install_that_broke_off_left_the_iso_of_a_disk_install(self):
+        f, _api = self.rented()
+        self.started_from(f, target="debian")
+        self.assertEqual(wipe.isos(cli.fleet_state(f), f.hosts["quince"], {"id": 7}), [])
+        self.started_from(f, target="debian", pending=True, replaces="kiwi-quince-0-99.iso")
+        self.assertEqual(wipe.isos(cli.fleet_state(f), f.hosts["quince"], {"id": 7}), ["kiwi-quince-1-aa.iso", "kiwi-quince-0-99.iso"])
+        self.assertEqual(wipe.isos(cli.fleet_state(f), f.hosts["quince"], {"id": 8}), [])
+
     def test_a_rented_servers_data_disk_that_keeps_its_keys_is_formatted_by_its_provider(self):
         f, api = self.rented()
         self.m.set(disks(refuse=["/dev/sdb1"]))
@@ -2245,6 +2297,26 @@ class TestTheJobsEnd(WebBase):
                          "Erasing and removing quince: Not erased: data disk /mnt/data (still opens with its LUKS key)")
         self.assertEqual(ui.job_ended("Erasing and removing quince…", True, ":: quince is erased and out of fleet.yaml\n"),
                          "Erasing and removing quince: done")
+
+    def test_what_is_left_beside_the_disks_is_named_where_the_job_is_read(self):
+        """Backlog 646: the job page said "Done." while its ISO stayed at the provider."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.left_is_named({"isos": ["kiwi-quince-1-aa.iso"]}, "Not deleted: its ISO kiwi-quince-1-aa.iso at its hosting provider. Delete it there.")
+
+    def left_is_named(self, left, words):
+        cli.change_state(self.f, lambda s: s.__setitem__(wipe.KEPT, {"quince": dict({"at": 1, "disks": []}, **left)}))
+        jid = self.c.start("remove-erase", ["quince"], user="test", at="quince", module="seen-0123456789abcdef")
+        for _i in range(200):
+            if self.c.job(jid)["state"] not in ("waiting", "running"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.c.job(jid)["state"], "ok")
+        body = html.unescape(self.ask("/jobs/" + jid)[1])
+        self.assertIn("quince is erased and out of the network. " + words, body)
+        self.assertNotIn(">Done.<", body)
+        from kiwiserver import timeline
+        entry = next(e for e in self.c.audit_tail(20) if e.get("what") == "remove-erase" and e.get("result"))
+        self.assertIn(words, timeline._logged(entry)["info"])
 
 
 class TestTheJob(unittest.TestCase):

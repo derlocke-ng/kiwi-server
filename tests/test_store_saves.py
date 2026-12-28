@@ -63,16 +63,27 @@ class TestSaves(tk.StoreBase):
         st = self.st
         before = util.read_bytes(st.file)
         tk.write(self.path, "new")
-        os.remove(st._file_digest_path())
-        for note in (None, b"", b"\xff"):
-            if note is not None:
-                util.write_bytes(st._file_digest_path(), note)
+        for note in (b"", b"\xff"):
             with self.subTest(note=note):
+                util.write_bytes(st._file_digest_path(), note)
                 with self.assertRaisesRegex(KiwiError, "changed on disk") as why:
                     st.sync()
                 self.assertIn(st._tree(), str(why.exception))
                 self.assertEqual(util.read_bytes(st.file), before)
                 self.assertEqual(util.read_text(self.path), "new")
+
+    def test_save_without_a_note_keeps_the_unidentified_revision(self):
+        st = self.st
+        os.remove(st._file_digest_path())
+        other = store.encrypt_bytes(st.recipients, store.snapshot(st.link))
+        util.write_bytes(st.file, other, 0o600)
+        tk.write(self.path, "new")
+        with mock.patch.object(util, "warn") as warning:
+            self.assertTrue(st.sync())
+        folder, = [os.path.join(st.dir, n) for n in os.listdir(st.dir) if n.startswith("before-save-")]
+        self.assertIn(folder, str(warning.call_args))
+        self.assertEqual(util.read_bytes(os.path.join(folder, store.FILE)), other)
+        self.assertEqual(store.decrypt_file(self.key, st.file), store.snapshot(st.link))
 
     def test_a_failed_note_keeps_the_last_whole_one(self):
         st = self.st
@@ -240,6 +251,24 @@ class TestSaves(tk.StoreBase):
         second.unlock(self.key)
         self.assertTrue(json.loads(util.read_text(os.path.join(second.link, backup.WHOSE)))["roles"])
         self.assertFalse(os.path.exists(os.path.join(second.link, "mine")))
+
+    def test_the_first_copy_opens_during_restore(self):
+        data, st, rename = backup.create_copy(self.f), self.st, os.rename
+        st.lock()
+        second = store.Store(os.path.join(self.tmp, "second"))
+
+        def meanwhile(a, b, *args, **kw):
+            if b == st._home_runtime() and not st.is_open():
+                with mock.patch.object(os, "rename", rename):
+                    st.unlock(self.key)
+                    tk.write(self.path, "mine")
+            return rename(a, b, *args, **kw)
+        with mock.patch.object(os, "rename", meanwhile), contextlib.redirect_stdout(io.StringIO()):
+            cli.restore_copy(types.SimpleNamespace(identity=self.key), "copy", data, second.dir)
+        self.assertTrue(st.is_open())
+        self.assertEqual(util.read_text(self.path), "mine")
+        self.assertFalse(os.path.lexists(second.link))
+        self.assertTrue(store.decrypt_file(self.key, second.file))
 
 
 @unittest.skipUnless(tk.have("age") and tk.have("age-keygen"), "age not installed")

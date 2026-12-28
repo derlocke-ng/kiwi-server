@@ -2,6 +2,7 @@
 import base64
 import contextlib
 import datetime
+import errno
 import hashlib
 import os
 import re
@@ -177,11 +178,24 @@ def forwarded_allow():
 _held = __import__("threading").local()
 
 
-def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the lock"):
-    """One writer at a time in folder `d`, across processes and threads (flock on d/.kiwi-lock by default).
-    With name=None the folder itself is locked. The same thread may take it again inside. `timeout`: seconds to wait for it at
-    most (0: one look), then LockBusy, which says `busy`, and nothing inside it ran."""
-    import contextlib
+LOCK_WAIT = 60
+
+
+def _holder(fd):
+    # The kernel knows even about an SSH push, a read-only lock and a process that stopped just after flock.
+    st = os.fstat(fd)
+    which = "%02x:%02x:%d" % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+    with contextlib.suppress(OSError):
+        for line in read_text("/proc/locks").splitlines():
+            fields = line.split()
+            if len(fields) >= 6 and fields[5] == which and fields[1] == "FLOCK":
+                return "process " + fields[4]
+    return "another process (its number is not available)"
+
+
+def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the lock", read=False):
+    """One writer at a time across processes and threads. The same thread may take it again inside. With name=None
+    the folder itself is locked. A reader needs no new file: until the first writer makes one, both lock the folder."""
     import fcntl
 
     @contextlib.contextmanager
@@ -193,14 +207,20 @@ def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the
         if key in mine:
             yield
             return
-        guard_store_dir(d)                  # never the store's folder on disk (a locked store)
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        fd = os.open(d, os.O_RDONLY) if name is None else os.open(os.path.join(d, name), os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            if timeout is None:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+        if not read and not os.path.isdir(d):
+            guard_store_dir(d)
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        path = os.path.join(d, name) if name else d
+        wait = LOCK_WAIT if timeout is None else min(LOCK_WAIT, timeout)
+        with contextlib.ExitStack() as stack:
+            if name and not os.path.exists(path):
+                stack.enter_context(dir_lock(d, None, timeout=wait, busy=busy, read=True))
+            if read and name and not os.path.exists(path):
+                fd = None                   # the folder stays locked through the read
             else:
-                end = time.monotonic() + timeout
+                fd = os.open(path, os.O_RDONLY if read or not name else os.O_RDWR | os.O_CREAT, 0o600)
+                stack.callback(os.close, fd)
+                end = time.monotonic() + wait
                 while True:
                     try:
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -208,13 +228,15 @@ def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the
                     except BlockingIOError:
                         left = end - time.monotonic()
                         if left <= 0:
-                            raise LockBusy(busy) from None
+                            if wait < LOCK_WAIT and busy != "another process holds the lock":
+                                raise LockBusy(busy) from None       # the control page's shorter wait, without a local path
+                            raise LockBusy("%s. After %g seconds %s still holds %s" % (busy, wait, _holder(fd), path)) from None
                     time.sleep(min(0.1, left))
             mine.add(key)
-            yield
-        finally:
-            mine.discard(key)
-            os.close(fd)
+            try:
+                yield
+            finally:
+                mine.discard(key)
     return held()
 
 
@@ -287,8 +309,19 @@ def settle(tmp, path, new=None):
     if new is None:
         os.replace(tmp, path)
     else:                       # a first store: somebody else's file arriving meanwhile must stay
-        os.link(tmp, path)
-        new.created(path, tmp)
+        new.created(path, tmp)      # even a cut just after link: undo checks this file's device and inode
+        try:
+            os.link(tmp, path)
+        except OSError as e:
+            if e.errno not in (errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS, errno.EMLINK, errno.EXDEV):
+                raise
+            # A mount without hard links. Reserve the name exclusively, never rename over a file that arrived meanwhile.
+            out = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(out, "wb") as f:
+                new.created(path)
+                f.write(read_bytes(tmp))
+                f.flush()
+                os.fsync(f.fileno())
         os.remove(tmp)
     try:
         d = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)

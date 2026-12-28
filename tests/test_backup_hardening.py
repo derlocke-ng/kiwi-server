@@ -354,9 +354,12 @@ class TestRestoreSaysWhatIsNotBack(Base):
 
     def ran(self, *argv, lines=()):
         f, ran, out, err = self.network(), [], io.StringIO(), io.StringIO()
-        listing = "".join(lines).encode()
+        def listing():
+            if isinstance(lines, Exception):
+                raise lines
+            return "".join(lines).encode()
         with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), \
-                mock.patch.object(remote, "run", lambda tgt, script, data=None, **k: listing if "snapshots" in script else b""), \
+                mock.patch.object(remote, "run", lambda tgt, script, data=None, **k: listing() if "snapshots" in script else b""), \
                 mock.patch.object(remote, "run_stream", lambda tgt, script, **k: ran.append(script) or 0), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = cli.main(["backups", f.path, "papaya"] + list(argv) + ["--restore"])
@@ -404,6 +407,19 @@ class TestRestoreSaysWhatIsNotBack(Base):
                     mock.patch.object(cli, "restore_from", lambda *a, **k: asked.append((a[5], k.get("every"))) or ""):
                 rc, ran, said = self.ran(*argv, lines=lines)
             self.assertEqual((rc, ran, asked), (0, others, [(["vault"], every)]), said)
+
+    def test_restore_even_when_the_destination_cannot_list_its_backups(self):
+        with mock.patch.object(cli, "broke_off_from", return_value={"vault": "quince.kiwi"}), mock.patch.object(cli, "restore_from", return_value="") as restore:
+            rc, ran, said = self.ran(lines=KiwiError("cannot list"))
+        self.assertEqual(restore.call_count, 1)
+        self.assertEqual((rc, ran), (1, []))             # nothing known about the other apps
+        for word in ("vault", "quince", "cannot list"):
+            self.assertIn(word, said)
+
+    def test_before_with_only_later_backups_in_sight(self):
+        at = "2026-12-20T06:00:00Z"
+        rc, ran, said = self.ran("vault", "--before", at, lines=[self.server("one", [("vault", "2026-12-21T06:00:00Z")]), self.server("two")])
+        self.assertEqual((rc, ran), (0, ["kiwi-stack restore --at %s vault" % at]), said)
 
     def test_restore_all_finds_an_app_with_only_the_previous_machines_backups(self):
         def marked(h, parts, tgt):

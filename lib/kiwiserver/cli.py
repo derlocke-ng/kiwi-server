@@ -5198,6 +5198,12 @@ def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None, ke
     """The move on this computer: its own key, the network password's and the recovery key's anew.
     `old_key`: the key this computer opened the store with; `key_file`: where it came from when this
     computer keeps its key in a file, not a keyring (the new key goes there)."""
+    from . import controlsync
+    with controlsync.one_sync(st.dir), st.alone():
+        return _move_here(path, st, control_pw, key_pw, recovery, old_key, key_file, keep_before)
+
+
+def _move_here(path, st, control_pw, key_pw, recovery, old_key, key_file, keep_before):
     import secrets as pysecrets
     from . import controlsync, merge
     fleet_dir = os.path.dirname(os.path.abspath(path))
@@ -5224,9 +5230,12 @@ def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None, ke
     for base in (os.path.join(fleet_dir, x) for x in (merge.BASE, merge.FOLDER_BASE, controlsync.FOLDER_CAME)):     # the syncs' notes, for the store's keys too
         if old_key and os.path.isfile(base):
             try:
+                before = util.sha256_file(base)
                 also[base] = store.decrypt_file(old_key, base)
             except KiwiError:
-                pass                                   # one this key does not open: no use to anyone here
+                continue                               # one this key does not open: no use to anyone here
+            if util.sha256_file(base) != before:
+                raise KiwiError("%s changed during the rekey. Your changes are still there. Try again" % base)
     got = st.move_pq(stay, recovery=recovery, also=also, writes=writes, keyring=keyring, keyfile=keyfile,
                      keep_before=keep_before, held=held)
     if secret and store.is_wrapped(held):
@@ -10466,8 +10475,15 @@ def cmd_backups(args):
         mine = restorable(h, ms) - set(went) if every else set(parts)
         moved = broke_off_from(h, sorted(mine), tgt)
         unread = []                     # backup servers that did not answer: what only they keep is not among the snapshots
+        listing_error = None
+        if every or args.before and mine - set(moved):
+            try:
+                found = parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json").decode(errors="replace"))
+            except KiwiError as e:
+                if not moved:
+                    raise
+                found, listing_error = [], e       # the previous machines can still restore their apps
         if every:
-            found = parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json").decode(errors="replace"))
             unread = [sv["server"] for sv in found if not sv["ok"]]
             kept = {sn["module"] for sv in found for sn in sv["snapshots"] if sn["module"]}
             if not kept and not moved:
@@ -10484,10 +10500,10 @@ def cmd_backups(args):
         at = " --at %s" % shlex.quote(args.at) if args.at else ""
         if args.before and set(parts) - set(moved):     # only the apps backed up here since need the time: the others' newest is what it was
             t = timeline._ts(args.before)
-            listed = found if every else parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json").decode(errors="replace"))
+            listed = found
             snaps = [(sn["module"], timeline._ts(sn["time"]) <= t) for sv in listed for sn in sv["snapshots"]]
             since = {m for m, then in snaps if not then}
-            first = [m for m in parts if m not in moved and m in since and (m, True) not in snaps]
+            first = [m for m in parts if m not in moved and m in since and (m, True) not in snaps] if all(sv["ok"] for sv in listed) else []
             if first:                   # (their first backup came after it: nothing was there to go back to)
                 util.say("%s: not restored: %s (no backup from %s or before)" % (h.name, ", ".join(first), timeline.said_at(args.before)))
                 parts = [m for m in parts if m not in first]
@@ -10506,6 +10522,7 @@ def cmd_backups(args):
             try:
                 if s is None:
                     raise KiwiError("the data of %s is in the backups of %s, which is not in the network any more" % (", ".join(some), src))
+                util.say("%s: restoring %s from the backups of %s" % (h.name, ", ".join(some), src))
                 sys.stdout.write(restore_from(fleet, roles, ms, h, s, some, at=args.before or args.at or None, tgt=tgt, every=every))
             except KiwiError as e:
                 util.warn("%s: %s" % (", ".join(some), e))
@@ -10516,6 +10533,10 @@ def cmd_backups(args):
             if some:
                 rc = remote.run_stream(tgt, "%skiwi-stack restore%s %s" % ("KIWI_RESTORE_ALL=1 " if every else "", when,
                                                                           " ".join(shlex.quote(m) for m in some))) or rc
+        if listing_error:
+            if mine - set(moved):
+                raise KiwiError("%s: could not list its backups (%s). Check the other apps" % (h.name, listing_error))
+            util.warn("%s: could not list its backups (%s)" % (h.name, listing_error))
         if unread and not rc:           # (what came back stays: the apps only those servers keep were not seen, and are not back)
             raise KiwiError("%s: not every app was restored: %s did not answer, and what only %s keeps is not back. Restore again "
                             "once %s answers" % (h.name, ", ".join(unread), "it" if len(unread) == 1 else "they",
@@ -14381,16 +14402,8 @@ def keyring_way(st, name):
     try:
         st.add(name, public)
     except BaseException:
-        with store.keyring_lock():
-            now, answered = store.keyring_read(sid)
-            left = answered and now == secret and not store.keyring_clear(sid)
-        if not answered:
-            util.warn("the controller key made for this secret store may still be in this controller's keyring (it did not answer): "
-                      "if \"kiwi-server secret store %s\" there does not open the secret store, delete it in the keyring "
-                      "(Passwords and Keys)" % sid)
-        elif left:
-            util.warn("the controller key made for this secret store is still in this controller's keyring and opens nothing: "
-                      "delete \"kiwi-server secret store %s\" in the keyring (Passwords and Keys)" % sid)
+        # Another restore may already have registered this very key. Even this add may have reached disk.
+        util.warn("The new controller key may still be in the keyring (%s). Another copy may use it. %s" % (sid, give))
         raise
     return name, None
 
@@ -14419,7 +14432,11 @@ def restore_copy(args, name, data, into):
                      util.do("Controllers, Remove", "kiwi-server secrets remove %s NAME" % typed_path(fleet_path))), "restored-controllers")
     if any(f.startswith("outside/") for f in files):
         util.say("files that lived outside the fleet file's folder are under %s/outside — point the settings at them" % into)
-    if os.path.isdir(st.runtime()):
+    try:
+        _check_restored(st, identity, fleet_path)
+    except KiwiError as e:
+        if not util.named(e, "store-in-use"):
+            raise
         # Check this copy in RAM of its own. The first one's folder, keyring and idle timeout must stay as they are.
         import tempfile
         with tempfile.TemporaryDirectory(prefix="kiwi-restore-", dir=os.path.dirname(st.runtime())) as ram, st.alone():
@@ -14432,7 +14449,6 @@ def restore_copy(args, name, data, into):
         util.say("this network's secret store is open on this controller already, from another folder, so this one stays closed: "
                  "kiwi-server secrets close there, then kiwi-server secrets open %s" % fleet_path)
         return fleet_path
-    _check_restored(st, identity, fleet_path)
     try:
         way, why = keyring_way(st, socket.gethostname().split(".")[0])
     except (KiwiError, OSError) as e:       # (the network is back and its store open: a key of its own is one more way to open it)
@@ -16216,11 +16232,12 @@ def main(argv=None):
     util.QUIET = bool(getattr(args, "quiet", False))
     if getattr(args, "fleet", None):
         util.network_zone(os.path.abspath(args.fleet))
-    rc, saved = 0, True
+    rc, saved, busy = 0, True, False
     try:
         args.fn(args)
         sys.stdout.flush()      # a closed pipe must surface here, not in the interpreter's exit flush
     except KiwiError as e:
+        busy = isinstance(e, util.LockBusy)
         util.error(e)           # `error: …`, and its name for a caller that asked (KIWI_NAMES=1)
         rc = 1
     except KeyboardInterrupt:
@@ -16232,6 +16249,7 @@ def main(argv=None):
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     finally:
         util.QUIET = False      # (a command whose stdout is a value or a script sets it, for itself)
-        saved = save_store(args)
+        if not busy:             # a timeout must not wait for the same lock again or save another command's changes
+            saved = save_store(args)
     # what is not saved is not done. (Run by the control page: what the command did stands, and the page saves and judges: control.Gate)
     return rc or (1 if saved is False and not os.environ.get(util.PARENT_SAVES) else 0)

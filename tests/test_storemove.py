@@ -430,11 +430,11 @@ class TestStoreMove(Moves, StoreBase):
         self.assertIsNone(store.keyring_get(sid + store.BEFORE))
         self.assertFalse(st.pq())
         # the same on a joined computer whose node said no: the note and the key of before stay until it is back
-        util.write_text(os.path.join(self.tmp, controlsync.MOVE_PENDING), '{"id": "%s", "key": "k"}' % ("ab" * 16), 0o600)
+        util.write_text(os.path.join(self.tmp, controlsync.MOVE_PENDING), json.dumps(dict(store.move_items(held, new), id="ab" * 16, key="k")), 0o600)
         store.keyring_put(sid + store.BEFORE, held)
         store.keyring_put(sid, new)
         util.write_text(refuse, "", 0o600)
-        with self.assertRaisesRegex(KiwiError, "both controller keys are kept"):
+        with self.assertRaisesRegex(KiwiError, "both keys are kept"):
             controlsync._not_moved(self.tmp, sid)
         self.assertEqual((store.keyring_get(sid), store.keyring_get(sid + store.BEFORE)), (new, held))
         self.assertIsNotNone(controlsync.move_pending(self.tmp))

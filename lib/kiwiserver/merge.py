@@ -784,7 +784,7 @@ def local_tree(fleet_dir, fleet_name, plain, identity=None):
         if os.path.isfile(path):
             out[name] = util.read_bytes(path)
     secrets = os.path.join(fleet_dir, "secrets")
-    if not os.path.isdir(secrets):
+    if not os.path.isdir(secrets) or os.path.islink(secrets) and not storemod.Store(fleet_dir).is_open():
         store = os.path.join(fleet_dir, "secrets.age")
         if identity and os.path.isfile(store):
             out.update(store_tree(util.read_bytes(store), identity))
@@ -806,7 +806,7 @@ def put_tree(fleet_dir, fleet_name, plain, tree, st=None):
             os.remove(path)
     secrets = os.path.join(fleet_dir, "secrets")
     want = {p[len("secrets/"):]: d for p, d in tree.items() if p.startswith("secrets/")}
-    if not os.path.isdir(secrets):
+    if not os.path.isdir(secrets) or os.path.islink(secrets) and not (st or storemod.Store(fleet_dir)).is_open():
         if st is None or not st.exists():
             raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first", page=util.STORE_CLOSED)
         util.write_bytes(st.file, storemod.encrypt_bytes(st.recipients, _pack(want)), 0o600)

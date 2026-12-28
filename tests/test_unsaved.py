@@ -324,10 +324,45 @@ class Restarted(WebBase):
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         self.assertTrue(self.has("devices/probe-eight.conf"))
 
+    def test_open_when_the_control_node_updated(self):
+        st = self.c.store
+        os.remove(st._file_digest_path())
+        os.remove(os.path.join(st.runtime(), storemod.RECIPIENTS))
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        self.restart()
+        self.assertFalse(self.c._pushed())
+        self.c.lock_store()
+        self.assertTrue(self.c.login(self.PW))
+        self.assertTrue(self.has("mine"))
+        self.assertFalse(self.c._pushed())
+
+    def test_push_of_another_list_and_a_new_file(self):
+        st = self.c.store
+        old = storemod.snapshot(st.link)
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        changed = storemod.snapshot(st.link)
+        path = self.c._fleet_file("federation.yaml")
+        util.write_bytes(path, b"new", 0o600)
+        os.remove(self.c.fleet_path)
+        new, public = storemod.keygen()
+        util.write_text(st.recipients, st._ways_text([("control", public)], st.store_id()))
+        util.write_bytes(st.file, storemod.encrypt_to(public, old), 0o600)
+        with mock.patch.object(self.c, "_open", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.c.reload_if_pushed()
+        self.assertTrue(st.changed())
+        self.assertEqual(self.c.reload_if_pushed(), "locked")
+        for name, data in (("secrets", changed), ("federation.yaml", b"new")):
+            saved = [os.path.join(self.c.dir, f) for f in os.listdir(self.c.dir) if f.startswith(name + ".age.unsaved-")]
+            self.assertTrue(saved)
+            self.assertEqual(storemod.decrypt_file(self.secret, saved[0]), data)
+            with self.assertRaises(util.KiwiError):
+                storemod.decrypt_file(new, saved[0])
+        self.assertTrue(any("fleet.yaml" in line and "removed" in line for line in self.said()))
+
     def test_a_push_that_replaces_what_was_never_saved_is_said(self):
         """Overview had said that saving is tried again: the push wins, and that is said too, on every surface."""
         from kiwiserver import auditwords
-        gone = "the changes that were not saved are gone: a controller's network data replaced them"
+        gone = "a controller's network data replaced changes here. See Activity for the files kept on the control node"
         self.restart()
         path = self.c.store.file
         mine = util.read_bytes(path)
@@ -355,7 +390,7 @@ class Restarted(WebBase):
         self.assertIn(gone, self.said())
         self.assertEqual(auditwords.said({"what": gone})["title"], "Changes not saved")
         self.assertEqual(self.call("GET", "/api/status")[1]["unsaved"],         # (Kiwi Server and phones read it there)
-                         {"title": "Changes not saved", "text": "A controller's network data replaced them. Make them again."})
+                         {"title": "Changes not saved", "text": "A controller's network data replaced them. See Activity for the files kept on the control node."})
         self.ask("/login", {"password": self.PW})
         with mock.patch.dict(os.environ, {"KIWI_UI": "shared"}):
             self.assertIn("network data replaced them", self.ask("/")[1])

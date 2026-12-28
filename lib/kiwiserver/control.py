@@ -344,6 +344,7 @@ class Gate:
         self._begins, self._ends = begins, ends
         self._c = threading.Condition()
         self._alone = False         # held alone
+        self._owner = None
         self._asking = 0            # waiting to hold it alone: no new job starts, so they get their turn
         self._at_work = {}          # a job's token -> its machines
         self._asks = 0              # the page's requests that wait now (ASKS): for it, or in turn() behind one that does
@@ -357,6 +358,11 @@ class Gate:
         self._asks += 1
         return True
 
+    def _timeout(self):
+        jobs = sorted(set().union(*self._at_work.values()))
+        who = "a job on " + ", ".join(jobs) if jobs else "the control node's thread %s" % self._owner
+        return util.LockBusy("After %g seconds %s still holds the lock. Try again" % (util.LOCK_WAIT, who))
+
     def acquire(self, blocking=True, timeout=None):
         """Alone; False when not `blocking` and taken, or still taken after `timeout` seconds."""
         with self._c:
@@ -364,8 +370,9 @@ class Gate:
                 return False
             if not (self._alone or self._at_work):
                 self._alone = True
+                self._owner = threading.get_native_id()
                 return True
-            end = None if timeout is None else time.monotonic() + timeout
+            end = time.monotonic() + (util.LOCK_WAIT if timeout is None else min(timeout, util.LOCK_WAIT))
             try:
                 lined = self._in_line()
             except util.Busy:
@@ -375,8 +382,10 @@ class Gate:
             self._asking += 1
             try:
                 while self._alone or self._at_work:
-                    left = None if end is None else end - time.monotonic()
-                    if left is not None and left <= 0:
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        if timeout is None or timeout > util.LOCK_WAIT:
+                            raise self._timeout()
                         return False
                     self._c.wait(left)
             finally:
@@ -384,6 +393,7 @@ class Gate:
                 self._asks -= lined
                 self._c.notify_all()        # (a job that waited for this one to stop asking)
             self._alone = True
+            self._owner = threading.get_native_id()
             return True
 
     @contextlib.contextmanager
@@ -394,7 +404,8 @@ class Gate:
             with self._c:
                 lined = self._in_line()
             try:
-                lock.acquire()
+                if not lock.acquire(timeout=util.LOCK_WAIT):
+                    raise util.LockBusy("After %g seconds another controller is still joining. Try again" % util.LOCK_WAIT)
             finally:
                 with self._c:
                     self._asks -= lined
@@ -443,8 +454,12 @@ class Gate:
             if self._alone or self._asking or any(names & w for w in self._at_work.values()):
                 lined = self._in_line()
                 try:
+                    end = time.monotonic() + util.LOCK_WAIT
                     while self._alone or self._asking or any(names & w for w in self._at_work.values()):
-                        self._c.wait()
+                        left = end - time.monotonic()
+                        if left <= 0:
+                            raise self._timeout()
+                        self._c.wait(left)
                 finally:
                     self._asks -= lined
             self._at_work[token] = names
@@ -1162,12 +1177,11 @@ class Control:
         tmp = os.path.join(self.run, "restore-run")     # in RAM
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, mode=0o700)
-        st, opened = storemod.Store(tmp), False
+        st = storemod.Store(tmp, ram=tmp)
         try:
             util.write_bytes(st.file, kept[storemod.FILE], 0o600)
             util.write_bytes(st.recipients, kept[storemod.RECIPIENTS], 0o644)
             util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain[fleet_name], 0o600)
-            opened = True
             st.unlock(recovery)
             twice = st.one_key_each(recovery=storemod.public_of(recovery))
             self._keep_restored(tmp, st, password, {names[n]: plain[n] for n in names if n in plain}, plain.get(state_name),
@@ -1175,8 +1189,6 @@ class Control:
             for n in twice:
                 self.audit("admin", "the network backup had two keys for %s: one is left" % n)
         finally:
-            if opened:                      # whatever went wrong: nothing of it stays open in RAM
-                shutil.rmtree(st.runtime(), ignore_errors=True)
             shutil.rmtree(tmp, ignore_errors=True)
         return left
 
@@ -1194,7 +1206,7 @@ class Control:
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, mode=0o700)
         unpacked = os.path.join(tmp, "copy")
-        st, made = storemod.Store(tmp), False
+        st = storemod.Store(tmp, ram=tmp)
         try:
             names = None
             for pw in dict.fromkeys((passphrase, passphrase.strip())):     # as typed; then without the spaces a file loses
@@ -1221,15 +1233,9 @@ class Control:
             os.rename(secrets, st.link)
             shutil.rmtree(unpacked)
             util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain["fleet.yaml"], 0o600)
-            made = True
             recovery, _saved = st.init(combined=setupmod.store_keys_default() == "combined")
             self._keep_restored(tmp, st, password, plain, controller=controller)
         finally:
-            if made:                            # whatever went wrong: nothing of it stays open in RAM
-                try:
-                    shutil.rmtree(st.runtime(), ignore_errors=True)
-                except OSError:
-                    pass                        # (no store was made: nothing was opened)
             shutil.rmtree(tmp, ignore_errors=True)
         return recovery, left
 
@@ -1480,11 +1486,11 @@ class Control:
         self.audit(user, "wrote the documents for audits", lang=lang)
         return compliance.archive_name(lang), r.stdout
 
-    def _open(self, identity):
+    def _open(self, identity, kept=None):
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there. Both or none: a change of the
         password cut off between the two leaves files that this key does not open, and the recovery key opens both."""
         was_locked = self.locked()
-        self.store.unlock(identity)
+        self.store.unlock(identity, kept=kept)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
             self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
         try:
@@ -1569,6 +1575,11 @@ class Control:
                                       "beside it (control/fleet.yaml.age.unsaved-2.369): look whether a setting is missing")
             else:
                 self.audit("control", "the network data in memory is saved to the disk again (a fix of 2.369.0); the file from before is kept")
+        if not os.path.lexists(self.store._file_digest_path()):
+            # The store may have stayed open through the update. A missing note alone says nothing about a push.
+            with self.store.alone():
+                if not self._fleet_pushed() and self._changed_here():
+                    self.store._keep_unrecorded()
         if self._pushed():
             self.reload_if_pushed()
         else:
@@ -1681,10 +1692,18 @@ class Control:
         with self._saving():
             return self.store.sync()
 
+    def _changed_files(self):
+        for name in FLEET_FILES:
+            path = self._fleet_file(name)
+            if os.path.isfile(path):
+                if util.sha256_file(path) != self._saved.get(name):
+                    yield name, path
+            elif name in self._saved:
+                yield name, None
+
     def _changed_here(self):
         """Is something open here that the encrypted files do not have?"""
-        return any(os.path.isfile(self._fleet_file(n)) and util.sha256_file(self._fleet_file(n)) != sha for n, sha in self._saved.items()) \
-            or self.store.changed()
+        return any(self._changed_files()) or self.store.changed()
 
     def _write_both(self):
         """The fleet files and the store as one revision, _push_lock held: both, or none beside a push that came in (it may have
@@ -1733,7 +1752,7 @@ class Control:
         if self._unsaved:
             return {"title": "Changes not saved", "text": "In memory only: %s. Saving is tried again every minute." % self._unsaved}
         if self._replaced is not None and self.clock() - self._replaced < self.REPLACED_SAID:
-            return {"title": "Changes not saved", "text": "A controller's network data replaced them. Make them again."}
+            return {"title": "Changes not saved", "text": "A controller's network data replaced them. See Activity for the files kept on the control node."}
         return None
 
     CANNOT_OPEN = "log in on the control page with the network password first: after its restart it cannot open what is synced " \
@@ -1755,6 +1774,9 @@ class Control:
             self.store._unchanged_on_disk()
         except KiwiError:
             return True
+        return self._fleet_pushed()
+
+    def _fleet_pushed(self):
         return any(not os.path.isfile(self._fleet_file(n) + ".age") or
                    util.sha256_file(self._fleet_file(n) + ".age") != sha for n, sha in self._age.items())
 
@@ -2390,33 +2412,35 @@ class Control:
         if not self.lock.acquire(timeout=self.MOVE_WAIT):
             raise util.NamedError("move-busy", "a job is running on the control node: try again when it has ended. Nothing changed")
         try:
-            if self._pushed():
-                raise KiwiError("a controller sent its network data just now: try again in a moment")
-            self.save_fleet()
-            if stay:                            # whose they are goes with them to their new keys
-                new = {n: hashlib.sha256((storemod.public_of(k) if storemod.is_identity(k) else str(k).strip()).encode()).hexdigest()
-                       for n, k in stay.items()}
-                self._whose_put(lambda got: [e.update(keys=sorted(set(e.get("keys") or []) | {new[n]}))
-                                             for n, e in got["controllers"].items() if n in new])
-            listed = {n for n, _k in self.store.ways()}
-            aside = [n for n, _k in self.controllers() if n not in listed and n not in stay]
-            also = {self._fleet_file(n) + ".age": util.read_bytes(self._fleet_file(n))
-                    for n in self._saved if os.path.isfile(self._fleet_file(n))}
-            # (one file for one kind of key only: the pairs go into the store for the new ones, and back when it does not move)
-            with self.answers.steady():
-                try:
-                    self.answers.write_for(*[k if storemod.is_public(k) else storemod.public_of(k) for k in (key, recovery)], only=True)
-                    got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also,
-                                             writes={self.salt_file: (salt + "\n").encode()})
-                finally:
-                    self.answers.write_for()
-            self._identity = key
-            for n in self._saved:
-                if os.path.isfile(self._fleet_file(n) + ".age"):
-                    self._age[n] = util.sha256_file(self._fleet_file(n) + ".age")
-            self._note_files()
-            self._drop_move_key()
-            got = dict(got, dropped=list(got["dropped"]) + aside)       # (a key that only proves a controller is of the old kind too)
+            from . import controlsync
+            with controlsync.one_sync(self.fleet_dir), self.store.alone():
+                if self._pushed():
+                    raise KiwiError("a controller sent its network data just now: try again in a moment")
+                self.save_fleet()
+                if stay:                            # whose they are goes with them to their new keys
+                    new = {n: hashlib.sha256((storemod.public_of(k) if storemod.is_identity(k) else str(k).strip()).encode()).hexdigest()
+                           for n, k in stay.items()}
+                    self._whose_put(lambda got: [e.update(keys=sorted(set(e.get("keys") or []) | {new[n]}))
+                                                 for n, e in got["controllers"].items() if n in new])
+                listed = {n for n, _k in self.store.ways()}
+                aside = [n for n, _k in self.controllers() if n not in listed and n not in stay]
+                also = {self._fleet_file(n) + ".age": util.read_bytes(self._fleet_file(n))
+                        for n in self._saved if os.path.isfile(self._fleet_file(n))}
+                # (one file for one kind of key only: the pairs go into the store for the new ones, and back when it does not move)
+                with self.answers.steady():
+                    try:
+                        self.answers.write_for(*[k if storemod.is_public(k) else storemod.public_of(k) for k in (key, recovery)], only=True)
+                        got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also,
+                                                 writes={self.salt_file: (salt + "\n").encode()})
+                    finally:
+                        self.answers.write_for()
+                self._identity = key
+                for n in self._saved:
+                    if os.path.isfile(self._fleet_file(n) + ".age"):
+                        self._age[n] = util.sha256_file(self._fleet_file(n) + ".age")
+                self._note_files()
+                self._drop_move_key()
+                got = dict(got, dropped=list(got["dropped"]) + aside)       # (a key that only proves a controller is of the old kind too)
         finally:
             self.lock.release()
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring held the old password's key
@@ -3478,17 +3502,20 @@ class Control:
             lost = self._changed_here()
             if self.store.is_open() and not self.store.written():
                 util.warn("this controller cannot tell whether the secret store changed on disk. Nothing is saved over it. Check the network data after it opens again")
-            if lost:
-                self._keep_unsaved()
+            kept = self._keep_unsaved() if lost else None
         try:
-            self._open(self._identity)
+            self._open(self._identity, kept=kept)
             self._unsaved = ""
             self.audit("control", "took the pushed network data")
             self._say_replaced(lost)
             self._answers_own()
             return "reloaded"
-        except KiwiError:
+        except KiwiError as e:
+            if util.named(e, "changed-here") or isinstance(e, util.LockBusy):
+                raise
             self.answers.keep_own()
+            if kept is not None and self.store.is_open():
+                self.store.close_kept(kept)
             self._close()
             self.audit("control", "closed: the pushed secret store does not open with the old password")
             self._say_replaced(lost)
@@ -3496,25 +3523,23 @@ class Control:
 
     def _keep_unsaved(self):
         def keep(name, data):
-            blob = storemod.encrypt_bytes(self.store.recipients, data)
-            fd, path = tempfile.mkstemp(prefix=name + ".age.unsaved-", dir=self.dir)
-            os.close(fd)
-            util.write_bytes(path, blob, 0o600)
-            self.audit("control", "a controller sent network data. The changes here are kept in %s. Check them before making them again" % path)
-        for name, sha in self._saved.items():
-            path = self._fleet_file(name)
-            if os.path.isfile(path) and util.sha256_file(path) != sha:
+            path = self.store.keep(name, data)
+            self.audit("control", "A controller sent network data. Your changes are kept in %s" % path)
+        for name, path in self._changed_files():
+            if path:
                 keep(name, util.read_bytes(path))
+            else:
+                self.audit("control", "%s was removed here before the controller sent its network data" % name)
         if self.store.changed():
             data = storemod.snapshot(self.store.link)
             keep("secrets", data)
-            # Only these bytes can go with the old opening. A change meanwhile still stops the new one.
-            util.write_text(self.store._digest_file(), hashlib.sha256(data).hexdigest(), 0o600)
+            return data
+        return None
 
     def _say_replaced(self, lost):
         if lost:
             self._replaced = self.clock()
-            self.audit("control", "the changes that were not saved are gone: a controller's network data replaced them")
+            self.audit("control", "a controller's network data replaced changes here. See Activity for the files kept on the control node")
 
     # ---- controllers: the computers that can open the store ------------------------------
     # (design/controllers.md, step 1: every controller is fully trusted.) A controller is one

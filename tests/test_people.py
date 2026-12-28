@@ -9,9 +9,10 @@ import time
 import types
 import unittest
 
+from kiwi_test import own_network
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import people, play                 # noqa: E402
-from kiwiserver.modules import modules_dir          # noqa: E402
 from kiwiserver.util import KiwiError               # noqa: E402
 
 ANNA, BEN, CARLA, DORA = ("%s-1111-4111-8111-111111111111" % (x * 8) for x in "abcd")
@@ -113,6 +114,7 @@ class TestPeople(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
+        own_network(self)
         self.net = Network(t.name, [host("mango", "git", plain=("accounts",)), host("fig", "cloud", "vault")])
         for name, app in (("mango", "git"), ("fig", "cloud"), ("fig", "vault")):
             self.net.put(name, app, {ANNA: "on", BEN: "on"})
@@ -574,7 +576,6 @@ class TestPeople(unittest.TestCase):
                 cli.main(words[:1] + [args.fleet] + words[1:])
         self.assertEqual(asked, [{"mango"}] * 4)
 
-    @unittest.skipUnless(os.path.isdir(os.path.join(modules_dir(), "accounts-public")), "until a kiwi-modules release with accounts-public is vendored")
     def test_the_command_with_public_means_the_public_accounts(self):
         """The same name there is somebody else, and logs in to no page of ours."""
         from kiwiserver import fleetstate

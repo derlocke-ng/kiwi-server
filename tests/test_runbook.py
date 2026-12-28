@@ -7,6 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import runbook  # noqa: E402
@@ -33,13 +34,13 @@ class TestRunbook(unittest.TestCase):
         self.assertEqual((sorbet["part-down"]["after"] if "after" in sorbet["part-down"] else None, sorbet["machine-gone"]["do"]),
                          (None, "restart"))
         self.assertEqual(runbook.sentence("part-down", medlar["part-down"]),
-                         "When an app is down: restarted after 2 minutes, at most 3 times, then you are told.")
+                         "When an app is down: restarted after 2 minutes, at most 3 times a day, then left to a person.")
         self.assertEqual(runbook.sentence("disk-full", medlar["disk-full"]), "When its disk fills up: old images of its apps are removed at 90 %.")
         self.assertEqual(runbook.sentence("machine-gone", None), "When it is unreachable: you are told; nothing is done.")
         self.assertEqual(runbook.errors(f), [])
 
     def test_what_a_line_may_say(self):
-        for bad in ({"case": "fire", "do": "tell"}, {"case": "part-down", "do": "reinstall"}, {"case": "part-down", "do": "tell", "when": 1},
+        for bad in ({"case": ["fire"], "do": "tell"}, {"case": "fire", "do": "tell"}, {"case": "part-down", "do": "reinstall"}, {"case": "part-down", "do": "tell", "when": 1},
                     {"case": "part-down", "do": "tell", "for": "group:x"}, {"case": "part-down", "do": "tell", "after": "soon"},
                     {"case": "part-down", "do": "tell", "at": 90}, {"case": "disk-full", "do": "tell", "at": 120}, "tell"):
             with self.assertRaises(KiwiError, msg=bad):
@@ -47,10 +48,6 @@ class TestRunbook(unittest.TestCase):
         self.assertEqual(len(runbook.errors(fleet([{"case": "x"}], medlar=["y"]))), 2)
         with self.assertRaises(KiwiError):
             runbook.lines({"runbook": {"case": "part-down"}})
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 SYSTEMCTL = r'''#!/bin/bash
@@ -380,6 +377,7 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
         f.hosts["sorbet"].cfg["vps"] = {"server": "v1"}
         if control:
             f.hosts["medlar"].modules.append("control")
+        f.standbys = lambda name: [h for h in f.hosts.values() if h.standby_of == name]
         f.defaults["recovery"] = recovery or {}
         return f
 
@@ -387,34 +385,85 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
         line = runbook.acting(f.hosts[name], ROLES)[case]
         return line and runbook.words(case, line)[1]
 
+    def test_the_rows_name_the_limits_of_their_rules(self):
+        f = self.net([{"case": "part-down", "for": "part:git", "do": "restart"},
+                      {"case": "part-down", "do": "tell"}, {"case": "update-failed", "do": "roll-back"}])
+        h = f.hosts["medlar"]
+        self.assertEqual([r[0] for r in runbook.machine_lines(h, {"web": "git", "db": "git", "play": "games"}) if r[1] == "part-down"], ["db", "web"])
+        got = runbook.acting(h, ROLES)
+        for case, words in (("part-down", "down"), ("update-failed", "LUKS password"), ("certificate-due", "network's CA")):
+            with self.subTest(case=case):
+                self.assertIn(words, " ".join(runbook.words(case, got[case])))
+                self.assertIn(words, runbook.sentence(case, got[case]))
+        self.assertIn("git", " ".join(runbook.words("part-down", got["part-down"])))
+
+    def test_tell_checks_after_the_inherited_delay_and_can_send_devices_to_a_standby(self):
+        from kiwiserver import health, watchdog
+        f = self.net([{"case": "machine-gone", "do": "tell", "after": 0}], recovery={"master": {"after": 12}})
+        f.hosts["medlar"].standby_of, f.hosts["medlar"].standby_endpoint = "sorbet", "203.0.113.1"
+        state, seen, points = {"gone": {"sorbet": 100}}, {}, []
+
+        def look(minutes):
+            now = 100 + 60 * minutes
+            events = watchdog.step(f, {"sorbet": "master"}, {"sorbet": False}, state, now, self.fail, point=points.append)
+            return health.update(seen, [{"name": "sorbet", "ok": False, "need": "must"}], [], events, now)
+        self.assertEqual([e["kind"] for e in look(2)], ["wrong"])
+        self.assertEqual(points, [])
+        self.assertEqual([e["what"] for e in look(12)], ["tell"])
+        self.assertEqual(points, ["203.0.113.1"])
+        line = runbook.acting(f.hosts["sorbet"], ROLES)["machine-gone"]
+        self.assertEqual(line["after"], 12)
+        for text in (runbook.words("machine-gone", line)[1], runbook.sentence("machine-gone", line)):
+            self.assertIn("after 12 min", text)
+            self.assertIn("standby master", text)
+
+    def test_kiwi_server_and_kiwi_get_the_whole_runbook_without_apps(self):
+        from kiwiserver import ui
+        from test_sites_reported import gui_method
+        h = self.net(control=False).hosts["medlar"]
+        h.modules = []
+        listed = {"name": h.name, "stops": "", "runbook": []}
+        for case, line in runbook.acting(h, ROLES).items():
+            title, sub = runbook.words(case, line)
+            listed["runbook"].append({"case": case, "title": title, "line": sub})
+        m = dict(ui.machine(h.name, listed, None), page=listed, sites={})
+        window = types.SimpleNamespace(status={h.name: listed}, live={}, network_group=lambda *a, **k: None,
+                                       deploy_group=lambda *a, **k: None, stops_group=lambda name: ui.group("Runbook", ui.runbook_rows(name, listed)))
+        desktop = gui_method("ui_slots")(window, h.name)["details"](None)
+        phone = ui.for_side(ui.machine_services(m, {}), ("page", "controller"))
+        for parts in (desktop, phone):
+            group, = [p for p in parts if p.get("title") == "Runbook"]
+            self.assertEqual(len(group["rows"]), len(runbook.CASES))
+            self.assertTrue(all("Nobody is told" in r["sub"] for r in group["rows"]))
+
     def test_a_certificate_is_applied_without_a_line(self):
         f = self.net()
-        self.assertEqual(self.said(f, "medlar", "certificate-due"), "Apply")
+        self.assertEqual(self.said(f, "medlar", "certificate-due"), "Apply (network's CA only)")
         self.assertEqual(runbook.sentence("certificate-due", runbook.acting(f.hosts["medlar"], ROLES)["certificate-due"]),
-                         "When a certificate runs out: it is applied.")
-        self.assertEqual(self.said(self.net([{"case": "certificate-due", "do": "tell"}]), "medlar", "certificate-due"), "You are told")
+                         "When a certificate from the network's CA runs out: it is applied.")
+        self.assertEqual(self.said(self.net([{"case": "certificate-due", "do": "tell"}]), "medlar", "certificate-due"), "You are told (network's CA only)")
         self.assertEqual(self.said(self.net(control=False), "medlar", "certificate-due"), "Nobody is told: no control node")
 
     def test_recovery_is_said_where_no_line_is(self):
         gone = {"master": {"after": 20, "do": "restart"}, "node": {"after": 60, "do": "restart"}}
-        self.assertEqual(self.said(self.net(recovery=gone), "sorbet", "machine-gone"), "Restart after 20 min")
-        cannot = "You are told (not at a hosting provider that can reboot it)"
-        self.assertEqual(self.said(self.net(recovery=gone), "medlar", "machine-gone"), cannot)
-        self.assertEqual(self.said(self.net(recovery=gone, provider="another"), "sorbet", "machine-gone"), cannot)
-        self.assertEqual(self.said(self.net(recovery=gone, at_home=True), "sorbet", "machine-gone"), cannot)
-        self.assertIsNone(self.said(self.net(), "sorbet", "machine-gone"))
+        self.assertEqual(self.said(self.net(recovery=gone), "sorbet", "machine-gone"), "Try to reboot after 20 min")
+        cannot = "Check and report after %d min (no suitable hosting provider)"
+        self.assertEqual(self.said(self.net(recovery=gone), "medlar", "machine-gone"), cannot % 60)
+        self.assertEqual(self.said(self.net(recovery=gone, provider="another"), "sorbet", "machine-gone"), cannot % 20)
+        self.assertEqual(self.said(self.net(recovery=gone, at_home=True), "sorbet", "machine-gone"), cannot % 20)
+        self.assertEqual(self.said(self.net(), "sorbet", "machine-gone"), "Check and report after 15 min, no reboot")
         line = [{"case": "machine-gone", "do": "restart"}]
-        self.assertEqual(self.said(self.net(line), "sorbet", "machine-gone"), "Restart after 15 min")    # recovery's minutes
+        self.assertEqual(self.said(self.net(line), "sorbet", "machine-gone"), "Try to reboot after 15 min")    # recovery's minutes
         again = {"master": {"after": 15, "do": "reinstall"}}
-        self.assertEqual(self.said(self.net(recovery=again), "sorbet", "machine-gone"), "Restart after 15 min")
+        self.assertEqual(self.said(self.net(recovery=again), "sorbet", "machine-gone"), "Try to reboot after 15 min")
         self.assertEqual(self.said(self.net(line, recovery={"master": {"after": "soon"}}), "sorbet", "machine-gone"),
                          "You are told (its recovery setting cannot be read)")
         out = self.net(line, login=False)
-        self.assertEqual(self.said(out, "sorbet", "machine-gone"), "You are told (no login at its hosting provider)")
+        self.assertEqual(self.said(out, "sorbet", "machine-gone"), "Check and report after 15 min (no login at its hosting provider)")
         self.assertEqual(runbook.sentence("machine-gone", runbook.acting(out.hosts["sorbet"], ROLES)["machine-gone"]),
-                         "When it is unreachable: you are told (no login at its hosting provider).")
+                         "When it is unreachable: the control node checks and reports what it finds after 15 minutes (no login at its hosting provider).")
         self.assertEqual(self.said(self.net(recovery={"master": {"after": 1.5, "do": "restart"}}), "sorbet", "machine-gone"),
-                         "Restart after 2 min")         # (whole minutes are counted: watchdog.step)
+                         "Try to reboot after 2 min")         # (whole minutes are counted: watchdog.step)
 
     def test_no_action_is_promised_that_nobody_carries_out(self):
         lines = [{"case": "machine-gone", "do": "restart"}, {"case": "backup-overdue", "do": "backup-now"}, {"case": "certificate-due", "do": "apply"}]
@@ -426,8 +475,8 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
         own = self.net([{"case": "part-down", "do": "restart"}], control=False)
         self.assertEqual(self.said(own, "medlar", "part-down"), "Restart")          # the machine does it itself
         f = self.net(lines)
-        self.assertEqual([self.said(f, "sorbet", c) for c in cases], ["Restart after 15 min", "Nothing is done (no backup app)", "Apply"])
-        self.assertEqual(self.said(f, "medlar", "backup-overdue"), "Back up after 36 h, every 6 h until one works")
+        self.assertEqual([self.said(f, "sorbet", c) for c in cases], ["Try to reboot after 15 min", "Nothing is done (no backup app)", "Apply (network's CA only)"])
+        self.assertEqual(self.said(f, "medlar", "backup-overdue"), "Back up after 36 h, at each check until one works")
         with self.assertRaises(TypeError):
             runbook.acting(f.hosts["sorbet"])           # (without the roles a master would count as a node)
 
@@ -436,7 +485,7 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
         f = self.net([dict(extra, case=c, do=d) for c, d in (("machine-gone", "restart"), ("disk-full", "prune-images"), ("cut-off", "stop"),
                                                              ("certificate-due", "apply"), ("part-down", "restart"))])
         self.assertEqual([self.said(f, "sorbet", c) for c in ("machine-gone", "disk-full", "cut-off", "certificate-due", "part-down")],
-                         ["Restart after 10 min", "Old images removed", "Keeps running (stop is not built yet)", "Apply",
+                         ["Try to reboot after 10 min", "Old images removed", "Keeps running (stop is not built yet)", "Apply (network's CA only)",
                           "Restart after 10 min, 1× at most"])
         for case in ("part-down", "update-failed", "backup-overdue"):
             do = {"part-down": "restart", "update-failed": "roll-back", "backup-overdue": "backup-now"}[case]
@@ -452,10 +501,10 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
         self.assertEqual(runbook.sentence("backup-overdue", twice["backup-overdue"]),
                          "When its backup is overdue: a backup starts after 36 hours, at most 2 times in a week.")
         self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "after": 0}]), "medlar", "backup-overdue"),
-                         "Back up after 6 h, every 6 h until one works")
+                         "Back up after 6 h, at each check until one works")
         bare = runbook.acting(self.net([{"case": "backup-overdue", "do": "backup-now", "after": 0}]).hosts["medlar"], ROLES)
         self.assertEqual(runbook.sentence("backup-overdue", bare["backup-overdue"]),
-                         "When its backup is overdue: a backup starts after 6 hours, and again every 6 hours until one works.")
+                         "When its backup is overdue: a backup starts after 6 hours, and again at each check until one works.")
 
     def test_cut_off_stop_is_taken_and_never_promised(self):
         f = self.net([{"case": "cut-off", "do": "stop"}])
@@ -466,10 +515,12 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
     def test_reinstall_stays_a_choice_that_says_what_it_does(self):
         from kiwiserver import form, watchdog
         self.assertIn("reinstall", watchdog.DO)
-        doc = {"defaults": {"recovery": {"master": {"do": "reinstall"}}}}
-        field = next(x for g in form.groups({}, ["ucore"], doc, None) for x in g["fields"] if x["name"] == "recovery.master.do")
-        self.assertEqual((field["value"], field["options"][-1]),
-                         ("reinstall", {"value": "reinstall", "label": "Restart (reinstall is not built yet)"}))
+        for kind in ("master", "node"):
+            doc = {"defaults": {"recovery": {kind: {"do": "reinstall"}}}}
+            field = next(x for g in form.groups({}, ["ucore"], doc, None) for x in g["fields"] if x["name"] == "recovery.%s.do" % kind)
+            self.assertEqual(field["options"][0], {"value": "tell", "label": "Alert only"})
+            self.assertEqual((field["value"], field["options"][-1]),
+                             ("reinstall", {"value": "reinstall", "label": "Restart (reinstall is not built yet)"}))
         f = self.net(recovery={"master": {"after": 1, "do": "reinstall"}})
         did = []
         got = watchdog.step(f, {"sorbet": "master"}, {"sorbet": False}, {"gone": {"sorbet": 0}}, 6000, did.append,
@@ -479,6 +530,10 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
 
 
 class TestSshReuse(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(tempfile, "tempdir", self.enterContext(tempfile.TemporaryDirectory())))
+        self.enterContext(mock.patch.dict(os.environ, KIWI_SSH_REUSE="1"))
+
     def test_plain_calls_share_a_connection_probes_and_forwards_do_not(self):
         from kiwiserver import remote
         seen = []
@@ -491,10 +546,7 @@ class TestSshReuse(unittest.TestCase):
         self.assertNotIn("ControlMaster=no", on)                      # ssh keeps the first value: replaced
         self.assertIn("ControlMaster=no", " ".join(seen[1]))          # a forward: its own connection
         os.environ["KIWI_SSH_REUSE"] = "0"
-        try:
-            remote.run("core@lime", "true", runner=fake)
-        finally:
-            del os.environ["KIWI_SSH_REUSE"]
+        remote.run("core@lime", "true", runner=fake)
         self.assertIn("ControlMaster=no", " ".join(seen[2]))
         self.assertEqual(remote.ssh_opts().count("ControlMaster=no"), 1)  # probes and the others as before
 
@@ -542,11 +594,9 @@ class TestAnOsUpdateThatFailed(MachineBase):
         self.put("conf/conf", runbook.conf([("-", "update-failed", "roll-back", 15, 1)]))
         for c in ("kn-nginx", "kn-git", "kn-paste"):
             self.put("quadlets/%s.container" % c, "")
-        os.environ.update(KIWI_LOOK="0", KIWI_QUADLETS=os.path.join(self.net, "quadlets"), KIWI_UPTIME=os.path.join(self.net, "uptime"),
-                          KIWI_APPLY_LOCK=os.path.join(self.net, "apply.lock"), KIWI_KEY_ONLY=os.path.join(self.bin, "key-only"),
-                          KIWI_RINGS_ANSWER=os.path.join(self.bin, "rings"))
-        for k in ("KIWI_LOOK", "KIWI_QUADLETS", "KIWI_UPTIME", "KIWI_APPLY_LOCK", "KIWI_KEY_ONLY", "KIWI_RINGS_ANSWER"):
-            self.addCleanup(os.environ.pop, k, None)
+        self.enterContext(mock.patch.dict(os.environ, KIWI_LOOK="0", KIWI_QUADLETS=os.path.join(self.net, "quadlets"), KIWI_UPTIME=os.path.join(self.net, "uptime"),
+                                             KIWI_APPLY_LOCK=os.path.join(self.net, "apply.lock"), KIWI_KEY_ONLY=os.path.join(self.bin, "key-only"),
+                                             KIWI_RINGS_ANSWER=os.path.join(self.bin, "rings")))
         self.image("aaaaaaaaaa", up=90)
         self.runs("kn-nginx", "kn-git")             # (kn-paste was down before already)
 
@@ -661,3 +711,7 @@ class TestAnOsUpdateThatFailed(MachineBase):
         runbook.after_apply(fleet(line), fleet(line).hosts["medlar"], "t", lambda h: ("", None), runner=lambda tgt, text: sent.append(text))
         self.assertIn("$u.service.d/95-kiwi-hold.conf", sent[0])
         self.assertIn("ConditionPathExists=!/var/lib/kiwi-server/runbook/os.hold", sent[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

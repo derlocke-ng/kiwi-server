@@ -18,7 +18,7 @@ KEY = "a-machine-key-of-the-test"
 
 class TestAgentOrders(unittest.TestCase):
     def setUp(self):
-        self.t = tempfile.mkdtemp()
+        self.t = self.enterContext(tempfile.TemporaryDirectory())
         for d in ("agent", "state", "bin", "etc", "run"):
             os.makedirs(os.path.join(self.t, d))
         def w(p, text, mode=0o644):

@@ -549,6 +549,15 @@ class TestMasters(Base):
         self.assertEqual(got["crumble-b"], got["crumble"])
 
     # ---- its first apply: the first master's VPN server state off it --------------------------------------------------
+    def test_a_partial_public_key_never_identifies_another_masters_state(self):
+        f = self.network()
+        masters.in_use(f, "crumble-b")
+        g = config.Fleet.load(f.path)
+        path = g.resolve_path("secrets/wg-easy/crumble.json")
+        for key in ("", wg_key(1)[:-1], None):
+            write(path, json.dumps({"server": {"publicKey": key}}))
+            self.assertEqual(backup.other_masters_keys(g.hosts["crumble-b"]), [])
+
     def test_its_first_apply_takes_the_first_masters_wireguard_state_off_it(self):
         f = self.network()
         masters.in_use(f, "crumble-b")

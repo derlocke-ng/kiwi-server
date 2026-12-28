@@ -105,8 +105,9 @@ Riseup gives anyone a client certificate for its OpenVPN servers, with no accoun
 and nothing to type. Whoever applies (a controller or the control node) fetches one
 from riseup.net into the secret store (`secrets/riseup/<machine>.ovpn`, sealed with the
 other secrets) and renews it when fewer than ten days are left of its five weeks (one that
-lives shorter: in the last third of its life); the control node checks every six hours and
+lives shorter: in the last third of its life); the control node checks at startup and every six hours and
 applies the machine whose certificate runs out, or was renewed after its last apply.
+The runbook's `certificate-due` rule does not cover Riseup.
 It picks the first of Riseup's servers that answers, in the city of `server_cities` when
 one is given. A node without a master can use it as
 its exit too (`vpn: false`). Without a `vpn-client` block the master is its
@@ -200,8 +201,9 @@ synchronised, or so far off that its reports are refused.
 
 Every machine's services carry a certificate from the network's CA (`secrets/ca`,
 `kiwiCA.pem` on your devices), good for 825 days. An apply issues a new one when
-30 days or fewer are left, and the control node checks every six hours and
-applies a machine whose certificate is that close, so nobody has to remember it.
+30 days or fewer are left. The control node checks at startup and every six hours.
+It starts an apply for that certificate unless the runbook says `certificate-due`
+with `do: tell` or the runbook cannot be read.
 
 ### App naming
 

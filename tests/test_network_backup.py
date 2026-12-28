@@ -4,9 +4,9 @@ import time
 import unittest
 from unittest import mock
 
-from kiwiserver import backup, config, copylogin, recovery, util, web
+from kiwiserver import backup, config, copylogin, recovery, util
 from kiwiserver.util import KiwiError
-from test_kiwiserver import StoreBase, have
+from test_kiwiserver import StoreBase, have, web_module
 
 AGE = have("age") and have("age-keygen")
 
@@ -23,6 +23,16 @@ class TestNetworkBackup(StoreBase):
         fleet = config.Fleet.load(self.f.path)
         fleet.defaults.setdefault("backup", {})["extra"] = list(extra)
         return fleet
+
+    def test_an_unreadable_copy_has_no_date(self):
+        data = backup.create_copy(self.fleet_with())
+        self.assertIsNotNone(backup.made_at(data))
+        self.assertIsNone(backup.made_at(data[:100]))
+
+    def test_an_extra_never_takes_the_store_or_its_contents_twice(self):
+        fleet = self.fleet_with("notes.txt", "secrets", "secrets.age", "secrets.recipients", "also.txt")
+        os.symlink(fleet.resolve_path("secrets/seed"), fleet.resolve_path("also.txt"))
+        self.assertEqual(sorted(name for _path, name in backup.copy_files(fleet)), ["fleet.yaml", "notes.txt"])
 
     def test_what_is_named_and_not_there_is_said_in_it_and_beside_it(self):
         fleet = self.fleet_with("notes.txt", "usb/keys.kdbx")
@@ -244,7 +254,8 @@ class TestNetworkBackup(StoreBase):
             self.assertIs(self.check(fleet)["ok"], False)
 
     def test_one_too_large_for_the_page_is_said(self):
-        self.assertEqual(backup.COPY_MOST, web.COPY_MAX)
+        with self.subTest("control page"):
+            self.assertEqual(backup.COPY_MOST, web_module().COPY_MAX)
         self.assertEqual(backup.COPY_MOST, copylogin.COPY_MAX)
         said = backup.shortfalls(self.fleet_with(), b"x" * (backup.COPY_MOST + 1))
         self.assertEqual(len(said), 1)

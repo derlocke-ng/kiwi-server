@@ -77,12 +77,14 @@ Dieses Netzwerk hat keine App, in der steuerlich relevante Unterlagen üblicherw
   Archiv-Rolle, die allein löschen darf, mit einem Papierkorb, der erhalten bleibt, ist
   geplant (ein Archivmodus).
 {% endif %}
-{% if f.tax|selectattr("part", "equalto", "cloud")|list %}
-- **Nextcloud:** alte Versionen fallen weg, wenn der Platz knapp wird (Versionen auf „auto“),
-  sein eigenes Audit-Log (`admin_audit`) ist aus, und Ende-zu-Ende-Verschlüsselung ist von
-  sich aus an. Das Finanzamt muss die Unterlagen lesen können. Eine Voreinstellung für
-  Unternehmen ist geplant.
-{% endif %}
+{% for a in f.tax if a.part == "cloud" %}
+{% for k, v in a.kept %}
+- **Nextcloud:** {{ a.machine }}. {{ w.kept(k, v) }}.
+  Bei einer Speichergrenze können alte Versionen früher wegfallen.
+  Audit-Log (`admin_audit`){{ " ist eingeschaltet" if v.audit else " in Nextcloud prüfen" }}.
+  {% if v.company %}Bei Neuinstallationen für Unternehmen entfällt die Ende-zu-Ende-Verschlüsselung. {% endif %}Vorhandene verschlüsselte Ordner prüfen. Das Finanzamt muss die Unterlagen lesen können.
+{% endfor %}
+{% endfor %}
 - **Kein unveränderbares Archiv.** Die Sicherungen können ausgedünnt werden, und die Kopie
   an einem anderen Ort wird genauso ausgedünnt. Einmal beschreibbarer Speicher dafür ist
   geplant.

@@ -7,18 +7,11 @@ open port at home or your IP address in anyone's log.
 
 ## Rules
 
-- **Tor never leaves through a home connection.** The Tor process of a node shares its VPN
-  client's network: everything it sends goes through the VPN to the master and leaves
-  there. A master with a VPN client to a commercial VPN sends it through that VPN; a master
-  without one sends it from its own public IP address at the hosting provider. Either way
-  your Internet provider at home sees WireGuard to your master, never Tor. In a network
-  without a master a machine can still run onion services when its traffic leaves through a
-  commercial VPN (a `vpn-client` with `vpn_provider: mullvad`, `protonvpn`, … among its
-  apps): Tor leaves there, and your Internet provider sees WireGuard to that VPN. A machine
-  with no VPN client runs no onion service, unless its owner chooses Tor without a VPN
-  (`onion: { without_vpn: true }`): then Tor leaves through the machine's own connection,
-  and the Internet provider can see that it is Tor.
-  Behind a VPN is the default; without one is the owner's choice, said with a warning.
+- **Tor on a node uses the VPN by default.** It shares the VPN client's network and leaves
+  through the master or a commercial VPN. A rented master without a VPN client sends Tor
+  traffic from its public IP address. On a node or a master at home without a VPN client,
+  Tor needs the owner's explicit choice (`onion: { without_vpn: true }`). Kiwi Server warns
+  that the Internet provider can then see Tor traffic.
 - **An onion service is one service of the machine's reverse proxy**, named as everywhere
   else: `git.papaya`. Tor hands the connection to the reverse proxy on a port that only the
   stack reaches; the reverse proxy answers as that one service and nothing else of the
@@ -62,13 +55,14 @@ types into Tor Browser, `--remove` takes an authorized client or the service awa
   `HMAC-SHA256(seed, "onion/<host>/<service>")`; onion address: base32 of the public key, a
   checksum and the version. Client authorization key: X25519 from `…/<service>/<client>`.
 
-## Later, same mechanism
+## Other apps through the VPN
 
-- **An app through the VPN**, as the download client already is: a switch on an app that
-  puts its container into the VPN client's network, so what it fetches leaves at the master
-  (through its commercial VPN, or from its own address when it has none). Onion services are
-  the first app after the download client to rely on it; the switch for others is one line in
-  their Compose file and a setting.
+With **Through the VPN** on an app that offers it (`paste: { through_vpn: true }` in the node's block),
+the app reaches the Internet only through the machine's VPN client. How people reach the app stays the same.
+The onion app has its own setting, `without_vpn`, as above.
+
+## Still proposed
+
 - The emergency channel of [recovery.md](recovery.md): SSH and the control page as onion
   services with client authorization only.
 

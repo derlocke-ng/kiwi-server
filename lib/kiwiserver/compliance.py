@@ -31,7 +31,7 @@ import zipfile
 
 import jinja2
 
-from . import VERSION, atrest, config, cyberrisiko, erase, providers, recovery, riseup, titles as titlesmod, util
+from . import VERSION, atrest, config, cyberrisiko, erase, privacy, providers, recovery, riseup, titles as titlesmod, util
 from .util import KiwiError
 
 LANGS = ("de", "en")
@@ -59,7 +59,6 @@ TAX = ("paperless", "cloud", "opencloud", "btcpay")
 # parts whose database is dumped with pg_dumpall before each backup (docs/backups.md)
 DUMPED = ("cloud", "immich", "paperless", "firefox-sync", "btcpay")
 PIHOLE_DAYS = 91            # Pi-hole's own default for its query log (FTL database.maxDBdays)
-NEXTCLOUD_ACTIVITY_DAYS = 365   # Nextcloud's own default (activity_expire_days)
 
 # how people call an exit provider or a resolver gluetun knows by its word
 NAMES = {"mullvad": "Mullvad", "protonvpn": "Proton VPN", "airvpn": "AirVPN", "ivpn": "IVPN",
@@ -182,6 +181,24 @@ def _set(h, module):
     return h.module_settings.get(module) or {}
 
 
+def _dns_days(h):
+    s = _set(h, "dns")
+    # Pi-hole's own variable wins even over an explicit query_days. Never copy free text into a document.
+    for k, v in (s.get("extra_env") or {}).items():
+        if str(k).upper() == "FTLCONF_DATABASE_MAXDBDAYS":
+            return int(v) if re.fullmatch(r"[0-9]{1,9}", str(v)) else None
+    return s.get("query_days") or PIHOLE_DAYS
+
+
+def _cloud(s):
+    """As in modules/cloud/module.yaml: a zero leaves the company's value, else Nextcloud's own setting."""
+    company = bool(s.get("company"))
+    return {"company": company, "audit": company or bool(s.get("audit_log")),
+            "activity": s.get("activity_keep_days") or (90 if company else None),
+            "versions": s.get("versions_keep_days") or (3650 if company else None),
+            "trash": s.get("trash_keep_days") or (3650 if company else None)}
+
+
 def _kept(h):
     s = _set(h, "backup-server")
     out = {}
@@ -275,6 +292,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     hosts = hosts if hosts is not None else _resolve(fleet, roles, ms)
     titles = {}
     for h in hosts.values():
+        privacy.fill(h)         # recovery._resolved can have fallen back to the settings as written, before the first apply
         for m in h.modules:
             try:
                 titles[m] = ms.get(m).title or m
@@ -368,10 +386,11 @@ def gather(fleet, roles, ms, now=None, hosts=None):
         last = json.loads(util.read_text(fleet.resolve_path("output/prune.json"))).get("time")
     except (OSError, ValueError, AttributeError):
         last = None
-    servers = [h for h in fleet.hosts.values() if "backup-server" in ((h.cfg.get(h.role) or {}).get("modules") or [])]
+    servers = [h for h in hosts.values() if "backup-server" in h.modules]
     every = sorted({backupmod.prune_every(h) for h in servers} - {"off"})
     prune = {"timer": backupmod.timer_on(fleet.path),
-             "control": bool(os.environ.get("KIWI_CONTROL_HOST")) and bool(every), "every": " / ".join(every),
+             "here": bool(os.environ.get("KIWI_CONTROL_HOST")),
+             "control": any("control" in h.modules for h in hosts.values()) and bool(every), "every": " / ".join(every),
              "last": util.at(int(last), "%Y-%m-%d") if isinstance(last, (int, float)) else ""}
 
     # access
@@ -460,6 +479,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
 
     # the activities of the record of processing
     activities = []
+    audit_days = privacy.days(fleet.defaults, "audit_days")
     for h in sorted(hosts.values(), key=lambda x: x.name):
         for mod in h.modules:
             if mod not in PERSONAL:
@@ -473,7 +493,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
             elif mod == "nostr-relay":
                 kept = [("keep_days", s.get("keep_days", 0))]
             elif mod == "cloud":
-                kept = [("nextcloud_activity", NEXTCLOUD_ACTIVITY_DAYS)]
+                kept = [("nextcloud", _cloud(s))]
             activities.append({"part": mod, "title": titles.get(mod, mod), "machine": h.name, "site": by_name[h.name]["site"],
                                "kept": kept, "accounts": mod in signed_in, "faces": mod == "immich" and s.get("machine_learning", True) is not False,
                                "ocr": str(s.get("ocr_language") or "eng") if mod == "paperless" else "",
@@ -482,22 +502,34 @@ def gather(fleet, roles, ms, now=None, hosts=None):
         r = hosts.get(h.name)
         if r is not None and "vpn-server" in r.modules:
             activities.append({"part": "vpn", "title": "VPN", "machine": h.name, "site": by_name[h.name]["site"],
-                               "kept": [("pihole_days", PIHOLE_DAYS)] if "dns" in r.modules else [], "accounts": False,
+                               "kept": [("pihole_days", _dns_days(r))] if "dns" in r.modules else [], "accounts": False,
                                "faces": False, "ocr": "", "backup": None})
     if control:
         activities.append({"part": "control", "title": titles.get("control", "control"), "machine": control["machine"],
-                           "site": by_name[control["machine"]]["site"], "kept": [("audit", None)], "accounts": False,
+                           "site": by_name[control["machine"]]["site"], "kept": [("audit", audit_days)], "accounts": False,
                            "faces": False, "ocr": "", "backup": next((x for x in backups if x["machine"] == control["machine"] and x["backed"]), None)})
 
     # the logs that hold addresses or names of people
-    logs = [{"kind": "journal", "machines": [m["name"] for m in machines]}]
-    for kind_, mod in (("pihole", "dns"), ("nginx", "reverse-proxy"), ("fail2ban", "fail2ban"), ("nextcloud", "cloud"),
-                       ("xmpp", "xmpp")):
-        on = [h.name for h in sorted(hosts.values(), key=lambda x: x.name) if mod in h.modules]
-        if on:
-            logs.append({"kind": kind_, "machines": on})
+    logs = []
+    for kind_, mod in (("journal", ""), ("pihole", "dns"), ("nginx", "reverse-proxy"), ("fail2ban", "fail2ban"),
+                       ("nextcloud", "cloud"), ("xmpp", "xmpp")):
+        by_days = {}
+        for m in machines:
+            if mod and mod not in m["parts"]:
+                continue
+            h = hosts.get(m["name"])
+            if not mod:
+                days = privacy.days(fleet.hosts[m["name"]].cfg, "logs_days")
+            elif mod == "dns":
+                days = _dns_days(h)
+            elif mod == "cloud":
+                days = _cloud(_set(h, mod))["activity"]
+            else:
+                days = _set(h, mod).get("history_days" if mod == "xmpp" else "logs_days")
+            by_days.setdefault(days, []).append(m["name"])
+        logs.extend({"kind": kind_, "machines": on, "days": days} for days, on in by_days.items())
     if control:
-        logs.append({"kind": "audit", "machines": [control["machine"]]})
+        logs.append({"kind": "audit", "machines": [control["machine"]], "days": audit_days})
 
     tls = fleet.defaults.get("tls") or {}
     return {

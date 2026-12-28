@@ -26,7 +26,7 @@ OLD = "5ba078d1-6950-45e6-9605-7685e845afab"
 
 class TestSwap(unittest.TestCase):
     def setUp(self):
-        self.t = tempfile.mkdtemp()
+        self.t = self.enterContext(tempfile.TemporaryDirectory())
         os.makedirs(os.path.join(self.t, "bin"))
         with open(os.path.join(self.t, "bin", "nmcli"), "w") as f:
             f.write(NMCLI)

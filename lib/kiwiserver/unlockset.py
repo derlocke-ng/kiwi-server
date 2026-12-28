@@ -10,7 +10,7 @@ from .util import KiwiError
 # a control's `what` -> the Settings tab's field
 FIELDS = {"tang-on": ("unlock", "rings"), "tang-off": ("unlock", "rings"), "need": ("unlock", "threshold"),
           "ssh": ("unlock", "ssh"), "from-on": ("unlock", "ssh_from"), "from-off": ("unlock", "ssh_from"),
-          "leash": ("unlock", "leash")}
+          "leash": ("unlock", "leash"), "self": ("unlock", "self")}
 # Reboot on Tang loss, in minutes, as its pick list offers them (0: off; form.py: at least 5); one set otherwise stays offered
 LEASH = (0, 5, 10, 15, 30, 60)
 SAVED = "Saved. Apply brings it to %s."
@@ -71,6 +71,10 @@ def typed(groups, host, what, value):
         if not 1 <= n <= max(1, len(rings)):
             raise KiwiError("Required responses: 1 to %d, the number of its Tang servers" % max(1, len(rings)))
         return {f["name"]: str(n)}
+    if what == "self":
+        if value not in ("updates", "off"):
+            raise KiwiError("Self-unlock for updates: on or off")
+        return {f["name"]: value}
     if what == "ssh":
         if value not in ("on", "off"):
             raise KiwiError("Boot SSH: on or off")

@@ -15,10 +15,11 @@ import types
 import unittest
 from unittest import mock
 
+from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT
 
 import yaml  # noqa: E402
 
@@ -526,6 +527,7 @@ class TestTheJob(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-firmware-job-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
         self.path = os.path.join(self.tmp, "fleet.yaml")
         with open(self.path, "w") as fh:
             yaml.safe_dump({"defaults": {"target": "ucore", "role": "bare", "domain": "kiwi", "timezone": "Europe/Berlin",

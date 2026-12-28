@@ -35,10 +35,11 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
+from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT
 
 import yaml  # noqa: E402
 
@@ -63,6 +64,15 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+000000000000
 
 def have(tool):
     return shutil.which(tool) is not None
+
+
+def web_module():
+    try:
+        import fastapi  # noqa: F401
+    except ImportError:
+        raise unittest.SkipTest("fastapi not installed")
+    from kiwiserver import web
+    return web
 
 
 def write(path, text):
@@ -93,16 +103,15 @@ def seeded(seed):
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-server-test-")
-        write(os.path.join(self.tmp, "secrets", "wg.conf"), "[Interface]\nPrivateKey=x\n")
-        self.roles = rolesmod.discover()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         # nobody is asked which releases there are: tests failed the moment one came out (23 Dec 2026). A test that wants an
         # answer gives its own (newest_release, newest_major)
         asks = mock.patch.object(selfupdatemod, "ask", side_effect=OSError("a test asks nobody outside"))
         asks.start()
         self.addCleanup(asks.stop)
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        own_network(self)
+        write(os.path.join(self.tmp, "secrets", "wg.conf"), "[Interface]\nPrivateKey=x\n")
+        self.roles = rolesmod.discover()
 
     def fleet(self, data):
         path = os.path.join(self.tmp, "fleet.yaml")
@@ -8110,6 +8119,19 @@ class TestOnion(Base):
         self.looked(990000, 100000)                         # and overdue again: a new count
         self.assertEqual(self.saves(c, 5), 2)
 
+    def test_a_restart_can_use_the_next_try_but_does_not_change_the_backup_warning(self):
+        for count in (1, 2, 2):
+            c = self.overdue(after=600, tries=2)       # a fresh queue and timer, the same old backup
+            c._riseup_at, c.riseup_due, c.certificates_due = 0, lambda: [], lambda: []
+            c.six_hourly(self.now)
+            self.assertEqual(c._saves()["quince"]["tries"], count)
+            c.six_hourly(self.now + 60)
+            self.assertEqual(c._saves()["quince"]["tries"], count)
+        self.assertEqual(self.started, [])
+        for last, age, keys in ((900000, 36 * 3600, []), (900000, 36 * 3600 + 1, ["backup-old"]), (0, None, ["backup-none"])):
+            problems = facts.assess({"backup": {"last": last, "age": age}}, now=self.now)[1]
+            self.assertEqual([p["key"] for p in problems if p["key"].startswith("backup-")], keys)
+
     def test_a_spent_count_never_holds_the_backups_off_for_good(self):
         c = self.overdue(after=600, tries=2)
         self.looked(2000000, 100000)                        # its clock was ahead, and so is the time of its last backup
@@ -9867,6 +9889,66 @@ class TestJoinOverVpn(Base):
 class TestAsleep(Base):
     """asleep: {from, until} (asleep.py): it sleeps by day and wakes for the night's backups."""
 
+    def test_the_role_brings_the_window_and_takes_it_away(self):
+        """Run the role, both as the agent gets it and in one file. Only the suspend step has a machine to work on."""
+        lib = r'''
+ks_say() { :; }
+ks_warn() { echo "$*" >&2; }
+ks_main() {
+    for f in ks_whose ks_watchdog ks_journal_days ks_motd ks_wol ks_mounts; do eval "$f() { :; }"; done
+    ks_role_apply_role() { echo applied; }
+    ks_role_apply
+    exit 0
+}
+'''
+        write(os.path.join(self.tmp, rolesmod.FOLDER_LIB), lib)
+        for tool in ("systemctl", "rtcwake"):
+            path = os.path.join(self.tmp, tool)
+            write(path, '#!/bin/sh\necho "%s $*"\ncase "$1" in is-*) test -f active;; esac\n' % tool)
+            os.chmod(path, 0o755)
+        service, timer, script = [os.path.join(self.tmp, p) for p in ("kiwi-asleep.service", "kiwi-asleep.timer", "sbin/kiwi-asleep")]
+
+        def apply(times, folder):
+            h = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": {"asleep": times}}}).hosts["fig"]
+            rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
+            role = rolesmod.render_script(h, self.roles[h.role], VERSION, lib_text=lib, folder=folder)
+            path = os.path.join(self.tmp, "role.sh")
+            write(path, role.replace("/etc/systemd/system", self.tmp).replace("/usr/local/sbin", self.tmp + "/sbin"))
+            r = subprocess.run(["bash", path, "--force"], cwd=self.tmp, capture_output=True, text=True,
+                               env=dict(os.environ, PATH=self.tmp + ":" + os.environ["PATH"]))
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            self.assertIn("applied", r.stdout)                       # nothing to remove must not end the role
+            self.assertNotRegex(r.stdout, r"rtcwake|systemctl (?:suspend|start \S*\.service)")
+            return r.stdout, rolesmod.data_print_of(role), cli._system_print(role)
+
+        for folder in (True, False):
+            off, data, system = apply({}, folder)
+            self.assertEqual(off, "applied\n")
+            on, changed, whole = apply({"from": "23:12", "until": "06:00"}, folder)
+            self.assertIn("enable -q kiwi-asleep.timer", on)
+            self.assertIn("systemctl start kiwi-asleep.timer", on)
+            self.assertIn("OnCalendar=*-*-* 23:12:00", util.read_text(timer))
+            self.assertIn("ExecStart=" + script, util.read_text(service))
+            self.assertTrue(os.access(script, os.X_OK))
+            self.assertNotEqual(data, changed)
+            self.assertNotEqual(system, whole)
+            active = os.path.join(self.tmp, "active")
+            write(active, "")                                # after a boot: left running unless its calendar changes
+            same, _, _ = apply({"from": "23:12", "until": "06:00"}, folder)
+            self.assertNotIn("systemctl stop", same)
+            self.assertNotIn("daemon-reload", same)
+            said, moved, again = apply({"from": "23:12", "until": "07:00"}, folder)
+            order = [said.index(x) for x in ("stop kiwi-asleep.timer", "disable -q kiwi-asleep.timer", "daemon-reload")]
+            self.assertEqual(order, sorted(order))           # (or systemd starts it at once: image-timer-systemd.sh)
+            os.unlink(active)
+            self.assertNotEqual(changed, moved)
+            self.assertNotEqual(whole, again)
+            self.assertIn("until 07:00", util.read_text(service))
+            gone, back, _ = apply({}, folder)
+            self.assertIn("disable --now -q kiwi-asleep.timer", gone)
+            self.assertEqual(back, data)
+            self.assertFalse(any(os.path.exists(p) for p in (script, service, timer)))
+
     def test_its_window_is_checked_and_crosses_midnight(self):
         self.assertEqual(asleepmod.problems({"asleep": {"from": "06:00", "until": "02:30"}}), [])
         self.assertIn("asleep.until must be HH:MM (24h)", asleepmod.problems({"asleep": {"from": "06:00", "until": "2:30"}}))
@@ -9890,7 +9972,8 @@ class TestAsleep(Base):
             os.remove(log)
         for name, body in (("rtcwake", 'echo "$@" > %s' % log), ("logger", "true"),
                            # SubState as systemd says it: a finished one-shot (kiwi-role) is "exited", a running one "start"
-                           ("systemctl", '[ "$5" = "%s.service" ] && echo start || echo exited' % busy),
+                           ("systemctl", 'if [ "$1" = list-units ]; then %s; exit; fi; [ "$5" = "%s.service" ] && echo start || echo exited'
+                            % ("echo kiwi-apply-1a2b.service loaded active running" if busy == "apply" else ":", busy)),
                            ("pgrep", "exit 0" if busy == "restic" else "exit 1"), ("podman", "exit 1"), ("docker", "exit 1")):
             write(os.path.join(bin_, name), "#!/bin/sh\n%s\n" % body)
             os.chmod(os.path.join(bin_, name), 0o755)
@@ -9912,6 +9995,7 @@ class TestAsleep(Base):
         self.assertIsNone(self.run_script(hm(5), hm(10)))               # outside its window: awake
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="restic"))   # a backup runs: not now
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="kiwi-role"))
+        self.assertIsNone(self.run_script(hm(-5), hm(5), busy="apply"))         # an apply over SSH (remote.run_apart)
 
     def test_a_machine_off_on_demand_that_waits_for_its_password_says_so(self):
         """lemonaide (24 Dec 2026): switched on, its boot system waited for the LUKS password, and the apps said Suspended:
@@ -9951,6 +10035,20 @@ class TestAsleep(Base):
         h = json.loads(out)["hosts"][0]
         self.assertEqual((h["state"], h["problems"]), ("asleep", []))
         self.assertIn("suspended until 23:59", h["notes"][0])
+
+    def test_suspended_says_what_wakes_it_only_when_power_on_worked_on_this_card(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "fig": {"network": {"wol": True}, "asleep": {"from": "22:00", "until": "07:00"}}}})
+        mac = "02:00:00:00:00:01"
+        for woke in (None, "02:00:00:00:00:02", mac):
+            card = {"mac": mac, "wol": "g", "woken": {"mac": woke, "at": 1000}, "failed": {"mac": mac, "at": 2000}}
+            with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "waiting_place", lambda h: None), \
+                    mock.patch.object(asleepmod, "now_asleep", lambda h: True), mock.patch.object(wakemod, "known", lambda fleet: {"fig": card}):
+                rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
+            h = json.loads(out)["hosts"][0]
+            self.assertEqual(h["details"][0]["line"], "Until 07:00")
+            for text in (h["notes"][0], h["details"][0]["info"]):
+                self.assertEqual("Wake-on-LAN wakes it earlier" in text, woke == mac, text)
 
 
 class TestCompletion(unittest.TestCase):
@@ -10887,7 +10985,8 @@ class TestForm(Base):
         """A machine's chips (set up, last apply, backup, fullest disk) are worked out twice: on the
         page (web.machine_chips) and in the app. Same input, same chips at the same level."""
         import ast
-        from kiwiserver import ui, web
+        from kiwiserver import ui
+        web = web_module()
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
             tree = ast.parse(fh.read())
         ns = {"time": time, "uimod": ui}
@@ -11612,8 +11711,8 @@ class TestUnlock(Base):
             if "clevis luks list" in script:
                 return listing.encode()
             return b"updated\n" if "update-initramfs" in script else b""
-        unlock._RING_FACTS.clear()      # what a run remembers of the rings is this test's own
-        tangkeys.forget_heard()
+        self.enterContext(mock.patch.dict(unlock._RING_FACTS, clear=True))
+        self.enterContext(mock.patch.dict(tangkeys._HEARD, clear=True))
         return calls, mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "core@%s" % h.name)
 
     def test_a_ring_at_home_is_relayed_for_a_machine_at_another_site(self):
@@ -12504,6 +12603,10 @@ class TestClientAddress(Base):
 
 
 class TestRemote(Base):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(tempfile, "tempdir", self.tmp))
+
     def test_a_key_scan_asks_for_the_kinds_on_record_only(self):
         """Every kind of key asked for meant six connections, some of a kind the server lacks; fail2ban
         (aggressive) banned the operator's computer after a few looks (power-cut drill, 16 Nov)."""
@@ -13902,7 +14005,8 @@ class TestManage(Base):
         from kiwiserver import fleetstate, fleettext, machineagent
         block, was = [fn(config.Fleet.load(f.path)) for fn in (lambda x: x.raw["hosts"]["sh3"], lambda x: machineagent.key(x, x.hosts["sh3"]))]
         other = (lambda x: machineagent.key(x, x.hosts["gate"]))(config.Fleet.load(f.path))
-        fleetstate.change(self.tmp, lambda st: st.update(applied={"sh3": 5, "gate": 5}, seen_ok={"sh3": 5.5}, cases={"sh3": {"opened": 5}}))
+        fleetstate.change(self.tmp, lambda st: st.update(applied={"sh3": 5, "gate": 5}, seen_ok={"sh3": 5.5}, cases={"sh3": {"opened": 5}},
+                                                       saves={"sh3": {"tries": 2}, "gate": {"tries": 1}}))
         # its kept secrets, and another machine's
         pins = os.path.join(self.tmp, "secrets", "pins.json")
         write(pins, json.dumps({"sh3.kiwi/cloud/admin_password": "kept", "gate.kiwi/dns/pihole_password": "other"}))
@@ -13928,6 +14032,7 @@ class TestManage(Base):
         self.assertEqual(self.run_cli("validate", f.path)[0], 0)
         state = fleetstate.read(self.tmp)
         self.assertEqual((state["applied"], state["seen_ok"], state["cases"]), ({"gate": 5}, {}, {}))
+        self.assertEqual(state["saves"], {"gate": {"tries": 1}})
         # a new sh3 (17 Dec 2026): the one removed may still run, and its key opened the new one's reports and secrets
         with_new = fleettext.put(util.read_text(f.path), ["hosts", "sh3"], block)
         before = util.read_text(f.path)
@@ -14646,11 +14751,8 @@ class StoreBase(Base):
                     '  clear) rm -f "$FAKE_KEYRING/item" ;;\nesac\n')
         os.chmod(tool, 0o755)
         # (the page's tests read its former templates, KIWI_UI=classic; the shared look's: tests/test_ui.py)
-        env = mock.patch.dict(os.environ, dict({"XDG_RUNTIME_DIR": self.run_dir, "FAKE_KEYRING": self.keyring,
-                                                "PATH": fakebin + os.pathsep + os.environ.get("PATH", "")},
-                                               **({} if os.environ.get("KIWI_UI") else {"KIWI_UI": "classic"})))
-        env.start()
-        self.addCleanup(env.stop)
+        os.environ.update(XDG_RUNTIME_DIR=self.run_dir, FAKE_KEYRING=self.keyring, PATH=fakebin + os.pathsep + os.environ.get("PATH", ""),
+                          KIWI_UI=os.environ.get("KIWI_UI") or "classic")
         timer = mock.patch.object(store, "schedule_lock", lambda *_a: False)
         timer.start()
         self.addCleanup(timer.stop)
@@ -15674,11 +15776,12 @@ class TestMtu(Base):
         self.assertEqual(r.returncode, 0, r.stdout)
 
 
-@unittest.skipUnless(have("git"), "git not installed")
 class TestModuleSources(Base):
     """Modules beyond the built-in ones: listed by hand in the fleet file, fetched at a pinned commit."""
 
     def repo(self, name="hello"):
+        if not have("git"):
+            self.skipTest("git not installed")
         from kiwiserver import sources
         src = os.path.join(self.tmp, "src-" + name)
         sources.scaffold(src, name=name)
@@ -15863,7 +15966,6 @@ class TestControlPageSignIn(Base):
         self.assertTrue(os.path.isfile(cli.accounts_file(config.Fleet.load(f.path), "id1", "control-page")))
 
 
-@unittest.skipUnless(os.path.isdir(os.path.join(modmod.modules_dir(), "accounts-public")), "until a kiwi-modules release with accounts-public is vendored")
 class TestPublicAccounts(Base):
     """The accounts for people from outside (the module accounts-public, docs/design/two-accounts.md): `accounts --public`."""
 
@@ -16155,7 +16257,7 @@ class TestAppDoc(unittest.TestCase):
         """The app's own copy of the page's bug: saving medlar's smartfritz settings dropped its
         hidden services (`onion: services: {git: {}}`) again, 17 Nov 2026."""
         FleetDoc = self.app_doc()
-        path = os.path.join(tempfile.mkdtemp(), "fleet.yaml")
+        path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "fleet.yaml")
         util.write_text(path, yaml.safe_dump({"hosts": {"medlar": {"node": {
             "modules": ["onion", "smartfritz"], "onion": {"services": {"git": {}, "jabber": {}}, "tls": True}}}}}))
         doc = FleetDoc(path)
@@ -16169,7 +16271,7 @@ class TestAppDoc(unittest.TestCase):
 class TestModulePages(unittest.TestCase):
     def test_a_module_names_its_pages_on_the_start_and_status_pages(self):
         from kiwiserver import health
-        self.addCleanup(health.PAGES.clear)
+        self.enterContext(mock.patch.dict(health.PAGES, clear=True))
         self.assertEqual(health.label("grow.medlar.home"), "Grow")              # nobody said anything
         health.register({"grow": {"label": "Grow lights", "about": "Light schedules for the plugs"}})
         self.assertEqual((health.label("grow.medlar.home"), health.about("grow.medlar.home")),
@@ -16181,8 +16283,7 @@ class TestModulePages(unittest.TestCase):
         here said "Ad blocker (Pi-hole)" and "This page" long after the modules said otherwise; the
         names now come from module.yaml, and only the sites of a module with more than one are named here."""
         from kiwiserver import health, modules as modmod, titles
-        health.PAGES.clear()
-        self.addCleanup(health.PAGES.clear)
+        self.enterContext(mock.patch.dict(health.PAGES, clear=True))
         ms = modmod.discover()
         sites = health.sites_of(ms)
         self.assertTrue(sites)
@@ -16227,7 +16328,7 @@ class TestNetcupDropped(unittest.TestCase):
         t = threading.Thread(target=drop, daemon=True)
         t.start()
         self.addCleanup(srv.close)
-        api = netcupmod.Netcup(os.path.join(tempfile.mkdtemp(), "t"), base="http://127.0.0.1:%d" % port)
+        api = netcupmod.Netcup(os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "t"), base="http://127.0.0.1:%d" % port)
         with self.assertRaisesRegex(KiwiError, "netcup did not answer .*try again in a minute"):
             api._form("/token", grant_type="x")
 
@@ -17106,6 +17207,21 @@ class TestWatchdog(unittest.TestCase):
         ev = step(self.NOW + 3000, unlock=True)
         self.assertIn("6 times today", ev[0]["text"])               # it opens and locks again: a person looks
 
+    def test_one_unreadable_rule_is_named_and_does_not_lose_the_other_machines_events(self):
+        for bad in ({"after": "soon"}, {"after": float("nan")}, "soon"):
+            f = self.fleet(master=bad, node={"after": 1})
+            events, done = self.step(f, {"gate": False, "pi": False}, {"gone": {"gate": 1, "pi": 1}})
+            self.assertEqual(done, [])
+            self.assertEqual([(e["host"], e["kind"]) for e in events], [("gate", "held"), ("pi", "tell")])
+            self.assertIn("recovery.master", events[0]["text"])
+
+    def test_recovery_minutes_must_be_finite(self):
+        for kind in ("master", "node"):
+            for after in (float("nan"), float("inf"), "-inf", "NaN", "1e999"):
+                with self.subTest(kind=kind, after=after), self.assertRaisesRegex(KiwiError, "recovery.%s.after" % kind):
+                    watchdogmod.policy(self.fleet(**{kind: {"after": after}}), kind)
+            self.assertEqual(watchdogmod.policy(self.fleet(**{kind: {"after": "1.5"}}), kind), (1.5, "tell"))
+
     def test_a_policy_that_makes_no_sense_is_said(self):
         for bad in ({"do": "explode"}, {"after": "soon"}, {"after": 0}):
             with self.assertRaisesRegex(KiwiError, "recovery.master"):
@@ -17571,9 +17687,9 @@ peers=4 3
         self.assertEqual((state, problems[0]["text"]), ("bad", "backup 4 days old"))
         self.assertEqual((facts.BACKUP_LATE, facts.BACKUP_BAD), (36 * 3600, 3 * 86400))
         import inspect
-        from kiwiserver import ui, web
+        from kiwiserver import ui
         self.assertIn("facts.BACKUP_BAD", inspect.getsource(ui.numbers))           # Home's tile and its sum
-        self.assertIn("facts.BACKUP_BAD", inspect.getsource(web.stats))
+        self.assertIn("facts.BACKUP_BAD", inspect.getsource(web_module().stats))
 
     def test_a_backup_that_never_ran_warns_once_the_machine_has_been_up(self):
         self.assertEqual(self.assessed("backup=0")[1][0], "warn")
@@ -17589,7 +17705,7 @@ peers=4 3
     def test_no_hint_shows_a_command(self):
         """The page and the app show these hints: buttons and places, never a command to paste (the owner,
         7 Dec 2026: codes, not commands). Found on core1's page in the lab, 8 Dec: sudo fwupdmgr."""
-        from kiwiserver import web
+        web = web_module()
         command = re.compile(r"\bsudo\b|kiwi-server \w|\bFLEET\b|\bsystemctl\b|\bpodman \w|\bssh \w|fwupdmgr")
         for key, text in list(facts.HINTS.items()) + list(web.HINTS):
             self.assertIsNone(command.search(text), "%s: %s" % (key, text))
@@ -17773,7 +17889,8 @@ class TestOpened(unittest.TestCase):
     def test_what_a_linked_network_shares_comes_in_rows_like_our_own(self):
         """web.shared_with_us: per linked network the services its DNS says it shares with this one, under the
         name they have here; whether one works only where this network's own checks know it."""
-        from kiwiserver import facts, web
+        from kiwiserver import facts
+        web = web_module()
         now = time.time()
         said = facts.parse("opened=kiwi2 cloud.papaya lychee papaya:22 vault.papaya Evil.com/x <b> a..b \n"
                            "opened=gate-b git.damson \nopened=quiet \nopened=stranger cloud.fig \n")
@@ -18817,8 +18934,7 @@ class TestStoreKinds(StoreBase):
         """age and age-keygen as before 1.3: no -pq, and no post-quantum key read or encrypted for. No
         container image with a newer age either, unless `container` (then fake_podman's)."""
         real = subprocess.run
-        store._IMAGE_AGE.clear()
-        self.addCleanup(store._IMAGE_AGE.clear)
+        self.enterContext(mock.patch.dict(store._IMAGE_AGE, clear=True))
 
         def run(argv, **kw):
             argv = [str(a) for a in argv]
@@ -19214,8 +19330,6 @@ class TestPrivacy(StoreBase):
         privacy.fill(unset)
         self.assertEqual(unset.module_settings, {"fail2ban": {"logs_days": 0}})
 
-    @unittest.skipUnless(any(s.key == "query_days" for s in modmod.discover().get("dns").settings),
-                         "the vendored kiwi-modules has no dns.query_days yet")
     def test_a_master_renders_the_days_into_its_parts(self):
         f = self.fleet({"defaults": self.base_defaults(privacy={"logs_days": 7, "dns_days": 3}),
                         "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master(
@@ -20695,10 +20809,20 @@ def serve_app(test, app, port=0, **config):
     sock.bind(("127.0.0.1", port))
     port = sock.getsockname()[1]
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, **config))
+    before = set(threading.enumerate())
     t = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     t.start()
     test.addCleanup(sock.close)
-    test.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
+
+    def stop():
+        server.should_exit = True
+        t.join(5)
+        test.assertFalse(t.is_alive(), "the page did not stop")
+        # The loop tells its workers to stop. They may still be leaving when the server returns.
+        for worker in set(threading.enumerate()) - before:
+            if worker.name == "AnyIO worker thread" and worker.loop.is_closed():
+                worker.join()
+    test.addCleanup(stop)
     for _ in range(600):
         if server.started:
             break
@@ -21001,6 +21125,37 @@ class TestHealth(Base):
         self.assertTrue(notify.heartbeat(url + "/beat"))
         self.assertFalse(notify.heartbeat("http://127.0.0.1:1/x"))
 
+    def test_a_message_links_to_the_first_incident_then_a_restart_only_with_a_page(self):
+        from kiwiserver import notify
+        page = "https://control.lime.home"
+        f = self.fleet({"defaults": self.base_defaults(notify={"after": 0}), "hosts": {"a": {}, "b": {}, "c": {}}})
+        status, back = (os.path.join(self.tmp, n) for n in ("status", "restarts"))
+        write(status, json.dumps({"hosts": [{"host": n, "ok": False} for n in f.hosts]}))
+        write(back, json.dumps([{"host": "fig"}]))
+        for needed, url, restart, click in ((["b", "c"], page + "/", back, page + "/hosts/b"), ([], page, back, page + "/hosts/fig"),
+                                            (["b"], None, back, ""), ([], page, None, "")):
+            rows = [{"name": n, "phase": "applied", "parts_table": [{"need": "must" if n in needed else "normal"}]} for n in f.hosts]
+            state = os.path.join(self.tmp, "health-" + str(len(needed)) if restart else "ordinary")
+            with mock.patch.object(cli, "main", lambda argv: print(json.dumps({"hosts": rows}))), \
+                    mock.patch.object(cli.agentmod, "url", return_value=url), mock.patch.object(notify, "send", return_value=[]) as send, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                cli.cmd_notify(argparse.Namespace(fleet=f.path, test=False, status=status, events=None, restarts=restart, state=state,
+                                                  no_send=False, porcelain=True, output=None, media=None))
+            self.assertEqual(send.call_args.kwargs["click"], click)
+            self.assertEqual(send.call_args.args[2].count("/ack?"), len(needed) if url else 0)
+            self.assertTrue(all("go" not in i for i in json.loads(util.read_text(state))["incidents"]))
+
+    def test_only_the_failed_team_channel_gets_the_link_again(self):
+        from kiwiserver import notify
+        cfg = {"ntfy": {"url": "admin"}, "team": {"ntfy": "team"}}
+        link = "https://control.lime.home/hosts/fig"
+        with mock.patch.object(notify, "_post", side_effect=[OSError("away"), None, None]) as post:
+            sent = notify.send(cfg, "Outage", "fig", "emergency", click=link)
+            failed = [name for name, ok, why in sent if not ok]
+            self.assertEqual(failed, ["team ntfy"])
+            self.assertEqual(notify.send(cfg, "Outage", "fig", "emergency", only=failed, click=link), [("team ntfy", True, "")])
+        self.assertEqual([(c.args[0], c.args[2]["Click"]) for c in post.call_args_list], [("team", link), ("admin", link), ("team", link)])
+
     def test_the_command_keeps_what_is_wrong_and_says_what_changed(self):
         from kiwiserver import health
         f = self.fleet({"defaults": self.base_defaults(notify={"after": 0}), "hosts": {"a": {}}})
@@ -21128,6 +21283,7 @@ class TestMadeUpNetwork(unittest.TestCase):
         self.assertEqual(machtable.desk_exit(clientagent.parse(said), two), "gelato")
 
 
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class WebBase(StoreBase):
     """The pages over a real socket, asked the way a browser asks: a form posted under the
     proxy's no-referrer policy carries `Origin: null`."""
@@ -21181,8 +21337,7 @@ class TestControllerLan(WebBase):
     page's login: the proxy lets the LAN in, and nginx cannot check a token."""
 
     def setUp(self):
-        os.environ["KIWI_CONTROLLER_LANS"] = "127.0.0.0/8"          # the test's own address stands for the LAN
-        self.addCleanup(os.environ.pop, "KIWI_CONTROLLER_LANS", None)
+        self.enterContext(mock.patch.dict(os.environ, KIWI_CONTROLLER_LANS="127.0.0.0/8"))          # the test's own address stands for the LAN
         super().setUp()
 
     def raw(self, path, method="GET", headers=None, data=None):
@@ -21213,6 +21368,21 @@ class TestControllerLan(WebBase):
 
 class TestWeb(WebBase):
     """The control page's own pages."""
+
+    def test_the_runbook_without_apps_or_a_control_node_in_both_looks(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        rc, out, err = self.run_cli("list", self.f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        listed = json.loads(out)
+        self.assertFalse(listed["hosts"][0]["stops"])
+        with mock.patch.object(self.c, "fleet_info", return_value=listed):
+            for look in ("shared", "classic"):
+                with self.subTest(look=look):
+                    code, body = self.ask("/hosts/a?tab=services&look=" + look)
+                    self.assertEqual(code, 200)
+                    self.assertIn("nobody is told", body.lower())
+                    self.assertNotIn("Every other case", body)
+                    self.assertNotIn("Each app", body)
 
     def test_the_join_api_says_why_only_for_a_key_of_the_other_kind(self):
         """A joining computer hears why its key of the other kind was refused, so it can be fixed; any other
@@ -26911,6 +27081,7 @@ class TestWebsite(WebBase):
         self.assertEqual(self.at("/login", "control.papaya.home")[0], 200)        # the control page's own name: as before
 
 
+@unittest.skipUnless(_have_web(), "fastapi or uvicorn not installed")
 class TestPublicPages(unittest.TestCase):
     """The public pages in their own container: from a folder the control part fills, with no
     fleet and no key; the public routes answer, nothing else does."""
@@ -26996,6 +27167,10 @@ class TestPublicWebsite(TestPublicPages):
             self.assertEqual(self.site(path)[0], 404, path)
 
 
+needs_setup_keys = unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+
+
+@unittest.skipUnless(_have_web(), "fastapi or uvicorn not installed")
 class TestFirstRunPage(StoreBase):
     """A machine with nothing on it: its page asks the questions of `init`, behind a setup code."""
     PW = "a long enough password"
@@ -27011,14 +27186,6 @@ class TestFirstRunPage(StoreBase):
                                     kiwi_cmd=[sys.executable, "-c", "print('ran')"])
         self.server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
-
-    def tearDown(self):
-        # the look that a login or a job's end starts writes into the folder that goes now, a second control node's too: it ends
-        # first (28 Dec 2026, a traceback in CI's log)
-        for t in threading.enumerate():
-            if t.name.endswith("(refresh_status)"):
-                t.join(30)
-        super().tearDown()
 
     def ask(self, path, form=None, cookie=""):
         """(status, body or Location, the session cookie it set)."""
@@ -27091,6 +27258,7 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=code))
         self.assertTrue(self.c.fresh())
 
+    @needs_setup_keys
     def test_the_questions_make_a_network_that_rests_encrypted(self):
         self.assertTrue(self.c.fresh())
         self.assertEqual(self.ask("/")[:2], (303, "/setup"))
@@ -27147,6 +27315,7 @@ class TestFirstRunPage(StoreBase):
         self.c.lock_store()
         self.assertTrue(self.c.login(self.PW))
 
+    @needs_setup_keys
     def test_no_master_yet_from_the_page(self):
         """docs/design/no-master.md: the first run without a master; the page then says what that means."""
         form = {"master_where": "none", "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1",
@@ -27202,6 +27371,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("This network has a master already", self.ask(where, cookie=cookie)[1])
 
 
+    @needs_setup_keys
     def test_add_a_machine_is_one_flow_on_the_toolset(self):
         """Seen 2 Dec 2026: three loose forms at the bottom of Machines, one of which wrote a line into the
         file and stopped. Now one Add a machine: what it is, how it gets its system, what it does and its
@@ -27320,6 +27490,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("<b>AAAAA-BBBBB-CCCCC-DDDDD-EEEEE</b>", body)
         self.assertNotIn("curl join desk", body)
 
+    @needs_setup_keys
     def test_add_a_master_at_netcup_from_the_page(self):
         """"Add a master" in a network without one: sign in at netcup, pick the server; the fleet
         knows it, and the login is sealed with the network's secrets."""
@@ -27366,6 +27537,7 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(self.c.login(self.PW))
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "secrets", "netcup.token")))
 
+    @needs_setup_keys
     def test_the_hoster_is_signed_in_from_the_page_and_its_login_is_sealed(self):
         """"Sign in and pick it": the device login at netcup runs on the machine, the page lists the
         account's servers; the picked one goes into the fleet, the login into the sealed secrets."""
@@ -27422,6 +27594,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertIsNone(self.c.hoster_state(handle))
 
+    @needs_setup_keys
     def test_on_a_starter_this_machine_is_the_first_node(self):
         from kiwiserver import setup as setupmod
         real = setupmod.detect
@@ -27454,6 +27627,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("https://control.home", body)
         self.assertNotIn("Make install media", body)
 
+    @needs_setup_keys
     def made(self):
         """A network made on the page: (cookie, csrf token)."""
         _s, _b, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
@@ -28253,6 +28427,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("LAN group · 192.168.20.0/24", body)
         self.assertNotIn('name="peers.iot"', body)                      # the site's router decides that
 
+    @needs_setup_keys
     def test_the_recovery_key_sets_a_new_password(self):
         _s, body, _c = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
@@ -28340,6 +28515,7 @@ class TestFirstRunPage(StoreBase):
                         found[os.path.relpath(path, folder)] = fh.read()
         return found
 
+    @needs_setup_keys
     def test_a_phone_brings_the_network_back_and_is_its_controller(self):
         """POST /api/setup/restore: what the page's form takes, answered as POST /api/setup; the phone is a controller then."""
         body = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))[1]
@@ -28383,6 +28559,7 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(c2.restored())                                              # (paused until somebody publishes it)
         self.assertEqual(self.send("/api/setup/restore", form, copy)[0], 409)       # it has a network now
 
+    @needs_setup_keys
     def test_a_phone_the_network_knows_restores_it_and_stays_who_it_was(self):
         body = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))[1]
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
@@ -28396,6 +28573,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual((status, json.loads(body)["controller"]), (200, "pixel"), body)
         self.assertEqual([n for n, _k in c2.store.ways()], ["recovery", "pixel", "control"])
 
+    @needs_setup_keys
     def test_a_copy_is_fetched_and_brings_the_network_back_on_a_new_machine(self):
         from kiwiserver import web
         _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
@@ -28480,6 +28658,7 @@ class TestFirstRunPage(StoreBase):
         for name in machines:
             self.assertIn(name, body)
 
+    @needs_setup_keys
     def test_a_network_back_from_the_offsite_copy_alone(self):
         """Backlog 473 (the owner, 25 Dec 2026): every machine is gone. A backup server's offsite host holds the newest network
         backup; its login and the recovery key bring the network back, and one alone opens nothing."""
@@ -28522,6 +28701,7 @@ class TestFirstRunPage(StoreBase):
             self.assertIn("not the one confirmed", body)
         self.assertTrue(c3.fresh())
 
+    @needs_setup_keys
     def test_a_new_machine_fetches_the_network_backup_itself(self):
         """Backlog 73 (the owner's word, 16 Dec 2026): the first machine is lost, and its backup lies on a machine nobody can
         log in to any more. Address, recovery key and the network password are enough; no file, no new password."""
@@ -28609,6 +28789,7 @@ class TestFirstRunPage(StoreBase):
             p.wait(10)
             p.stdout.close()
 
+    @needs_setup_keys
     def test_save_it_now_needs_no_passphrase_on_a_network_made_here(self):
         _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
@@ -30390,6 +30571,7 @@ class TestFirstRunPage(StoreBase):
                   "for h in names: print(':: %%s: applied' %% h)\n" % ([a, b], book, go))
         self.c.kiwi = [sys.executable, "-c", script]
         write(book, "")
+        self.addCleanup(write, go, "")          # a failed check must also let the jobs go
         starts = lambda: util.read_text(book).split("\n")[:-1]
 
         def until(n):
@@ -32644,19 +32826,79 @@ class TestRecovery(Base):
         self.assertIs(outage()["ok"], True)
         # the master's own runbook line comes first, as for the control node (watchdog.policy)
         f.hosts["sorbet"].overrides["runbook"] = [{"case": "machine-gone", "do": "tell", "after": 7}]
-        self.assertEqual(outage()["line"], "Reported after 7 minutes, not rebooted")
+        self.assertEqual(outage()["line"], "Checked after 7 minutes, not rebooted")
         f.hosts["sorbet"].overrides["runbook"] = [{"case": "machine-gone", "do": "restart", "after": 7}]
-        self.assertEqual(outage()["line"], "Rebooted at its provider after 7 minutes")
+        self.assertEqual(outage()["line"], "Reboot attempted after 7 minutes")
         f.hosts["sorbet"].overrides["runbook"] = []
         f.defaults["recovery"]["master"]["after"] = 1.5         # as its row says it: whole minutes
-        self.assertEqual(outage()["line"], "Rebooted at its provider after 2 minutes")
+        self.assertEqual(outage()["line"], "Reboot attempted after 2 minutes")
         del f.defaults["recovery"]["master"]["after"]
         f.hosts["sorbet"].overrides["runbook"] = [{"case": "machine-gone", "do": "restart", "after": 7}]
         # at a hosting provider kiwi-server cannot log in to, netcup's login reboots nothing
         f.hosts["sorbet"].cfg["vps"] = {"provider": "another"}
-        self.assertEqual((outage()["ok"], outage()["line"]), (None, "Reported after 7 minutes, not rebooted"))
+        self.assertEqual((outage()["ok"], outage()["line"]), (None, "Checked after 7 minutes, not rebooted"))
         self.assertIn("cannot reboot it", outage()["text"])
         self.assertEqual(outage()["do"], [])
+
+    def test_a_standby_master_uses_the_node_delay_in_the_runbook_and_the_plan(self):
+        from kiwiserver import runbook
+        f = self.network(sorbet={"role": "master", "master": self.master(), "standby": {"fig": {"endpoint": "1.2.3.4"}}})
+        hosts = recovery._resolved(f, self.roles, self.ms)
+        hosts["papaya"].modules.append("control")
+        f.defaults["recovery"] = {"master": {"after": 5}, "node": {"after": 27, "do": "reinstall"}}
+        f.hosts["fig"].cfg["vps"] = {"server": 7}
+        write(f.resolve_path("secrets/netcup.token"), "")
+        line = runbook.acting(f.hosts["fig"], self.roles)["machine-gone"]
+        self.assertEqual((line["after"], line["do"]), (27, "restart"))
+        rows = recovery.master_checks(f, self.roles, hosts, list(hosts), f.path)
+        self.assertEqual(next(r for r in rows if r["id"] == "master-gone:fig")["line"], "Reboot attempted after 27 minutes")
+        self.assertIn("standby master", next(r for r in rows if r["id"] == "master-gone:sorbet")["text"])
+
+    def test_an_unreadable_recovery_section_names_the_setting(self):
+        with self.assertRaisesRegex(KiwiError, "defaults.recovery"):
+            self.fleet({"defaults": self.base_defaults(recovery="later"), "hosts": {"fig": {}}})
+
+    def test_bad_minutes_are_named_without_breaking_the_listing_or_plan(self):
+        f = self.fleet({"defaults": self.base_defaults(recovery={"master": {"after": float("inf")}, "node": {"after": float("nan")}}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "lime": {"role": "node", "node": self.node_cloud(modules=["vpn-client", "reverse-proxy", "control"])}}})
+        cli.record_applied(f, *f.hosts)
+        errors = cli.check(f, self.roles, self.ms, list(f.hosts.values()), strict=False)
+        for kind in ("master", "node"):
+            self.assertTrue(any("recovery.%s.after" % kind in w for w in f.warnings), f.warnings)
+            self.assertFalse(any("recovery.%s.after" % kind in e for e in errors), errors)
+        for command in ("list", "recovery", "validate"):
+            with self.subTest(command=command):
+                rc, out, err = self.run_cli(command, f.path, "--porcelain")
+                data = json.loads(out)
+                if command == "validate":
+                    for kind in ("master", "node"):
+                        self.assertTrue(any("recovery.%s.after" % kind in w for w in data["warnings"]), data)
+                elif command == "list":
+                    for h in data["hosts"]:
+                        line = next(r for r in h["runbook"] if r["case"] == "machine-gone")
+                        self.assertEqual(line["do"], "tell")
+                        self.assertIn("cannot be read", line["line"])
+                else:
+                    self.assertIn("recovery.master.after", next(r for r in data["checks"] if r["id"] == "master-gone:gate")["text"])
+        f.hosts["gate"].overrides["runbook"] = [{"case": "machine-gone", "after": 5, "do": "restart"}]
+        self.assertEqual(watchdogmod.policy(f, "master", f.hosts["gate"]), (5, "restart"))
+
+    def test_an_unreadable_runbook_never_turns_tell_into_an_apply(self):
+        f = self.network(fig={"network": {"dhcp": True}, "role": "node", "node": self.node_cloud(modules=["vpn-client", "reverse-proxy", "control"]),
+                              "runbook": [{"case": "certificate-due", "do": "tell"}, {"case": "typo"}]})
+        rc, out, err = self.run_cli("list", f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        c = controlmod.Control.__new__(controlmod.Control)
+        c.fleet_dir, c.fleet_info = self.tmp, lambda: json.loads(out)
+        row = next(h for h in c.fleet_info()["hosts"] if h["name"] == "fig")
+        self.assertEqual(row["phase"], "applied", row["next"])
+        for name in ("fig", "papaya"):
+            write(os.path.join(self.tmp, "secrets", "ca", "hosts", f.hosts[name].hostname, "cert.pem"), "expired")
+        with mock.patch.object(certs, "kept", return_value=False):
+            self.assertEqual(c.certificates_due(), ["papaya"])
+        self.assertEqual(c.runbook_line(row, "certificate-due")["do"], "tell")
+        self.assertIn("hosts.fig.runbook", err)
 
     def test_every_surface_says_what_the_runbook_does(self):
         """The page, its place as the Kiwi app gets it, Kiwi Server and the command line, from one listing (backlog 582)."""
@@ -32668,17 +32910,22 @@ class TestRecovery(Base):
         self.assertEqual(rc, 0, err)
         listed = next(h for h in json.loads(out)["hosts"] if h["name"] == "papaya")
         rows = [(r["title"], r["sub"]) for r in ui.runbook_rows("papaya", listed)[2:]]
-        self.assertEqual(rows, [("Certificate expires", "Apply"), ("Every other case", "You are told, nothing is done")])
+        self.assertEqual(rows, [("Unreachable", "Check and report after 60 min, no reboot"),
+                                ("Certificate expires", "Apply (network's CA only)"), ("Every other case", "You are told, nothing is done")])
         place = ui.for_side([ui.group("Runbook", ui.runbook_rows("papaya", listed), where="page")], ("page", "controller"))
-        self.assertIn(("Certificate expires", "Apply"), [(r["title"], r["sub"]) for r in place[0]["rows"]])
+        self.assertIn(("Certificate expires", "Apply (network's CA only)"), [(r["title"], r["sub"]) for r in place[0]["rows"]])
         rc, out, err = self.run_cli("parts", f.path, "papaya")
         self.assertEqual(rc, 0, err)
-        self.assertIn("When a certificate runs out: it is applied.", out)
+        self.assertIn("When a certificate from the network's CA runs out: it is applied.", out)
         self.assertIn("When its disk fills up: you are told; nothing is done.", out)
+        rc, out, err = self.run_cli("parts", f.path, "--porcelain")
+        self.assertEqual(json.loads(out)["runbook"], {})
+        rc, out, err = self.run_cli("parts", f.path, "fig", "--porcelain")
+        self.assertIn("certificate-due", json.loads(out)["runbook"]["fig"])
         rc, out, err = self.run_cli("parts", f.path, "fig")         # a machine without an app has its runbook too
         self.assertEqual(rc, 0, err)
         self.assertIn("When fig stops: nothing runs there.", out)
-        self.assertIn("When a certificate runs out: it is applied.", out)
+        self.assertIn("When a certificate from the network's CA runs out: it is applied.", out)
 
     def test_a_mesh_client_is_not_a_control_node(self):
         second = {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}
@@ -32747,7 +32994,7 @@ class TestRecovery(Base):
         hosts["quince"].modules.append("control")
         rows = recovery.master_checks(f, self.roles, hosts, list(hosts), f.path)
         outage = next(row for row in rows if row["id"] == "master-gone:sorbet")
-        self.assertIn("15", outage["text"])
+        self.assertIn("recovery.master.after", outage["text"])
 
     def test_the_plan_names_the_controller_and_the_way_to_replace_a_lost_key(self):
         f = self.network()
@@ -32792,10 +33039,6 @@ class TestRecovery(Base):
         self.assertIn(checks["data:quince"]["fix"], " ".join(recovery.human(rep).split()))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestLocalAI(unittest.TestCase):
     """kiwi-server ai (docs/design/ai.md): Studio's models, the one that is loaded, OpenCode's
     settings, and the benchmark, all through a stand-in for Studio's API."""
@@ -32809,7 +33052,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_the_key_is_the_stores_for_studio_and_the_fleets_for_llama_cpp(self):
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         fleet, h = self.host_and_fleet(tmp)
         self.assertEqual((ai.lean(h), ai.api_key(fleet, h)), (False, ""))       # Studio, no key put in yet
         os.makedirs(os.path.join(tmp, "secrets", "ai"))
@@ -32875,7 +33118,7 @@ class TestLocalAI(unittest.TestCase):
         """ai.engine: llama: nothing is chosen per load. The fleet names the models and their context;
         `load` loads one ahead of the first request, and the benchmark asks each in turn."""
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         fleet, h = self.host_and_fleet(tmp)
         h.module_settings = {"ai": {"engine": "llama", "api_key": "key-from-the-seed-0123456789", "context": 8192,
                                     "models": [self.GEMMA, self.QWEN8]}}
@@ -33040,7 +33283,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_opencode_gets_the_context_the_patience_and_the_top_k(self):
         from kiwiserver import ai
-        _fleet, h = self.host_and_fleet(tempfile.mkdtemp())
+        _fleet, h = self.host_and_fleet(self.enterContext(tempfile.TemporaryDirectory()))
         block = ai.opencode_block(h, self.TIEL, "UD-Q4_K_S", 262144)
         p = block["provider"]["kiwi-desk"]
         self.assertEqual(p["options"], {"baseURL": "https://ai.desk.home/v1", "apiKey": "{env:KIWI_AI_DESK_KEY}",
@@ -33061,7 +33304,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_opencodes_file_keeps_the_rest_and_a_copy_of_the_old_one(self):
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         _fleet, h = self.host_and_fleet(tmp)
         path = os.path.join(tmp, "config", "opencode", "opencode.json")
         block = ai.opencode_block(h, self.TIEL, "UD-Q4_K_S", 262144, local_only=True)
@@ -33090,7 +33333,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_a_loaded_model_stays_unless_something_else_is_asked_for(self):
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         fleet, h = self.host_and_fleet(tmp)
         self.assertEqual(ai.load_body(self.TIEL, "UD-Q4_K_S", 262144),
                          {"model_path": self.TIEL, "gguf_variant": "UD-Q4_K_S", "max_seq_length": 262144,
@@ -33126,7 +33369,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_the_benchmark_loads_each_model_and_puts_back_the_one_that_was_loaded(self):
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         fleet, h = self.host_and_fleet(tmp)
         answers = {"17 multiplied": "391", "capital of Australia": "Canberra", "bloops": "Yes",
                    "German": "Die Katze schläft auf dem Sofa.", "is_even": "def is_even(n):\n    return n % 2 == 0"}
@@ -33165,7 +33408,7 @@ class TestLocalAI(unittest.TestCase):
         import io
         import urllib.error
         from kiwiserver import ai
-        fleet, h = self.host_and_fleet(tempfile.mkdtemp())
+        fleet, h = self.host_and_fleet(self.enterContext(tempfile.TemporaryDirectory()))
         with self.assertRaises(KiwiError) as e:
             ai._call(fleet, h, "/v1/models")
         self.assertIn("no API key on record", str(e.exception))
@@ -33189,7 +33432,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_connect_sets_up_every_opencode_of_this_computer(self):
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         fleet, h = self.host_and_fleet(os.path.join(tmp, "fleet"))
         home = os.path.join(tmp, "home")
         util.write_text(os.path.join(fleet.dir, "secrets", "ai", "desk.key"), "sk-test-0123456789abcdef\n", 0o600)
@@ -33311,7 +33554,7 @@ class TestLockedStoreWrites(unittest.TestCase):
     secrets.age: an apply that outlived the idle lock did, 23 Nov 2026."""
 
     def test_no_secrets_folder_on_disk_while_the_store_is_locked(self):
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         util.write_bytes(os.path.join(tmp, "secrets.age"), b"sealed", 0o600)
         with self.assertRaisesRegex(KiwiError, "the secret store is closed"):
             util.write_text(os.path.join(tmp, "secrets", "luks", "x.key"), "k\n", 0o600)
@@ -33326,7 +33569,7 @@ class TestLockedStoreWrites(unittest.TestCase):
         """23 Nov 2026: with the store locked, a command made a new CA (and its private key) in a plain
         secrets/ca beside secrets.age, and the store could not be opened any more."""
         from kiwiserver import certs
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         util.write_bytes(os.path.join(tmp, "secrets.age"), b"sealed", 0o600)
         with self.assertRaisesRegex(KiwiError, "the secret store is closed"):
             certs.ensure_ca(os.path.join(tmp, "secrets", "ca"))
@@ -33455,3 +33698,7 @@ class TestDesktopLuksPassword(Base):
         self.assertEqual(clientagent.parse("disk 0123456789abcdef\nagent 27\n")["disk"], "0123456789abcdef")
         self.assertNotIn("disk", clientagent.parse("disk not-a-sum\n"))
         self.assertIn('echo "disk $(cut -c1-16 /var/lib/kiwi-client/disk.sum)"', clientagent.FACTS)
+
+
+if __name__ == "__main__":
+    unittest.main()

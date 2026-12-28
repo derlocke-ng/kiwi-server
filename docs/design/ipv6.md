@@ -3,14 +3,11 @@
 ![Two masters reached over IPv4 or IPv6, a site and two devices elsewhere: each machine has one IPv4 and one IPv6 address](../images/ipv6.svg)
 
 The owner, 22 December 2026: "we have surely to think about proper IPv6 implementation". Backlog 271.
-**Nothing of this is built; it waits for his yes.** It describes the network as it should be from the
-start: there is no changeover from today's network, and the order at the end is the order to build in.
-It builds on [one address per machine](one-address.md).
+Kiwi Server can write an IPv6 WireGuard endpoint for a master, for example `[2001:db8::1]:51820`.
+Inside the VPN each peer still has an IPv4 address. The second address for each peer and IPv6
+routing inside the VPN are proposals. The design builds on [one address per machine](one-address.md).
 
-## Today
-
-Inside the VPN there is IPv4 only, and a master is reached over IPv4 only. Every place in the code is
-in [the appendix](#appendix-where-ipv4-is-assumed-today), with file and line.
+## Starting point on 22 December 2026
 
 - **A peer has one IPv4 address.** The master's `wg0.conf` and every config it issues hold one
   (`lib/kiwiserver/wgplain.py:118,180`). The master's rules are `iptables` only

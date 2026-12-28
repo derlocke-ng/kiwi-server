@@ -1,0 +1,55 @@
+"""A network and the control node's workers live as long as their test."""
+import os
+import threading
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def checkout():
+    # The image running the tests may have a kiwi-server of its own.
+    unittest.enterModuleContext(mock.patch.dict(os.environ, KIWI_SERVER_HOME=ROOT))
+
+
+def own_network(test):
+    """The CLI and a control node remember which network they work on, even after its folder is gone."""
+    from kiwiserver import control, health, iso, remote, util
+    test.enterContext(mock.patch.dict(os.environ, KIWI_SERVER_HOME=ROOT))
+    test.enterContext(mock.patch.dict(util._network))
+    test.addCleanup(setattr, util, "QUIET", util.QUIET)
+    test.enterContext(mock.patch.dict(health.PAGES))
+    test.addCleanup(remote.configure, remote.KNOWN_HOSTS, remote.IDENTITIES, remote.CERTIFICATES)
+    test.addCleanup(setattr, iso, "LAN_CACHE", iso.LAN_CACHE)
+    wait_for_workers(test, control)
+
+
+def wait_for_workers(test, module):
+    workers = test.enterContext(mock.patch.object(module, "threading", Workers()))
+    test.addCleanup(workers.finish)
+
+
+class Workers:
+    """Only the workers the test starts here. A job may itself start another look."""
+    def __init__(self):
+        self.started = []
+
+    def __getattr__(self, name):
+        return getattr(threading, name)
+
+    def Thread(self, *args, **kw):
+        t = threading.Thread(*args, **kw)
+        self.started.append(t)
+        return t
+
+    def Timer(self, *args, **kw):
+        t = threading.Timer(*args, **kw)
+        self.started.append(t)
+        return t
+
+    def finish(self):
+        for t in self.started:
+            if isinstance(t, threading.Timer):
+                t.cancel()
+            if t.ident is not None:
+                t.join()

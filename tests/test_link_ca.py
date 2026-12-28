@@ -165,8 +165,7 @@ class TestLinkedCa(unittest.TestCase):
         self.tmp = os.path.join(tempfile.mkdtemp(), "nets")
         shutil.copytree(self.base, self.tmp)
         self.addCleanup(shutil.rmtree, os.path.dirname(self.tmp), True)
-        self.addCleanup(mock.patch.stopall)
-        mock.patch.object(util, "say", lambda *a, **k: None).start()
+        self.enterContext(mock.patch.object(util, "say", lambda *a, **k: None))
         self.one, self.two, self.corp = (self.net(n) for n in ("one", "two", "corp"))
 
     def net(self, name):

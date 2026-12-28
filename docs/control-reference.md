@@ -1350,13 +1350,27 @@ nightly cleanup. The tests run the other parts against stand-ins. Known gaps:
   deleted permanently.
 - What the person shared with others in Nextcloud is gone with them; what others
   shared with them stays with the others.
-- *Download their data* (GDPR Art. 15 and 20) takes only part of it so far, from
-  a terminal (see below). For the passwords app, their chat history and their
+- *Download their data* (GDPR Art. 15 and 20) takes only part of it so far
+  (see below). For the passwords app, their chat history and their
   issues and comments in Forgejo, each app's own download is the way for now.
 
 ## Download a person's data
 
-A person may ask for the data the network keeps about them. From a terminal:
+A person may ask for the data the network keeps about them. On the control page,
+go to *Accounts* and choose **Download their data** beside their network account.
+Copy the password before you choose **Open job**. When the job ends, choose
+**Download zip**. Only the admin who started the job can take the file, once.
+If an app did not answer, the job reports a failure. A zip may still be there.
+Check its README for what is missing.
+
+An admin using a controller can post `{"action":"export","at":"alice"}` to
+`/api/jobs`. The answer gives `job` and `password`. Only this answer gives the
+password. When the zip is ready, `GET /api/jobs/{job}` gives its address in
+`file.download`. For both `export` and `erase`, `at` is the account name and
+`module` lists the chosen apps, for example `accounts@lychee,cloud@papaya`.
+Leave out `hosts`. **Erase can delete the account** even when no app is chosen.
+
+From a terminal, run
 
 ```bash
 kiwi-server accounts ~/kiwi/fleet.yaml export alice --out export.zip
@@ -1598,9 +1612,13 @@ under *Not applied yet*.
 What this needs: a control node that is logged in (its secret store open; a closed one hands
 out nothing), and machines applied once with kiwi-server 2.336.0 or later, which brings their
 machine agent up to it. A machine whose machine agent is older applies its apps only, and stays
-under *Not applied yet* for the rest. Not this way yet: its disk's Clevis binding to
-Tang servers and its SSH certificate, which still come with an apply. The design, and what is
-still to build, is in [design/engine.md](design/engine.md).
+under *Not applied yet* for the rest. Since 2.341.0 the machine agent also installs the SSH host certificate.
+It can replace a Clevis binding when the Tang URLs or the required responses change, if the
+old binding still opens the disk. It cannot make the first binding. For a disk with only a
+LUKS password, the control node can bind it over SSH when the Tang servers answer
+(`kiwi-server unlock FLEET MACHINE --bind`). An apply can also bind it. On Fedora CoreOS,
+Ignition can make the first binding at install time. See
+[The steps that needed SSH](design/engine.md#the-steps-that-needed-ssh).
 
 The secrets bundle goes only to a machine whose disk is encrypted, or accepted as it is
 ([Encrypted disks](security-reference.md#encrypted-disks)).
@@ -1629,7 +1647,7 @@ On the machine: `systemctl status kiwi-agent.timer`, `journalctl -t kiwi-agent`.
 
 The control node runs a status check of every machine every ten minutes, and every minute of
 the machines that reported. One that is unreachable is named on Overview, with how long it has
-been unreachable. By default nothing more happens. The fleet file can allow more:
+been unreachable. By default the control node reports the outage without rebooting the machine. The fleet file can allow more:
 
 ```yaml
 defaults:
@@ -1643,18 +1661,18 @@ defaults:
 On the page this is *Network settings*, *Runbook* (the rules, set beforehand, for a
 machine that is unreachable).
 
-`restart` powers the machine off and on at its hosting provider, and touches nothing
-on it. It needs a machine at a hosting provider and a control node that is logged in
-there (`kiwi-server vps login`, see [netcup in detail](getting-started-reference.md#a-server-at-netcup)). About a
-machine on site you can only get a notification.
+`restart` asks the hosting provider to power the machine off and on. The saved login
+must still work (`kiwi-server vps login`, see [netcup in detail](getting-started-reference.md#a-server-at-netcup)).
+The control node skips this step for a machine marked as standing at home.
+Devices can still go to a standby master, even with `tell`.
 
 The control node holds back in three cases, whatever the fleet file says:
 
 - It restarted the same machine less than an hour ago, and the machine has
   not answered since.
 - It restarted it three times in the last 24 hours. Then a person has to look.
-- The hosting provider does not answer. Then the control node itself may be the one
-  without a connection, and it does nothing.
+- The hosting provider does not answer the reboot request. The control node reports
+  the failure. It may have lost its own connection.
 
 Every restart is in the audit log.
 
@@ -1712,15 +1730,17 @@ defaults:
 
 `need` decides the notification about an unreachable machine: for one that runs an app the
 network needs it goes out after two minutes (or `notify: after`, if shorter), for one whose
-apps can all wait none goes out and only its page says it, and for the others after
+apps can all wait there is no outage alert, and for the others after
 `notify: after` (10 minutes). A `lost:` left from an older release does nothing.
 
 ### The runbook
 
 What happens in which case is written beforehand, as lines in the fleet file
 ([design](design/runbook.md)). A machine's own lines (`hosts.NAME.runbook`) come before the
-defaults'; the first line that fits wins. `kiwi-server parts FLEET MACHINE`, the machine's page
-and Kiwi Server say what each case does there.
+defaults'. The first line that fits wins. The machine's page, Kiwi Server and
+`kiwi-server parts FLEET MACHINE` show one rule per case. For `part-down` they show the
+first rule that fits the machine. Each container follows the first rule that fits its own app,
+so another app can have a different rule.
 
 So far three cases act on the machine itself. `part-down`: a machine with such a line gets a
 small timer from its apply (`kiwi-runbook`, every minute) and restarts a container of that app
@@ -1742,20 +1762,31 @@ updates for seven days then, and its page says so. An app that was down before t
 that was taken out does not count. A machine whose disk opens with its LUKS password only does not roll back automatically: it
 would wait for that password after the reboot. Debian and Armbian keep no OS image to go back to: you get a notification there.
 
-Three cases act on the control node. `machine-gone` with `do: restart, after: 15` takes the place
-of `recovery:` for the machines it fits (the diagnosis comes first, as always); `recovery:` is what
-is left for the others. Only a machine at a hosting provider that the control node is logged in to is rebooted, never one marked
-as standing at home; where a restart is set and cannot be done, the machine's page says why. `backup-overdue` with `do: backup-now` starts a backup of a machine whose
-last one is older than its `after` minutes: 36 hours if not set, and 6 hours at least (`after: 0` too), because the control
-node checks every six hours. It starts one at every check until one works; with `tries`, at most that many in a week. After a
-backup that worked the count starts anew. You are told when the last backup is older than 36 hours, or none has worked yet,
-whatever the line says. For a machine without a backup that worked, `after` counts from when the control node first saw that. A
-machine that is unreachable, whose backups are held, or that does not say when its last one was, gets none. A certificate of the
-network's own CA is renewed by an apply when 30 days are left, without a line; `certificate-due` with `do: tell`
-leaves it to a person.
+Three cases act on the control node.
 
-`cut-off` is taken and nothing acts on it yet: a machine that is cut off from the network keeps its apps running, with
-`do: stop` too. Every other case: you get a notification, and nothing is done.
+- `machine-gone` sets what happens after the machine has been unreachable for `after` minutes.
+  With no line, `recovery:` applies. With no `after` or with `after: 0`, the line uses the
+  minutes from `recovery:` (15 for a master, 60 for a node or standby master by default).
+  The control node checks the cause then and reports what it found. The
+  [outage alert](#what-happens-to-each-app) has its own delay. Even with `do: tell`, the control
+  node can send devices to a standby master if it can point the master's name there.
+  With `do: restart` it tries to reboot the machine at its hosting provider, never one marked
+  as standing at home. It looks for a saved login. Only the hosting provider can say whether it still works.
+- `backup-overdue` with `do: backup-now` requests a backup when the last one is older than
+  `after` minutes (36 hours by default, at least 6 hours even with `after: 0`). With no successful
+  backup, the time starts when the control node first sees that. It checks at startup and every
+  six hours. Restarting it can bring the next check forward. It tries at each check until a backup
+  works, up to `tries` times in a week if set. A job counts once accepted, even if the control node
+  stops while the job waits. A new backup starts a new count. The usual backup warnings still apply
+  after 36 hours or when no backup has worked. There is no extra notification at the last try.
+  A machine that is unreachable, whose backups are held or under way, or that does not report its
+  last backup time gets no extra job.
+- `certificate-due` covers certificates from the network's own CA. The control node normally
+  starts an apply when 30 days are left. With `do: tell` or an unreadable runbook it leaves that
+  apply to a person. Riseup checks are separate. An apply for another reason can still renew the certificate.
+
+`cut-off` is taken and nothing acts on it yet. A machine cut off from the network keeps its apps running,
+even with `do: stop`. Without a control node nobody sends notifications.
 
 ```yaml
 defaults:
@@ -1911,8 +1942,9 @@ defaults:
     team: { mail: [oncall@example.org], ntfy: https://ntfy.sh/our-team-topic }
 ```
 
-The notification about an unreachable machine that the network needs, the team's too, links to the machine's page on the control page; one about
-several machines links to the first.
+When the control page has an address, a notification links to the first unreachable machine
+the network needs. This includes the team's copy. Each such machine has its own *Acknowledge*
+link in the message. With no such machine, a restart can supply the link. An ordinary outage alone has none.
 
 ## A website for strangers
 

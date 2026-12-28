@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kiwiserver import backup, cli, connect, setup, stick, store, toolchain, unlock, util  # noqa: E402
@@ -57,8 +59,7 @@ class Sandbox(unittest.TestCase):
         open(self.log, "w").close()
         self.tool("flatpak-spawn", SPAWN, where=self.app_bin)
         self.tool("pkexec", 'exec "$@"')
-        util._HOST_FOUND.clear()
-        self.addCleanup(util._HOST_FOUND.clear)
+        self.enterContext(mock.patch.dict(util._HOST_FOUND, clear=True))
         env = {"PATH": self.app_bin + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"), "KIWI_TEST_LOG": self.log,
                "HOST_BIN": self.host_bin, "FLATPAK_ID": APP, "XDG_RUNTIME_DIR": self.run_dir, "HOME": self.tmp}
         real = util.which
@@ -176,6 +177,7 @@ class KiwiAgentHere(Sandbox):
     """Kiwi Agent and its kill switch onto this computer: the control node's script, as root through pkexec."""
 
     def test_the_agent_script_runs_as_root_through_pkexec(self):
+        own_network(self)
         path = self.network()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["desktop", "add", path, "laptop"]) or 0, 0)

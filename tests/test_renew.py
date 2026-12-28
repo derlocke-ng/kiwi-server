@@ -7,11 +7,9 @@ import datetime
 import functools
 import io
 import os
-import re
 import shutil
 import sys
 import tempfile
-import time
 import types
 import unittest
 from unittest import mock
@@ -952,9 +950,21 @@ class TestTheUpload(unittest.TestCase):
 class TestTheApp(unittest.TestCase):
     def test_it_can_mute_what_the_page_can(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui"), encoding="utf-8") as fh:
-            told = re.search(r"^QUIETABLE = (\(.*?\))$", fh.read(), re.M | re.S).group(1)
-        self.assertEqual(ast.literal_eval(told), ui.QUIETABLE)
-        self.assertLessEqual(set(ui.QUIETABLE), set(facts.QUIETABLE))
+            tree = ast.parse(fh.read())
+        nodes = [n for n in ast.walk(tree) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "QUIETABLE"
+                 or isinstance(n, ast.FunctionDef) and n.name == "attention_group"]
+        win, gtk, adw = mock.Mock(), mock.Mock(), mock.Mock()
+        env = dict(Gtk=gtk, Adw=adw, uimod=ui, dot=mock.Mock())
+        exec(compile(ast.Module(nodes, []), "kiwi-server-gui", "exec"), env)
+        # no-backup belongs to Overview alone. The shared rows and the app's own both have to be allowed by facts.
+        self.assertEqual(set(env["QUIETABLE"]), set(facts.QUIETABLE) - {"no-backup"})
+        self.assertEqual(set(ui.QUIETABLE) | {"update-missed", "crash-loop"}, set(env["QUIETABLE"]))
+        for key in env["QUIETABLE"]:
+            win.problem.return_value = {"key": key, "text": facts.QUIETABLE[key], "level": "warn"}
+            gtk.Button.reset_mock()
+            env["attention_group"](win, [("lime", "warn", facts.QUIETABLE[key])], False)
+            gtk.Button.return_value.connect.call_args.args[1](None)
+            win.leave_out.assert_called_with("lime", key)
 
 
 class TestInItsWindow(tk.Base):
@@ -1051,15 +1061,12 @@ class TestInItsWindow(tk.Base):
 
             def poll(self):
                 return 0
-        mock.patch.stopall()
         info = {"hosts": [{"name": "gate", "role": "master"}, {"name": "gate-b", "role": "master"}]}
         with mock.patch.object(controlmod.Control, "locked", lambda _self: False), mock.patch.object(self.c, "fleet_info", lambda *a, **k: info), \
                 mock.patch.object(controlmod.subprocess, "Popen", Ran), mock.patch.object(self.c, "_pushed", lambda: False), \
                 mock.patch.object(self.c, "look", lambda: None):
-            self.c.start("update", ["gate"], user="control", self_first=False, until=self.sunday + 5400)
-            end = time.time() + 20
-            while not seen and time.time() < end:
-                time.sleep(.05)
+            # Only this call needs the real start. The timer's stand-in is on the instance.
+            controlmod.Control.start(self.c, "update", ["gate"], user="control", self_first=False, until=self.sunday + 5400, wait=True)
         self.assertEqual(seen[:1], [{"KIWI_UNTIL": str(int(self.sunday + 5400)), "KIWI_CONTROL_OWN": "1"}])
 
     def test_the_timer_looks(self):

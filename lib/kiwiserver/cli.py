@@ -2210,7 +2210,7 @@ def cmd_remove(args):
     # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
     # of that name counted as set up)
     def forget(state):
-        for key in ("applied", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
+        for key in ("applied", "apply_waiting", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
                     "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
             if isinstance(state.get(key), dict):
                 state[key].pop(name, None)
@@ -2460,8 +2460,12 @@ def cmd_list(args):
             got = runbookmod.acting(fleet.hosts[row["name"]], roles)
             row["runbook"] = [{"case": c, "do": l["do"], "after": l.get("after") or 0, "tries": l.get("tries"), "sentence": runbookmod.sentence(c, l),
                                "title": runbookmod.words(c, l)[0], "line": runbookmod.words(c, l)[1]} for c, l in got.items() if l]
-        except (KiwiError, KeyError):
-            row["runbook"] = []
+        except (KiwiError, KeyError) as e:
+            # An empty list lets the control node apply a machine whose certificate line may say tell.
+            util.warn("%s: its runbook cannot be read: %s" % (row["name"], e))
+            row["runbook"] = [{"case": "certificate-due", "do": "tell", "after": 0, "tries": None, "error": str(e),
+                               "title": "Runbook cannot be read", "line": "No automatic apply for certificates from the network's CA",
+                               "sentence": "The runbook cannot be read. Certificates from the network's CA are left to a person."}]
     if args.porcelain:
         admin_groups = []                   # the groups that open the admin pages, the control page among them
         groups, default_group = {}, None     # the master's client groups: where a new device may go
@@ -2481,13 +2485,13 @@ def cmd_list(args):
             c = (h.module_settings or {}).get("control") or {}
             if "control" in (h.modules or []) and c.get("play_page") and not play:
                 play = {"host": h.name, "site": c.get("play_hostname") or "play." + h.hostname, "group": c.get("play_group") or "games"}
-        changed, newer, judged, asking, restored = None, None, "here", [], None
+        changed, newer, judged, asking, restored, release = None, None, "here", [], None, None
         from . import controlsync
         if not os.environ.get("KIWI_CONTROL_HOST") and controlsync.remote_of(fleet.dir):
             try:                # (a network with a control node: it applies, so it says what waits)
                 got = controlsync.waiting_api(fleet.dir)
                 changed, newer, judged, asking = got["changed"], got["newer_release"], "control", got["asking"]
-                restored = got.get("restored")
+                restored, release = got.get("restored"), got.get("release")
             except KiwiError as e:
                 util.warn("what waits, as the control node says: %s; as this computer judges it instead"
                           % str(e).splitlines()[-1][:160])
@@ -2497,7 +2501,7 @@ def cmd_list(args):
                           "default_group": default_group, "admin_groups": admin_groups, "play": play, "accounts_at": accounts_at,
                           # machines with changes not applied yet (what the network says for them is another now),
                           # and the ones this release has only newer steps for (Update everything brings them)
-                          "changed": changed, "newer_release": newer,
+                          "changed": changed, "newer_release": newer, "release": release,
                           # the machines its control node has no report of since it started: nothing is open of them yet
                           "asking": asking,
                           # its control node was restored from a network backup, which waits to be published
@@ -2916,6 +2920,8 @@ def record_applied(fleet, *names, only_new=False):
                 (state.get("hold") or {}).pop(n, None)      # applied: what it holds back is gone from it
                 (state.get("lost") or {}).pop(n, None)      # (another machine came in its place: Control._lost)
                 (state.get("hold_parts") or {}).pop(n, None)
+                (state.get("apply_waiting") or {}).pop(n, None)
+                (state.get("off") or {}).pop(n, None)
     try:
         change_state(fleet, do)
     except OSError:
@@ -3137,7 +3143,7 @@ def record_rendered(fleet, name, script, whole=True):
         pass
 
 
-RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "control_url", "control_names", "desktop_at", "controller_at", renewmod.KEY, renewmod.FAILED)     # notes of applies and renders: no input of one
+RENDERED_NOTES = ("applied", "apply_waiting", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "control_url", "control_names", "desktop_at", "controller_at", renewmod.KEY, renewmod.FAILED)     # notes of applies and renders: no input of one
 
 
 def inputs_key(fleet, ms, hosts=True):
@@ -3393,7 +3399,8 @@ def since_apply(fleet, roles, r, skip=()):
                 pass
     # a warm standby that could not be told that the app went elsewhere: only an apply over SSH takes its copying away, and the pieces
     # that its agent brings do not (partstandby.STALE)
-    out += [n for n in st.get(partstandby.STALE) or {} if n in fleet.hosts and n not in out and n not in skip]
+    for key in (partstandby.STALE, "apply_waiting"):
+        out += [n for n in st.get(key) or {} if n in fleet.hosts and n not in out and n not in skip]
     return out, [n for n in newer if n not in out]
 
 
@@ -6180,7 +6187,8 @@ def cmd_apply(args):
             args.hosts = [h.name for h in hosts]
             fleet, roles, ms = load(args)
             hosts = fleet.select(args.hosts)
-    for a, part, m in partstandby.older(fleet, fleet_state(fleet)):
+    remembered = fleet_state(fleet)
+    for a, part, m in partstandby.older(fleet, remembered):
         if {a, m} & {h.name for h in hosts}:        # (it would stop the part where it runs, and start it with old data)
             raise KiwiError("%s was started on %s instead of %s, and this copy of the network does not know it yet: %s"
                             % (part, m, a, "it goes on in a few minutes" if os.environ.get("KIWI_CONTROL_HOST") else
@@ -6194,8 +6202,7 @@ def cmd_apply(args):
     refuse_names_left_out(fleet, r, hosts)
     failed = []
     images = {}         # machine: the kernels whose boot system is not as set after its apply (unlock.images_left)
-    update = getattr(args, "update", False)
-    r.updating = bool(update)       # (the control node updating its own machine takes the newest control image)
+    r.updating = bool(getattr(args, "update", False))       # (the control node updating its own machine takes the newest control image)
     # every role script first, one after the other (the renderer is not shared between threads), and the
     # rings once: then the machines themselves, several at once
     servers = None
@@ -6221,9 +6228,32 @@ def cmd_apply(args):
         except (KiwiError, OSError, ValueError) as e:     # (their agents fetch it; their Pi-holes answer what they had)
             util.warn("the network's names (its zone) were not made: %s" % e)
     book = threading.Lock()         # the fleet's own files: one machine's bookkeeping at a time
+    from . import wipe
+    off = {h.name for h in hosts if h.name in (remembered.get("off") or {}) and not wipe.record(remembered, h)}
+    skipped = []
+
+    def answers(h):
+        # It may be back before the watchdog clears its mark. Only a missing answer here excuses it, never a failed role.
+        try:
+            remote.run(remote.reach(h), "true")
+        except remote.Unreachable:
+            if h.name not in off:
+                raise
+            skipped.append(h.name)
+            if not os.environ.get("KIWI_CONTROL_JOB"):
+                # Without the control node's waiting.json, even an update that changed no settings must reach the next apply.
+                def wait(state):
+                    waiting = state.setdefault("apply_waiting", {})
+                    if r.updating or h.name not in waiting:
+                        waiting[h.name] = "update" if r.updating else "apply"
+                change_state(fleet, wait)
+            util.say("%s is switched off: skipped, nothing changed there (it takes the update when it is back)" % h.name)
+            return False
+        return True
 
     def one(h, prefix):
         from . import rings as ringsmod
+        update = r.updating or (remembered.get("apply_waiting") or {}).get(h.name) == "update"
         if getattr(args, "new_host_key", False) and args.ssh:
             adoptmod.forget_host_key(args.ssh)      # installed anew: the key it showed before is not its key
         tgt = remote.reach(h, args.ssh)
@@ -6285,7 +6315,6 @@ def cmd_apply(args):
                         VERSION, os.environ.get("KIWI_ACTOR") or socket.gethostname())))
                 except KiwiError:
                     pass
-                asleepmod.after_apply(h, tgt)   # asleep by day, awake for the night's backups (asleep), or always awake
                 if servers:     # (also one that uses no Tang server itself: the first machine on site runs one and has none, and
                     #             its network's master stayed locked while the control node was away; the lab, 16 Dec 2026)
                     from . import opener as openermod
@@ -6501,7 +6530,7 @@ def cmd_apply(args):
         them up now, while that one does not carry the network. Asked for by itself it is applied all the same: a person's word."""
         if args.ssh or args.no_run or len(hosts) == 1 or h not in mastersmod.changing(fleet):
             return {}
-        why = "is not well" if h.standby_of in failed + away else carefulmod.look(
+        why = "is not well" if h.standby_of in failed + away + skipped else carefulmod.look(
             fleet.hosts[h.standby_of], remote.run, remote.reach, carefulmod.WAIT if h.standby_of in [x.name for x in hosts] else 0)
         return {h.standby_of: why} if why else {}
     if getattr(args, "careful", False) and not args.ssh and not args.no_run:
@@ -6542,7 +6571,10 @@ def cmd_apply(args):
                     raise KiwiError("%s is back from its reboot, and on the OS image before: the newer one did not work there (%s). "
                                     "Stopped here. Not touched: %s" % (h.name, why, left))
             try:                        # a machine that does not answer is left out: nothing changes there
-                remote.run(remote.reach(h), "true")
+                if not answers(h):
+                    if mine:
+                        state[h.name] = "is switched off"
+                    continue
             except KiwiError as e:
                 if mine:
                     state[h.name] = "is unreachable"
@@ -6680,11 +6712,20 @@ def cmd_apply(args):
                     h.name, ", %s shook hands with it" % util.count(len(before[1]), "peer", "peers") if before[1] else ""))
         hosts_waves = []
     else:
-        hosts_waves = apply_waves(fleet, roles, [h for h in hosts if h.name in scripts])
+        all_or_again = not args.hosts or len(hosts) > 1 or getattr(args, "changed", False) or os.environ.get("KIWI_CONTROL_OWN") == "1"
+        if not args.ssh and not args.no_run and (all_or_again or r.updating):
+            for h in hosts:
+                if h.name in off and h.name in scripts:
+                    try:
+                        answers(h)
+                    except KiwiError as e:
+                        failed.append(h.name)
+                        util.error(e, h.name + ": ")
+        hosts_waves = apply_waves(fleet, roles, [h for h in hosts if h.name not in failed + skipped])
     for wave in hosts_waves:
         if len(wave) == 1 or args.ssh:
             for h in wave:
-                gone = carries_alone(h.name, [m.name for m in fleet.masters()], failed + away)
+                gone = carries_alone(h.name, [m.name for m in fleet.masters()], failed + away + skipped)
                 if gone:                        # never both down
                     failed.append(h.name)
                     util.error("not applied: %s is not well, and %s carries the network alone. Apply %s by itself to do it all the same"
@@ -6713,9 +6754,11 @@ def cmd_apply(args):
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(wave), getattr(args, "at_once", None))) as pool:
             list(pool.map(lambda h: one(h, h.name), wave))
     if not args.no_run:
-        own_keys_heard(args, fleet, [h.name for h in hosts if h.name not in failed])
-        mastersmod.applied(fleet, [h.name for h in hosts if h.name not in failed + away + alone])
-        accounts_again(args, fleet, roles, ms, {h.name for h in hosts if h.name not in failed + away + alone})
+        heard = [h.name for h in hosts if h.name not in failed + skipped]
+        own_keys_heard(args, fleet, heard)
+        applied = [n for n in heard if n not in away + alone]
+        mastersmod.applied(fleet, applied)
+        accounts_again(args, fleet, roles, ms, set(applied))
     for server, new in sorted(backup_untold(fleet).items()):
         util.warn("%s does not take the backups of %s yet: %s"
                   % (server, ", ".join(new), util.do("Apply on its page", "kiwi-server apply %s %s" % (shown_path(fleet.path), server))))
@@ -8602,10 +8645,11 @@ def cmd_status(args):
             here = place is not None or ((asleepmod.now_asleep(h) or h.cfg.get("on_demand"))
                                          and h.name in relaymod.participants(fleet) and any(dials_from(h)))
             if not here and asleepmod.now_asleep(h):       # sleeping, as it should by its window: no problem, no message
+                until = asleepmod.window(h)[1]
+                early = "Wake-on-LAN wakes it earlier" if wakemod.came(h, wakemod.known(fleet).get(h.name))[0] else ""
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
-                        "problems": [], "notes": ["suspended until %s (by its clock; Wake-on-LAN wakes it earlier)"
-                                                  % asleepmod.window(h)[1]], "facts": {},
-                        "details": [{"title": "Suspended", "line": "Until %s" % asleepmod.window(h)[1], "info": "Wake-on-LAN wakes it earlier."}]}
+                        "problems": [], "notes": ["suspended until %s (by its clock%s)" % (until, "; " + early if early else "")], "facts": {},
+                        "details": [{"title": "Suspended", "line": "Until %s" % until, "info": early + "." if early else ""}]}
             if not here and h.cfg.get("on_demand"):        # off unless someone wants it (a workstation's AI): its normal state
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["off: on demand"], "facts": {},

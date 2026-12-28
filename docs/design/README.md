@@ -5,23 +5,24 @@ today is in the [documentation](../README.md).
 
 | Page | What it covers |
 |---|---|
-| [Roadmap](../ROADMAP.md) | what is done, what is wrong, in which order |
+| [Roadmap](../ROADMAP.md) | earlier plans, known issues and fixes |
 | [The control plane](control-plane.md) | where kiwi-server is going |
 | [A master in RAM](ram-master.md) | `target: coreos-ram` |
 | [Linked networks](federation.md) | two networks sharing services |
 | [Two masters, both in use](two-masters.md) | two masters, each with its own exit, one VPN address on both; the network stays up when one is down. Built (2.336.0), tried in the lab |
 | [One address per machine](one-address.md) | every machine and device has one VPN address, on both masters and directly at a site; `NAME-boot` while a machine waits for its LUKS password. Built, proven in network namespaces |
-| [A PC at home](pc-at-home.md) | the PC's VPN stays up; at home the site's node is its other end instead of the masters (proposal) |
+| [A PC at home](pc-at-home.md) | Auto-connect through the site's gateway node on a desktop, and what the control node sends a phone |
 | [A master at home](master-at-home.md) | a master behind a home router with one forwarded port: a public and a LAN endpoint, a changed address followed (step 1 built) |
 | [The phone's VPN in Kiwi](phone-vpn.md) | Kiwi, the Android app, switches the VPN by network, takes what goes through it from the page, moves the Internet to the other master |
-| [GDPR, GoBD and security rules](compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
+| [GDPR, GoBD and security rules](compliance.md) | what companies and public bodies need, what to check on a network and the original proposal |
 | [A firewall of our own](firewall.md) | what each group, device and app may reach, inside and on the Internet, as one list of rules at the masters, the gateways and the machines (proposal) |
 | [LAN groups and VLANs](lans.md) | a subnet or VLAN at a site given what it may reach |
 | [Autonomy and recovery](recovery.md) | what runs by itself when something breaks, and what is planned |
-| [Emergency recovery by other people](emergency-recovery.md) | a key in three parts on paper, any two of which open the backups, disks and vaults (proposal) |
+| [Emergency recovery by other people](emergency-recovery.md) | the emergency key and network backups, and the proposed sheets and recovery stick |
+| [Open a backup](open-a-backup.md) | get a file or a folder from a backup server or its offsite copy after a machine is lost (proposal) |
 | [Tor, Nostr and answers from the road](emergency-channel.md) | a way to the machines when the VPN is down, messages over Nostr, who may answer a question of the control node (proposal) |
 | [Desktops and Kiwi Agent](clients.md) | desktops, laptops and pentest systems known and kept by the network. Built (2.329.0 to 2.336.0) |
-| [Onion services](onion.md) | services for strangers over Tor, never through a home connection |
+| [Onion services](onion.md) | services over Tor, through a VPN by default on a node |
 | [The starter stick](starter.md) | a network from a phone: one image, the rest in a browser |
 | [Standing decisions](decisions.md) | what is decided, and where each is explained |
 | [Machines that keep themselves current](engine.md) | how a change reaches a machine without a person applying it. Steps 1 and 2 built (2.335.0 to 2.342.0) |
@@ -30,7 +31,7 @@ today is in the [documentation](../README.md).
 | [Rotating the CA and the WireGuard keys](rotate-ca-vpn.md) | the network's CA and a master's WireGuard key replaced without cutting anyone off. Built (2.340.0), tried in the lab |
 | [Rotating the machines' WireGuard keys](rotate-machine-keys.md) | each machine makes its own new key, and the old one works until the master heard the new one. Built, not tried on real machines yet |
 | [Rotating the service secrets](rotate-seed.md) | a new seed: what follows it, what keeps its value, how desktops take their new keys |
-| [Names are asked, not copied](names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
+| [Names are asked, not copied](names.md) | one zone made on the control node, with the masters and gateway nodes answering for the network |
 | [A network without a master](no-master.md) | one machine at home first, a master later |
 | [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, how their keys are kept, the apps' data on them. Built, but for the apps' data |
 | [Controllers](controllers.md) | several controllers managing one network: join, sync, rotation |

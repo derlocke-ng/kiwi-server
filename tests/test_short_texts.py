@@ -147,10 +147,6 @@ class ShortTextsTest(unittest.TestCase):
         self.assertEqual(long, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ShortTemplatesTest(unittest.TestCase):
     """The page's own templates that the default look still draws (Add, a phone's QR code, login, first run, logins,
     rebuild, the public status and game pages): no paragraph over 100 characters of words (look.md, Words)."""
@@ -158,8 +154,8 @@ class ShortTemplatesTest(unittest.TestCase):
 
     def test_no_long_paragraph_on_the_pages_people_see(self):
         import re
-        from kiwiserver import web
-        src = open(web.__file__).read()
+        with open(os.path.join(test_ui.ROOT, "lib", "kiwiserver", "web.py")) as f:
+            src = f.read()
         long = []
         for name, body in re.findall(r'"([\w.-]+\.html)":\s*"""(.*?)"""', src, re.S) + \
                 re.findall(r'TEMPLATES\["([\w.-]+\.html)"\]\s*=\s*"""(.*?)"""', src, re.S):
@@ -201,8 +197,8 @@ class TemplateWordsTest(unittest.TestCase):
 
     def test_headings_buttons_and_phrasings(self):
         import re
-        from kiwiserver import web
-        src = open(web.__file__).read()
+        with open(os.path.join(test_ui.ROOT, "lib", "kiwiserver", "web.py")) as f:
+            src = f.read()
         known, out = names(), []
         for name, body in re.findall(r'"([\w.-]+\.html)":\s*"""(.*?)"""', src, re.S) + \
                 re.findall(r'TEMPLATES\["([\w.-]+\.html)"\]\s*=\s*"""(.*?)"""', src, re.S):
@@ -287,3 +283,7 @@ class CliWordsTest(unittest.TestCase):
             if why:
                 bad.append("%s: %s %s" % (" ".join(where), why, h))
         self.assertEqual(bad, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

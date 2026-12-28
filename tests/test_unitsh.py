@@ -13,7 +13,7 @@ from kiwiserver import asleep, machineagent, opener, runbook, unitsh, unlock  # 
 
 class TestUnitSh(unittest.TestCase):
     def test_a_unit_is_written_reloaded_and_enabled_only_when_needed(self):
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         os.makedirs(d + "/bin")
         with open(d + "/bin/systemctl", "w") as f:
             f.write('#!/bin/sh\ncase "$1 $2" in\n'

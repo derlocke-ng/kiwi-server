@@ -89,6 +89,14 @@ class TestOlderKindOnThePage(OlderKindBase):
         write(os.path.join(self.tmp, "none.yaml"), "hosts: {}\n")
         self.assertFalse(backup._with_accounts(os.path.join(self.tmp, "none.yaml")))
 
+    def test_an_unknown_module_does_not_hide_the_accounts_app_on_the_next_machine(self):
+        hosts = {"a": {"role": "node", "node": {"modules": ["no-such-module"]}},
+                 "b": {"role": "node", "node": {"modules": ["accounts"]}}}
+        fleet = self.fleet({"defaults": self.base_defaults(), "hosts": hosts})
+        with mock.patch.object(util, "warn") as warned:
+            self.assertTrue(backup._with_accounts(fleet.path))
+        warned.assert_not_called()
+
     def test_a_fleet_file_that_is_no_yaml_is_not_quoted(self):
         """A fleet file that is no YAML is named by its line, never quoted (a review, 25 Dec 2026)."""
         write(os.path.join(self.tmp, "cut.yaml"), "hosts: {a: [\npassword: SENTINEL-not-a-secret {\n")

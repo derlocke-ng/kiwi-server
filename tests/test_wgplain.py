@@ -151,6 +151,31 @@ class WithoutWgEasyTest(unittest.TestCase):
         self.assertEqual(backup.keys_pending(self.m, "t", []), {})
         self.assertEqual(self.ran, [])
 
+    def test_an_old_wg_easy_copy_stays_off_a_plain_master(self):
+        path = self.fleet.resolve_path("secrets/wg-easy/gate.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"clients": {}}, f)
+        self.assertFalse(backup.put_back_wireguard(self.m, "t"))
+        self.assertEqual(self.ran, [])
+
+    def test_a_peer_cannot_take_anothers_key_even_when_the_push_is_deferred(self):
+        peers = wgplain.Peers(self.fleet, self.m)
+        phone = peers.create("phone")
+        laptop = peers.create("laptop")
+        with self.assertRaisesRegex(KiwiError, "something else"):
+            backup.give_key(self.m, None, "phone", "", laptop["publicKey"])
+        self.assertEqual(wgplain.Peers(self.fleet, self.m).client("phone"), phone)
+        own = wgplain.new_key()[1]
+        self.assertEqual(backup.give_key(self.m, None, "phone", "", own), "kept")
+        self.assertEqual(wgplain.Peers(self.fleet, self.m).client("phone")["publicKey"], own)
+        self.assertEqual(self.ran, [])
+
+    def test_no_end_is_set_for_a_partial_peer_key(self):
+        with self.assertRaisesRegex(KiwiError, "not a WireGuard public key"):
+            backup.end_key_at(self.m, "t", "pixel-join", "partial", 2000000000)
+        self.assertEqual(self.ran, [])
+
     def test_a_key_given_is_a_change_of_the_data_put_onto_the_master(self):
         p = wgplain.Peers(self.fleet, self.m)
         p.create("annas-phone")
@@ -160,6 +185,34 @@ class WithoutWgEasyTest(unittest.TestCase):
         self.assertIn("/home/core/docker/km-vpn-server/wg0.conf", script)
         self.assertIn(("PublicKey = %s" % own).encode(), data)
         self.assertFalse(backup.give_key(self.m, "t", "annas-phone", "", own))
+
+    def test_an_expiry_with_no_configuration_leaves_no_empty_replacement(self):
+        pub = wgeasy.public_key(wgplain.new_key()[0])
+        backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)
+        script = self.ran[-1][0]
+        edit = script.split('ex wg set wg0 peer "$k" remove || exit 1\n')[1].split("systemctl stop")[0]
+        path = os.path.join(self.tmp, "wg0.conf")
+        subprocess.run(["sh", "-uc", edit], env=dict(os.environ, f=path), capture_output=True)
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(os.path.exists(path + ".new"))
+
+    @unittest.skipUnless(os.path.exists("/dev/full") and shutil.which("awk"), "needs /dev/full and awk")
+    def test_a_full_disk_leaves_the_other_peers_in_place_when_one_expires(self):
+        pub = wgeasy.public_key(wgplain.new_key()[0])
+        backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)
+        script = self.ran[-1][0]
+        # Just the edit of wg0.conf, after removing the live peer.
+        edit = script[script.index('[ -f "$f" ] && awk'):script.index("systemctl stop")]
+        path = os.path.join(self.tmp, "wg0.conf")
+        text = "[Interface]\nPrivateKey = x\n\n[Peer]\nPublicKey = FIG=\n"
+        with open(path, "w") as fh:
+            fh.write(text)
+        os.symlink("/dev/full", path + ".new")
+        r = subprocess.run(["sh", "-uc", edit], env=dict(os.environ, f=path), capture_output=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.islink(path))
+        with open(path) as fh:
+            self.assertEqual(fh.read(), text)
 
     def test_a_one_time_place_ends_on_the_master_without_wg_easys_api(self):
         pub = wgeasy.public_key(wgplain.new_key()[0])

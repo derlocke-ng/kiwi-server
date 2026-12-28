@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -41,6 +42,8 @@ class QueueBase(WebBase):
         self.c.QUEUE_TICK = 0.2
 
     def tearDown(self):
+        for job in self.c.queue():                  # the test may have failed before the other master reported
+            self.c.stop(job["id"])
         self.let("all")                             # whatever a failed test left running ends
         super().tearDown()
 
@@ -346,6 +349,25 @@ class TestMastersRestartInTurn(QueueBase):
         self.ended(off)
         self.c.start("reboot", ["b"], user="admin")
         self.began("power-a", "power-b")
+
+    def test_a_restart_does_not_say_done_before_it_is_kept(self):
+        saving, go = threading.Event(), threading.Event()
+        keep = self.c._keep
+
+        def slow(meta):
+            saving.set()
+            go.wait()
+            return keep(meta)
+
+        self.c._keep = slow
+        first = self.c.start("reboot", ["a"])
+        self.let("power-a")
+        try:
+            self.assertTrue(saving.wait(60))
+            self.assertEqual(self.state(first), "running")
+        finally:
+            go.set()
+        self.ended(first)
 
     def test_after_a_restart_of_the_control_node_it_still_waits(self):
         """The control node restarted in the middle: what a kept job took down is down on purpose still."""

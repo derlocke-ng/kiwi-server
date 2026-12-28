@@ -299,8 +299,8 @@ def pill(text, kind, tip=None):
 # the document
 # ---------------------------------------------------------------------------
 # the warnings a machine may leave out (kiwi-server's facts.QUIETABLE, its setting `quiet`)
-QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "unhealthy", "not-applied",
-             "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
+QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
+             "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
 
 
 def messages_file():
@@ -703,9 +703,6 @@ class Form:
         if pick is not None:
             self.side.select_row(pick)
 
-    def effective_target(self):
-        return self.doc.get(self.scope, ("target",)) or self.doc.get("defaults", ("target",)) or "coreos"
-
     # ---- helpers ----
     def inherited(self, field):
         """What the value is when this scope does not set it."""
@@ -941,27 +938,6 @@ class Form:
         if not switches:
             exp.add_row(Adw.ActionRow(title="No Tang server", use_markup=False))
         return exp
-
-    def ring_picker(self, row):
-        """A menu of the network's rings at a rings field: ticking one writes its name into the field."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6,
-                      margin_start=6, margin_end=6)
-        rings = self.known_rings()
-        chosen = set(row.get_text().split())
-        if not rings:
-            box.append(Gtk.Label(label="No Tang server", css_classes=["dim-label"]))
-        for ring, machine in rings.items():
-            check = Gtk.CheckButton(label="%s  (on %s)" % (ring, machine), active=ring in chosen)
-
-            def toggled(c, r=ring):
-                names = [n for n in row.get_text().split() if n != r]
-                if c.get_active():
-                    names.append(r)
-                row.set_text(" ".join(names))
-            check.connect("toggled", toggled)
-            box.append(check)
-        return Gtk.MenuButton(icon_name="view-list-symbolic", popover=Gtk.Popover(child=box), valign=Gtk.Align.CENTER,
-                              css_classes=["flat"], tooltip_text="The network's Tang servers")
 
     def entry_row(self, field):
         cls = Adw.PasswordEntryRow if field["type"] == "secret" else Adw.EntryRow
@@ -1594,15 +1570,6 @@ class Form:
             found()
         return groups
 
-    def _field(self, path, s, default):
-        doc = "modules/%s/module.yaml" % path[1] if len(path) == 3 else "roles/%s/role.yaml" % path[0]
-        f = dict(path=path, type=s["type"], label=s["label"] + (" *" if s.get("required") else ""),
-                 help=s.get("help", ""), options=s.get("options") or [], default=default,
-                 placeholder=s.get("placeholder", ""), doc=doc)
-        if s.get("targets"):
-            f["help"] = (f["help"] + " (%s only)" % "/".join(s["targets"])).strip()
-        return f
-
     def rebuild_role_group(self):
         """After the role, its preset, its apps or its operating system changed: every section again from the model,
         once the signal that wrote it is done (the section looked at stays)."""
@@ -1740,6 +1707,13 @@ class Area(Adw.Bin):
                     w.set_show_start_title_buttons(False)
                     w.set_show_end_title_buttons(False)
         self.nav.push(page)
+
+    def push_place(self, place, slots=None):
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], slots))
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.push(Adw.NavigationPage(title=place["title"], child=tb))
 
     def present(self, parent=None):
         """As a dialog."""
@@ -2153,9 +2127,15 @@ class ComplianceDialog(Area):
         self.status = Adw.StatusPage(title="Checking the network…", child=Adw.Spinner())
         self.stack = Gtk.Stack()
         self.stack.add_named(self.status, "wait")
+        self.menu = []
+        head = Adw.HeaderBar()
+        self.more = menu_button(lambda: win.ui_menu(self.menu), "More for %s" % self.area_title, css_classes=["flat"], sensitive=False)
+        head.pack_end(self.more)
         tb = Adw.ToolbarView(content=self.stack)
-        tb.add_top_bar(Adw.HeaderBar())
-        self.set_child(tb)
+        tb.add_top_bar(head)
+        self.nav = Adw.NavigationView()
+        self.nav.add(Adw.NavigationPage(title=self.area_title, child=tb))
+        self.set_child(self.nav)
         threading.Thread(target=self.load, daemon=True).start()
 
     def load(self):
@@ -2171,6 +2151,8 @@ class ComplianceDialog(Area):
     def show(self, got, only=""):
         """`only`: one law's measures alone: its number was clicked (again: all)."""
         place = uimod.conformity(got, only)
+        self.menu = place.get("menu") or []
+        self.more.set_sensitive(bool(self.menu))
         laws = next((p["tiles"] for p in place["parts"] if p["kind"] == "tiles"), [])
         local = {t["go"]: (lambda _rest, law="" if t["on"] else t["label"]: GLib.idle_add(self.show, got, law)) for t in laws}
         shared_column(self.stack, self.win.ui_draw(place["parts"], local=local))
@@ -3857,11 +3839,7 @@ class AccountsDialog(Area):
 
     def offboard_job(self, job):
         """A rotation's job (Job in its row): the control node ran it, so its log is on the control page."""
-        page = self.win.control_url()
-        if not page:
-            self.win.toast("This network has no control node")
-            return
-        Gtk.UriLauncher.new("%s/jobs/%s" % (page, job)).launch(self.win, None, None)
+        self.win.control_page("/jobs/%s" % job)
 
     def offboard_shown(self, got, said, changed):
         if not isinstance(got, dict):
@@ -3979,8 +3957,9 @@ class AccountsDialog(Area):
         col.show(self.win.ui_draw(place["parts"], local=self.handlers))
         tb = Adw.ToolbarView(content=col.widget)
         tb.add_top_bar(Adw.HeaderBar())
-        self.push(Adw.NavigationPage(child=tb, title=place["title"]))
-        self.load()
+        page = Adw.NavigationPage(child=tb, title=place["title"])
+        page.connect("hidden", lambda *_: self.load())      # asking again replaces the whole view, including the one-time links
+        self.push(page)
 
     def create(self, name, kind=""):
         name = name.strip().lower()
@@ -6710,6 +6689,25 @@ class DeviceDialog(Area):
                "info": info, "locked": locked, "desktops_seen": desks}
         self.col.show(self.win.ui_draw(uimod.devices(net, self.q.get_text())["parts"], entry=self.q))
 
+    def use_network(self):
+        from kiwiserver import qr, util
+        try:
+            mark = util.ca_mark(self.win.network_ca())
+        except OSError as e:
+            return self.win.toast(str(e), "bad")
+        sites = [s for h in self.win.status.values() for s in h.get("sites") or []]
+        link = uimod.use_link(self.win.fleet_info.get("domain"), sites, urllib.parse.urlsplit(self.win.control_url()).netloc, mark)
+        if mark and not link:
+            return self.win.toast(NO_CONTROL_NODE)
+        place = uimod.use_network({"mark": mark, "link": link})
+
+        def code(_p):
+            try:
+                return svg_picture(qr.svg(link), 320)
+            except KiwiError as e:
+                self.win.toast(str(e), "bad")
+        self.push_place(place, {"use-code": code})
+
     # ---- Add a phone or computer: what it is, then only what that kind needs ----
     def add_one(self, kind=""):
         """Add device: its steps (kiwiserver.ui.add_device_place, as on the page), or straight to a kind's or a way's."""
@@ -7816,6 +7814,7 @@ AREA_CLASSES = {"devices": DeviceDialog, "accounts": AccountsDialog, "access": A
                 "recovery": RecoveryDialog, "unlock": UnlockDialog, "compliance": ComplianceDialog, "activity": ActivityDialog, "modules": SourcesDialog}
 # the areas drawn here from what the last look knows (at every look), and the two that do not change with it
 AREA_DRAWN, AREA_STILL = ("services", "backups"), ("controllers", "help")
+NO_CONTROL_NODE = "This network has no control node"
 
 
 def whole_choice(row):
@@ -7876,6 +7875,7 @@ class Window(Adw.ApplicationWindow):
 
         for name, cb in (("open", self.open_dialog), ("new", self.new_dialog), ("refresh", self.refresh),
                          ("join", lambda: JoinDialog(self).present(self)), ("sync", lambda: self.sync(True)),
+                         ("status", lambda: self.follow("/status")),
                          ("device", lambda: self.doc.path and self.select_scope(":devices")),
                          ("control-setup", lambda: self.doc.path and ControlSetupDialog(self).present(self)),
                          ("copy", lambda: self.doc.path and CopyDialog(self).present(self)),
@@ -7924,19 +7924,15 @@ class Window(Adw.ApplicationWindow):
         self.recent_menu = Gio.Menu()
         menu = Gio.Menu()
         section = Gio.Menu()
-        section.append("Open fleet file…", "win.open")
-        section.append("Start a new network…", "win.new")
-        section.append("Join as controller…", "win.join")
-        section.append("Restore network…", "win.restore")
-        menu.append_section(None, section)
-        menu.append_section("Recent", self.recent_menu)
-        section = Gio.Menu()
-        section.append("Sync now", "win.sync")
-        menu.append_section(None, section)
-        section = Gio.Menu()
-        section.append("Preferences", "win.preferences")
-        section.append("Help", "win.help")
-        section.append("About Kiwi Server", "app.about")
+        for item in uimod.main_menu("app"):
+            if item is None:
+                menu.append_section(None, section)
+                if menu.get_n_items() == 1:
+                    menu.append_section("Recent", self.recent_menu)
+                section = Gio.Menu()
+            else:
+                title, do, _on = item
+                section.append(title, "app.about" if do == "about" else "win." + do.lstrip("/"))
         menu.append_section(None, section)
         section = Gio.Menu()                # (last, and by itself: nothing for every day)
         section.append("Delete network…", "win.delete-network")
@@ -9157,9 +9153,6 @@ class Window(Adw.ApplicationWindow):
             return found
         return found + [(p["level"], p["text"]) for p in live["problems"]]
 
-    def next_of(self, name):
-        return (self.status.get(name) or {}).get("next") or ""
-
     def machine_line(self, name):
         if self.locked():
             return "secret store closed"
@@ -9235,18 +9228,6 @@ class Window(Adw.ApplicationWindow):
                   for x in (self.fleet_info or {}).get("linked") or []]
         return NetworkPicture(self, {"name": master[0], "state": master[1], "cap": cap},
                               [machine(r) for r in masters[1:] + rest], standbys, linked)
-
-    def fleet_line(self):
-        n = self.numbers()
-        if not n["hosts"]:
-            fresh = [h for h in self.doc.hosts() if self.is_new(h)]
-            return "%d to install" % len(fresh) if fresh else "no machines yet"
-        if self.locked():
-            return "secret store closed"
-        if not n["answers"]:
-            return "checking…" if self.polling else "%d machines" % n["hosts"]
-        line = "%d of %d reachable" % (n["online"], n["hosts"]) + (" · %d suspended" % n["asleep"] if n["asleep"] else "")
-        return line + (" · %d with warnings" % len(n["attention"]) if n["attention"] else " · all OK")
 
     # ---- sidebar ----
     def section_header(self, row, before):
@@ -11838,6 +11819,7 @@ class Window(Adw.ApplicationWindow):
                 "joined": bool(self.doc.path) and os.path.isfile(os.path.join(self.doc.dir, "control", "remote")),      # (to a control node)
                 "kept_on": self.kept_on() if self.doc.path else "", "synced": self.synced_when() if self.doc.path else "",
                 "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
+                "release": self.fleet_info.get("release"),
                 "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
@@ -11888,6 +11870,16 @@ class Window(Adw.ApplicationWindow):
                     k: urllib.parse.unquote_plus(q[k]) for k in ("address", "name") if q.get(k)})
             if bits == ["add"]:
                 return lambda: self.add_one_flow(q.get("way") or q.get("kind", ""))
+            if bits == ["devices", "use"]:
+                return lambda: self.area_do("devices", lambda a: a.use_network())
+            if bits == ["api", "client", "ca"]:
+                return self.save_ca
+            if bits == ["compliance", "incident"]:
+                return lambda: self.area_do("compliance", lambda a: a.push_place(uimod.incident_place()))
+            if do == "/settings#documents":
+                return lambda: self.open_settings("defaults", "base:Documents")
+            if bits == ["status"] or bits[0] == "jobs" and len(bits) == 2:
+                return lambda: self.control_page(do)
             if bits[0] == "machines" and len(bits) == 1:
                 def machines():
                     self.m_filter.set_text(urllib.parse.unquote_plus(q.get("q", "")))
@@ -11964,8 +11956,9 @@ class Window(Adw.ApplicationWindow):
             "held-now": lambda: self.spawn(["control", "order", path, host, "held"], "Restarting what waits on %s…" % host),
             "again": lambda: self.spawn(["control", "order", path, host, "again"], "Trying again on %s…" % host),
             "settings-apply": lambda: self.save_and_apply(host),
-            "add": lambda: {"machine": self.add_machine_flow, "device": self.add_one_flow,
-                                                           "desktop": lambda: self.add_one_flow("desktop")}[rest](),
+            "add": {"machine": self.add_machine_flow, "device": self.add_one_flow, "app": self.add_app,
+                    "desktop": lambda: self.add_one_flow("desktop")}.get(rest),
+            "incident-make": self.incident_report,
             "adopt": self.take_in_dialog, "backup-now": (lambda: self.spawn(["backups", path, host, "--now"], "Backing up %s…" % host))
             if host else (lambda: self.activate_action("win.backup-now", None)),
             "backup-file": lambda: CopyDialog(self).present(self), "preferences": lambda: PreferencesDialog(self).present(self),
@@ -12061,6 +12054,66 @@ class Window(Adw.ApplicationWindow):
                                "desk-restart": lambda: self.desk_order(sorted(self.ticked_desks), "restart"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
         return table.get(verb)
+
+    def control_page(self, path):
+        page = self.control_url()
+        if not page:
+            return self.toast(NO_CONTROL_NODE)
+        Gtk.UriLauncher.new(page + path).launch(self, None, None)
+
+    def network_ca(self):
+        """The public certificate, including both during rotation. A joined controller keeps a copy outside the store."""
+        from kiwiserver import util
+        for name in ("secrets/ca/kiwiCA.pem", "control/ca.pem"):
+            try:
+                return util.read_bytes(os.path.join(self.doc.dir, name))
+            except FileNotFoundError:
+                pass
+        return b""
+
+    def save_ca(self):
+        try:
+            pem = self.network_ca()
+        except OSError as e:
+            return self.toast(str(e), "bad")
+        if not pem:
+            return self.toast(uimod.NO_CA)
+        self.save_file("kiwiCA.pem", pem)
+
+    def save_file(self, name, data):
+        from kiwiserver import util
+        dlg = Gtk.FileDialog(initial_name=name)
+
+        def chosen(d, res):
+            try:
+                dest = d.save_finish(res).get_path()
+            except GLib.Error:
+                return
+            if not dest:
+                return
+            try:
+                util.write_bytes(dest, data, 0o600)
+            except (OSError, KiwiError) as e:
+                self.toast(str(e), "bad")
+        dlg.save(self, None, chosen)
+
+    def incident_report(self, typed):
+        """Only the control node has the audit log. Its answer is the file or the page's reason for refusing it."""
+        from kiwiserver import controlsync
+        folder = self.doc.dir
+
+        def work():
+            try:
+                api, _key = controlsync.api_for(folder)
+                status, got = api.call("GET", "/compliance/incident.md?" + urllib.parse.urlencode(typed), markdown=True)
+                if isinstance(got, tuple):
+                    name, data = got
+                    GLib.idle_add(self.save_file, os.path.basename(name).strip(".") or "incident.md", data)
+                else:
+                    GLib.idle_add(self.toast, got.get("error") or str(status), "bad")
+            except (KiwiError, OSError) as e:
+                GLib.idle_add(self.toast, str(e), "bad")
+        threading.Thread(target=work, daemon=True).start()
 
     def ai_load(self, host, typed):
         """Its Model row's Load: the model chosen loaded now and kept as ai.model, which its machine loads after every
@@ -12718,6 +12771,24 @@ class Window(Adw.ApplicationWindow):
         g.set_header_suffix(box)
         g.ks_fold = fold
 
+    def open_text(self, buf):
+        dlg = Gtk.FileDialog(title="Choose a file")
+
+        def read(f, res):
+            try:
+                _ok, data, _etag = f.load_contents_finish(res)
+                buf.set_text(data.decode("utf-8-sig"))
+            except (GLib.Error, UnicodeError):
+                self.toast("Could not read the file as UTF-8")
+
+        def done(d, res):
+            try:
+                f = d.open_finish(res)
+            except GLib.Error:
+                return
+            f.load_contents_async(None, read)
+        dlg.open(self, None, done)
+
     def ui_form(self, p):
         """A form of kiwiserver.ui: a group of entry rows (a choice: a combo row) and its button, which hands what was typed
         to its `do`, after its question where the button has one (as the page's form)."""
@@ -12726,6 +12797,19 @@ class Window(Adw.ApplicationWindow):
             g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
         typed, switches, watched = {}, {}, []
         for f in p["fields"]:
+            if f.get("kind") == "text" and f.get("file"):
+                r = Adw.ActionRow(use_markup=False, title=f["label"], subtitle=f.get("hint") or "")
+                tv = Gtk.TextView(monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR, css_classes=["ks-textbox"])
+                buf = tv.get_buffer()
+                buf.set_text(f.get("value") or "")
+                pick = Gtk.Button(icon_name="document-open-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"], tooltip_text="Choose a file")
+                pick.connect("clicked", lambda _b, buf=buf: self.open_text(buf))
+                r.add_suffix(pick)
+                g.add(r)
+                g.add(Gtk.ScrolledWindow(child=tv, min_content_height=110))
+                typed[f["name"]] = lambda buf=buf: buf.props.text
+                watched.append(buf)
+                continue
             if f.get("kind") == "choice":
                 values = [str(v) for v, _l in f.get("options") or []]
                 r = Adw.ComboRow(use_markup=False, title=f["label"], model=Gtk.StringList.new([str(lb) for _v, lb in f.get("options") or []]))
@@ -12941,7 +13025,7 @@ class Window(Adw.ApplicationWindow):
             f = (live or {}).get("facts") or {}
             return [g for g in (self.machine_group(f) if f else None, self.network_group(name, st, live, f, shared=True),
                                 self.deploy_group(name, st, f, shared=True),
-                                self.stops_group(name) if live and live.get("ok") and st.get("stops") else None) if g is not None]
+                                self.stops_group(name) if st.get("stops") or st.get("runbook") else None) if g is not None]
 
         def sign(_p):
             gs = self.sshca_groups()
@@ -13234,7 +13318,7 @@ class Window(Adw.ApplicationWindow):
         parts.append(self.can_do_group(name, live))
         details = [g for g in (self.machine_group(f) if f else None, self.network_group(name, st, live, f),
                                self.deploy_group(name, st, f),
-                               self.stops_group(name) if live and live.get("ok") and st.get("stops") else None) if g is not None]
+                               self.stops_group(name) if st.get("stops") or st.get("runbook") else None) if g is not None]
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=14)
         for g in details:
             box.append(g)
@@ -14066,6 +14150,7 @@ class Window(Adw.ApplicationWindow):
             self.fleet_info["changed"] = listing.get("changed") or []    # changes not applied yet
             self.fleet_info["judged"] = listing.get("judged") or "here"  # "control": as the control node says
             self.fleet_info["newer_release"] = listing.get("newer_release") or []    # a newer release's steps only
+            self.fleet_info["release"] = listing.get("release")       # what the control node runs and what is out
             self.fleet_info["asking"] = listing.get("asking") or []      # no report of them since the control node started
             self.fleet_info["restored"] = listing.get("restored")       # it was restored from a network backup: to be published
             self.fleet_info["linked"] = listing.get("linked") or []      # networks linked to this one: in the picture
@@ -14259,6 +14344,12 @@ class Window(Adw.ApplicationWindow):
                 out.append(None)
             out.append((pic, name, line if hosts or key != "app" else "No machine yet: add one first", then[key], key))
         return [e[:4] if e else None for e in out]
+
+    def add_app(self):
+        if self.split.get_collapsed():
+            self.split.set_show_content(False)
+        self.b_add.popup()
+        self.b_add.get_popover().show_page(next(title for k, title, _line, _pic in areasmod.ADD if k == "app"))
 
     def add_account(self):
         """+ Account: Accounts, at its New account page."""

@@ -13,6 +13,8 @@ import time
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -20,7 +22,7 @@ from test_kiwiserver import StoreBase, have, _have_web, serve_app, write  # noqa
 import test_api_link  # noqa: E402
 from test_control_name import Net  # noqa: E402
 
-from kiwiserver import VERSION, charge, cli, control as controlmod, controlsync, machineagent as agent, modules as modmod, names, roles as rolesmod, shape, spare, store as storemod, ui, util  # noqa: E402
+from kiwiserver import VERSION, charge, cli, control as controlmod, controlsync, machineagent as agent, names, roles as rolesmod, shape, spare, store as storemod, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PASSWORD = "seven words for a test only"
@@ -377,6 +379,7 @@ class TestARotationElsewhere(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
         self.path = os.path.join(self.tmp, "fleet.yaml")
         self.enterContext(mock.patch.object(cli, "_spare_off", {}))
         self.answer, self.asked = {}, []
@@ -462,11 +465,6 @@ class TestWords(unittest.TestCase):
 
 class TestNetwork(Net):
     """Names, records, certificate and the agents' ways; with a control-spare part (kiwi-modules 1.0.0 of it)."""
-
-    def setUp(self):
-        super().setUp()
-        if spare.MODULE not in self.ms.modules:
-            self.skipTest("the vendored modules have no control-spare yet")
 
     def with_spare(self, **more):
         return self.net(quince={"role": "node", "network": {"dhcp": False, "address": "192.168.1.40/24"},
@@ -587,8 +585,6 @@ class TestControlPage(StoreBase):
     page, call, network, fleet_file = (getattr(test_api_link.TestLinkApi, n) for n in ("page", "call", "network", "fleet_file"))
 
     def setUp(self):
-        if spare.MODULE not in modmod.discover().modules:
-            self.skipTest("the vendored modules have no control-spare yet")
         super().setUp()
         from kiwiserver import web
         self.dir = os.path.join(self.tmp, "node")

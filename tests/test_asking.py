@@ -13,12 +13,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
+from test_kiwiserver import WebBase, _have_web, have, web_module  # noqa: E402
 from kiwiserver import config, machineagent, pieces, ui, util  # noqa: E402
-try:
-    from kiwiserver import web
-except ImportError:         # (the page's packages are not everywhere the tests run)
-    web = None
 
 # as much of a browser as the page's live script needs (web.LIVE)
 DOM = r"""
@@ -75,6 +71,22 @@ class AskingTest(WebBase):
 
     def home(self):
         return json.loads(self.ask("/?format=json")[1])["place"]
+
+    def test_controllers_get_the_same_release_as_overview(self):
+        self.c._release = {"newest": "2.999.0", "major": "3.0.0", "misses": 2}
+        self.assertEqual(json.loads(self.ask("/api/machines")[1])["release"], self.c.release_state())
+
+    def test_controller_gets_the_report_or_the_reason(self):
+        from kiwiserver import controlsync
+        api = controlsync.Api(self.url)
+        api.token = "tok"
+        with mock.patch.object(self.c, "controller", lambda t: "desk" if t == "tok" else None):
+            status, (name, report) = api.call("GET", "/compliance/incident.md?since=2000-01-01&lang=en", markdown=True)
+            self.assertEqual(status, 200)
+            self.assertTrue(name.endswith(".md"))
+            self.assertIn(b"24 hours", report)
+            self.assertIn(b"72 hours", report)
+            self.assertIn("error", api.call("GET", "/compliance/incident.md?since=later", markdown=True)[1])
 
     def test_nothing_is_open_before_each_machine_has_reported(self):
         self.assertEqual(self.c.asking(), self.names)
@@ -175,10 +187,12 @@ class DownOnThePageTest(WebBase):
         self.assertEqual(said["say"]["title"], "%s restarts" % n)
 
 
-@unittest.skipUnless(web and have("node"), "node or fastapi not installed")
 class OpenPageTest(unittest.TestCase):
+    @unittest.skipUnless(have("node"), "node not installed")
     def test_what_an_open_page_shows_from_the_word_to_the_way_back(self):
         """The page's script with a made-up browser: `ev` sends an event of the stream, `tick` lets the next question go out."""
+        web = web_module()
+
         def shown(*steps, typed=False, mark=True, first=""):
             js = (DOM if mark else DOM.replace("META = true", "META = false")) + web.LIVE.removeprefix("<script>").removesuffix("</script>") + "\n(async function () {" + "".join(
                 "%s; await settle();" % x for x in (["type()"] if typed else []) + ([first] if first else []) + list(steps)) + "console.log(JSON.stringify(state()))})();"
@@ -188,6 +202,7 @@ class OpenPageTest(unittest.TestCase):
         say = json.dumps({"down": [1], "say": {"title": "papaya restarts", "line": "Planned by anna, since 15:02."}})
         told, none, cut = "ev('down', %s)" % say, "ev('down', {down: [], say: null})", "broken()"
         self.assertEqual(shown(told), {"text": "papaya restarts|Planned by anna, since 15:02.", "loads": 0, "asks": True})
+        self.assertEqual(shown(told.replace("anna", "<b>anna</b>"))["text"], "papaya restarts|Planned by <b>anna</b>, since 15:02.")
         # it is away: the same words, however long; it is back: the page loads again, once
         self.assertEqual(shown(told, cut, "up = false", *["tick()"] * 9)["text"], "papaya restarts|Planned by anna, since 15:02.")
         self.assertEqual(shown(told, cut, "up = false", "tick()", "up = true", "tick()")["loads"], 1)
@@ -227,7 +242,7 @@ class OpenPageTest(unittest.TestCase):
 
     def test_nothing_of_it_is_html(self):
         """A machine's or a person's name is never HTML there."""
-        script = web.LIVE.split("function goes(", 1)[1].split("\n  }\n", 1)[0]
+        script = web_module().LIVE.split("function goes(", 1)[1].split("\n  }\n", 1)[0]
         self.assertIn("textContent", script)
         self.assertNotIn("innerHTML", script)
 

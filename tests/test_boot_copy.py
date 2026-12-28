@@ -125,6 +125,148 @@ class TestOnTheMachine(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-boot-copy-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+    def test_a_full_partition_never_prunes_through_a_link_to_another_folder(self):
+        m = Machine(self.tmp, FAKE_DF_K="1000")
+        other = os.path.join(self.tmp, "other")
+        write(os.path.join(other, NAME), "not ours")
+        os.symlink(other, os.path.join(m.boot, backup.BOOT_FOLDER))
+        self.assertEqual(m.store(COPY, BOOT_ROOM=1000 << 10), ("failed", ""))
+        self.assertEqual(os.listdir(other), [NAME])
+
+    def test_a_later_name_needs_a_whole_age_file_to_win(self):
+        for i, contents in enumerate((b"", b"not age", COPY + b"x")):
+            m = Machine(os.path.join(self.tmp, str(i)))
+            d = os.path.join(m.boot, backup.BOOT_FOLDER)
+            os.makedirs(d)
+            with open(os.path.join(d, NAME), "wb") as f:
+                f.write(contents)
+            older = "20261224T030000Z.age"
+            self.assertEqual(m.store(COPY, older, BOOT_MOST=len(COPY)), ("kept", older))
+            self.assertEqual(m.folder(), [older])
+
+    def test_a_small_copy_costs_a_whole_block_even_when_the_block_size_is_unknown(self):
+        for size in ("4096", "0"):
+            m = Machine(os.path.join(self.tmp, size), FAKE_DF_K="1002", FAKE_BS=size)
+            self.assertEqual(m.store(COPY, BOOT_ROOM=1000 << 10), ("full", ""))
+            self.assertIsNone(m.folder())
+
+    def command(self, m, name, body):
+        """A command that fails at one step of the machine's script."""
+        real = shutil.which(name)
+        if not real:
+            self.skipTest("%s not installed" % name)
+        path = os.path.join(m.bin, name)
+        m.env["ORIGINAL"] = real
+        write(path, "#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+
+    def test_an_older_arrival_still_gives_the_system_its_room_back(self):
+        m = Machine(self.tmp, FAKE_DF_K="1000")
+        self.assertEqual(m.store(COPY, BOOT_ROOM=1), ("kept", NAME))
+        self.assertEqual(m.store(COPY, "20261224T030000Z.age", BOOT_ROOM=1000 << 10), ("full", ""))
+        self.assertIsNone(m.folder())
+
+    def test_a_failed_date_or_directory_setup_leaves_the_previous_copy(self):
+        older = "20261224T030000Z.age"
+        for tool in ("date", "install"):
+            m = Machine(os.path.join(self.tmp, tool))
+            self.assertEqual(m.store(COPY, older), ("kept", older))
+            self.command(m, tool, "exit 1")
+            self.assertEqual(m.store(COPY), ("failed", ""), tool)
+            self.assertEqual(m.folder(), [older])
+
+    def test_the_folder_is_checked_again_after_it_is_made(self):
+        m = Machine(self.tmp)
+        m.env["FAKE_MOUNTED"] = os.path.join(m.boot, backup.BOOT_FOLDER)
+        self.assertEqual(m.store(COPY), ("failed", ""))
+        self.assertEqual(m.folder(), [])
+
+    def test_a_failed_mktemp_never_treats_an_existing_file_as_the_new_one(self):
+        m = Machine(self.tmp)
+        write(os.path.join(m.boot, backup.BOOT_FOLDER, NAME), "already here")
+        self.command(m, "mktemp", '[ "$1" = -d ] || exit 1\nexec "$ORIGINAL" "$@"')
+        self.assertEqual(m.store(COPY), ("failed", ""))
+        self.assertEqual(m.folder(), [NAME])
+
+    def test_a_failed_directory_sync_keeps_the_old_copy_and_never_removes_a_link(self):
+        older = "20261224T030000Z.age"
+        for swap in ("", "yes"):
+            m = Machine(os.path.join(self.tmp, swap or "plain"), SWAP=swap)
+            self.assertEqual(m.store(COPY, older), ("kept", older))
+            self.command(m, "sync", 'if [ "$1" != -f ]; then exec "$ORIGINAL" "$@"; fi\n'
+                                    'if [ -n "$SWAP" ]; then ln -sf elsewhere "$2/%s"; fi\nexit 1' % NAME)
+            self.assertEqual(m.store(COPY), ("failed", ""))
+            self.assertEqual(m.folder(), [older, NAME] if swap else [older])
+            if swap:
+                self.assertTrue(os.path.islink(os.path.join(m.boot, backup.BOOT_FOLDER, NAME)))
+
+    def test_without_flock_nothing_is_staged_or_locked(self):
+        m = Machine(self.tmp)
+        for tool in ("sh", "cat", "mktemp", "timeout"):
+            os.symlink(shutil.which(tool), os.path.join(m.bin, tool))
+        m.env["PATH"] = m.bin
+        self.assertEqual(m.store(COPY), ("failed", ""))
+        self.assertEqual(os.listdir(m.work), [])
+        self.assertIsNone(m.folder())
+
+    def test_a_missing_marker_is_not_read_and_a_bad_device_number_never_remounted(self):
+        m = Machine(self.tmp, self.LIFTED.replace("8:1", "unknown"))
+        self.command(m, "head", 'echo "$3" >> "$FAKE_LOG"\nexec "$ORIGINAL" "$@"')
+        self.assertEqual(m.store(COPY), ("kept", NAME))
+        self.assertNotIn("kiwi-boot-copy-lifted", m.said())
+        self.mark(m, "unknown\n")
+        self.assertEqual(m.store(COPY), ("kept", NAME))
+        self.assertNotIn("remount,ro", m.said())
+        self.assertFalse(self.lifted(m))
+
+    def test_a_failed_marker_read_does_not_authorize_a_remount(self):
+        m = Machine(self.tmp, self.LIFTED)
+        self.mark(m)
+        self.command(m, "head", '"$ORIGINAL" "$@"\n[ "$2" != 32 ]')
+        self.assertEqual(m.store(COPY), ("kept", NAME))
+        self.assertNotIn("remount,ro", m.said())
+        self.assertEqual(m.mounted(), ("ro,relatime", "rw"))
+        self.assertFalse(self.lifted(m))
+
+    def test_a_failed_work_folder_or_input_copy_stops_before_locking(self):
+        for tool, body in (("mktemp", '"$ORIGINAL" "$@"\nexit 1'),
+                           ("timeout", 'if [ "$1" = 30 ]; then cat; exit 124; fi\nexec "$ORIGINAL" "$@"')):
+            m = Machine(os.path.join(self.tmp, tool))
+            self.command(m, tool, body)
+            self.assertEqual(m.store(COPY), ("failed", ""), tool)
+            self.assertFalse(os.path.exists(os.path.join(m.work, "kiwi-boot-copy.lock")))
+            self.assertIsNone(m.folder())
+
+    def test_a_busy_boot_lock_leaves_the_previous_copy_and_the_work_of_others(self):
+        import fcntl
+        m = Machine(self.tmp)
+        older = "20261224T030000Z.age"
+        self.assertEqual(m.store(COPY, older), ("kept", older))
+        self.command(m, "flock", 'exec "$ORIGINAL" -n 9')     # do not wait the whole minute
+        with open(os.path.join(m.work, "kiwi-boot-copy.lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertEqual(m.store(COPY), ("busy", ""))
+        self.assertEqual(m.folder(), [older])
+        self.assertEqual(os.listdir(m.work), ["kiwi-boot-copy.lock"])
+
+    def test_no_remount_without_the_writer_and_a_saved_device_number(self):
+        for case in ("writer", "device", "marker"):
+            m = Machine(os.path.join(self.tmp, case), self.RO if case != "device" else "ext4 ro ro / unknown")
+            if case == "writer":
+                self.command(m, "mktemp", 'd=$("$ORIGINAL" "$@") || exit 1\nmkdir "$d/put.sh"\necho "$d"')
+            elif case == "marker":
+                os.mkdir(os.path.join(m.work, "kiwi-boot-copy-lifted.new"))
+            self.assertEqual(m.store(COPY), ("failed", ""), case)
+            self.assertEqual(m.said(), "", case)
+            self.assertFalse(self.lifted(m))
+            self.assertIsNone(m.folder())
+
+    def test_a_writer_that_says_kept_and_then_fails_is_a_failure(self):
+        for flag in ("rw", "ro"):
+            m = Machine(os.path.join(self.tmp, flag), "ext4 %s rw / 8:1" % flag)
+            self.command(m, "timeout", 'if [ "$1" = -k ]; then echo "kept %s"; exit 1; fi\nexec "$ORIGINAL" "$@"' % NAME)
+            self.assertEqual(m.store(COPY), ("failed", ""), flag)
+
     def test_one_copy_the_newest_root_only_and_nothing_half_written_left(self):
         m = Machine(self.tmp)
         self.assertEqual(m.store(COPY, "20261224T030000Z.age"), ("kept", "20261224T030000Z.age"))
@@ -520,6 +662,35 @@ class TestOnTheMachine(unittest.TestCase):
         with self.assertRaises(backup.KiwiError):
             m.store(b"x", "../../etc/passwd")
         self.assertEqual(len(m.scripts), 1)
+
+    def test_too_large_is_known_even_when_the_machine_is_busy_or_does_not_answer(self):
+        with mock.patch.object(backup, "BOOT_MOST", 1), mock.patch.object(remote, "run") as run:
+            run.side_effect = [b"busy", backup.KiwiError("no answer")]
+            for _ in range(2):
+                self.assertEqual(backup.store_boot(COPY, "core@192.0.2.5", NAME), ("too-large", ""))
+                self.assertEqual(run.call_args.args[2], b"")
+
+    def test_the_stick_skips_a_linked_folder_and_an_age_file_with_no_date(self):
+        d = os.path.join(self.tmp, backup.BOOT_FOLDER)
+        other = os.path.join(self.tmp, "other")
+        os.mkdir(other)
+        with open(os.path.join(other, NAME), "wb") as f:
+            f.write(COPY)
+        os.symlink(other, d)
+        self.assertIsNone(backup.boot_newest(self.tmp))
+        os.unlink(d)
+        os.rename(other, d)
+        os.rename(os.path.join(d, NAME), os.path.join(d, "spare.age"))
+        self.assertIsNone(backup.boot_newest(self.tmp))
+
+    def test_the_stick_passes_over_a_copy_it_cannot_read(self):
+        d = os.path.join(self.tmp, backup.BOOT_FOLDER)
+        os.mkdir(d)
+        for day in ("24", "25"):
+            with open(os.path.join(d, "202612%sT030000Z.age" % day), "wb") as f:
+                f.write(COPY)
+        with mock.patch.object(os, "read", side_effect=[OSError("read failed"), backup.AGE_HEAD]):
+            self.assertEqual(backup.boot_newest(self.tmp), os.path.join(d, "20261224T030000Z.age"))
 
     def test_the_stick_finds_the_newest(self):
         d = os.path.join(self.tmp, "mnt", backup.BOOT_FOLDER)

@@ -275,7 +275,7 @@ class OnMachine(unittest.TestCase):
         def ssh(argv, **_k):
             ran.append(argv)
             return mock.Mock(returncode=0, stdout=b"")
-        with mock.patch.object(remote, "KNOWN_HOSTS", os.path.join(self.tmp, "known_hosts")):
+        with mock.patch.object(tempfile, "tempdir", self.tmp), mock.patch.object(remote, "KNOWN_HOSTS", os.path.join(self.tmp, "known_hosts")):
             for strict in (False, True):
                 remote.run("core@quince.home", "true", runner=ssh, strict=strict)
         says = [dict(x.split(" ", 1) for x in subprocess.run(["ssh", "-G"] + argv[1:-1], capture_output=True, text=True).stdout.splitlines() if " " in x)

@@ -17,8 +17,8 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 class Node:
     """A stand-in for the control node's /api/v1/state: it keeps a state and takes steps."""
-    def __init__(self, state=None, down=False, old=False):
-        self.dir = tempfile.mkdtemp()
+    def __init__(self, test, state=None, down=False, old=False):
+        self.dir = test.enterContext(tempfile.TemporaryDirectory())
         self.down, self.old, self.sent = down, old, []
         if state is not None:
             fs._write(self.dir, state)
@@ -34,7 +34,7 @@ class Node:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp()
+        self.dir = self.enterContext(tempfile.TemporaryDirectory())
         env = mock.patch.dict(os.environ, {}, clear=False)
         env.start()
         self.addCleanup(env.stop)
@@ -112,7 +112,7 @@ class TestTrade(Base):
         # remembered an older apply of its own and called lime changed
         self.joined()
         fs._write(self.dir, {"applied": {"lime": 100}, "rendered": {"lime": "v2:old"}})
-        node = Node({"applied": {"lime": 200}, "rendered": {"lime": "v2:new"}})
+        node = Node(self, {"applied": {"lime": 200}, "rendered": {"lime": "v2:new"}})
         self.assertTrue(cs.trade_state(self.dir, node))
         self.assertEqual(fs.read(self.dir), {"applied": {"lime": 200}, "rendered": {"lime": "v2:new"}})
 
@@ -121,7 +121,7 @@ class TestTrade(Base):
         fs._write(self.dir, {"applied": {"lime": 300, "sorbet": 50}, "rendered": {"lime": "v2:here", "sorbet": "v2:s"},
                              "copy": {"hosts": {"medlar": 90}, "boot": {"medlar": {"at": 90, "name": "20261226T030000Z.age"}}},
                              "off": {"quince": 70}, "hold": {"lime": ["kn-vault"]}})
-        node = Node({"applied": {"lime": 200, "sorbet": 60}, "rendered": {"lime": "v2:there", "sorbet": "v2:t"}})
+        node = Node(self, {"applied": {"lime": 200, "sorbet": 60}, "rendered": {"lime": "v2:there", "sorbet": "v2:t"}})
         cs.trade_state(self.dir, node)
         got = fs.read(node.dir)
         self.assertEqual(got["applied"], {"lime": 300, "sorbet": 60})
@@ -137,9 +137,9 @@ class TestTrade(Base):
         self.joined()
         fs.mark_handed(self.dir)
         fs.change(self.dir, lambda s: s.setdefault("applied", {}).__setitem__("lime", 5))
-        self.assertFalse(cs.trade_state(self.dir, Node(down=True)))
+        self.assertFalse(cs.trade_state(self.dir, Node(self, down=True)))
         self.assertEqual(len(fs.outbox(self.dir)), 1)          # not lost while the node is away
-        node = Node({"applied": {"sorbet": 1}})
+        node = Node(self, {"applied": {"sorbet": 1}})
         self.assertTrue(cs.trade_state(self.dir, node))
         self.assertEqual(fs.read(self.dir), {"applied": {"sorbet": 1, "lime": 5}})
         self.assertEqual(fs.outbox(self.dir), [])
@@ -147,7 +147,7 @@ class TestTrade(Base):
     def test_an_old_change_gives_way_to_a_newer_one(self):
         # the review of 22 Nov 2026: an outbox sent hours later wrote over newer values on the keeper
         import time
-        keeper, t = tempfile.mkdtemp(), int(time.time())
+        keeper, t = self.enterContext(tempfile.TemporaryDirectory()), int(time.time())
         fs.receive(keeper, [["set", ["applied", "lime"], t, t]])
         fs.receive(keeper, [["set", ["applied", "lime"], t - 3600, t - 3600], ["set", ["applied", "quince"], t - 60, t - 60]])
         self.assertEqual(fs.read(keeper), {"applied": {"lime": t, "quince": t - 60}})
@@ -157,7 +157,7 @@ class TestTrade(Base):
     def test_an_older_control_node_leaves_this_copy_as_it_is(self):
         self.joined()
         fs._write(self.dir, {"applied": {"lime": 1}})
-        self.assertFalse(cs.trade_state(self.dir, Node(old=True)))
+        self.assertFalse(cs.trade_state(self.dir, Node(self, old=True)))
         self.assertEqual(fs.read(self.dir), {"applied": {"lime": 1}})
         self.assertFalse(fs.handed(self.dir))
 
@@ -194,7 +194,7 @@ class TestOneSync(Base):
         from kiwiserver import cli
         self.joined()
         fs._write(self.dir, {"applied": {"lime": 300}})
-        node = Node({"applied": {"lime": 200}})
+        node = Node(self, {"applied": {"lime": 200}})
         with mock.patch.object(cs, "api_for", return_value=(node, b"key")), mock.patch.object(cli.util, "warn") as warn:
             cli.state_told(SimpleNamespace(dir=self.dir))
         self.assertEqual(fs.read(node.dir)["applied"], {"lime": 300})

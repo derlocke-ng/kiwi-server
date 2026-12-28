@@ -11,6 +11,8 @@ import re
 import sys
 import time
 import unittest
+
+from kiwi_test import own_network
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -100,6 +102,7 @@ class TestStates(unittest.TestCase):
         import yaml
         tmp = tempfile.mkdtemp(prefix="kiwi-netboot-")
         self.addCleanup(__import__("shutil").rmtree, tmp, True)
+        own_network(self)
         path = os.path.join(tmp, "fleet.yaml")
         write(path, yaml.safe_dump({"defaults": {"target": "debian", "role": "bare", "domain": "kiwi", "disk": "/dev/sda",
                                                  "admin": {"user": "core", "password": "pw", "ssh_keys": [KEY]}},

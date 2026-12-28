@@ -8,6 +8,8 @@ import sys
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
@@ -404,6 +406,7 @@ class AccountsCommandTest(unittest.TestCase):
     """`kiwi-server accounts` passes the SCIM API's operations to accounts.sh (accounts module 1.4.1)."""
 
     def test_the_operations_and_their_words(self):
+        own_network(self)
         for op in ("update", "disable", "enable", "groups", "group"):
             self.assertIn(op, cli.ACCOUNT_OPS)
         ran = []
@@ -503,10 +506,6 @@ class PlaceTest(unittest.TestCase):
         self.assertEqual(rows["Token"]["buttons"][0]["ask"][2], "Replace")
         self.assertEqual(rows["Token"]["menu"][0]["do"], "scim-drop")
         self.assertIn("ask", rows["Token"]["menu"][0])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
@@ -615,3 +614,7 @@ class WebTest(WebBase):
         self.assertIsNone(self.c.scim_state())
         self.assertEqual(self.ask("/accounts/scim", {"csrf": "wrong"})[0], 303)       # (no form of this session: no token)
         self.assertIsNone(self.c.scim_state())
+
+
+if __name__ == "__main__":
+    unittest.main()

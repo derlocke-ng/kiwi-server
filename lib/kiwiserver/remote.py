@@ -371,6 +371,10 @@ def _mesh_address(host):
     return None
 
 
+class Unreachable(KiwiError):
+    """No answer, as distinct from a machine that refuses a login or a command."""
+
+
 def reach(host, override=None):
     """user@address, for an address that answers from where we are now.
 
@@ -383,7 +387,7 @@ def reach(host, override=None):
         return target(host, override) if remote_port_answers(override, ssh_port(host)) else override
     there = answering(host)
     if there is None and not os.environ.get("KIWI_SSH_JUMP", "").strip() and leads_nowhere(target(host).rsplit("@", 1)[-1].split(":")[0]):
-        raise KiwiError("%s does not answer, and its name leads nowhere from here: is it set up, and on?" % host.name)
+        raise Unreachable("%s does not answer, and its name leads nowhere from here: is it set up, and on?" % host.name)
     return there or target(host)
 
 
@@ -522,7 +526,8 @@ def _fail_as(where, r):
                             % (where, "Unlock disk on its page" if util.from_an_app() else "kiwi-server unlock"))
         raise NamedError("host-key-changed", "%s: the machine's SSH host key is not the one on record (reinstalled?) — "
                          "when that is expected: ssh-keygen -R %s -f %s" % (where, host, KNOWN_HOSTS or "~/.ssh/known_hosts"))
-    e = KiwiError("%s: %s" % (where, lines[-1]))
+    away = r.returncode == 255 and ("ssh: connect to host " in text or "ssh: Could not resolve hostname " in text)
+    e = (Unreachable if away else KiwiError)("%s: %s" % (where, lines[-1]))
     e.status = r.returncode         # (what the command there ended with)
     raise e
 

@@ -109,16 +109,16 @@ ACTIONS = {
 }
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
-ORDERED = {"card", "move", "move-gone", "switch", "switch-gone", "keep-ready"}
+ORDERED = {"card", "move", "move-gone", "switch", "switch-gone"}
 MANY = ("apply", "update", "status", "plan", "reboot")      # what several machines may be asked for in one job
 HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
 # What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
 WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
-           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase", "card"}
+           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase", "card", "erase", "export"}
 WITH_MODULE = {"remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
-               "switch-gone", "ring-on", "ring-off", "netboot"}
+               "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export"}
 WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
          "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
 # Unlock disk's ways that only the control node takes, around a planned restart (_tang_ask_seen, _tang_planned_over, recover):
@@ -5936,6 +5936,11 @@ class Control:
                     said = self._enroll_said(meta["hosts"][0], self._log_lines(meta), job=True)
                     if said:
                         meta["said"] = said
+                elif meta["action"] in ("apply", "update") and rc == 0:
+                    from . import facts
+                    off = [m.group(1) for m in (re.search(r"(\S+) is switched off: skipped, nothing changed there", x) for x in self._log_lines(meta)) if m]
+                    if off:         # (an update of one machine that is off said Done, 28 Dec 2026)
+                        meta["said"] = "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))
                 if meta["state"] == "failed" and not meta.get("error"):
                     meta["error"] = self._why(meta) or refuse or ""
                 if meta["action"] in ("move", "old-data"):     # what a move left behind: its record, kept or ended
@@ -5956,10 +5961,11 @@ class Control:
                         if (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
                             selfupdate.done(self.dir)
                 self._sweep_jobs()      # before its end is written: who sees the job ended sees the old files gone
+                # A restart of this node as soon as the job says done must still hold the other master (_down_from_jobs).
+                kept = {}
+                with contextlib.suppress(OSError, ValueError):
+                    kept = self._keep(meta)
                 self._write(meta)
-        kept = {}
-        with contextlib.suppress(OSError, ValueError):  # (the job's result and why, beyond a restart of this node)
-            kept = self._keep(meta)
         if meta["action"] == "erase":
             with contextlib.suppress(OSError, ValueError, KiwiError):
                 self._nobodys_put()
@@ -9113,6 +9119,15 @@ class Control:
 
     KEEP_JOBS = 300         # the newest jobs whose files stay in RAM; older ones go (their end is in the audit log)
 
+    def _sweep_exports(self):
+        """A person's data nobody fetched does not stay: a day, then it is made again (Download their data)."""
+        folder = os.path.join(self.dir, "exports")
+        for f in os.listdir(folder) if os.path.isdir(folder) else ():
+            with contextlib.suppress(OSError):          # (taken meanwhile: the others all the same)
+                path = os.path.join(folder, f)
+                if f.split(".")[0] not in self._procs and self.clock() - os.path.getmtime(path) > 86400:
+                    os.remove(path)
+
     def _sweep_jobs(self):
         """Files of ended jobs beyond the newest KEEP_JOBS out of RAM (the research of 13 Dec 2026: none was ever
         removed, and they share the RAM disk with the install media and the open store)."""
@@ -9120,6 +9135,7 @@ class Control:
             names = sorted((f[:-5] for f in os.listdir(self.jobs_dir) if f.endswith(".json")), reverse=True)
         except OSError:
             return
+        self._sweep_exports()
         for jid in names[self.KEEP_JOBS:]:
             if jid in self._procs or (self.job(jid) or {}).get("state") in ("waiting", "running"):
                 continue
@@ -9244,9 +9260,14 @@ class Control:
         with open(self._log_path(meta["id"]), errors="replace") as fh:
             said = fh.read()
         done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)", said, re.M))
-        # (a master left alone because the other one is not well did not fail: no try of its own is counted)
-        kept = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
-        away = set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep|the only master left): skipped", said, re.M))
+        # A machine still off or left alone to carry the network had no try of its own.
+        off = set(re.findall(r"^:: (\S+) is switched off: skipped", said, re.M))
+        left = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
+        kept = off | left
+        # ... nor had one the job stopped before
+        stopped = {n for names in re.findall(r"Not touched: ([a-z0-9, -]+?)\.?\s*$", said, re.M) for n in re.split(r",\s*", names)}
+        kept |= stopped
+        away = off | left | set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
@@ -9258,15 +9279,17 @@ class Control:
             # crumble). Only who was away or asleep waits, for its update
             wanted = [h for h in wanted if h in away]
         for h in list(data):
-            if h in done or h not in names:
+            if h not in names or (h in done and (meta["action"] == "update" or data[h].get("action") != "update")):
                 del data[h]
         for h in wanted:
             if h in done:
                 continue
-            if own and h not in data:       # a try of this node's own for a machine that is out of the book
-                continue                    # meanwhile (applied by a person, or given up): it stays out
-            e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "",
-                                "action": "update" if meta["action"] == "update" else "apply"}
+            # An automatic network update can find a machine off for the first time. A retry cancelled meanwhile stays cancelled.
+            if own and h not in data and (h not in off | left or h in self._retrying):
+                continue
+            e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
+            if meta["action"] == "update" and h not in stopped:     # a plain apply does not bring newer images into use
+                e["action"] = "update"
             if own and h not in kept:
                 e["tries"] = int(e.get("tries") or 0) + 1
             if e["tries"] >= self.RETRIES:
@@ -9910,9 +9933,9 @@ class Control:
 
     def bind_tick(self, now=None):
         """A machine whose disk is not bound to all its Tang servers yet: the master of a new network, set up before the first
-        machine on site ran one, and both when a second machine on site gets one. Only the disk is bound (unlock --automated
-        on), as soon as they answer; nothing else of the network is applied. Where the machine's own agent does it (a
-        machine on site that is bound already, cli.ring_tree_files), this leaves it alone. The job, or None."""
+        machine on site ran one, and both when a second machine on site gets one. As soon as they answer, unlock --bind
+        binds the disk without an apply. Where the machine agent can replace a binding itself (cli.ring_tree_files),
+        this leaves it alone. The job, or None."""
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
@@ -10675,16 +10698,6 @@ class Control:
         script = clientagent.join_script(fleet, name, url, ca, clientagent.enrol_begin(fleet, name, int(self.clock()) + self.INVITE_HOURS * 3600))
         self._sync_store()       # (a control node that starts again in between still knows it)
         return script
-
-    def _last_fact(self, host, key):
-        """One fact of a machine's last report, however old ("" when it never said it)."""
-        try:
-            for line in util.read_text(os.path.join(self.reports_dir, host + ".txt")).splitlines():
-                if line.startswith(key + "="):
-                    return line[len(key) + 1:].strip()
-        except OSError:
-            pass
-        return ""
 
     def _accounts_url(self, fleet):
         """Where the network's accounts are (the machine with the accounts module), or None."""
@@ -11950,6 +11963,7 @@ class Control:
                     self.publish()
             except (KiwiError, OSError, ValueError) as e:
                 util.warn("control: where the machines report from was not kept: %s" % e)
+            self._sweep_exports()
             try:                            # a machine that is back gets the apply that waited for it
                 self._apply_who_is_back({h.get("host"): h for h in data.get("hosts") or []})
             except (OSError, ValueError) as e:
@@ -13171,7 +13185,7 @@ class Control:
             stop.wait(self.watch_seconds or 60)
 
     def six_hourly(self, now):
-        """What the control node starts by itself, looked at every six hours; also when this node's clock was ahead at the last
+        """What the control node starts by itself, checked at startup, every six hours and when its clock was ahead at the last
         look and was put back since. Each look on its own: one that fails must not keep the next from its turn."""
         if 0 <= now - self._riseup_at < 6 * 3600:
             return
@@ -13277,9 +13291,8 @@ class Control:
         return due
 
     def save_overdue(self):
-        """A backup of each machine whose own is overdue (docs/design/runbook.md). It is counted once its job is accepted: a
-        control node that stops in between ends that job too, so no try is lost. One that is refused is said, and the other
-        machines get theirs."""
+        """A backup of each machine whose own is overdue (docs/design/runbook.md). A job counts once accepted, even if this node
+        stops while the job waits. A refused job does not count or keep the other machines from their turn."""
         for name, entry in self.backups_due().items():
             try:
                 self.start("save", [name], user="runbook")

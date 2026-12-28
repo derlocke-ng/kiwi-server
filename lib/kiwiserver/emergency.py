@@ -2,10 +2,9 @@
 are made or put together (docs/design/emergency-recovery.md, backlog 365).
 
 32 random bytes are the age identity itself: under the hybrid prefix when the store's keys are hybrid, under the classic one
-when they are classic (the design's proof, tests/drills/emergency-key-pq.py). They are split into parts (parts.py), the
-parts are shown once and printed on sheets, and the bytes are forgotten. What stays is the public half on the list, and the
-copy key made from the identity, which gives every network backup its second signature (backup.SECOND). Before the key goes
-on the list, two of the new parts are typed back: the key on the list is the one they give back, or nothing changes.
+when they are classic (the design's proof, tests/drills/emergency-key-pq.py). make returns the parts (parts.py), the
+public half for the list and the copy key for the second signature on network backups (backup.SECOND). check tests
+whether the parts typed back give the same key. Showing and printing the sheets is still planned.
 
 Nothing of a part or of the key reaches an argument list, the environment, a log, the audit log, a job's text or a file
 on a disk; the sheets are the one thing a person saves or prints on purpose.
@@ -67,8 +66,7 @@ def check(made, typed):
 
 
 def checked(typed, public, pq):
-    """The public half and the copy key that typed parts give, after checking that the public half is `public`: what goes
-    on the list (a controller that made the parts and hands them over in one step, `secrets emergency --take`)."""
+    """The public half and the copy key that typed parts give, after checking that the public half is `public`."""
     identity = from_parts(typed, pq)
     got = storemod.public_of(identity)
     if got != public:

@@ -1337,7 +1337,7 @@ class WhoHasWhichRoleTest(WebBase):
                 "the role menu": lambda: self.c.accounts("role", "olga", "operator", user="admin"),
                 "a directory": lambda: self.c.accounts("group", "admins", "remove", "olga", user="scim"),
                 "read at the accounts": lambda: self.read(people(anna=["admins"], olga=["operators"]))}
-        silent, answers = self.c.kiwi, [sys.executable, "-c", """print('{"groups": ["operators"]}')"""]     # (as `accounts role`)
+        silent, answers = self.c.kiwi, [sys.executable, "-c", """import sys; "list" in sys.argv and sys.exit(1); print('{"groups": ["operators"]}')"""]     # (as `accounts role`)
         for way, change in ways.items():
             self.c.kiwi = silent
             self.read(people(anna=["admins"], olga=["admins", "operators"]))

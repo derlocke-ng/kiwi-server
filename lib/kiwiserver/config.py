@@ -166,7 +166,9 @@ DEFAULTS = {
         "builder_dir": "/var/tmp/kiwi-armbian-build",
         "build_ref": "main",     # the build framework's branch, tag or full commit id
         "kernel_build": False,   # true: a kernel Armbian's cache does not have is compiled on the builder (hours); false: the build stops
-        "passphrase": None,      # empty with a builder: a one-time key, replaced at the first apply
+        # A password on record for a board installed by hand. The builder always uses the one-time LUKS password.
+        "passphrase": None,
+        "reencrypt": None,       # a new volume key when replacing the builder's one-time password, by default on a master
     },
     "unlock": {
         # the Tang rings that may open this machine's disk at boot (the tang module serves them)
@@ -239,7 +241,7 @@ DEFAULTS = {
         # the owner, 18 Dec 2026). 0: kept
         "old_data_days": 30,
     },
-    # per part, what happens to it when its machine stops: {part: {lost, need}} (policy.py)
+    # how much the network needs each app: {part: {need}} (policy.py ignores an old lost key)
     "parts": {},
     # what happens in which case, as the admins wrote it beforehand (runbook.py, design/runbook.md)
     "runbook": [],
@@ -327,7 +329,6 @@ EXTEND_LISTS = {
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", re.I)
 _USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-_TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-", "sk-ssh-ed25519@", "sk-ecdsa-sha2-")
 
 
@@ -342,8 +343,9 @@ def armbian_build_ref(ref):
 
 
 # the blocks whose keys are fixed: a misspelled one is an error, not a silently ignored line
-_FIXED_BLOCKS = ("admin", "network", "updates", "coreos", "ucore", "ram", "debian", "armbian", "unlock", "tls", "backup", "vps",
-                 "privacy")
+_FIXED_BLOCKS = ("admin", "network", "updates", "coreos", "ucore", "ram", "debian", "armbian", "unlock", "tls", "backup", "vps", "privacy")
+# Nothing used to check these four. Say what was ignored, even for a name far from any known one, without stopping an apply.
+_WARN_BLOCKS = ("install", "recovery", "notify", "lan")
 
 
 def unknown_keys(block, roles, where):
@@ -359,16 +361,21 @@ def unknown_keys(block, roles, where):
             continue
         hint = difflib.get_close_matches(str(k), sorted(known), n=1, cutoff=0.6)
         errs.append("%s: unknown key %r%s" % (where, k, (" (did you mean %s?)" % hint[0]) if hint else ""))
-    for k in _FIXED_BLOCKS:
+    return errs + _unknown_in(block, where, _FIXED_BLOCKS, 0.6)
+
+
+def _unknown_in(block, where, sections, cutoff):
+    found = []
+    for k in sections:
         sub = block.get(k)
         if not isinstance(sub, dict):
             continue
         for kk in sub:
             if kk in DEFAULTS[k]:
                 continue
-            hint = difflib.get_close_matches(str(kk), sorted(DEFAULTS[k]), n=1, cutoff=0.6)
-            errs.append("%s.%s: unknown key %r%s" % (where, k, kk, (" (did you mean %s?)" % hint[0]) if hint else ""))
-    return errs
+            hint = difflib.get_close_matches(str(kk), sorted(DEFAULTS[k]), n=1, cutoff=cutoff)
+            found.append("%s.%s: unknown key %r%s" % (where, k, kk, (" (did you mean %s?)" % hint[0]) if hint else ""))
+    return found
 
 
 _MOUNT_DEVICE = re.compile(r"^(LABEL|UUID|PARTUUID|PARTLABEL)=[A-Za-z0-9._:-]+$|^/dev/[A-Za-z0-9._:/-]+$")
@@ -476,6 +483,10 @@ def _kind(value):
         else "a mapping" if isinstance(value, dict) else "nothing"
 
 
+def wg_host(address):
+    return address.strip() if isinstance(address, str) else address
+
+
 def _sections(block, where):
     """`block` (the defaults, or a machine's own settings) with its sections as mappings."""
     out = dict(block)
@@ -487,6 +498,11 @@ def _sections(block, where):
         elif not isinstance(value, dict):
             raise KiwiError("%s.%s holds its settings on lines under it (a mapping); it is written as %s"
                             % (where, key, _kind(value)))
+    # Recovery and SSH read the master's address even before its role is resolved. Leave the file's own copy alone.
+    for role, settings in block.items():
+        vpn = settings.get("vpn-server") if isinstance(settings, dict) else None
+        if isinstance(vpn, dict) and "wg_host" in vpn:
+            out[role] = {**settings, "vpn-server": dict(vpn, wg_host=wg_host(vpn["wg_host"]))}
     return out
 
 
@@ -532,6 +548,7 @@ class Host:
         self.standby_endpoint = ""  # a standby's address its master's nodes reach
         self.module_settings = {}  # module -> {key: value}
         self.module_files = {}    # "module/key" -> bytes
+        self.key_warnings = _unknown_in(overrides, "hosts.%s" % name, _WARN_BLOCKS, 0)
         self.warnings = []
 
     def _disk_encrypted(self):
@@ -539,7 +556,7 @@ class Host:
         c = self.cfg
         d, a = c.get("debian") or {}, c.get("armbian") or {}
         return bool((c.get("unlock") or {}).get("rings")) or (self.target == "debian" and bool(d.get("encrypt") or d.get("partitioning") == "crypto")) \
-            or (self.target == "armbian" and bool(a.get("encrypt"))) or self.target in ("coreos", "ucore")
+            or (self.target == "armbian" and isinstance(a, dict) and bool(a.get("encrypt"))) or self.target in ("coreos", "ucore")
 
     # ---- derived values -------------------------------------------------
     @property
@@ -615,7 +632,7 @@ class Host:
     # ---- validation -----------------------------------------------------
     def validate(self, roles):
         errs = []
-        self.warnings = []
+        self.warnings = list(self.key_warnings)
         c = self.cfg
         errs += unknown_keys(self.overrides, roles, "hosts.%s" % self.name)
         port = (c.get("admin") or {}).get("ssh_port", 22)
@@ -711,18 +728,8 @@ class Host:
             errs += accessmod.vlan_problems(n["vlans"], n.get("address") or "",
                                             (fd.get("master") or {}).get("mesh_subnet") or "",
                                             (fd.get("lan") or {}).get("groups") or {})
-        u = c["updates"]
-        for d in u.get("days") or []:
-            if str(d) not in DAYS:
-                errs.append("updates.days entries must be %s" % "/".join(DAYS))
-        if not _TIME.match(str(u.get("time") or "")):
-            errs.append("updates.time must be HH:MM (24h)")
-        try:
-            if int(u.get("length_minutes") or 0) <= 0:
-                raise ValueError
-        except (TypeError, ValueError):
-            errs.append("updates.length_minutes must be a positive integer")
         from . import windows
+        errs += windows.problems(c["updates"])
         self.warnings += windows.of(self)["warnings"]       # a window kept where a Tang server's machine restarts
         try:
             mounts_of(self.cfg)
@@ -732,8 +739,10 @@ class Host:
             errs.append("encryption must be true or false")
         if self.cfg.get("disk") and str(self.cfg["disk"]) != "auto" and not str(self.cfg["disk"]).startswith("/dev/"):
             errs.append("disk must be auto (the machine's one disk) or a device path like /dev/sda or /dev/nvme0n1")
-        if self.target == "armbian":
-            ab = c["armbian"]
+        ab = c["armbian"]
+        if self.target == "armbian" and not isinstance(ab, dict):
+            errs.append("armbian must be a mapping with the board's settings")
+        elif self.target == "armbian":
             if not (ab.get("board") or ab.get("image_url")):
                 errs.append("armbian.board is missing (its name at dl.armbian.com, e.g. odroidn2 or odroidm1)")
             if ab.get("variant") not in ("minimal", "server"):
@@ -751,6 +760,13 @@ class Host:
             elif (c["unlock"].get("rings") or []) and not ab.get("encrypt"):
                 errs.append("unlock.rings: this board's disk is not encrypted (armbian.encrypt: true says its disk image was "
                             "built encrypted)")
+            if ab.get("encrypt") and ab.get("passphrase"):
+                if ab.get("builder"):
+                    self.warnings.append("armbian.passphrase is in plain text in the fleet file. At build time the builder uses "
+                                         "a one-time LUKS password in secrets/luks/%s.once. LUKS password… in the machine's menu "
+                                         "changes the password of the installed disk." % self.name)
+                else:
+                    self.warnings.append("armbian.passphrase puts the LUKS password in plain text in the fleet file")
         elif not self.cfg.get("disk"):
             if self.target != "coreos-ram":     # it touches no disk
                 self.warnings.append("no disk: set — configs render, but no install media can be built")
@@ -765,8 +781,12 @@ class Host:
         if (d.get("encrypt") or d.get("partitioning") == "crypto") and d.get("passphrase"):
             self.warnings.append("debian.passphrase is a LUKS password in the fleet file and on all install media, and nothing replaces it: "
                                  "without it kiwi-server makes a one-time LUKS password and replaces it at the first apply")
-        if d.get("reencrypt") not in (None, True, False):
-            errs.append("debian.reencrypt must be true or false")
+        for target, block in (("debian", d), ("armbian", ab)):
+            value = block.get("reencrypt") if isinstance(block, dict) else None
+            if value is not None and not isinstance(value, bool):
+                # 0 and 1 already work as switches. An unused Armbian block never stopped another system either.
+                warn = value in (0, 1) or (target == "armbian" and self.target != target)
+                (self.warnings if warn else errs).append("%s.reencrypt must be true or false" % target)
         u = c["unlock"]
         if not isinstance(u.get("rings"), list):
             errs.append("unlock.rings must be a list of Tang server names")
@@ -892,6 +912,10 @@ class Fleet:
             raise KiwiError("%s: defaults: must be a mapping" % path)
         self.defaults = deep_merge(DEFAULTS, _sections(data.get("defaults") or {}, "defaults"))
         self.defaults_raw = data.get("defaults") or {}
+        # These are read from the defaults alone. An empty value has always meant there is nothing to do.
+        for key in ("recovery", "lan"):
+            if not isinstance(self.defaults.get(key) or {}, dict):
+                raise KiwiError("defaults.%s holds its settings on lines under it (a mapping)" % key)
         hosts = data.get("hosts")
         if not isinstance(hosts, dict) or not hosts:
             raise KiwiError("%s: hosts: must be a mapping with at least one machine" % path)
@@ -907,7 +931,7 @@ class Fleet:
                 self._add_standby(primary, str(sname), sover)
         self._assign_addresses()
         # fleet-wide findings: the domain choice, the backup block, the module sources
-        self.errors, self.warnings = [], []
+        self.errors, self.warnings = [], _unknown_in(self.defaults_raw, "defaults", _WARN_BLOCKS, 0)
         from . import sources as sourcesmod
         self.module_sources, errs = sourcesmod.check(data.get("module_sources"))
         self.errors += errs
@@ -936,7 +960,16 @@ class Fleet:
             self.errors.append("backup.keep must be a positive integer")
         from . import privacy as privacymod
         self.errors += privacymod.problems(self.defaults_raw)
-        days = (self.defaults.get("recovery") or {}).get("old_data_days")
+        from . import watchdog
+        recovery = self.defaults.get("recovery") or {}
+        if not isinstance(recovery, dict):
+            raise KiwiError("defaults.recovery holds its settings on lines under it (a mapping)")
+        for kind in watchdog.DEFAULT:        # a machine's own line may replace it, so a bad default need not block an apply
+            try:
+                watchdog.policy(self, kind)
+            except KiwiError as e:
+                self.warnings.append(str(e))
+        days = recovery.get("old_data_days")
         if days is not None and (isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= 3650):
             self.errors.append("recovery.old_data_days is a number of days, 0 to 3650; 0 keeps a moved app's old data (got %r)"
                                % (days,))
@@ -948,6 +981,9 @@ class Fleet:
             mesh = ((self.defaults.get("master") or {}).get("mesh_subnet")) or ""
             errs = accessmod.lan_problems(lan, mesh)
             self.errors += errs
+            # A final newline used to pass the name check. Keep an existing group's rules in force.
+            self.warnings += ["lan.groups: the name %r ends with a line break" % n for n in lan
+                              if accessmod.NAME.match(str(n)) and not accessmod.NAME.fullmatch(str(n))]
             # the other ranges the network uses (backlog 98): a LAN group made or changed is refused in one (`access`);
             # one that was there before is said, and the network goes on as it went
             self.warnings += [] if errs else accessmod.lan_problems(lan, mesh, ranges=self.ranges_in_use())
@@ -975,6 +1011,8 @@ class Fleet:
         except ValueError:
             home = False
         h = Host(self, name, merged)
+        # A misspelling inherited from its master is already reported there.
+        h.key_warnings = _unknown_in(over, "hosts.%s.standby.%s" % (primary.name, name), _WARN_BLOCKS, 0)
         h.standby_of = primary.name
         h.standby_endpoint = addr
         raw = dict(h.role_settings_raw or {})       # its master's settings, the fleet's defaults in them
@@ -1373,7 +1411,7 @@ class Fleet:
         if not names:
             return list(self.hosts.values())
         out = []
-        for n in names:
+        for n in dict.fromkeys(names):       # two applies of the same machine would run side by side
             if n not in self.hosts:
                 import difflib
                 near = difflib.get_close_matches(n, list(self.hosts), n=1, cutoff=0.7)

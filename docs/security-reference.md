@@ -207,12 +207,24 @@ where the warning is shown, or the tick in *Add machine*). The machine then gets
 and private keys as before, and its page keeps the note.
 
 A Debian machine on site is always set up with an encrypted disk (`debian.encrypt`), as the
-master is. **Encrypted Debian disks** install with a one-time LUKS password. Type the one in
+master is. **Encrypted Debian disks** install with a one-time LUKS password unless
+you supply `debian.passphrase`. With a one-time password, type the one in
 `secrets/luks/<host>.once` at the first boot, and the first `apply` replaces
 it before anything secret reaches the machine. From then on the disk asks for the LUKS
 password in `secrets/luks/<host>.key`; losing that file locks the disk, so keep a network
-backup. A master also gets a new volume key at that apply, which takes
-some minutes (`debian.reencrypt`).
+backup. When replacing the one-time password, `apply` also asks for a new volume key
+if `debian.reencrypt` is on (the default on a master). This can take some minutes.
+
+**`apply --no-run` uploads the role script with its secrets and leaves the
+one-time LUKS password in place.** This applies to Debian and to a board
+installed from an encrypted disk image. Kiwi Server warns before the upload.
+Run `apply` without `--no-run` to replace the password.
+
+Making install media leaves the installed disk's password in use. If you
+supply `debian.passphrase`, Kiwi Server keeps the installer's password in
+`secrets/luks/<host>.install`. Apply checks that it opens the system disk
+before putting it in `<host>.key`. The previous disk's password stays in
+`<host>.before` or under `secrets/luks/removed/`.
 
 **Other encrypted disks in a machine**, like another system on a laptop's inner disk, are left alone. Kiwi Server looks only at
 the disk the machine's own system runs from. It tries no password on the others and changes nothing on them. A machine whose
@@ -264,8 +276,10 @@ offer it otherwise. Until 2.332.0 every new network with a machine on site got t
 A disk can unlock itself at boot with network unlock (NBDE, Network-bound disk encryption): Clevis binds the
 disk to one or more Tang servers, and at boot the disk unlocks when they answer. *Disk unlock* on the control
 page and in Kiwi Server shows it for every machine; a machine's own settings are in its *Settings*, *Disk unlock*
-(*At boot*: *Automatic* or *Manual*, its *Tang servers* and the *Required responses*, Clevis's threshold). The `tang` app
-on one node runs a *Tang server*, and another machine's `unlock:` block binds its disk to it:
+(*At boot*, *Tang servers* and *Required responses*, Clevis's threshold).
+For *At boot* choose *Automatic* (`at_boot: automatic`), *Planned restarts* (`at_boot: planned`)
+or *On demand* (`at_boot: on-demand`) under `unlock:`.
+The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` block binds its disk to it.
 
 ```yaml
     papaya: { node: { modules: [mesh, tang] } }                # serves the ring infra on port 7500
@@ -292,9 +306,12 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   instead).
 - `kiwi-server status` says when a machine is Waiting for unlock like this,
   which it knows by the SSH host key its initramfs shows.
-- A reinstalled machine shows a new SSH host key there: `unlock --manual` gives
-  it the one-time LUKS password of its new install media and nothing else, and
-  no Tang server is forwarded to it before its first apply.
+- A reinstalled machine shows a new Boot SSH key. On a direct connection
+  `unlock --manual` can give it the one-time password from its install media.
+  If you supplied `debian.passphrase`, check the new fingerprint and accept
+  the key first, or type the password at the console. The old disk keeps
+  its own Boot SSH key until Apply checks the new disk. No Tang server is
+  forwarded to the new installation before its first Apply.
 - **Rotate a Tang server's keys**: `kiwi-server rotate fleet.yaml ring house`
   (in Kiwi Server and on the control page: a controller's ⋮, **Lost or stolen…**,
   then **Rotate…** at the Tang server under **Tang keys**). The Tang server makes new Tang keys and keeps the old ones
@@ -666,8 +683,11 @@ kiwi-server compliance ~/kiwi/fleet.yaml --lang de --zip ~/pruefunterlagen.zip
   written at all.
 - **They leave no machine out.** A machine whose apps cannot be worked out from its
   settings stops them, with the reason, so that no document says it holds nothing.
-- **They name the known gaps:** what kiwi-server does not do yet, such as a retention time
-  for its logs, an automated restore test, or an archive that cannot be changed.
+- **Check the gaps for your network.** Compare the drafts with [how long logs are kept](#how-long-logs-are-kept).
+  The backup concept lists machines without a restore test. If you choose backups during first-run
+  setup, you get `restore_test: weekly`. Each machine restores and checks one app a week in a separate folder.
+  Without that setting the backup app uses `restore_test: "off"`. A backup alone does not give you
+  an archive that cannot be changed.
 
 ## Vulnerabilities, fixes and the SBOM
 

@@ -221,7 +221,7 @@ a device without a name. The kind of a machine is readable in every log line.
 ## Exits
 
 A master is a WireGuard server with an exit, and the exit has three modes.
-The first two exist today; the setting that names them does not yet.
+The third uses a linked network. The three names below are from the design.
 
 - **`provider`**, today's master: the VPN client (gluetun) holds a
   commercial VPN provider's WireGuard config, and the server's default route
@@ -377,14 +377,12 @@ to try again.
 
 ## Secrets
 
-Agreed in November 2026; nothing here is built yet. Today the network
-directory is plain files: literal passwords in the fleet file; the seed, the
-CA key and the WireGuard configurations in `secrets/`; each machine's
-generated files and the install media in `output/`. Full install media take
-the LUKS password and the commercial VPN provider's WireGuard key wherever
-they go, a hosting provider's media store among them. Two
-moves: get the secrets off the media and out of the fleet file, then encrypt
-what cannot be removed.
+The [secret store](../security-reference.md#the-secret-store) encrypts the network's secrets in `secrets.age`.
+With a control node, bare install media carry a key of their own. At first contact the machine agent
+uses it to get the machine's key and can then fetch its bundles. [A new machine](engine.md#a-new-machine)
+describes the checks. **Offline media carry the role's secrets.** Keep them safe.
+
+The rest of this section records the November 2026 design, including the proposed join token.
 
 **What install media carry.** Install media with a join token, an ISO or a
 script, hold only:
@@ -423,13 +421,11 @@ the key to its keyslot from the password, so it needs the password to
 create or open one, and a stored KDF output would itself open the disk.
 Replacing a keyslot also keeps the volume key: anyone who copied the LUKS
 header while the one-time LUKS password was valid can still decrypt the disk.
-For lost install media that does not matter, the header on the disk no longer
-has that slot. On a rented machine the hosting provider holds the install
-media and the disk during the
-install, so the role also runs `cryptsetup reencrypt` for a new volume key,
-a per-machine setting that defaults on for a master. It runs before the role's
-secrets reach the disk: a server snapshot from before it would still expose
-them.
+The Debian installer alone has no copy of that header. The hosting provider
+can copy it during the install, and a [board's disk image](../boards.md#the-disks-volume-key)
+already includes it. When replacing the one-time password, `apply` can also
+run `cryptsetup reencrypt` for a new volume key before the role's secrets
+reach the disk. This defaults on for a master.
 
 **The fleet file** ends up with no secrets in it, so it stays readable and
 diffable:

@@ -8,9 +8,11 @@ import sys
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import backup, cli, controlsync, front, remote, util  # noqa: E402
+from kiwiserver import backup, cli, controlsync, front, install, remote, util  # noqa: E402
 from test_kiwiserver import Base, FakeNetcup, write  # noqa: E402
 
 PARSER = cli.build_parser()
@@ -49,11 +51,12 @@ class TestTheSameWordEverywhere(unittest.TestCase):
         self.assertEqual(both, set(BOTH))
 
     def test_dry_run_wins_over_yes_before_any_handler_runs(self):
+        own_network(self)
         for name, words in BOTH.items():
             seen = []
             fn = SUBS[name].get_default("fn")
             with self.subTest(name), mock.patch.object(sys.modules[fn.__module__], fn.__name__, seen.append), \
-                    mock.patch.object(cli, "save_store", lambda args: None):
+                    mock.patch.object(cli, "save_store", lambda args, busy=None: None):
                 self.assertEqual(cli.main(words + ["--yes", "--dry-run"]), 0)
                 self.assertEqual((seen[0].yes, seen[0].dry_run), (False, True))
                 self.assertEqual(cli.main(words + ["--yes"]), 0)                # alone: as before
@@ -220,6 +223,8 @@ class TestVpsDryRun(Base):
     def built(self):
         write(os.path.join(self.tmp, "output", "x", "x.iso"), "ISO" * 100)
         write(os.path.join(self.tmp, "output", "x", "x.iso.bare"), "bare\n")
+        write(os.path.join(self.tmp, "output", "x", "x.iso.id"), "0123456789abcdef")
+        install.made(self.f.hosts["x"], os.path.join(self.tmp, "output", "x", "x.iso"))
 
     def test_no_action_changes_the_server(self):
         self.built()
@@ -230,7 +235,10 @@ class TestVpsDryRun(Base):
                 self.api.calls.clear()
                 rc, out, err = run_cli("vps", words[0], self.f.path, *words[1:], "--dry-run", "--yes", "--api", self.api.url)
                 self.assertEqual((rc, err), (0, ""))
-                self.assertIn("vps %s would be done there (%s). Nothing done" % (words[0], cli.VPS_MEANS[words[0]]), out)
+                if words[0] == "install":       # (it says the question the real one asks, with the server, the media and the disk)
+                    self.assertRegex(out, r": Install x on netcup server 7 with install media 0123456789abcdef \(debian\)\? Disk /dev/sda\. .*Nothing done")
+                else:
+                    self.assertIn("vps %s would be done there (%s). Nothing done" % (words[0], cli.VPS_MEANS[words[0]]), out)
                 self.assertEqual(self.changes(), [])
                 self.assertFalse(self.api.rescue)
         rc, out, _err = run_cli("vps", "snapshots", self.f.path, "x", "--dry-run", "--api", self.api.url)   # reads: runs

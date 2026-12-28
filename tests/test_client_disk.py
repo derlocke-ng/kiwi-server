@@ -12,7 +12,7 @@ from kiwiserver import clientagent
 
 class TestClientDisk(unittest.TestCase):
     def setUp(self):
-        self.t = tempfile.mkdtemp()
+        self.t = self.enterContext(tempfile.TemporaryDirectory())
         os.makedirs(os.path.join(self.t, "bin"))
         os.makedirs(os.path.join(self.t, "st"))
         os.makedirs(os.path.join(self.t, "by-uuid"))

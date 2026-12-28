@@ -10,10 +10,11 @@ import sys
 import tempfile
 import unittest
 
+from kiwi_test import checkout as setUpModule  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT
 
 from kiwiserver import VERSION, cli, config, facts, form, machineagent, pieces, roles as rolesmod, targets, ui, unlock, windows  # noqa: E402
 from kiwiserver.targets import coreos, debian  # noqa: E402

@@ -136,7 +136,7 @@ class TestFirstKey(StoreBase):
 class TestAgentFirstKey(unittest.TestCase):
     """The agent's script, for real, against a stand-in of curl that answers as the control node."""
     def setUp(self):
-        self.t = tempfile.mkdtemp()
+        self.t = self.enterContext(tempfile.TemporaryDirectory())
         for d in ("agent", "state", "bin", "run"):
             os.makedirs(os.path.join(self.t, d))
         self.w("agent/conf", "URL=https://control.test\nNAME=quince\n")

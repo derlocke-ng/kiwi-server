@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import test_kiwiserver  # noqa: E402,F401
 import test_master_updates  # noqa: E402
-from kiwiserver import cli, controlsync, util  # noqa: E402
+from kiwiserver import cli, controlsync, install, util  # noqa: E402
 
 DATA = os.urandom(3 * (1 << 20) + 17)
 SHA = hashlib.sha256(DATA).hexdigest()
@@ -48,8 +48,8 @@ class Node(http.server.BaseHTTPRequestHandler):
 
 class TestFetch(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        Node.breaks, Node.asked, Node.data, Node.sha = 0, [], DATA, SHA
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.multiple(Node, breaks=0, asked=[], data=DATA, sha=SHA))
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Node)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.server_close)
@@ -90,17 +90,21 @@ class TestWhoMakesThem(test_master_updates.Base):
     def ask(self, tools=False, runtime=None, joined=True, on_node=False):
         f, made = self.fleet(), []
 
-        def media(fleet_dir, fleet_name, host, folder, key=None):
-            made.append((fleet_name, host))
-            path = os.path.join(folder, host, host + ".iso")
-            os.makedirs(os.path.dirname(path))
-            util.write_text(path, "x")
-            return path, 1 << 20
+        def build(fleet_dir, fleet_name, action, hosts, key):
+            self.assertEqual(action, "build")
+            made.append((fleet_name, hosts[0]))
+            return True
+        # The download puts .bare beside the ISO only when the control node's record says so.
+        api = mock.Mock()
+        rec = dict(install.disks(f.hosts["papaya"]), sha256=SHA, id="fresh", bare=True)
+        api.call.return_value = (200, dict(state="ready", file="papaya.iso", sha256=SHA, media_id="fresh", install=rec))
+        api.fetch.side_effect = lambda path, dest, progress: util.write_bytes(dest, DATA) or len(DATA)
         args = argparse.Namespace(fleet=f.path, hosts=["papaya"], on_node=on_node, output_dir=os.path.join(self.tmp, "out"))
         with mock.patch.object(cli, "make_tc", lambda _a: mock.Mock(runtime=lambda: runtime)), \
                 mock.patch.object(cli.util, "which", lambda t: "/usr/bin/" + t if tools else None), \
                 mock.patch.object(controlsync, "remote_of", lambda d: {"url": "x"} if joined else None), \
-                mock.patch.object(controlsync, "media_api", media), mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": ""}):
+                mock.patch.object(controlsync, "run_api", build), mock.patch.object(controlsync, "api_for", return_value=(api, None)), \
+                mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": ""}):
             return cli.build_on_node(args), made
 
     def test_who(self):

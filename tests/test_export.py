@@ -3,6 +3,7 @@ person on stand-in machines (test_erase's stand-ins for the container tool and a
 scripts run for real with `sh`), the README, and the AES-256 zip itself. The zip's tests need
 pyzipper: the control image has it from this change on, and until that image is published they
 skip there; everything before the zip runs without it."""
+import contextlib
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import types
@@ -141,6 +143,52 @@ class TestPassword(unittest.TestCase):
 
 
 class TestCollect(ExportBase):
+    def test_the_accounts_app_need_not_be_on_the_first_machine(self):
+        ms, acc = self.machines()
+        with mock.patch.object(self, "machines", return_value=(ms[::-1], acc)):
+            row = next(p for p in self.collect(only=["accounts@lychee"])["parts"] if p["part"] == "accounts")
+        self.assertEqual((row["machine"], row["found"]), ("lychee", True))
+        self.assertEqual([t for t, _s in self.scripts], ["core@lychee", "core@lychee"])
+
+    def test_a_network_without_accounts_has_no_accounts_or_signup_part(self):
+        ms, _acc = self.machines()
+        with mock.patch.object(self, "machines", return_value=(ms[1:], None)):
+            got = self.collect(only=[])
+        self.assertEqual([p["key"] for p in got["parts"]], ["paperless@quince", "audit@kiwi2"])
+        self.assertEqual(self.scripts, [])
+
+    def test_only_a_known_part_can_be_asked_or_its_answer_taken(self):
+        m = self.known()[0]
+        with self.assertRaisesRegex(KiwiError, "is not exported here"):
+            exportmod.export_script("other", m, "dora")
+        with self.assertRaisesRegex(KiwiError, "is not exported here"):
+            exportmod.read_part("other", "KIWI-END", "dora", m)
+
+    def test_an_incomplete_or_unreadable_answer_is_no_proof_they_are_unknown(self):
+        m = self.known()[0]
+        for part, answer, why in (("accounts", "KIWI-LIST " + json.dumps(self.people), "did not answer"),
+                                  ("accounts", "KIWI-END", "did not answer"),
+                                  ("accounts", "KIWI-LIST [\nKIWI-END", "could not be read"),
+                                  ("signup", "", "did not answer"),
+                                  ("signup", "KIWI-REQUESTS [", "could not be read")):
+            with self.subTest(part=part, answer=answer), self.assertRaisesRegex(KiwiError, why):
+                exportmod.read_part(part, answer, "dora", m)
+
+    def test_an_empty_account_list_after_the_id_lookup_is_a_failure(self):
+        with self.assertRaisesRegex(KiwiError, "listed nobody"):
+            exportmod.read_part("accounts", "KIWI-LIST []\nKIWI-END", "dora", self.known()[0])
+
+    def test_an_unrelated_non_record_does_not_hide_the_matching_account(self):
+        answer = "KIWI-LIST %s\nKIWI-END" % json.dumps([None, self.people[0]])
+        row = exportmod.read_part("accounts", answer, "dora", self.known()[0])
+        self.assertEqual(json.loads(dict(row["files"])["account.json"])["uuid"], [DORA])
+
+    def test_no_audit_part_without_a_control_node(self):
+        ms = self.known()
+        got = exportmod.collect(ms, ms[0], "dora", only=[], audit=None, run=self.run_here)
+        self.assertNotIn("audit", [p["part"] for p in got["parts"]])
+        self.assertEqual(self.scripts, [])
+
     def test_the_parts_found_for_a_person(self):
         said = []
         got = self.collect(said=said)
@@ -298,6 +346,37 @@ class TestCollect(ExportBase):
 
 class TestWhose(ExportBase):
     """Only what has the id of the account (erase.whose): what has no id goes in when it cannot be another's."""
+    def test_when_the_ids_cannot_be_read_no_account_requests_or_log_are_taken(self):
+        ms = self.known()
+        for m in ms:
+            m.update(ids=[], ids_error="accounts did not answer")
+        keys = ["accounts@lychee", "signup@lychee", "audit@kiwi2"]
+        with mock.patch.object(self, "machines", return_value=(ms, ms[0])):
+            rows = {p["key"]: p for p in self.collect(only=keys)["parts"]}
+        for k in keys:
+            self.assertEqual(rows[k]["files"], [], k)
+            self.assertIn("accounts did not answer", rows[k]["error"] or rows[k]["left"])
+        self.assertEqual(self.scripts, [])
+
+    def test_the_export_of_all_parts_leaves_an_unconfirmed_xmpp_address_out(self):
+        self.parts["running"].append("kn-xmpp")
+        self.parts["xmpp"]["kn-xmpp"] = {"vhosts": ["jabber.lychee.kiwi"], "at": ["dora@jabber.lychee.kiwi"]}
+        self.save()
+        row = next(p for p in self.collect()["parts"] if p["part"] == "xmpp")
+        self.assertIn("may be somebody else's", row["left"])
+        self.assertEqual(row["files"], [])
+        self.assertFalse(any("get_roster" in s for _t, s in self.scripts))
+
+    def test_a_missing_log_contributes_no_lines(self):
+        os.unlink(self.audit)
+        self.assertEqual(exportmod.audit_lines(self.audit, "dora"), [])
+
+    def test_a_line_of_json_that_is_no_log_entry_is_left_out(self):
+        before = exportmod.audit_lines(self.audit, "dora")
+        with open(self.audit, "a") as fh:
+            fh.write("\nnull\n")
+        self.assertEqual(exportmod.audit_lines(self.audit, "dora"), before)
+
     def test_a_name_that_an_earlier_account_had(self):
         with open(os.path.join(self.state, "earlier.json"), "w") as fh:
             json.dump([{"until": "2026-12-01", "id": BEFORE}], fh)
@@ -418,10 +497,6 @@ class TestArchive(ExportBase):
         self.assertIn("- Audit log of the control node on kiwi2: not chosen.", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 TZ = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
 
 
@@ -454,6 +529,51 @@ class TestCloud(ExportBase):
     def part(self, room=10 << 30):
         ms = self.known()
         return exportmod.cloud_part(ms[0], "dora", self.run_cloud, lambda h, o=None: "core@" + h.name, None, room)
+
+    def test_when_the_second_answer_fails_the_details_alone_do_not_count(self):
+        user = self.run_cloud("t", "occ user:info")
+        for reply, why in ((b"KIWI-DOWN\n", "does not run there"), (b"KIWI-DAV {}\n", "did not say"),
+                           (b"KIWI-END\n", "did not say"), (b"KIWI-DAV {\nKIWI-END\n", "could not be read")):
+            with mock.patch.object(self, "run_cloud", side_effect=[user, reply]), self.assertRaisesRegex(KiwiError, why):
+                self.part()
+
+    def test_only_known_folders_with_a_size_call_for_a_tar(self):
+        user = self.run_cloud("t", "occ user:info")
+        for line in (b"KIWI-DIR other 100", b"KIWI-DIR files unknown", b"KIWI-DIR files", b"KIWI-DIR files 0"):
+            reply = b"KIWI-DAV {}\n" + line + b"\nKIWI-END\n"
+            with mock.patch.object(self, "run_cloud", side_effect=[user, reply]):
+                self.assertEqual([f for f, _ in self.part(room=1)["files"]], ["user.json"], line)
+
+    def test_the_calendar_title_stays_on_one_line(self):
+        text = exportmod.ics("Work\r\nand\nhome", []).decode()
+        self.assertIn("X-WR-CALNAME:Work and home\r\n", text)
+
+    def test_a_failed_calendar_or_data_directory_lookup_stops_the_script(self):
+        m = self.known()[0]
+        details = exportmod.cloud_script(m, DORA)
+        files = exportmod.cloud_files_script(m, DORA, ["files"])
+        self.assertIn('up "$c" || { echo KIWI-DOWN; exit 0; }', details)
+        self.assertIn('php -r ', details)
+        self.assertIn(' || exit 1\nd=$(', details)
+        for script in (details, files):
+            self.assertIn("config:system:get datadirectory) || exit 1\n", script)
+
+    def test_only_the_folders_there_under_that_users_directory_are_counted(self):
+        script = exportmod.cloud_script(self.known()[0], DORA)
+        inner = script.split(" sh -c '", 1)[1].split("' sh ", 1)[0]
+        # A files folder in the starting directory belongs to nobody we asked for.
+        os.mkdir(os.path.join(self.tmp, "files"))
+        for present in (False, True):
+            if present:
+                os.makedirs(os.path.join(self.tmp, DORA, "files"))
+            r = subprocess.run(["sh", "-c", inner, "sh", self.tmp, DORA], cwd=self.tmp, capture_output=True, text=True)
+            self.assertEqual([x.split()[1] for x in r.stdout.splitlines()], ["files"] if present else [])
+
+    def test_calendars_and_address_books_belong_to_the_same_principal(self):
+        script = exportmod.cloud_script(self.known()[0], DORA)
+        self.assertIn('$p = "principals/users/" . $uid;', script)
+        self.assertIn("getCalendarsForUser($p)", script)
+        self.assertIn("getAddressBooksForUser($p)", script)
 
     def test_its_details_calendars_contacts_and_files(self):
         got = self.part()
@@ -561,6 +681,46 @@ class TestRunInto(unittest.TestCase):
             remote.run_into("core@x", "tar", io.BytesIO(), popen=self.fake(b"", b"first\ntar: files: Cannot open\n", 2))
 
 
+class TestTarList(ExportBase):
+    """The end of both file scripts with a real tar: a stored path with a line break in it is one file, never two (28 Dec 2026)."""
+
+    def packed(self, script, inner, paths):
+        last = script.rstrip("\n").split("\n")[-1]
+        self.assertIn(inner, last)
+        kept = os.path.join(self.dir, "list")
+        with open(kept, "w") as fh:
+            fh.write("".join(p + "\n" for p in paths))
+        out = subprocess.run(["sh", "-c", 'paths=$(cat "$0")\n' + last.replace(inner, "tar"), kept], capture_output=True)
+        with tarfile.open(fileobj=io.BytesIO(out.stdout)) as t:
+            return {"/" + m.name: t.extractfile(m).read() for m in t if m.isfile()}
+
+    def test_a_line_break_in_a_path_never_names_another_file(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        theirs = os.path.join(self.dir, "bob")
+        mine = [os.path.join(self.dir, "a\n" + self.dir, "bob"), os.path.join(self.dir, "back\\nslash"), os.path.join(self.dir, "-T plain é")]
+        for path, text in [(theirs, "bob's")] + [(f, "mine") for f in mine]:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(text)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):      # the line the list in Paperless's container is written with
+            space = {}
+            exec(exportmod.PAPERLESS_PATHS[exportmod.PAPERLESS_PATHS.index("line = "):].split("\n")[0], space)
+            for f in mine:
+                space["line"](f)
+        listed = said.getvalue().splitlines()
+        self.assertEqual(len(listed), len(mine))
+        ms = self.known()
+        for script, inner in ((exportmod.immich_files_script(ms[0], TestImmich.UID), '$rt exec -i "$p-immich" tar'),
+                              (exportmod.paperless_files_script(ms[1], 3), '$rt exec -i --user paperless "$p-paperless" tar')):
+            self.assertEqual(self.packed(script, inner, listed), {f: b"mine" for f in mine})
+
+    def test_an_album_names_only_their_own_photos(self):
+        albums = dict(exportmod.IMMICH_SMALL)["albums.json"]
+        self.assertIn("join asset a on a.id = aa.\"assetId\" where aa.\"albumId\" = al.id and a.\"ownerId\" = :'uid'", albums)
+
+
 class TestImmich(ExportBase):
     """Immich's part: what its database keeps of the user, as JSON, and their originals and sidecars as one tar written
     straight into its entry."""
@@ -589,6 +749,56 @@ class TestImmich(ExportBase):
         ms = self.known()
         return exportmod.immich_part(ms[0], "dora", self.run_immich, lambda h, o=None: "core@" + h.name, None, room)
 
+    def test_the_query_also_needs_an_immich_id(self):
+        with self.assertRaisesRegex(KiwiError, "not an Immich user"):
+            exportmod._immich_psql(self.known()[0], "dora", exportmod.IMMICH_SIZE)
+
+    def test_a_database_that_stops_or_returns_half_a_record_is_said(self):
+        first = self.run_immich("t", "select 'KIWI '")
+        for reply, why in ((b"KIWI-DOWN\n", "database does not run"), (b"{", "answer about user could not be read")):
+            with mock.patch.object(self, "run_immich", side_effect=[first, reply]), self.assertRaisesRegex(KiwiError, why):
+                self.part()
+
+    def test_an_unknown_size_does_not_remove_photos_or_the_reserve(self):
+        self.size = "unknown"
+        with self.assertRaisesRegex(KiwiError, "not enough room"):
+            self.part(room=(64 << 20) - 1)
+        self.assertIn("photos.tar", dict(self.part(room=64 << 20)["files"]))
+
+    def test_each_record_query_names_its_owner_and_leaves_link_secrets_behind(self):
+        queries = dict(exportmod.IMMICH_SMALL)
+        for what, owner in (("user", "u.id"), ("albums", 'au."userId"'), ("people", 'p."ownerId"'),
+                            ("faces", 'f."ownerId"'), ("tags", 't."userId"'), ("shared-links", 'l."userId"')):
+            self.assertIn("where %s = :'uid'" % owner, queries[what + ".json"], what)
+        self.assertIn("""where x."sharedById" = :'uid' or x."sharedWithId" = :'uid'""", queries["partners.json"])
+        self.assertIn("to_jsonb(l) - 'key' - 'password'", queries["shared-links.json"])
+
+    def test_the_count_records_originals_and_sidecars_all_have_the_same_owner(self):
+        originals, sidecars = exportmod.IMMICH_PATHS.split(" union all ")
+        for sql in (exportmod.IMMICH_SIZE, exportmod.IMMICH_ASSETS, originals, sidecars):
+            self.assertIn("""where a."ownerId" = :'uid'""", sql)
+
+    def test_a_failed_database_or_partial_list_never_starts_the_photo_tar(self):
+        m = self.known()[0]
+        records = exportmod._immich_psql(m, self.UID, exportmod.IMMICH_SIZE)
+        photos = exportmod.immich_files_script(m, self.UID)
+        self.assertIn('up "$p-immich-db" || { echo KIWI-DOWN; exit 0; }', records)
+        self.assertIn('up "$p-immich-db" && up "$p-immich" || { %s; }' % exportmod.IMMICH_STOP, photos)
+        for script in (records, photos):
+            self.assertIn("-v ON_ERROR_STOP=1", script)
+        self.assertIn("SQL\n) || exit 1\nprintf", photos)
+
+    def test_the_assets_of_each_album_or_tag_are_its_own(self):
+        queries = dict(exportmod.IMMICH_SMALL)
+        self.assertIn('on au."albumId" = al.id', queries["albums.json"])
+        self.assertIn('where aa."albumId" = al.id', queries["albums.json"])
+        self.assertIn('where ta."tagId" = t.id', queries["tags.json"])
+
+    def test_the_size_exif_and_sidecars_are_of_the_selected_asset(self):
+        for sql in (exportmod.IMMICH_SIZE, exportmod.IMMICH_ASSETS):
+            self.assertIn('on e."assetId" = a.id', sql)
+        self.assertIn('on a.id = f."assetId"', exportmod.IMMICH_PATHS)
+
     def test_its_records_and_its_photos(self):
         got = self.part()
         self.assertEqual([f for f, _d in got["files"]], ["user.json", "albums.json", "people.json", "faces.json", "tags.json",
@@ -608,7 +818,7 @@ class TestImmich(ExportBase):
         self.assertIn('exit 1; }', streamed[0].splitlines()[4])                  # a database that is down fails the stream
         self.assertIn("paths=$(", streamed[1])                                   # the list first, its end checked
         self.assertIn(") || exit 1\n", streamed[1])
-        self.assertIn('tar -cf - --ignore-failed-read --verbatim-files-from -T -', streamed[1])
+        self.assertIn('tar -cf - --ignore-failed-read --null -T -', streamed[1])
         self.assertIn("f.type = 'sidecar'", streamed[1])
 
     def test_no_user_two_users_no_room_not_running(self):
@@ -653,6 +863,28 @@ class TestPaperless(ExportBase):
         ms = self.known()
         return exportmod.paperless_part(ms[1], "dora", self.run_paperless, lambda h, o=None: "core@" + h.name, None, room)
 
+    def test_a_query_also_needs_the_number_of_the_paperless_user(self):
+        with self.assertRaisesRegex(KiwiError, "not a Paperless user"):
+            exportmod._paperless(self.known()[1], "dora", exportmod.PAPERLESS_USER)
+
+    def test_paperless_can_stop_between_the_lookup_and_the_count(self):
+        self.said = "KIWI-DOWN\n%s\n"
+        with self.assertRaisesRegex(KiwiError, "does not run there"):
+            self.part()
+
+    def test_the_count_records_and_paths_are_for_that_paperless_user_only(self):
+        for code in (exportmod.PAPERLESS_USER, exportmod.PAPERLESS_DOCS, exportmod.PAPERLESS_PATHS):
+            self.assertIn("u = User.objects.get(id=int(os.environ['KIWI_UID']))", code)
+            self.assertIn(".filter(owner=u)", code)
+
+    def test_a_stopped_service_or_a_partial_list_never_starts_the_document_tar(self):
+        m = self.known()[1]
+        records = exportmod._paperless(m, 3, exportmod.PAPERLESS_USER)
+        files = exportmod.paperless_files_script(m, 3)
+        self.assertIn('up "$p-paperless" || { echo KIWI-DOWN; exit 0; }', records)
+        self.assertIn('up "$p-paperless" || { %s; }' % exportmod.PAPERLESS_STOP, files)
+        self.assertIn(") || exit 1\nprintf", files)
+
     def test_its_records_and_its_documents(self):
         got = self.part()
         self.assertEqual([f for f, _d in got["files"]], ["user.json", "documents.jsonl", "documents.tar"])
@@ -669,7 +901,7 @@ class TestPaperless(ExportBase):
         self.assertIn('exit 1; }', streamed[0].splitlines()[4])                 # not running: the stream fails
         self.assertIn("paths=$(", streamed[1])
         self.assertIn(") || exit 1\n", streamed[1])
-        self.assertIn("tar -cf - --ignore-failed-read --verbatim-files-from -T -", streamed[1])
+        self.assertIn("tar -cf - --ignore-failed-read --null -T -", streamed[1])
 
     def test_none_several_no_room_not_running_and_strange_ids(self):
         self.found = []
@@ -712,6 +944,35 @@ class TestForgejo(ExportBase):
     def part(self, room=10 << 30):
         ms = self.known()
         return exportmod.forgejo_part(ms[0], "dora", self.run_git, lambda h, o=None: "core@" + h.name, None, room)
+
+    def test_no_repositories_are_taken_on_a_partial_size_report(self):
+        for self.sizes in ("KIWI-DIR dora 200\n", "KIWI-DOWN\nKIWI-END\n"):
+            with self.assertRaisesRegex(KiwiError, "did not say what it keeps"):
+                self.part()
+
+    def test_only_a_complete_size_counts_towards_the_repositories(self):
+        self.sizes = "KIWI-DIR dora unknown\nKIWI-DIR acme\nKIWI-END\n"
+        self.assertEqual([f for f, _ in self.part(room=1)["files"]], ["user.json"])
+
+    def test_only_existing_owners_under_the_configured_root_are_counted(self):
+        ini, root = os.path.join(self.tmp, "app.ini"), os.path.join(self.tmp, "repos")
+        with open(ini, "w") as fh:
+            fh.write("[repository]\nROOT = %s\n" % root)
+        cmd = ["sh", "-c", exportmod.FORGEJO_ROOT + 'echo "$@"', "kiwi", "Dora", "Acme"]
+        env = dict(os.environ, GITEA_APP_INI=ini)
+        self.assertNotEqual(subprocess.run(cmd, env=env, cwd=self.tmp, capture_output=True).returncode, 0)
+        os.makedirs(os.path.join(root, "dora"))
+        r = subprocess.run(cmd, env=env, cwd=self.tmp, capture_output=True, text=True, check=True)
+        self.assertEqual(r.stdout, "dora\n")
+
+    def test_a_stopped_forgejo_or_a_failed_size_query_is_not_an_empty_repository(self):
+        m = self.known()[0]
+        sizes = exportmod.forgejo_size_script(m, "dora", [])
+        files = exportmod.forgejo_files_script(m, "dora", [])
+        self.assertIn('up "$p-git" || { echo KIWI-DOWN; exit 0; }', sizes)
+        self.assertIn("kiwi dora || exit 1\necho KIWI-END", sizes)
+        self.assertIn('up "$p-git" || { echo "Forgejo does not run there" >&2; exit 1; }', files)
+        self.assertIn('[ $# -gt 0 ] || exit 0; tar -cf - "$@"', files)
 
     def test_their_details_and_repositories(self):
         got = self.part()
@@ -769,6 +1030,21 @@ class TestXmpp(ExportBase):
         ms, _acc = self.machines()
         return exportmod.xmpp_part(ms[0], "dora", self.run_xmpp, lambda h, o=None: "core@" + h.name, None, chosen)
 
+    def test_a_cut_off_answer_from_discovery_or_the_service_is_a_failure(self):
+        for replies, why in (([b"KIWI-AT kn-xmpp jabber.lychee.kiwi\n"], "did not answer"),
+                             ([self.find.encode(), b"KIWI-ROSTER\n"], "did not say what it keeps")):
+            with mock.patch.object(self, "run_xmpp", side_effect=replies), self.assertRaisesRegex(KiwiError, why):
+                self.part()
+
+    def test_a_failed_roster_query_stops_before_the_end_marker(self):
+        self.part()
+        self.assertIn('get_roster "$u" "$vh" || exit 1; echo KIWI-END-ROSTER', self.asked[1])
+
+    def test_an_incomplete_service_line_names_no_address(self):
+        self.find = "KIWI-STOPPED \nKIWI-AT kn-xmpp\nKIWI-END\n"
+        self.assertEqual(self.part(), {"found": False, "files": [], "what": ""})
+        self.assertEqual(len(self.asked), 1)
+
     def test_each_address_with_its_contacts_vcard_rooms_and_status(self):
         got = self.part()
         self.assertEqual(got["what"], "2 addresses, 2 contacts")
@@ -801,3 +1077,7 @@ class TestXmpp(ExportBase):
             self.find = line + "\nKIWI-END\n"
             with self.assertRaisesRegex(KiwiError, "not an XMPP service of this network"):
                 self.part()
+
+
+if __name__ == "__main__":
+    unittest.main()

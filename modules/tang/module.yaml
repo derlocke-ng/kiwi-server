@@ -23,7 +23,7 @@ firewall:
   scope: vpn-client
   rules:
     # the mesh reaches the rings too, for a master's relay: on to the host's published ports
-    - "{% if node_type != 'master' %}-t nat -A PREROUTING -d ${VPN_IP} -p tcp -m multiport --dports {{ rings.values() | join(',') }} -j DNAT --to-destination {{ docker_gateway }}{% endif %}"
+    - "{% if node_type != 'master' and rings %}-t nat -A PREROUTING -d ${VPN_IP} -p tcp -m multiport --dports {{ rings.values() | join(',') }} -j DNAT --to-destination {{ docker_gateway }}{% endif %}"
 
 templates:
   compose: docker-compose.yml.j2

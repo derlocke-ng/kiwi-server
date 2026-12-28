@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -697,7 +698,7 @@ class TestAPersonsReboot(unittest.TestCase):
     def test_a_machine_with_it_on_is_not_held_back(self):
         """Its disk opens only when someone unlocks it, says the fleet file; with Self-unlock on it does so itself."""
         h = types.SimpleNamespace(name="x", target="debian", cfg={"unlock": {"rings": [], "threshold": 1}, "debian": {"encrypt": True}})
-        self.assertEqual(careful.kept_from_restart(h, "t", run=lambda t, s: b"self-unlock\n"), "")
+        self.assertEqual(careful.kept_from_restart(h, "t", run=lambda t, s: b"asked\n" if "echo asked" in s else b"self-unlock\n"), "")
         self.assertEqual(careful.kept_from_restart(h, "t", run=lambda t, s: b""), careful.PERSON)
         self.assertEqual(careful.kept_from_restart(h), careful.PERSON)
 
@@ -770,11 +771,12 @@ class TestItsButtons(unittest.TestCase):
         self.assertIn("Not safe if the machine is stolen", row["info"])
         self.assertEqual((once["title"], once["switch"]["on"], once["switch"]["do"]), ("Self-unlock once", False, "run:self-unlock-on:quince"))
         self.assertIn(selfunlock.THEFT, once["switch"]["ask"][1])
-        self.assertEqual((for_updates["title"], for_updates["value"]), ("Self-unlock for updates", "Off"))
-        self.assertIn("Disk%20unlock", for_updates["go"])
+        self.assertEqual((for_updates["title"], for_updates["switch"]["on"]), ("Self-unlock for updates", False))
+        self.assertEqual(for_updates["switch"]["do"], "unlock-set:self:updates:quince")
+        self.assertIn(selfunlock.THEFT, for_updates["switch"]["ask"][1])
         row, (once, for_updates) = self.two(updates=True, self_unlock={"until": 1800000000, "why": "restart"})
         self.assertRegex(row["sub"], r"^On for the next reboot, until .*\d\d:\d\d$")
-        self.assertEqual((once["switch"]["on"], once["switch"]["do"], "ask" in once["switch"], for_updates["value"]), (True, "run:self-unlock-off:quince", False, "On"))
+        self.assertEqual((once["switch"]["on"], once["switch"]["do"], "ask" in once["switch"], for_updates["switch"]["on"]), (True, "run:self-unlock-off:quince", False, True))
         self.assertIn("On for its update", self.two(self_unlock={"until": 1800000000, "why": "update"})[0]["sub"])
         stuck, (once, _u) = self.two(self_unlock={"stuck": True})
         self.assertEqual((once["switch"]["on"], stuck["sub"]), (True, "Still on: its key slot was not removed"))
@@ -785,7 +787,7 @@ class TestItsButtons(unittest.TestCase):
 
     def test_after_new_secure_boot_keys_it_says_why_and_can_still_be_turned_off(self):
         row, (for_updates,) = self.two(updates=True, firmware_waits=True)
-        self.assertEqual((row["sub"], row.get("switch"), for_updates["value"]), (selfunlock.WHY_NOT["firmware"].rstrip("."), None, "On"))
+        self.assertEqual((row["sub"], row.get("switch"), for_updates["switch"]["do"]), (selfunlock.WHY_NOT["firmware"].rstrip("."), None, "unlock-set:self:off:quince"))
         for was in ({"until": 1800000000, "why": "restart"}, {"stuck": True}):
             self.assertEqual(self.two(firmware_waits=True, self_unlock=was)[1][0]["switch"]["do"], "run:self-unlock-off:quince")
 
@@ -860,7 +862,9 @@ class TestTheControlNode(StoreBase):
         self.assertEqual(len(self.jobs), 3)
 
     def test_one_job_at_a_time_turns_it_on(self):
-        with mock.patch.object(self.c, "_run", lambda *a: None):        # (it stays waiting)
+        stay = threading.Event()
+        self.addCleanup(stay.set)
+        with mock.patch.object(self.c, "_run", lambda *a, **kw: stay.wait(60)):     # (it stays waiting)
             first = self.c.start("self-unlock-on", ["damson"], user="admin")
             with self.assertRaisesRegex(KiwiError, "damson: Self-unlock is being turned on already"):
                 self.c.start("self-unlock-on", ["damson"], user="control", at="update:" + QUESTION)
@@ -870,6 +874,10 @@ class TestTheControlNode(StoreBase):
             self.c.start("self-unlock-off", ["damson"], user="admin")   # and Off is not held up
             self.c._write(dict(self.c.job(first), state="done"))
             self.c.start("self-unlock-on", ["damson"], user="admin")
+            stay.set()
+            until = time.monotonic() + 20
+            while any(j["state"] in ("waiting", "running") for j in self.c.jobs()) and time.monotonic() < until:
+                time.sleep(0.05)
 
     def test_the_end_of_its_hours_is_in_the_audit_log(self):
         t = int(time.time())

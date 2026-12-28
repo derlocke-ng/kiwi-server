@@ -1,13 +1,18 @@
 """The runbook (docs/design/runbook.md): what happens in which case, as the admins wrote it
 beforehand in the fleet file. Fixed lists of cases and actions, no rule language; the first line
-that fits a machine (and a part) wins; a case no line covers is told, and nothing is done.
+that fits a machine (and a part) wins; a case no line covers is told, and nothing is done, but for the
+two that `acting` names (a certificate is renewed, `recovery:` is what is left for a machine that is gone).
 
     defaults:
       runbook:
         - { case: part-down, for: "role:node", do: restart, after: 2, tries: 3 }
         - { case: machine-gone, for: sorbet, do: restart, after: 15 }
 
-Step 1 of the design: the table, checked, and its sentences per machine. Nothing acts by it yet."""
+The machine acts on its own cases (ON_MACHINE), the control node on machine-gone (watchdog.py), backup-overdue
+and certificate-due (Control.backups_due, certificates_due). Nothing acts on cut-off yet: `stop` is taken, and
+its words say that the apps keep running."""
+import math
+
 from . import unitsh
 from .util import KiwiError
 
@@ -20,12 +25,21 @@ CASES = {
     "cut-off": ("machine", ("keep-running", "stop", "tell"), "it is cut off from the network"),
     "machine-gone": ("control", ("restart", "tell"), "it is unreachable"),
     "backup-overdue": ("control", ("backup-now", "tell"), "its backup is overdue"),
-    "certificate-due": ("control", ("apply", "tell"), "a certificate runs out"),
+    "certificate-due": ("control", ("apply", "tell"), "a certificate from the network's CA runs out"),
 }
+BACKUP_LATE = 36 * 60       # minutes: a backup older than this is overdue, unless its line's `after` says
+BACKUP_CHECK = 6 * 60       # minutes between two checks for one (Control.loop)
+BACKUP_AGAIN = 7 * 24 * 60  # minutes after which its `tries` start again: a spent count holds no backup off for good
+NO_CONTROL = "no control node"
+# what an action reads of its line, besides case, for and do (a restart of a machine that is gone: three a day, watchdog.A_DAY)
+USES = {("part-down", "restart"): ("after", "tries"), ("disk-full", "prune-images"): ("at",),
+        ("update-failed", "roll-back"): ("after", "tries"), ("machine-gone", "restart"): ("after", "standby"),
+        ("machine-gone", "tell"): ("after", "standby"),
+        ("backup-overdue", "backup-now"): ("after", "tries")}
 KEYS = ("case", "for", "do", "after", "tries", "at")
-DOING = {"restart": "restarted", "tell": "you are told", "prune-images": "old images of its apps are removed",
+DOING = {"none": "nothing is done", "restart": "restarted", "tell": "you are told", "prune-images": "old images of its apps are removed",
          "roll-back": "it goes back to the OS image before when an app that ran does not run any more",
-         "keep-running": "it keeps running", "stop": "its apps with a permission stop",
+         "keep-running": "it keeps running", "stop": "it keeps running, stopping its apps is not built yet",
          "backup-now": "a backup starts", "apply": "it is applied"}
 
 
@@ -43,7 +57,7 @@ def lines(cfg, where="runbook"):
         if bad:
             raise KiwiError("%s: unknown key %s (%s)" % (at, ", ".join(map(str, bad)), ", ".join(KEYS)))
         case = line.get("case")
-        if case not in CASES:
+        if not isinstance(case, str) or case not in CASES:
             raise KiwiError("%s: case is one of %s" % (at, ", ".join(CASES)))
         do = line.get("do")
         if do not in CASES[case][1]:
@@ -89,20 +103,108 @@ def for_machine(host):
     return found
 
 
+def overdue_after(line):
+    """The minutes after which a backup counts as overdue for this line: its `after`, 36 hours without one, and never under
+    6 hours, the usual time between checks."""
+    return max(BACKUP_CHECK, line.get("after", BACKUP_LATE))
+
+
+def acting(host, roles):
+    """for_machine, as it is acted on: what the control node does without a line stands there too, and where a line's action
+    cannot be done, its row says what happens instead and `why`, so a machine's page says what happens. certificate-due: an apply renews it, unless a line says
+    tell. machine-gone: watchdog.policy (`recovery:` in the defaults, and what a line leaves out of it), a restart only
+    where the control node can do one (watchdog.rebootable). backup-overdue: its minutes, on a machine with the backup
+    app. Without a control node, its three cases are nobody's, and nobody is told of any (do: none). What a line sets and its action does not read (USES) is left out."""
+    from . import machineagent, watchdog
+    found = for_machine(host)
+    if not machineagent.control_host(host.fleet):
+        for case, line in found.items():
+            if CASES[case][0] == "control" or not line or line["do"] == "tell":
+                found[case] = {"case": case, "for": "all", "do": "none", "why": NO_CONTROL}
+    else:
+        kind = watchdog.kind(host, roles)
+        try:
+            after, do = watchdog.policy(host.fleet, kind, host)
+            why = "" if do == "tell" or watchdog.rebootable(host) else \
+                "no login at its hosting provider" if watchdog.at_provider(host) else "no suitable hosting provider"
+        except KiwiError:       # `recovery:` cannot be read (the check of the fleet file says so): nothing is done by it
+            after, do, why = 0, None, "its recovery setting cannot be read"
+        # Even with tell the control node looks into the outage after this delay. Notifications have their own delay.
+        gone = found["machine-gone"] or {"case": "machine-gone", "for": "all"}
+        gone = dict(gone, do="tell" if why or do == "tell" else "restart", after=math.ceil(after))   # reinstall only reboots
+        if why:
+            gone["why"] = why
+        if after and kind == "master" and any(s.standby_endpoint for s in host.fleet.standbys(host.name)):
+            gone["standby"] = True
+        found["machine-gone"] = gone
+        if found["certificate-due"] is None:
+            found["certificate-due"] = {"case": "certificate-due", "for": "all", "do": "apply"}
+        late = found["backup-overdue"]
+        if late and "backup" not in (host.modules or []):
+            found["backup-overdue"] = dict(late, do="none", why="no backup app")
+        elif late and late["do"] == "backup-now":
+            found["backup-overdue"] = dict(late, after=overdue_after(late))
+    for case, line in found.items():
+        if line:
+            if line.get("tries") == 0 and "tries" in USES.get((case, line["do"]), ()):      # not one try: left to a person at once
+                line = dict(line, do="tell") if machineagent.control_host(host.fleet) else dict(line, do="none", why=NO_CONTROL)
+            found[case] = {k: v for k, v in line.items() if k in ("case", "for", "do", "why") + USES.get((case, line["do"]), ())}
+    return found
+
+
 # the cases as rows: a title, and what is done under it
 TITLES = {"part-down": "App down", "disk-full": "Disk fills up", "update-failed": "Update fails", "cut-off": "Cut off",
           "machine-gone": "Unreachable", "backup-overdue": "Backup overdue", "certificate-due": "Certificate expires"}
-ACTS = {"restart": "Restart", "tell": "You are told", "prune-images": "Old images removed", "roll-back": "Back to the OS image before",
-        "keep-running": "Keeps running", "stop": "Apps with a permission stop", "backup-now": "Back up", "apply": "Apply"}
+ACTS = {"none": "Nothing is done", "restart": "Restart", "tell": "You are told", "prune-images": "Old images removed", "roll-back": "Back to the OS image before",
+        "keep-running": "Keeps running", "stop": "Keeps running (stop is not built yet)", "backup-now": "Back up", "apply": "Apply"}
+
+
+def _after(line, long=False):
+    """Its minutes in words, or "" where none count: " after 15 min", " after 36 h"."""
+    n = line.get("after")
+    if not n:
+        return ""
+    n, unit = (n // 60, ("h", "hour")) if n >= 120 and n % 60 == 0 else (n, ("min", "minute"))
+    return " after %d %s" % (n, unit[1] + ("" if n == 1 else "s") if long else unit[0])
+
+
+def _gone(line, long=False):
+    if line["do"] == "restart":
+        said = "the control node tries to reboot it" if long else "Try to reboot"
+    else:
+        said = "the control node checks and reports what it finds" if long else "Check and report"
+    said += _after(line, long)
+    if line.get("why"):
+        said += " (%s)" % line["why"]
+    elif line["do"] == "tell":
+        said += ", no reboot"
+    if line.get("standby"):
+        said += ". Devices may use the standby master"
+    return said
 
 
 def words(case, line):
     """(title, line) of a case for a machine's page."""
     if line is None:
         return TITLES[case], "You are told, nothing is done"
-    said = ACTS[line["do"]] + (" after %d min" % line["after"] if line.get("after") else "") + \
+    title = TITLES[case]
+    if case == "machine-gone" and line.get("after"):
+        return title, _gone(line)
+    if case == "part-down" and line.get("for", "").startswith("part:"):
+        title = "%s down" % line["for"][5:]
+    said = ACTS[line["do"]] + _after(line) + \
         (" at %d %%" % line["at"] if line.get("at") is not None else "")
-    return TITLES[case], said + (", %d× at most" % line["tries"] if line.get("tries") and line["do"] != "tell" else "")
+    if case == "certificate-due":
+        said += " (network's CA only)"
+    if line["do"] == "roll-back":
+        said += " unless you must type the LUKS password"
+    if line["do"] == "backup-now" and line.get("tries") is None:
+        said += ", at each check until one works"
+    if line.get("why"):
+        said = ("Nobody is told: %s" if line["why"] == NO_CONTROL else said + " (%s)") % line["why"]
+    if line.get("tries") and line["do"] != "tell":
+        said += ", %d× at most%s" % (line["tries"], " in a week" if line["do"] == "backup-now" else "")
+    return title, said
 
 
 def sentence(case, line):
@@ -110,14 +212,25 @@ def sentence(case, line):
     what = CASES[case][2]
     if line is None:
         return "When %s: you are told; nothing is done." % what
+    if case == "machine-gone" and line.get("after"):
+        return "When %s: %s." % (what, _gone(line, long=True))
+    if case == "part-down" and line.get("for", "").startswith("part:"):
+        what = "%s is down" % line["for"][5:]
     do = DOING[line["do"]]
-    parts = [do]
-    if line.get("after"):
-        parts[0] = "%s after %d minute%s" % (do, line["after"], "" if line["after"] == 1 else "s")
+    parts = [do + _after(line, long=True)]
     if line.get("at") is not None:
         parts[0] += " at %d %%" % line["at"]
-    if line.get("tries") and line["do"] != "tell":
-        parts.append("at most %d time%s, then you are told" % (line["tries"], "" if line["tries"] == 1 else "s"))
+    if line["do"] == "backup-now" and line.get("tries") is None:
+        parts.append("and again at each check until one works")
+    if line["do"] == "roll-back":
+        parts.append("only if nobody needs to type the LUKS password")
+    if line.get("why"):
+        parts = ["nobody is told, there is %s" % NO_CONTROL if line["why"] == NO_CONTROL else "%s (%s)" % (do, line["why"])]
+    if line.get("tries") and line["do"] == "backup-now":        # (who is told, and when: facts.py, backup-old and backup-none)
+        parts.append("at most %d time%s in a week" % (line["tries"], "" if line["tries"] == 1 else "s"))
+    elif line.get("tries") and line["do"] != "tell":
+        parts.append("at most %d time%s %s, then left to a person" % (line["tries"], "" if line["tries"] == 1 else "s",
+                                                                      "a day" if case == "part-down" else "per OS image"))
     return "When %s: %s." % (what, ", ".join(parts))
 
 

@@ -255,6 +255,12 @@ ks_ensure_podman() {
     if [[ $KS_OS == debian ]] && ! ls /usr/libexec/podman/catatonit /usr/bin/catatonit >/dev/null 2>&1; then
         ks_apt catatonit
     fi
+    # the containers' DNS (a Recommends on Debian, not a Depends): a machine that had podman from before may lack it, and
+    # without it no container finds a name: a fresh Pi-hole loads no list and restarts for ever (two boards, 27 Dec 2026)
+    if ! ks_container_dns; then
+        if [[ $KS_OS == debian ]]; then (ks_apt aardvark-dns) || true; fi
+        ks_container_dns || ks_warn "containers have no DNS on this machine: podman's aardvark-dns is missing. Install the package aardvark-dns, then apply again"
+    fi
     # netavark sets up the networks with nft; a minimal Debian (a cloud image, Armbian minimal) lacks it
     if [[ $KS_OS == debian ]] && ! command -v nft >/dev/null 2>&1; then
         ks_apt nftables
@@ -269,9 +275,62 @@ ks_ensure_podman() {
     if [[ -n $pv ]] && [[ $(printf '%s\n4.4\n' "$pv" | sort -V | head -1) != 4.4 ]]; then
         ks_die "podman $pv is too old for quadlets (4.4 or newer) — Debian trixie, or runtime: docker in the role block"
     fi
+    ks_podman_storage
     # the API socket: what Portainer (and anything else that speaks docker) talks to
     ks_enable --now podman.socket 2>/dev/null || true
     install -d -m 0755 /etc/containers/systemd
+}
+KS_PODMAN_HELPERS=(/usr/local/libexec/podman /usr/local/lib/podman /usr/libexec/podman /usr/lib/podman)      # (where podman looks)
+ks_container_dns() {
+    local d
+    for d in "${KS_PODMAN_HELPERS[@]}"; do [[ ! -x $d/aardvark-dns ]] || return 0; done
+    return 1
+}
+# Can podman write where its settings put the images? A machine that had podman from before may have a storage.conf of its
+# own that points at a disk no longer there. Every pull then failed three times, and the apply blamed the registry (two
+# boards, 27 Dec 2026). Said once, before the first pull, with the file and the place. The apply ends here only when podman
+# itself names that place and does nothing else either (`podman ps`, three times): all else is said, and the apply goes on
+KS_CONTAINERS_DIR=${KS_CONTAINERS_DIR:-/etc/containers}
+ks_toml_text() { # KEY FILE: "=VALUE" of the last line that sets it to a text, "=" for an empty one; nothing when none does
+    sed -n -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\\([^\"]*\\)\".*/=\\1/p" \
+        -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*'\\([^']*\\)'.*/=\\1/p" "$2" | tail -n 1
+}
+ks_names_place() { # TEXT PLACE: does TEXT name PLACE, something in it, or a folder above it (that one itself, not another in it)?
+    local said=" $1 " up=$2 no='[!A-Za-z0-9._/-]'
+    [[ $up == /?* ]] || return 1
+    # shellcheck disable=SC2053      # (a pattern on purpose)
+    [[ $said != *$no"$up"/* ]] || return 0
+    while [[ $up == /?* ]]; do
+        # shellcheck disable=SC2053
+        [[ $said != *$no"$up"$no* ]] || return 0
+        up=${up%/*}
+    done
+    return 1
+}
+ks_podman_storage() {
+    local said at='' f n v tmp='' file=$KS_CONTAINERS_DIR/storage.conf
+    if ! said=$(podman info 2>&1 >/dev/null); then
+        said=$(awk '/^Error: / { e = $0 } NF { l = $0 } END { print (e != "" ? e : l) }' <<<"$said"); said=${said#Error: }
+        if [[ -f $file ]]; then at=$(ks_toml_text graphroot "$file"); at=${at#=}; fi
+        if ks_names_place "$said" "$at"; then
+            for n in 1 2 3; do
+                if podman ps -q >/dev/null 2>&1; then n=0; break; fi
+                sleep 2
+            done
+            (( ! n )) || ks_die "podman cannot use its container storage: $file puts it at $at ($said). Correct graphroot in that file or move the file away, then apply again"
+        fi
+        ks_warn "podman info does not work on this machine: ${said:-it does not say why}"
+    fi
+    # where a pull unpacks: the last file that says it counts, as podman reads them; an empty one is podman's own place
+    for f in "$KS_CONTAINERS_DIR/containers.conf" "$KS_CONTAINERS_DIR"/containers.conf.d/*.conf; do
+        [[ -f $f ]] || continue
+        v=$(ks_toml_text image_copy_tmp_dir "$f")
+        if [[ -n $v ]]; then tmp=${v#=} file=$f; fi
+    done
+    [[ $tmp == /* ]] || return 0                # (not set, or "storage": beside the images)
+    # (said only: an apply that pulls nothing needs it not. With a limit: a network disk that is away answers never)
+    timeout -k 1 "${KS_TMP_LOOK:-10}" sh -c 'f=$(mktemp -p "$1") && rm -f "$f"' sh "$tmp" >/dev/null 2>&1 \
+        || ks_warn "podman cannot unpack new images: $file puts them at $tmp (image_copy_tmp_dir), which cannot be written. Correct it in that file or move the file away, then apply again"
 }
 # What the stack's apps need of the system itself. The mesh app is the kernel's WireGuard: without `wg` it has no direct
 # connections and moves to no standby master. Debian brings the kernel's half only; every CoreOS and uCore image has both
@@ -468,8 +527,110 @@ ks_fw_list() { # sources|ports ZONE runtime|permanent   — one per line: 10.9.0
     local perm=(); [[ $where == permanent ]] && perm=(--permanent)
     { firewall-cmd "${perm[@]}" --zone="$zone" --list-"$what" 2>/dev/null || true; } | tr ' ' '\n' | { grep . || true; }
 }
+ks_firewall_ports() { # ufw|firewalld PORT...: numbers, one per line
+    local LC_ALL=C firewall=$1 entry p service first last proto sep=-; shift
+    [[ $firewall != ufw ]] || sep=:
+    for entry in "$@"; do
+        p=$entry
+        if [[ $p =~ ^[[:alpha:]][[:alnum:]_+.-]*(/(tcp|udp))?$ ]] && service=$(LC_ALL=C getent services "$p" 2>/dev/null); then
+            read -r _ service _ <<<"$service"
+            # A name for both protocols (domain, for example) is a bare number in ufw.
+            if [[ $p != */* ]] && LC_ALL=C getent services "$p/tcp" "$p/udp" >/dev/null 2>&1; then service=${service%/*}; fi
+            p=$service
+        fi
+        if [[ $p =~ ^([0-9]{1,5})([-:]([0-9]{1,5}))?(/(tcp|udp))?$ ]]; then
+            first=$((10#${BASH_REMATCH[1]})) last=$((10#${BASH_REMATCH[3]:-0})) proto=${BASH_REMATCH[4]}
+            if (( first && first <= 65535 )) && [[ -z ${BASH_REMATCH[2]} || ( last -gt first && last -le 65535 ) ]]; then
+                p=$first
+                if (( last )); then p+="$sep$last"; fi
+                # firewalld always needs a protocol, ufw only for a range.
+                if [[ -z $proto && ( $firewall == firewalld || $last != 0 ) ]]; then
+                    printf '%s\n' "$p/tcp" "$p/udp"
+                else
+                    echo "$p$proto"
+                fi
+                continue
+            fi
+        fi
+        ks_warn "KS_STACK_PORTS: leaving out unknown or invalid port '$entry'"
+    done
+}
+ks_ufw_ports() {
+    local file=$KS_STATE_DIR/ufw-id tag ports=()
+    mapfile -t ports < <(ks_firewall_ports ufw "$@")
+    if [[ ! -s $file ]]; then
+        (( ${#ports[@]} )) || return 0
+        mkdir -p "$KS_STATE_DIR"
+        cat /proc/sys/kernel/random/uuid > "$file.tmp"
+        ks_replace "$file.tmp" "$file"
+    fi
+    read -r tag < "$file" || return 1
+    # Use ufw's own reader under its lock. It gives both families and the ports behind profiles.
+    # A separate "ufw allow" after looking could replace a deny that arrived in between.
+    LC_ALL=C /usr/bin/python3 -I - "kiwi-stack $tag" "${ports[@]}" <<'KIWI_UFW'
+import gettext
+import sys
+from ufw.common import UFWRule
+from ufw.frontend import UFWFrontend
+from ufw.util import create_lock, hex_encode
+
+gettext.install("ufw")
+sys.argv[0] = sys.executable  # ufw checks the caller's file permissions. The script here comes from stdin.
+tag = hex_encode(sys.argv[1])
+lock = create_lock()
+ufw = UFWFrontend(False)
+
+def allow(port, proto):
+    return UFWRule("allow", proto, port, comment=tag)
+
+def spans(ports):
+    for part in ports.split(","):
+        if part != "any":
+            ends = part.split(":")
+            yield int(ends[0]), int(ends[-1])
+
+ours = {}
+other = []
+families = {False, True} if ufw.backend.use_ipv6() else {False}
+for rule in ufw.backend.get_rules():
+    if rule.direction != "in" or rule.forward:
+        continue            # what goes out or through says nothing about a port of this machine
+    key = rule.dport, rule.protocol
+    if rule.comment == tag and rule.dport != "any" and "," not in rule.dport:
+        plain = allow(*key)
+        plain.set_v6(rule.v6)
+        if plain.match(rule) == 0:
+            ours.setdefault(key, set()).add(rule.v6)
+            continue
+    other.extend((lo, hi, rule.protocol) for lo, hi in spans(rule.dport))
+
+wanted = set()
+for p in sys.argv[2:]:
+    port, _, proto = p.partition("/")
+    key = port, proto or "any"
+    if key in wanted:
+        continue
+    wanted.add(key)
+    start, end = next(spans(port))
+    if any(start <= hi and end >= lo and (not proto or protocol in ("any", proto))
+           for lo, hi, protocol in other):
+        print(":: ufw already has your own rule for %s, leaving that port to you" % p)
+    elif ours.get(key, set()) != families:      # (IPv6 turned on in ufw later: only that half is missing)
+        ufw.set_rule(allow(*key), "both")
+
+for key in ours:
+    if key not in wanted:
+        # Debian ufw matches a nonempty comment on delete, separately for each family.
+        rule = allow(*key)
+        rule.remove = True
+        ufw.set_rule(rule, "both")
+KIWI_UFW
+}
 ks_firewall_open() { # PORT/PROTO...
     if systemctl is-active -q firewalld 2>/dev/null; then
+        local ports=()
+        mapfile -t ports < <(ks_firewall_ports firewalld "$@")
+        (( ${#ports[@]} )) || return 0
         # Each port into the permanent and the running configuration, and no reload: a reload
         # throws away what only the running one holds, and that was the stack network netavark
         # made a trusted source when the stack started. The containers stayed up and could no
@@ -481,13 +642,12 @@ ks_firewall_open() { # PORT/PROTO...
         zone=$(ks_fw_default_zone)
         kept=" $(ks_fw_list ports "$zone" permanent | tr '\n' ' ') "
         now=" $(ks_fw_list ports "$zone" runtime | tr '\n' ' ') "
-        for p in "$@"; do
+        for p in "${ports[@]}"; do
             [[ $kept == *" $p "* ]] || firewall-cmd -q --permanent --add-port="$p"
             [[ $now == *" $p "* ]] || firewall-cmd -q --add-port="$p"
         done
-    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
-        local p
-        for p in "$@"; do ufw allow "${p/-/:}" >/dev/null; done   # ufw spells a range a:b
+    elif command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | LC_ALL=C grep '^Status: active' >/dev/null; then
+        ks_ufw_ports "$@"
     fi
 }
 
@@ -2195,15 +2355,16 @@ tidy() {        # [PUBLIC...]
         case $keep in *" $(public_of "$(cat "$f")") "*) ;; *) rm -f -- "${f:?}" ;; esac
     done
 }
+usage() { echo "usage: kiwi-stack wg-key make|has PUBLIC|state|tidy [PUBLIC...]|fill FILE|trial DEST NEW|watch" >&2; exit 1; }
 case ${1:-} in
     make) make ;;
     has) has "${2:-}" ;;
-    fill) fill "$2" ;;
-    trial) trial "$2" "$3" ;;
+    fill) [[ -n ${2:-} ]] || usage; fill "$2" ;;
+    trial) [[ -n ${2:-} && -n ${3:-} ]] || usage; trial "$2" "$3" ;;
     state) state ;;
     tidy) shift; tidy "$@" ;;
     watch) watch ;;
-    *) echo "usage: kiwi-stack wg-key make|has PUBLIC|state|tidy [PUBLIC...]" >&2; exit 1 ;;
+    *) usage ;;
 esac
 KIWI_WG_KEY
 }
@@ -2309,7 +2470,7 @@ ks_app_unit() { # here|bundle RUNTIME DIR SERVICE: what makes this container, in
         *) ks_content stack/docker-compose.yml | ks_compose_part "$4" ;;
     esac || true
 }
-ks_unit_image() { sed -n -e 's/^Image=//p' -e 's/^    image: //p' | tr -d "\"'" | head -n 1 || true; }      # (of ks_app_unit, on stdin)
+ks_unit_image() { sed -n -e 's/^Image=//p' -e 's/^    image: //p' | tr -d "\"'" | sed -n 1p || true; }      # (of ks_app_unit, on stdin; to its end: ks_content writes it)
 ks_image_id() { # RUNTIME IMAGE: "" when it is not on this machine
     local id
     id=$("$1" image inspect --format '{{.Id}}' "$2" 2>/dev/null | head -n 1) || true
@@ -2582,7 +2743,8 @@ ks_stack_unpack() {
     local dd=$KS_STACK_DIR u=$KS_STACK_USER d entry rel mode unit old_rt='' old_dir='' old_services='' svc keep moved=0 gone
     # the disk the stack's own folder lies on, when it is not mounted: what is written there now is hidden once it is, and the
     # machine says it has what it has not. This release's own look at the disks, the installed one may be older
-    if gone=$(ks_content kiwi-stack | bash -s -- mounted --above "$dd" 2>&1) || [[ $gone != *" is not mounted" ]]; then :; else
+    # (the rest of the text is read too: a reader that stops early makes base64 say "Broken pipe" in the log)
+    if gone=$(ks_content kiwi-stack | { bash -s -- mounted --above "$dd" 2>&1; rc=$?; cat >/dev/null; exit "$rc"; }) || [[ $gone != *" is not mounted" ]]; then :; else
         ks_die "${gone#kiwi-stack: }, and the stack lies on it ($dd): nothing of the stack was changed. Mount the disk and apply again"
     fi
     if [[ -f $KS_STACK_ENV ]]; then
@@ -2639,7 +2801,7 @@ ks_stack_unpack() {
     ks_stack_drop_old "$dd"
     for unit in "${KS_STACK_UNITS[@]}"; do
         # (a part's own calendar timer, the backup's or the VPN client's, does not start at once for another time either)
-        if [[ $unit == *.timer ]] && ks_content "unit/$unit" | grep -qi '^OnCalendar='; then ks_content "unit/$unit" | ks_timer "$unit"
+        if [[ $unit == *.timer ]] && ks_content "unit/$unit" | grep -i '^OnCalendar=' >/dev/null; then ks_content "unit/$unit" | ks_timer "$unit"
         else ks_file "unit/$unit" "$KS_SYSTEMD_DIR/$unit" 0644; fi
     done
     if [[ $KS_STACK_RUNTIME == podman ]]; then
@@ -3660,7 +3822,7 @@ ks_stack_apply() {
                 ks_firewall_trust_stack ks_firewall_trust_mesh ks_firewall_lan ks_firewall_ra ks_vlans ks_time_service ks_time_sync_at_boot ks_time_servers; do
         "$step"; ks_took "$step"
     done
-    if [[ ${#KS_STACK_PORTS[@]} -gt 0 ]]; then
+    if [[ ${#KS_STACK_PORTS[@]} -gt 0 || -s $KS_STATE_DIR/ufw-id ]]; then
         ks_firewall_open "${KS_STACK_PORTS[@]}"; ks_took ks_firewall_open
     fi
     ks_reload all; ks_took "systemctl daemon-reload"
@@ -3854,6 +4016,7 @@ ks_stack_parts() {
     # (held restarts: a part's own script waits with its container; `kiwi-stack held` runs them after it)
     ks_stack_units_after "$restarted"
     sync -f "$KS_STACK_DIR" 2>/dev/null || sync
+    mkdir -p "${KS_APPLIED%/*}" && touch "$KS_APPLIED"
     ks_stack_verified
     ks_stack_old_images
     return 0
@@ -3870,12 +4033,40 @@ ks_bundle_known() { # STACK.SH
     (( ! ${#unknown[@]} )) || ks_die "this bundle needs a newer kiwi-stack than the one installed here: it sets ${unknown[*]}, which this one does not know. Nothing was changed"
 }
 
+# The agent may pass its lock on, or keep it while it waits for us. Opening the file again and waiting on it would
+# then wait for ourselves. An open file alone says nothing: the lock has to be on that very descriptor.
+ks_apply_locked() { # FILE
+    local pid=$BASHPID fd
+    while (( pid )); do
+        for fd in /proc/"$pid"/fd/*; do
+            [[ $fd -ef $1 ]] && grep -q '^lock:.* FLOCK .* WRITE ' "/proc/$pid/fdinfo/${fd##*/}" 2>/dev/null && return 0
+        done
+        pid=$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null) || break
+    done
+    return 1
+}
+
 ks_stack_standalone() { # DIR   — `kiwi-stack apply DIR`: a bundle without a role script
-    local dir=$1
+    local dir=$1 lock=${KS_APPLY_LOCK:-/run/kiwi-apply.lock}
     [[ $EUID -eq 0 ]] || ks_die "this must run as root"
     [[ -f $dir/stack.sh ]] || ks_die "$dir is not a stack bundle (no stack.sh) — kiwi-modules render writes one"
     KS_BUNDLE_DIR=$(readlink -f "$dir")
     ks_bundle_known "$KS_BUNDLE_DIR/stack.sh"
+    if command -v flock >/dev/null 2>&1 && ! ks_apply_locked "$lock"; then
+        mkdir -p -- "$(dirname -- "$lock")"
+        {
+            if ! flock -n 8; then
+                echo "kiwi-stack: waiting for another apply or update to finish" >&2
+                flock -w "${KS_APPLY_LOCK_WAIT:-900}" 8 || { echo "kiwi-stack: try again when it is done" >&2; exit 75; }
+            fi
+            # Only this shell keeps the lock. A hook or even the log's tee can outlive the apply.
+            ( exec 8>&-; ks_apply_bundle "$dir" )
+        } 8>>"$lock"
+    else
+        ks_apply_bundle "$dir"
+    fi
+}
+ks_apply_bundle() { # DIR
     # shellcheck disable=SC1091
     . "$KS_BUNDLE_DIR/stack.sh"
     KS_OS=$(ks_detect_os)

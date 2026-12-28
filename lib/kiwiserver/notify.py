@@ -92,6 +92,11 @@ def _webhook(c, title, text, level, network, click=""):
     _post(str(c["url"]), json.dumps(body).encode(), {"Content-Type": "application/json"})
 
 
+def _linked(text, click):
+    """A mail's text with the link under it: a mail has no tap of its own."""
+    return text + ("\n\n" + click if click else "")
+
+
 def team(cfg):
     """The team for emergencies beside the admins (notify.team: other members of the network, or the
     company that runs it; docs/design/authority.md): the same channels, to their own addresses."""
@@ -115,7 +120,7 @@ def send(cfg, title, text, level="bad", network="", only=None, click=""):
             if only and "team " + name not in only:
                 continue
             try:
-                (_mail(c, title, text) if name == "mail" else _ntfy(c, title, text, level))
+                (_mail(c, title, _linked(text, click)) if name == "mail" else _ntfy(c, title, text, level, click))
                 out.append(("team " + name, True, ""))
             except (OSError, smtplib.SMTPException, urllib.error.URLError, ValueError, KeyError, KiwiError) as e:
                 out.append(("team " + name, False, str(e)[:200] or type(e).__name__))
@@ -124,7 +129,7 @@ def send(cfg, title, text, level="bad", network="", only=None, click=""):
             continue
         try:
             if name == "mail":
-                _mail(cfg["mail"], title, text + ("\n\n" + click if click else ""))
+                _mail(cfg["mail"], title, _linked(text, click))
             elif name == "ntfy":
                 _ntfy(cfg["ntfy"], title, text, level, click)
             else:

@@ -191,7 +191,7 @@ class TestOffsiteSftp(unittest.TestCase):
 
     def test_the_confirmed_key_stays_with_the_restored_network(self):
         import tempfile
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         path = os.path.join(d, "fleet.yaml")
         with open(path, "w") as f:
             f.write("# mine\nhosts:\n  lychee:\n    node:\n      backup-server:\n        offsite_url: %s\n        offsite_user: u1\n  other: {}\n" % self.URL)

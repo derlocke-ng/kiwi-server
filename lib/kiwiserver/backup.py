@@ -414,7 +414,7 @@ def _signature(key, manifest):
 
 def signed_with(manifest, key):
     """Is the copy's list signed with this copy key (the network's own, from its recovery key)?"""
-    return bool(key) and "signature" in manifest and hmac.compare_digest(str(manifest["signature"]), _signature(key, manifest))
+    return bool(key) and "signature" in manifest and util.same_mark(str(manifest["signature"]), _signature(key, manifest))
 
 
 def pack(fleet_name, files, when=None, key=None, without=(), second=None):
@@ -519,7 +519,7 @@ def check_signature(manifest, identity, unsigned_ok=False, emergency=False):
         if unsigned_ok:
             return said
         raise util.NamedError("unsigned-copy", said + ": open it only when you know it is yours (--unsigned)")
-    if hmac.compare_digest(str(manifest[field]), _signature(storemod.copy_key_from(identity), manifest)):
+    if util.same_mark(str(manifest[field]), _signature(storemod.copy_key_from(identity), manifest)):
         return None
     raise KiwiError("this network backup is not your network's: its signature does not match your %s. Someone may have put "
                     "another network in its place; nothing was opened" % ("emergency key" if emergency else "recovery key"))
@@ -1443,9 +1443,11 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
               'mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new && mv %s.new %s && echo restored'
               % (was_plain, f, f, f, f, f))     # (not written, a full disk: no word that it was, and the run fails)
     if getattr(host, "standby_of", None):       # a standby: the master's peers, whenever they changed
-        script = ('mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new || exit 1\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
+        script = ('mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new || exit 1\n'
+                  '[ -f %s ] && new=$(sha256sum < %s.new) && old=$(sha256sum < %s) && '
+                  '[ -n "$new" ] && [ "$new" = "$old" ] && { rm -f %s.new; echo present; exit 0; }\n'
                   'mv %s.new %s || exit 1\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
-                  'echo restored' % (f, f, f, f, f, f, f))
+                  'echo restored' % (f, f, f, f, f, f, f, f))
     if os.path.isfile(path):
         with open(path, "rb") as stored:
             out = remote.run(tgt, foreign + script, stored.read(), runner=runner)

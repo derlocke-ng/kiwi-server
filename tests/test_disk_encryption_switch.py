@@ -11,7 +11,7 @@ from kiwiserver import cli, config, form, util
 
 class TestSwitch(unittest.TestCase):
     def fleet(self, **host):
-        self.path = os.path.join(tempfile.mkdtemp(), "fleet.yaml")
+        self.path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "fleet.yaml")
         with open(self.path, "w") as f:         # (JSON is YAML too)
             json.dump({"defaults": {"admin": {"user": "core"}}, "hosts": {"kiwano": dict({"role": "bare"}, **host)}}, f)
         return config.Fleet.load(self.path)
@@ -19,7 +19,7 @@ class TestSwitch(unittest.TestCase):
     def opens(self, applied=False, **host):
         f = self.fleet(**host)
         if applied:
-            cli.change_state(f, lambda s: s.setdefault("applied", {}).update(kiwano="2026-12-22T07:00:00+01:00"))
+            cli.change_state(f, lambda s: s.setdefault("applied", {}).update(kiwano=1798000000.0))
         return cli.disk_opens(f, f.hosts["kiwano"])
 
     def test_what_the_list_says_before_and_after_the_install(self):

@@ -14,11 +14,11 @@ README, which is encrypted. The password is five groups of four
 characters that are on the same keys on German and US keyboards, made with `secrets`, given once
 to whoever asked for the file and kept nowhere.
 
-Step 1 takes the account (Kanidm) with its groups, the sign-up page's request, and the control
-node's audit lines that name them. Step 3 takes Nextcloud: the user's details, each calendar and
+The export takes the account (Kanidm) with its groups, the sign-up request and the control
+node's audit lines that name them. From Nextcloud it takes the user's details, each calendar and
 address book as one file, and their files with older versions and the trash as one tar, streamed
-into its encrypted entry (its file names are inside it, so encrypted too). The other apps (Immich,
-...) come in the next steps; until then the README names them as not in it."""
+into its encrypted entry (its file names are inside it, so encrypted too). It also asks Immich,
+Paperless, Forgejo and ejabberd. The README says what each app supplied and what was left out."""
 import contextlib
 import json
 import os
@@ -233,7 +233,8 @@ IMMICH_UID = re.compile(r"^[0-9a-f-]{36}\Z")
 IMMICH_SMALL = (
     ("user.json", "select (to_jsonb(u) - 'password' - 'pinCode')::text from \"user\" u where u.id = :'uid'"),
     ("albums.json", "select coalesce(json_agg(to_jsonb(al) || jsonb_build_object('role', au.role, 'assets', (select "
-                    "coalesce(json_agg(aa.\"assetId\"), '[]') from album_asset aa where aa.\"albumId\" = al.id))), '[]')::text "
+                    "coalesce(json_agg(aa.\"assetId\"), '[]') from album_asset aa join asset a on a.id = aa.\"assetId\" "
+                    "where aa.\"albumId\" = al.id and a.\"ownerId\" = :'uid'))), '[]')::text "
                     "from album al join album_user au on au.\"albumId\" = al.id where au.\"userId\" = :'uid'"),
     ("people.json", "select coalesce(json_agg(to_jsonb(p) - 'thumbnailPath'), '[]')::text from person p where p.\"ownerId\" = :'uid'"),
     ("faces.json", "select coalesce(json_agg(to_jsonb(f)), '[]')::text from asset_face f where f.\"ownerId\" = :'uid'"),
@@ -248,8 +249,12 @@ IMMICH_SIZE = ("select coalesce(sum(e.\"fileSizeInByte\"), 0) from asset a join 
                "where a.\"ownerId\" = :'uid'")
 IMMICH_ASSETS = ("select (to_jsonb(a) - 'thumbhash' || jsonb_build_object('exif', to_jsonb(e) - 'assetId'))::text from asset a "
                  "left join asset_exif e on e.\"assetId\" = a.id where a.\"ownerId\" = :'uid' order by a.\"fileCreatedAt\", a.id")
-IMMICH_PATHS = ("select a.\"originalPath\" from asset a where a.\"ownerId\" = :'uid' union all select f.path from asset_file f "
-                "join asset a on a.id = f.\"assetId\" where a.\"ownerId\" = :'uid' and f.type = 'sidecar'")
+# One path a line, \\ and \n in it for a backslash and a line break; TAR_LIST gives tar each with a zero byte behind it. A break as
+# it is would begin the name of another file, whoever's it is (the review of 28 Dec 2026)
+TAR_LIST = 'printf \'%s\\n\' "$paths" | while IFS= read -r f; do [ -z "$f" ] || printf \'%b\\000\' "$f"; done'
+IMMICH_PATHS = ("select replace(replace(p, E'\\\\', E'\\\\\\\\'), E'\\n', E'\\\\n') from (select a.\"originalPath\" as p from asset a "
+                "where a.\"ownerId\" = :'uid' union all select f.path from asset_file f join asset a on a.id = f.\"assetId\" "
+                "where a.\"ownerId\" = :'uid' and f.type = 'sidecar') x")
 
 
 IMMICH_STOP = 'echo "Immich does not run there" >&2; exit 1'    # a stream's answer to a database that does not run
@@ -276,8 +281,8 @@ def immich_files_script(m, uid):
         'up "$p-immich-db" && up "$p-immich" || { %s; }\n'
         'paths=$($rt exec -i "$p-immich-db" psql -U immich -d immich -v ON_ERROR_STOP=1 -qAt -v uid=%s <<\'SQL\'\n%s;\nSQL\n'
         ') || exit 1\n'
-        'printf \'%%s\\n\' "$paths" | $rt exec -i "$p-immich" tar -cf - --ignore-failed-read --verbatim-files-from -T -\n'
-        % (IMMICH_STOP, shlex.quote(uid), IMMICH_PATHS))
+        '%s | $rt exec -i "$p-immich" tar -cf - --ignore-failed-read --null -T -\n'
+        % (IMMICH_STOP, shlex.quote(uid), IMMICH_PATHS, TAR_LIST))
 
 
 def immich_part(m, name, run, reach, ssh, room):
@@ -338,7 +343,8 @@ PAPERLESS_DOCS = PAPERLESS_SETUP + (
     " 'deleted_at': s(getattr(d, 'deleted_at', None)), 'files': [os.path.relpath(p, '/usr/src/paperless') for p in"
     " (d.source_path, d.archive_path if d.has_archive_version else None) if p], 'content': d.content}, ensure_ascii=False))\n")
 PAPERLESS_PATHS = PAPERLESS_SETUP + (
-    "for d in docs:\n    print(d.source_path)\n    if d.has_archive_version:\n        print(d.archive_path)\n")
+    "line = lambda p: print(str(p).replace(chr(92), chr(92) * 2).replace(chr(10), chr(92) + 'n'))\n"      # (as IMMICH_PATHS)
+    "for d in docs:\n    line(d.source_path)\n    if d.has_archive_version:\n        line(d.archive_path)\n")
 PAPERLESS_STOP = 'echo "Paperless does not run there" >&2; exit 1'
 
 
@@ -359,8 +365,8 @@ def paperless_files_script(m, uid):
     return erasemod._head(m, "-") + (
         'up "$p-paperless" || { %s; }\n'
         'paths=$($rt exec -e KIWI_UID=%s --user paperless -w /usr/src/paperless/src "$p-paperless" python3 -c %s) || exit 1\n'
-        'printf \'%%s\\n\' "$paths" | $rt exec -i --user paperless "$p-paperless" tar -cf - --ignore-failed-read '
-        '--verbatim-files-from -T -\n' % (PAPERLESS_STOP, shlex.quote(str(uid)), shlex.quote(PAPERLESS_PATHS)))
+        '%s | $rt exec -i --user paperless "$p-paperless" tar -cf - --ignore-failed-read --null -T -\n'
+        % (PAPERLESS_STOP, shlex.quote(str(uid)), shlex.quote(PAPERLESS_PATHS), TAR_LIST))
 
 
 def paperless_part(m, name, run, reach, ssh, room):

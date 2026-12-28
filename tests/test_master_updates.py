@@ -13,6 +13,8 @@ import time
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
@@ -31,7 +33,8 @@ FORWARDED = "1: sss '{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"http://127.0.0.1:75
 class Base(unittest.TestCase):
     """A master at a hoster, its Tang server at home; a control node (or none)."""
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        own_network(self)
 
     def fleet(self, control=True, recovery=None, home=None, **more):
         net = {"dhcp": False, "gateway": "192.168.2.1"}
@@ -457,7 +460,7 @@ class TestTheGuard(unittest.TestCase):
     answer = test_kiwiserver.TestNoLockout.answer
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
 
     def test_a_forwarded_tang_server_counts_while_the_control_node_is_there(self):
         kept = os.path.join(self.tmp, "opener")

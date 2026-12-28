@@ -494,8 +494,9 @@ the reboot of its window and before its image update. No control node is needed.
   the other master finds that one away and waits as above. The standby reboots at the beginning of its window.
 - **Fedora CoreOS.** Zincati reboots a machine without asking anybody, so one of two masters takes the way of a machine with Tang
   servers: rpm-ostree stages the update, and the window's own timer reboots it.
-- **Not covered:** a retry of a postponed image update (kiwi-stack, six hours later) does not ask. It says
-  `_kiwi-leaving` before it restarts the VPN server.
+- **A postponed image update** tries again after six hours by default. Where `kiwi-stack-update.service` is installed,
+  kiwi-stack starts it again. Its `ExecCondition` asks the other master for a turn, just as on the weekly run.
+  Without the service, kiwi-stack retries the update directly.
 - **Tried** in network namespaces with the rendered scripts and a real link (`tests/drills/master-windows-netns.py`).
 
 ### A LAN gateway (14 December 2026)
@@ -509,10 +510,9 @@ master's interface, and its LAN's Internet through the second master while the f
   address.
 - `validate` warns about a gateway with `vpn-client` while two masters are in use, and Kiwi Server
   shows the warning on the machine's Settings. Nothing is refused.
-- The moving address of a gateway pair ([basics-twice.md](basics-twice.md)) checks that a master answers
-  through the gateway. kiwi-server gives each master's address when the vip app takes a list of
-  them. The vip app of kiwi-modules 0.176.0 takes one address, so the check still names the first
-  master only: while it is down, the check fails on both gateways (known gap).
+- For the [virtual IP](basics-twice.md), a gateway node with `mesh` checks both masters in use.
+  With their usual addresses the vip app gets `check_ping: [10.8.0.1, 10.8.0.2]`. One reply passes the check.
+  With `vpn-client` it checks the first master only. A non-empty list you set in `vip.check_ping` takes precedence.
 
 Not tried on machines yet.
 

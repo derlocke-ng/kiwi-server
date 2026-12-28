@@ -68,8 +68,7 @@ def walk(w):
 
 
 def settled(least=350, limit=8000):
-    """Until what was just opened has filled itself: a dialog asks kiwi-server in a thread and
-    draws the answer afterwards, which is where it breaks."""
+    """Give what was just opened time to draw. Where the walk needs the answer, wait for it with until()."""
     yield least
     waited = 0
     while threading.active_count() > BASE[0] and waited < limit:
@@ -80,16 +79,79 @@ def settled(least=350, limit=8000):
     yield 200
 
 
-def rules_read(win, limit=60000):
-    """Until Access rules on show has read the rules: its two commands (`kiwi-server access`, `onion`) took longer than
-    settled's 8 s on a loaded runner, and the walk found the spinner (26 Dec 2026). Its build sets `rules` (classic: `who`)."""
+def until(ready, what, limit=60000):
+    """Wait for what the window did with the answer. A worker can be gone with its idle callback still to run."""
     waited = 0
-    while not any(hasattr(win.area_bins["access"].get_child(), x) for x in ("rules", "who")):
+    while not ready():
         if waited >= limit:
-            raise RuntimeError("Access rules: the rules were not read in %d s" % (limit // 1000))
+            raise RuntimeError("waited %d s for %s" % (limit // 1000, what))
         yield 200
         waited += 200
-    yield 200
+
+
+def rules_read(win, old=None):
+    """Access and onion answered, and build ran (26 Dec 2026: settled alone found the spinner). After Save the
+    dirty mark can be gone while the old switches still stand there: area_again runs at idle."""
+    def built():
+        area = win.area_bins["access"].get_child()
+        return area is not old and any(hasattr(area, x) for x in ("rules", "who"))
+    yield from until(built, "Access rules to read the rules")
+
+
+def desktops_read(area):
+    """The desktops are listed before client list answers, and again with its reports or the reason it could not."""
+    if area.clients() and not area.people_locked:
+        if gui.CLASSIC_UI:
+            yield from until(lambda: all("asking the control node…" not in said_by(r) for r in area.people_rows),
+                             "the desktops' reports")
+        else:
+            yield from until(lambda: area.people_reports is not None or area.people_why, "the desktops' reports")
+
+
+def page_read(win):
+    """Before reading the rows, also when measuring the narrow window."""
+    key = win.area_of(win.current_scope)
+    if win.current_scope == "defaults":
+        yield from until(lambda: not win.defaults_form.todo, "all the defaults sections")
+    elif win.is_host():
+        tab = win.host_stack.get_visible_child_name()
+        if tab == "settings":
+            yield from until(lambda: not win.form.todo, "all the settings sections")
+        elif tab == "history":
+            yield from until(lambda: hasattr(win.host_history.get_child(), "items"), "the machine's history")
+        elif tab == "overview" and not gui.CLASSIC_UI:
+            yield from until(lambda: win.current_scope not in win._netboot[2], "the machine's reinstall status")
+    elif key == "controllers":
+        yield from until(lambda: win._controllers[2] is not None and getattr(win, "_sshca", None), "Controllers and SSH CA")
+    elif key == "access":
+        yield from rules_read(win)
+    elif key in win.area_bins:
+        area = win.area_bins[key].get_child()
+        if key in ("accounts", "activity", "modules"):
+            yield from until(lambda: not isinstance(area.get_child(), Adw.StatusPage), key)
+        elif key in ("recovery", "unlock", "compliance"):
+            yield from until(lambda: area.stack.get_visible_child_name() != "wait" or area.status.get_child() is None,
+                             key, 20000 if key in ("recovery", "unlock") else 60000)
+        elif key == "devices":
+            yield from desktops_read(area)
+
+
+def join_read(win):
+    yield from until(lambda: isinstance(win.get_visible_dialog(), gui.ComputerJoinDialog)
+                     and win.get_visible_dialog().lead.get_label() != "Loading…", "the enrolment code's answer")
+
+
+def desktop_tab(win, name, tab):
+    """A poll draws the desktop anew, stack and all. Look at the one in the window on every turn."""
+    def shown():
+        stack = win.desk_stack
+        if win.current_scope != "@" + name or win.pages.get_visible_child_name() != "desktop" \
+                or stack.get_visible_child_name() != tab or not stack.get_visible_child().get_mapped():
+            return False
+        if tab == "history" and not gui.CLASSIC_UI:      # control orders fills Jobs in place
+            return not any(isinstance(x, Adw.StatusPage) and x.get_description() == "Loading…" for x in walk(stack.get_visible_child()))
+        return True
+    yield from until(shown, "%s's desktop page at %s" % (name, tab))
 
 
 def close_dialogs(win):
@@ -193,8 +255,8 @@ def script(win):
         want = {"home": "fleet", "settings": "defaults"}.get(key, key)
         if shown != want:
             raise RuntimeError("the area %s shows the page %r, not %r" % (title, shown, want))
+        yield from page_read(win)
         if key == "controllers" and not FRESH:      # the controllers as the control page lists them, each removable one with ⋮
-            yield from settled(900)
             rows = {x.ks_controller: x for x in walk(win.area_columns[key].widget) if getattr(x, "ks_controller", None)}
             menus = {n for n, r in rows.items() if any(getattr(m, "ks_for", "") == "controller" for m in walk(r))}
             if sorted(rows) != ["bens-pixel", "control", "desktop", "office-laptop", "recovery"] or menus != {"bens-pixel", "office-laptop"} \
@@ -227,10 +289,6 @@ def script(win):
             if not isinstance(area, gui.AREA_CLASSES[key]):
                 raise RuntimeError("the area %s holds %r" % (title, area))
             if key in ("recovery", "unlock") and not FRESH and not gui.CLASSIC_UI:
-                waited = 0          # (it asks kiwi-server beside the window: drawn from kiwiserver.ui when the answer came)
-                while area.stack.get_visible_child_name() != "shared" and waited < 20000:
-                    yield 300
-                    waited += 300
                 opens = [x for x in walk(area) if isinstance(x, Adw.ExpanderRow)
                          or (key == "unlock" and getattr(x, "ks_machine", None))]     # (Disk unlock: a row per machine)
                 if area.stack.get_visible_child_name() != "shared" or not opens:
@@ -307,13 +365,13 @@ def script(win):
                     if not any("secret store is closed" in s for s in rows):
                         raise RuntimeError("Devices with the secrets locked says %s" % rows)
                     win.render_current()
-                    yield from settled(900)
+                    yield from desktops_read(area)
                     rows = [said_by(x) for x in walk(area) if getattr(x, "ks_desktop", None)]
                     if not any(s.startswith("reporting · Bluefin") or ("Reporting" in s and "Bluefin" in s) for s in rows):
                         raise RuntimeError("Devices after the secrets opened again says %s" % rows)
                     at("Devices: a desktop's enrolment code")
                     area.join_command("annas-laptop")
-                    yield from settled(700)
+                    yield from join_read(win)
                     d = win.get_visible_dialog()
                     shown = [x.get_label() for x in walk(d) if isinstance(x, Gtk.Label) and x.get_visible()] if d else []
                     # a code to type into Kiwi Agent, and no command anywhere (the owner, 7 Dec 2026)
@@ -348,8 +406,9 @@ def script(win):
                     kinds = [x.get_title() for x in walk(area.nav.get_visible_page()) if isinstance(x, Adw.ActionRow)]
                     if kinds != ["Smartphone", "PC or laptop"]:
                         raise RuntimeError("Add a phone or computer offers %s" % kinds)
+                    # The group names come from list, what each reaches later from access.
+                    yield from until(lambda: any(c["admin"] is not None for c in area.choices), "the VPN groups' access rules")
                     area.show_form("phone")
-                    yield from settled(900)         # (the groups' words come from `access --porcelain`)
                     names = [area.group.get_model().get_string(i) for i in range(area.group.get_model().get_n_items())]
                     if area.group.get_title() != "Group" or not any(n.startswith("admins: ") and "admin pages" in n for n in names):
                         raise RuntimeError("a smartphone's Group offers %s" % names)
@@ -446,12 +505,11 @@ def script(win):
     if not FRESH:
         at("Apply only when something is not applied")
         for changed in ([], [node]):
+            # As for the bar above: no poll between setting up the change and reading the machine's Actions.
             win.fleet_info["changed"] = changed
             win.update_changes()
             win.select_scope(":machines")
-            yield 200
             win.select_scope(node)
-            yield from settled(500)
             rows = [x.get_title() for x in walk(win.host_columns["overview"].widget) if isinstance(x, Adw.ActionRow)]
             applies = [x for x in walk(win) if isinstance(x, Gtk.Button) and x.get_mapped()
                        and (x.get_label() or "").startswith("Apply") and x.get_label() != "Apply profile"]
@@ -476,6 +534,62 @@ def script(win):
         win.update_changes()
         yield 200
 
+    # an action that names its machine is that machine's, wherever one is (backlog 578: while a machine was open, Find's
+    # "Reboot papaya" asked "Reboot sorbet?" and did it; from Overview it was not there, nor a problem row's Reboot…)
+    ran, spawn = [], win.spawn
+    win.spawn = lambda args, *_a, **_kw: ran.append([str(x) for x in args]) or True
+
+    def asked_of(dlg):
+        """What the open dialog says: its title or heading, and every text in it."""
+        got = [dlg.get_title() or ""] + ([dlg.get_heading() or "", dlg.get_body() or ""] if isinstance(dlg, Adw.AlertDialog) else [])
+        return " ".join(got + [x.get_label() for x in walk(dlg) if isinstance(x, Gtk.Label) and x.get_label()])
+    try:
+        for place in (gui.FLEET, ":machines", master):
+            for verb, does in (("Reboot", "restart"), ("Power off", "off")) if win.ui_machine(node)["ok"] else ():
+                at("%s: Find, %s %s" % (place, verb, node))
+                win.select_scope(place)
+                yield 200
+                win.find.set_text("%s %s" % (verb, node))
+                win.find_changed()
+                rows = [x.get_child().get_first_child().get_label() for x in walk(win.found)
+                        if isinstance(x, Gtk.ListBoxRow) and isinstance(x.get_child(), Gtk.Box)]
+                if "%s %s" % (verb, node) not in rows:
+                    raise RuntimeError("Find does not offer it: %s" % rows[:5])
+                win.find_go(rows.index("%s %s" % (verb, node)))
+                yield from until(win.get_visible_dialog, "the power question")
+                dlg = win.get_visible_dialog()
+                if dlg is None or dlg.get_heading() != "%s %s?" % (verb, node):
+                    raise RuntimeError("it asks %r" % (dlg and dlg.get_heading()))
+                dlg.emit("response", "go")
+                dlg.force_close()
+                yield 100
+                if [x[2:4] for x in ran] != [[node, does]]:
+                    raise RuntimeError("it would run %s" % ran)
+                ran.clear()
+            for key, _label, _line, _sec in gui.uimod.machine_menu(win.ui_machine(node)):
+                at("%s: machine:%s:%s" % (place, key, node))
+                win.select_scope(place)
+                yield 100
+                then, own = win.ui_action("machine:%s:%s" % (key, node)), win.machine_ways(win.ui_machine(node))[key]
+                if (then is None) != (own is None):
+                    raise RuntimeError("%s has %s here" % (key, "no way" if then is None else "a way its machine has not"))
+                if then is None:
+                    continue
+                then()
+                yield from settled(300)
+                yield from until(lambda: win.get_visible_dialog() or ran, "a question or a command for %s" % key)
+                dlg = win.get_visible_dialog()
+                said = asked_of(dlg) if dlg is not None else " ".join(" ".join(x) for x in ran)
+                if node not in said:
+                    raise RuntimeError("it does not name %s: %s" % (node, said[:300]))
+                ran.clear()
+                close_dialogs(win)
+                yield 100
+    finally:
+        win.spawn = spawn
+    win.select_scope(node)
+    yield 200
+
     at("a shared row's switch does what it says")   # (until 22 Dec 2026 it did nothing: its handler was gone by the click)
     did, real = [], win.ui_action
     win.ui_action = lambda do, *_a, **_kw: (lambda: did.append(do))
@@ -490,7 +604,6 @@ def script(win):
     if FRESH:           # Access rules with something to switch (the made-up network's file cannot be read by the real command)
         at("Access rules: a change, and the window's bar")
         win.select_scope(":access")
-        yield from settled(900)
         yield from rules_read(win)
         area = win.area_bins["access"].get_child()
         switches = [x for x in walk(area) if isinstance(x, Adw.SwitchRow)]
@@ -524,7 +637,8 @@ def script(win):
             raise RuntimeError("Discard left the changed access rules, or the bar")
         at("Access rules: saved from the bar")      # the real command writes the rule into the network's file
         yield from rules_read(win)
-        first = [x for x in walk(win.area_bins["access"].get_child()) if isinstance(x, Adw.SwitchRow)][0]
+        area = win.area_bins["access"].get_child()
+        first = [x for x in walk(area) if isinstance(x, Adw.SwitchRow)][0]
         want = not first.get_active()
         first.set_active(want)
         win.area_dirty["access"].save()
@@ -535,7 +649,7 @@ def script(win):
         yield from settled(1500)
         if "access" in win.area_dirty or win.current_scope != ":access":
             raise RuntimeError("after saving the access rules: still not saved, or one is at %r" % win.current_scope)
-        yield from rules_read(win)
+        yield from rules_read(win, area)
         again = [x for x in walk(win.area_bins["access"].get_child()) if isinstance(x, Adw.SwitchRow)]
         if not again or again[0].get_active() != want:
             raise RuntimeError("the access rule that was saved is not what the page shows afterwards")
@@ -543,7 +657,7 @@ def script(win):
     else:               # the made-up rules: a machine's row says what its group's switches give it, as they stand
         at("Access rules: what a machine's row says")
         win.select_scope(":access")
-        yield from settled(900)
+        yield from rules_read(win)
         area = win.area_bins["access"].get_child()
         if not gui.CLASSIC_UI:          # (from kiwiserver.ui: the switches by the names the page's form sends)
             by = {x.ks_field: x for x in walk(area) if isinstance(getattr(x, "ks_field", None), str)}
@@ -553,7 +667,7 @@ def script(win):
         if r["apps"].get_mapped() or not area.rows["guests"].get("fold"):   # five to choose from: each folded to its line
             raise RuntimeError("Access rules with five groups and networks: a group's switches stand open")
         r["fold"].set_active(True)
-        yield 300
+        yield from until(r["apps"].get_mapped, "family's switches to open")
         if not r["apps"].get_mapped() or area.rows["guests"]["apps"].get_mapped():
             raise RuntimeError("Access rules: opening family shows its switches %s, guests' %s"
                                % (r["apps"].get_mapped(), area.rows["guests"]["apps"].get_mapped()))
@@ -573,7 +687,7 @@ def script(win):
 
     at("a machine's settings: only what it sets itself")
     win.open_settings(node, "")
-    yield from settled(700)
+    yield from page_read(win)
     form = win.form
 
     def fields():
@@ -607,11 +721,11 @@ def script(win):
                            % (node, "shown" if sides.get("parts") else "hidden", has_own))
     win.select_scope(master)                    # the choice holds for the next machine
     win.host_stack.set_visible_child_name("settings")
-    yield from settled(700)
+    yield from page_read(win)
     if not win.form.only.get_active() and any(win.form.sets(x) for x in fields()):
         raise RuntimeError("only what it sets itself did not hold for the next machine")
     win.open_settings(node, "base:LAN")     # a jump to a section shows it: the filter is off for it
-    yield from settled(700)
+    yield from page_read(win)
     picked = win.form.side.get_selected_row()
     if win.form.only.get_active() or picked is None or picked.ks_name != "base:LAN" or not picked.get_visible() \
             or [x for x in fields() if not x.get_visible()]:
@@ -729,7 +843,7 @@ def script(win):
         raise RuntimeError("Controllers with the secret store closed: SSH CA shows %s" % said)
     if not FRESH:           # Ctrl+S saves an area's changes too (it said Saved and left a changed access rule)
         win.select_scope(":access")
-        yield from settled(900)
+        yield from rules_read(win)
         area = win.area_bins["access"].get_child()
         (area.rows["family"]["apps"] if gui.CLASSIC_UI else      # (from kiwiserver.ui: the switch by the name the page sends)
          next(x for x in walk(area) if getattr(x, "ks_field", None) == "apps.family")).set_active(False)
@@ -783,7 +897,7 @@ def script(win):
         yield from settled(900)
         win.last_seen["ghost"] = 1              # the same network read again forgets a machine that is gone from its file
         win.open_path(FLEET, sync=False)
-        yield from settled(1500)
+        yield from until(lambda: not win.polling, "the new look at the machines")
         if "ghost" in win.last_seen or not win.status:
             raise RuntimeError("the network read again: a machine that is gone is still known (%s), or nothing is (%d)"
                                % ("ghost" in win.last_seen, len(win.status)))
@@ -800,6 +914,7 @@ def script(win):
             waited += 500
         yield from settled(900)
         area = win.area_bins["devices"].get_child()
+        yield from desktops_read(area)
         rows = {x.ks_desktop: said_by(x) for x in walk(area) if getattr(x, "ks_desktop", None)}
         if "walk-laptop" not in rows or "control node" not in rows["walk-laptop"]:
             raise RuntimeError("a computer added: the file has %s, Devices shows %s" % (win.doc.data.get("clients"), rows))
@@ -875,6 +990,8 @@ def script(win):
     for box in [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.CheckButton) and x.get_sensitive()][:3]:
         box.set_active(True)
     yield from settled(300)
+    if not FRESH:                       # a site's tick queues render_machines at idle
+        yield from until(lambda: all(b.get_sensitive() for b in win.m_bar_buttons), "the ticked machines' actions")
     if FRESH:                                   # nothing to tick: a machine that is not set up is not applied from the table
         if win.ticked:
             raise RuntimeError("a machine that is not set up yet could be ticked: %s" % sorted(win.ticked))
@@ -897,7 +1014,7 @@ def script(win):
             if x["label"] not in ("Update", "Reboot"):
                 continue
             next(e[3] for e in win.ticked_menu() if e and e[1] == x["label"])()
-            yield from settled(300)
+            yield from until(win.get_visible_dialog, "the question for the ticked machines")
             asked = win.get_visible_dialog()        # (its own question, with the machines' names; not the page's before it)
             if asked is None or not asked.get_heading().startswith(x["label"] + " ") or asked.get_heading() == x["ask"][0]:
                 raise RuntimeError("%s for the ticked machines asks %r" % (x["label"], asked and asked.get_heading()))
@@ -948,12 +1065,14 @@ def script(win):
         win.m_filter.set_text("")
         win.render_machines()
         yield 200
-        box = next(x for x in walk(next(r for r in desks() if r.ks_computer == first)) if isinstance(x, Gtk.CheckButton))
-        box.set_active(True)
+
+        def desktop_tick():
+            return next(x for x in walk(next(r for r in desks() if r.ks_computer == first)) if isinstance(x, Gtk.CheckButton))
+        desktop_tick().set_active(True)
         yield 200
         if win.m_first_do != "ticked:desk-update" or not win.ticked_menu() or "1 desktop ticked" not in win.m_bar_label.get_label():
             raise RuntimeError("a ticked desktop does not offer Update and Apply profile (%r)" % win.m_bar_label.get_label())
-        box.set_active(False)
+        desktop_tick().set_active(False)
         yield 100
         if win.ticked_desks or win.m_first_do == "ticked:desk-update" and win.ticked:
             raise RuntimeError("Update and Apply profile stay with no desktop ticked")
@@ -962,15 +1081,16 @@ def script(win):
         yield from settled(900)
         if win.current_scope != "@" + first or win.pages.get_visible_child_name() != "desktop":
             raise RuntimeError("a click on the desktop %s leads to %s" % (first, win.current_scope))
-        page = win.desk_bin.get_child()
-        stack = next((x for x in walk(page) if isinstance(x, Adw.ViewStack)), None)
+        stack = next((x for x in walk(win.desk_bin.get_child()) if isinstance(x, Adw.ViewStack)), None)
         tabs = [stack.get_page(c).get_name() for c in walk(stack) if c.get_parent() is stack] if stack else []
         if sorted(tabs) != ["history", "overview", "settings"]:
             raise RuntimeError("a desktop's page has the tabs %s" % tabs)
         for tab in ("settings", "history", "overview"):
             at("Machines: a desktop's page, %s" % tab)
-            stack.set_visible_child_name(tab)
+            win.desk_stack.set_visible_child_name(tab)
             yield from settled(500 if tab == "history" else 250)
+            yield from desktop_tab(win, first, tab)
+        page = win.desk_bin.get_child()
         said = [x.get_title() for x in walk(page) if isinstance(x, Adw.ActionRow)]
         if not FRESH and "Operating system" not in said:
             raise RuntimeError("a desktop's Overview says %s" % said)
@@ -980,7 +1100,7 @@ def script(win):
             raise RuntimeError("a desktop's Settings has no Managed desktop switch or no Save")
         at("Machines: a desktop's enrolment code")
         win.desk_join()
-        yield from settled(600)
+        yield from join_read(win)
         close_dialogs(win)
         at("Machines: a desktop's install media")
         win.desk_media()                       # (its file chooser is never opened in a walk)
@@ -990,16 +1110,17 @@ def script(win):
             raise RuntimeError("Install media… opens %r" % (d.get_heading() if d else None))
         close_dialogs(win)
         at("Machines: a desktop's ⋮")             # the control page's desktop page has the same entries
-        more = next((x for x in walk(page) if getattr(x, "ks_for", "") == "desktop-page"), None)
+        more = next((x for x in walk(win.desk_bin.get_child()) if getattr(x, "ks_for", "") == "desktop-page"), None)
         entries = more.get_popover().fill() if more else []
         if [e[1] for e in entries if e] != ["Enrolment code…", "Make install media…", "Install settings", "New LUKS password…", "Remove…"] \
                 or entries[-2] is not None:         # (Remove… last, after a line)
             raise RuntimeError("a desktop's ⋮ offers %s" % [e and e[1] for e in entries])
         entries[2][3]()
-        yield 300
-        if stack.get_visible_child_name() != "settings":
-            raise RuntimeError("Install settings under a desktop's ⋮ shows %s" % stack.get_visible_child_name())
-        stack.set_visible_child_name("overview")
+        yield from desktop_tab(win, first, "settings")
+        win.render_current()                    # a look just afterwards must leave Settings on show too
+        if win.desk_stack.get_visible_child_name() != "settings":
+            raise RuntimeError("Install settings under a desktop's ⋮ shows %s" % win.desk_stack.get_visible_child_name())
+        win.desk_stack.set_visible_child_name("overview")
         win.select_scope(":machines")
         yield from settled(300)
     at("Machines: Add machine, a desktop")
@@ -1030,10 +1151,10 @@ def script(win):
     info = gui.info_button("What this is.", None)
     hold = Gtk.Window(child=info)
     hold.present()
-    yield 300
+    yield from until(lambda: info.get_mapped() and info.get_width() > 0, "the ⓘ button")
     info.popup()
-    yield 400
     text = next(x for x in walk(info.get_popover()) if isinstance(x, Gtk.Label))
+    yield from until(text.get_focusable, "the ⓘ text to become focusable")
     if not text.get_selectable() or not text.get_focusable() or text.get_selection_bounds()[0] or text.has_focus():
         raise RuntimeError("the text of an ⓘ marks itself when it opens, has a text cursor, or cannot be selected any more")
     info.popdown()
@@ -1045,6 +1166,7 @@ def script(win):
         win.select_scope(host)
         win.host_stack.set_visible_child_name("overview")
         yield from settled()
+        yield from page_read(win)
         for fold in [x for x in walk(win.host_stack.get_visible_child()) if isinstance(x, Gtk.Expander)]:
             at("%s (%s): its page, details open" % (host, states[host]))
             fold.set_expanded(True)
@@ -1053,13 +1175,14 @@ def script(win):
             at("%s (%s): its tab %s" % (host, states[host], tab))
             win.host_stack.set_visible_child_name(tab)
             yield from settled(500)
+            yield from page_read(win)
         at("%s (%s): its menu" % (host, states[host]))
         win.b_more.popup()
         yield 400
         win.b_more.popdown()
         at("%s (%s): its settings" % (host, states[host]))
         win.host_stack.set_visible_child_name("settings")
-        yield from settled(700)
+        yield from page_read(win)
         if host in (node, master):              # a node and the master: every section of the settings
             for row in sections(win.form.side):
                 at("%s: its settings, %s" % (host, row.ks_name))
@@ -1072,7 +1195,7 @@ def script(win):
             at("%s: its settings, a part looked for" % host)
             win.form.select("parts")
             win.form.parts_find.set_text("backup")
-            yield from settled(300)
+            yield from until(lambda: getattr(win.form, "parts_query", "") == "backup", "the parts filter")
             fits = [r for r, _g in win.form.parts_rows if r.get_visible()]
             if not fits or len(fits) == len(win.form.parts_rows):
                 raise RuntimeError("%s: looking for a part named backup shows %d of %d" % (host, len(fits), len(win.form.parts_rows)))
@@ -1081,7 +1204,7 @@ def script(win):
 
     at("the defaults")
     win.select_scope("defaults")
-    yield from settled(700)
+    yield from page_read(win)
     box = win.defaults_bin.get_child()
     side = next((x for x in walk(box) if isinstance(x, Gtk.ListBox)), None)
     for row in sections(side):
@@ -1159,7 +1282,10 @@ def script(win):
         d = win.get_visible_dialog()
         if d is None:                               # (this passed with nothing opened: the review of this walk)
             nothing.append(name)
+        if isinstance(d, gui.LoginsDialog):
+            yield from until(lambda: d.stack.get_visible_child_name() == "list" or d.status.get_child() is None, "the logins")
         if d is not None and isinstance(d.get_child(), gui.ActivityDialog):   # a machine's History: each of its filters
+            yield from until(lambda: hasattr(d.get_child(), "items"), "the audit log")
             for label in [x.get_label() for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
                 chip = next(x for x in walk(d) if isinstance(x, Gtk.ToggleButton) and x.get_label() == label)   # (drawn anew)
                 at("the dialog %s, filtered by %s" % (name, label))
@@ -1200,6 +1326,9 @@ def script(win):
     wz = win.get_visible_dialog()
     if not isinstance(wz, gui.SetupWizard):
         raise RuntimeError("New network did not open the setup wizard but %r" % wz)
+    yield from until(lambda: wz.pages or wz.closed, "the setup wizard's questions")
+    if wz.closed or not wz.pages:
+        raise RuntimeError("the setup wizard closed without its questions")
     for i, page in enumerate(wz.pages):
         at("the setup wizard, step %d" % (i + 1))
         if i:
@@ -1240,6 +1369,7 @@ def script(win):
                     if tab:
                         win.host_stack.set_visible_child_name(tab)
                     yield from settled()
+                    yield from page_read(win)
                     # (the page beside the sidebar: in a window that narrow the sidebar is folded away,
                     # which this window, said to be narrow, is not)
                     least = win.content_page.measure(Gtk.Orientation.HORIZONTAL, -1)[0]

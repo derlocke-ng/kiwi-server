@@ -857,9 +857,10 @@ hosts:
     network: { dhcp: false, address: 192.168.1.40/24, gateway: 192.168.1.1, wol: true }
 ```
 
-- The next apply switches waking on at the network interface (`WakeOnLan=magic` for
-  systemd's network interfaces, and `ethtool` at once where it is there). It takes effect
-  at the next boot. Some machines also need it switched on in their firmware (BIOS/UEFI).
+- The machine takes the setting itself within a minute, as any other one (without a control
+  node: with the next apply). It switches waking on at its wired network interfaces with
+  `ethtool` where that is there, and for every boot with `WakeOnLan=magic` for systemd's
+  network interfaces. Some machines also need it switched on in their firmware (BIOS/UEFI).
 - Every apply learns the machine's network interface, its MAC address and its IP address
   on the LAN, so nothing has to be typed. Before the first apply: `network.mac`.
 - `kiwi-server wake fleet.yaml fig` (several machines too, at once) has another machine of its LAN send the signal:
@@ -867,24 +868,37 @@ hosts:
   `--via`. The site is the one the machine reports from, once the control node has seen
   it there. On the control page and in Kiwi Server, a machine that is unreachable or
   suspended has **Power on** where it can be woken.
+- Several machines can send it: first the ones it came up by before, then machines on the same
+  subnet, physical ones before virtual ones (told by the MAC address), the site's gateway early.
+  Without an answer the next one sends the signal after a minute, and one packet goes out as an
+  Ethernet broadcast. The job's log names each one.
 - Each report of a machine says what its network interface wakes on (`ethtool`'s
   `Wake-on`). Power on sends nothing where the machine said it cannot be woken:
   Wake-on-LAN off (in its settings or at its network interface), a network interface
   without it, or Wi-Fi. Its row says why, and leads to its settings (LAN). A machine
   that never said is tried, and its row says that it is not known.
+- Where the network interface of the default route cannot wake the machine, another wired one of
+  it that can is used: one with a cable, on the same subnet or without an address. Without an
+  address the machine cannot tell which LAN the cable leads to; Power on then says if it did not
+  come up. The machine's row names the interface that wakes it, or the one that has no cable.
 - After the packet, Power on waits up to 5 minutes for the machine to answer. It ends
   with *is on*, with *is on and waits for unlock* (then **Unlock disk**), or with *did
   not come up* and the likely reason. A machine that answers already is sent nothing.
+- How the last Power on ended is kept for each machine. The question before **Power off** says
+  that Power on starts it again only where that has worked; otherwise that someone may have to
+  switch it on by hand. After a Power on that failed, the machine's row names the day.
 
 The signal goes to the machine's IP address through a neighbour entry that names its MAC
-address for that moment: no broadcast is needed. `tests/drills/wake-netns.py` shows that the
-packet reaches the network interface; that the network interface then starts its machine is up
-to the hardware, and virtual machines cannot be woken this way.
+address for that moment (the broadcast: every network interface of the LAN).
+`tests/drills/wake-netns.py` checks that the packet reaches the network interface; that the
+network interface then starts its machine is up to the hardware, and virtual machines cannot be
+woken this way.
 
 Tried on 20 November 2026: an ODROID-N2+ with Armbian (kernel 6.18) takes the setting
 (`Wake-on: g`, also after a reboot) and gets the packet on its network interface, and stays
 off. Its kernel says why at boot (`eth_wake_irq not found`): on this board the boot loader has
-to arm the wake-up, and Armbian's does not. Such a machine needs its power button.
+to arm the wake-up, and Armbian's does not. Such a machine needs its power button. An Orange
+Pi 4 LTS with Armbian (27 December 2026) took the setting as well and did not wake, two of two.
 
 ## Reinstall over the network
 

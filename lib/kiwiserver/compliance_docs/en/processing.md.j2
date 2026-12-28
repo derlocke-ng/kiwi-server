@@ -59,6 +59,5 @@ software: {{ w.BLANK }}
 
 ## Known gaps
 
-- kiwi-server does not erase a person in every app at once yet. A person removed from the
-  accounts keeps their data in Nextcloud, Paperless and Immich until someone deletes it there.
-- The retention of logs is not set by kiwi-server yet (see {{ files.tom }}, *Logging*).
+- After erasing a person's data, check which apps still need work by hand. Backups keep the data until pruned.
+- Check log retention against the network and machine settings (see {{ files.tom }}, *Logging*).

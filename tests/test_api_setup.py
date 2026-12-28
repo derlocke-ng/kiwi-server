@@ -24,7 +24,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from test_kiwiserver import FakeNetcup, StoreBase, _have_web, have, serve_app, write  # noqa: E402
+from test_kiwiserver import FakeNetcup, StoreBase, _have_web, have, needs_setup_keys, serve_app, write  # noqa: E402
 from kiwiserver import config, control as controlmod, modules as modmod, roles as rolesmod, starter, store, util  # noqa: E402
 
 PW = "a long enough password"
@@ -101,7 +101,7 @@ class TestFirstRunApi(StoreBase):
             got += [("%s/%s" % (m, k), v) for m, vals in h.module_settings.items() for k, v in vals.items() if v in (KEY, PSK, OFFSITE)]
         self.assertEqual(sorted(got), wanted)
 
-    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    @needs_setup_keys
     def test_the_answers_passwords_go_into_the_store_from_the_phone(self):
         """The first run kept the VPN provider's keys and the offsite password in the fleet data, which every controller
         of the network gets (two reviews of #1296, Dec 2026); the page and the phone cut spaces off the password."""
@@ -110,7 +110,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(st, 200, out)
         self.kept_in_the_store(out["recovery_key"])
 
-    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    @needs_setup_keys
     def test_the_answers_passwords_go_into_the_store_from_the_page(self):
         form = {"master_where": "vps", "master_address": "203.0.113.7", "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1",
                 "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30", "code": self.c.setup_code(), "password": PW, "again": PW}
@@ -170,6 +170,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(select.count("<optgroup"), 1)
         self.assertIn(">Mullvad</option>", select)
 
+    @needs_setup_keys
     def test_on_a_starter_this_machine_is_the_first_node(self):
         from kiwiserver import setup as setupmod
         real = setupmod.detect
@@ -192,6 +193,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(out["network"]["control_url"], "https://control.home")
         self.assertEqual(out["network"]["domain"], "home")
 
+    @needs_setup_keys
     def test_a_classic_network_with_the_phone_as_its_controller(self):
         secret, public = store.keygen(False)
         pq_secret, pq_public = (None, None)
@@ -239,7 +241,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual([n for n, _k in self.c.store.ways()], ["recovery", "control", "phone"])
         self.assertEqual(dict(self.c.store.ways())["phone"], public)
         self.assertFalse(self.c.store.pq())
-        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
+        on_disk = sorted(n for n in os.listdir(self.dir) if n != ".push.lock" and not os.path.islink(os.path.join(self.dir, n)))
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         # the phone's key opens the secret store and the fleet file: it manages the network at once
         self.assertIn(b"hosts:", store.decrypt_file(secret, os.path.join(self.dir, "fleet.yaml.age")))
@@ -270,6 +272,7 @@ class TestFirstRunApi(StoreBase):
         self.c.lock_store()
         self.assertTrue(self.c.login(PW))
 
+    @needs_setup_keys
     def test_the_new_network_trusts_its_ssh_ca(self):
         """The second review of the SSH logins, 2: the first run made the SSH CA's key and not the line that says ssh may
         believe it (sshca.trust), so a machine's host certificate counted for nothing at an address it was not known at."""
@@ -289,6 +292,7 @@ class TestFirstRunApi(StoreBase):
         with open(os.path.join(secrets, "known_hosts")) as fh:
             self.assertTrue(fh.read().startswith("@cert-authority "))
 
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_a_combined_store_takes_a_post_quantum_controller_key(self):
         self.needs_pq()
         _secret, classic = store.keygen(False)
@@ -305,6 +309,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(dict(self.c.store.ways())["phone"], public)
         self.assertIn(b"hosts:", store.decrypt_file(secret, os.path.join(self.dir, "fleet.yaml.age")))
 
+    @needs_setup_keys
     def test_five_wrong_codes_wait_ten_minutes_counted_with_the_page(self):
         _secret, public = store.keygen(False)
         now = time.time()
@@ -326,6 +331,13 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(self.call("GET", "/api/setup")[1]["code_state"], "waiting")
         self.assertEqual(self.setup(None, public)[0], 200)
 
+    def test_first_run_waits_for_the_login_address(self):
+        ready = {"state": "signing-in", "url": "https://login.example/x", "user_code": "WDJB-MJHT"}
+        with mock.patch.object(self.c, "hoster_start", return_value="mine"), mock.patch.object(self.c, "hoster_state", side_effect=[{"state": "starting"}, ready]):
+            st, out, _h = self.call("POST", "/api/setup/hoster", {"code": self.c.setup_code(), "hoster": "netcup"})
+        self.assertEqual((st, out), (200, dict(ready, handle="mine", error="")))
+
+    @needs_setup_keys
     def test_the_hosting_provider_from_the_app(self):
         _secret, public = store.keygen(False)
         api = FakeNetcup()
@@ -341,7 +353,7 @@ class TestFirstRunApi(StoreBase):
             st, out, headers = self.call("POST", "/api/setup/hoster", {"code": self.c.setup_code(), "hoster": "netcup"})
             self.assertEqual(st, 200, out)
             self.assertEqual(headers.get("Cache-Control"), "no-store")
-            self.assertEqual((out["url"], out["user_code"], out["state"]), ("https://login.example/x", "WDJB-MJHT", "signing-in"))
+            self.assertEqual((out["url"], out["user_code"]), ("https://login.example/x", "WDJB-MJHT"))
             handle = out["handle"]
             for _ in range(200):
                 st, s, _h = self.call("GET", "/api/setup/hoster/" + handle)
@@ -349,6 +361,7 @@ class TestFirstRunApi(StoreBase):
                     break
                 time.sleep(0.1)
         self.assertEqual((s["state"], s["error"]), ("listed", ""), s)
+        self.assertEqual((s["url"], s["user_code"]), ("https://login.example/x", "WDJB-MJHT"))
         self.assertEqual(s["servers"], [{"id": 7, "name": "crumble", "address": "203.0.113.9"}])
         self.assertNotIn("token", json.dumps(s))                                  # the login stays on the machine
         self.assertNotIn(self.c.setup_code(), json.dumps(s))
@@ -368,6 +381,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual((st, out), (409, {"error": "this machine has a network already: log in"}))
 
     # ---- the network is made: the recovery key goes back, whatever fails after that ----------------
+    @needs_setup_keys
     def test_the_recovery_key_comes_back_when_the_networks_details_fail(self):
         _secret, public = store.keygen(False)
         with mock.patch.object(self.c, "first_network", side_effect=OSError("the fleet file went away")):
@@ -385,6 +399,7 @@ class TestFirstRunApi(StoreBase):
         self.c.lock_store()
         self.assertTrue(self.c.login(PW))
 
+    @needs_setup_keys
     def test_the_recovery_key_comes_back_when_the_token_fails(self):
         _secret, public = store.keygen(False)
         with mock.patch.object(self.c, "controller_token", side_effect=KeyError("phone")):
@@ -396,6 +411,7 @@ class TestFirstRunApi(StoreBase):
         self.assertIn("log in on the control page with the password", out["error"])
         self.assertEqual([n for n, _k in self.c.store.ways()], ["recovery", "control", "phone"])
 
+    @needs_setup_keys
     def test_the_recovery_key_comes_back_when_the_login_after_it_fails(self):
         _secret, public = store.keygen(False)
         with mock.patch.object(self.c, "login", side_effect=OSError("No space left on device")):
@@ -433,6 +449,7 @@ class TestFirstRunApi(StoreBase):
                 said.append(str(e))
         return threading.Thread(target=run)
 
+    @needs_setup_keys
     def test_a_first_run_is_refused_while_a_take_in_is_under_way(self):
         _secret, public = store.keygen(False)
         inside, go, said, ran = threading.Event(), threading.Event(), [], []
@@ -475,6 +492,7 @@ class TestFirstRunApi(StoreBase):
             st, out, _h = self.setup(None, public)
         self.assertEqual(st, 200, out)
 
+    @needs_setup_keys
     def test_a_take_in_waits_for_a_first_run_under_way_and_is_refused(self):
         _secret, public = store.keygen(False)
         inside, go, said, got, ran = threading.Event(), threading.Event(), [], [], []

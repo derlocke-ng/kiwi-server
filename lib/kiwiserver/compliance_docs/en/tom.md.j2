@@ -117,8 +117,9 @@ Backups and network backups are encrypted before they leave a machine; see
 - **The control page** on {{ f.control.machine }} answers the VPN only{{ " and one more network set in its settings" if f.control.more }}.
   A login lasts {{ f.control.hours }} hours at most and ends after {{ f.control.idle }} minutes unused; the password has
   at least {{ f.control.min_password }} characters. What is done there is written to its audit log, with the time.
-- **Gap:** the control page has one password for everyone who manages the network, without a
-  second factor, and its audit log can be changed by whoever runs that machine.
+- **Check** whether each admin uses an account with a second factor or shares the network password.
+  A shared password alone gives no second factor. Anyone who runs the control node can edit the audit log.
+  Check the signed chain of entries for changes.
 {% endif %}
 {% if f.netcopy.store %}
 - **Controllers** open its secret store each with a controller key of its own. A
@@ -144,8 +145,8 @@ Backups and network backups are encrypted before they leave a machine; see
 
 ## 4. Integrity
 
-- **Backups only grow:** a machine can add to its backups but cannot delete them. Only the
-  admin removes old ones ("Prune now").
+- **Backups only grow:** a machine can add to its backups but cannot delete them.
+  The admin can prune them by hand. See {{ files.backup }} for automatic pruning.
 {% if f.netcopy.signed %}
 - **Network backups are signed** with a key from the recovery key; a network backup that is not
   the network's own is refused.
@@ -228,24 +229,23 @@ version of kiwi-server, which the machines take over automatically.
 |---|---|---|---|
 {% for l in f.logs %}
 {% if l.kind == "journal" %}
-| The system journal (journald) | every machine | services, logins, errors | as journald limits it by size; kiwi-server sets no limit |
+| The system journal (journald) | {{ l.machines|names("and") }} | services, logins, errors | {{ w.days(l.days, "limited by size") }} |
 {% elif l.kind == "pihole" %}
-| Pi-hole's query log | {{ l.machines|names("and") }} | the names each device looks up, with its address | 91 days (Pi-hole's default) |
+| Pi-hole's query log | {{ l.machines|names("and") }} | the names each device looks up, with its address | {{ w.days(l.days, w.OPEN) }} |
 {% elif l.kind == "nginx" %}
-| nginx's access log | {{ l.machines|names("and") }} | the requests to the web pages, with addresses | rotated by size, not by days |
+| nginx's access log for public services | {{ l.machines|names("and") }} | the requests to the web pages, with addresses | {{ w.days(l.days, "") if l.days else "today and yesterday" }} |
 {% elif l.kind == "fail2ban" %}
-| fail2ban | {{ l.machines|names("and") }} | addresses that were banned | as fail2ban keeps them |
+| fail2ban | {{ l.machines|names("and") }} | addresses that were banned | {{ w.days(l.days, "") if l.days else "one day" }} plus three times the last ban. Permanent bans stay |
 {% elif l.kind == "nextcloud" %}
-| Nextcloud's activity list | {{ l.machines|names("and") }} | what each user did to which file | 365 days (Nextcloud's default) |
+| Nextcloud's activity list | {{ l.machines|names("and") }} | what each user did to which file | {{ w.days(l.days, "check in Nextcloud") }} |
 {% elif l.kind == "xmpp" %}
-| XMPP's message history | {{ l.machines|names("and") }} | messages, for new devices | as its settings say |
+| XMPP's message history | {{ l.machines|names("and") }} | messages, for new devices | {{ w.days(l.days, w.OPEN) }} |
 {% elif l.kind == "audit" %}
-| The control page's audit log | {{ l.machines|names("and") }} | who did what on the page, when | until someone deletes it |
+| The control page's audit log | {{ l.machines|names("and") }} | who did what on the page, when | {{ w.days(l.days, "until someone deletes it") }} |
 {% endif %}
 {% endfor %}
 
-**Gap:** kiwi-server sets no retention of its own for these logs yet. How long each is kept:
-{{ w.OPEN }}
+**Gap:** Check the settings in each app and whether the limits meet your duties. {{ w.OPEN }}
 
 ## 10. Organisational measures
 

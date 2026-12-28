@@ -89,6 +89,14 @@ class TestOlderKindOnThePage(OlderKindBase):
         write(os.path.join(self.tmp, "none.yaml"), "hosts: {}\n")
         self.assertFalse(backup._with_accounts(os.path.join(self.tmp, "none.yaml")))
 
+    def test_an_unknown_module_does_not_hide_the_accounts_app_on_the_next_machine(self):
+        hosts = {"a": {"role": "node", "node": {"modules": ["no-such-module"]}},
+                 "b": {"role": "node", "node": {"modules": ["accounts"]}}}
+        fleet = self.fleet({"defaults": self.base_defaults(), "hosts": hosts})
+        with mock.patch.object(util, "warn") as warned:
+            self.assertTrue(backup._with_accounts(fleet.path))
+        warned.assert_not_called()
+
     def test_a_fleet_file_that_is_no_yaml_is_not_quoted(self):
         """A fleet file that is no YAML is named by its line, never quoted (a review, 25 Dec 2026)."""
         write(os.path.join(self.tmp, "cut.yaml"), "hosts: {a: [\npassword: SENTINEL-not-a-secret {\n")
@@ -150,7 +158,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertFalse(c.locked())
         self.assertIsNotNone(c.restored())                  # nothing reaches the machines until a person publishes it
         # at rest: the encrypted files only, as after a first run or a copy with its store
-        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(folder)), [".push.lock", "control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                    "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
         self.assertEqual(self.plain_left([b"private", b"S" * 32, b"PrivateKey=x", PASSPHRASE.encode(), NEW.encode(),
@@ -196,7 +204,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertIsNone(got)                              # its recovery key stays the one: no new one to show
         self.assertTrue(token)
         self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "control"])
-        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(folder)), [".push.lock", "control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                    "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertNotIn("older kind", json.dumps(c.audit_tail(5)))
 
@@ -321,7 +329,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         fresh_again()
         recovery, token = c.restore_run(c.setup_code(), NEW, data, PASSPHRASE, address="10.0.0.12")
         self.assertTrue(recovery and token)
-        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(folder)), [".push.lock", "control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                    "fleet.yaml.age", "secrets.age", "secrets.recipients"])
 
     def test_a_power_cut_while_the_files_move_in_is_undone_at_the_next_start(self):
@@ -337,13 +345,13 @@ class TestOlderKindOnThePage(OlderKindBase):
             c, folder = self.node("cut%d" % k)
             done = [0]
 
-            def settle(tmp, path, k=k):
+            def settle(tmp, path, k=k, **kw):
                 if os.path.basename(os.path.dirname(tmp)) == controlmod.Control.STAGING and \
                         os.path.basename(os.path.dirname(path)) != controlmod.Control.STAGING:
                     if done[0] == k:
                         raise PowerCut()
                     done[0] += 1
-                return real_settle(tmp, path)
+                return real_settle(tmp, path, **kw)
 
             def remove(path, *a, **kw):         # (all four moved, the list not yet gone)
                 if str(path).endswith(controlmod.Control.MOVING):
@@ -521,7 +529,7 @@ class TestOlderKindThroughTheForm(OlderKindBase):
         self.assertFalse(self.c.fresh())
         # the recovery key on the page opens the store that is on the disk now
         self.assertTrue(store.decrypt_file(recovery, os.path.join(self.folder, store.FILE)))
-        self.assertEqual(sorted(disk_of(self.folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(self.folder)), [".push.lock", "control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                         "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertEqual(self.plain_left([b"private", b"S" * 32, PASSPHRASE.encode(), NEW.encode(), recovery.encode()]), [])
         req = urllib.request.Request(self.url + "/", headers={"Cookie": cookie})

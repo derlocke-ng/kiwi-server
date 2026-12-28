@@ -26,6 +26,8 @@ import types
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "drills"))
 
@@ -290,7 +292,7 @@ CLI_ONLY = {
     ("cli.py", "kiwi-server desktop add|install|list|remove NETWORK"): USAGE,
     ("cli.py", "the first-run setup needs a terminal"): TERMINAL,
     ("cli.py", "stopped. Nothing was written; kiwi-server init starts again"): TERMINAL,
-    ("cli.py", "--address and --set-up are about one machine"): USAGE,
+    ("cli.py", "--address, --set-up and --install-again are about one machine"): USAGE,
     ("cli.py", "needs the fleet file: kiwi-server sources NETWORK"): USAGE,
     ("cli.py", "kiwi-server vps rescue <network> <machine> --name on|off"): USAGE,
     ("cli.py", "which server snapshot? kiwi-server vps revert"): USAGE,
@@ -550,6 +552,7 @@ class EveryCommandThePageRunsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-page-words-")
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        own_network(self)
         util.write_text(os.path.join(self.tmp, "fleet.yaml"), "defaults: {}\nhosts: {}\n", 0o600)
         # a page served anywhere: the control node's own word for it is not there, the commands are run as an app's still
         self.enterContext(mock.patch.dict(os.environ, {}))
@@ -590,7 +593,7 @@ class EveryCommandThePageRunsTest(unittest.TestCase):
             ("logins", lambda: c.logins("papaya"), "sudo there wants a password"),
             ("inspect", lambda: c.inspect("papaya"), "no Ignition config: butane is needed"),
             ("boot key", lambda: c.boot_key("papaya"), "shows an SSH host key that is not on record"),
-            ("server snapshots", lambda: c.vps_server("papaya"), "not logged in to netcup"),
+            ("server snapshots", lambda: c._vps_snapshots("papaya"), "not logged in to netcup"),
             ("link file", c.federation_card, "not a link file (kiwi-server link"),
             ("sources", lambda: c.sources_run(["add", "x"]), "sources add needs the fleet file: kiwi-server sources NETWORK add"),
             ("checks", c.compliance_checks, "kiwi-server secrets open papaya first"),
@@ -674,10 +677,6 @@ class RemoveAgainTest(StoreBase):
         self.assertEqual((st, out), (400, {"error": words}))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestJobReasonNeverEmpty(unittest.TestCase):
     def test_a_reason_that_was_only_a_command_still_says_something(self):
         """A job's one-line reason loses a command it names (the page's words); a line that was nothing but a command
@@ -686,3 +685,7 @@ class TestJobReasonNeverEmpty(unittest.TestCase):
         self.assertEqual(jobsummary._one_line("kiwi-server apply fleet.yaml sorbet"), "its log says why")
         self.assertEqual(jobsummary._one_line(""), "")
         self.assertEqual(jobsummary._one_line("sorbet did not answer"), "sorbet did not answer")
+
+
+if __name__ == "__main__":
+    unittest.main()

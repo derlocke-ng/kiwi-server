@@ -195,7 +195,7 @@ class TestCredentialReset(WebBase):
         self.recovery = store.keygen(self.c.store.pq())[0]
 
     def api(self, method, path, who=None, body=None):
-        headers = {"Authorization": "Bearer " + self.c._controller_token(who)} if who else {"Cookie": self.cookie}
+        headers = {"Authorization": "Bearer " + self.c._controller_token(who)} if who else {"Cookie": self.cookie, "Origin": self.url}
         data = None
         if body is not None:
             data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
@@ -261,8 +261,27 @@ class TestCredentialReset(WebBase):
         self.assertEqual(self.finish(password="short")[0], 409)
         self.nothing_changed(before)
         self.assertEqual(self.api("GET", "/api/status")[0], 200)
-        status, got = self.finish()
+        # An account login in flight when the two keys change ends too, even if its answer reaches the page later.
+        started, go, cookies = threading.Event(), threading.Event(), []
+        issue = self.c._token
+        def delayed(*args):
+            token = issue(*args)
+            started.set()
+            go.wait(15)
+            return token
+        with mock.patch.object(self.c, "_token", delayed):
+            t = threading.Thread(target=lambda: cookies.append(self.c.login_person("anna", groups=["admins"])))
+            t.start()
+            try:
+                self.assertTrue(started.wait(5))
+                status, got = self.finish()
+            finally:
+                go.set()
+                t.join(5)
         self.assertEqual((status, got["state"], got["last"]["how"]), (200, "none", "done"))
+        self.assertTrue(cookies[0])
+        self.assertIsNone(self.c.refresh(cookies[0]))
+        self.assertEqual(self.c.session(self.c.login_person("anna", groups=["admins"])), "account:anna")
         self.assertEqual(self.api("GET", "/api/status")[0], 401)                        # the page's logins ended
         self.assertIn("a credential reset set a new network password and recovery key", self.audit())
         self.all_new()
@@ -427,6 +446,11 @@ class TestCredentialReset(WebBase):
         self.assertIn(True, seen)
         self.assertIn(False, seen)
         self.assertEqual(seen, sorted(seen))            # nothing, then all
+
+    def test_the_page_comes_up_while_a_change_of_the_keys_cannot_be_finished(self):
+        for why in (util.LockBusy("busy"), KiwiError("the disk")):
+            with mock.patch.object(store.Store, "finish_swap", side_effect=why):
+                controlmod.Control(self.f.path, kiwi_cmd=self.c.kiwi, run_dir=os.path.join(self.tmp, "ram2"))
 
     def started(self):
         """Another process on what lies on the disk, after the machine's memory is gone."""
@@ -655,6 +679,8 @@ class TestCredentialReset(WebBase):
 
     def test_the_disk_fails_in_the_last_step(self):
         """Both count from then on: nobody is told that nothing was replaced, no other two go on top, and it is finished later."""
+        old = [self.c.login(self.PW), self.c.login_person("anna", groups=["admins"])]
+        self.assertEqual([self.c.session(t) for t in old], ["admin", "account:anna"])
         self.do("ask", "laptop")
         self.do("confirm", "phone")
         asked = self.r.wait.request["at"]
@@ -670,8 +696,14 @@ class TestCredentialReset(WebBase):
                 self.assertEqual(util.error_name(e.exception), "recovery-not-sent")
             self.assertTrue(self.api("GET", "/api/credential-reset", "laptop")[1]["begun"])
             self.assertEqual(self.do("stop", "phone")[0], 409)
+        self.r = credreset.CredentialReset(self.c)
+        self.r.wait.load()
         self.r.look()                               # (the disk takes it again)
         self.assertEqual((self.r.waits(), self.r.wait.last["how"]), (False, "done"))
+        self.assertIsNotNone(self.c.login(NEW))     # a closed store alone would have refused them too
+        for token in old:
+            self.assertIsNone(self.c.session(token))
+            self.assertIsNone(self.c.refresh(token))
         self.all_new()
 
     def test_a_look_while_it_is_finished(self):
@@ -756,14 +788,22 @@ class TestCredentialReset(WebBase):
     def test_removed_while_the_store_is_closed(self):
         """Who asks again after every stop, and stops the others' requests, is out also when nobody can open the store."""
         c = self.c
+        c.join_approval = True
+        self.assertEqual(self.api("POST", "/api/invite", "phone", {})[0], 200)
+        code = self.api("POST", "/api/invite", "phone", {})[1]["link"].partition("#join=")[2]
+        self.assertTrue(self.api("POST", "/api/join", body={"code": code, "name": "lime", "key": store.keygen(c.store.pq())[1]})[1]["waits"])
         self.do("ask", "phone")
         c._close()
         self.do("stop", "laptop")
         self.assertEqual(self.do("ask", "phone", key=self.keys["phone"])[0], 200)
         token = c._controller_token("phone")
         self.assertEqual(self.api("DELETE", "/api/controllers/tablet", "laptop")[0], 400)       # (only one that asked, or stopped one)
+        self.assertEqual([i["by"] for i in c.invites_out()], ["phone"])
+        self.assertEqual(c.join_state("lime")[0], "waits")
         status, got = self.api("DELETE", "/api/controllers/phone", "laptop")
         self.assertEqual((status, "phone" in [x["name"] for x in got["controllers"]]), (200, False))
+        self.assertEqual(c.invites_out(), [])
+        self.assertEqual(c.join_state("lime"), ("refused", None))
         self.assertFalse(self.r.waits())
         self.assertIsNone(c.challenge("phone"))
         with mock.patch.object(c, "_controller_token", return_value=token):

@@ -103,7 +103,7 @@ class TestTheWay(test_kiwiserver.Base):
     def test_apply_brings_the_keys_before_the_role_and_looks_at_the_slots_after_it(self):
         from kiwiserver import cli
         text = util.read_text(cli.__file__)
-        one = text[text.index("    def one(h, prefix):"):]
+        one = text[text.index("    def one(h, prefix, after_boot=False):"):]
         self.assertLess(one.index("atrestmod.check(h, tgt)"), one.index("unlock.put_data_keys(h, tgt)"))     # never onto a plain disk
         self.assertLess(one.index("unlock.put_data_keys(h, tgt)"), one.index('remote.put(tgt, script.encode(), "/var/lib/kiwi-server/role.sh"'))
         self.assertLess(one.index("rc, tgt = remote.run_apart(tgt, times + run_role("), one.rindex("data_disk_keys(h, tgt)"))
@@ -875,9 +875,23 @@ class TestInstalledAnew(OnTheMachine):
         self.assertEqual(self.swap(), ["none"])
 
     def test_the_password_of_the_installation_before_stays_until_the_data_disk_has_the_new_one(self):
-        text = util.read_text(luks.__file__)
-        body = text[text.index("def swap("):text.index("def renew(")]
-        self.assertLess(body.index("keep_earlier(host, _read(key_path))"), body.index("util.settle(next_path, key_path)"))
+        h = config.Fleet(os.path.join(self.t, "fleet.yaml"), {"hosts": {"x": {
+            "role": "bare", "target": "debian", "debian": {"encrypt": True}, "mounts": ["/dev/disk/by-id/ata-A /mnt/data xfs"]}}}).hosts["x"]
+        write(luks.key_file(h), OLD)
+        write(luks.once_file(h), "one-time")
+        settle = util.settle
+
+        def save(tmp, path):
+            if path == luks.key_file(h):             # the last moment before the only copy of the old key could go
+                self.assertIn(OLD, luks.earlier_keys(h))
+            settle(tmp, path)
+        with mock.patch.object(util, "settle", save), mock.patch.object(remote, "run", return_value=b"swapped /dev/sda3\n"):
+            luks.swap(h, "core@x")
+        self.assertNotEqual(luks.current_key(h), OLD)
+        with mock.patch.object(remote, "run", return_value=b"data /mnt/data password replaced\ndata /mnt/data password\n") as ran:
+            unlock.data_disks(h, "core@x", password_only=True)
+        self.assertEqual(ran.call_args.args[2].decode().splitlines()[:3], [luks.current_key(h), "1", OLD])
+        self.assertIn(OLD, luks.aside_keys(h))        # the previous system disk still needs it
 
     def test_the_role_brings_clevis_where_a_disk_needs_it(self):
         at = self.p("data")

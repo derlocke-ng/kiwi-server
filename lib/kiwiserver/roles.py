@@ -91,6 +91,9 @@ def resolve_settings(role, host, modset=None):
             raise util.NamedError(util.NOT_INSTALLED, str(e), "%s has no address on the second master yet: Give addresses on that master comes first" % host.name
                                   if no[1] == "mesh.config_b" else "%s is not installed yet" % host.name)
         raise
+    # A blank or the words "its public address or name" passed the module's required check and went into every WireGuard config.
+    if re.search(r"\s", (host.module_settings.get("vpn-server") or {}).get("wg_host") or ""):
+        raise KiwiError("%s: vpn-server.wg_host needs the master's IP address or name" % host.name)
     privacy.fill(host)
     return out
 
@@ -1137,6 +1140,10 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     body = util.read_text(role.apply_path)
     if "ks_role_apply()" not in body and "ks_role_apply ()" not in body:
         raise KiwiError("%s/apply.sh must define ks_role_apply()" % role.name)
+    from . import windows
+    errors = windows.problems(host.cfg["updates"])
+    if errors:
+        raise KiwiError("%s: %s" % (host.name, ", ".join(errors)))
     u = host.updates()
     lines = [
         "#!/usr/bin/env bash",
@@ -1163,6 +1170,8 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     motd = str(host.cfg.get("motd") or "").rstrip("\n")
     if motd:        # (only when set: a machine without one keeps its data print)
         settings.append(_bash_var("KS_MOTD", motd))
+    if host.cfg["network"].get("wol"):          # (only when set, as the message)
+        settings.append(_bash_var("KS_WOL", True))
     data += settings
     # its security baseline: what the network says in it is its modules' ports and admin.ssh_port,
     # in the data print already, and `firewall: false`, which only when set (a machine with its firewall keeps its print)
@@ -1228,7 +1237,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
             lines.append("KS_FILES[quadlet/%s]=%s" % (name, _q(util.b64(text))))
             file("quadlet/" + name, text)
     from . import config
-    from . import unlock
+    from . import asleep, unlock, wake
     mounts = config.mounts_of(host.cfg, system_plain=unlock.plain_system(host))
     # the role's own steps come after the machine's: the watchdog, and the data disks its services need
     body = body.replace("ks_role_apply ()", "ks_role_apply()", 1).replace("ks_role_apply()", "ks_role_apply_role()", 1)
@@ -1240,6 +1249,10 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += watchdog_lines()
     lines += journal_lines()
     lines += motd_lines()
+    lines += wake.role_lines()
+    lines += asleep.role_lines(host)
+    if asleep.window(host):
+        data.append("asleep %s %s" % asleep.window(host))
     lines += window_lines()
     lines += os_updates_lines()
     if base:
@@ -1251,7 +1264,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         data += ["disk " + row for row in mount_rows(mounts, ways)]
     else:
         lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too
-    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts",
+    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_wol", "    ks_asleep", "    ks_mounts",
               "    ks_role_apply_role", "}", ""]
     lines += [
               "# ---- post script (fleet.yaml post_script) -----------------------------",

@@ -263,6 +263,10 @@ def _one_per_job(log):
                 seen[item["job"]] = item
             out.append(item)
             continue
+        # The newest line comes first. Only the start usually says which app or model the job was about.
+        if item["part"] and not first["part"] and item["action"] == first["action"]:
+            first["part"] = item["part"]
+            first["what"] += " · %s" % item["part"]
         if item["state"]:
             first["state"] = item["state"]
         if item["detail"]:

@@ -114,7 +114,7 @@ class TestWhileItUpdates(unittest.TestCase):
     """A machine from a starter stick a few weeks old installs its first update just when it is taken into the network: rpm-ostree
     refused the second thing, and taking it in failed (the lab, 16 Dec 2026)."""
     def run_it(self, says, fails):
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         with open(os.path.join(tmp, "rpm-ostree"), "w", encoding="utf-8") as fh:
             fh.write("#!/bin/bash\necho x >> %s/asked\n[ $(wc -l < %s/asked) -gt %d ] && exit 0\necho 'error: %s' >&2\nexit 1\n" % (tmp, tmp, fails, says))
         os.chmod(os.path.join(tmp, "rpm-ostree"), 0o755)

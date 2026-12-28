@@ -195,6 +195,17 @@ def mounted_on(objects, block_path):
     return out
 
 
+def _source(image):
+    # A machine's ISO has a build record. A starter stick or a file downloaded on its own has none.
+    if image.endswith(".iso") and os.path.exists(image + ".install"):
+        from . import install
+        rec = install.built(image)
+        if not rec:
+            raise KiwiError(install.MAKE_AGAIN)
+        return install.checked_media(image, rec["sha256"])
+    return open(image, "rb")
+
+
 def write(image, device, bus=None, progress=None, drive=None):
     """`image` onto the USB stick `device` (/dev/sdX): everything on it is erased. `progress(done, total)` now and
     then. `drive`: the drive (pin) the person was asked about; another one under that name is refused. Returns the
@@ -209,15 +220,15 @@ def write(image, device, bus=None, progress=None, drive=None):
     changed = KiwiError("%s is another drive now than the one asked about (a stick was changed): nothing written" % device)
     if objects[path][BLOCK].get("Drive") != drive:
         raise changed
-    for fs in mounted_on(objects, path):
-        bus.unmount(fs)
-    fd = bus.open_for_writing(path)
-    done, step = 0, max(total // 10, CHUNK)
-    try:
-        # polkit's dialog was open while the drive was opened: still the same drive under that name, after it
-        if (bus.objects().get(path) or {}).get(BLOCK, {}).get("Drive") != drive:
-            raise changed
-        with open(image, "rb") as src:
+    # A build can replace the ISO while the password dialog is open. Keep the file we checked.
+    with _source(image) as src:
+        for fs in mounted_on(objects, path):
+            bus.unmount(fs)
+        fd = bus.open_for_writing(path)
+        done, step = 0, max(total // 10, CHUNK)
+        try:
+            if (bus.objects().get(path) or {}).get(BLOCK, {}).get("Drive") != drive:
+                raise changed
             while done < total:
                 chunk = src.read(min(CHUNK, total - done))
                 if not chunk:
@@ -232,7 +243,7 @@ def write(image, device, bus=None, progress=None, drive=None):
             if done != total or os.fstat(src.fileno()).st_size != total:
                 raise KiwiError("%s changed while it was written (%d of %d MB): the stick is not usable; write it "
                                 "again" % (image, done // 10 ** 6, total // 10 ** 6))
-        os.fsync(fd)        # on the stick, not in the computer's cache, before it is said to be done
-    finally:
-        os.close(fd)
+            os.fsync(fd)        # on the stick, not in the computer's cache, before it is said to be done
+        finally:
+            os.close(fd)
     return done

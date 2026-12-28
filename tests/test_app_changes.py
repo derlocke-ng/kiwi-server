@@ -13,9 +13,10 @@ import tempfile
 import unittest
 from unittest import mock
 
+from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT           # (this checkout's roles and modules, not an installed kiwi-server's)
 
 import yaml  # noqa: E402
 
@@ -544,6 +545,27 @@ class TestAppSave(unittest.TestCase):
     def joined(self):
         util.write_text(os.path.join(self.tmp, "control", "remote"), json.dumps({"url": "https://control.x"}))
 
+    def test_a_new_master_does_not_take_the_shared_address(self):
+        from test_sites_reported import gui_method
+        doc = self.ns["FleetDoc"](self.path)
+        path = ("master", "vpn-server", "wg_host")
+        doc.set("defaults", path, "shared.example.org")
+        doc.save()
+        add, gtk, adw = gui_method("add_host_dialog"), mock.Mock(), mock.Mock()
+        add.__globals__.update(Gtk=gtk, Adw=adw, re=__import__("re"))
+        gtk.DropDown.new_from_strings.return_value.get_selected.return_value = 1
+        gtk.Entry.return_value.get_text.return_value = "sorbet"
+        add(mock.Mock(doc=doc))
+        adw.AlertDialog.return_value.connect.call_args.args[1](None, "add")
+        doc.save()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["add", self.path, "master", "pudding"]), 0)
+            self.assertEqual(cli.main(["add", self.path, "master", "tart", "--address", "vpn.example.net"]), 0)
+        fleet = config.Fleet.load(self.path)
+        self.assertEqual([fleet.hosts[n].role_settings_raw["vpn-server"]["wg_host"] for n in ("sorbet", "pudding", "tart")],
+                         ["", "", "vpn.example.net"])
+        self.assertEqual(fleet.defaults["master"]["vpn-server"]["wg_host"], "shared.example.org")
+
     def doc(self, change=None):
         doc = self.ns["FleetDoc"](self.path)
         doc.set("defaults", ("timezone",), "Europe/Berlin")
@@ -925,6 +947,7 @@ class TestControlSettings(unittest.TestCase):
     """`kiwi-server control settings NETWORK`: the bodies on stdin to the control node, then this copy follows."""
 
     def setUp(self):
+        own_network(self)
         self.tmp = tempfile.mkdtemp(prefix="kiwi-control-settings-")
         self.path = os.path.join(self.tmp, "fleet.yaml")
         util.write_text(self.path, yaml.safe_dump(NET, sort_keys=False))

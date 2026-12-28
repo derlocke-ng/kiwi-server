@@ -27,7 +27,7 @@ So geschieht es:
 - **Verschlüsselt auf der Maschine**, bevor irgendetwas sie verlässt, mit einem Passwort dieser
   Maschine. Es geht über HTTPS an jede Sicherungsmaschine, und jede hält eine vollständige Kopie.
 - **Nur ergänzt:** eine Maschine kann ihren Sicherungen etwas hinzufügen, aber nichts löschen.
-  Nur der Betreiber entfernt alte Stände: „Prune now“ unter Backups auf der Kontrollseite.
+  Der Betreiber kann auf der Kontrollseite unter Backups „Prune now“ wählen.
 - **Ein Lauf, der scheitert,** versucht es eine Stunde später erneut, noch dreimal. Eine
   Sicherung, die überfällig ist, zeigt die Kontrollseite an und meldet sie, wo Meldungen
   eingerichtet sind.
@@ -90,14 +90,14 @@ Eine Kopie an einem anderen Standort oder an einem anderen Ort (3-2-1):
 ## Wie lange
 
 - **Alte Stände gehen nur, wenn jemand ausdünnt.** Eine Maschine kann ihren Sicherungen nur
-  etwas hinzufügen; was auf ihr gelöscht wurde, bleibt darin, bis der Betreiber ausdünnt: „Prune
-  now“ unter Backups, oder ein Timer, den kiwi-server auf einem Computer einrichtet, der das
-  Netzwerk verwaltet. Ausgedünnt halten die Sicherungen, was die Einstellungen jeder
-  Sicherungsmaschine sagen (oben).
-{% if f.prune.control %}- Der Control-Node, der dies geschrieben hat, dünnt von selbst aus. Das letzte hier vermerkte Ausdünnen: {{ f.prune.last or "keines" }}.
-- Wie oft ausgedünnt wird: {{ {"week": "jede Woche", "day": "jeden Tag", "day / week": "jeden Tag / jede Woche"}.get(f.prune.every, f.prune.every) }}
+  etwas hinzufügen. Gelöschte Daten bleiben bis zum Ausdünnen.
+  Es gelten die Regeln jeder Sicherungsmaschine (oben).
+{% if f.prune.control %}- Der Control-Node soll {{ {"week": "jede Woche", "day": "jeden Tag", "day / week": "jeden Tag / jede Woche"}.get(f.prune.every, f.prune.every) }} ausdünnen.
+{% endif %}
+{% if f.prune.here %}- Das letzte auf diesem Control-Node vermerkte Ausdünnen: {{ f.prune.last or "keines" }}.
 {% else %}- Auf dem Computer, der dies geschrieben hat, ist ein Timer zum Ausdünnen {{ "eingerichtet" if f.prune.timer else "**nicht** eingerichtet" }}. Das letzte hier vermerkte Ausdünnen: {{ f.prune.last or "keines" }}.
-- Wie oft ausgedünnt wird: {{ w.OPEN }}
+{% endif %}
+{% if not f.prune.control %}- Wie oft ausgedünnt wird: {{ w.OPEN }}
 {% endif %}
 - **Die Sicherungen sind kein Archiv.** Sie können ausgedünnt werden, und was zwischen zwei
   behaltenen Ständen entstand und gelöscht wurde, steht in keinem. Unterlagen, die nach § 147 AO

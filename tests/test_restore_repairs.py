@@ -18,6 +18,53 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 
 class TestPruneTellsTheOffsiteCopyAfterItsForget(tk.Base):
+    def test_a_dry_run_counts_moved_snapshots_but_never_forgets_them(self):
+        answer = b'[{"keep": [{"id": "old"}]}]'
+        with mock.patch.object(remote, "run", return_value=answer) as run, \
+                mock.patch.object(backup, "outlived", return_value=["a" * 64]):
+            got = backup.prune_repository("t", "podman", self.tmp, "image", "pw", dry_run=True, moved=[{}])
+        self.assertEqual((got["moved"], got["removed"], got["kept"]), (1, 1, 0))
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("--dry-run", run.call_args[0][1])
+
+    def test_one_incomplete_snapshot_id_stops_the_whole_forget(self):
+        with mock.patch.object(remote, "run", return_value=b"[]") as run, \
+                mock.patch.object(backup, "outlived", return_value=["a" * 64, "b" * 63]):
+            with self.assertRaisesRegex(KiwiError, "could not be read"):
+                backup.prune_repository("t", "podman", self.tmp, "image", "pw", moved=[{}])
+        self.assertEqual(run.call_count, 2)         # unlock and the rule-based forget only
+        self.assertIn("forget --json", run.call_args[0][1])
+
+    def test_a_failed_word_is_a_failed_prune_for_that_repository(self):
+        from kiwiserver import partmove
+        import yaml
+        f = tk.TestPrune.prune_fleet(self)
+        settings = yaml.safe_load(util.read_text(f.path))
+        node = settings["hosts"]["store"]["node"]
+        node["docker_dir"] = self.tmp
+        node["backup-server"].update(offsite_url="https://example.org/copy", offsite_user="me", offsite_password="pw")
+        tk.write(f.path, yaml.safe_dump(settings))
+        os.mkdir(os.path.join(self.tmp, "kn-backup-server"))
+        word = os.path.join(self.tmp, "kiwi", "backup-offsite.sh")
+        tk.write(word, '#!/bin/sh\necho "$@" > "%s/asked"\nexit 1\n' % self.tmp)
+        os.chmod(word, 0o755)
+
+        def run(tgt, script, *args, **kw):
+            if "forget --json" in script:
+                return b'[{"keep":[{}]}]'
+            r = subprocess.run(["sh", "-c", script], capture_output=True)
+            if r.returncode:
+                raise KiwiError(r.stderr.decode() or "failed")
+            return r.stdout
+        with mock.patch.object(remote, "run", run), mock.patch.object(backup, "_restic", return_value="true"), \
+                mock.patch.object(partmove, "left_behind", return_value=[{"part": "vault", "since": []}]), \
+                mock.patch.object(backup, "outlived", return_value=["a" * 64]):
+            rc, out, err = tk.TestManage.run_cli(self, "prune", f.path)
+        self.assertEqual(util.read_text(os.path.join(self.tmp, "asked")), "fewer papaya.kiwi\n")
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(backup.last_prune(backup.read_prune(f), "store")[1], ["papaya.kiwi"])
+        self.assertIn("offsite copy", err)
+
     def prune(self, restic, told, fewer=None):
         def run(tgt, script, *args, **kw):
             if "forget --json" in script:
@@ -81,14 +128,16 @@ class TestTheKeyringOfARestore(tk.StoreBase):
         self.assertEqual(store.keyring_get(self.sid), other)
         self.assertEqual(dict(self.st.ways())["here"], public)
 
-    def test_a_new_key_that_the_store_did_not_take_leaves_the_keyring(self):
+    def test_another_restore_may_need_the_new_key(self):
         os.remove(os.path.join(self.keyring, "item"))
         cleared = []
         with mock.patch.object(self.st, "add", side_effect=KiwiError("full")), \
                 mock.patch.object(store, "keyring_clear", lambda sid: cleared.append(sid) or True):
             with self.assertRaises(KiwiError):
                 cli.keyring_way(self.st, "here")
-        self.assertEqual(cleared, [self.sid])
+        self.assertEqual(cleared, [])
+        self.assertEqual(cli.keyring_way(self.st, "here"), ("here", None))
+        self.assertEqual(store.decrypt_file(store.keyring_get(self.sid), self.st.file), store.snapshot(self.st.link))
 
     def test_a_keyring_that_gives_no_key_the_second_time_changes_nothing(self):
         """keyring_key() read the keyring again and could get nothing: public_of(None) was a TypeError."""
@@ -228,14 +277,15 @@ class TestTheKeyringOfARestore(tk.StoreBase):
         self.assertIn("Passwords and Keys", why)
         self.assertEqual((util.read_text(item), self.st.ways()), ("not a key at all", ways))
 
-    def test_a_cleanup_that_failed_is_said(self):
+    def test_a_key_left_after_an_error_is_said(self):
         os.remove(os.path.join(self.keyring, "item"))
         err = io.StringIO()
         with mock.patch.object(self.st, "add", side_effect=KiwiError("full")), \
                 mock.patch.object(store, "keyring_clear", lambda sid: False), contextlib.redirect_stderr(err):
             with self.assertRaises(KiwiError):
                 cli.keyring_way(self.st, "here")
-        self.assertIn("is still in this controller's keyring and opens nothing", err.getvalue())
+        self.assertIn("may still be in the keyring", err.getvalue())
+        self.assertIn("recovery key", err.getvalue())
 
     def test_a_computer_named_emergency_takes_another_name(self):
         """`emergency` is the emergency key's name: Store.add refused it, after the restored store was open."""

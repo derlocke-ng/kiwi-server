@@ -8,7 +8,7 @@ earlier. While asleep `status` says so instead of counting it as gone, so no mes
 import datetime
 import re
 
-from . import remote, unitsh, util, windows
+from . import unitsh, windows
 from .util import KiwiError
 
 TIME = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
@@ -29,6 +29,10 @@ for unit in kiwi-role kiwi-self-apply kiwi-stack-update; do
         running|start|start-pre|start-post) logger -t kiwi-asleep "not now: $unit runs"; exit 0 ;;
     esac
 done
+# an apply somebody started over SSH (remote.run_apart)
+if [ -n "$(systemctl list-units --no-legend --plain --state=activating,running 'kiwi-apply-*' 2>/dev/null)" ]; then
+    logger -t kiwi-asleep "not now: an apply runs"; exit 0
+fi
 # its own backup (restic, in a container: the host sees the process)
 if pgrep -x restic >/dev/null 2>&1; then logger -t kiwi-asleep "not now: a backup runs"; exit 0; fi
 # a backup coming in: a connection open in the backup server's container
@@ -48,18 +52,21 @@ TIMER = ("[Unit]\nDescription=kiwi-server: suspended from %(from)s until %(until
          "[Timer]\nOnCalendar=*-*-* %(from)s:00\nOnCalendar=*:0/15\nAccuracySec=1min\n\n[Install]\nWantedBy=timers.target\n")
 INSTALL = "set -eu\n" + unitsh.PRELUDE + r'''
 install -d -m 0755 /usr/local/sbin
-cat > %(path)s.new <<'KIWI_EOF'
+kiwi_put %(path)s 0755 <<'KIWI_EOF'
 %(script)sKIWI_EOF
-chmod 0755 %(path)s.new && mv %(path)s.new %(path)s
 kiwi_unit %(unit)s.service <<'KIWI_EOF'
 %(service)sKIWI_EOF
 kiwi_unit %(unit)s.timer <<'KIWI_EOF'
 %(timer)sKIWI_EOF
+# (systemd starts a timer at once when its new calendar has a time between its last run and now, also after a stop. Only a
+# stop and a disable make it forget the last run: tests/drills/image-timer-systemd.sh, and tried again on 28 Dec 2026)
+if [ -n "$kiwi_wrote" ] && systemctl is-active -q %(unit)s.timer; then systemctl stop %(unit)s.timer; systemctl disable -q %(unit)s.timer; fi
 kiwi_reload
 kiwi_enable --now %(unit)s.timer
+echo "Suspend from %(from)s until %(until)s (it wakes by its clock)"
 '''
 # (nothing of it there: nothing to do. `systemctl disable` makes systemd read all its units again even then)
-REMOVE = ("[ -e /etc/systemd/system/%(unit)s.timer ] || [ -e %(path)s ] || exit 0; "
+REMOVE = ("[ -e /etc/systemd/system/%(unit)s.timer ] || [ -e /etc/systemd/system/%(unit)s.service ] || [ -e %(path)s ] || exit 0; "
           "systemctl disable --now -q %(unit)s.timer 2>/dev/null || true; rm -f %(path)s /etc/systemd/system/%(unit)s.service "
           "/etc/systemd/system/%(unit)s.timer; systemctl daemon-reload" % {"unit": UNIT, "path": SCRIPT_PATH})
 
@@ -105,15 +112,13 @@ def install_script(host):
     return INSTALL % dict(v, script=SCRIPT % v, service=SERVICE % v, timer=TIMER % v)
 
 
-def after_apply(host, tgt, runner=None):
-    """Its sleep window on the machine as the fleet says it, or none."""
-    run = runner or remote.run
-    try:
-        if window(host):
-            run(tgt, install_script(host))
-            util.say("%s: suspended from %s until %s (it wakes by its clock; Wake-on-LAN wakes it earlier)"
-                     % ((host.name,) + window(host)))
-        else:
-            run(tgt, REMOVE)
-    except KiwiError as e:
-        util.warn("%s: its suspend window was not set: %s" % (host.name, e))
+def role_lines(host):
+    """The machine agent gets the window with the role. Its own shell so an early exit or a failed install ends only this step."""
+    errors = problems(host.cfg)
+    if errors:
+        raise KiwiError("%s: %s" % (host.name, ", ".join(errors)))
+    script = install_script(host) if window(host) else REMOVE
+    return ["# ---- suspend (fleet.yaml asleep) ---------------------------------------",
+            "ks_asleep() {",
+            "    sh -eu <<'KIWI_ASLEEP' || ks_warn \"its suspend window was not set\"",
+            script.rstrip("\n"), "KIWI_ASLEEP", "}", ""]

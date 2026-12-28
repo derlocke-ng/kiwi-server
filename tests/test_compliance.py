@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 import unittest
+
+from kiwi_test import own_network
 import zipfile
 from unittest import mock
 
@@ -70,6 +72,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-compliance-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
         os.makedirs(os.path.join(self.tmp, "secrets"))
         with open(os.path.join(self.tmp, "secrets", "seed"), "w") as f:
             f.write("S" * 32)
@@ -92,6 +95,16 @@ class Base(unittest.TestCase):
 
 
 class TestDocuments(Base):
+    def test_log_settings_in_the_drafts(self):
+        data = copy.deepcopy(FLEET)
+        data["defaults"]["privacy"] = {"logs_days": 5, "dns_days": 3, "audit_days": 90}
+        for lang, word in (("de", "Tage"), ("en", "days")):
+            docs = self.make(lang, data)
+            for kind, days in (("tom", (3, 5, 90)), ("processing", (3, 90))):
+                for n in days:
+                    with self.subTest(lang=lang, kind=kind, days=n):
+                        self.assertRegex(docs[compliance.FILES[lang][kind]], r"\b%d %s\b" % (n, word))
+
     def test_both_languages_write_every_document_as_a_marked_draft(self):
         for lang, draft, blank in (("de", "**Entwurf.**", "_[auszufüllen]_"), ("en", "**Draft.**", "_[to be filled in]_")):
             docs = self.make(lang)
@@ -313,6 +326,45 @@ class TestReview(Base):
                 self.assertNotIn(x, joined, (store, signed))
             compliance.write(f, "de")
 
+    def test_the_record_and_log_table_use_each_machines_days(self):
+        data = self.fleet_with(defaults__privacy={"dns_days": 8, "logs_days": 11, "audit_days": 78},
+                               hosts__papaya__privacy={"logs_days": 12}, hosts__papaya__node__cloud__company=True)
+        for lang, days in (("en", "days"), ("de", "Tage")):
+            docs = self.make(lang, data)
+            tom, rec, proc = (docs[compliance.FILES[lang][k]] for k in ("tom", "processing", "procedure"))
+            for text in (rec, tom):
+                for n in (8, 78, 90):
+                    self.assertIn(" %d %s" % (n, days), text)
+                for n in (91, 365):
+                    self.assertNotIn(" %d %s" % (n, days), text)
+            self.assertRegex(tom, r"journald.*papaya.*12 " + days)
+            self.assertRegex(tom, r"journald.*sorbet.*11 " + days)
+            for text in (rec, proc):
+                self.assertIn("3650 " + days, text)
+        cloud = data["hosts"]["papaya"]["node"]["cloud"]
+        cloud.update(activity_keep_days=48, versions_keep_days=503, trash_keep_days=504)
+        data["hosts"]["sorbet"]["master"]["dns"]["query_days"] = 13
+        docs = self.make("en", data)
+        for kind in ("processing", "tom"):
+            for n in (13, 48):
+                self.assertIn(" %d days" % n, docs[compliance.FILES["en"][kind]])
+        for kind in ("processing", "procedure"):
+            for n in (503, 504):
+                self.assertIn("%d days" % n, docs[compliance.FILES["en"][kind]])
+        data["hosts"]["sorbet"]["master"]["dns"]["extra_env"] = {"FTLCONF_database_maxDBdays": "17"}
+        cloud.update(company=False, activity_keep_days=0)
+        docs = self.make("en", data)
+        for kind in ("processing", "tom"):
+            self.assertIn("17 days", docs[compliance.FILES["en"][kind]])
+            self.assertIn("check in Nextcloud", docs[compliance.FILES["en"][kind]])
+
+    def test_the_controller_reports_the_control_nodes_prune_schedule(self):
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": ""}):
+            for lang, word in (("en", "every week"), ("de", "jede Woche")):
+                name = compliance.FILES[lang]["backup"]
+                self.assertIn(word, self.make(lang)[name])
+                self.assertNotIn(word, self.make(lang, self.fleet_with(**{"hosts__lychee__node__backup-server__prune_every": "off"}))[name])
+
     def test_the_prune_timer_and_the_last_prune_are_said(self):
         os.makedirs(os.path.join(self.tmp, "output"))
         with open(os.path.join(self.tmp, "output", "prune.json"), "w") as fh:
@@ -478,10 +530,6 @@ class TestCommand(Base):
         with self.assertRaises(SystemExit):
             with contextlib.redirect_stderr(io.StringIO()):
                 cli.main(["compliance", path, "--lang", "fr"])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 HOUR = 3600
@@ -652,13 +700,14 @@ class TestEvidence(Base):
     def test_a_lost_site_never_reinstalls_the_other_one(self):
         """Review of 22 Dec 2026: the backup server at the other site was to be installed anew, which erases the backups."""
         got = self.steps(None, "home")
-        self.assertEqual(got["rebuild:sorbet"][0], "Only if it is lost too: it stands elsewhere")
+        self.assertTrue(got["rebuild:sorbet"][0].startswith("Only if it is lost too: it stands elsewhere. First set vps.server"), got["rebuild:sorbet"])
         self.assertEqual(got["rebuild:lychee"], ("Only if it was at the lost site", "It is at friend. Installed anew: data from its backups."))
         self.assertEqual(got["rebuild:papaya"], ("Only if it was at the lost site", "It is at home. Installed anew: data from its backups."))
 
     def test_a_lost_site_leaves_a_rented_node_alone(self):
         got = self.steps(self.rented(vps={"provider": "netcup"}), "home")
-        self.assertEqual(got["rebuild:lychee"], ("Only if it is lost too: it stands elsewhere", "Installed anew, it loses what it has now."))
+        self.assertTrue(got["rebuild:lychee"][0].startswith("Only if it is lost too: it stands elsewhere. First set vps.server"), got["rebuild:lychee"])
+        self.assertEqual(got["rebuild:lychee"][1], "Installed anew, it loses what it has now.")
         self.assertEqual(got["rebuild:papaya"][0], "New install media, data from its backups")
 
     def test_no_data_is_promised_from_backups_that_are_lost_too(self):
@@ -815,3 +864,7 @@ class TestChecks(Base):
             rows = [l for l in sheet.splitlines() if re.match(r"\| \d+ \|", l)]
             self.assertEqual(len(rows), 27)
             self.assertEqual(len([l for l in rows if l.rstrip(" |").endswith(blank) and "| — |" in l]), 15, lang)
+
+
+if __name__ == "__main__":
+    unittest.main()

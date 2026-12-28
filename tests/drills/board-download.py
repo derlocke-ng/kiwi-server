@@ -81,6 +81,7 @@ def main():
         return 0 if ok else 1
     finally:
         case.tearDown()
+        case.doCleanups()
 
 
 if __name__ == "__main__":

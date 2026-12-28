@@ -238,7 +238,7 @@ ROUTES.update(_routes(
     # people's names and addresses, invite codes and password links: the whole area
     "GET:/accounts GET:/accounts/new GET:/accounts/invite GET:/accounts/import POST:/accounts/import GET:/accounts/scim",
     "POST:/accounts/scim POST:/accounts/scim/drop GET:/accounts/erase-deleted POST:/accounts/erase POST:/accounts/erase/list",
-    "POST:/accounts/{what} GET:/api/accounts POST:/api/accounts POST:/api/accounts/where",
+    "POST:/accounts/{what} GET:/api/accounts POST:/api/accounts POST:/api/accounts/where GET:/api/jobs/{jid}/export.zip",
     "GET:/api/scim/token POST:/api/scim/token DELETE:/api/scim/token"))
 ROUTES.update(_routes(
     "controllers",

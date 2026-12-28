@@ -23,35 +23,32 @@ here is legal advice: a data protection officer, a lawyer or a tax advisor confi
 
 ## What kiwi-server does already
 
-- **Encryption at rest:** every machine's disk is encrypted and unlocked by its Tang servers
-  (NBDE, Network-Bound Disk Encryption: Clevis binds the disk to Tang servers on the network); no
-  secret goes to a machine without it. Secrets are in an encrypted secret store with a recovery key.
+- **Encryption at rest.** Machines can unlock their LUKS disks with Tang servers. Sending secrets to a
+  machine with a plain disk needs a person's approval. The secret store has a recovery key.
 - **Backups:** encrypted, add-only for the machines (only the admin prunes), an offsite copy,
   databases dumped, game worlds frozen; restore and move per app.
 - **Access:** VPN groups and linked networks in one set of Access rules; admin services only for
-  admin groups; Tor only through the master.
-- **Recovery:** the Recovery area's report of gaps and a runbook per case, warm standby for apps,
+  admin groups. On a node, Tor uses the VPN by default.
+- **Recovery:** the Recovery plan's report of gaps and a runbook per case, warm standby for apps,
   a standby master, two masters.
 - **Updates:** maintenance windows, careful order, a signed starter stick.
 
-## What is missing
+## What to check on a network
 
-| Gap | Rule | Where today |
+| Measure | Rule | What Kiwi Server offers |
 |---|---|---|
-| Log retention: Pi-hole keeps queries 91 days (its default), journald without a limit, Nextcloud activity 365 days, nginx about 2 days | GDPR Art. 5 | `modules/dns`, `targets`, `modules/cloud` set none |
-| The control page has one shared password: every action is "admin", no second factor; its audit log is never rotated and not protected against change | GDPR Art. 32, GoBD Rz. 111, NIS2 §30 no. 10 | `lib/kiwiserver/control.py` |
-| No restore test | GDPR Art. 32(1)(d), CON.3, NIS2 no. 6 | backups only |
-| A person removed from the accounts keeps their data in Nextcloud, Paperless, Immich | GDPR Art. 17 | `modules/accounts` |
-| No archive that cannot be changed; backups keep 6 months by default (a setting), the offsite copy prunes the same | GoBD Rz. 107–111, OPS.1.2.2 | `modules/backup-server` |
-| Nextcloud: AIO keeps versions, trash and activity 30 days at most and never rotates its audit log; end-to-end encryption is on by default (the tax office must read documents) | GoBD Rz. 110, 134 | `modules/cloud` |
-| TLS takes OpenSSL's defaults (X25519, ChaCha20) | TR-02102-2 | `modules/reverse-proxy/nginx.conf.j2` |
-| A removed machine's LUKS password and Tang keys stay as they are | CON.6 | `docs/machines.md` |
-| No `SECURITY.md`, no SBOM, no scan of the container images, nine container images on `:latest` | CRA, NIS2 no. 5 | repositories |
-| No incident timeline to hand in | NIS2 §32, GDPR Art. 33 | the audit log |
+| [Log retention](../security-reference.md#how-long-logs-are-kept) | GDPR Art. 5 | New networks get `privacy: { logs_days: 7, dns_days: 7, audit_days: 365 }` under `defaults:`. Older networks keep their settings. |
+| Access to the control page | GDPR Art. 32, GoBD Rz. 111, NIS2 §30 no. 10 | Admins can use individual accounts with a second factor. The control node chains and signs audit entries. |
+| [Restore tests](../backups-reference.md#restore-tests) | GDPR Art. 32(1)(d), CON.3, NIS2 no. 6 | First-run setup sets `restore_test: weekly` for backups. The backup app checks one app a week in a separate folder. Without this setting the test is off. The Recovery plan shows results. |
+| A person's data | GDPR Art. 17 | Export and erasure in supported apps. Check what remains in other apps and in backups. |
+| Archive | GoBD Rz. 107–111, OPS.1.2.2 | Yearly backups can be kept for ten years. A write-once offsite copy is still planned. |
+| Nextcloud | GoBD Rz. 110, 134 | Company mode keeps versions and deleted files and turns on the audit log. |
+| TLS | TR-02102-2 | The reverse proxy offers the BSI profile as an option. |
+| Removing a machine | CON.6 | `remove --erase` can erase LUKS key slots. Check which disks the machine confirmed it erased. |
+| Vulnerability reports and components | CRA, NIS2 no. 5 | [SECURITY.md](https://github.com/derlocke-ng/kiwi-server/blob/main/SECURITY.md) explains how to report a problem. Releases include an SBOM. The weekly scan covers the control image. |
+| Incident report | NIS2 §32, GDPR Art. 33 | Kiwi Server drafts a report from the audit log. A person reviews and submits it. |
 
-## Proposal
-
-In this order; each is a PR of its own, shown before it is merged.
+## Original proposal
 
 1. **A `privacy:` setting for the whole network** with retention days for every log (Pi-hole,
    journald, Nextcloud, nginx, fail2ban, the control page's audit log). Defaults short: 7 days for

@@ -75,11 +75,14 @@ OpenCloud, BTCPay). Where it keeps such documents all the same: {{ w.BLANK }}
 - **Paperless:** a person with the right to it can change and delete documents. An archive
   role that alone may delete, with a trash that is kept, is planned (an archive mode).
 {% endif %}
-{% if f.tax|selectattr("part", "equalto", "cloud")|list %}
-- **Nextcloud:** old versions are dropped when space runs low (versions on "auto"), its own
-  audit log (`admin_audit`) is off, and end-to-end encryption is on by default. The tax
-  office must be able to read the documents. A preset for companies is planned.
-{% endif %}
+{% for a in f.tax if a.part == "cloud" %}
+{% for k, v in a.kept %}
+- **Nextcloud:** {{ a.machine }}. {{ w.kept(k, v) }}.
+  A quota can still cause old versions to be deleted sooner.
+  Audit log (`admin_audit`){{ " is enabled" if v.audit else " needs checking in Nextcloud" }}.
+  {% if v.company %}Company settings leave end-to-end encryption out on new installations. {% endif %}Check existing encrypted folders. The tax office must be able to read the documents.
+{% endfor %}
+{% endfor %}
 - **No archive that cannot be changed.** The backups can be pruned, and the offsite copy at
   another place is pruned the same way. Write-once storage for it is planned.
 

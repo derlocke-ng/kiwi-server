@@ -14,9 +14,10 @@ _PREFIX = re.compile(r"^(?:::\s+|warning:\s+|error:\s+)")
 _ORDER = re.compile(r"^one after the other, each asked before the next: (.+)$")
 _SENDING = re.compile(r"^([a-z0-9-]+): sending the role script")
 _OK = re.compile(r"^([a-z0-9-]+): (?:its \d+ services? answers?|it has no service to ask|back from its reboot|not waited for)")
+_POSTPONED = re.compile(r"^([a-z0-9-]+): its OS update waits for a reboot, but (.+): not rebooted")
 _REBOOTING = re.compile(r"^([a-z0-9-]+): (?:its OS update waits for a reboot|rebooting$)")
 _KEPT = re.compile(r"^([a-z0-9-]+): not rebooted: (.+)$")
-_SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep|the only master left): skipped, nothing changed there(?: \((.*)\))?")
+_SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep|switched off|the only master left): skipped, nothing changed there(?: \((.*)\))?")
 _STOPPED = re.compile(r"^([a-z0-9-]+) (failed|is applied, and|is back from its reboot, and)(.*?)\.?\s*Stopped here\.? Not touched: (.+?)\.?$",
                       re.I)
 _FAILED_LIST = re.compile(r"failed: ([a-z0-9, -]+)\s*$")
@@ -29,7 +30,7 @@ _WOKE = re.compile(r"^([a-z0-9-]+): is on( already)?( and waits for unlock)?(?:$
 _WOKE_NOT = re.compile(r"^([a-z0-9-]+): ((?:not woken|did not come up)\b.*)$")
 
 # (the book of waiting applies reads these: control._note_applied)
-_APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)")
+_APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|update complete\s*$|applying itself, detached\b|it is applying itself already\b)")
 
 STEP = {"running": "applying", "rebooting": "rebooting"}
 
@@ -40,7 +41,7 @@ def counts(line):
     (a move's record, what an erase or an export did)."""
     text = _PREFIX.sub("", line.strip())
     return line.startswith('{"') or bool(_NOT_TOLD.match(line) or _STANDBY.match(line)) or any(
-        p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED,
+        p.match(text) for p in (_ORDER, _SENDING, _POSTPONED, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED,
                                 _WOKE_SENT, _WOKE, _WOKE_NOT))
 
 
@@ -117,6 +118,10 @@ def summarize(hosts, lines, state="running"):
             if s["state"] in ("waiting", "running"):
                 s.update(state="running", step=STEP["running"])
             continue
+        m = _POSTPONED.match(line) or _KEPT.match(line)
+        if m:
+            at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2)))
+            continue
         m = _REBOOTING.match(line)
         if m:
             at(m.group(1)).update(state="running", step=STEP["rebooting"])
@@ -139,10 +144,6 @@ def summarize(hosts, lines, state="running"):
             why = m.group(2)[len("not woken: "):]
             at(m.group(1)).update(state="skipped", step="", said="not woken", error=_one_line(why[:1].upper() + why[1:]))
             continue
-        if m:
-            at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2)))
-            continue
-        m = _KEPT.match(line)
         if m:
             at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2)))
             continue

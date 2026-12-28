@@ -229,6 +229,9 @@ def is_network(word):
             or os.path.isfile(word) or os.path.isfile(os.path.join(word, "fleet.yaml")))   # -: secrets autolock -
 
 
+EVERYWHERE = {"output_dir", "cache", "toolchain", "image", "porcelain", "quiet", "verbose"}     # (cli.common: every command has them)
+UNLOCK_READS = EVERYWHERE | {"addresses", "tunnel", "through", "address", "port", "timeout", "no_tunnel"}      # what to ask, and how
+
 # With a default network, what runs without a question: the commands, or the forms of them, that only read (the
 # reviews of #746). Everything else asks a person, with the network's path, and takes no --yes (a script names its
 # network). Every command that takes a network is in READS or in ASKS (a test walks the parser): one added later is
@@ -253,10 +256,10 @@ READS = {
     "renumber": lambda g, d: True,                  # a preview only
     "render": lambda g, d: True,                    # role scripts into the output folder here, no machine touched
     "script": lambda g, d: True,                    # prints a machine's script
-    "next": lambda g, d: "dry_run" in d or "yes" not in d,          # without --yes it asks before each step itself
+    "next": lambda g, d: "dry_run" in d or not d & {"yes", "install_again"},    # a reinstall needs the right network too
     "ssh-config": lambda g, d: "write" not in d,    # prints; --write writes ~/.ssh/config.d
     "mtu": lambda g, d: "write" not in d,           # measures; --write changes the fleet file
-    "backups": lambda g, d: not d & {"now", "new", "restore", "start_anyway", "from_offsite"},   # the snapshots' list
+    "backups": lambda g, d: not d & {"now", "new", "to", "restore", "start_anyway", "from_offsite"},   # the snapshots' list
     "prune": lambda g, d: "dry_run" in d,           # says what would go
     "card": lambda g, d: len(g) < 2,                # without a drive: the SD cards and USB drives there; with one it writes it
     "runbook": lambda g, d: "dry_run" in d,         # says what it would do
@@ -273,8 +276,9 @@ READS = {
     "update": lambda g, d: "dry_run" in d,          # the preview
     "rotate": lambda g, d: not g,                   # without a kind: what is due
     "sshca": lambda g, d: not g,                    # without an action: shows the SSH CA
-    "unlock": lambda g, d: "allow_address" not in d and (d & {"addresses", "tunnel"} or not g and not d & {
-        "boot_keys", "accept_boot_key", "window", "manual", "boot_key", "allow_logins", "allow_log"}),       # = nbde; these two ask the masters
+    # = nbde; --addresses and --tunnel ask the masters. Any option that is not named here is asked about: a list of those that
+    # change something lacked --pause, --at-boot and --all (backlog 578)
+    "unlock": lambda g, d: d <= UNLOCK_READS and (bool(d & {"addresses", "tunnel"}) or not g),
     "compliance": lambda g, d: "checks" in d,       # the measures as JSON; else it writes documents
     "link": lambda g, d: "ca" in d and not g,       # prints a linked network's CA certificate
     "onion": lambda g, d: not d & {"client", "remove", "new_address", "anyway"} and (not g or "show" in d),
@@ -289,7 +293,7 @@ READS = {
     "accounts": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["requests"], ["where"]),
     "control": lambda g, d: (g[:1] in (["diff"], ["requests"], ["activity"], ["orders"], ["events"], ["watch"])
                              or (g[:1] == ["invites"] and "withdraw" not in d)
-                             or (g[:1] == ["controllers"] and "remove" not in d)
+                             or (g[:1] == ["controllers"] and not d & {"remove", "person", "admin_here"})
                              or (g[:1] == ["offboard"] and "mark" not in d and ("dry_run" in d or "yes" not in d))),
 }
 # every form of these changes something: a machine, the network's data, a key, this computer, a file of it

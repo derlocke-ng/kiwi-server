@@ -112,7 +112,7 @@ def preseed(host, version, poweroff=None):
         "d-i partman-efi/non_efi_system boolean true",
     ]
     if d.get("encrypt") or d["partitioning"] == "crypto":
-        key = d.get("passphrase") or luks.install_key(host)
+        key = luks.install_key(host)
         L += [
             "d-i partman-crypto/passphrase password %s" % key,
             "d-i partman-crypto/passphrase-again password %s" % key,
@@ -342,8 +342,8 @@ def reboot_units(host):
     u = host.updates()
     svc = REBOOT_SERVICE
     timer = ("[Unit]\nDescription=Kiwi Server: update reboot window\n\n"
-             "[Timer]\nOnCalendar=%s\nPersistent=false\nRandomizedDelaySec=5min\n\n"
-             "[Install]\nWantedBy=timers.target\n" % on_calendar(u["days"], u["time"]))
+             "[Timer]\nOnCalendar=%s\nPersistent=false\nRandomizedDelaySec=%dmin\n\n"
+             "[Install]\nWantedBy=timers.target\n" % (on_calendar(u["days"], u["time"]), max(0, min(5, int(u["length_minutes"]) - 1))))
     return svc, timer
 
 

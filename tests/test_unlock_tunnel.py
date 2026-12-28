@@ -22,6 +22,8 @@ from unittest import mock
 
 import yaml
 
+from kiwi_test import wait_for_workers
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, have, write  # noqa: E402
@@ -1710,6 +1712,7 @@ class TestAllowOnce(Tunnel):
         the others said is kept."""
         f = self.carried()
         both, over = threading.Barrier(2), threading.Event()
+        wait_for_workers(self, bootrelay)          # one answers only after the question timed out
         self.addCleanup(over.set)
 
         def slow(ask):
@@ -1726,7 +1729,7 @@ class TestAllowOnce(Tunnel):
         with a, b, mock.patch.object(bootrelay._ask_all, "__defaults__", (None, 0.5)):
             got = bootrelay.ask_dials(f)
         self.assertEqual((got["silent"], got["asks"][0]["masters"]), (["crumble"], ["crumble-b"]))
-        c = control.Control(f.path)
+        c = control.Control(f.path, run_dir=os.path.join(self.tmp, "run"))
         with mock.patch.object(c, "locked", lambda: False), mock.patch.object(
                 subprocess, "run", mock.Mock(side_effect=subprocess.TimeoutExpired("kiwi-server", 90))):
             self.assertEqual(c.new_addresses("damson"), {"error": "The masters took too long to answer."})

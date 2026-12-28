@@ -1,11 +1,11 @@
 """kiwiserver — turn a small fleet.yaml into first-boot role scripts, Ignition
 or preseed configs and unattended install ISOs for Kiwi Network machines.
 
-Targets: Fedora CoreOS, uCore (CoreOS rebased onto a ublue image), Debian stable.
-Roles:   bare, node-cloud (the kiwi-cloud stack), master — plus any directory
+Targets: Fedora CoreOS (on disk or in RAM), uCore, Debian stable and Armbian.
+Roles:   bare, node, master, node-cloud and node-gw, plus any directory
          dropped into roles/ that follows the same two-file convention.
 """
-VERSION = "2.446.0"
+VERSION = "2.448.0"
 
 # the renderer, the quadlet converter and the settings schema live in kiwimodules
 # (the kiwi-modules package, vendored under lib/); the old names keep working

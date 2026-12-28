@@ -325,7 +325,7 @@ class TestAgent(test_auto_connect.Harness):
         self.w("agent/conf", 'URL=https://%s\nNAME=desk\nAT="10.9.0.30"\n' % OLD)
 
     def page(self, name, at=("10.9.0.30",)):
-        self.give(clientagent.profile(test_auto_connect.network_folder(two=self.two), "desk",
+        self.give(clientagent.profile(test_auto_connect.network_folder(self, two=self.two), "desk",
                                       page=("https://" + name, at)))
         self.w("answer", "profile %s\n" % test_auto_connect.hashlib.sha256(self.body).hexdigest())
 

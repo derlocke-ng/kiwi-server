@@ -277,6 +277,8 @@ class RoutesTest(WebBase):
                 for action in controlmod.ACTIONS:
                     names = [] if action in controlmod.WHOLE else [self.machine]        # (a network's action names no machine)
                     ats = [{"*": "192.168.1.30"}.get(k, k) for k in may.JOBS[action]] + ["restart"] if isinstance(may.JOBS[action], dict) else [""]
+                    if action in ("erase", "export"):
+                        ats.append("dora")
                     for at in ats:
                         word = may.job_needs(action, at)
                         with self.as_role(role):
@@ -284,7 +286,11 @@ class RoutesTest(WebBase):
                             page = self.ask("/run", dict({"action": action, "at": at, "csrf": self.csrf}, **({"host": names[0]} if names else {})))
                             api = self.call("POST", "/api/jobs", {"action": action, "hosts": names, "at": at})
                         if may.allows(role, word):
-                            self.assertEqual(page, (303, "/jobs/" + JOB), "%s %s as %s" % (action, at, role))
+                            if action == "export":     # (its password shown once, then Open job)
+                                self.assertEqual(page[0], 200)
+                                self.assertIn('href="/jobs/%s"' % JOB, page[1])
+                            else:
+                                self.assertEqual(page, (303, "/jobs/" + JOB), "%s %s as %s" % (action, at, role))
                             self.assertNotEqual(api[0], 403, "%s %s as %s" % (action, at, role))
                             self.assertIn((action, "admin"), started)
                         else:
@@ -931,7 +937,9 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(self.c.controller_persons(), {})
         status, said = self.get("/api/controllers/pixel/person", {"Authorization": "Bearer " + self.c._controller_token("lime")}, "POST",
                                 {"person": "olga"})
-        self.assertEqual((status, "on the control page" in said["error"]), (404, True))
+        self.assertEqual((status, "on the control page" in said["error"]), (409, True))
+        self.assertEqual(self.get("/api/controllers/unknown/person", {"Authorization": "Bearer " + self.c._controller_token("lime")}, "POST",
+                                  {"person": "olga"})[0], 404)
         with self.assertRaisesRegex(util.KiwiError, "own controller"):
             self.c.set_person("lime", "anna", "lime", True)
         self.c.set_person("lime", "anna")                                       # on the page: it keeps its role

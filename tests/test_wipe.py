@@ -1752,6 +1752,30 @@ class TestRemoveAndErase(Base):
                 client.delete_snapshot.assert_not_called()
                 client.format_disk.assert_not_called()
 
+    def test_a_disk_changed_while_the_snapshots_go_is_not_formatted(self):
+        """Deleting a snapshot and formatting a disk take minutes at the provider: each disk is looked at again right before it goes."""
+        f = self.net()
+        one, two = ({"name": n, "capacityInMiB": 1024, "id": i, "uuid": n} for i, n in enumerate(("disk1", "disk2")))
+        for before, gone in ((2, []), (3, ["disk1"])):
+            with self.subTest(gone=gone):
+                client = mock.Mock()
+                client.state.return_value, client.snapshots.return_value = "SHUTOFF", [{"name": "before"}]
+                client.disks.side_effect = [[one, two]] * before + [[dict(one, id=8), dict(two, id=9)]]
+                shown = wipe.at_provider_now(client, {"id": 7})
+                with self.assertRaises(KiwiError) as e:
+                    wipe.at_provider(f.hosts["quince"], client, shown)
+                self.assertIn("another one now than was shown", str(e.exception))
+                self.assertEqual([c.args[1] for c in client.format_disk.call_args_list], gone)
+        # one more disk attached meanwhile, after the last look too: never said to be erased
+        for before, gone in ((2, []), (3, ["disk1"]), (4, ["disk1", "disk2"])):
+            with self.subTest(came_after=gone):
+                client = mock.Mock()
+                client.state.return_value, client.snapshots.return_value = "SHUTOFF", [{"name": "before"}]
+                client.disks.side_effect = [[one, two]] * before + [[one, two, dict(one, name="disk3", id=5)]]
+                shown = wipe.at_provider_now(client, {"id": 7})
+                with self.assertRaisesRegex(KiwiError, r"was not shown \(disk3\)"):
+                    wipe.at_provider(f.hosts["quince"], client, shown)
+                self.assertEqual([c.args[1] for c in client.format_disk.call_args_list], gone)
 
     def test_a_disk_or_a_snapshot_that_came_since_keeps_all_of_it(self):
         for more in ("disk", "snapshot"):

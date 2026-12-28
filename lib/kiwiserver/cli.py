@@ -15232,6 +15232,7 @@ def cmd_stick(args):
     with stickmod._source(args.file, args.sha256) as src:
         stickmod.check(objects, args.device, os.fstat(src.fileno()).st_size)
         drive, _stable, shown = stickmod.pin(objects, args.device)
+        drive = drive if args.drive is None else args.drive         # (the app asked about it before this began)
         what = dict(sticks or ()).get(shown, "")
         if not args.erase:
             fixed = stickmod.not_removable(objects, args.device)
@@ -16686,6 +16687,7 @@ def build_parser():
     s.add_argument("device", nargs="?", help="the USB stick, as /dev/sdX (without: the sticks plugged in now)")
     s.add_argument("--erase", action="store_true", help="write without asking first: everything on the stick is erased")
     s.add_argument("--sha256", help="the expected SHA-256 of the install media")
+    s.add_argument("--drive", help=argparse.SUPPRESS)       # which drive the app's question was about (stick.which)
     sub("doctor", cmd_doctor)
     sub("version", cmd_version)
     s = sub("helper", cmd_agent, aliases=["agent"])

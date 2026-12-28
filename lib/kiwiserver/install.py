@@ -58,8 +58,9 @@ def built(iso, stamp=None):
         rec = json.loads(util.read_text(iso + ".install"))
     except (OSError, ValueError):
         return {}
-    if (isinstance(rec, dict) and rec.get("id") and rec["id"] == media_id(iso) and rec.get("sha256")
-            and isinstance(rec.get("bare"), bool)):
+    # (an installer whose record does not name every disk it wipes is none to ask about: made again. A RAM image wipes only its scratch disk)
+    if (isinstance(rec, dict) and rec.get("id") and rec["id"] == media_id(iso) and rec.get("sha256") and isinstance(rec.get("bare"), bool)
+            and (rec.get("target") == "coreos-ram" or isinstance(rec.get("erase"), list) and isinstance(rec.get("mirror"), list))):
         saved = rec.pop("stamp", None)
         if stamp is None or saved == list(stamp):
             return rec

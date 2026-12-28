@@ -9,7 +9,8 @@ import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import backup, merge, store  # noqa: E402
+from kiwiserver import backup, controlsync, merge, store  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 
 LIST, SALT, LOGIN, SIGNS = "secrets.recipients", "control/salt", "secrets/copy-login.json", "secrets/" + store.COPY_KEY
 SID = "0123456789abcdef"
@@ -211,6 +212,11 @@ class TestMergedList(unittest.TestCase):
         # a third one of that name, on one side: all of them
         self.there.set(store.list_ways(self.there.text) + [("laptop", key("third"))])
         self.is_(sorted([w for w in want if w[1] != key("x")] + [("laptop", key("third"))]))
+        # what is merged so is taken by the next controller that syncs, else nobody could fetch the network data again
+        sent = {"secrets.age": b"x", LIST: self.there.text.encode()}
+        self.assertEqual(controlsync._received(sent, whole=False), self.there.text)
+        with self.assertRaisesRegex(KiwiError, "a name twice"):
+            store.Store.ways_checked(self.there.text)
 
     def test_a_side_without_the_lines(self):
         self.there.add("tablet").before()

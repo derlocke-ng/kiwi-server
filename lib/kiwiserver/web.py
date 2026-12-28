@@ -4708,7 +4708,7 @@ def make_app(control: Control):
         /api/setup/restore answers (`recovery_key` is always null: no new one is made). `password`: the network's, as it was last.
         The answer comes when the network is back, after copylogin.WAIT seconds and a restore at most. Refused: {error, reason};
         `reason` is code (429 with `locked_until` after five wrong tries), broken (no JSON object), password (too short),
-        recovery-key (it is none), copy-address, copy-unreachable, copy-none (that machine keeps no network backup),
+        not-a-recovery-key, copy-address, copy-unreachable, copy-none (that machine keeps no network backup),
         copy-login-refused (recovery key and password do not fit together), copy (what came is no network backup), copy-key-wrong,
         copy-needs-passphrase, unsigned-copy, controller-name, controller-key or controller-refused; else "". 409: first_run_closed."""
         sent, no = await asked_by_phone(request)
@@ -4726,7 +4726,7 @@ def make_app(control: Control):
         `fingerprint` is refused with the reason offsite-confirm and `fingerprints`, the server's host keys as it shows them now
         (`code` and `url` are enough for that, nothing else is looked at): a person compares them with the provider's, and the one
         confirmed is sent as `fingerprint` with the rest. Refused as there; `reason` is code, broken, password (too short, or
-        `again` differs), recovery-key, offsite-address, offsite-confirm, offsite-host-key (not the one confirmed: nothing was sent
+        `again` differs), not-a-recovery-key, offsite-address, offsite-confirm, offsite-host-key (not the one confirmed: nothing was sent
         there), offsite-user, offsite-login, offsite-none (no network backup there), offsite-unreachable, offsite-answer (no WebDAV
         server's), copy, copy-key-wrong, unsigned-copy, controller-name, controller-key or controller-refused; else ""."""
         from . import offsite as offsitemod

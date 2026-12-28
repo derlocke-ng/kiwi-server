@@ -158,7 +158,7 @@ def fetch(address, recovery, password, runner=subprocess.run):
     where, port = address_of(address)
     recovery = "".join((recovery or "").split()).upper()
     if not store.is_identity(recovery):
-        raise util.NamedError("recovery-key", "that is not a recovery key: it starts with AGE-SECRET-KEY-")
+        raise util.NamedError("not-a-recovery-key", "that is not a recovery key: it starts with AGE-SECRET-KEY-")
     private, _public_line = pair(store.copy_key_from(recovery), password)
     d = tempfile.mkdtemp(prefix="kiwi-copy-", dir=remote.ram_folder())
     try:

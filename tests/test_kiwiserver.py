@@ -28718,7 +28718,7 @@ class TestFirstRunPage(StoreBase):
             self.refused_to_the_phone(c2, folder, "/api/setup/fetch", [
                 (dict(form, code="0000-0000"), "code"), ({"machine": "203.0.113.7"}, "code"),
                 (dict(form, password="short"), "password"), (dict(form, password=["a list"]), "password"),
-                (dict(form, recovery="nonsense"), "recovery-key"), (dict(form, machine="-oProxyCommand=x"), "copy-address")], secrets)
+                (dict(form, recovery="nonsense"), "not-a-recovery-key"), (dict(form, machine="-oProxyCommand=x"), "copy-address")], secrets)
             self.assertEqual(asked, [])                 # none of these reached a machine
             self.refused_to_the_phone(c2, folder, "/api/setup/fetch", [
                 (dict(form, password="a wrong password"), "copy-login-refused"),
@@ -28768,7 +28768,7 @@ class TestFirstRunPage(StoreBase):
             with mock.patch.object(offsite, "_open", dav):
                 self.refused_to_the_phone(c2, folder, path, [
                     (dict(form, code="0000-0000"), "code"), (dict(form, password="short", again="short"), "password"),
-                    (dict(form, again="another, long too"), "password"), (dict(form, recovery="nonsense"), "recovery-key"),
+                    (dict(form, again="another, long too"), "password"), (dict(form, recovery="nonsense"), "not-a-recovery-key"),
                     (dict(form, url="ftp://dav.example.org/kiwi"), "offsite-address"), (dict(form, url=""), "offsite-address"),
                     (dict(form, url="https://me:in-the-address@dav.example.org/kiwi"), "offsite-address"),
                     (dict(form, url="https://me:in-the-address@dav.example.org:port/kiwi"), "offsite-address"),

@@ -1136,7 +1136,7 @@ class Control:
                 raise util.NamedError("offsite-host-key", "the SFTP server's host key is not the one confirmed: nothing was sent there")
         recovery = "".join((key or "").split()).upper()
         if not recovery.startswith("AGE-SECRET-KEY-"):
-            raise util.NamedError("recovery-key", "this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
+            raise util.NamedError("not-a-recovery-key", "this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
         try:
             _name, archive = offsite.network_backup(url, user, offsite_password, recovery, host_key=line)
         except KiwiError as e:

@@ -189,6 +189,16 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(sys.stdin, "isatty", lambda: False), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.raised(cli.offsite_host_key, "sftp://sftp.example.org:23/kiwi", None, Sftp({})), "offsite-host-key")
 
+    def test_offsite_address(self):
+        """The Kiwi app's restore from an offsite host gives this name too where urllib refuses the address (web.py, tried)."""
+        from kiwiserver import offsite
+        self.assertEqual(self.raised(offsite.where, "ftp://dav.example.org/kiwi"), "offsite-address")
+
+    def test_offsite_unreachable(self):
+        from kiwiserver import offsite
+        silent = mock.Mock(return_value=mock.Mock(stdout="", stderr=""))
+        self.assertEqual(self.raised(offsite.host_keys, "sftp://sftp.example.org:23/kiwi", silent), "offsite-unreachable")
+
     def test_being_written(self):
         """A controller's fetch beside a push over SSH that does not end (GET /api/fleet answers it 503)."""
         import fcntl

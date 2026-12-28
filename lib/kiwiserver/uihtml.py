@@ -1029,10 +1029,10 @@ w.querySelector('button').onclick=function(){c.abort()};document.querySelector('
 var n=setInterval(function(){w.querySelector('span').textContent=Math.round((Date.now()-t)/1000)+' s'},1000);
 fetch(u,{method:'POST',body:b,signal:c.signal,credentials:'same-origin'}).then(function(r){
 if(r.redirected){location.href=r.url;throw 0}return r.text()}).then(function(x){
-var d=new DOMParser().parseFromString(x,'text/html'),m=d.querySelector('main'),o=document.querySelector('main');if(!m)throw 0;
+var d=new DOMParser().parseFromString(x,'text/html'),m=d.querySelector('main'),o=document.querySelector('main');if(!m)throw {page:1};
 [['main'],['header.hb']].forEach(function(p){var a=d.querySelector(p[0]),z=document.querySelector(p[0]);if(a&&z)z.innerHTML=a.innerHTML});
 document.title=d.title;if(push)history.pushState({kiwi:[u,q]},'');o.scrollTop=0;scrollTo(0,0)}).catch(function(e){
-if(e&&e.name!='AbortError'){var x=w.querySelector('b');if(x&&w.isConnected){x.textContent='The control node does not answer.';w.querySelector('span').textContent='';w.querySelector('button').textContent='Close';w.querySelector('button').onclick=function(){w.remove()};clearInterval(n);w=null}}
+if(e&&e.name!='AbortError'){var x=w.querySelector('b');if(x&&w.isConnected){x.textContent=e.page?'Not opened. Reload the page.':'The control node does not answer.';w.querySelector('span').textContent='';w.querySelector('button').textContent='Close';w.querySelector('button').onclick=function(){w.remove()};clearInterval(n);w=null}}
 }).then(function(){clearInterval(n);if(w)w.remove();if(on===c)on=null})}
 history.replaceState({kiwi:[s.url,s.q]},'');
 document.addEventListener('submit',function(e){var f=e.target,u=f.getAttribute('action')||'',b=e.submitter,q=b&&b.name=='q'?b.value:f.elements.q&&f.elements.q.value;

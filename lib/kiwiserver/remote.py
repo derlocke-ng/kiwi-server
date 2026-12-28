@@ -596,7 +596,7 @@ def run_into(tgt, script, out, chunk=1 << 20, popen=subprocess.Popen):
 
 
 PIECE = 1 << 16         # bytes of an answer in memory here at a time (Pieces)
-SAID = 1 << 14          # ...and of what it said on stderr: the rest is read and dropped
+SAID = 1 << 14          # ...and of what it said last on stderr: what came before is dropped
 
 
 class Silent(KiwiError):
@@ -635,7 +635,7 @@ class Pieces:
                 got = self.p.stderr.read(4096)
                 if not got:
                     return
-                self.said = (self.said + got)[:SAID]
+                self.said = (self.said + got)[-SAID:]
 
     def _write(self, data):
         with contextlib.suppress(OSError, ValueError):      # (it ended before it read all: its status says why)

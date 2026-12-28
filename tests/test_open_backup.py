@@ -1,6 +1,7 @@
 """Open a backup (openbackup.py, backlog 604): what a machine's backups hold, read on the backup server, with restic's answers
 made up here as restic 0.20.0 gives them. The real restic: kiwi-modules' tests/apps/backup-open.sh."""
 import io
+import contextlib
 import json
 import os
 import re
@@ -255,6 +256,11 @@ class TestWhichFolders(Net):
             self.assertEqual(self.ls("x", root=root)["status"], 403, root)
         self.assertEqual(self.ls("x", root=0)["status"], 403)
 
+    def test_a_shared_folder_is_compared_as_the_machine_reads_it(self):
+        host = unittest.mock.Mock(module_settings={"cloud": {"nextcloud_datadir": "/mnt/data/cloud", "shared_folders": {
+            "a": "/mnt/x/../data/cloud/anna", "b": "//mnt/data", "c": "/mnt/data/family", "d": "mnt/data/none", "": "/mnt/films/"}}}, role_settings={"docker_dir": "/home/user/docker"})
+        self.assertEqual(openbackup.cloud(host), [("/mnt/data/cloud", "", "people"), ("/mnt/films", "/mnt/films", "all"), ("/mnt/data/family", "c", "all")])
+
     def test_a_shared_folder_that_restic_lists_first(self):
         """restic sorts a backup's folders by their path, so a shared one can be number 0: it opens, and is not taken for "none named"."""
         paths = ["/source/mnt/data/family", DATA]
@@ -319,7 +325,8 @@ class TestWhichFolders(Net):
     def test_what_restic_did_not_say_of_this_folder_is_not_shown(self):
         """A record of another folder, or one whose name is not the end of its path (a repository made to mislead)."""
         top = DATA + "/anna/files"
-        self.folder(top, node(top + "/a"), node(top + "/deep/b"), node(DATA + "/ben k./files/c"), node(top + "/d", name="e"), node(top + "/x", name="../x"))
+        self.folder(top, node(top + "/a"), node(top + "/deep/b"), node(DATA + "/ben k./files/c"), node(top + "/d", name="e"), node(top + "/x", name="../x"),
+                    node(top + "/deep/y", name="deep/y"))
         self.assertEqual(self.names(self.ls("anna", "files")), ["a"])
 
     def test_names_that_cannot_be_a_step_are_shown_and_do_not_open(self):
@@ -378,6 +385,21 @@ class TestPages(Net):
     def test_a_folder_too_large_is_refused_and_not_read_on(self):
         with unittest.mock.patch.object(openbackup, "ENTRIES", 100):
             self.assertIn("more than 100", self.refused(413, what="ls", app="cloud", source="pear", id=A, root=1, path=["anna", "files", "Photos"]))
+
+    def test_names_without_end_are_not_kept(self):
+        """What a machine wrote that somebody broke into: every record may be long, all of them together may not."""
+        top = DATA + "/anna/files"
+        self.folder(top, *[node(top + "/" + c * 60) for c in "abc"])
+        with unittest.mock.patch.object(openbackup, "LIST_MOST", 100000):
+            self.assertEqual(len(self.ask(what="ls", app="cloud", source="pear", id=A, root=1, path=["anna", "files"])["entries"]), 3)
+        with unittest.mock.patch.object(openbackup.Source, "backups", lambda s: [], create=False), unittest.mock.patch.object(openbackup, "LIST_MOST", 150):
+            src = openbackup.Source.__new__(openbackup.Source)
+            src.server = src.host = unittest.mock.Mock()
+            src.pieces = lambda *a: contextlib.nullcontext([b'{"message_type": "snapshot", "id": "%s"}\n' % A.encode()] + [
+                json.dumps(x).encode() + b"\n" for x in [dict(node(top, "dir"), message_type="node")] + [dict(node(top + "/" + c * 60), message_type="node") for c in "abc"]])
+            with self.assertRaises(openbackup.Refused) as e:
+                list(src.folder(A, top))
+        self.assertEqual((e.exception.status, str(e.exception)), (413, "The names in this folder are too long to show."))
 
     def test_the_place(self):
         """The drafts of 28 Dec 2026: the crumbs without the word files, the months with their counts, the years, the ⋮."""
@@ -448,11 +470,12 @@ class TestPieces(unittest.TestCase):
 
     def test_noisy_errors_neither_stall_it_nor_are_kept(self):
         with self.assertRaises(util.KiwiError) as e:
-            with self.pieces("sys.stderr.write('noise\\n' * 200000); print('one'); sys.stdout.flush(); sys.exit(12)") as out:
+            with self.pieces("sys.stderr.write('noise\\n' * 200000 + 'no space left'); print('one'); sys.stdout.flush(); sys.exit(12)") as out:
                 list(self.until_it_fails(out))
         self.assertEqual(e.exception.status, 12)
         self.assertEqual(self.seen, [b"one\n"])
         self.assertLessEqual(len(out.said), remote.SAID)
+        self.assertIn("no space left", str(e.exception))            # (its last words count, not its first)
 
     def until_it_fails(self, out):
         self.seen = []
@@ -599,6 +622,18 @@ class TestRoutes(WebBase):
         with unittest.mock.patch.object(self.c, "locked", return_value=True):
             self.assertIn(self.send("open", {})[0], (423, 503))
         self.assertEqual(self.ran(), [])
+
+    def test_a_few_looks_at_a_time(self):
+        """One waits up to five minutes in one of the page's threads: many of them must not stop the page."""
+        held = 0
+        while self.c.LOOKS.acquire(blocking=False):
+            held += 1
+        try:
+            self.assertEqual((held, self.send("open", {})[0], self.ran()), (4, 429, []))
+        finally:
+            for _ in range(held):
+                self.c.LOOKS.release()
+        self.assertEqual(self.send("open", {})[0], 200)
 
     def test_the_server_says_no_in_its_words(self):
         with open(self.log + ".bad", "w") as f:

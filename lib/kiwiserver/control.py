@@ -7624,6 +7624,7 @@ class Control:
         return {"parts": parts, "missed": [sv["server"] for sv in data.get("servers") or [] if not sv.get("ok")]}
 
     OPEN_MOST = 285         # seconds of one look into a backup (the proxy waits five minutes)
+    LOOKS = threading.BoundedSemaphore(4)       # at a time: each holds one of the page's 40 threads while it waits
 
     def open_backup(self, host, ask, stop=None):
         """What a machine's backups hold, read on its backup servers (openbackup.py): the answer to `ask` ({what: open|ls, source,
@@ -7634,6 +7635,15 @@ class Control:
             raise openbackup.Refused(423, "The secret store is closed: log in.")
         if not HOST.match(host or "") or host not in {h.get("name") for h in (self.fleet_info() or {}).get("hosts") or []}:
             raise openbackup.Refused(404, "No such machine.")
+        if not self.LOOKS.acquire(blocking=False):
+            raise openbackup.Refused(429, "Other backups are being opened. Try again in a moment.")
+        try:
+            return self._look(host, ask, stop)
+        finally:
+            self.LOOKS.release()
+
+    def _look(self, host, ask, stop):
+        from . import openbackup
         p = subprocess.Popen(list(self.kiwi) + ["backups", self.fleet_path, host, "--open", "--porcelain"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, cwd=self.fleet_dir, env=self._env(), start_new_session=True)
         until, data = time.monotonic() + self.OPEN_MOST, json.dumps(ask).encode()

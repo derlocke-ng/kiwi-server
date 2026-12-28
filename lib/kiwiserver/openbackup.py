@@ -11,6 +11,7 @@ import concurrent.futures
 import contextlib
 import hashlib
 import json
+import posixpath
 import re
 import shlex
 
@@ -21,7 +22,7 @@ ROWS = 200                      # entries an answer
 ENTRIES = 100000                # read of one folder: a larger one is refused
 ASKED_MOST = 64 << 10           # bytes of a question
 LINE_MOST = 1 << 20             # of one record of restic's
-LIST_MOST = 32 << 20            # of its list of backups
+LIST_MOST = 32 << 20            # of its list of backups, and of the names in one folder
 PATH_MOST = 4096                # of a path in a backup (the script takes no more)
 SECONDS = {"snapshots": 100, "ls": 175}         # an answer may take: both come before control.OPEN_MOST, so that a server that
                                 # hangs is said beside the good answer of another
@@ -57,10 +58,12 @@ def cloud(host):
     data = (s.get("nextcloud_datadir") or own + "/knnc-data").rstrip("/")
     shared = s.get("shared_folders") if isinstance(s.get("shared_folders"), dict) else {}
     out = [(data, "", "people")]
+    # (compared as the machine reads them: /mnt/x/../data is /mnt/data; named as the backup has them)
+    whole = lambda p: posixpath.normpath("/" + p.lstrip("/")).rstrip("/") + "/"      # noqa: E731
     for label, path in sorted(shared.items()):
         path = str(path).rstrip("/")
-        if path and not any((x + "/").startswith(path + "/") for x in (data, own)) and not (path + "/").startswith(data + "/"):
-            out.append((path, str(label), "all"))
+        if path.startswith("/") and not any(whole(x).startswith(whole(path)) for x in (data, own)) and not whole(path).startswith(whole(data)):
+            out.append((path, str(label) or path, "all"))
     return out
 
 
@@ -176,7 +179,7 @@ class Source:
 
     def pieces(self, mode, ident="", path=""):
         """What backup-open.sh writes in this mode: a remote.Pieces."""
-        if not self.password or "\n" in self.password:
+        if not self.password or set("\n\0") & set(self.password):
             raise Refused(503, "The password of %s's backups is not here." % self.host.name)
         data = "%s\0%s\0%s\0%s\n" % (self.host.hostname, ident, path, self.password)
         self.tgt = self.tgt or remote.reach(self.server)
@@ -221,7 +224,7 @@ class Source:
         """What is right in a folder of a backup, record by record as restic says it: {name, type, size, mtime}. Refused (404)
         where there is no such folder: restic goes through folders only, so its record of the folder itself says that every
         step to it is one, and none a link."""
-        there, head = False, False
+        there, head, names = False, False, 0
         try:
             with self.pieces("ls", ident, top) as out:
                 for line in lines(out):
@@ -238,7 +241,10 @@ class Source:
                         path, name = r.get("path"), r.get("name")
                         if path == top:
                             there = r.get("type") == "dir"
-                        elif there and isinstance(name, str) and path == "%s/%s" % (top.rstrip("/"), name):
+                        elif there and isinstance(name, str) and "/" not in name and path == "%s/%s" % (top.rstrip("/"), name):
+                            names += len(name)          # (a backup is what its machine wrote, also one that somebody broke into)
+                            if names > LIST_MOST:
+                                raise Refused(413, "The names in this folder are too long to show.")
                             size = r.get("size")
                             yield {"name": name, "type": {"dir": "dir", "file": "file", "symlink": "link"}.get(r.get("type"), "other"),
                                    "size": size if type(size) is int and size >= 0 else 0 if r.get("type") == "file" else None,

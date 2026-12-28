@@ -10806,7 +10806,7 @@ def cmd_backups(args):
         return
     if args.open:               # (the control page's Open files…: the question on standard input, the answer as JSON)
         from . import openbackup
-        return openbackup.command(fleet, roles, ms, h, sys.stdin.buffer.read(openbackup.ASKED_MOST + 1), sys.stdout)
+        sys.exit(openbackup.command(fleet, roles, ms, h, sys.stdin.buffer.read(openbackup.ASKED_MOST + 1), sys.stdout))
     rolesmod.resolve_settings(roles[h.role], h, ms)
     if args.from_offsite is not None:
         # a backup store installed anew: what its copy at the other place holds comes back (kiwi-modules 0.118)

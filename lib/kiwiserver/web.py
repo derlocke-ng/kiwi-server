@@ -6425,7 +6425,7 @@ def make_app(control: Control):
             if program:
                 return JSONResponse(dict(got, place=place), headers=head)
             r = shared_place(request, "/backups", place, error=error or None,
-                             said=markupsafe.Markup(uihtml.files_js(request.url.path, raw.decode("utf-8", "replace"))))
+                             said=markupsafe.Markup(uihtml.files_js(request.url.path, raw.decode("utf-8", "replace") if len(raw) <= openbackup.ASKED_MOST else "{}")))
             r.status_code = status
             r.headers.update(head)
             return r

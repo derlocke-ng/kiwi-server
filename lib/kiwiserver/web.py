@@ -1604,6 +1604,10 @@ control node offers <em>Restore network…</em> on its first page; on a controll
     "federation.html": """{% extends "base.html" %}{% block main %}
 <p class="muted">Other networks this one is linked to. Each reaches here only what is shared with it.</p>
 {% if said %}<div class="banner ok">{% for x in said %}{{ x }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>{% endif %}
+{% if signed %}<div class="card"><h2>Return to {{ signed['for'] }}</h2>
+<p>Give these certificates to {{ signed['for'] }}'s admin to open as a link file. Shown once.</p>
+<a class="btn" href="data:application/yaml;charset=utf-8,{{ signed.text | urlencode }}" download="{{ signed.file }}">Download {{ signed.file }}</a>
+<textarea readonly rows="4" spellcheck="false">{{ signed.text }}</textarea></div>{% endif %}
 <details id="link" style="scroll-margin-top:64px"{% if card_error %} open{% endif %}><summary>Link a new network</summary><div class="card">
 <p>Two networks link by giving each other their link file. A link file holds nothing secret: the master's public IP address, its public
 WireGuard key, the network's VPN subnet and the ending of its names.</p>
@@ -1625,7 +1629,7 @@ WireGuard key, the network's VPN subnet and the ending of its names.</p>
 {% set c = cas.get(name) %}{% if c and c.offered %}<p>CA certificate: <a href="/federation/{{ name }}/ca.pem" download>{{ name }}'s CA</a>
 <span class="muted">· fingerprint <code>{{ c.mark }}</code> · {{ c.why }}. Import it on your devices to open {{ name }}'s pages
 without a warning.</span></p>{% elif c %}<p class="muted">CA certificate: not offered here, {{ c.why }}.</p>{% endif %}
-<label for="f-{{ name }}">Allowed IPs</label><p class="muted" style="margin:0 0 4px">Addresses or networks of
+<label for="f-{{ name }}">Allowed IPs</label><p class="muted" style="margin:0 0 4px">VPN groups, addresses or networks of
 {{ name }}, like 10.10.3.0/24. Empty: all of {{ name }}.</p>
 <input id="f-{{ name }}" name="from.{{ name }}" value="{{ p['from'] | join(' ') }}">
 <label><input type="checkbox" name="exit.{{ name }}" style="width:auto"{% if p.exit %} checked{% endif %}>

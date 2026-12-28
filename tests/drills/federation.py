@@ -20,9 +20,8 @@ import subprocess
 import sys
 import time
 
-import yaml
-
-from drill import kiwi, say
+from drill import say
+from linked import enrol, networks
 
 p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 p.add_argument("a", help="the sharing network's fleet file")
@@ -31,49 +30,20 @@ p.add_argument("--shared", required=True, help="a service A shares with B, e.g. 
 p.add_argument("--unshared", help="a name on the same node that A does not share")
 p.add_argument("--closed", help="a node of A that is not shared")
 p.add_argument("--master", help="B's master, when its name is not the only master")
+p.add_argument("--group", help="VPN group for a new drill device on B")
 p.add_argument("--ssh", help="how to reach B's master, e.g. core@188.68.38.110")
 args = p.parse_args()
 
 
-def fleet_data(path):
-    with open(path) as fh:
-        return yaml.safe_load(fh) or {}
-
-
-a, b = fleet_data(args.a), fleet_data(args.b)
-domain_a = (a.get("defaults") or {}).get("domain") or "home"
-masters_b = [n for n, h in (b.get("hosts") or {}).items() if (h or {}).get("role", (b.get("defaults") or {}).get("role")) == "master"]
-master_b = args.master or (masters_b[0] if len(masters_b) == 1 else None)
-allow = os.path.join(os.path.dirname(os.path.abspath(args.b)), "drills.yaml")
-allowed = (fleet_data(allow) or {}).get("allowed", []) if os.path.isfile(allow) else []
-if master_b not in allowed:
-    sys.exit("drill: %s is not in %s: the drill enrolls a client there" % (master_b, allow))
-# B's DNS: its master's address in its mesh (the server_ip setting, else the mesh's first address)
-master_b_cfg = (b.get("defaults") or {}).get("master") or {}
-dns_b = (master_b_cfg.get("vpn-server") or {}).get("server_ip") or str(next(ipaddress.ip_network(
-    master_b_cfg.get("mesh_subnet") or "10.8.0.0/16", strict=False).hosts()))
-
-device = os.path.join(os.path.dirname(os.path.abspath(args.b)), "secrets", "devices", "drill-federation.conf")
-cmd = ["enroll", args.b, "drill-federation"] + (["--ssh", args.ssh] if args.ssh else [])
-if os.path.isfile(device):
-    cmd.append("--existing")
-rc, out = kiwi(*cmd, timeout=300)
-if rc != 0:
-    sys.exit("drill: enroll failed: %s" % " ".join(out[-2:]))
-# where the client stands in B: its group decides whether it may reach what A opens (a group
-# reaches a linked network with `all`, or when its reach names it: kiwi-server access B <group> <A>)
-with open(device) as fh:
-    m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", fh.read(), re.M)
-client_ip = m.group(1) if m else "?"
-groups_b = ((b.get("defaults") or {}).get("master") or {}).get("vpn-server", {}).get("groups") or {}
-for h in (b.get("hosts") or {}).values():
-    groups_b = groups_b or (((h or {}).get("master") or {}).get("vpn-server") or {}).get("groups") or {}
-in_group = next((n for n, g in groups_b.items() if client_ip != "?" and
-                 ipaddress.ip_address(client_ip) in ipaddress.ip_network(str((g or {}).get("subnet") or "0.0.0.0/32"), strict=False)), "")
+a, b, master_b, b_name, domain_a = networks(args)
+device, client_ip, dns_b = enrol(b, master_b, "drill-federation", args.group, args.ssh)
+groups_b = (b.hosts[master_b].role_settings_raw.get("vpn-server") or {}).get("groups") or {}
+in_group = next((n for n, g in groups_b.items() if (g or {}).get("subnet") and
+                 ipaddress.ip_address(client_ip) in ipaddress.ip_network(str(g["subnet"]), strict=False)), "")
 say("client drill-federation at %s%s" % (client_ip, " (group %s: reach %s)" % (in_group, ", ".join(map(str, groups_b[in_group].get("reach", ["all"])))) if in_group else " (no group: everything)"))
 
-name = "kiwi-drill-federation"
-subprocess.run(["podman", "rm", "-f", name], capture_output=True)
+name = "kiwi-drill-federation-%d" % os.getpid()
+started = False
 results = []
 try:
     subprocess.run(["podman", "run", "-d", "--name", name, "--security-opt", "label=disable", "--cap-add", "NET_ADMIN",
@@ -81,6 +51,7 @@ try:
                     "-e", "WIREGUARD_IMPLEMENTATION=userspace", "-e", "DOT=off",
                     "-v", "%s:/gluetun/wireguard/wg0.conf:ro" % device, "docker.io/qmcgaw/gluetun:v3"],
                    check=True, capture_output=True)
+    started = True
     for _ in range(36):
         if "Public IP address is" in subprocess.run(["podman", "logs", name], capture_output=True, text=True).stdout:
             break
@@ -95,7 +66,7 @@ try:
 
     def resolve(host):
         _rc, o = run("nslookup", "%s.%s" % (host, domain_a), dns_b)
-        found = [x for x in re.findall(r"Address:\s*([0-9.]+)$", o, re.M) if not x.startswith(dns_b)]
+        found = [x for x in re.findall(r"Address:\s*([0-9.]+)$", o, re.M) if x != dns_b]
         return found[0] if found else ""
 
     def status(host):
@@ -119,25 +90,24 @@ try:
         rc, _o = run("nc", "-z", "-w", "6", ip or "0.0.0.0", "443", timeout=15)
         results.append(("%s does not answer" % args.closed, rc != 0, "closed" if rc else "OPEN"))
 finally:
-    subprocess.run(["podman", "rm", "-f", name], capture_output=True)
+    if started:
+        subprocess.run(["podman", "rm", "-f", name], capture_output=True)
 # the other way: A's master asks B's DNS what B opens to A (a TXT record over the link, with
 # B's names under its domain, which Pi-hole 6 kept to itself for .internal before kiwi-modules 0.89.2)
-a_masters = [n for n, h in (fleet_data(args.a).get("hosts") or {}).items() if (h or {}).get("role") == "master"]
-b_name = next(iter((yaml.safe_load(open(os.path.join(os.path.dirname(os.path.abspath(args.a)), "federation.yaml")))) or {}), "")
-if a_masters and b_name:
-    got = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bin", "kiwi-server"), "status",
-                          args.a, a_masters[0], "--porcelain"], capture_output=True, text=True, timeout=180)
-    try:
-        facts = json.loads(got.stdout)["hosts"][0]["facts"]
-    except (ValueError, KeyError, IndexError):
-        facts = {}
-    # no facts at all: what `status` said (a store that locked itself, a master that is away)
-    why = "no answer" if facts else (((got.stderr or got.stdout).strip().splitlines() or ["no answer"])[-1][:160])
-    said = (facts.get("opened") or {}).get(b_name)
-    results.append(("%s learns from %s's DNS what it opens to it" % (a_masters[0], b_name), said is not None,
-                    ", ".join(said) if said else "nothing" if said == [] else why))
-    results.append(("%s knows %s's master by name" % (a_masters[0], b_name), bool((facts.get("partner_masters") or {}).get(b_name)),
-                    (facts.get("partner_masters") or {}).get(b_name) or why))
+master_a = a.masters()[0].name
+got = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bin", "kiwi-server"), "status",
+                      args.a, master_a, "--porcelain", "--direct"], capture_output=True, text=True, timeout=180)
+try:
+    facts = json.loads(got.stdout)["hosts"][0]["facts"]
+except (ValueError, KeyError, IndexError):
+    facts = {}
+# no facts at all: what `status` said (a store that locked itself, a master that is away)
+why = "no answer" if facts else (((got.stderr or got.stdout).strip().splitlines() or ["no answer"])[-1][:160])
+said = (facts.get("opened") or {}).get(b_name)
+results.append(("%s learns from %s's DNS what it opens to it" % (master_a, b_name), said is not None,
+                ", ".join(said) if said else "nothing" if said == [] else why))
+results.append(("%s knows %s's master by name" % (master_a, b_name), bool((facts.get("partner_masters") or {}).get(b_name)),
+                (facts.get("partner_masters") or {}).get(b_name) or why))
 for what, ok, detail in results:
     say("%s %s (%s)" % ("ok    " if ok else "FAILED", what, detail))
 sys.exit(0 if results and all(ok for _w, ok, _d in results) else 1)

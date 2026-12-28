@@ -16,19 +16,23 @@ A's federation.yaml is put back and applied at the end, also after a failure.
     tests/drills/federation-styles.py ~/kiwi/fleet.yaml ~/kiwi-2/fleet.yaml \\
         --service cloud.papaya --unshared vault.papaya --node lychee --port papaya:22
 
-B's master must be in drills.yaml next to B's fleet file. Needs podman with /dev/net/tun.
+List the machines to apply and B's master, including standbys, in each network's drills.yaml. Needs podman with /dev/net/tun.
 Applies A's master and the nodes named: not while another apply runs on them.
 """
 import argparse
+import ipaddress
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 import yaml
 
 from drill import kiwi, say
+from kiwiserver import federation, util
+from linked import allowed, enrol, networks
 
 p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 p.add_argument("a", help="the sharing network's fleet file")
@@ -40,40 +44,28 @@ p.add_argument("--port", required=True, help="a node's port to share, e.g. papay
 p.add_argument("--only", help="the styles to run, e.g. 1,5")
 args = p.parse_args()
 here = os.path.dirname(os.path.abspath(__file__))
-dir_a, dir_b = (os.path.dirname(os.path.abspath(x)) for x in (args.a, args.b))
-
-
-def load(path):
-    with open(path) as fh:
-        return yaml.safe_load(fh) or {}
-
-
-fa, fb = load(args.a), load(args.b)
-domain_a = (fa.get("defaults") or {}).get("domain") or "home"
-master_a = [n for n, h in fa["hosts"].items() if (h or {}).get("role") == "master"][0]
-master_b = [n for n, h in fb["hosts"].items() if (h or {}).get("role") == "master"][0]
-if master_b not in ((load(os.path.join(dir_b, "drills.yaml")) if os.path.isfile(os.path.join(dir_b, "drills.yaml")) else {})
-                    .get("allowed") or []):
-    sys.exit("drill: %s is not in %s/drills.yaml: the drill enrolls a client there" % (master_b, dir_b))
-fed_path = os.path.join(dir_a, "federation.yaml")
-original = open(fed_path).read()
-mesh_b = (((fb.get("defaults") or {}).get("master") or {}).get("mesh_subnet") or "10.10.0.0/16")
-partner = next(n for n, x in (yaml.safe_load(original) or {}).items() if (x or {}).get("mesh") == mesh_b)
-dns_b = mesh_b.split("/")[0].rsplit(".", 1)[0] + ".1"
+a, b, master_b, partner, domain_a = networks(args)
+master_a = a.masters()[0].name
 node_port, _, port = args.port.partition(":")
-
-rc, out = kiwi("federate", args.a, args.b, timeout=300)          # the partner's groups into A's file
-if rc != 0:
-    sys.exit("drill: federate: %s" % " ".join(out[-2:]))
-original_with_groups = open(fed_path).read()
-
-device = os.path.join(dir_b, "secrets", "devices", "drill-fed-group.conf")
-rc, out = kiwi("enroll", args.b, "drill-fed-group", "--group", "devices", *(["--existing"] if os.path.isfile(device) else []),
-               timeout=300)
-if rc != 0:
-    sys.exit("drill: enroll failed: %s" % " ".join(out[-2:]))
-mine = re.search(r"^Address\s*=\s*([0-9.]+)", open(device).read(), re.M).group(1)
-say("the client: %s in %s's group devices" % (mine, os.path.basename(dir_b)))
+only = {int(x) for x in args.only.split(",")} if args.only else set(range(1, 8))
+hosts = {master_a}
+if only & {1, 2, 3, 4, 7}:
+    hosts.add(args.service.split(".")[-1])
+if 5 in only:
+    hosts.add(args.node)
+if 6 in only:
+    hosts.add(node_port)
+allowed(a, hosts)
+fed_path = os.path.join(a.dir, federation.FILE)
+original = current = util.read_bytes(fed_path)
+mode = os.stat(fed_path).st_mode & 0o777
+# Only the group ranges are needed. Linking again would also change B and sign new certificates.
+groups = (b.hosts[master_b].role_settings_raw.get("vpn-server") or {}).get("groups") or {}
+ranges = {n: g["subnet"] for n, g in groups.items() if (g or {}).get("subnet")}
+device, mine, dns_b = enrol(b, master_b, "drill-fed-group", "devices")
+if "devices" not in ranges or ipaddress.ip_address(mine) not in ipaddress.ip_network(ranges["devices"], strict=False):
+    sys.exit("drill: drill-fed-group at %s is outside B's group devices" % mine)
+say("the client: %s in %s's group devices" % (mine, os.path.basename(b.dir)))
 other = mine.rsplit(".", 1)[0] + "." + str(int(mine.rsplit(".", 1)[1]) % 250 + 3)
 
 STYLES = [
@@ -86,15 +78,23 @@ STYLES = [
     ("one port of a node", [args.port], [], [("port", node_port, int(port)), ("shut", args.service)]),
     ("one service, another address of theirs", [args.service], [other], [("shut", args.service)]),
 ]
-only = {int(x) for x in args.only.split(",")} if args.only else set(range(1, len(STYLES) + 1))
+
+
+def unchanged():
+    if util.read_bytes(fed_path) != current:
+        sys.exit("drill: %s changed during the drill. The original is in %s." % (fed_path, backup))
 
 
 def write_style(share, frm):
-    data = yaml.safe_load(original_with_groups)
+    global current
+    data = yaml.safe_load(original)
+    data[partner]["groups"] = ranges
     data[partner]["share"], data[partner]["from"] = share, frm
-    with open(fed_path, "w") as fh:
-        fh.write("# federation.yaml — written by tests/drills/federation-styles.py while it runs\n"
-                 + yaml.safe_dump(data, sort_keys=False, default_flow_style=None))
+    federation.checked(fed_path, data)
+    text = federation.dump(data).encode()
+    unchanged()
+    util.write_bytes(fed_path, text, mode)
+    current = text
 
 
 def apply(hosts):
@@ -102,15 +102,15 @@ def apply(hosts):
         if h != master_a:
             r = subprocess.run([sys.executable, os.path.join(here, "nginx-check.py"), args.a, h], capture_output=True, text=True,
                                env=dict(os.environ, KIWI_SERVER=os.path.join(here, "..", "..", "bin", "kiwi-server")))
-            if "0 of" not in r.stdout:
+            if r.returncode or "0 of" not in r.stdout:
                 raise SystemExit("drill: nginx-check refused %s: %s" % (h, r.stdout.strip().splitlines()[-2:]))
+        applied.add(h)          # an apply that fails can have changed its machine, a refused nginx check cannot
         rc, out = kiwi("apply", args.a, h, timeout=1200)
         if rc != 0:
             raise SystemExit("drill: apply %s: %s" % (h, " ".join(out[-3:])))
 
 
-name = "kiwi-drill-fedstyles"
-subprocess.run(["podman", "rm", "-f", name], capture_output=True)
+name = "kiwi-drill-fedstyles-%d" % os.getpid()
 
 
 def run(*c, timeout=25):
@@ -144,12 +144,19 @@ def tcp(host, port):
 
 
 results, applied = [], set()
+started = False
+# Beside the file itself: a control node's link into RAM must not leave a plain copy on disk.
+fd, backup = tempfile.mkstemp(prefix=".federation-", dir=os.path.dirname(os.path.realpath(fed_path)))
+os.close(fd)
+util.write_bytes(backup, original, 0o600)
+say("the original of %s is in %s" % (fed_path, backup))
 try:
     subprocess.run(["podman", "run", "-d", "--name", name, "--security-opt", "label=disable", "--cap-add", "NET_ADMIN",
                     "--device", "/dev/net/tun", "-e", "VPN_SERVICE_PROVIDER=custom", "-e", "VPN_TYPE=wireguard",
                     "-e", "WIREGUARD_IMPLEMENTATION=userspace", "-e", "DOT=off",
                     "-v", "%s:/gluetun/wireguard/wg0.conf:ro" % device, "docker.io/qmcgaw/gluetun:v3"],
                    check=True, capture_output=True)
+    started = True
     for _ in range(36):
         if "Public IP address is" in subprocess.run(["podman", "logs", name], capture_output=True, text=True).stdout:
             break
@@ -163,7 +170,6 @@ try:
         # the master always; a node when what is shared of it changes (its nginx rules)
         nodes = {e.split(":")[0].split(".")[-1] for e in share}
         apply([master_a] + sorted((nodes | nodes_now) - {master_a}))
-        applied |= nodes | nodes_now
         nodes_now = nodes
         time.sleep(20)          # the link and the client's handshake after the master's restart
         for c in checks:
@@ -179,11 +185,27 @@ try:
             results.append(("%d %s" % (i, what), ok, st))
             say("  %s %s (%s)" % ("ok    " if ok else "FAILED", what, st))
 finally:
-    subprocess.run(["podman", "rm", "-f", name], capture_output=True)
-    with open(fed_path, "w") as fh:
-        fh.write(original_with_groups)
-    say("federation.yaml as before; applying %s again" % ", ".join([master_a] + sorted(applied - {master_a})))
-    apply([master_a] + sorted(applied - {master_a}))
+    try:
+        if started:
+            subprocess.run(["podman", "rm", "-f", name], capture_output=True)
+    finally:
+        unchanged()
+        if current != original:
+            util.write_bytes(fed_path, original, mode)
+        if applied:
+            restore = [master_a] + sorted(applied - {master_a})
+            say("federation.yaml as before; applying %s again" % ", ".join(restore))
+            failed = []
+            for h in restore:         # one machine away must not leave the others with the drill's settings
+                try:
+                    apply([h])
+                except (SystemExit, Exception) as e:
+                    failed.append("Could not put %s back. %s" % (h, e))
+            if failed:
+                if sys.exc_info()[1] is not None:
+                    failed.insert(0, str(sys.exc_info()[1]))
+                sys.exit("\n".join(failed))
+        os.unlink(backup)
 bad = [r for r in results if not r[1]]
 say("%d of %d checks passed" % (len(results) - len(bad), len(results)))
 sys.exit(1 if bad or not results else 0)

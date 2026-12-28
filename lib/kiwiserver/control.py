@@ -6247,7 +6247,7 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         try:
-            return fedmod.partners(self.fleet_dir)
+            return fedmod.partners(self.fleet_dir, expand=False)
         except KiwiError as e:
             raise self._of_links(e) from None
 
@@ -6259,7 +6259,7 @@ class Control:
         """A message about federation.yaml as the page and Kiwi say it: of the linked networks, not of the file they
         are kept in (the owner: people get words, never a file to open)."""
         from . import federation as fedmod
-        text = str(e)
+        text = getattr(e, "page", None) or str(e)
         for path in sorted({self._fleet_file(fedmod.FILE), os.path.realpath(self._fleet_file(fedmod.FILE))}, key=len, reverse=True):
             text = text.replace(path + ": ", "")
         return KiwiError(text)
@@ -6373,7 +6373,6 @@ class Control:
     def save_federation(self, changes, user="admin"):
         """{partner: {share: [...], from: [...], exit: bool, internet: bool}} into federation.yaml.
         The file says no when the change makes no sense (two exits, out through each other)."""
-        import ipaddress
         import yaml
         from . import federation as fedmod
         if self.locked():
@@ -6382,8 +6381,7 @@ class Control:
         with self.lock:
             if not os.path.isfile(path):
                 raise KiwiError("this network is linked to no other")
-            before = util.read_text(path)
-            data = yaml.safe_load(before) or {}
+            data = yaml.safe_load(util.read_text(path)) or {}
             for name, c in changes.items():
                 if name not in data:
                     raise KiwiError("no linked network called %s" % name)
@@ -6392,11 +6390,6 @@ class Control:
                 for x in share:
                     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,120}(:[0-9]{1,5})?", x):
                         raise KiwiError("%r is not a machine, machine:port or service.machine" % x)
-                for x in frm:
-                    try:
-                        ipaddress.ip_network(x, strict=False)
-                    except ValueError:
-                        raise KiwiError("%r is not an address or a network like 10.10.3.0/24" % x)
                 entry = dict(data[name] or {}, share=share, **{"from": frm})
                 for k in ("exit", "internet"):
                     if c.get(k):        # exit: true, or the groups that leave that way
@@ -6404,12 +6397,11 @@ class Control:
                     else:
                         entry.pop(k, None)
                 data[name] = entry
-            util.write_text(path, fedmod.dump(data), 0o644)
             try:
-                fedmod.partners(self.fleet_dir)
+                fedmod.checked(path, data)      # also checks each group's range and each address against the linked VPN
             except KiwiError as e:
-                util.write_text(path, before, 0o644)
                 raise self._of_links(e) from None
+            util.write_text(path, fedmod.dump(data), 0o644)
             self.save_fleet()
         self.audit(user, "linked networks changed", partners=sorted(changes))
         self.fleet_info(fresh=True)

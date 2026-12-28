@@ -241,11 +241,34 @@ class TestLinkedCa(unittest.TestCase):
         self.rotate(one)
         old = certs.first_cert(one.text("kiwiCA.old.pem"))
         corp.link(one)                                                  # the link file has kiwiCA.pem: both CAs
-        self.assertEqual(corp.takes(one)[1], [])
+        done, refused = corp.takes(one)
+        self.assertEqual(refused, [])
+        self.assertNotIn("is over", " ".join(done))
         self.assertEqual(corp.entry(one)["ca_was"], old)
         self.rotate(one, undo=True)
         corp.takes(one)
         self.assertEqual(corp.entry(one)["ca"], old)
+
+    def test_renewing_a_link_during_rotation_keeps_the_date_and_both_cas(self):
+        one, corp = self.one, self.corp
+        self.rotate(one)
+        corp.takes(one)
+        before = corp.entry(one)
+        self.assertTrue(before["ca_since"])
+        self.assertTrue(before["ca_was"])
+        corp.link(one)
+        self.assertEqual(corp.entry(one), before)
+        self.assertEqual(corp.takes(one), ([], []))
+
+    def test_a_network_away_until_finish_drops_the_old_ca_from_its_link_file(self):
+        one, corp = self.one, self.corp
+        self.rotate(one)
+        corp.link(one)
+        self.assertEqual(len(certs.certificates(corp.entry(one)["ca"])), 2)
+        self.rotate(one, finish=True)
+        self.assertEqual(corp.takes(one)[1], [])
+        self.assertEqual(corp.trusts_of(one), one.text("kiwiCA.pem"))
+        self.assertEqual(corp.takes(one), ([], []))
 
     def test_the_certificates_each_signed_for_the_other_follow(self):
         one, two = self.one, self.two

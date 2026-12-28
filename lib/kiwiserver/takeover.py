@@ -272,7 +272,7 @@ class Taker:
     def start(self, password, address="?", anyway=False):
         """Checks the password, then takes over in the background. KiwiError: why not."""
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
         self.failures[address] = recent
         if len(recent) >= 5:
             raise util.NamedError("too-many-tries", "too many wrong passwords: wait ten minutes")

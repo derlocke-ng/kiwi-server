@@ -3,10 +3,12 @@ before and is signed while the store is open."""
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 
-from kiwiserver import auditchain
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+from kiwiserver import auditchain  # noqa: E402
 
 
 class AuditChainTest(unittest.TestCase):
@@ -43,6 +45,19 @@ class AuditChainTest(unittest.TestCase):
         self.assertEqual((got["lines"], got["chained"], got["signed"], got["broken"]), (7, 5, 5, []))
         self.assertEqual(got["since"], "2026-12-12T10:00:00+0100")
         self.assertIsNone(auditchain.key_from_seed(os.path.join(self.tmp, "nothing")))   # (store closed: no key)
+
+    def test_last_line(self):
+        for n in (0, 1, 65535, 65536, 65537, 131073):
+            for tail in (b"", b"\n", b"\n \n\n"):
+                with self.subTest(n=n, tail=tail):
+                    line = b"x" * n
+                    with open(self.log, "wb") as fh:
+                        fh.write(line + tail)
+                    self.assertEqual(auditchain.last_hash(self.log), auditchain.line_hash(line) if n else "")
+
+    def test_unreadable_mark(self):
+        self.put([json.dumps({"prev": "", "mac": "ñ"})])
+        self.assertEqual(auditchain.verify(self.log, [self.key])["broken"], [(1, "changed after it was written")])
 
     def test_a_changed_line_shows(self):
         self.write(5)

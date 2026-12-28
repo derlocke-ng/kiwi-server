@@ -3339,7 +3339,7 @@ class Control:
         self._note_copy_login(password)
         self.audit(who, "login", address=address)
         if look and opened:
-            threading.Thread(target=self._look_after_login, daemon=True).start()
+            self._look_after_login()        # (in the background, but begun when the answer goes out: the next page says so)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
         return token
 

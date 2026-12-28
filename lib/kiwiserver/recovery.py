@@ -771,6 +771,10 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
             if os.path.isfile(wgplain.state_path(fleet, wgplain.owner(m))):
                 out.append(_check("master-vpn:" + n, True, ("VPN of %s" % n, "The network keeps a copy of its keys"), "The network keeps a copy of the VPN state of %s: set up again, "
                                                            "it knows every device and machine." % n))
+            elif wgplain.gone(fleet, wgplain.owner(m)):         # (its Apply is refused: wgplain.there)
+                out.append(_check("master-vpn:" + n, False, ("VPN of %s" % n, "Its keys are missing here"),
+                                  "The VPN keys of %s are missing in the network's data. The VPN runs on, but %s cannot be updated and no "
+                                  "device can be added or removed." % (n, n), "Restore the network backup that has them."))
             else:
                 out.append(_check("master-vpn:" + n, False, ("VPN of %s" % n, "No copy of its keys"),
                                   "The network has no copy of the VPN state of %s. Set up again, it would not know your "

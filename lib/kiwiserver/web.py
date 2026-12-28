@@ -6046,7 +6046,9 @@ def make_app(control: Control):
                 await run_in_threadpool(control.set_computer, name, user=u, **changes)
                 return went(request, page_of + "?tab=settings&saved=1", saved)
             if what == "remove":
-                await run_in_threadpool(control.remove_computer, name, u)
+                still = await run_in_threadpool(control.remove_computer, name, u)
+                if still:               # (a master did not answer: Remove again, beside the words, as for a device)
+                    return devices_page(request, error=still, again=name)
                 return went(request, "/machines", "%s is removed: its reports are refused from now on." % name)
             if what == "group":         # its VPN group (its Settings' Move): the masters give it an address there, the same key
                 form = await request.form()
@@ -7700,7 +7702,7 @@ def make_app(control: Control):
     def api_desktop_remove(request: Request, name: str):
         """Remove a desktop, as *Remove…* in its ⋮ on the page (control.remove_computer, `desktop remove`): its reports
         are refused from now on and it goes off the VPN; the audit log names the controller asking. {removed, desktops},
-        `desktops` as GET /api/desktops lists them. 404: no desktop of that name; 400: the page's refusals, said."""
+        `desktops` as GET /api/desktops lists them, and `still`: a master did not answer, so it is on the VPN there. 404: no desktop of that name; 400: the page's refusals, said."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -7708,8 +7710,8 @@ def make_app(control: Control):
         if not control.locked() and not is_desktop(name):      # (closed, the store says so itself)
             return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
         try:
-            control.remove_computer(name, who)
-            return {"removed": name, "desktops": desktop_rows()}
+            still = control.remove_computer(name, who)
+            return dict({"removed": name, "desktops": desktop_rows()}, **({"still": still} if still else {}))
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 

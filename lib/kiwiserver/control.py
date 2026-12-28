@@ -10944,7 +10944,8 @@ class Control:
 
     def remove_computer(self, name, user="admin"):
         """A person's computer out of the network (`kiwi-server client remove`): its reports are refused
-        from now on, and its place on the VPN goes."""
+        from now on, and its place on the VPN goes. Returns where that one stays, in a sentence, or "": a master did not
+        answer, and Remove again (remove_device) takes it off there."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if name not in self._client_keys():
@@ -10952,7 +10953,7 @@ class Control:
         with self.lock:
             self._codes_gone(name)      # (a stick in a drawer would enrol the next desktop of its name)
             r = subprocess.run(list(self.kiwi) + ["client", "remove", self.fleet_path, name], capture_output=True, text=True,
-                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env(names=True))
             self.save_fleet()
         if r.returncode != 0:
             raise util.failed(r.stderr or r.stdout, "the desktop was not removed")
@@ -10962,6 +10963,10 @@ class Control:
         except OSError as e:
             util.warn("control: the install media of the removed desktop %s stay until the control node restarts: %s" % (name, e))
         self.audit(user, "removed the desktop %s" % name)
+        if "vpn-place-kept" not in util.said(r.stderr).names:
+            return ""
+        on = self.left_on(name)
+        return "Removed, but %s is still on the VPN%s. Remove again takes it off there" % (name, " of " + " and ".join(on) if on else "")
 
     def set_computer_kind(self, name, managed, user="admin"):
         """A person's computer as a managed desktop (a company's: its people log in with the network's

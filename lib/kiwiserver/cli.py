@@ -10224,9 +10224,13 @@ def cmd_client(args):
             util.say("%s's kiwi-client-agent is gone from %s" % (name, args.ssh))
         # a network with a control node: it takes the desktop out (its data, not this copy), and the copy follows
         if to_control_node(fleet.dir):
-            controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.desktop_remove_api(fleet.dir, name),
-                                lambda _out: util.say("%s is unenrolled on the control node: its reports are refused from now "
-                                                      "on, and its place on the VPN is gone" % name))
+            def told(out):
+                still = str((out or {}).get("still") or "")
+                util.say("%s is unenrolled on the control node: its reports are refused from now on%s" % (
+                    name, "" if still else ", and its place on the VPN is gone"))
+                if still:
+                    util.warn(still + util.do("", ": kiwi-server device remove %s %s" % (typed_path(args.fleet), name)), "vpn-place-kept")
+            controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.desktop_remove_api(fleet.dir, name), told)
             return
         try:
             drop_desk_join(fleet, roles, ms, name)          # media made for it and never used: their key opens nothing any more

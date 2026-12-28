@@ -1160,7 +1160,7 @@ class Control:
         from . import backup as backupmod
         recovery = "".join((recovery or "").split()).upper()
         if not recovery.startswith("AGE-SECRET-KEY-"):
-            raise KiwiError("this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
+            raise util.NamedError("not-a-recovery-key", "this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
         try:
             fleet_name, plain, kept = backupmod.open_copy(archive, recovery, unsigned_ok=bool(unsigned))
         except KiwiError as e:

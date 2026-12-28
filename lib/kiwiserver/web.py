@@ -4155,15 +4155,13 @@ def make_app(control: Control):
             return JSONResponse({"error": "this machine is being taken into %s" % control.joined()}, status_code=409)
         return None
 
-    def code_waits(until, wrong=None, reason=None):
+    def code_waits(until, wrong=None):
         """429: five wrong setup codes from this address (the page's count): when the next try is taken."""
         at = int(math.ceil(until))
         why = "Five wrong setup codes: the next try is taken at %s." % util.at(at)
-        body = {"error": why, "locked_until": at}
+        body = {"error": why, "locked_until": at, "reason": "code"}
         if wrong:
             body["wrong"] = {"code": why}
-        if reason:
-            body["reason"] = reason
         return JSONResponse(body, status_code=429,
                             headers={"Retry-After": str(max(1, at - int(control.clock()))), "Cache-Control": "no-store"})
 
@@ -4570,12 +4568,28 @@ def make_app(control: Control):
                 return await back("", keys)
             _recovery, token = await run_in_threadpool(control.restore_offsite, code, pw, url, user, str(form.get("offsite_password", "")),
                                                        str(form.get("recovery", "")), address(request), fp)
-        except KiwiError as e:
+        except NOT_FETCHED as e:
             await asyncio.sleep(1)
-            return await back(str(e))
+            return await back(not_fetched(e)[0])
         if not token:
             return login_page()
         return network_is_back(request, RedirectResponse("/", status_code=303), token)
+
+    # what the offsite host's address or answer can do to urllib, ssh-keyscan and sftp
+    NOT_FETCHED = (KiwiError, OSError, ValueError, subprocess.TimeoutExpired, http.client.HTTPException)
+
+    def not_fetched(e):
+        """(why no network backup was fetched, its fixed word). Only a refusal of our own is repeated: another's text may hold what
+        was typed."""
+        if isinstance(e, KiwiError):
+            return str(e), getattr(e, "name", "")
+        kind = type(e).__name__
+        util.warn("restore: no network backup was fetched (%s)" % kind)
+        if isinstance(e, (ValueError, http.client.InvalidURL)):
+            return "that is no offsite address: a port that is no number, or a character it cannot hold", "offsite-address"
+        if isinstance(e, (subprocess.TimeoutExpired, TimeoutError, ConnectionError, http.client.HTTPException)):
+            return "the offsite host does not answer (%s)" % kind, "offsite-unreachable"
+        return "no network backup was fetched (%s)" % kind, ""
 
     def network_is_back(request, r, token):
         """The answer once the network is back: logged in, and a first look at the machines."""
@@ -4652,7 +4666,7 @@ def make_app(control: Control):
         """A refusal of the two ways below: {error, reason}. After five wrong tries 429, with `locked_until` too."""
         until = control.setup_code_locked(address(request)) if reason == "code" else None
         if until:
-            return code_waits(until, wrong=True, reason=reason)
+            return code_waits(until, wrong=True)
         said = why[:1].upper() + why[1:] + ("" if why.endswith((".", "?")) else ".")
         return JSONResponse(dict(more, error=said, reason=reason), status_code=status, headers={"Cache-Control": "no-store"})
 
@@ -4680,21 +4694,12 @@ def make_app(control: Control):
         """(what `run` gives, None), or (None, the refusal)."""
         try:
             return await run_in_threadpool(run, *args), None
-        except (KiwiError, OSError, ValueError, subprocess.TimeoutExpired, http.client.HTTPException) as e:
+        except NOT_FETCHED as e:
             closed = first_run_closed()     # (another restore was done first)
             if closed:
                 return None, closed
             await asyncio.sleep(1)
-            if isinstance(e, KiwiError):
-                return None, not_back(request, str(e), getattr(e, "name", ""))
-            # what the offsite host's address or answer did to urllib, ssh-keyscan or sftp: its text may hold what was typed
-            kind = type(e).__name__
-            util.warn("restore: no network backup was fetched (%s)" % kind)
-            if isinstance(e, (ValueError, http.client.InvalidURL)):
-                return None, not_back(request, "that is no offsite address: a port that is no number, or a character it cannot hold", "offsite-address")
-            if isinstance(e, (subprocess.TimeoutExpired, TimeoutError, ConnectionError, http.client.HTTPException)):
-                return None, not_back(request, "the offsite host does not answer (%s)" % kind, "offsite-unreachable")
-            return None, not_back(request, "no network backup was fetched (%s)" % kind, "")
+            return None, not_back(request, *not_fetched(e))
 
     async def brought_back(request, sent, run, *args):
         """`run` (Control.restore_from or restore_offsite) for the phone that asks, and the answer to it."""

@@ -28994,6 +28994,16 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
         # an SFTP server: its host key is shown first, and only with the one confirmed does anything go there
         c3, _folder, self.url = self.another_machine("node3")
+        # an address that no program takes, and a server that hangs: said on the page, and nothing that was typed goes into the log
+        import subprocess
+        for url, fault in (("https://dav.example.org/k\u00e4se", None), ("https://dav.example.org:x/kiwi", None),
+                           ("sftp://sftp.example.org:23/kiwi", subprocess.TimeoutExpired("ssh-keyscan", 20))):
+            with self.subTest(url=url), mock.patch.object(offsite, "host_keys", side_effect=fault), mock.patch.object(util, "warn") as warned:
+                status, body, got = self.ask("/setup/offsite", dict(form, url=url, code=c3.setup_code()))
+                self.assertEqual((status, got), (200, ""))
+                self.assertIn("offsite", body)
+                self.assertNotIn(recovery, body + str(warned.call_args_list))
+        self.assertTrue(c3.fresh())
         sftp = dict(form, url="sftp://sftp.example.org:23/kiwi", code=c3.setup_code())
         with mock.patch.object(offsite, "host_keys", lambda url, runner=None: [(Sftp.KEY, "SHA256:right (ED25519)")]), \
                 mock.patch.object(offsite, "network_backup", lambda *a, **k: self.fail("a password went to an unconfirmed server")):

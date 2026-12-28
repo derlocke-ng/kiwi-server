@@ -798,6 +798,9 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(both(), ("operator", "operator"))
         self.assertEqual(self.get("/api/settings", {"Cookie": olga}), (403, {"error": "role", "needs": "admin"}))
         self.c.accounts("group", "admins", "add", "olga", "bert", user="scim")  # a directory's way (SCIM)
+        self.assertEqual((both(), self.c.account_role("bert")), (("admin", "admin"), ""))      # (bert's first role: only the list says he may log in)
+        with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], olga=["admins", "operators"], bert=["admins"])):
+            self.c.accounts("group", "admins", "add", "olga", "bert", user="scim")
         self.assertEqual((both(), self.c.account_role("bert")), (("admin", "admin"), "admin"))
         self.c.accounts("group", "admins", "remove", "olga", "bert", user="scim")
         self.assertEqual((both(), self.c.account_role("bert")), (("operator", "operator"), ""))
@@ -1646,7 +1649,7 @@ class WhoHasWhichRoleTest(WebBase):
             ran = []
 
             def run(_target, script, **_kw):
-                words = [line.split()[-7:-3] for line in script.splitlines() if " member " in line]        # noqa: B023
+                words = [line.split(" || ")[0].split()[-4:] for line in script.splitlines() if " member " in line]        # noqa: B023
                 ran.extend(tuple(w[1:]) for w in words)                                                    # noqa: B023
                 self.assertLess(script.index(" members admins"), script.index(" member "))                 # (asked before it changes)
                 return ('{"group": "admins", "members": ["anna", "olga"]}\n' if want != "viewer" else "").encode() + "".join(   # noqa: B023

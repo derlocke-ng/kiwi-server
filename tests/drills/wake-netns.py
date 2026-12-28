@@ -6,8 +6,9 @@ namespaces in a user namespace, no root, nothing of this computer's network touc
     sleeper  its card has the MAC and no address, as a machine that is off: a packet socket
              watches what reaches the card
 
-Checks, one PASS or FAIL line each: the magic packet reaches the card of that MAC; the waker's
-neighbour entry for it is gone afterwards; an address that is not on the LAN is refused.
+Checks, one PASS or FAIL line each: the magic packet reaches the card of that MAC; as a broadcast it
+reaches every card (another MAC than the one asked for); the waker's neighbour entry for it is gone
+afterwards; an address that is not on the LAN is refused.
 Whether a real card then starts its machine is the firmware's part, not tested here.
 
     python3 tests/drills/wake-netns.py
@@ -70,15 +71,18 @@ sniff = textwrap.dedent('''
             open(sys.argv[1], "w").write(frame[:6].hex())
             break
 ''')
-p = subprocess.Popen(["ip", "netns", "exec", "sleeper", sys.executable, "-c", sniff, catch, wake.magic(MAC).hex()],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-time.sleep(1)
-r = sh(wake.send_script("192.168.2.40", MAC), "waker", check_rc=False)
-check(r.returncode == 0 and "sent on eth0" in r.stdout, "the waker sends it (%s)" % (r.stdout.strip() or r.stderr.strip()))
-p.wait(timeout=25)
-got = open(catch).read() if os.path.exists(catch) else ""
-check(got == MAC.replace(":", ""), "the card of %s gets the magic packet, addressed to it%s" % (MAC, "" if got else ": nothing came"))
-check("192.168.2.40" not in sh("ip neigh show", "waker").stdout, "the waker's neighbour entry for it is gone again")
+for everyone, to in ((False, MAC), (True, "ff:ff:ff:ff:ff:ff")):
+    p = subprocess.Popen(["ip", "netns", "exec", "sleeper", sys.executable, "-c", sniff, catch, wake.magic(MAC).hex()],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    r = sh(wake.send_script("192.168.2.40", MAC, everyone), "waker", check_rc=False)
+    check(r.returncode == 0 and "sent on eth0" in r.stdout, "the waker sends it (%s)" % (r.stdout.strip() or r.stderr.strip()))
+    p.wait(timeout=25)
+    got = open(catch).read() if os.path.exists(catch) else ""
+    check(got == to.replace(":", ""), "the card of %s gets the magic packet, addressed to %s%s" % (MAC, to, "" if got else ": nothing came"))
+    check("192.168.2.40" not in sh("ip neigh show", "waker").stdout, "the waker's neighbour entry for it is gone again")
+    if got:
+        os.remove(catch)
 r = sh(wake.send_script("10.20.30.40", MAC), "waker", check_rc=False)
 check(r.returncode == 4 and "not on this LAN" in r.stderr, "an address that is not on its LAN is refused")
 

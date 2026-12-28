@@ -79,6 +79,15 @@ class TestWakeCard(unittest.TestCase):
         return subprocess.run(["sh", "-c", script.replace("/sys/class/net", net)], capture_output=True, text=True, check=True,
                               env={"PATH": os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"]}).stdout
 
+    def test_it_says_whether_it_is_a_board(self):
+        """A device tree without UEFI: a board, which has no BIOS/UEFI (backlog 459: one adopted as target debian)."""
+        fw = os.path.join(self.tmp, "firmware")
+        for dirs, board in (((), False), (("efi",), False), (("devicetree/base",), True), (("devicetree/base", "efi"), False)):
+            shutil.rmtree(fw, True)
+            for d in dirs:
+                os.makedirs(os.path.join(fw, d))
+            self.assertIs(wake.parse(self.shell(wake.LEARN.replace("/sys/firmware", fw)))["board"], board, dirs)
+
     def learned(self):
         return wake.parse(self.shell(wake.LEARN))
 
@@ -91,7 +100,7 @@ class TestWakeCard(unittest.TestCase):
         self.card("eno1", MAC2, R8169 % ("1000Mb/s", "g", "yes"), net="192.168.7.0/24", addr="192.168.7.21/24")
         seen = self.learned()
         self.assertEqual((seen["card"], seen["mac"], seen["address"]), ("enp7s0", MAC1, "192.168.7.20/24"))
-        self.assertEqual((self.able(seen)["can"], self.able(seen)["line"]), (True, ""))
+        self.assertEqual((self.able(seen)["can"], self.able(seen)["woken"]), (True, ""))
 
     def test_the_second_card_on_the_same_lan_wakes_it(self):
         self.card("eno1", MAC2, R8169 % ("2500Mb/s", "g", "yes"), net="192.168.7.0/24", addr="192.168.7.21/24")
@@ -99,6 +108,9 @@ class TestWakeCard(unittest.TestCase):
         self.assertEqual((seen["card"], seen["mac"], seen["address"]), ("eno1", MAC2, "192.168.7.21/24"))
         self.assertEqual([c["card"] for c in seen["cards"]], ["enp7s0", "eno1"])        # no veth, bridge, VPN or wireless
         can = self.able(seen)
+        self.assertEqual((can["can"], can["line"]), (True, "Has not worked for it yet"))       # (nobody has seen it wake)
+        self.assertIn("Its card eno1 can wake it: leave its LAN cable in.", can["info"])
+        can = self.able(dict(seen, woken={"at": 5, "mac": MAC2, "by": ["plum"]}))
         self.assertEqual((can["can"], can["line"]), (True, "Its card eno1 wakes it"))
         self.assertIn("Leave the LAN cable in eno1", can["info"])
 

@@ -237,6 +237,10 @@ def row(r, ctx):
         tail += '<span class="adw-btn adw-opens">%s</span>' % esc(r["opens"])
     if r.get("switch"):
         tail += switch(r["switch"], ctx, r["title"])
+    if r.get("bar"):                        # how full it is, of 1, and its colour: last, so that they stand under each other
+        used, level = r["bar"]
+        tail += '<span class="ks-meter wide" title="%d %%"><span class="%s" style="width:%d%%"></span></span><span class="adw-value dim ks-pct">%d %%</span>' % (
+            round(used * 100), esc(level), round(used * 100), round(used * 100))
     if r.get("info"):
         tail += help_mark(r["info"])
     more = menu(r["menu"], ctx, "More for %s" % r["title"]) if r.get("menu") else ""
@@ -1115,7 +1119,7 @@ background:var(--adw-bg);border-top:1px solid var(--adw-shade)}
 .ks-part{font-family:monospace;font-size:.82em;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--adw-fg) 7%,transparent);opacity:.9}
 .ks-part.more{background:transparent}.adw-parts{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}
 .ks-meter{display:inline-block;width:30px;height:8px;border-radius:99px;background:color-mix(in srgb,currentColor 15%,transparent);overflow:hidden}
-.ks-meter>span{display:block;height:100%;border-radius:99px;background:var(--adw-accent-bg)}.ks-meter>.warn{background:var(--adw-warning-bg)}.ks-meter>.bad{background:var(--adw-error-bg)}
+.ks-meter.wide{width:120px;flex:none}.ks-pct{min-width:3.2em;text-align:right}.ks-meter>span{display:block;height:100%;border-radius:99px;background:var(--adw-accent-bg)}.ks-meter>.warn{background:var(--adw-warning-bg)}.ks-meter>.bad{background:var(--adw-error-bg)}
 .c-tick input{margin:0 0 0 6px;width:18px;height:18px}details.adw-fold{margin:0}.ok-t{color:var(--adw-success)}.warn-t,.caption.warning{color:var(--adw-warning)}.bad-t,.caption.error{color:var(--adw-error)}
 @media (max-width:1150px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 96px 72px}.hide-medium-parts .c-parts,.hide-medium-applied .c-applied{display:none}}
 @media (max-width:760px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 72px}.hide-narrow-use .c-use{display:none}}

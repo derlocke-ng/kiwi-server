@@ -182,7 +182,7 @@ class TestTheCommand(test_kiwiserver.Base):
 class TestTheOverviewRow(unittest.TestCase):
     def test_use_for_data_on_an_empty_disk_and_one_with_data(self):
         g = ui.disks_group(list(DRIVES.values()), "papaya")
-        by = {r["title"]: r for r in g["rows"]}
+        by = {r["sub"].split(" · ")[0]: r for r in g["rows"]}
         for model in ("WDC WD20EFAX", "Samsung SSD 870", "ST4000VN008"):
             self.assertEqual([(b["label"], b["do"]) for b in by[model]["buttons"]], [("Use for data…", "disks:papaya")])
         self.assertEqual(by["Samsung SSD 980 250GB"]["buttons"], [])            # the system: none

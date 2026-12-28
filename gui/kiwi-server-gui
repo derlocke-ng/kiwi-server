@@ -12696,6 +12696,11 @@ class Window(Adw.ApplicationWindow):
             setattr(row, "ks_" + mark[0], mark[1])
         if r.get("tag"):                    # ("this controller": a small tag, not words in the line)
             suffix(pill(r["tag"], "acc"))
+        if r.get("bar"):                    # how full it is, last, so that they stand under each other (uihtml: .ks-meter.wide)
+            bar = meter(r["bar"][0], tooltip_text="%d %%" % round(r["bar"][0] * 100))
+            bar.set_size_request(120, -1)
+            suffix(bar)
+            suffix(Gtk.Label(label="%d %%" % round(r["bar"][0] * 100), xalign=1, width_chars=5, css_classes=["dim-label", "numeric"]))
         if r.get("info"):
             suffix(info_button(r["info"]))
         entries = self.ui_menu(r.get("menu"))

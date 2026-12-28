@@ -2243,7 +2243,7 @@ class TestArmbian(Base):
         class Fetch:                # one connection from the lock to the last byte of the image
             def __init__(self, cmd, **kw):
                 self.stdin = mock.Mock()
-                self.stdout = io.BytesIO(("ready\n%s\n%s\n5\n" % (made, written["sum"])).encode() + b"imagesent\n")
+                self.stdout = io.BytesIO(("ready\n%s\n%s\n" % (made, written["sum"])).encode() + b"image")
                 calls.append((cmd, self.stdin))
 
             def __enter__(self):
@@ -2266,7 +2266,7 @@ class TestArmbian(Base):
         self.assertEqual(len(once), luks.ONCE_LENGTH)
         cmd, sent = calls[0]
         self.assertEqual(len(calls), 1)
-        keys, customize, password, end = sent.write.call_args_list[0].args[0].split(b"\0")
+        keys, customize, password, end = sent.write.call_args.args[0].split(b"\0")
         self.assertEqual((password, end), (once.encode(), b""))
         self.assertNotIn(once, " ".join(cmd))
         self.assertNotIn(once.encode(), keys + customize)
@@ -2680,7 +2680,8 @@ class TestNetboot(Base):
                             self.assertTrue(piece["secret"]["live.ign"])
                     self.assertEqual(util.read_text(ign), "installed")
                     self.assertEqual(set(os.listdir(folder)) - {"a.ign", "a.iso", "a.iso.id"}, set())
-                    self.assertEqual(list(modes.values()), [0o600] * (2 if fail == "butane" else 4))
+                    self.assertEqual([oct(x) for x in modes.values() if x & 0o077], [])
+                    self.assertEqual(len(modes), 2 if fail == "butane" else 4)
 
     """Netboot (docs/design/local-first.md, 2): a machine's installer for the netboot app, made by the
     functions its install media are made with. Only public files over HTTP; its own file over HTTPS, the

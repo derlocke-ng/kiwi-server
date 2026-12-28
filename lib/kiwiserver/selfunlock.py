@@ -292,7 +292,7 @@ PREPARE_DEBIAN = r'''
 boot_lock || { echo "no initramfs"; exit 0; }
 dpkg_left
 need=""
-for p in clevis clevis-luks clevis-initramfs clevis-tpm2; do dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"; done
+for p in clevis clevis-luks clevis-initramfs clevis-tpm2; do pkg_in "$p" || need="$need $p"; done
 w=/etc/initramfs-tools/hooks/kiwi-clevis-word
 if [ -n "$need" ]; then
     get() { DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=120 "$@" >/dev/null </dev/null; }     # (its updates may run)
@@ -304,7 +304,9 @@ CLEVIS_HOOK_HEREKIWI_EOF
 if [ "$(cat "$w.new")" = "$(cat "$w" 2>/dev/null)" ]; then rm -f "$w.new"; else chmod 0755 "$w.new"; mv -f "$w.new" "$w"; fi
 said=$(boot_images 2>/dev/null) || true
 boots=$(printf '%s\n' "$said" | sed -n 's/^image-boots //p')
-printf '%s\n' "$said" | grep -qxF -e "image $boots ok" -e "image $boots made" || { echo "no initramfs"; exit 0; }
+# (a board's link to its boot image that stayed on another kernel is said beside the image itself: unlock.BOOT_IMAGES)
+if [ -z "$boots" ] || printf '%s\n' "$said" | grep -q "^image $boots failed " \
+        || ! printf '%s\n' "$said" | grep -qxF -e "image $boots ok" -e "image $boots made"; then echo "no initramfs"; exit 0; fi
 '''.replace("CLEVIS_HOOK_HERE", bootopen.CLEVIS_HOOK)
 WHY_NOT["packages"] = "Its packages for the TPM did not install."
 WHY_NOT["initramfs"] = "Its boot system was not made anew. Is /boot full?"

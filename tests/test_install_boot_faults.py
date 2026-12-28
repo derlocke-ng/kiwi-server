@@ -67,6 +67,8 @@ class TestTheInstallersFiles(Base):
                 self.files(files, **{"media-id": None})
                 write(os.path.join(self.cd, "media-id", "x"), "")                       # there, and it cannot be read
                 self.assertNotIn("went on", self.early(ps, "partman/early_command"))
+                self.files(files, **{"media-id": ""})                                   # there, and cut short
+                self.assertNotIn("went on", self.early(ps, "partman/early_command"))
 
     def test_a_netboot_install_without_its_files_stops(self):
         h, ps, files = self.made(disk="/dev/sda")
@@ -227,6 +229,11 @@ class TestSelfUnlockOnEveryKernel(Machine, unittest.TestCase):
             m = self.debian()
             write(m.path("state", "full-" + kernel), "")
             self.assertEqual(b"no initramfs\n" in m.run(script), want, kernel)
+        # a board whose link stays on another kernel: its image is there, and the board starts the other one
+        for said, want in (("image 6.12 ok", False), ("image 6.12 ok\\nimage 6.12 failed 9 9 - link", True), ("image 6.1 ok", True)):
+            cut = script.replace("said=$(boot_images", "boot_images() { printf '%s\\nimage-boots 6.12\\n'; }\nsaid=$(boot_images" % said)
+            self.assertNotEqual(cut, script)
+            self.assertEqual(b"no initramfs\n" in self.debian().run(cut), want, said)
 
 
 if __name__ == "__main__":

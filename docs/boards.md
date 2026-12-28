@@ -186,9 +186,8 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
   build runs as root there, with Docker or Podman), or an SSH name as your controller's `ssh` knows
   it.
 - Each build uses the same folder (`armbian.builder_dir`) and Armbian's
-  cache there. The folder takes several GB. The builder keeps the folder locked
-  until the controller has checked the SHA-256 and saved the disk image. It then
-  removes that image and its `.sha` file from `output/images`. It refuses a second
+  cache there. The folder takes several GB. Disk images stay in `output/images`.
+  The builder locks the folder until the download ends. It refuses a second
   build there, even from another controller. If SSH breaks, a build still
   running keeps the lock until it ends.
 - Each build gets a temporary privileged container. It checks out Armbian's

@@ -146,12 +146,16 @@ boot_images() {
         fi
     }
     one() {
-        v=$1 i=/boot/initrd.img-$1 u=/boot/uInitrd-$1 state='' why=''
+        v=$1 i=/boot/initrd.img-$1 u=/boot/uInitrd-$1 k=/boot/.kiwi-uInitrd-$1 state='' why=''
         case $v in -*|*[!A-Za-z0-9._+~-]*) grep -q '^image ? ' "$t/res" || echo "image ? failed $(room) - name" >> "$t/res"; return ;; esac
         if [ ! -d "/lib/modules/$v" ]; then echo "image $v failed $(room) - modules" >> "$t/res"; return; fi
+        [ -z "$uboot" ] || [ ! -f "$k" ] || mv -f "$k" "$u"          # (cut off in the middle of the write below)
         st=$(look)
         if awk -v v="$v" -v s="$st $now" '$1 == v && substr($0, length(v) + 2) == s { f = 1 } END { exit !f }' @SEEN@; then state=ok
         elif ! awk -v v="$v" '$1 == v && $2 == "due" { f = 1 } END { exit !f }' @SEEN@ && has; then state=ok
+        elif [ -n "$uboot" ] && [ -f "$u" ] && ! { cp -p "$u" "$k.new" && mv -f "$k.new" "$k"; } 2>/dev/null; then
+            # (the board's hook writes over the file the board starts from: without room for a copy of it, it stays as it is)
+            rm -f "$k.new"; why=full
         else
             if update-initramfs -u -k "$v" > "$t/out" 2>&1 </dev/null; then
                 has; r=$?
@@ -159,6 +163,8 @@ boot_images() {
             elif grep -q 'No space left on device' "$t/out"; then why=full
             else why="said $(grep -v '^update-initramfs: Generating\|^I: \|^W: ' "$t/out" | tail -n 1 | tr -cd '[:print:]' | cut -c1-120)"
             fi
+            # a write that broke off: the one that worked comes back
+            if [ -f "$k" ]; then if [ -n "$state" ] || [ "$why" = unmarked ]; then rm -f "$k"; else mv -f "$k" "$u"; fi; fi
             [ "$v" = "$boots" ] || back
         fi
         if [ -z "$state" ]; then

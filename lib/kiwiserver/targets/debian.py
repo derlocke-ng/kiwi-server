@@ -97,7 +97,7 @@ def preseed(host, version, poweroff=None):
         "### partitioning — THE WHOLE DISK IS WIPED WITHOUT ASKING",
         # first of all the guard: this install media installed the machine already? Then nothing is erased. Nor when the guard
         # cannot be read or run (the installer itself goes on after an early command that failed)
-        "d-i partman/early_command string " + "; ".join(x for x in ("sh %s/guard.sh || %s" % (CDROM_DIR, _STOP % NO_GUARD), probe.rstrip("; "), install_disk_command(c.get("disk"), bool(data))) if x),
+        "d-i partman/early_command string " + "; ".join(x for x in ("[ -s %s/guard.sh ] && sh %s/guard.sh || %s" % (CDROM_DIR, CDROM_DIR, _STOP % NO_GUARD), probe.rstrip("; "), install_disk_command(c.get("disk"), bool(data))) if x),
         *([] if c.get("disk") == "auto" else ["d-i partman-auto/disk string %s" % (c.get("disk") or "/dev/sda")]),
         "d-i partman-auto/method string %s" % ("crypto" if d.get("encrypt") else d["partitioning"]),
         "d-i partman-auto-lvm/guided_size string max",
@@ -227,6 +227,7 @@ def late_script(host):
                 "chmod 0755 $T%s" % unlock.LOOPBACK_PATH,
                 # (network.interface, as unlock.PREPARE_DEBIAN takes it: with several cards the default route can be another one's)
                 "dev=%s" % shlex.quote(str(host.cfg["network"].get("interface") or "")),
+                "case \"$dev\" in *[!A-Za-z0-9._:-]*) dev= ;; esac",          # (no name of a card: it would break the line below)
                 "[ -n \"$dev\" ] || dev=$(ip -4 route show default | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | head -1)",
                 "sed \"s/IFACE/$dev/\" $S/kiwi-unlock-ip > $T/etc/initramfs-tools/conf.d/kiwi-unlock",
             ]
@@ -306,7 +307,7 @@ def guard_script(host):
         "#!/bin/sh",
         "# kiwi-server: the guard. This install media installed this machine already: not again.",
         "S=%s" % CDROM_DIR,
-        "[ -s $S/media-id ] || exit 0",
+        "[ -e $S/media-id ] || exit 0",
         "id=$(cat $S/media-id) && [ -n \"$id\" ] || exit 1",
         "case \" $(cat /proc/cmdline) \" in *\" kiwi.reinstall \"*) exit 0 ;; esac",
         "modprobe ext4 2>/dev/null || true",

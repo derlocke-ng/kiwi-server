@@ -1057,6 +1057,21 @@ class TestEachBootSystemIsAsSaid(Machine, unittest.TestCase):
         os.symlink("uInitrd-6.12", m.path("boot", "uInitrd"))
         self.assertEqual(self.on(m), [])
         self.assertEqual(os.readlink(m.path("boot", "uInitrd")), "uInitrd-6.1")
+        # the board's hook writes over the file the board starts from: where that breaks off, the one that worked is back
+        works = open(m.path("boot", "uInitrd-6.1"), "rb").read()
+        open(m.path("state", "mkimage-cut"), "w").close()
+        os.remove(m.path(*unlock.BOOT_SEEN[1:].split("/")))
+        util.write_text(m.path("boot", "initrd.img-6.1"), "etc\n")                         # (without what is set now: it is made anew)
+        self.assertEqual(self.on(m, self.host("armbian", ssh=True), said), ["6.1"])
+        self.assertEqual(open(m.path("boot", "uInitrd-6.1"), "rb").read(), works)
+        # cut off in the middle of it (power): the next run puts it back first
+        os.rename(m.path("boot", "uInitrd-6.1"), m.path("boot", ".kiwi-uInitrd-6.1"))
+        util.write_text(m.path("boot", "uInitrd-6.1"), "half")
+        self.assertEqual(self.on(m, self.host("armbian", ssh=True), said), ["6.1"])
+        self.assertEqual(open(m.path("boot", "uInitrd-6.1"), "rb").read(), works)
+        os.remove(m.path("state", "mkimage-cut"))
+        self.assertEqual(self.on(m), [])
+        self.assertEqual([f for f in os.listdir(m.path("boot")) if f.startswith(".kiwi")], [])
 
     def test_two_applies_at_once_take_turns(self):
         """Nothing kept two of them apart: both wrote the same IMAGE.new, and one moved a half image over the old one."""

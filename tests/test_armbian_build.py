@@ -299,19 +299,6 @@ esac
                 armbian_build.image(self.host, dest)
         self.assertEqual([f for f in os.listdir(self.d) if ".img.xz" in f], ["opi.img.xz.bb.part"])
 
-    def test_only_the_checked_image_and_its_sum_go_from_the_builder(self):
-        self.builder()
-        folder = self.cfg["builder_dir"] + "/output/images"
-        other = folder + "/older_rockpi-e_trixie-crypt_min.img.xz"
-        for path in (other, other + ".sha", other + ".asc"):
-            util.write_text(path, "keep")
-        dest = self.d + "/opi.img.xz"
-        armbian_build.image(self.host, dest)
-        self.assertEqual(util.read_text(dest), luks.one_time_key(self.host))
-        self.assertEqual(sorted(os.listdir(folder)), [os.path.basename(other) + end for end in ("", ".asc", ".sha")])
-        for path in (other, other + ".sha", other + ".asc"):
-            self.assertEqual(util.read_text(path), "keep")
-
     def test_no_matching_sum_keeps_the_builders_copy(self):
         self.builder()
         path = self.cfg["builder_dir"] + "/output/images/x_rockpi-e_trixie-crypt_min.img.xz"
@@ -325,40 +312,18 @@ esac
                 self.assertEqual(util.read_text(path), luks.one_time_key(self.host))
                 self.assertEqual(os.path.exists(path + ".sha"), case != "missing")
 
-    def test_the_builder_waits_until_the_checked_copy_is_saved(self):
+    def test_nothing_on_the_builder_is_deleted(self):
+        """Its folder can hold images of other people, and names and times do not tell whose one is (a review, 28 Dec 2026)."""
         self.builder()
-        dest = self.d + "/opi.img.xz"
-        image = self.cfg["builder_dir"] + "/output/images/x_rockpi-e_trixie-crypt_min.img.xz"
-        settle = util.settle
-
-        def save(part, path):
-            if path == dest:
-                self.assertEqual(util.read_bytes(image), util.read_bytes(part))
-                self.assertTrue(os.path.isfile(image + ".sha"))
-                raise OSError("disk full")
-            settle(part, path)
-        with mock.patch.object(util, "settle", save), self.assertRaisesRegex(OSError, "disk full"):
-            armbian_build.image(self.host, dest)
-        self.assertTrue(os.path.isfile(image))
-        self.assertTrue(os.path.isfile(image + ".sha"))
-        self.assertFalse(any(f.startswith("opi.img.xz") for f in os.listdir(self.d)))
-
-    def test_another_file_under_the_same_name_stays_on_the_builder(self):
-        self.builder()
-        dest = self.d + "/opi.img.xz"
-        image = self.cfg["builder_dir"] + "/output/images/x_rockpi-e_trixie-crypt_min.img.xz"
-        settle = util.settle
-
-        def save(part, path):
-            settle(part, path)
-            if path == dest:
-                util.write_text(image, "other")
-        with mock.patch.object(util, "settle", save), mock.patch.object(util, "warn") as warning:
-            armbian_build.image(self.host, dest)
-        warning.assert_called_once()
-        self.assertEqual(util.read_text(dest), luks.one_time_key(self.host))
-        self.assertEqual(util.read_text(image), "other")
-        self.assertTrue(os.path.isfile(image + ".sha"))
+        folder = self.cfg["builder_dir"] + "/output/images"
+        other = folder + "/older_rockpi-e_trixie-crypt_min.img.xz"
+        for path in (other, other + ".sha"):
+            util.write_text(path, "keep")
+        armbian_build.image(self.host, self.d + "/opi.img.xz")
+        self.assertEqual(util.read_text(self.d + "/opi.img.xz"), luks.one_time_key(self.host))
+        self.assertEqual(os.stat(self.d + "/opi.img.xz").st_mode & 0o777, 0o600)
+        self.assertEqual([util.read_text(p) for p in (other, other + ".sha")], ["keep"] * 2)
+        self.assertEqual(len(os.listdir(folder)), 4)
 
     def test_builds_reuse_the_folder_but_each_gets_its_own_password_and_image(self):
         self.builder()

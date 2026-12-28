@@ -880,8 +880,8 @@ def baseline_setting_lines(host, bundle):
         apps = ["%s:%s" % tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)[1:]
                 if " " in what and not who.startswith("open_ports")]
         # (and the port of a Tang host's lists, which no module names: baseline.LISTS)
-        own = baselinemod.own_ports(host) + [tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)
-                                             if who == baselinemod.LISTS]
+        own = list(dict.fromkeys(baselinemod.own_ports(host) + [tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)
+                                                                if who == baselinemod.LISTS]))
         lines += ["KS_BASELINE_PORTS=%s" % _q(" ".join("%s/%s" % (n, proto) for proto, n in own)),
                   "KS_BASELINE_OPEN=%s" % _q(" ".join(apps))]
     elif baselinemod.applies(host):

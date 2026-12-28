@@ -393,7 +393,7 @@ def customize_args(tc, host, ign_path, work, poweroff=True):
     pre_text += OTHER_DISKS_SCRIPT.replace("@HOST@", host.name).replace(
         "@DISK@", '"${disks[0]}"' if disk == "auto" else shlex.quote(str(disk))).split("\n", 1)[1]
     pre = os.path.join(work, host.name + ".pre-install.sh")
-    util.write_text(pre, pre_text, mode=0o600)
+    util.write_text(pre, pre_text, mode=0o700)
     argv += ["--pre-install", pre]
     co = host.cfg["coreos"]
     if co.get("console"):
@@ -409,7 +409,7 @@ def customize_args(tc, host, ign_path, work, poweroff=True):
         # from the post-install script instead, so the media can be taken out.
         post_text += POWEROFF_SCRIPT.split("\n", 1)[1]
         argv += ["--live-karg-append", "coreos.inst.skip_reboot"]
-    util.write_text(post, post_text, mode=0o600)
+    util.write_text(post, post_text, mode=0o700)
     argv += ["--post-install", post]
     live_bu = os.path.join(work, host.name + ".live.bu")
     util.write_text(live_bu, live_butane(host), mode=0o600)

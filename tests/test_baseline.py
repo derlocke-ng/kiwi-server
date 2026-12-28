@@ -211,7 +211,8 @@ class TestRuleset(unittest.TestCase):
         self.assertIn(" tcp dport 7591 accept ", baseline.ruleset(self.host(network=lan), b, ssh_ports=[22]))
         line = '        ip saddr 192.168.1.0/24 tcp dport 7591 accept comment "%s"' % baseline.LISTS
         self.assertIn(line, baseline.ruleset(self.host(network=lan), b, ssh_ports=[22]).splitlines())
-        self.nft_check(baseline.ruleset(self.host(network=lan), b, ssh_ports=[22]))
+        r = self.nft_check(baseline.ruleset(self.host(network=lan), b, ssh_ports=[22]))
+        self.assertTrue(r is None or r.returncode == 0, r and r.stderr)
         self.assertIn("KS_BASELINE_OPEN='tcp:7500 tcp:7591'", rolesmod.baseline_setting_lines(self.host(network=lan), b))
         self.assertIn("KS_BASELINE_PORTS='7591/tcp'", rolesmod.baseline_setting_lines(self.host("ucore", network=lan), b))
         # no fixed address: no other Tang host asks it (tangkeys.peers); and no Tang server, no port

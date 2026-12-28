@@ -15482,12 +15482,14 @@ class Window(Adw.ApplicationWindow):
         """A boot system that shows an SSH key not on record: its fingerprint, and on "It is my machine" that key on
         record (unlock --accept-boot-key), as the control page's Boot key place."""
         def got(rc, out, err):
-            try:
-                seen = json.loads(out) if rc == 0 else None
-            except ValueError:
-                seen = None
+            seen, none = None, "It could not be asked for its boot key. Try again."
+            if rc == 0:
+                try:
+                    seen, none = json.loads(out or "{}"), "Its boot system shows no key that is not on record"
+                except ValueError:
+                    pass
             if not seen:
-                self.toast((err.strip().splitlines() or ["Its boot system shows no key that is not on record"])[-1])
+                self.toast((err.strip().splitlines() or [none])[-1])
                 return False
             dlg = Adw.AlertDialog(heading="Accept the boot key of %s?" % name,
                                   body="%s, port %s shows\n%s\n\nAccept only a machine you installed anew. Unlock disk then "
@@ -15511,12 +15513,14 @@ class Window(Adw.ApplicationWindow):
         """A machine that waits at boot and dials from addresses its masters do not know: each beside what is known of it, and
         Allow once (unlock --allow-address), as the control page's New address place."""
         def got(rc, out, err):
-            try:
-                said = json.loads(out) if rc == 0 else {}
-            except ValueError:
-                said = {}
+            said, none = {}, "The masters could not be asked. Try again."
+            if rc == 0:
+                try:
+                    said, none = json.loads(out or "{}"), "It dials no master from an unknown address now"
+                except ValueError:
+                    pass
             if not said.get("asks"):
-                self.toast((err.strip().splitlines() or ["It dials no master from an unknown address now"])[-1])
+                self.toast((err.strip().splitlines() or [none])[-1])
                 return False
             place = uimod.new_address_place(name, said)
             asks = {x["address"]: x for x in said["asks"]}

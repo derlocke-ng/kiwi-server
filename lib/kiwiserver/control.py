@@ -7918,8 +7918,8 @@ class Control:
             return {"error": str(util.failed(r.stderr or r.stdout, "it did not answer"))}
         try:
             return json.loads(r.stdout or "{}") or {}
-        except ValueError:
-            return {}
+        except ValueError:          # (no answer is no "nothing found")
+            return {"error": "The answer about its boot key could not be read. Try again."}
 
     def new_addresses(self, name):
         """The addresses a machine that waits at boot dials its masters from and they do not know, asked live (`unlock NAME
@@ -7935,8 +7935,8 @@ class Control:
             return {"error": str(util.failed(r.stderr or r.stdout, "no master answered"))}
         try:
             return json.loads(r.stdout or "{}") or {}
-        except ValueError:
-            return {}
+        except ValueError:          # (no answer is no "nothing found")
+            return {"error": "The masters' answer could not be read. Try again."}
 
     def tunnel_doubt(self, name, master=""):
         """May this machine's LUKS password go to it through a master now (`unlock NAME --tunnel`): {safe, why}, asked live

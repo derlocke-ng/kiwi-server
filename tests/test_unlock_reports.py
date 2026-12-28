@@ -191,6 +191,15 @@ class TestUnlockDetails(unittest.TestCase):
         part, = ui.boot_key_place("fig", {"error": "No reply"})["parts"]
         self.assertEqual((part["kind"], part["title"], part.get("level")), ("banner", "No reply", "bad"))
 
+    def test_an_unreadable_answer_is_not_an_all_clear(self):
+        """A lookup that ends well with half an answer said "Nothing to accept" and "Nothing to allow", with an OK icon."""
+        me = SimpleNamespace(locked=lambda: False, kiwi=["kiwi-server"], fleet_path="/n/fleet.yaml", fleet_dir="/", _env=dict)
+        for look, broken in ((control.Control.boot_key, "{"), (control.Control.new_addresses, "{"), (control.Control.boot_key, "warning: x")):
+            with mock.patch.object(control.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=broken, stderr="")):
+                self.assertIn("could not be read", look(me, "lime")["error"])
+        with mock.patch.object(control.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
+            self.assertEqual(control.Control.boot_key(me, "lime"), {})
+
     def test_readable_tang_keys_take_priority_over_provider_notice(self):
         server = dict(ring="home", on=True, unlocks=["fig"], plain=True, rented=True)
         row, = ui.tang_rows([dict(name="lime", serves=[server])])

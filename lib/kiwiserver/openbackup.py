@@ -134,9 +134,9 @@ def question(data):
     if not isinstance(q, dict) or set(q) - ({"what", "source", "app", "id", "root", "path", "sort", "cursor"} | (
             {"names", "as"} if q.get("what") == "download" else set())):
         raise Refused(400, "The question has fields nobody knows.")
-    q = dict({"source": "", "app": "", "id": "", "root": None, "path": [], "sort": "changed", "cursor": "", "names": [], "as": ""},
-             **{k: v for k, v in q.items() if v is not None})
-    if q.get("what") not in ("open", "ls", "download") or not all(isinstance(q[k], str) for k in ("source", "app", "id", "sort", "cursor", "as")):
+    none = {"source": "", "app": "", "id": "", "root": None, "path": [], "sort": "changed", "cursor": ""}
+    q = dict(dict(none, names=[], **{"as": ""}) if q.get("what") == "download" else none, **{k: v for k, v in q.items() if v is not None})
+    if q.get("what") not in ("open", "ls", "download") or not all(isinstance(q[k], str) for k in ("source", "app", "id", "sort", "cursor")):
         raise Refused(400, "The question has a field of the wrong kind.")
     if q["source"] and not NAME.fullmatch(q["source"]):
         raise Refused(400, "Not a backup server's name.")
@@ -152,6 +152,8 @@ def question(data):
         raise Refused(400, "The question has a field of the wrong kind.")
     if not isinstance(q["path"], list) or not all(name_ok(x) for x in q["path"]) or len("/".join(q["path"]).encode()) > PATH_MOST:
         raise Refused(400, "Not a folder's path.")
+    if q["what"] != "download":
+        return q
     if not isinstance(q["names"], list) or q["as"] not in ("", "file", "zip"):
         raise Refused(400, "The question has a field of the wrong kind.")
     if len(q["names"]) > TICKS:

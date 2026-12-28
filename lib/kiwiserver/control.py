@@ -7624,7 +7624,7 @@ class Control:
 
     OPEN_MOST = 285         # seconds of one look into a backup (the proxy waits five minutes)
 
-    def _opens(self, host, errors):
+    def _open_command(self, host, errors):
         """`kiwi-server backups … --open`, which waits for its question, in a process group of its own (its ssh too)."""
         from . import openbackup
         if self.locked():
@@ -7637,14 +7637,14 @@ class Control:
     def download_backup(self, host, ask, stop=None):
         """Files out of a backup: an openbackup.Download, whose bytes are read as they come. `ask` and `stop` as open_backup's."""
         from . import openbackup
-        return openbackup.Download(self._opens(host, subprocess.DEVNULL), ask, host, self.OPEN_MOST, stop)
+        return openbackup.Download(self._open_command(host, subprocess.DEVNULL), ask, host, self.OPEN_MOST, stop)
 
     def open_backup(self, host, ask, stop=None):
         """What a machine's backups hold, read on its backup servers (openbackup.py): the answer to `ask` ({what: open|ls, source,
         app, id, root, path, sort, cursor}); openbackup.Refused with its words and status. `stop`: an Event; set, the look ends
         (who asked is gone), and with it the command, its SSH connection and restic there."""
         from . import openbackup
-        p = self._opens(host, subprocess.PIPE)
+        p = self._open_command(host, subprocess.PIPE)
         until, data = time.monotonic() + self.OPEN_MOST, json.dumps(ask).encode()
         try:
             while True:

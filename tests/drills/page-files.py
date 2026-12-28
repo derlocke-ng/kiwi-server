@@ -50,7 +50,7 @@ elif what == "recovery":
     print(json.dumps(madeup.recovery(sys.argv[sys.argv.index("--status") + 1])))
 elif what == "backups" and "--open" in sys.argv:            # what a backup holds: the real answers over a made-up repository
     sys.path.insert(0, %(lib)r)
-    print(json.dumps(madeup.open_backup(sys.argv[3], json.loads(sys.stdin.read()))))
+    madeup.send_backup(sys.argv[3], json.loads(sys.stdin.read()), sys.stdout)
 elif what == "backups" and "--porcelain" in sys.argv:
     print(json.dumps(madeup.snapshots(sys.argv[3])))
 elif what == "unlock" and "--porcelain" in sys.argv:

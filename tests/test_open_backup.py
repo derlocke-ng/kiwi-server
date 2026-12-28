@@ -408,6 +408,256 @@ exec(os.environ["SSH_DOES"])
 """
 
 
+PHOTOS = DATA + "/anna/files/Photos"
+END = b"\nkiwi-part-end\n"
+
+
+class TestDownload(Net):
+    """Files out of a backup: what comes as one file, what as a ZIP, in how many runs of restic, and what never happens."""
+
+    def setUp(self):
+        super().setUp()
+        self.fs = {PHOTOS: None, PHOTOS + "/a.jpg": b"aa" * 700, PHOTOS + "/b 12:30.jpg": b"b", PHOTOS + "/empty": b"", PHOTOS + "/Norway": None,
+                   PHOTOS + "/Norway/fjord.jpg": b"f" * 3000, PHOTOS + "/Norway/none": None, "/source/mnt/data/family": None, "/source/mnt/data/family/trip.txt": b"trip"}
+        self.breaks = ""
+
+    def rows(self, top):
+        return sorted((p for p in self.fs if p == top or p.startswith(top + "/")), key=lambda p: p.split("/"))
+
+    def pieces(self, tgt, script, data=b"", **kw):
+        mode = script.split()[-1]
+        if mode not in ("tree", "data"):
+            return super().pieces(tgt, script, data, **kw)
+        host, ident, *paths, end, rest = data.split(b"\0")
+        self.assertEqual((host, end, rest), (b"lime.home", b"", self.asked[0]["rest"].encode()))
+        paths = [p.decode() for p in paths]
+        self.asked.append({"mode": mode, "paths": paths})
+        kind = lambda p: "dir" if self.fs[p] is None else "symlink" if self.fs[p] == "link" else "file"     # noqa: E731
+        if mode == "tree":
+            out = json.dumps({"message_type": "snapshot", "id": ident.decode()}).encode() + b"\n"
+            every = sorted({q for p in paths for q in self.rows(p)}, key=lambda p: p.split("/"))
+            out += b"".join(json.dumps(node(p, kind(p), len(self.fs[p]) if kind(p) == "file" else None)).encode() + b"\n" for p in every)
+        else:
+            import tarfile
+            out = b""
+            for p in paths:
+                if p[0] == "f":
+                    out += self.fs[p[1:]]
+                else:
+                    into = io.BytesIO()
+                    with tarfile.open(fileobj=into, mode="w", format=tarfile.PAX_FORMAT) as t:
+                        for q in self.rows(p[1:])[1:]:
+                            m = tarfile.TarInfo(q[len(p):])
+                            m.type = {"dir": tarfile.DIRTYPE, "symlink": tarfile.SYMTYPE, "file": tarfile.REGTYPE}[kind(q)]
+                            m.size = len(self.fs[q]) if kind(q) == "file" else 0
+                            m.pax_headers = {"SCHILY.xattr.user.x": "1"} if q.endswith("a.jpg") else {}
+                            t.addfile(m, io.BytesIO(self.fs[q]) if m.size else None)
+                        at = t.offset
+                    out += into.getvalue()[:at] + bytes(1024)           # (Go ends a tar with two blocks, not with a record)
+                out += END
+        return self.Out(out, mode == "data" and self.breaks)
+
+    class Out:
+        def __init__(self, out, breaks):
+            self.out, self.breaks = out, breaks
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_e):
+            pass
+
+        def __iter__(self):
+            out = self.out[:len(self.out) // 2] if self.breaks == "half" else self.out + b"x" if self.breaks == "more" else self.out
+            for i in range(0, len(out), 700):
+                yield out[i:i + 700]
+            if self.breaks in ("half", "end"):
+                e = util.KiwiError("Fatal: %s" % PHOTOS)
+                e.status = 1
+                raise e
+
+    def get(self, *names, path=("anna", "files", "Photos"), root=1, **q):
+        """(the answer's first line, the bytes after it, the runs of restic for the bytes)."""
+        fleet, roles, ms = cli.load(unittest.mock.Mock(fleet=self.path, porcelain=True))
+        raw, self.asked = io.BytesIO(), []
+        out = io.TextIOWrapper(raw, encoding="utf-8", write_through=True)
+        q = dict({"what": "download", "app": "cloud", "source": "pear", "id": A, "root": root, "path": list(path), "names": list(names)}, **q)
+        self.rc_said = openbackup.command(fleet, roles, ms, fleet.hosts["lime"], json.dumps(q).encode(), out)
+        line, _n, body = raw.getvalue().partition(b"\n")
+        said = json.loads(line)
+        if "answer" not in said:
+            self.assertEqual((body, self.rc_said), (b"", 1))
+            self.assertNotIn("anna", said["error"])
+        return said.get("answer") or said, body, next((a["paths"] for a in self.asked if a.get("mode") == "data"), None)
+
+    def zip(self, *names, **q):
+        """(the ZIP's name, {name in it: its bytes}, the runs), after every check of it that Python's zipfile has."""
+        import zipfile
+        head, body, runs = self.get(*names, **q)
+        self.assertEqual((head.get("type"), head.get("length"), self.rc_said), ("application/zip", len(body), 0), head)
+        z = zipfile.ZipFile(io.BytesIO(body))
+        self.assertIsNone(z.testzip())
+        self.assertEqual(len(z.namelist()), len({x.casefold() for x in z.namelist()}))
+        self.zipped = z
+        return head["name"], {n: z.read(n) for n in z.namelist()}, runs
+
+    def test_one_file_as_it_is(self):
+        self.assertEqual(self.get("a.jpg"), ({"name": "a.jpg", "type": "application/octet-stream", "length": 1400}, b"aa" * 700, ["f" + PHOTOS + "/a.jpg"]))
+        self.assertEqual(self.get("empty")[:2], ({"name": "empty", "type": "application/octet-stream", "length": 0}, b""))
+        self.assertEqual(self.get("b 12:30.jpg")[:2], ({"name": "b 12_30.jpg", "type": "application/octet-stream", "length": 1}, b"b"))
+        self.assertEqual(self.get("a.jpg", **{"as": "file"})[1], b"aa" * 700)
+        self.assertEqual(self.get("Norway", **{"as": "file"})[0]["status"], 400)
+
+    def test_several_as_one_zip_one_run_each(self):
+        name, got, runs = self.zip("empty", "a.jpg", "b 12:30.jpg", "Norway")
+        self.assertEqual(name, "Photos.zip")
+        self.assertEqual(got, {"a.jpg": b"aa" * 700, "b 12_30.jpg": b"b", "empty": b"", "Norway/": b"", "Norway/fjord.jpg": b"f" * 3000, "Norway/none/": b""})
+        self.assertEqual(runs, ["d" + PHOTOS + "/Norway"] + ["f%s/%s" % (PHOTOS, x) for x in ("a.jpg", "b 12:30.jpg", "empty")])
+        info = self.zipped.getinfo("a.jpg")
+        self.assertEqual((info.date_time, info.external_attr >> 16), ((2026, 12, 25, 19, 42, 10), 0o100644))        # (the network's clock)
+
+    def test_a_folder_alone_has_its_content_at_the_top(self):
+        for got in (self.zip("Norway"), self.zip(path=("anna", "files", "Photos", "Norway"))):
+            self.assertEqual(got[:2], ("Norway.zip", {"fjord.jpg": b"f" * 3000, "none/": b""}))
+        self.assertEqual(self.zip("a.jpg", **{"as": "zip"})[:2], ("a.jpg.zip", {"a.jpg": b"aa" * 700}))
+
+    def test_people_and_shared_folders(self):
+        self.fs[DATA + "/anna/files"] = self.fs[DATA + "/ben/files"] = None
+        self.fs[DATA + "/anna/files_encryption"], self.fs[DATA + "/anna/files_encryption/key"] = None, b"key"
+        name, got, _runs = self.zip("anna", "ben", 2, path=())
+        self.assertEqual((name, sorted(got)), ("Files.zip", ["Family/", "Family/trip.txt", "anna/", "anna/Photos/", "anna/Photos/Norway/", "anna/Photos/Norway/fjord.jpg",
+                                                             "anna/Photos/Norway/none/", "anna/Photos/a.jpg", "anna/Photos/b 12_30.jpg", "anna/Photos/empty", "ben/"]))
+        self.assertEqual(self.zip("anna", path=())[0], "anna.zip")
+        self.assertEqual(self.zip(path=(), root=2)[:2], ("Family.zip", {"trip.txt": b"trip"}))
+        self.assertNotIn("encryption", json.dumps(self.asked))
+
+    def test_many_of_one_folder_come_in_one_run_where_little_is_beside_them(self):
+        for i in range(20):
+            self.fs["%s/n%02d" % (PHOTOS, i)] = b"%d" % i * 600
+        some = ["n%02d" % i for i in range(3, 12)]
+        _n, got, runs = self.zip(*some)
+        self.assertEqual((sorted(got), runs), (some, ["d" + PHOTOS]))
+        self.assertEqual(got["n07"], b"7" * 600)
+        with unittest.mock.patch.object(openbackup, "SKIP", 10):         # (much beside them)
+            self.assertEqual((self.zip(*some)[1], self.asked[-1]["paths"]), (got, ["f%s/%s" % (PHOTOS, x) for x in some]))
+        with unittest.mock.patch.object(openbackup, "ENTRIES", 15):      # (too many beside them to list)
+            self.assertEqual((self.zip(*some)[1], self.asked[-1]["paths"]), (got, ["f%s/%s" % (PHOTOS, x) for x in some]))
+        self.assertEqual(self.zip("n01", "n02")[2], ["f%s/%s" % (PHOTOS, x) for x in ("n01", "n02")])
+        self.assertEqual(self.get("gone", *some)[0]["status"], 404)
+
+    def test_names_that_would_be_a_path_or_the_same(self):
+        """What is in a ZIP stays in the folder it is unpacked in, and nothing in it is there twice, on any system."""
+        for n in ("..\\up.txt", "C:\\x", "\u202egpj.exe", "IMG.jpg", "img.jpg", "IMG (2).jpg", "e\u0301", "\u00e9", "bad\ufffdname", "con\x01trol"):
+            self.fs["%s/%s" % (PHOTOS, n)] = b"x"
+        self.fs[PHOTOS + "/NORWAY"], self.fs[PHOTOS + "/NORWAY/Fjord.jpg"] = None, b"other"
+        got = self.zip()[1]
+        self.assertEqual((len(got), got["NORWAY/Fjord.jpg"], got["Norway (2)/fjord.jpg"]), (18, b"other", b"f" * 3000))
+        for k in got:
+            self.assertNotRegex(k, r"[\\:\x00-\x1f\u202e]|^/|(^|/)\.\.?(/|$)")
+        from kiwiserver import zipstream
+        self.assertEqual([zipstream.clean(x) for x in ("..", ".", "a/../b", "...", ". .")], ["__", "_", "a_.._b", "___", "___"])
+
+    def test_the_name_of_the_file_it_becomes(self):
+        for name, want in {"a.jpg": "a.jpg", "../../etc/passwd": "_.._etc_passwd", ".bashrc": "bashrc", "con.txt": "_con.txt", "a\r\nSet-Cookie: x": "a__Set-Cookie_ x",
+                           'q".html': "q_.html", "...": "___", "x" * 300 + ".jpg": "x" * 146 + ".jpg", "\u00e4" * 100 + ".jpg": "\u00e4" * 73 + ".jpg", "end. ": "end"}.items():
+            self.assertEqual(openbackup.file_name(name), want)
+        self.assertEqual(len(openbackup.file_name("x" * 300, ".zip")), 150)
+
+    def test_a_link_is_said_and_never_followed(self):
+        self.fs[PHOTOS + "/Norway/link"] = "link"
+        got = self.zip("Norway")[1]
+        self.assertEqual(sorted(got), ["Not in this ZIP.txt", "fjord.jpg", "none/"])
+        self.assertIn(b"\nlink\n", got["Not in this ZIP.txt"])
+        self.fs[PHOTOS + "/away"] = "link"
+        self.assertEqual(self.get("away")[0]["status"], 400)
+
+    def test_a_download_that_breaks_never_looks_whole(self):
+        """Fewer bytes than its first line said, and no list at the end of the ZIP; what restic said is nowhere."""
+        import zipfile
+        for how in ("half", "end", "more"):
+            self.breaks = how
+            for names in (("a.jpg",), ("a.jpg", "Norway"), ("Norway",)):
+                head, body, _runs = self.get(*names)
+                if "status" in head:            # (a small one fails before its first byte)
+                    self.assertEqual(head["status"], 502)
+                    continue
+                self.assertEqual(self.rc_said, 1)
+                self.assertLess(len(body), head["length"], (how, names))
+                if len(names) > 1:
+                    with self.assertRaises(zipfile.BadZipFile):
+                        zipfile.ZipFile(io.BytesIO(body))
+        self.breaks = "end"
+        self.assertEqual(self.get("a.jpg")[0].get("length", 1400), 1400)
+
+    def test_what_comes_is_checked_against_what_was_listed(self):
+        real = openbackup.tar_member
+        for change in (lambda m: (m[0], "other", m[2]), lambda m: (m[0], m[1], m[2] - 1)):
+            with unittest.mock.patch.object(openbackup, "tar_member", lambda r, change=change: (lambda m: change(m) if m and m[0] else m)(real(r))):
+                head, body, _runs = self.get("Norway", "a.jpg")
+                self.assertTrue(head.get("status") == 502 or len(body) < head["length"])
+
+    def test_folders_that_hold_keys_are_refused(self):
+        for names, path in ((("files_encryption",), ("anna",)), ((), ("anna",)), ((), ()), (("files_trashbin",), ("anna",)), (("keys",), ("anna", "files_trashbin")),
+                            (("appdata_oc1x",), ()), ((7,), ()), ((2,), ("anna", "files")), ((0,), ())):
+            self.assertEqual(self.get(*names, path=path)[0]["status"], 403, (names, path))
+        self.assertEqual([a for a in self.asked if a.get("mode")], [])
+        for names in (("..",), ("a/b",), ("",), ("a", "a"), (True,), (None,), ("a\n",)):
+            self.assertEqual(self.get(*names)[0]["status"], 400, names)
+
+    def test_too_many(self):
+        said = self.get(*["n%d" % i for i in range(501)])[0]
+        self.assertEqual((said["status"], "At most 500" in said["error"]), (413, True))
+        with unittest.mock.patch.object(openbackup, "ENTRIES", 3):
+            said = self.get("Norway", "a.jpg", "empty")[0]
+            self.assertEqual((said["status"], "too many for one ZIP" in said["error"]), (413, True))
+        long = ["%03d" % i + "x" * 240 for i in range(200)]
+        with unittest.mock.patch.object(openbackup, "PATHS_MOST", 40000):
+            self.assertEqual(self.get(*long)[0]["status"], 413)
+
+    def test_a_zip_beyond_4_gb_and_65535_entries(self):
+        """ZIP64, read by Python's zipfile from the parts of it that say where things are; the bytes of the files are not kept."""
+        import zipfile
+        from kiwiserver import zipstream
+        entries = [zipstream.Entry("big", 5 << 30, 1.8e9), zipstream.Entry("after", 3, None)] + [zipstream.Entry("d%d/" % i) for i in range(70000)]
+        zeros = bytes(1 << 24)
+
+        class Sparse(io.RawIOBase):
+            """The ZIP without the zeros of its large file."""
+            def __init__(self):
+                self.parts, self.at, self.pos = [], 0, 0
+
+            def add(self, b):
+                if b is not zeros:
+                    self.parts.append((self.at, b))
+                self.at += len(b)
+
+            def seekable(self):
+                return True
+
+            def seek(self, to, whence=0):
+                self.pos = to + (0, self.pos, self.at)[whence]
+                return self.pos
+
+            def tell(self):
+                return self.pos
+
+            def read(self, n=-1):
+                n = self.at - self.pos if n < 0 else min(n, self.at - self.pos)
+                out = bytearray(n)
+                for at, b in self.parts:
+                    lo, hi = max(at, self.pos), min(at + len(b), self.pos + n)
+                    if lo < hi:
+                        out[lo - self.pos:hi - self.pos] = b[lo - at:hi - at]
+                self.pos += n
+                return bytes(out)
+        f = Sparse()
+        for b in zipstream.write(entries, lambda e: [b"end"] if e.name == "after" else (zeros for _ in range(320))):
+            f.add(b)
+        self.assertEqual(f.at, zipstream.length(entries))
+        z = zipfile.ZipFile(f)
+        self.assertEqual((len(z.namelist()), z.getinfo("big").file_size, z.getinfo("after").header_offset > 5 << 30, z.read("after")), (70002, 5 << 30, True, b"end"))
+
+
 class TestPieces(unittest.TestCase):
     """remote.Pieces with an ssh of our own: bounded, and nothing of it stays."""
 
@@ -485,7 +735,7 @@ open(%(log)r, "a").write(json.dumps([sys.argv[1:], asked, os.getpid()]) + "\n")
 if os.path.exists(%(log)r + ".hang"): time.sleep(60)
 if os.path.exists(%(log)r + ".bad"): print(open(%(log)r + ".bad").read()); sys.exit(1)
 import madeup
-print(json.dumps(madeup.open_backup(sys.argv[3], asked)))
+madeup.send_backup(sys.argv[3], asked, sys.stdout, breaks=os.path.exists(%(log)r + ".breaks"))
 """
 
 
@@ -544,7 +794,7 @@ class TestRoutes(WebBase):
         q = {"app": "cloud", "source": newest["source"], "id": newest["id"], "root": 0, "path": ["anna", "files", "Photos"]}
         code, got, head = self.send("ls", q)
         self.assertEqual((code, head["Cache-Control"], len(got["entries"]), got["entries"][0]["name"]), (200, "no-store", 200, "Holiday Norway"))
-        self.assertEqual([x["download"] for x in got["entries"] if x["download"]], [])
+        self.assertEqual({(x["type"], x["download"]) for x in got["entries"]}, {("dir", "zip"), ("file", "file")})
         self.assertEqual(self.send("ls", dict(q, cursor=got["next"]))[1]["begin"], 200)
         # (what is asked goes on standard input: nothing of it is in the command, which every process list shows)
         self.assertEqual({tuple(x[0][:1] + x[0][2:]) for x in self.ran()}, {("backups", "papaya", "--open", "--porcelain")})
@@ -589,8 +839,99 @@ class TestRoutes(WebBase):
         self.assertEqual(len(self.ran()), ran)
         self.assertEqual(self.send("open", {}, {"Cookie": self.cookie, "X-Kiwi-Csrf": self.csrf})[0], 200)
 
+    def photo(self, *names, night=0, **more):
+        sys.path.insert(0, os.path.join(HERE, "drills"))
+        import madeup
+        return dict(json.loads(madeup.in_backup("anna/files/Photos", night=night)), names=list(names), **more)
+
+    def fetch(self, q, form=None, read=True):
+        """(status, headers, bytes) of a download, as a program or as the page's form."""
+        import http.client
+        import urllib.parse
+        at = urllib.parse.urlsplit(self.url)
+        c = http.client.HTTPConnection(at.hostname, at.port, timeout=30)
+        self.addCleanup(c.close)
+        head = {"Content-Type": "application/json", "Authorization": "Bearer " + self.c._controller_token("pixel")}
+        if form is not None:
+            head = {"Content-Type": "application/x-www-form-urlencoded", "Cookie": self.cookie}
+        c.request("POST", "/api/machines/papaya/backups/download", body=json.dumps(q) if form is None else urllib.parse.urlencode(form), headers=head)
+        r = c.getresponse()
+        return r.status, r.headers, r.read() if read else (c, r)
+
+    def test_a_download(self):
+        """One file and a ZIP over HTTP: always an attachment, of a length known before, nothing kept by a cache or guessed at."""
+        import zipfile
+        code, head, body = self.fetch(self.photo("IMG_2071.jpg"))
+        self.assertEqual((code, head["Content-Type"], head["Content-Length"], len(body)), (200, "application/octet-stream", "3700000", 3700000))
+        self.assertEqual((head["Content-Disposition"], head["X-Content-Type-Options"], head["Cache-Control"], head["X-Accel-Buffering"]),
+                         ("attachment; filename=\"IMG_2071.jpg\"; filename*=UTF-8''IMG_2071.jpg", "nosniff", "no-store", "no"))
+        code, head, body = self.fetch(self.photo("IMG_2070.jpg", "Scans", "Packing list.pdf"))
+        self.assertEqual((code, head["Content-Type"], head["Content-Length"]), (200, "application/zip", str(len(body))))
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            self.assertEqual((z.testzip(), sorted(z.namelist())), (None, ["IMG_2070.jpg", "Packing list.pdf", "Scans/", "Scans/scan.pdf"]))
+        lines = self.activity()
+        self.assertEqual([(x["what"], x["chosen"], x["hosts"]) for x in lines], [("files of a backup downloaded: cloud on lychee", n, ["papaya"]) for n in (1, 3)])
+        self.assertNotIn("IMG", json.dumps(lines))
+
+    def test_the_form_sends_its_ticks(self):
+        q = {k: v for k, v in self.photo().items() if k != "names"}
+        code, head, body = self.fetch(None, [("csrf", self.csrf), ("q", json.dumps(q)), ("mark", "0123456789abcdef"), ("pick", '"IMG_2071.jpg"'), ("pick", '"Scans"')])
+        self.assertEqual((code, head["Content-Type"], body[:2]), (200, "application/zip", b"PK"))
+        self.assertIn("kiwi-download=0123456789abcdef;", head["Set-Cookie"])
+        code, _h, body = self.fetch(None, [("csrf", self.csrf), ("q", json.dumps(q)), ("mark", "0123456789abcdef")])
+        self.assertEqual((code, "Nothing is ticked." in body.decode()), (400, True))        # (never the whole folder instead)
+        code, _h, body = self.fetch(None, [("csrf", self.csrf), ("q", json.dumps(dict(q, names=["IMG_2071.jpg"]))), ("pick", '"Scans"')])
+        self.assertEqual((code, len(body)), (200, 3700000))                                  # (a row's own arrow: that file alone)
+        self.assertEqual(self.fetch(None, [("csrf", "x"), ("q", json.dumps(q)), ("pick", '"Scans"')])[0], 303)
+
+    def test_who_may_download(self):
+        for role in ("operator", "viewer"):
+            with unittest.mock.patch.object(self.c, "role_of", lambda who, role=role, **_k: role):
+                self.assertEqual(self.fetch(self.photo("IMG_2071.jpg"))[0], 403)
+        with unittest.mock.patch.object(self.c, "audit", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.fetch(self.photo("IMG_2071.jpg"))[0], 507)
+        self.assertEqual(self.ran(), [])
+
+    def test_a_download_that_breaks_off_is_a_broken_one(self):
+        import http.client
+        with open(self.log + ".breaks", "w"):
+            pass
+        _s, _h, (_c, r) = self.fetch(self.photo("IMG_2071.jpg"), read=False)
+        with self.assertRaises(http.client.IncompleteRead) as got:
+            r.read()
+        self.assertLess(len(got.exception.partial), 3700000)
+        self.until(lambda: self.activity()[-1]["what"] == "download from a backup broke off")
+
+    def until(self, there):
+        for _ in range(150):
+            if there():
+                return
+            time.sleep(0.1)
+        self.fail("not within 15 s")
+
+    def gone(self, pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+
+    def test_who_downloads_is_gone_so_is_the_command(self):
+        _s, _h, (c, r) = self.fetch(self.photo("VID_2069.mp4"), read=False)
+        r.read(100000)
+        pid = self.ran()[0][2]
+        self.assertFalse(self.gone(pid))                # (182 MB: it waits for who reads, not in memory)
+        r.close()
+        c.close()
+        self.until(lambda: self.gone(pid))
+        self.assertEqual(self.activity()[-1]["what"], "files of a backup downloaded: cloud on lychee")
+
+    def test_who_stops_reading_does_not_hold_it_for_ever(self):
+        with unittest.mock.patch.object(openbackup.Download, "STALLS", 1):
+            _s, _h, _r = self.fetch(self.photo("VID_2069.mp4"), read=False)
+            self.until(lambda: self.gone(self.ran()[0][2]))
+
     def test_a_question_that_is_none_reaches_nothing(self):
-        for body in (b"", b"[]", b"{", b"\xff\xfe", b'{"app": "vault"}', b'{"app": "cloud", "path": [".."]}', b'{"app": "cloud", "repo": "/mnt"}', b" " * 70000 + b"{}"):
+        for body in (b"", b"[]", b"{", b"\xff\xfe", b'{"app": "vault"}', b'{"app": "cloud", "path": [".."]}', b'{"app": "cloud", "repo": "/mnt"}', b" " * 300000 + b"{}"):
             self.assertEqual(self.send("ls", body)[0], 400, body[:40])
         self.assertEqual(self.send("open", {}, name="nobody")[0], 404)
         self.assertEqual(self.ran(), [])
@@ -646,7 +987,8 @@ class TestRoutes(WebBase):
         self.assertEqual(code, 200)
         for said in ("Holiday Norway", "IMG_2071.jpg", "June 2026 ·", "460 files", "Backup of papaya, on lychee", "Deleted files", "Older versions"):
             self.assertIn(said, body)
-        self.assertNotIn("Download", re.sub(r"<script.*?</script>", "", body, flags=re.S))       # (part 2: nothing is shown that does nothing)
+        self.assertEqual((body.count('name="pick"'), body.count('aria-label="Download ')), (200, 200))
+        self.assertIn('formaction="/api/machines/papaya/backups/download"', body)
         self.assertEqual(self.ask("/api/machines/papaya/backups/ls", {"q": json.dumps({"app": "cloud"}), "csrf": "x"})[:2], (303, "/login"))
 
     def test_backups_says_open_in_a_browser_and_not_in_kiwi_yet(self):
@@ -664,7 +1006,7 @@ class TestRoutes(WebBase):
         evil = '"><script>alert(1)</script>\u202egpj.exe'
         got = {"backup": {"source": "lychee", "app": "cloud", "time": "2026-12-26T02:14:00Z", "kind": "bulk", "id": A, "roots": [{"root": 0, "label": ""}]},
                "root": 0, "path": ["anna", "files", evil], "sort": "changed", "whose": "people", "begin": 0, "count": {"folders": 1, "files": 1, "size": 5},
-               "entries": [{"name": evil, "type": t, "size": 5, "mtime": "2026-12-25T18:42:11Z", "month": "2026-12", "opens": t == "dir", "download": None}
+               "entries": [{"name": evil, "type": t, "size": 5, "mtime": "2026-12-25T18:42:11Z", "month": "2026-12", "opens": t == "dir", "download": "zip" if t == "dir" else "file"}
                            for t in ("dir", "file")], "months": {"2026-12": 1}, "years": [["2026", ""]], "before": None, "next": None, "backups": [], "missed": []}
         place = ui.backup_files_place("papaya", got)
         ctx = unittest.mock.Mock(tok="", act=lambda do, label="": {"post": "/x", "fields": {}})

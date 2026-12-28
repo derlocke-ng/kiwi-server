@@ -1317,9 +1317,8 @@ class Renderer:
     @contextlib.contextmanager
     def _building(self, host):
         # An open secret store puts Ignition in one folder even when the ISOs go to different folders.
-        with contextlib.ExitStack() as stack:
-            for folder in sorted({os.path.realpath(d) for d in (self.media_dir, self.out_dir)}):     # (always in one order)
-                stack.enter_context(util.dir_lock(folder, ".build-" + host.name))
+        # `next` holds the media's lock already: the media first, always.
+        with util.dir_lock(self.media_dir, ".build-" + host.name), util.dir_lock(self.out_dir, ".build-" + host.name):
             yield
 
     def render(self, host):
@@ -4504,12 +4503,13 @@ def vps_install(args, fleet, client, server):
             raise KiwiError("The install media changed. Make them again and check the install.")
 
         def check_provider(restore=None):
+            if restore:                 # the server this one switched off, back on the image it ran
+                return installmod.check_ram(fleet, previous, sid)
             current = vps_server(client, config.Fleet.load(fleet.path), h.name, args.server)
             check_server(current)
-            if disks is not None and client.disks(sid) != disks:
+            # (the provider names them in any order)
+            if disks is not None and sorted(map(repr, map(netcup.disk_key, client.disks(sid)))) != sorted(map(repr, map(netcup.disk_key, disks))):
                 raise KiwiError("The disks of server %s changed. Check them and ask again." % sid)
-            if restore:
-                installmod.check_ram(fleet, previous)
             return current
 
         current = check_provider()
@@ -14481,6 +14481,8 @@ def planned_over(fleet, roles, ms, h, until=None):
     # (and the control node no longer sends its LUKS password by itself: a restart after this one is no planned one)
     with _window_lock(fleet, h.name):
         until = until or ((fleet_state(fleet).get("unlock_planned") or {}).get(h.name) or {}).get("until")
+        if not until:                   # (no minutes of a planned restart are open: what is open is a person's)
+            return
         change_state(fleet, lambda st: _window_end(st, h.name, until))
         try:
             servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
@@ -15174,6 +15176,7 @@ def cmd_stick(args):
                     os.path.basename(args.file), shown, " (%s)" % what if what else "")).strip().lower() not in ("y", "yes"):
                 util.say("nothing written")
                 return
+            stickmod.verify(src, args.sha256)       # (the file can have changed while the question stood)
         written = stickmod.write_open(src, args.device, bus=bus, drive=drive,
                                       progress=lambda done, total: util.say("%d %% written" % (done * 100 // total)))
     util.say("%s is on %s (%d MB): take the stick out and start the machine from it" % (

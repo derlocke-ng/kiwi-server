@@ -574,7 +574,9 @@ class TestInstall(unittest.TestCase):
                     rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
                     self.assertEqual(rc, 1, said)
                     self.assertTrue(client.upload_iso.called)
-                    self.assertEqual(client.power.call_args_list, [mock.call(7, False)] if stage == "attachment" else [])
+                    # (switched off by this install: on again as it was, whatever its address is now)
+                    self.assertEqual(client.power.call_args_list, [mock.call(7, False), mock.call(7, True)] if stage == "attachment" else [])
+                    self.assertIsNone(client.attached_iso.return_value)
 
     def test_an_address_the_provider_does_not_list(self):
         """IPv6 (it names a prefix), an address of a network of one's own, and a server written by its number (a failover address)
@@ -588,8 +590,47 @@ class TestInstall(unittest.TestCase):
                 client = provider()
                 client.find.side_effect = lambda _: {"id": 7, "ipv4Addresses": [{"ip": "192.0.2.7"}], "ipv6Addresses": [{"networkPrefix": "2001:db8:1::"}]}
                 _rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
-                self.assertTrue(client.upload_iso.called, said)
+                self.assertEqual((_rc, client.upload_iso.called), (0, True), said)
                 self.assertEqual(said.count("does not list %s" % address), 1 if warned else 0, said)
+
+    def test_the_provider_names_the_same_disks_in_another_order(self):
+        client = provider()
+        two = [{"name": "one", "storageDriver": "SATA"}, {"name": "two", "storageDriver": "SATA"}]
+        client.disks.side_effect = [two] + [two[::-1]] * 9
+        rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+        self.assertEqual(rc, 0, said)
+
+    def test_a_ram_master_comes_back_when_the_provider_answers_no_lookup(self):
+        """Its new image could not be attached, and from then on the server cannot be looked up: on again with the one it ran."""
+        util.write_text(self.path, util.read_text(self.path).replace("ucore", "coreos-ram"))
+        self.fresh()
+        client = provider()
+        self.assertEqual(run(client, "vps", "install", self.path, "gate", "--yes")[0], 0)
+        ran = client.attached_iso.return_value
+        cli.change_state(self.f, lambda st: st["server_installs"]["netcup:7"].update(pending=False))
+        self.fresh()
+        client.state.side_effect = ["RUNNING"] * 9
+
+        def attach(sid, key):
+            client.find.side_effect = util.KiwiError("no answer")
+            raise util.KiwiError("not attached")
+        client.attach_iso.side_effect = attach
+        client.power.reset_mock()
+        rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+        self.assertEqual(rc, 1, said)
+        self.assertEqual(client.attached_iso.return_value, ran)
+        self.assertEqual(client.power.call_args_list, [mock.call(7, False), mock.call(7, True)], said)
+
+    def test_a_restart_after_an_install_by_the_servers_number(self):
+        util.write_text(self.path, util.read_text(self.path).replace("ucore", "coreos-ram").replace("server: 7", "server: west"))
+        self.fresh()
+        client = provider()
+        self.assertEqual(run(client, "vps", "install", self.path, "gate", "--yes", "--server", "7")[0], 0)
+        self.assertEqual(cli.fleet_state(self.f)["server_installs"]["netcup:7"]["ref"], "7")
+        cli.change_state(self.f, lambda st: st["server_installs"]["netcup:7"].update(pending=False))
+        client.state.side_effect = ["SHUTOFF"] * 4
+        rc, said = run(client, "vps", "restart", self.path, "gate")
+        self.assertEqual(rc, 0, said)
 
     def test_a_change_during_upload_stops_before_power_off(self):
         client = provider()
@@ -888,6 +929,7 @@ class TestInstall(unittest.TestCase):
         """A RAM master that an earlier version installed restarts as before; one with a disk to erase that nobody was told of does not match."""
         util.write_text(self.path, util.read_text(self.path).replace("ucore", "coreos-ram"))
         h = cli.config.Fleet.load(self.path).hosts["gate"]
+        self.assertLessEqual({"erase", "mirror"}, set(installmod.disks(h)))
         old = {k: v for k, v in installmod.disks(h).items() if k not in ("erase", "mirror")}
         self.assertTrue(installmod.matches(h, old))
         with mock.patch.object(installmod, "disks", return_value=dict(old, erase=["/dev/sdb"], mirror=[])):

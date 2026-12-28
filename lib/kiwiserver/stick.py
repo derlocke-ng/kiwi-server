@@ -197,26 +197,33 @@ def mounted_on(objects, block_path):
 
 
 def _source(image, sha256=None):
+    src = open(image, "rb")
+    try:
+        verify(src, sha256)
+        return src
+    except BaseException:
+        src.close()
+        raise
+
+
+def verify(src, sha256=None):
+    """The open file is what its build record, or `sha256`, says: read once, and back at its start."""
     from . import install
+    image = src.name
     # A starter stick or a file downloaded on its own has no build record. Never lose the sum the app sent.
     if image.endswith(".iso") and os.path.exists(image + ".install"):
         rec = install.built(image)
         if not rec or sha256 is not None and sha256 != rec["sha256"]:
             raise KiwiError(install.MAKE_AGAIN)
         sha256 = rec["sha256"]
-    src = open(image, "rb")
-    try:
-        if sha256 is not None:
-            digest = hashlib.sha256()
-            for chunk in iter(lambda: src.read(CHUNK), b""):
-                digest.update(chunk)
-            if digest.hexdigest() != sha256:
-                raise KiwiError(install.MAKE_AGAIN)
-            src.seek(0)
-        return src
-    except BaseException:
-        src.close()
-        raise
+    if sha256 is not None:
+        src.seek(0)
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: src.read(CHUNK), b""):
+            digest.update(chunk)
+        if digest.hexdigest() != sha256.lower():
+            raise KiwiError(install.MAKE_AGAIN)
+        src.seek(0)
 
 
 def write(image, device, bus=None, progress=None, drive=None):

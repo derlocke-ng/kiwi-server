@@ -248,8 +248,7 @@ class TestTheChange(Base):
         """The record before Kiwi noted the attachment. The old image was still attached but missing from the storage list."""
         w, key = self.w, "kiwi-trifle-1798123457.iso"
         w.store, w.power_on, w.role = {key: NEW}, False, False
-        image = dict(cli.installmod.built(w.media()), key=key, ref="7")
-        w.state = {renew.KEY: {"trifle": {"phase": "switch", "server": 7, "new": key, "old": "", "version": NEW, "had": OLD, "image": image,
+        w.state = {renew.KEY: {"trifle": {"phase": "switch", "server": 7, "new": key, "old": "", "version": NEW, "had": OLD,
                                            "drop": [], "tries": 0, "since": 1000, "before": [], "down": True, "at": 1000, "by": renew.me(w.fleet)}}}
         w.other_gone = "gate is down"
         self.assertEqual(w.renewal().through(), "done")

@@ -53,7 +53,8 @@ answers() { [ -e "/dev/shm/kiwi/$1.jwk" ]; }
 into() {        # it answers for this key
     cp "machines/$1.jwk" "/dev/shm/kiwi/$1.new"; chown "$own" "/dev/shm/kiwi/$1.new"; mv -f "/dev/shm/kiwi/$1.new" "/dev/shm/kiwi/$1.jwk"
 }
-out() { rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min" "/dev/shm/kiwi/$1.lent"; }
+out() { rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min" "/dev/shm/kiwi/$1.lent" "/dev/shm/kiwi/$1.had"; }
+min_of() { local m; m=$(cat "/dev/shm/kiwi/$1.min" 2>/dev/null || true); case $m in ""|*[!0-9]*) m=0 ;; esac; echo "$m"; }     # the end of its minutes, 0: none
 make() {        # a key that has no advertisement yet was never given to anyone: made again
     [ ! -s "machines/$1.adv" ] || return 0
     sig=; for k in ./*.jwk; do case $(cat "$k") in *'"sign"'*) sig=$k; break ;; esac; done
@@ -137,19 +138,24 @@ open|open:*)   # MINUTES NAME... (NAME.now: its emergency key): it answers for t
     # restart's 15 minutes). From then on they are a person's or a planned restart's, never a proof's (`lend`)
     m=${1:-}; case $m in ""|*[!0-9]*) echo "open: its minutes first" >&2; exit 2 ;; esac; shift
     end=$(( $(up) + m * 60 ))
-    for n in "$@"; do for x in $(mine "$n"); do
-        e=$end; had=$(cat "/dev/shm/kiwi/$x.min" 2>/dev/null || true); case $had in ""|*[!0-9]*) had=0 ;; esac
-        [ "$had" -le "$e" ] || e=$had
-        # Another controller can ask for Unlock disk while the update still checks the machine. Its open takes
-        # the update's name off these minutes, even when both gave the same number of minutes.
-        # Minutes a person gave before stay theirs too.
-        o=/dev/shm/kiwi/${x%.old}
-        if [ "$cmd" = open ]; then rm -f "$o.owner"
-        elif [ -e "$o.owner" ] || [ -e "$o.lent" ] || [ -e "$o.old.lent" ] || { [ ! -e "$o.min" ] && [ ! -e "$o.old.min" ]; }; then
-            echo "${cmd#open}" > "$o.owner"
+    for n in "$@"; do
+        # An update's minutes never shorten those a person gave, and end alone (close:): longer ones stay a person's, the end of
+        # shorter ones is kept beside (NAME.had). Unlock disk pressed meanwhile takes the update's name off.
+        o=/dev/shm/kiwi/$n most=0 theirs=
+        if [ ! -e "$o.owner" ] && [ ! -e "$o.lent" ] && [ ! -e "$o.old.lent" ]; then
+            for x in "$n" "$n.old"; do had=$(min_of "$x"); [ "$had" -le "$most" ] || most=$had; done
+            [ "$most" = 0 ] || theirs=1
         fi
-        echo "$e" > "/dev/shm/kiwi/$x.min"; rm -f "/dev/shm/kiwi/$x.lent"; into "$x"; echo "open $x"
-    done; done ;;
+        for x in $(mine "$n"); do
+            e=$end; had=$(min_of "$x"); [ "$had" -le "$e" ] || e=$had
+            if [ "$cmd" = open ]; then rm -f "$o.owner" "/dev/shm/kiwi/$x.had"
+            elif [ "$most" -lt "$end" ]; then
+                [ -z "$theirs" ] || echo "$had" > "/dev/shm/kiwi/$x.had"
+                echo "${cmd#open}" > "$o.owner"
+            fi
+            echo "$e" > "/dev/shm/kiwi/$x.min"; rm -f "/dev/shm/kiwi/$x.lent"; into "$x"; echo "open $x"
+        done
+    done ;;
 lend)   # MINUTES NAME...: it answers for them while a new binding is proven (unlock._rebind), and `unlend` ends that. One it
         # answers for already (its list, Unlock disk, a planned restart) is left as it is: the proof's end is never theirs
         # (the review of 26 Dec 2026: an apply's proof closed the minutes of an Unlock disk pressed before a restart)
@@ -175,10 +181,18 @@ ends)   # NAME...: its timer on the machine: those of their minutes whose noted 
         rm -f "/dev/shm/kiwi/$x.min" "/dev/shm/kiwi/$x.lent"; if ! always "$x"; then out "$x"; fi
     done; done ;;
 close|close:*)  # NAME...: every key of theirs that the list does not keep
+    ended=; now=$(up)
     for n in "$@"; do for x in $(every "$n"); do
-        [ "$cmd" = close ] || [ "$(cat "/dev/shm/kiwi/${x%.old}.owner" 2>/dev/null)" = "${cmd#close}" ] || continue
+        o=/dev/shm/kiwi/${x%.old}
+        [ "$cmd" = close ] || [ "$(cat "$o.owner" 2>/dev/null)" = "${cmd#close}" ] || continue
+        ended="$ended $o.owner"; had=0
+        [ "$cmd" = close ] || had=$(cat "/dev/shm/kiwi/$x.had" 2>/dev/null || true)
+        case $had in ""|*[!0-9]*) had=0 ;; esac
+        rm -f "/dev/shm/kiwi/$x.had"
+        if [ "$had" -gt "$now" ]; then echo "$had" > "/dev/shm/kiwi/$x.min"; continue; fi      # (a person's: until their end)
         rm -f "/dev/shm/kiwi/$x.min" "/dev/shm/kiwi/$x.lent"; if ! always "$x"; then out "$x"; fi
-    done; done ;;
+    done; done
+    for o in $ended; do rm -f "$o"; done ;;
 new)    # a new key; the one before answers as it did until `done`. One cut off on the way is finished by the next run: done
     # only when its new key is whole and another than the one before
     for n in "$@"; do

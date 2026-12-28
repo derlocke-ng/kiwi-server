@@ -79,6 +79,11 @@ class TestControlRun(unittest.TestCase):
                 ok, _, page = self.run_with([(200, {"steps": [{"actions": [install]}]}), (200, {"state": "ok", "text": "", "offset": 0})], "setup")
                 self.assertEqual((ok, page.jobs), (word == "papaya", int(word == "papaya")))
 
+    def test_no_is_no_also_for_a_machine_of_that_name(self):
+        from kiwiserver import install
+        for name, word, goes in (("no", "no", False), ("no", "yes", True), ("n", "n", False), ("papaya", "YES", True), ("papaya", "no", False)):
+            with self.subTest(name=name, word=word), mock.patch("builtins.input", return_value=word):
+                self.assertEqual(install.ask("Install?", name), goes)
 
     def test_setup_on_the_control_node_keeps_its_question(self):
         # A plain setup can be the first install. It must not turn into Install again.

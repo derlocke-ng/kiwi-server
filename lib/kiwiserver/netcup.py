@@ -338,6 +338,11 @@ def untouchable(server):
                             or any(a.get("ip") in names for a in server.get("ipv4Addresses") or []))
 
 
+def disk_key(disk):
+    """A disk as the provider describes it, to compare."""
+    return sorted((str(k), repr(v)) for k, v in disk.items())
+
+
 def device_for(disk):
     return DEVICE_BY_DRIVER.get(disk.get("storageDriver"))
 
@@ -394,8 +399,8 @@ def _boot(client, server, iso_path, key, say, check, sha256, check_provider, liv
             if old and not attached:
                 client.attach_iso(sid, old)
             client.boot_order(sid, order)
-            if state == "RUNNING":
-                check_provider(old)
+            if state == "RUNNING" and old:
+                check_provider(old)         # (its settings; asks the provider nothing: a lookup that fails now keeps no server off)
             _check_attached(client, sid, old)
             if state == "RUNNING":
                 client.power(sid, True)

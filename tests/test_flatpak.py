@@ -441,6 +441,21 @@ class WriteAStick(unittest.TestCase):
             cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
         self.assertEqual(util.read_text(self.target), "asked")
 
+    def test_media_changed_in_place_while_the_question_stands(self):
+        """The same open file with other bytes of the same length: what its sum was asked for is not what would be written."""
+        import hashlib
+        bus = Drives(self.target)
+        util.write_text(self.image, "asked")
+
+        def answer(_question):
+            with open(self.image, "r+") as f:
+                f.write("other")
+            return "yes"
+        with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus", return_value=bus), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch("builtins.input", answer), self.assertRaises(util.KiwiError):
+            cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb", "--sha256", hashlib.sha256(b"asked").hexdigest()]))
+        self.assertEqual((bus.unmounted, bus.opened), ([], []))
+
     def test_a_larger_replacement_is_caught_before_unmounting(self):
         bus = Drives(self.target, size=32)
         util.write_text(self.image, "fits")

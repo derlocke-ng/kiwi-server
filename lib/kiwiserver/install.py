@@ -178,9 +178,10 @@ def ram_image(old, key):
     return None
 
 
-def check_ram(fleet, image):
+def check_ram(fleet, image, sid=None):
+    # (`sid`, the server it is about: an install with --server NUMBER noted the number, not the name in the settings)
     h = config.Fleet.load(fleet.path).hosts.get(image["name"])
-    if image["target"] != "coreos-ram" or not h or not matches(h, image) or reference(h) != image.get("ref"):
+    if image["target"] != "coreos-ram" or not h or not matches(h, image) or image.get("ref") not in (reference(h), str(sid)):
         raise util.KiwiError("The OS image %s no longer matches the machine or its disks. Check the settings before restarting." % image["key"])
 
 
@@ -194,7 +195,7 @@ def attached(fleet, client, sid, restart=False):
     image = ram_image(old, key) if restart else None
     if image:
         try:
-            check_ram(fleet, image)
+            check_ram(fleet, image, sid)
         except util.KiwiError:
             if image is old and old["pending"]:
                 return key       # keep the instructions for detaching an interrupted install
@@ -238,7 +239,8 @@ def previous(p):
 
 
 def ask(question, name):
-    return input("%s Type yes or %s to go ahead: " % (question, name)).strip().lower() in ("yes", name)
+    said = input("%s Type yes or %s to go ahead: " % (question, name)).strip()
+    return said.lower() == "yes" or said == name and name not in ("n", "no")        # (a machine can have that name)
 
 
 def question(p, loud=False):

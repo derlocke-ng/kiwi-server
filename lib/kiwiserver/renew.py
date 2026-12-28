@@ -449,10 +449,10 @@ class Renewal:
     def _fits(self, rec, key):
         """The new image is for the machine and the disks as they are set now. Asked before the server goes off and before the
         image is attached: from then on it can only start from it."""
-        if key == rec["new"]:
-            if (rec.get("image") or {}).get("key") != key:
+        if key == rec["new"] and "image" in rec:        # (one begun before its image was noted goes on as it began)
+            if (rec["image"] or {}).get("key") != key:
                 raise KiwiError("Check the new OS image of %s before starting it." % self.host.name)
-            install.check_ram(self.fleet, rec["image"])
+            install.check_ram(self.fleet, rec["image"], rec["server"])
 
     def _look(self, rec):
         version, state = self.look()

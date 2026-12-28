@@ -71,6 +71,9 @@ trap 'dev_back "$before"' EXIT
 docker exec -i -e KIWI_REF="$ref" "$c" bash -s <<'IN'
 set -eu
 export DEBIAN_FRONTEND=noninteractive
+# The device nodes here are the builder's. This rule file of systemd's packages gives them to groups by the container's own
+# numbers, and while a build ran no virtual machine started on the builder (sh3, 28 Dec 2026). An empty one of its name wins.
+mkdir -p /etc/tmpfiles.d && ln -sf /dev/null /etc/tmpfiles.d/static-nodes-permissions.conf
 command -v update-binfmts >/dev/null && command -v qemu-aarch64-static >/dev/null && command -v git >/dev/null || {
     apt-get update -q >/dev/null && apt-get install -y -q git sudo curl ca-certificates locales qemu-user-static binfmt-support >/dev/null; }
 # Ubuntu 24.04's QEMU has systemd's handler files only; the framework wants binfmt-support's

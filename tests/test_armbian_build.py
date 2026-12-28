@@ -444,6 +444,8 @@ exit "$RESULT"
         error, log = self.build(MISS)
         self.assertIn("ref=" + self.cfg["build_ref"], self.prepare)
         self.assertIn('fetch -q --depth 1 origin "$KIWI_REF"', self.prepare)
+        # (the builder's device nodes keep their groups: no package of the container may run its own rules for them first)
+        self.assertLess(self.prepare.index("ln -sf /dev/null /etc/tmpfiles.d/static-nodes-permissions.conf"), self.prepare.index("apt-get install"))
         self.assertIn("checkout -q FETCH_HEAD", self.prepare)
         self.assertIn("continued", log)
         self.assertTrue(self.fetch, error)

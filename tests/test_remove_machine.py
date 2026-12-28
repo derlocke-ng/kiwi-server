@@ -276,7 +276,7 @@ class TestCheckedFirst(RemoveBase):
         before, real = self.snapshot(), config.Host.validate
 
         def validate(host, roles):
-            return real(host, roles) + (["it needs papaya"] if host.name == "crumble" and "papaya" not in host.fleet.hosts else [])
+            return real(host, roles) + (["%s: it needs papaya" % host.name] if host.name == "crumble" and "papaya" not in host.fleet.hosts else [])
         with mock.patch.object(config.Host, "validate", validate):
             rc, said = self.remove()
         self.assertEqual(rc, 1, said)

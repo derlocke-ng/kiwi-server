@@ -750,7 +750,8 @@ class TestDeleteNetwork(Base):
                                                            {"gone": ["1111-22"], "left": [], "unsure": []}, KeyboardInterrupt]):
             self.assertEqual(self.cli(path, "--no-backup", "--name", "orchard")[0], 130)
         fleet = cli.config.Fleet.load(path)
-        wipe.note(fleet, fleet.hosts["quince"], wipe.ERASED, copy="stays")      # (erased, cut before the deletion took it)
+        # (erased, cut before the deletion took it)
+        wipe.note(fleet, fleet.hosts["quince"], wipe.ERASED, copy="stays", isos=["kiwi-quince-1.iso"])
         self.down.add("quince")
         q = json.loads(self.cli(path, "--porcelain")[1])
         stays = ("quince", ui.DELETE_COPIES["stays"])
@@ -760,8 +761,9 @@ class TestDeleteNetwork(Base):
         rc, out = self.cli(path, "--no-backup", "--name", "orchard")
         self.assertEqual(rc, 0, out)
         self.assertIn("quince: " + wipe.COPY_STAYS, out[out.index("is deleted"):])
+        self.assertIn("quince: " + wipe.ISO_STAYS % "kiwi-quince-1.iso", out[out.index("is deleted"):])
         rec = cli.fleet_state(cli.config.Fleet.load(path))["delete"]
-        self.assertEqual(rec["copies"], {"quince": "stays"})
+        self.assertEqual((rec["copies"], rec["isos"]), ({"quince": "stays"}, {"quince": ["kiwi-quince-1.iso"]}))
         again = ui.delete_place({"name": "orchard", "began": rec})
         self.assertIn(stays, [(r["title"], r["sub"]) for p in again["parts"] if p.get("title") == "Left" for r in p["rows"]])
 

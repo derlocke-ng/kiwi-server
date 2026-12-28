@@ -1487,6 +1487,14 @@ class TestRemoveAndErase(Base):
         self.assertNotIn("Not deleted", said)
         self.assertNotIn("quince", cli.fleet_state(f).get(wipe.KEPT) or {})
 
+    def test_an_iso_on_another_machines_record_is_not_its_own(self):
+        f, _api = self.rented()
+        h = f.hosts["quince"]
+        self.started_from(f)
+        self.assertEqual(wipe.isos(cli.fleet_state(f), h, {"id": 7}), ["kiwi-quince-1-aa.iso"])
+        self.started_from(f, name="fig")            # (installed anew as another machine since)
+        self.assertEqual(wipe.isos(cli.fleet_state(f), h, {"id": 7}), [])
+
     def test_a_persons_iso_in_its_drive_stays_there(self):
         f, api = self.rented()
         self.started_from(f)
@@ -1692,8 +1700,22 @@ class TestRemoveAndErase(Base):
         self.assertEqual(rc, 0, said)
         self.assertNotIn("quince is erased", said)
         self.assertIn(wipe.PART_STAYS, said)
+        self.assertNotIn("Not deleted: its ISO", said)
         kept = f.resolve_path("secrets/luks/removed")
         self.assertTrue(os.path.isdir(kept) and any("quince.key" in n for _d, _s, names in os.walk(kept) for n in names))
+
+    def test_remove_alone_after_a_half_erase_names_its_iso_and_keeps_its_console_passwords(self):
+        """Its provider's part is not done, so nobody asked for its ISOs there; and it may have been installed anew since."""
+        f, _api = self.half()
+        self.started_from(f)
+        console = [f.resolve_path("secrets/%s" % p) for p in ("admin.quince.password", "rescue/quince.password")]
+        for p in console:
+            write(p, "x")
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertIn(wipe.ISO_STAYS % "kiwi-quince-1-aa.iso", said)
+        self.assertEqual(cli.fleet_state(f)[wipe.KEPT]["quince"]["isos"], ["kiwi-quince-1-aa.iso"])
+        self.assertEqual([os.path.exists(p) for p in console], [True, True])
 
     def test_a_provider_that_is_away_then_is_said_and_nothing_counts_as_erased(self):
         f, _api = self.half()

@@ -119,9 +119,7 @@ class SaidWhereSet(unittest.TestCase):
         self.assertEqual(ui.said_links(kept), [{"words": "the backup settings", "go": "/hosts/quince?tab=settings&section=mod:backup-server"}])
         self.assertEqual(ui.said_links(ui.kept_words({"text": "up to 8 weeks"})), [])        # (no server named: the words alone)
         import types
-
-        def h(**k):
-            return types.SimpleNamespace(hostname=k["name"] + ".kiwi", role_settings_raw={}, fleet=types.SimpleNamespace(hosts={}), **k)
+        h = types.SimpleNamespace
         servers = [h(name="quince", modules=["backup-server"], module_settings={"backup-server": {"keep_weekly": 8, "keep_monthly": 0}}),
                    h(name="pear", modules=["backup-server"], module_settings={"backup-server": {"keep_monthly": 12}})]
         data = h(name="lychee", modules=["backup"], module_settings={})

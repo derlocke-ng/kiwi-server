@@ -265,7 +265,7 @@ boot_copy() {
     case ",${2:-},/,${3:-}," in
         *,ro,*/*,ro,*)
             case "${5:-}" in *[!0-9:]*|'') echo "copy stays"; return ;; esac
-            findmnt -n -r -o MAJ:MIN,VFS-OPTIONS | awk -v d="$5" '$1 == d && ("," $2 ",") !~ /,ro,/ { x = 1 } END { exit x }' \
+            findmnt -n -r -o MAJ:MIN,VFS-OPTIONS | awk -v d="$5" '$1 == d { n = 1; if (("," $2 ",") !~ /,ro,/) x = 1 } END { exit x || !n }' \
                 && printf '%s\n' "$5" > "$lifted.new" && mv -f "$lifted.new" "$lifted" || { rm -f "$lifted.new"; echo "copy stays"; return; }
             w=remount,rw ;;
         */*,ro,*) echo "copy stays"; return ;;          # (read-only beneath a writable mount, as after an error: nothing is written)
@@ -1368,11 +1368,12 @@ def isos(state, host, server=None):
     from . import install, renew
     sid = server["id"] if server is not None else install.number(state, host.name, str((host.cfg.get("vps") or {}).get("server") or ""))
     rec, out = (state.get("server_installs") or {}).get("netcup:%s" % sid) or {}, []
-    if rec.get("pending") or rec.get("target") == "coreos-ram" or rec.get("updated"):
+    if rec.get("name", host.name) == host.name and (rec.get("pending") or rec.get("target") == "coreos-ram" or rec.get("updated")):
         out = [rec.get("key"), rec.get("replaces")] + [(rec.get(k) or {}).get("key") for k in ("updated", "fallback", "finished")]
     new = renew.record(state, host.name)            # (an update of its OS image that broke off)
-    if str(new.get("server")) == str(sid):
-        out.append(new.get("uploaded"))
+    if sid is not None and str(new.get("server")) == str(sid):
+        out += [new.get("uploaded")] + [k for k in new.get("drop") or []        # (Renewal.clean: ours by the name alone)
+                                        if re.fullmatch(r"kiwi-%s-[0-9]+(?:-[0-9a-f]{16})?\.iso" % re.escape(host.name), str(k))]
     return list(dict.fromkeys(k for k in out if k))
 
 

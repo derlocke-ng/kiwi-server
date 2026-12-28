@@ -2088,7 +2088,7 @@ def file_without(fleet, name, unlocks, roles=None):
         bad = [e for e in after.errors if e not in fleet.errors]
         if not bad:             # (what each machine's own settings say, as its apply checks them)
             known = {(x.name, e) for x in fleet.hosts.values() for e in x.validate(roles)}
-            bad = ["%s: %s" % (x.name, e) for x in after.hosts.values() for e in x.validate(roles) if (x.name, e) not in known]
+            bad = [e for x in after.hosts.values() for e in x.validate(roles) if (x.name, e) not in known]     # (each names its machine)
     except KiwiError as e:
         bad = [str(e)]
     if bad:
@@ -2191,8 +2191,11 @@ def cmd_remove(args):
     stayed = list(after.get("kept") or []) if erased or part else []
     on_boot = boot_copy_of(fleet_state(fleet), name) if not (erased or part) else ""      # (Remove alone leaves it on its boot partition)
     # (what its erase left of the network backup on its boot partition, wipe.copy_left: its provider formats a rented one's disks)
-    boot_left = str(after.get("copy") or "") if erased and not after.get("provider") else ""
-    isos_left = list(after.get("isos") or []) if erased else []         # (its ISOs that its provider still has, wipe.isos)
+    boot_left = str(after.get("copy") or "") if (erased or part) and not after.get("provider") else ""
+    # (its ISOs that its provider still has, wipe.isos: with its part still to do nobody asked for them there)
+    isos_left = list(after.get("isos") or []) if erased else wipe.isos(fleet_state(fleet), h) if part else []
+    if part:
+        rest += [x for x in wipe.besides({"copy": boot_left, "isos": isos_left}) if x not in rest]
 
     def keep(state):            # (noted before anything else of it goes: a Delete network that goes on reads it, wipe.KEPT)
         if stayed or boot_left or isos_left:     # (each note its own: one written again with the same disks is a new one, netdelete._removed)
@@ -2224,7 +2227,8 @@ def cmd_remove(args):
         off_every_vpn(fleet, roles, ms, h, args)
     # what this computer keeps of it. The files go by its name: a new machine of that name would take the keys of this one, which
     # may still run. (The passwords for its console and its rescue system stay while its disk does: the only ways into it then.)
-    own = [p % name for p in OF_A_MACHINE] + ([p % name for p in ("secrets/admin.%s.password", "secrets/rescue/%s.password")] if erased else [])
+    own = [p % name for p in OF_A_MACHINE] + ([p % name for p in ("secrets/admin.%s.password", "secrets/rescue/%s.password")]
+                                             if erase is not None else [])      # (an erase of another day: it may have been installed anew since)
     for rel in ["secrets/ram/%s" % name] + own + (vpn_confs(fleet, h) if not h.standby_of else []):
         p = fleet.resolve_path(rel)
         if os.path.isdir(p):

@@ -2096,9 +2096,9 @@ def file_without(fleet, name, unlocks, roles=None):
     return text
 
 
-# the files of the secret store that are one machine's alone, by its name: its AI server's API key, its rescue system's password, its
-# own VPN account at Riseup, and its SSH keys as an opener, as a voter for a standby and as the one that keeps an app ready
-OF_A_MACHINE = ("secrets/ai/%s.key", "secrets/rescue/%s.password", "secrets/riseup/%s.ovpn", "secrets/openers/%s_ed25519", "secrets/openers/%s_ed25519.pub",
+# the files of the secret store that are one machine's alone, by its name: its AI server's API key, its own VPN account at Riseup, and
+# its SSH keys as an opener, as a voter for a standby and as the one that keeps an app ready
+OF_A_MACHINE = ("secrets/ai/%s.key", "secrets/riseup/%s.ovpn", "secrets/openers/%s_ed25519", "secrets/openers/%s_ed25519.pub",
                 "secrets/lease/%s_ed25519", "secrets/lease/%s_ed25519.pub", "secrets/standby/%s_ed25519", "secrets/standby/%s_ed25519.pub",
                 "secrets/standby/%s.hostkey", "secrets/standby/%s.volumes")
 
@@ -2223,8 +2223,8 @@ def cmd_remove(args):
     if not is_master(h):
         off_every_vpn(fleet, roles, ms, h, args)
     # what this computer keeps of it. The files go by its name: a new machine of that name would take the keys of this one, which
-    # may still run. (The password for its console stays while its disk does.)
-    own = [p % name for p in OF_A_MACHINE] + (["secrets/admin.%s.password" % name] if erased else [])
+    # may still run. (The passwords for its console and its rescue system stay while its disk does: the only ways into it then.)
+    own = [p % name for p in OF_A_MACHINE] + ([p % name for p in ("secrets/admin.%s.password", "secrets/rescue/%s.password")] if erased else [])
     for rel in ["secrets/ram/%s" % name] + own + (vpn_confs(fleet, h) if not h.standby_of else []):
         p = fleet.resolve_path(rel)
         if os.path.isdir(p):

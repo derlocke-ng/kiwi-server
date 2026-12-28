@@ -246,17 +246,18 @@ class TestCheckedFirst(RemoveBase):
     def test_the_keys_kept_under_its_name_go_with_it(self):
         """Backlog 646, 2.16: a new machine of that name took them over, and the removed one may still run with them."""
         f = self.network()
-        files = ("ai/%s.key", "rescue/%s.password", "riseup/%s.ovpn", "openers/%s_ed25519", "openers/%s_ed25519.pub", "lease/%s_ed25519",
+        files = ("ai/%s.key", "riseup/%s.ovpn", "openers/%s_ed25519", "openers/%s_ed25519.pub", "lease/%s_ed25519",
                  "lease/%s_ed25519.pub", "standby/%s_ed25519", "standby/%s_ed25519.pub", "standby/%s.hostkey", "standby/%s.volumes")
-        theirs = ["secrets/" + p % n for p in files + ("admin.%s.password",) for n in ("crumble", "papaya-2")]
+        theirs = ["secrets/" + p % n for p in files + ("admin.%s.password", "rescue/%s.password") for n in ("crumble", "papaya-2")]
         mine = ["secrets/" + p % "papaya" for p in files]
-        for p in theirs + mine + ["secrets/admin.papaya.password"]:
+        console = ["secrets/admin.papaya.password", "secrets/rescue/papaya.password"]
+        for p in theirs + mine + console:
             write(f.resolve_path(p), "x")
         rc, said = self.remove()
         self.assertEqual(rc, 0, said)
         self.assertEqual([p for p in mine if os.path.exists(f.resolve_path(p))], [])
         self.assertEqual([p for p in theirs if not os.path.exists(f.resolve_path(p))], [])
-        self.assertTrue(os.path.exists(f.resolve_path("secrets/admin.papaya.password")))        # (its disk was not erased: it still logs in there)
+        self.assertEqual([p for p in console if not os.path.exists(f.resolve_path(p))], [])     # (its disk was not erased: they still log in there)
 
     def test_its_name_in_unlock_openers_goes_with_it(self):
         """Backlog 646, 2.12: it stayed there, and no apply of the other machine passed the check any more."""

@@ -91,7 +91,8 @@ class LockBase(WebBase):
         state = headers["set-cookie"].split(";")[0]
         status, body, headers = self.send("/login/back?code=c&state=" + q["state"], cookie=state)
         self.new = self.took(headers)
-        return status, headers.get("location") or body
+        to = re.search(r"location\.replace\(\"([^\"]*)\"\)", body)       # (no redirect: a login's cookie is not sent after one from there)
+        return (303, to.group(1)) if self.new and to else (status, headers.get("location") or body)
 
 
 class PageLockTest(LockBase):

@@ -122,6 +122,11 @@ UNLOCKED = """{% extends "base.html" %}{% block main %}<div class="lk"><div clas
 <script>(function(){if(window.BroadcastChannel)new BroadcastChannel('kiwi-page').postMessage({t:'account'});setTimeout(function(){window.close()},300)})()</script>{% endblock %}"""
 
 
+# from the accounts' page into this one: a redirect from another site brings no login along (its cookie is SameSite=Strict), and "/" then
+# answered with the login page (tried in Chromium, 28 Dec 2026). A page of our own that goes on does.
+ARRIVED = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Kiwi</title><script>location.replace({{ to | tojson }})</script>
+<noscript><meta http-equiv="refresh" content="0;url={{ to }}"></noscript></head><body></body></html>"""
+
 # the login page, in the same look. What it shows of the network password: Control.password_shown
 LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="lk-h">""" + PERSON_ICON + """<h1>Log in</h1><p class="muted">Kiwi{% if domain %} · .{{ domain }}{% endif %}</p></div>
 {% if damaged %}<div class="banner bad">This machine's network data is damaged: {{ damaged | join(", ") }}
@@ -129,9 +134,10 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 <div class="card"><p><strong>Restore it.</strong> From a controller: the Kiwi Server app offers
 <em>Send this controller's data</em> at its next sync.</p>
 <p>Without a controller: start the control page anew, <em>Restore network…</em>, recovery key.</p></div>{% endif %}
-{% set folded = account_login and not locked %}
+{% set folded = account_login and not locked %}{% set ask_out = out and accounts_out and not same_site %}
+{% set other_account %}<p class="muted">Asked for another account? <a href="{{ accounts_out }}" target="_blank" rel="noopener">Log out there</a>.</p>{% endset %}
 {% if folded %}<div class="card"><a class="btn primary wide" href="/login/account">Log in with account</a>
-{% if error %}<p class="bad">{{ error }}</p>{% endif %}</div>{% endif %}
+{% if error %}<p class="bad">{{ error }}</p>{% endif %}{% if ask_out %}{{ other_account }}{% endif %}</div>{% endif %}
 {% if password %}{% if folded %}<details><summary>Network password</summary>{% endif %}
 <form method="post" action="/login" class="card">
 {% if locked %}<p class="warn"><strong>Secret store closed.</strong>{{ info("After a restart. No automation until it is open.") }}</p>
@@ -143,7 +149,7 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 <div class="actions"><button{% if not folded %} class="primary"{% endif %}>{{ "Open and log in" if locked else "Log in" }}</button></div></form>
 {% if folded %}</details>{% endif %}{% endif %}
 <details><summary>{{ "Forgot the password?" if password else "Trouble logging in?" }}</summary>
-{% if folded and accounts_out %}<p>Asked for another account? <a href="{{ accounts_out }}" target="_blank" rel="noopener">Log out there</a>.</p>{% endif %}
+{% if folded and accounts_out and not ask_out %}{{ other_account }}{% endif %}
 {% if not password %}<p class="muted">Network password: for an emergency only.</p>{% endif %}
 <p><a href="/recover">Reset with the recovery key</a>.</p>
 <p class="muted">Or in Kiwi Server: <em>Controllers</em>, <em>Network password</em>.</p>
@@ -153,7 +159,7 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 {% if accounts_out %}fetch({{ accounts_out | tojson }},{mode:'no-cors',credentials:'include',cache:'no-store'}).catch(function(){}){% endif %}})()</script>{% endif %}{% endblock %}"""
 
 LOCKED = """{% extends "base.html" %}{% from "lock-screen.html" import screen with context %}{% block main %}{{ screen(lock, tok, error or "") }}{% endblock %}"""
-TEMPLATES = {"lock-screen.html": SCREEN, "locked.html": LOCKED, "unlocked.html": UNLOCKED, "login.html": LOGIN}
+TEMPLATES = {"lock-screen.html": SCREEN, "locked.html": LOCKED, "unlocked.html": UNLOCKED, "arrived.html": ARRIVED, "login.html": LOGIN}
 IN_BODY = ("""{% if lock is defined and lock.js %}{% from "lock-screen.html" import screen with context %}<template id="kiwi-lock-t">{{ screen(lock, tok) }}</template>"""
            + JS + """{% endif %}""")
 IN_HEAD = CSS + """{% if lock is defined and lock.js %}""" + HEAD_JS + """{% endif %}"""

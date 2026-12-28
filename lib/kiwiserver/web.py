@@ -4922,28 +4922,32 @@ def make_app(control: Control):
         return page("recovery.html", recovery=key, restored=restored == "1", alone=alone == "1", csrf=csrf,
                     error="Those are not its last 8 characters. Compare what you wrote down.")
 
-    def login_view(error=None, account=None, out=False):
-        """The login page. The network password only while Control.login would take it: nothing is hidden that would let somebody in."""
+    def login_view(request, error=None, account=None, out=False):
+        """The login page. The network password only while Control.login would take it: nothing is hidden that would let somebody in.
+        `out`: somebody just logged out here: the sign-in at the accounts ends too. Its own cookie goes there from a page of the same
+        site only (id.home.example and control.home.example); else the page has a link for it."""
         c = control.admin_client()
         at = urllib.parse.urlsplit((c or {}).get("issuer") or "")
         account = bool(c and control.admin_back() and control.back_here()) if account is None else account
+        here = (request.url.hostname or "").split(".")
         return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged(), account_login=account,
                     emergency=control.password_emergency(), password=not account or control.password_shown(), error=error, out=out,
                     accounts_out="https://%s/ui/logout" % at.netloc if at.scheme == "https" and at.netloc else "",
+                    same_site=len(here) > 2 and here[1:] == (at.hostname or "").split(".")[1:],
                     domain=(control.fleet_info() or {}).get("domain") or "")
 
     @app.get("/login")
-    def login_form(out: str = ""):
+    def login_form(request: Request, out: str = ""):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
-        return login_view(out=out == "1")
+        return login_view(request, out=out == "1")
 
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
         token = control.login(password, address(request), look=True)    # needs the password itself: nothing to forge
         if not token:
             time.sleep(1)
-            return login_view(control.login_why or "Wrong password. After five tries, wait ten minutes.")
+            return login_view(request, control.login_why or "Wrong password. After five tries, wait ten minutes.")
         r = RedirectResponse("/", status_code=303)
         secure = request.url.scheme == "https"
         logged_in(r, token, secure)
@@ -5015,7 +5019,7 @@ def make_app(control: Control):
         try:
             where, state = playmod.begin(control._session_key, c["client"], control.play_conf(c["issuer"]), home, fresh=True, about=about)
         except KiwiError as e:
-            return login_view(str(e), account=False)
+            return login_view(request, str(e), account=False)
         r = RedirectResponse(where, status_code=303)
         r.set_cookie(ACCOUNT_STATE, state, httponly=True, samesite="lax", secure=True, max_age=600)
         return r
@@ -5043,12 +5047,11 @@ def make_app(control: Control):
                 control.end_login(login)
         token = token or (None if fail else control.login_person(person, address(request), groups))
         if not token:
-            r = login_view(fail or "That account may not manage the network.", account=True)
+            r = login_view(request, fail or "That account may not manage the network.", account=True)
             if verifier:
                 r.delete_cookie(ACCOUNT_STATE)
             return r
-        r = page("unlocked.html") if login and not place else RedirectResponse(
-            own_place(base64.urlsafe_b64decode(place).decode()) if login else "/", status_code=303)
+        r = page("unlocked.html") if login and not place else page("arrived.html", to=own_place(base64.urlsafe_b64decode(place).decode()) if login else "/")
         logged_in(r, token, True)
         r.delete_cookie(ACCOUNT_STATE)
         return r

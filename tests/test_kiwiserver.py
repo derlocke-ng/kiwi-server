@@ -21833,7 +21833,9 @@ class TestWeb(WebBase):
             code, where = self.ask("/login/account")[:2]
             self.assertEqual(code, 303)
             self.assertTrue(where.startswith("https://id.a.kiwi/ui/oauth2?"))
-            self.assertEqual(self.ask("/login/back?code=c&state=x")[:2], (303, "/"))
+            arrived = urllib.request.urlopen(self.url + "/login/back?code=c&state=x")      # (a page that goes on to "/")
+            self.assertIn('location.replace("/")', arrived.read().decode())
+            self.cookie = arrived.headers["set-cookie"].split(";")[0]
             self.assertEqual(got, {"code": "c", "back": "https://control.a.kiwi/login/back"})
             self.assertTrue(self.cookie and self.cookie != mine)               # (a session of anna's)
             self.assertEqual(self.c.role_of("account:anna"), "admin")          # (by her groups, as the sign-in said them)

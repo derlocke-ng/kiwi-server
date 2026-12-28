@@ -858,7 +858,7 @@ class TestFromTheController(StoreBase):
         self.assertIn("a", cli.fleet_state(self.fleet)["copy"]["boot"])             # (handed over: it clears another's note)
         steps = fleetstate.hand_over(cli._state_dir(self.fleet), {"copy": {"boot": {"a": {"at": None, "name": "x"}}}})
         self.assertEqual([s[1] for s in steps if s[1][:2] == ["copy", "boot"]], [["copy", "boot", "a"]])
-        with mock.patch.object(fleetstate, "read", lambda _d: {"copy": {"boot": {"a": {"at": None, "name": "x"}}}}):
+        with mock.patch.object(fleetstate, "read", lambda _d, strict=False: {"copy": {"boot": {"a": {"at": None, "name": "x"}}}}):
             self.assertEqual(fleetstate.hand_over(cli._state_dir(self.fleet), {}), [])
 
 

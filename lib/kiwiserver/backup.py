@@ -1385,169 +1385,7 @@ def prune_words(fleet, host, now=None):
     return ("The last one failed, %s" % ago if failed else "Last pruned %s" % ago,)
 
 
-# ---- a master's WireGuard identity ------------------------------------------------------
-#
-# Its data backup goes over the mesh, and the mesh is that identity: a new master could
-# not fetch it. So the fleet keeps a copy with its other secrets, refreshed by apply and
-# enroll, and a master that has none gets it back before its stack starts.
-
-def carries_wireguard(host):
-    return "vpn-server" in (host.modules or [])
-
-
-def _wireguard_copy(host):
-    return host.fleet.resolve_path("secrets/wg-easy/%s.json" % (getattr(host, "standby_of", None) or host.name))
-
-
-def _wireguard_file(host):
-    return "%s/km-vpn-server/wg0.json" % ((host.role_settings or {}).get("docker_dir") or "/home/user/docker")
-
-
-def other_masters_keys(host):
-    """The public keys of the other masters' VPN servers in use, from the network's copies. A state on this master that
-    holds one is another master's (backlog 60, 18 Dec 2026: a standby master made a second master in use still had its
-    first master's state, and its wg-easy would have gone on with the first master's keys and peers). [] for a standby."""
-    fleet = getattr(host, "fleet", None)
-    if getattr(host, "standby_of", None) or not hasattr(fleet, "masters"):
-        return []
-    out = []
-    for m in fleet.masters():
-        if m.name == host.name:
-            continue
-        try:
-            key = json.loads(util.read_text(fleet.resolve_path("secrets/wg-easy/%s.json" % m.name)))["server"]["publicKey"]
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-        if isinstance(key, str) and _WG_KEY.fullmatch(key):
-            out.append(key)
-    return out
-
-
-def put_back_wireguard(host, tgt, runner=subprocess.run):
-    """Only where the machine has none: what is there is newer than any copy. A master with plain WireGuard
-    (wgplain) gets its wg0.conf with its pieces: nothing to put back. A state there that is another master's
-    (other_masters_keys) goes first: the network's data keeps that master's copy, and this one gets its own back
-    from its copy, or its wg-easy makes new keys at its next start."""
-    from . import wgplain
-    if wgplain.plain(host):
-        return False
-    path = _wireguard_copy(host)
-    others = other_masters_keys(host)
-    if not os.path.isfile(path) and not others:
-        return False
-    f = shlex.quote(_wireguard_file(host))
-    foreign = "".join("grep -qF -- %s %s 2>/dev/null && { rm -f %s; echo foreign; }\n" % (shlex.quote(k), f, f) for k in others)
-    # (a master back from plain WireGuard: its peers are the network's data, wg-easy's file there may be older)
-    was_plain = shlex.quote(_wireguard_file(host)[:-len(".json")] + ".conf")
-    script = ('grep -q "^# The VPN server of" %s 2>/dev/null || { [ -s %s ] && { echo present; exit 0; }; }\n'
-              'mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new && mv %s.new %s && echo restored'
-              % (was_plain, f, f, f, f, f))     # (not written, a full disk: no word that it was, and the run fails)
-    if getattr(host, "standby_of", None):       # a standby: the master's peers, whenever they changed
-        script = ('mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new || exit 1\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
-                  'mv %s.new %s || exit 1\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
-                  'echo restored' % (f, f, f, f, f, f, f))
-    if os.path.isfile(path):
-        with open(path, "rb") as stored:
-            out = remote.run(tgt, foreign + script, stored.read(), runner=runner)
-    else:
-        out = remote.run(tgt, foreign + "true", runner=runner)
-    if b"foreign" in out:
-        util.say("%s: the VPN server keys of another master are off it: it %s" % (
-            host.name, "has its own again" if b"restored" in out else "makes its own at its next start"))
-    return b"restored" in out
-
-
-def wireguard_state(host, tgt, runner=subprocess.run):
-    """wg-easy's state file on this master, {server, clients}."""
-    out = remote.run(tgt, "cat %s" % shlex.quote(_wireguard_file(host)), runner=runner)
-    try:
-        state = json.loads(out)
-        if not isinstance(state["clients"], dict):
-            raise TypeError
-    except (ValueError, KeyError, TypeError):
-        raise KiwiError("%s: its VPN server's state is not wg-easy's" % host.name)
-    return state
-
-
-_WG_KEY = re.compile(r"[A-Za-z0-9+/]{43}=")
-# the running interface changed the way wg-easy 7 changes it itself after every change (its saveConfig): wg0.conf
-# written, then `wg syncconf` from it in its container. A peer that stays keeps its session.
-_WG_SYNC = "bash -c 'wg syncconf wg0 <(wg-quick strip wg0)'"
-
-
-def _put_keys(host, tgt, state, changes, runner):
-    """`changes` ({client id: (private, public)}) into wg-easy's state file and into the running interface, with no
-    restart: in wg0.conf the client's PublicKey line, then wg syncconf. Only when that cannot be done is the VPN
-    server started again (its peers are gone for a few seconds). "live" or "restarted"."""
-    f = _wireguard_file(host)
-    conf = f[:-len(".json")] + ".conf"
-    lines, odd = [], False
-    for cid, (private, public) in changes.items():
-        c = state["clients"][cid]
-        old = c.get("publicKey") or ""
-        if c.get("enabled", True) is not False and old != public:      # a disabled client is in no wg0.conf
-            if _WG_KEY.fullmatch(old) and _WG_KEY.fullmatch(public):
-                lines.append((old, public))
-            else:
-                odd = True
-        c["privateKey"], c["publicKey"] = private, public
-        c["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-    q, qc = shlex.quote(f), shlex.quote(conf)
-    script = 'umask 077\ncat > %s.new\nchmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new\nmv %s.new %s\n' % (q, q, q, q, q, q)
-    if odd:
-        live = "false"
-    elif not lines:
-        live = "true"
-    else:
-        # keys are base64: no # and no quote in them; + and / are plain characters to sed's and grep's basic patterns
-        line = "^[[:space:]]*PublicKey[[:space:]]*=[[:space:]]*%s[[:space:]]*$"
-        found = " && ".join("[ \"$(grep -c '%s' %s)\" = 1 ]" % (line % old, qc) for old, _new in lines)
-        edits = " ".join("-e 's#^\\([[:space:]]*PublicKey[[:space:]]*=[[:space:]]*\\)%s[[:space:]]*$#\\1%s#'" % (old, new)
-                         for old, new in lines)
-        live = ("{ [ -f %s ] && %s && sed %s %s > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && "
-                "mv %s.new %s && { { command -v docker >/dev/null 2>&1 && docker exec km-vpn-server %s; } || "
-                "{ command -v podman >/dev/null 2>&1 && podman exec km-vpn-server %s; }; }; }"
-                % (qc, found, edits, qc, qc, qc, qc, qc, qc, qc, _WG_SYNC, _WG_SYNC))
-    script += ('if %s; then echo live; else\n'
-               'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
-               'echo restarted; fi\necho given' % live)
-    done = remote.run(tgt, script, (json.dumps(state, indent=2) + "\n").encode(), runner=runner)
-    if b"given" not in done:
-        raise KiwiError("%s: the WireGuard key was not written" % host.name)
-    return "live" if b"live" in done else "restarted"
-
-
-# a one-time place on a master's VPN that ends by itself (docs/design/phone-vpn.md, One QR code): the master's own
-# timer, so that it ends also while the control node is locked or gone. First at once a key nobody holds in place of
-# its key (wg-easy's state file and wg0.conf, then the running interface as wg-easy changes it, _WG_SYNC: no restart,
-# no other peer notices); then the client is deleted through wg-easy's own API, so that what wg-easy holds in memory
-# agrees, and the keys given since wg-easy started (a phone's own key, a second master's copy) are given again right
-# after, as kiwi-server does around every change (keys_pending, give_back). The units and the script hold names and
-# a public key, no secret; wg-easy's password stays in its container.
-_END_SWAP = (r'const fs=require("fs");const [o,n]=process.argv.slice(1);const f="/etc/wireguard/wg0.json";'
-             r'const s=JSON.parse(fs.readFileSync(f,"utf8"));let hit=0;for(const c of Object.values(s.clients||{})){'
-             r'if(c.publicKey===o){c.publicKey=n;c.privateKey="";c.updatedAt=new Date().toISOString();hit=1}}'
-             r'if(hit){fs.writeFileSync(f+".new",JSON.stringify(s,null,2)+"\n",{mode:0o600});fs.renameSync(f+".new",f)}'
-             r'const w="/etc/wireguard/wg0.conf";if(fs.existsSync(w)){fs.writeFileSync(w,fs.readFileSync(w,"utf8").split(o).join(n))}')
-_END_DROP = (r'const fs=require("fs"),http=require("http");const name=process.argv[1];const F="/etc/wireguard/wg0.json",'
-             r'W="/etc/wireguard/wg0.conf";function call(m,p,b,c){return new Promise((ok,no)=>{const d=b?JSON.stringify(b):null;'
-             r'const h={"Content-Type":"application/json"};if(c)h.Cookie=c;if(d)h["Content-Length"]=Buffer.byteLength(d);'
-             r'const r=http.request({host:"127.0.0.1",port:51821,path:p,method:m,headers:h},s=>{let t="";s.on("data",x=>t+=x);'
-             r's.on("end",()=>s.statusCode<300?ok({h:s.headers,t}):no(new Error(m+" "+p+": "+s.statusCode)))});r.on("error",no);'
-             r'if(d)r.write(d);r.end()})}(async()=>{const l=await call("POST","/api/session",{password:process.env.PASSWORD});'
-             r'const c=(l.h["set-cookie"]||[]).map(x=>x.split(";")[0]).join("; ");'
-             r'const mem=JSON.parse((await call("GET","/api/wireguard/client",null,c)).t)||[];'
-             r'const file=(JSON.parse(fs.readFileSync(F,"utf8")).clients)||{};const me=mem.filter(x=>x.name===name);'
-             r'if(!me.length){console.log("gone");return}const held={};for(const x of mem){const f=file[x.id];'
-             r'if(x.name!==name&&f&&f.publicKey&&f.publicKey!==x.publicKey)held[x.id]=[f.privateKey||"",f.publicKey,x.publicKey]}'
-             r'for(const x of me)await call("DELETE","/api/wireguard/client/"+x.id,null,c);if(Object.keys(held).length){'
-             r'const s=JSON.parse(fs.readFileSync(F,"utf8"));let w=fs.existsSync(W)?fs.readFileSync(W,"utf8"):"";'
-             r'for(const [id,[pr,pu,old]] of Object.entries(held)){if(s.clients[id]){s.clients[id].privateKey=pr;'
-             r's.clients[id].publicKey=pu}w=w.split(old).join(pu)}fs.writeFileSync(F+".new",JSON.stringify(s,null,2)+"\n",'
-             r'{mode:0o600});fs.renameSync(F+".new",F);if(w)fs.writeFileSync(W,w)}console.log("removed")})()'
-             r'.catch(e=>{console.error(String(e&&e.message||e));process.exit(1)})')
-
-
+# A phone's one-time place must end even while the control node is locked or gone.
 def end_unit(client):
     """The name of the master's timer that ends a one-time place: kiwi-join-end-CLIENT."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", client or ""):
@@ -1556,44 +1394,27 @@ def end_unit(client):
 
 
 def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=False):
-    """The client `client` of this machine's wg-easy (a master, or a standby that carries its peers) ends by itself at
-    `until` (seconds since 1970, UTC): a systemd timer there (Persistent: a machine that was off then does it when it
-    starts) runs a service that waits for the VPN server, puts a key nobody holds in place of `public` at once, then
-    deletes the client through wg-easy's API (the keys given meanwhile given again), and takes its own units away. A
-    failed try is tried again (two minutes later, for a day). Set again, its timer is re-armed with the new end.
-    `now`: its end has passed: the service runs now. Plain WireGuard (wgplain): the peer is taken off the running
-    interface and out of wg0.conf there; the control node takes it out of the network's data (sweep_phone_codes)."""
-    from . import wgplain
+    """The master's own timer removes this key from the running VPN and wg0.conf. A standby gets the same timer.
+    A machine that was off catches up at boot. Set again, the timer takes the new end. `now` runs the service at once.
+    The control node takes the peer out of the network data (sweep_phone_codes)."""
+    from . import wgconf, wgplain
     unit = end_unit(client)
-    if not _WG_KEY.fullmatch(public or ""):
+    if not wgconf.is_public_key(public):
         raise KiwiError("%s: not a WireGuard public key" % client)
     when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(until)))
-    plain = wgplain.plain(host)
-    conf = shlex.quote(wgplain._conf_on(host)) if plain else ""
-    plain_script = None if not plain else ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
-                    "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
-                    "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
-                    "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"
-                    "k=%s\nf=%s\n%s"      # (the list of what is not loaded: wg0.conf may come back as it was until the control node knows)
-                    "ex wg set wg0 peer \"$k\" remove || exit 1\n"
-                    "[ -f \"$f\" ] && awk -v k=%s 'BEGIN{RS=\"\";ORS=\"\\n\\n\"} index($0, \"PublicKey = \" k \"\\n\") == 0' "
-                    "\"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\"\n"
-                    "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
-                    "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
-                    % (client, shlex.quote(public), conf, wgplain.NEVER_LOAD_SH, shlex.quote(public), unit, unit, unit, unit, client))
-    script = plain_script if plain else ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
+    conf = shlex.quote(wgplain._conf_on(host))
+    script = ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\numask 077\n"
               "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
               "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
               "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"
-              "new=$(ex sh -c 'wg genkey | wg pubkey') && [ -n \"$new\" ] || exit 1\n"
-              "ex node -e %s %s \"$new\" || exit 1\n"
-              "ex %s || systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n"
-              "ex node -e %s %s || exit 1\n"
-              "ex %s || true\n"
+              "k=%s\nf=%s\n%s"      # (the list of what is not loaded: wg0.conf may come back as it was until the control node knows)
+              "ex wg set wg0 peer \"$k\" remove || exit 1\n"
+              "if [ -f \"$f\" ]; then awk -v k=%s 'BEGIN{RS=\"\";ORS=\"\\n\\n\"} index($0, \"PublicKey = \" k \"\\n\") == 0' "
+              "\"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\" || exit 1; fi\n"      # (not written: the service tries again)
+              "[ -z \"${bad:-}\" ] || exit 1\n"
               "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
               "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
-              % (client, shlex.quote(_END_SWAP), shlex.quote(public), _WG_SYNC, shlex.quote(_END_DROP), shlex.quote(client),
-                 _WG_SYNC, unit, unit, unit, unit, client))
+              % (client, shlex.quote(public), conf, wgplain.NEVER_LOAD_SH, shlex.quote(public), unit, unit, unit, unit, client))
     timer = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n[Timer]\nOnCalendar=%s\n"
              "Persistent=true\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n" % (client, when))
     service = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n"
@@ -1611,97 +1432,9 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
         raise KiwiError("%s: the end of %s was not set there" % (host.name, client))
 
 
-def drop_end(host, tgt, client, runner=subprocess.run):
+def drop_end(tgt, client, runner=subprocess.run):
     """The master's timer of a one-time place, taken away (the place went another way)."""
     unit = end_unit(client)
     remote.run(tgt, "systemctl disable --now %s.timer >/dev/null 2>&1; rm -f /etc/systemd/system/%s.timer "
                     "/etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh; systemctl daemon-reload; true"
                % (unit, unit, unit, client), runner=runner)
-
-
-def give_key(host, tgt, client, private, public, runner=subprocess.run):
-    """A client of this master's wg-easy gets a key wg-easy did not make: the one it has on the network's first
-    master (docs/design/two-masters.md), or the public key a phone made (phone-vpn.md, `private` ""). wg-easy 7
-    has no call for a client's key, so its state file is changed and the running interface the way wg-easy changes
-    it (_put_keys): no other peer notices. wg-easy reads the file at its next start; until then a change through
-    its API writes the old key back, and kiwi-server gives it again (keys_pending, give_back). "live", "restarted"
-    (it could not be done live: the VPN server was started again), or False when it had it. Plain WireGuard
-    (wgplain): a change of the network's data, onto the master at once."""
-    from . import wgplain
-    if wgplain.plain(host):
-        peers = wgplain.Peers(host.fleet, host)
-        if any(c.get("name") != client and c.get("publicKey") == public for c in peers.clients()):
-            raise KiwiError("%s: something else on its VPN server has the WireGuard key of %s" % (host.name, client))
-        if not peers.give_key(client, private, public):
-            return False
-        if tgt is None:             # (the caller brings the network's peers onto the master when it is through)
-            return "kept"
-        wgplain.push(host, tgt, runner)
-        return "live"
-    state = wireguard_state(host, tgt, runner)
-    clients = state["clients"]
-    mine = [(cid, c) for cid, c in clients.items() if c.get("name") == client]
-    if not mine:
-        raise KiwiError("%s: nothing called %s is on its VPN server" % (host.name, client))
-    cid, c = mine[0]
-    if c.get("privateKey") == private and c.get("publicKey") == public:
-        return False
-    if any(x is not c and x.get("publicKey") == public for x in clients.values()):
-        raise KiwiError("%s: something else on its VPN server has the WireGuard key of %s" % (host.name, client))
-    return _put_keys(host, tgt, state, {cid: (private, public)}, runner)
-
-
-def keys_pending(host, tgt, listed, own=None, runner=subprocess.run):
-    """The keys given on this master since its wg-easy last started, {client id: (private, public)}: in its state
-    file, not in what wg-easy holds in memory (`listed`: its API's list of clients). A change through its API
-    writes the file anew from memory, the old keys back in: these are given again right after (give_back).
-    `own` ({client name: public key}): the keys phones made, as the fleet keeps them; one that is not in the file
-    (written over on wg-easy's own page) is given again too. Plain WireGuard writes nothing over: none."""
-    from . import wgplain
-    if wgplain.plain(host):
-        return {}
-    state = wireguard_state(host, tgt, runner)
-    held = {str(c.get("id")): c.get("publicKey") for c in listed or [] if c.get("id")}
-    out = {cid: (c.get("privateKey") or "", c.get("publicKey")) for cid, c in state["clients"].items()
-           if cid in held and c.get("publicKey") and held[cid] != c.get("publicKey")}
-    for cid, c in state["clients"].items():
-        if (own or {}).get(c.get("name")) and c.get("publicKey") != own[c["name"]]:
-            out[cid] = ("", own[c["name"]])
-    return out
-
-
-def give_back(host, tgt, keys, runner=subprocess.run):
-    """The keys of keys_pending again, after a change through wg-easy's API wrote them over: live, as give_key
-    gives them. A client that is gone meanwhile is left out. "live", "restarted", or None when none was over."""
-    if not keys:
-        return None
-    state = wireguard_state(host, tgt, runner)
-    changes = {cid: k for cid, k in keys.items() if cid in state["clients"]
-               and (state["clients"][cid].get("privateKey") or "", state["clients"][cid].get("publicKey")) != k}
-    return _put_keys(host, tgt, state, changes, runner) if changes else None
-
-
-def keep_wireguard(host, tgt, runner=subprocess.run):
-    """The machine's state into the fleet's secrets, when there is one worth keeping. Never a
-    standby's: the master's peers are the ones it carries. True when the copy changed; None when the master holds no state of
-    wg-easy's that could be read."""
-    from . import wgplain
-    if getattr(host, "standby_of", None) or wgplain.plain(host):     # (plain: the network's data is the state itself)
-        return False
-    f = shlex.quote(_wireguard_file(host))
-    out = remote.run(tgt, "[ -s %s ] && cat %s || true" % (f, f), runner=runner)
-    try:
-        server = json.loads(out)["server"]
-        if not server["privateKey"]:
-            return None
-    except (ValueError, KeyError, TypeError):
-        return None                         # not started yet, or not wg-easy's: None, nothing was read (keep_identity)
-    if server.get("publicKey") in other_masters_keys(host):     # never another master's keys as its own (backlog 60)
-        util.warn("%s: its VPN server runs with the keys of another master: not kept as its own" % host.name)
-        return False
-    path = _wireguard_copy(host)
-    if os.path.isfile(path) and util.read_bytes(path) == out:
-        return False
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    util.write_bytes(path, out, 0o600)
-    return True

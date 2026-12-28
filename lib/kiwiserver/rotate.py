@@ -1120,10 +1120,6 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
 NEXT_FILE = "kiwi/wireguard-next"       # in a machine's pieces: "ADDRESS OLD NEW" a line, per master under way
 
 
-def _wg_copy(fleet, master):
-    return fleet.resolve_path("secrets/wg-easy/%s.json" % master)
-
-
 def _wg_key(fleet, master, which):
     return fleet.resolve_path("secrets/wg-easy/%s.%s.key" % (master, which))
 
@@ -1244,26 +1240,11 @@ def plain_devices(fleet, key):
     return out
 
 
-def _master_put(h, tgt, private, public, runner):
-    """The master's VPN server (wg-easy) with this server key; it starts again with it (its tunnels stop for a
-    few seconds). The state file as it is there now, with the new key, is returned."""
-    import json
-    from . import backup as backupmod, wgplain
-    if wgplain.plain(h):            # plain WireGuard: the network's data, loaded there without a restart (wg syncconf)
-        peers = wgplain.Peers(h.fleet, h)
-        peers.set_server_key(private)       # (also when the state names it: a cut can have left the conf behind)
-        wgplain.push(h, tgt, runner)
-        return peers.state
-    st = backupmod.wireguard_state(h, tgt, runner)
-    st["server"]["privateKey"], st["server"]["publicKey"] = private, public
-    f = shlex.quote(backupmod._wireguard_file(h))
-    script = ('umask 077\ncat > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && mv %s.new %s\n'
-              'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
-              'echo given' % (f, f, f, f, f, f))
-    out = remote.run(tgt, script, (json.dumps(st, indent=2) + "\n").encode(), runner=runner)
-    if b"given" not in out:
-        raise KiwiError("%s: its VPN server did not take the new WireGuard key" % h.name)
-    return st
+def _master_put(h, tgt, private, runner):
+    from . import wgplain
+    peers = wgplain.Peers(h.fleet, h)
+    peers.set_server_key(private)       # also when the state names it, a cut can have left the conf behind
+    wgplain.push(h, tgt, runner)
 
 
 def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False, cancel=False, why="",
@@ -1283,7 +1264,7 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
 
 
 def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, runner, waits, window):
-    from . import wgeasy
+    from . import wgconf, wgplain
     h = fleet.hosts.get(master)
     if h is None or getattr(h, "standby_of", None) or "vpn-server" not in (h.modules or []):
         raise KiwiError("%s is not a master of this network with a VPN server" % master)
@@ -1312,15 +1293,10 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
         if not entry or not entry.get("switched"):
             raise KiwiError("%s has not taken a new WireGuard key: nothing to go back from" % master)
         old_private = util.read_text(_wg_key(fleet, master, "old")).strip()
-        st = _master_put(h, reach(h), old_private, entry["old"], runner)
-        util.write_text(_wg_copy(fleet, master), json.dumps(st, indent=2) + "\n", 0o600)
+        _master_put(h, reach(h), old_private, runner)
         for x in standbys:
-            from . import backup as backupmod, wgplain
             try:
-                if wgplain.plain(x):
-                    wgplain.push(x, reach(x), runner)
-                else:
-                    backupmod.put_back_wireguard(x, reach(x), runner)
+                wgplain.push(x, reach(x), runner)
             except KiwiError as e:
                 say("%s (its standby master) still has the new WireGuard key: %s" % (x.name, e))
         names = _rekey_configs(fleet, entry["new"], entry["old"])
@@ -1351,20 +1327,15 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
         if entry.get("switched"):
             say("%s has its new WireGuard key since %s" % (master, timeline.said_at(entry["switched"])))
             return plain_devices(fleet, entry["new"])
-        copy = _wg_copy(fleet, master)
+        copy = wgplain.state_path(fleet, master)
         server = json.loads(util.read_text(copy))["server"] if os.path.isfile(copy) else {}
         if server.get("publicKey") == entry["old"]:     # the old private key, for the way back (--back); a switch that was cut off has it
             util.write_text(_wg_key(fleet, master, "old"), server["privateKey"] + "\n", 0o600)
         private = util.read_text(_wg_key(fleet, master, "next")).strip()
-        st = _master_put(h, reach(h), private, entry["new"], runner)
-        util.write_text(copy, json.dumps(st, indent=2) + "\n", 0o600)       # (a RAM master gets it back from here)
+        _master_put(h, reach(h), private, runner)
         for x in standbys:              # the same key answers on each standby master
-            from . import backup as backupmod, wgplain
             try:
-                if wgplain.plain(x):
-                    wgplain.push(x, reach(x), runner)
-                else:
-                    backupmod.put_back_wireguard(x, reach(x), runner)
+                wgplain.push(x, reach(x), runner)
                 say("%s (its standby master) has the new WireGuard key" % x.name)
             except KiwiError as e:
                 say("%s (its standby master) waits: %s. Apply it when it is reachable" % (x.name, e))
@@ -1392,7 +1363,7 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
     if both:
         raise KiwiError("%s get%s a new WireGuard key on %s: finish that first"
                         % (", ".join(both), "s" if len(both) == 1 else "", master))
-    copy = _wg_copy(fleet, master)
+    copy = wgplain.state_path(fleet, master)
     if not os.path.isfile(copy):
         raise KiwiError("%s: its VPN server's state is not in the network data yet (secrets/wg-easy/%s.json): apply it once"
                         % (master, master))
@@ -1402,7 +1373,7 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
         raise KiwiError("%s: its VPN address (vpn-server.server_ip) is not known" % master)
     private = new_private_key()
     util.write_text(_wg_key(fleet, master, "next"), private + "\n", 0o600)
-    rot[master] = {"address": address, "old": old, "new": wgeasy.public_key(private), "begun": stamp(), "switched": None,
+    rot[master] = {"address": address, "old": old, "new": wgconf.public_key(private), "begun": stamp(), "switched": None,
                    "why": why, "switch": "window"}
     _save(fleet, state)
     devices = plain_devices(fleet, old)

@@ -863,7 +863,7 @@ hosts:
   network interfaces. Some machines also need it switched on in their firmware (BIOS/UEFI).
 - Every apply learns the machine's network interface, its MAC address and its IP address
   on the LAN, so nothing has to be typed. Before the first apply: `network.mac`.
-- `kiwi-server wake fleet.yaml fig` has another machine of its LAN send the signal:
+- `kiwi-server wake fleet.yaml fig` (several machines too, at once) has another machine of its LAN send the signal:
   one at the same site with an address in the same subnet, or the one named with
   `--via`. The site is the one the machine reports from, once the control node has seen
   it there. On the control page and in Kiwi Server, a machine that is unreachable or

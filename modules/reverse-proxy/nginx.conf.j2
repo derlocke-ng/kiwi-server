@@ -24,6 +24,30 @@
 {% endfor %}{% endfor %}
 {% endif %}
 {% endmacro %}
+{# who may not open this name: linked networks it is not shared with, VPN groups that reach this machine for others only #}
+{% macro who(s, pad) %}
+{% set fed = federation or {} %}
+{% set fn = (fed.names or {}).get(s.server_name) %}
+{% for c in (fn.allow or []) if fn %}
+{{ pad }}allow {{ c }};
+{% endfor %}
+{% for c in ((fn.deny or []) if fn else (fed.deny or [])) %}
+{{ pad }}deny {{ c }};
+{% endfor %}
+{% set acc = access or {} %}
+{% for c in (acc.names or {}).get(s.same_as or s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
+{{ pad }}deny {{ p }};
+{% endfor %}{% endfor %}
+{% endmacro %}
+{# on a machine that answers the Internet: the network's own names are told to the network and to a LAN, not to strangers #}
+{% macro inside(pad) %}
+{% if (public_names or (exposed or {}).names) and not via %}
+{% for m in (mesh_subnets or [mesh_subnet]) + ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10', '127.0.0.1', '::1'] %}
+{{ pad }}allow {{ m }};
+{% endfor %}
+{{ pad }}deny all;
+{% endif %}
+{% endmacro %}
 {% macro proxy(s, hidden=false) %}
             set $backend {{ s.proxy_pass }};
             proxy_pass $backend;
@@ -63,19 +87,7 @@
 {% set own = namespace(rules=false) %}
 {% for d in s.extra_directives %}{% if d.startswith('allow ') or d.startswith('deny ') %}{% set own.rules = true %}{% endif %}{% endfor %}
 {% if own.rules and not hidden %}
-{% set fed = federation or {} %}
-{% set fn = (fed.names or {}).get(s.server_name) %}
-{% for c in (fn.allow or []) if fn %}
-            allow {{ c }};
-{% endfor %}
-{% for c in ((fn.deny or []) if fn else (fed.deny or [])) %}
-            deny {{ c }};
-{% endfor %}
-{% set acc = access or {} %}
-{% for c in (acc.names or {}).get(s.same_as or s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
-            deny {{ p }};
-{% endfor %}{% endfor %}
-{% endif %}
+{{ who(s, '            ') }}{% endif %}
 {% for d in s.extra_directives %}
 {# at a hidden service: no allow or deny (they are about the VPN's addresses), and no proxy_redirect of the
    site's own: the one above is there already, and nginx does not start with two #}
@@ -146,10 +158,9 @@ stream {
 {% endif %}
 
 http {
-{% if onion %}
-    # a .onion name is 62 characters: more than nginx's table of names takes as it comes
-    server_names_hash_bucket_size 128;
-{% endif %}
+    # nginx's table of names takes 46 characters as it comes and does not start with a longer one: a .onion name has 62, a DNS
+    # name up to 253
+    server_names_hash_bucket_size 512;
     include       /etc/nginx/mime.types;
     default_type  application/octet-stream;
     types {
@@ -350,7 +361,7 @@ http {
 {% if machine_registry %}
         # an app scanning the LAN asks this machine's address: the network's registry is over there
         location = /.well-known/kiwi {
-            return 302 {{ machine_registry }};
+{{ inside('            ') }}            return 302 {{ machine_registry }};
         }
         location / {
             return 444;
@@ -366,7 +377,7 @@ http {
         listen {{ tls_listen }};
         http2 on;
         server_name {{ hostname }};
-{% if machine_registry %}
+{{ inside('        ') }}{% if machine_registry %}
         location = /.well-known/kiwi {
             return 302 {{ machine_registry }};
         }
@@ -515,7 +526,7 @@ http {
         listen {{ '443 ssl' if via else tls_listen }};
         http2 on;
         server_name {{ s.alias }};
-{% if (public_names or ex.names) and not via %}
+{{ who(s, '        ') }}{% if (public_names or ex.names) and not via %}
         {% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}
         deny all;
 {% endif %}

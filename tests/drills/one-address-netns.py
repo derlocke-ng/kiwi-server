@@ -181,7 +181,7 @@ class Drill:
         from kiwiserver import bootrelay, cli, config, modules as modmod, roles as rolesmod, util, zone
         self.net = os.path.join(self.w, "net")
         self.put("net/secrets/seed", "S" * 32 + "\n")
-        vpn = {"wg_easy": False, "groups": {"family": {"subnet": "10.8.5.0/24", "reach": ["all"]}}}
+        vpn = {"groups": {"family": {"subnet": "10.8.5.0/24", "reach": ["all"]}}}
         client = {"wireguard_private_key": "k", "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"}
         hosts = {n: {"role": "master", "target": "debian", "master": dict(
             {"modules": ["vpn-client", "vpn-server", "dns"], "vpn-client": client, "vpn-server": {"wg_host": ip}},

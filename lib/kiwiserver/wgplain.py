@@ -1,14 +1,6 @@
-"""The master's VPN server without wg-easy (docs/design/wireguard-plain.md, decided by the owner on 12 Dec 2026).
-
-A master runs plain WireGuard unless vpn-server's `wg_easy` is on. Its peers are kept here, in the network's data, in the
-same file and shape the fleet kept as wg-easy's copy (`secrets/wg-easy/<master>.json`: {server: {privateKey,
-publicKey, address}, clients: {id: {name, address, privateKey, publicKey, preSharedKey, enabled, ...}}}), so a master
-that switches has nothing to convert. Its `wg0.conf` is rendered from that file into `secrets/wg-easy/<name>.conf`,
-for the master and each of its standbys; vpn-server's `server_config` ships it, and the master's run.sh loads a changed
-one with `wg syncconf` (nobody is dropped, nothing restarts).
-
-`Peers` has the calls of wgeasy.WgEasy (clients, client, create, delete, set_address, configuration), so enrolling a
-machine, a device or a phone reads the same on both: one list of peers, no API, no password, no state file to repair.
+"""The master's WireGuard peers live in the network data. The master and its standbys get the same
+wg0.conf through vpn-server's server_config. A running master loads changes with wg syncconf so the
+other peers stay connected (docs/design/wireguard-plain.md).
 """
 import base64
 import ipaddress
@@ -19,18 +11,11 @@ import subprocess
 import time
 import uuid
 
-from . import remote, util, wgeasy
+from . import remote, util, wgconf
 from .util import KiwiError
 
-# what wg-easy 7 put into every client config, and what the plain master does the same
 KEEPALIVE = 25
 ALLOWED = "0.0.0.0/0, ::/0"
-
-
-def plain(host):
-    """Whether this master (or standby) runs plain WireGuard: always, unless its vpn-server's wg_easy is on."""
-    vs = (getattr(host, "module_settings", None) or {}).get("vpn-server") or {}
-    return "vpn-server" in (getattr(host, "modules", None) or []) and not vs.get("wg_easy")
 
 
 def owner(host):
@@ -38,6 +23,7 @@ def owner(host):
     return getattr(host, "standby_of", None) or host.name
 
 
+# Existing networks keep both files in secrets/wg-easy. A new folder would give the master a new key and no peers.
 def state_path(fleet, name):
     return fleet.resolve_path("secrets/wg-easy/%s.json" % name)
 
@@ -48,33 +34,35 @@ def conf_path(fleet, name):
 
 def new_key():
     private = base64.b64encode(os.urandom(32)).decode()
-    return private, wgeasy.public_key(private)
+    return private, wgconf.public_key(private)
 
 
 class Peers:
-    """A master's WireGuard peers in the network's data, with the calls of wgeasy.WgEasy."""
+    """A master's WireGuard peers in the network's data."""
 
-    def __init__(self, fleet, master):
+    def __init__(self, fleet, master, new=False):
         self.fleet, self.master = fleet, master
         self.name = owner(master)
         self.vs = (master.module_settings or {}).get("vpn-server") or {}
         self.path = state_path(fleet, self.name)
-        try:
-            self.state = json.loads(util.read_text(self.path)) if os.path.isfile(self.path) else None
-        except ValueError as e:
-            raise KiwiError("%s: %s is not a WireGuard state (%s)" % (self.name, self.path, e))
-        if not self.state:                  # a master that never ran wg-easy: its own key, made here
+        if util.there(self.path):
+            try:
+                self.state = json.loads(util.read_text(self.path))
+            except ValueError as e:
+                raise KiwiError("%s: %s is not a WireGuard state (%s)" % (self.name, self.path, e))
+            if not isinstance(self.state, dict) or not isinstance(self.state.get("clients"), dict):
+                raise KiwiError("%s: %s is not a WireGuard state (missing peers)" % (self.name, self.path))
+        else:
             from . import cli
+            if not new and (cli.fleet_state(fleet).get("applied") or {}).get(self.name):
+                # a new key and no peers would put every device off its VPN, this one too
+                raise KiwiError("%s: its WireGuard key and its peers are gone from the network's data (secrets/wg-easy/%s.json). Nothing "
+                                "was changed. Restore the network backup that has them" % (self.name, self.name))
             private, public = new_key()
             self.state = {"server": {"privateKey": private, "publicKey": public,
                                      "address": str(self.vs.get("server_ip") or cli.master_address(fleet, master) or "10.8.0.1")},
                           "clients": {}}
-        self.state.setdefault("clients", {})
 
-    def login(self):
-        return self
-
-    # ---- wgeasy.WgEasy's calls ----
     def clients(self):
         return [dict({k: v for k, v in c.items() if k not in ("privateKey", "preSharedKey", "next")}, id=cid)
                 for cid, c in self.state["clients"].items()]
@@ -121,7 +109,6 @@ class Peers:
         self.save()
 
     def configuration(self, cid):
-        """The client's config, as wg-easy 7 wrote it (getClientConfiguration)."""
         c = self.state["clients"].get(cid)
         if c is None:
             raise KiwiError("%s: no VPN peer %s" % (self.name, cid))
@@ -140,10 +127,11 @@ class Peers:
                     self.state["server"]["publicKey"], c.get("preSharedKey") or "", ALLOWED, KEEPALIVE,
                     util.bracketed(self.vs.get("wg_host") or ""), self.vs.get("wg_port") or 51820)
 
-    # ---- what wg-easy's state file needed by hand (backup.give_key): here a plain change of the data ----
     def give_key(self, name, private, public):
         """A peer's key made elsewhere (a phone's own key, the same key as on the first master): its public half here,
         its private half only where it is given (empty for a phone's)."""
+        if any(c.get("name") != name and c.get("publicKey") == public for c in self.state["clients"].values()):
+            raise KiwiError("%s: something else on its VPN server has the WireGuard key of %s" % (self.name, name))
         cid = next((k for k, c in self.state["clients"].items() if c.get("name") == name), None)
         if cid is None:
             raise KiwiError("%s: no VPN peer %s" % (self.name, name))
@@ -180,11 +168,11 @@ class Peers:
 
     def set_server_key(self, private):
         """A new key of the master itself (rotate): the peers keep theirs, each config gets the new public key."""
-        self.state["server"]["privateKey"], self.state["server"]["publicKey"] = private, wgeasy.public_key(private)
+        self.state["server"]["privateKey"], self.state["server"]["publicKey"] = private, wgconf.public_key(private)
         self.save()
 
     def free_address(self):
-        """The first free address of the default pattern (wg-easy 7's WG_DEFAULT_ADDRESS, 10.8.0.x: 2 and on)."""
+        """The first free address of the default pattern, starting at 2."""
         pattern = str(self.vs.get("wg_default_address") or "10.8.0.x")
         from . import cli
         taken = {c.get("address") for c in self.state["clients"].values()} | {self.state["server"].get("address")}
@@ -202,7 +190,7 @@ class Peers:
 
 
 def server_conf(state, name):
-    """The master's wg0.conf: its key, its address, start.sh as PostUp (as wg-easy's WG_POST_UP), one [Peer] per enabled
+    """The master's wg0.conf: its key, its address, start.sh as PostUp, one [Peer] per enabled
     client with a key. Inside the container the port is 51820; vpn-server publishes wg_port onto it."""
     s = state["server"]
     out = ["# The VPN server of %s: plain WireGuard from the network's data (kiwi-server, secrets/wg-easy/%s.json)." % (name, name),
@@ -291,18 +279,16 @@ fi
 
 def push(host, tgt, runner=subprocess.run, loaded=None):
     """The conf onto a running master now, loaded at once by its run.sh, so that a device added gets in at once; the pieces
-    carry the same file at the master's next update. wg-easy's state file beside it gets the same peers: a master switched
-    back to wg-easy starts with every peer it has now. Whether the file changed there; `loaded`: a dict that gets
+    carry the same file at the master's next update. Whether the file changed there. `loaded` gets
     {host's name: whether its running VPN server has this conf now} (else it does within ten seconds)."""
     text = util.read_bytes(conf_path(host.fleet, host.name))
-    state = util.read_bytes(state_path(host.fleet, owner(host)))
     f = shlex.quote(_conf_on(host))
-    j = shlex.quote(_conf_on(host)[:-len(".conf")] + ".json")
-    script = ('mkdir -p "$(dirname %s)"\numask 077\nhead -c %d > %s.new\ncat > %s.new\n'
-              'cmp -s %s.new %s || mv %s.new %s\nrm -f %s.new\n'
-              'if cmp -s %s.new %s; then rm -f %s.new; echo same; else mv %s.new %s; echo put; fi\n'
-              % (f, len(state), j, f, j, j, j, j, j, f, f, f, f, f)) + LOADED_SH.replace("@CONF@", f)
-    out = remote.run(tgt, script, state + text, runner=runner)
+    script = ('mkdir -p "$(dirname %s)" || exit 1\numask 077\ncat > %s.new || { rm -f %s.new; exit 1; }\nsync %s.new\n'
+              'if cmp -s %s.new %s; then rm -f %s.new; echo same; else mv %s.new %s || exit 1; echo put; fi\n'
+              % ((f,) * 9)) + LOADED_SH.replace("@CONF@", f)
+    out = remote.run(tgt, script, text, runner=runner)
+    if not {b"same", b"put"}.intersection(out.splitlines()):
+        raise KiwiError("%s did not confirm the WireGuard config" % host.name)
     if loaded is not None:
         loaded[host.name] = b"loaded" in out
     return b"put" in out

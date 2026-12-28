@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import yaml  # noqa: E402
 
 from test_kiwiserver import KEY, Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import backup, careful, cli, config, facts, machineagent, masters, pieces, rotate, setup as setupmod, ui, unlock, util, wgplain  # noqa: E402
+from kiwiserver import careful, cli, config, facts, machineagent, masters, pieces, rotate, setup as setupmod, ui, unlock, util, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -60,7 +60,7 @@ hosts:
     target: debian
     master:
       vpn-client: {wireguard_private_key: k, wireguard_addresses: 10.66.1.2/32, server_countries: Germany}
-      vpn-server: {wg_host: vpn.example.org, wg_password: w, public_ip: 198.51.100.7}
+      vpn-server: {wg_host: vpn.example.org, public_ip: 198.51.100.7}
       dns: {pihole_password: p}
     standby:
       crumble-b:          # the second machine at the hoster
@@ -309,7 +309,7 @@ class TestMasters(Base):
         self.assertEqual([(x["name"], x["mesh"], x["address"]) for x in cli.masters_seen(g)],
                          [("crumble", "10.10.0.0/16", "10.10.0.1"), ("crumble-b", "10.11.0.0/16", "10.10.0.2")])
         # its own VPN server keys: its copy is its own, no longer the first master's
-        self.assertNotEqual(backup._wireguard_copy(b), backup._wireguard_copy(a))
+        self.assertNotEqual(wgplain.owner(b), wgplain.owner(a))
         # validate: no error; it warns only about what two masters need (here: nothing)
         rc, out, err = self.run_cli("validate", f.path, "--porcelain")
         self.assertEqual(rc, 0, out + err)
@@ -392,8 +392,8 @@ class TestMasters(Base):
     def test_the_first_masters_own_groups_go_to_the_defaults(self):
         """VPN groups in the first master's own block: with two masters they belong in the defaults, so both have them
         (Fleet._groups_on_one); the change moves them there, as `access` does with its next change."""
-        text = (FLEET % "").replace("      vpn-server: {wg_host: vpn.example.org, wg_password: w, public_ip: 198.51.100.7}\n",
-                                    "      vpn-server:\n        wg_host: vpn.example.org\n        wg_password: w\n"
+        text = (FLEET % "").replace("      vpn-server: {wg_host: vpn.example.org, public_ip: 198.51.100.7}\n",
+                                    "      vpn-server:\n        wg_host: vpn.example.org\n"
                                     "        groups:\n          kids: {subnet: 10.10.7.0/24, reach: [apps]}\n")
         f = self.network(text=text)
         done = masters.in_use(f, "crumble-b")
@@ -548,72 +548,33 @@ class TestMasters(Base):
         self.assertEqual(got["crumble"], {str(unlock.relay_port("infra")): "10.10.0.9:7500", "7999": "10.10.0.9:7501"})
         self.assertEqual(got["crumble-b"], got["crumble"])
 
-    # ---- its first apply: the first master's VPN server state off it --------------------------------------------------
-    def test_a_partial_public_key_never_identifies_another_masters_state(self):
+    def test_a_standby_in_use_gets_its_own_key_and_the_first_master_keeps_its_peers(self):
         f = self.network()
+        a = cli._master_of(f, self.roles, self.ms, "crumble")
+        first = wgplain.Peers(f, a)
+        phone = first.create("phone")
         masters.in_use(f, "crumble-b")
         g = config.Fleet.load(f.path)
-        path = g.resolve_path("secrets/wg-easy/crumble.json")
-        for key in ("", wg_key(1)[:-1], None):
-            write(path, json.dumps({"server": {"publicKey": key}}))
-            self.assertEqual(backup.other_masters_keys(g.hosts["crumble-b"]), [])
-
-    def test_its_first_apply_takes_the_first_masters_wireguard_state_off_it(self):
-        f = self.network()
-        masters.in_use(f, "crumble-b")
-        g = config.Fleet.load(f.path)
-        a, b = g.hosts["crumble"], g.hosts["crumble-b"]
-        for h in (a, b):
-            self.resolved(g, h.name)
-            h.module_settings["vpn-server"]["wg_easy"] = True       # (plain WireGuard keeps no state there)
-        state = {"server": {"privateKey": "PRIV", "publicKey": wg_key(1), "address": "10.10.0.1"}, "clients": {}}
-        write(g.resolve_path("secrets/wg-easy/crumble.json"), json.dumps(state))
-        self.assertEqual(backup.other_masters_keys(b), [wg_key(1)])
-        self.assertEqual(backup.other_masters_keys(a), [])              # (no copy of crumble-b's yet)
-        sent = []
-
-        def runner(out):
-            def run(argv, input=None, capture_output=True):
-                sent.append((argv[-1], input))
-                return subprocess.CompletedProcess(argv, 0, out, b"")
-            return run
-        self.assertFalse(backup.put_back_wireguard(b, "core@b", runner=runner(b"foreign\n")))
-        script = sent[-1][0]
-        self.assertIn("grep -qF -- %s" % wg_key(1), script)
-        self.assertIn("rm -f /home/user/docker/km-vpn-server/wg0.json", script)
-        self.assertNotIn("PRIV", script)
-        # its own copy, once there: the foreign state goes first, then its own comes back
-        own = dict(state, server=dict(state["server"], privateKey="MINE", publicKey=wg_key(2)))
-        write(g.resolve_path("secrets/wg-easy/crumble-b.json"), json.dumps(own))
-        self.assertTrue(backup.put_back_wireguard(b, "core@b", runner=runner(b"foreign\nrestored\n")))
-        self.assertLess(sent[-1][0].index("rm -f"), sent[-1][0].index("echo present"))
-        self.assertEqual(json.loads(sent[-1][1])["server"]["privateKey"], "MINE")
-        self.assertEqual(backup.other_masters_keys(a), [wg_key(2)])
-        # never another master's keys kept as its own
-        os.remove(g.resolve_path("secrets/wg-easy/crumble-b.json"))
-        self.assertFalse(backup.keep_wireguard(b, "core@b", runner=runner(json.dumps(state).encode())))
-        self.assertFalse(os.path.exists(g.resolve_path("secrets/wg-easy/crumble-b.json")))
-        self.assertTrue(backup.keep_wireguard(b, "core@b", runner=runner(json.dumps(own).encode())))
+        a, b = [cli._master_of(g, self.roles, self.ms, n) for n in ("crumble", "crumble-b")]
+        self.assertEqual(wgplain.Peers(g, a).client("phone"), phone)
+        self.assertNotEqual(first.state["server"]["privateKey"], wgplain.Peers(g, b).state["server"]["privateKey"])
+        self.assertNotIn(first.state["server"]["privateKey"], util.read_text(wgplain.conf_path(g, b.name)))
 
     def test_every_machine_device_and_desktop_gets_a_place_on_the_second_master(self):
         """--places (backlog 60): what was a step after --in-use, done by the control node: each one without a place on
         the second master gets one there, with the key it has on the first."""
-        from kiwiserver import wgplain
-        text = (FLEET % "").replace("    tor: {socks_policy_accept: 10.10.0.0/16}",
-                                    "      wg_easy: false\n    tor: {socks_policy_accept: 10.10.0.0/16}", 1)
-        f = self.network(text=text)
+        f = self.network()
         self.assertEqual(masters.in_use(f, "crumble-b")["name"], "crumble-b")
         f = config.Fleet.load(f.path)
         for h in f.masters():
             cli._master_of(f, self.roles, self.ms, h.name)
         first = f.hosts["crumble"]
-        self.assertTrue(wgplain.plain(first))
         peers = wgplain.Peers(f, first)
         peers.create("papaya.kiwi")                                    # (a machine is on it by its hostname)
         phone = peers.create("anna-phone")
         os.makedirs(os.path.join(self.tmp, "secrets", "devices"), exist_ok=True)
         write(os.path.join(self.tmp, "secrets", "devices", "anna-phone.conf"), "[Interface]\nAddress = %s/32\n" % phone["address"])
-        with mock.patch.object(wgplain, "push_all", lambda *a, **k: None), \
+        with mock.patch.object(wgplain, "push_all", lambda *a, **k: []), \
                 mock.patch.object(wgplain, "push", lambda *a, **k: False):
             rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--places", "--porcelain")
         self.assertEqual(rc, 0, err + out)
@@ -712,7 +673,7 @@ class TestMasters(Base):
 
     @contextlib.contextmanager
     def no_push(self):
-        with mock.patch.object(wgplain, "push_all", lambda *a, **k: None), mock.patch.object(wgplain, "push", lambda *a, **k: False):
+        with mock.patch.object(wgplain, "push_all", lambda *a, **k: []), mock.patch.object(wgplain, "push", lambda *a, **k: False):
             yield
 
     def clients(self, master):
@@ -1240,9 +1201,10 @@ class TestMasters(Base):
     def test_one_master_and_its_standby_are_as_before(self):
         f = self.network()
         b = f.hosts["crumble-b"]
-        write(f.resolve_path("secrets/wg-easy/crumble.json"), json.dumps({"server": {"privateKey": "P", "publicKey": wg_key(1)},
-                                                                            "clients": {}}))
-        self.assertEqual((backup.other_masters_keys(b), backup.other_masters_keys(f.hosts["crumble"])), ([], []))
+        a = cli._master_of(f, self.roles, self.ms, "crumble")
+        phone = wgplain.Peers(f, a).create("phone")
+        self.assertEqual(wgplain.Peers(f, b).client("phone"), phone)
+        self.assertEqual(util.read_text(wgplain.conf_path(f, b.name)), util.read_text(wgplain.conf_path(f, a.name)))
 
 
 # the control node runs `masters` and what the page's first run and a standby master need for real; any other command says

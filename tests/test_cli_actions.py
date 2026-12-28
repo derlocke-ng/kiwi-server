@@ -182,9 +182,9 @@ class TestHelp(unittest.TestCase):
                 self.assertTrue(next(a for a in sub._actions if a.dest == dest and not a.option_strings).help)
         out = main("secrets", "show", "--help")[1]
         self.assertIn("arguments:\n  setting", out)
-        self.assertIn("e.g. vpn-server.wg_password, or wg_password", out)
+        self.assertIn("e.g. dns.pihole_password, or pihole_password", out)
         self.assertNotIn("arguments:", main("secrets", "open", "--help")[1])       # it takes none with a text
-        self.assertNotIn("wg_password", main("secrets", "add", "--help")[1])       # (its second word is a key)
+        self.assertNotIn("pihole_password", main("secrets", "add", "--help")[1])       # (its second word is a key)
         self.assertIn("arguments: machine|server a machine of the network, or a server's id, address, name or nickname",
                       " ".join(main("vps", "revert", "--help")[1].split()))        # under the word its usage has
         self.assertIn("A name is its id, id:QUANT, or a part of the id that only one model has",

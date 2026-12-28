@@ -275,6 +275,15 @@ class TestSigned(Case):
         self.ok(self.laptop_does("join", "--dir", self.folder, "--name", "third"))
         self.assertEqual(self.listed(), ["desktop", "laptop", "recovery", "third"])
 
+    def test_the_first_pull_opens_the_store_but_the_list_leaves_this_controller_out(self):
+        controlsync.push_dir(self.dir, self.name, self.folder)
+        listed = self.st._ways_text([("desktop", dict(self.st.ways())["desktop"])], self.st.store_id())
+        self.save_there(self.store_here(), listed, util.read_bytes(self.f.path), encrypt=self.st.recipients)
+        with self.assertRaises(util.NamedError) as why:
+            controlsync.pull_dir(os.path.dirname(self.laptop), "fleet.yaml", self.folder, key=self.recovery)
+        self.assertEqual(why.exception.name, "removed-here")
+        self.assertFalse(os.path.exists(self.laptop))
+
     def test_the_first_save_of_a_closed_store_is_signed(self):
         self.ok(self.run_cli("secrets", "lock", self.f.path))
         self.ok(self.here("push", "--dir", self.folder))

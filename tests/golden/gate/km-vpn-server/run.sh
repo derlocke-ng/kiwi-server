@@ -1,7 +1,6 @@
 #!/bin/bash
-# plain WireGuard (vpn-server's wg_easy off; kiwi-server's docs/design/wireguard-plain.md): wg0.conf comes from the
-# network's data, rendered by kiwi-server. A changed wg0.conf (a new peer, one gone, a new address) is loaded into the
-# running interface (wg syncconf): nobody is dropped and nothing restarts. wg0's PostUp runs start.sh, as with wg-easy.
+# kiwi-server makes wg0.conf from the network's data. A changed wg0.conf (a new peer, one gone, a new address) is
+# loaded into the running interface (wg syncconf): nobody is dropped and nothing restarts. wg0's PostUp runs start.sh.
 #
 # A machine that gets a new WireGuard key (kiwi-server rotate NETWORK machine-key) stands in wg0.conf twice meanwhile: the
 # peer with the key it has, and one with its next key ("# Next = OLD NEW ADDRESS/32" above it), which has no address there.
@@ -36,11 +35,15 @@ peers() {       # load: wg0.conf without the peers that were cut off; cut: the k
   awk -v list="$cut" -v want="$1" '
     function done_with() { if (!out) { if (want == "load") printf "%s", text } else if (want == "cut") print key; text = ""; out = 0 }
     BEGIN { while ((getline line < list) > 0) gone[line] = 1 }
-    /^# .* \([0-9A-Za-z._-]+\)$/ { id = substr($NF, 2, length($NF) - 2); next_of = "" }
+    /^# .* \([0-9A-Za-z._-]+\)$/ { named = substr($NF, 2, length($NF) - 2); next_of = "" }
     # (the next key is named before the first block ends: a cut against either key takes both blocks out)
     /^# Next = / { next_of = $4; if ((id " " $5) in gone) out = 1 }
-    /^\[/ { done_with(); first = next_of; next_of = "" }
-    /^PublicKey = / { key = $3; if ((id " " key) in gone || (first != "" && (id " " first) in gone)) out = 1 }
+    # Only the next key shares an ID. A peer with no name must never take the previous one.
+    /^[ \t]*\[/ { done_with(); first = next_of; if (!first) id = named; named = next_of = key = "" }
+    /^[ \t]*PublicKey[ \t]*=/ {
+        key = $0; sub(/^[^=]*=[ \t]*/, "", key); sub(/[ \t#].*/, "", key)
+        if (id != "" && ((id " " key) in gone || (first != "" && (id " " first) in gone))) out = 1
+    }
     { text = text $0 "\n" }
     END { done_with() }' "$conf"
 }
@@ -56,6 +59,7 @@ drop() {        # off wg0, whatever put them there: a cut may come while wg0.con
   for key in $(peers cut); do wg set wg0 peer "$key" remove; done
 }
 look() { sha256sum "$conf" 2>/dev/null && { sha256sum "$cut" 2>/dev/null || true; }; }
+if command -v kiwi-iptables >/dev/null 2>&1; then kiwi-iptables || exit 1; fi
 have=$(look)
 # at a start, all of wg0.conf when that file did not come out whole, and drop right after
 from=$(to_load) || from=$conf

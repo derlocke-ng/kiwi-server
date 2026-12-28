@@ -1,7 +1,6 @@
 """Talking to a machine the fleet built: SSH as the admin user, sudo on the
 other side. Everything that reaches a node goes through here — the fleet
-backup, `apply`, `status`, the tunnel `enroll` uses to reach the master's
-wg-easy — so one place knows how a host is addressed and how a failure reads.
+backup, `apply`, `status` — so one place knows how a host is addressed and how a failure reads.
 """
 import hashlib
 import os
@@ -730,52 +729,6 @@ def free_port():
     port = s.getsockname()[1]
     s.close()
     return port
-
-
-class Tunnel:
-    """`with Tunnel(target, 51821) as url:` — a local port forwarded to a
-    port on the machine's loopback, for the web APIs the stacks publish on
-    127.0.0.1 only (wg-easy)."""
-
-    def __init__(self, tgt, remote_port, remote_host="127.0.0.1"):
-        self.tgt, self.remote_port, self.remote_host = tgt, remote_port, remote_host
-        self.port = free_port()
-        self.proc = None
-
-    def __enter__(self):
-        argv = ["ssh"] + ssh_opts() + ["-o", "ExitOnForwardFailure=yes", "-N",
-                                     "-L", "%d:%s:%d" % (self.port, self.remote_host, self.remote_port), self.tgt]
-        try:
-            self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.PIPE)
-        except FileNotFoundError:
-            raise KiwiError("ssh is not installed")
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            if self.proc.poll() is not None:
-                err = (self.proc.stderr.read() or b"").decode(errors="replace").strip().splitlines()
-                self.proc.stderr.close()
-                raise KiwiError("%s: the tunnel to port %d failed: %s" % (self.tgt, self.remote_port, (err or ["ssh exited"])[-1]))
-            try:
-                s = socket.create_connection(("127.0.0.1", self.port), timeout=1)
-                s.close()
-                return "http://127.0.0.1:%d" % self.port
-            except OSError:
-                time.sleep(0.3)
-        self.__exit__(None, None, None)
-        raise KiwiError("%s: the tunnel to port %d did not come up" % (self.tgt, self.remote_port))
-
-    def __exit__(self, *_exc):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-        if self.proc and self.proc.stderr:
-            self.proc.stderr.close()
-        return False
 
 
 def launcher():

@@ -53,7 +53,8 @@ answers() { [ -e "/dev/shm/kiwi/$1.jwk" ]; }
 into() {        # it answers for this key
     cp "machines/$1.jwk" "/dev/shm/kiwi/$1.new"; chown "$own" "/dev/shm/kiwi/$1.new"; mv -f "/dev/shm/kiwi/$1.new" "/dev/shm/kiwi/$1.jwk"
 }
-out() { rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min" "/dev/shm/kiwi/$1.lent"; }
+out() { rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min" "/dev/shm/kiwi/$1.lent" "/dev/shm/kiwi/$1.had"; }
+min_of() { local m; m=$(cat "/dev/shm/kiwi/$1.min" 2>/dev/null || true); case $m in ""|*[!0-9]*) m=0 ;; esac; echo "$m"; }     # the end of its minutes, 0: none
 make() {        # a key that has no advertisement yet was never given to anyone: made again
     [ ! -s "machines/$1.adv" ] || return 0
     sig=; for k in ./*.jwk; do case $(cat "$k") in *'"sign"'*) sig=$k; break ;; esac; done
@@ -67,7 +68,7 @@ make() {        # a key that has no advertisement yet was never given to anyone:
     ln -sfn "/dev/shm/kiwi/$1.jwk" ".$(thp "$1").jwk"
     chown "$own" "$m.jwk" "$m.thp" "$m.adv.new"; sync; mv -f "$m.adv.new" "$m.adv"; sync
 }
-forget() { out "$1"; t=$(thp "$1"); [ -z "$t" ] || rm -f "./.$t.jwk"; rm -f "machines/$1.adv" "machines/$1.jwk" "machines/$1.thp"; }
+forget() { out "$1"; rm -f "/dev/shm/kiwi/$1.owner"; t=$(thp "$1"); [ -z "$t" ] || rm -f "./.$t.jwk"; rm -f "machines/$1.adv" "machines/$1.jwk" "machines/$1.thp"; }
 over() {        # minutes whose end has come (NAME.min holds it, in seconds since the machine started): ended here as well, where
     # its timer on the machine was never made or did not run
     now=$(up)
@@ -131,17 +132,30 @@ fill)   # every minute: after a start the memory is empty. By its own list only 
     [ "$age" -ge 0 ] || { echo "silent: its clock is before the time of its list"; exit 0; }
     [ "$age" -lt $((FRESH_M * 60)) ] || { echo "silent: nobody confirmed its list for a day"; exit 0; }
     fill; echo "by its own list: $(tr '\n' ' ' < machines/may)" ;;
-open)   # MINUTES NAME... (NAME.now: its emergency key): it answers for them until `close`, whatever the list says meanwhile,
+open|open:*)   # MINUTES NAME... (NAME.now: its emergency key): it answers for them until `close`, whatever the list says meanwhile,
         # and never longer than those minutes: their end is noted with them, so that a timer that was not made ends nothing late
     # Minutes given before that end later stay: a shorter `open` never cuts them (Unlock disk for an hour, then a planned
     # restart's 15 minutes). From then on they are a person's or a planned restart's, never a proof's (`lend`)
     m=${1:-}; case $m in ""|*[!0-9]*) echo "open: its minutes first" >&2; exit 2 ;; esac; shift
     end=$(( $(up) + m * 60 ))
-    for n in "$@"; do for x in $(mine "$n"); do
-        e=$end; had=$(cat "/dev/shm/kiwi/$x.min" 2>/dev/null || true); case $had in ""|*[!0-9]*) had=0 ;; esac
-        [ "$had" -le "$e" ] || e=$had
-        echo "$e" > "/dev/shm/kiwi/$x.min"; rm -f "/dev/shm/kiwi/$x.lent"; into "$x"; echo "open $x"
-    done; done ;;
+    for n in "$@"; do
+        # An update's minutes never shorten those a person gave, and end alone (close:): longer ones stay a person's, the end of
+        # shorter ones is kept beside (NAME.had). Unlock disk pressed meanwhile takes the update's name off.
+        o=/dev/shm/kiwi/$n most=0 theirs=
+        if [ ! -e "$o.owner" ] && [ ! -e "$o.lent" ] && [ ! -e "$o.old.lent" ]; then
+            for x in "$n" "$n.old"; do had=$(min_of "$x"); [ "$had" -le "$most" ] || most=$had; done
+            [ "$most" = 0 ] || theirs=1
+        fi
+        for x in $(mine "$n"); do
+            e=$end; had=$(min_of "$x"); [ "$had" -le "$e" ] || e=$had
+            if [ "$cmd" = open ]; then rm -f "$o.owner" "/dev/shm/kiwi/$x.had"
+            elif [ "$most" -lt "$end" ]; then
+                [ -z "$theirs" ] || echo "$had" > "/dev/shm/kiwi/$x.had"
+                echo "${cmd#open}" > "$o.owner"
+            fi
+            echo "$e" > "/dev/shm/kiwi/$x.min"; rm -f "/dev/shm/kiwi/$x.lent"; into "$x"; echo "open $x"
+        done
+    done ;;
 lend)   # MINUTES NAME...: it answers for them while a new binding is proven (unlock._rebind), and `unlend` ends that. One it
         # answers for already (its list, Unlock disk, a planned restart) is left as it is: the proof's end is never theirs
         # (the review of 26 Dec 2026: an apply's proof closed the minutes of an Unlock disk pressed before a restart)
@@ -149,6 +163,7 @@ lend)   # MINUTES NAME...: it answers for them while a new binding is proven (un
     end=$(( $(up) + m * 60 ))
     for n in "$@"; do for x in $(mine "$n"); do
         if answers "$x"; then echo "answers $x"; continue; fi
+        rm -f "/dev/shm/kiwi/${x%.old}.owner"
         echo "$end" > "/dev/shm/kiwi/$x.min"; : > "/dev/shm/kiwi/$x.lent"; into "$x"; echo "lent $x"
     done; done ;;
 unlend) # NAME...: what `lend` opened, and nothing that was opened otherwise meanwhile
@@ -165,10 +180,19 @@ ends)   # NAME...: its timer on the machine: those of their minutes whose noted 
         [ $((now + 5)) -ge "$end" ] || continue
         rm -f "/dev/shm/kiwi/$x.min" "/dev/shm/kiwi/$x.lent"; if ! always "$x"; then out "$x"; fi
     done; done ;;
-close)  # NAME...: every key of theirs that the list does not keep
+close|close:*)  # NAME...: every key of theirs that the list does not keep
+    ended=; now=$(up)
     for n in "$@"; do for x in $(every "$n"); do
+        o=/dev/shm/kiwi/${x%.old}
+        [ "$cmd" = close ] || [ "$(cat "$o.owner" 2>/dev/null)" = "${cmd#close}" ] || continue
+        ended="$ended $o.owner"; had=0
+        [ "$cmd" = close ] || had=$(cat "/dev/shm/kiwi/$x.had" 2>/dev/null || true)
+        case $had in ""|*[!0-9]*) had=0 ;; esac
+        rm -f "/dev/shm/kiwi/$x.had"
+        if [ "$had" -gt "$now" ]; then echo "$had" > "/dev/shm/kiwi/$x.min"; continue; fi      # (a person's: until their end)
         rm -f "/dev/shm/kiwi/$x.min" "/dev/shm/kiwi/$x.lent"; if ! always "$x"; then out "$x"; fi
-    done; done ;;
+    done; done
+    for o in $ended; do rm -f "$o"; done ;;
 new)    # a new key; the one before answers as it did until `done`. One cut off on the way is finished by the next run: done
     # only when its new key is whole and another than the one before
     for n in "$@"; do
@@ -271,7 +295,7 @@ take)
     . CONF_FILE; take "$2"; keep "$2"; exit 0 ;;
 esac
 run=$1 name=$2 min=$3 cmd=$4; shift 4
-case $cmd in open|lend) ;; *) keys "$run" "$name" "$cmd" "$@"; exit $? ;; esac
+case $cmd in open|open:*|lend) ;; *) keys "$run" "$name" "$cmd" "$@"; exit $? ;; esac
 [ "$min" != 0 ] || { echo "$cmd: for how many minutes?" >&2; exit 2; }
 # each with a timer of its own here before it is opened, so that its minutes end also when nobody is left to end them (and
 # SCRIPT's `fill` ends them at their noted end when even that timer did not run). Without one: not opened. The timer ends
@@ -635,23 +659,23 @@ def _theirs(fleet, servers, names):
     return [(r, s, sorted(set(names) & set(bound(fleet, r)))) for r, s in servers_of(servers) if set(names) & set(bound(fleet, r))]
 
 
-def let(fleet, servers, names, minutes, person=True):
+def let(fleet, servers, names, minutes, person=True, until=None):
     """These machines are answered for some minutes, by every Tang server of theirs that can be reached now:
     {name: [the machines whose Tang servers answer for it]}. `person`: Unlock disk or "Unlock it too", which opens the emergency
     key as well (where more than one Tang server is required, one is then enough); a planned restart needs them all."""
     done = {n: set() for n in names}
 
     def call(r, s, who):
-        ask(s, r, "open", who + (["%s.now" % n for n in who] if person else []), max(1, min(int(minutes), 1440)))
+        ask(s, r, "open" if until is None else "open:%s" % until, who + (["%s.now" % n for n in who] if person else []), max(1, min(int(minutes), 1440)))
         for n in who:
             done[n].add(s.name)
     _each(_theirs(fleet, servers, names), call)
     return {n: sorted(v) for n, v in done.items()}
 
 
-def shut(fleet, servers, names):
+def shut(fleet, servers, names, until=None):
     """...and no longer, before the minutes are over. {(Tang server, its machine): why it was not reached}."""
-    return _each(_theirs(fleet, servers, names), lambda r, s, who: ask(s, r, "close", who))
+    return _each(_theirs(fleet, servers, names), lambda r, s, who: ask(s, r, "close" if until is None else "close:%s" % until, who))
 
 
 def lend(fleet, servers, names, minutes):

@@ -39,7 +39,7 @@ A device belongs to a *group*; one in no group reaches everything. A new network
 **Access rules** on the [control page](control.md) shows each group's current access. Open a group, tick machines or single services,
 and press *Save*. The machines that need the change then offer **Apply**.
 
-The *controls* are the control page, Pi-hole, the VPN server's page, Portainer and the backup server. A group opens them only with its own
+The *controls* are the control page, Pi-hole, Portainer and the backup server. A group opens them only with its own
 switch, *Admin services*, or one of them named for it at its machine.
 
 ## A machine at another site

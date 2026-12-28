@@ -8,7 +8,7 @@ KIWI2 = [":: one after the other, each asked before the next: crumble-b, crumble
          ":: crumble-b: sending the role script to core@crumble.internal",
          ":: role master applied — log: /var/log/kiwi-server-role.log",
          "error: crumble-b is applied, and of its services these do not answer: pihole.crumble.internal, "
-         "wg.crumble.internal. Stopped here. Not touched: crumble, damson"]
+         "control.crumble.internal. Stopped here. Not touched: crumble, damson"]
 
 
 class SummaryTest(unittest.TestCase):
@@ -31,7 +31,7 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual([(s["name"], s["state"]) for s in got["steps"]],
                          [("crumble-b", "failed"), ("crumble", "left"), ("damson", "left")])
         self.assertEqual(got["steps"][0]["error"],
-                         "of its services these do not answer: pihole.crumble.internal, wg.crumble.internal")
+                         "of its services these do not answer: pihole.crumble.internal, control.crumble.internal")
         self.assertEqual((got["left"], got["stopped"]), (["crumble", "damson"], "crumble-b failed: stopped there"))
 
     def test_while_it_runs_and_when_it_went_through(self):
@@ -47,6 +47,15 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual({s["name"]: s["state"] for s in got["steps"]},
                          {"crumble-b": "ok", "crumble": "ok", "damson": "ok", "lime": "skipped"})
         self.assertEqual(got["steps"][-1]["error"], "unreachable: no route to host")
+
+    def test_the_control_node_updates_itself_last(self):
+        """It says no "update complete": it restarts the page that shows the job."""
+        lines = [":: Updating the network", ":: crumble: sending the role script to core@a", ":: crumble: its 3 services answer",
+                 ":: damson: sending the role script to core@b"]
+        states = lambda more: {x["name"]: x["state"] for x in jobsummary.summarize(["crumble", "damson"], lines + more)["steps"]}  # noqa: E731
+        self.assertEqual(states([]), {"crumble": "running", "damson": "running"})
+        self.assertEqual(states([":: crumble: update complete", ":: damson: it has no service to ask now: it applies itself and restarts the control page"]),
+                         {"crumble": "ok", "damson": "ok"})
 
     def test_a_job_of_several_names_its_failed_ones_at_its_end(self):
         lines = [":: a: sending the role script to core@a", ":: b: sending the role script to core@b",

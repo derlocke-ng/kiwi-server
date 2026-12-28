@@ -93,6 +93,12 @@ nginx:
       proxy: true
       config: "allow all; client_max_body_size 1k;"
 
+validate:
+  - when: "allow_from and allow_from is not network"
+    error: "control-spare.allow_from is one address or range (192.168.0.0/16)"
+  - when: "controller_lans | reject('network') | list"
+    error: "control-spare.controller_lans: {{ controller_lans | reject('network') | join(', ') }} is no address or range (192.168.2.0/24)"
+
 settings:
   - key: image
     group: Advanced

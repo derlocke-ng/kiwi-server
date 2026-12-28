@@ -717,13 +717,8 @@ rot_says() {
         [ -s "$f" ] && nx=$(awk '{printf " %s", $3}' "$f")
     fi
     echo "kiwi-engine next$nx"
-    f="$STACK_DIR/${STACK_PREFIX:-km}-vpn-server/wg0.json"
-    # plain WireGuard (docs/design/wireguard-plain.md): kiwi-server's wg0.conf names its public key (wg-easy's does not,
-    # and a wg0.json wg-easy left behind is old then)
-    k=$(sed -n 's/^# PublicKey = \([A-Za-z0-9+/=]*\)$/\1/p' "${f%.json}.conf" 2>/dev/null | head -n 1)
-    if [ -z "$k" ] && [ -s "$f" ]; then
-        k=$(sed -n '/"server"/,/}/s/.*"publicKey"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9+/=]*\)".*/\1/p' "$f" | head -n 1)
-    fi
+    f="$STACK_DIR/${STACK_PREFIX:-km}-vpn-server/wg0.conf"
+    k=$(sed -n 's/^# PublicKey = \([A-Za-z0-9+/=]*\)$/\1/p' "$f" 2>/dev/null | head -n 1)
     if [ -n "$k" ]; then echo "kiwi-engine server $k"; fi
 }
 # ---- who logged in by SSH since the last report, and the programs they ran with sudo at a terminal (sshlogins.py), from the

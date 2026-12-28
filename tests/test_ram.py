@@ -9,7 +9,7 @@ from unittest import mock
 import yaml
 
 from test_kiwiserver import KEY, Base, have, write
-from kiwiserver import backup, baseline, cli, config, sshca, util
+from kiwiserver import baseline, cli, config, sshca, util
 from kiwiserver.targets import ram
 from kiwiserver.util import KiwiError
 
@@ -46,7 +46,7 @@ class TestRam(Base):
         self.assertEqual(bu["passwd"]["users"][0]["ssh_authorized_keys"], [KEY])
         self.assertEqual(bu["systemd"]["units"], [])         # nothing to run at boot: home pushes
         text = ram.render(h)
-        for secret in ("pihole_password", "wireguard_private_key", "vpn.example.org", "wg_password"):
+        for secret in ("pihole_password", "wireguard_private_key", "vpn.example.org"):
             self.assertNotIn(secret, text)
 
     def test_the_host_key_stays_and_is_on_record(self):
@@ -212,11 +212,11 @@ class TestRam(Base):
     def test_watch_keeps_the_copies_of_a_running_master_hourly(self):
         f = self.ram_fleet()
         with mock.patch.object(ram, "state", return_value="ready"), mock.patch.object(cli, "cmd_apply") as apply, \
-                mock.patch.object(backup, "keep_wireguard") as wg, mock.patch.object(ram, "keep") as kept:
+                mock.patch.object(ram, "keep") as kept:
             cli.cmd_watch(self.watch_args(f))
             cli.cmd_watch(self.watch_args(f))
         apply.assert_not_called()
-        self.assertEqual((wg.call_count, kept.call_count), (1, 1))
+        self.assertEqual(kept.call_count, 1)
         self.assertIn("trifle", json.loads(util.read_text(f.resolve_path("output/watch.json"))))
 
     def test_watch_timer(self):

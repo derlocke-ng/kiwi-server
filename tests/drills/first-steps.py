@@ -230,7 +230,7 @@ def access():
         for _ in range(12):
             who = pick(*groups, *groups, "friends", "kids", "Bad Name", "all", nodes[0])
             whats = random.sample(["all", "nodes", "apps", "nothing", pick(*nodes), "%s:8080" % pick(*nodes), "%s:99999" % pick(*nodes), "nobody",
-                                   "cloud.%s" % pick(*nodes), "portainer.%s" % pick(*nodes), a["master_name"], "wg.%s" % a["master_name"],
+                                   "cloud.%s" % pick(*nodes), "portainer.%s" % pick(*nodes), a["master_name"],
                                    "192.168.1.30", "10.0.0.0/8"], pick(0, 1, 1, 2, 3))
             flags = [x for f in ("--peers", "--internet", "--admin") if random.random() < 0.2 for x in (f, pick("yes", "no"))]
             mode = pick([], [], ["--add"], ["--remove"], ["--new"], ["--new", "--lan", pick("192.168.50.0/24", a["lan_subnet"], "nope")])

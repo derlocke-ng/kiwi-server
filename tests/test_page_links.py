@@ -14,7 +14,7 @@ import yaml
 import networks
 import test_datadisk_surfaces
 import test_ui
-from kiwiserver import card, control, facts, selfunlock, ui, uihtml, util
+from kiwiserver import card, config, control, facts, install, selfunlock, ui, uihtml, util
 from networks import base, madeup
 
 
@@ -103,7 +103,10 @@ class PageLinks(unittest.TestCase):
         with open(os.path.join(test_ui.ROOT, "tests", "lsblk", "vm-automount.txt")) as fh:
             drives = card.drives(*card.parse_probe(fh.read()))
         c.card_drives = lambda name: ({"file": "loquat.img.xz", "total": 3360 << 20}, {"lime": drives})
-        util.write_text(os.path.join(c.media_dir(), "quince", "quince.iso"), "install media")
+        iso = os.path.join(c.media_dir(), "quince", "quince.iso")
+        util.write_text(iso, "install media")
+        util.write_text(iso + ".id", "0123456789abcdef")
+        install.made(config.Fleet.load(os.path.realpath(c.fleet_path)).hosts["quince"], iso)
         c.partner_cas = lambda: {"kiwi2": {"offered": True, "pem": "test CA", "mark": "x"}}
         devices = test_ui.made_up_devices(test_ui.made_up_net())["devices"]
         c.device_rows = lambda: devices + [dict(devices[0], name="lone-phone", group="")]

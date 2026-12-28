@@ -93,7 +93,7 @@ Backups and network backups are encrypted before they leave a machine; see
 | {{ g.name }} | {{ w.reach(g) }} | {{ "yes" if g.admin else "no" }} | {{ "yes" if g.peers else "no" }} | {{ "yes" if g.internet else "no" }} |
 {% endfor %}
 
-- The VPN server's and Pi-hole's own pages on the master: {{ "for every device on the VPN" if f.admin_from_mesh else "only for groups with admin pages" }}.
+- Pi-hole's page on the master is open to {{ "every device on the VPN" if f.admin_from_mesh else "groups with admin pages only" }}.
 {% endif %}
 {% if f.partners %}
 - Linked networks ({{ f.partners|names("and") }}) reach only what is shared with them (Access rules).

@@ -94,7 +94,7 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 | {{ g.name }} | {{ w.reach(g) }} | {{ "ja" if g.admin else "nein" }} | {{ "ja" if g.peers else "nein" }} | {{ "ja" if g.internet else "nein" }} |
 {% endfor %}
 
-- Die eigenen Seiten des VPN-Servers und von Pi-hole auf dem Master: {{ "für jedes Gerät im VPN" if f.admin_from_mesh else "nur für Gruppen mit Admin-Seiten" }}.
+- Die Seite von Pi-hole auf dem Master ist {{ "für jedes Gerät im VPN" if f.admin_from_mesh else "nur für Gruppen mit Admin-Seiten" }} offen.
 {% endif %}
 {% if f.partners %}
 - Verbundene Netzwerke ({{ f.partners|names("und") }}) erreichen nur, was mit ihnen geteilt ist (Zugriffsregeln).

@@ -103,7 +103,7 @@ class TestTheWay(test_kiwiserver.Base):
     def test_apply_brings_the_keys_before_the_role_and_looks_at_the_slots_after_it(self):
         from kiwiserver import cli
         text = util.read_text(cli.__file__)
-        one = text[text.index("    def one(h, prefix):"):]
+        one = text[text.index("    def one(h, prefix, after_boot=False):"):]
         self.assertLess(one.index("atrestmod.check(h, tgt)"), one.index("unlock.put_data_keys(h, tgt)"))     # never onto a plain disk
         self.assertLess(one.index("unlock.put_data_keys(h, tgt)"), one.index('remote.put(tgt, script.encode(), "/var/lib/kiwi-server/role.sh"'))
         self.assertLess(one.index("rc, tgt = remote.run_apart(tgt, times + run_role("), one.rindex("data_disk_keys(h, tgt)"))

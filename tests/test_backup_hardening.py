@@ -19,7 +19,7 @@ from unittest import mock
 
 import test_kiwiserver as tk
 import test_moved_data as md
-from kiwiserver import backup, cli, config, control as controlmod, facts, offsite, partstandby, remote, util
+from kiwiserver import backup, cli, config, control as controlmod, facts, offsite, partstandby, remote, util, wgplain
 from kiwiserver.targets import ram as ram_t
 from kiwiserver.util import KiwiError
 from test_kiwiserver import Base, StoreBase, have, write
@@ -306,16 +306,18 @@ class TestPruneFindsItsClients(Base):
                 self.assertRaisesRegex(KiwiError, "timer did not start: no user bus"):
             backup.prune_timer(os.path.join(self.tmp, "fleet.yaml"), "week", systemctl=systemctl)
 
-    def prune(self, backup_settings):
+    def prune(self, backup_settings, fewer=None):
         """`prune` of a backup server whose fleet file lists no client: whose repositories it looked at."""
         looked = []
 
         def prune_repository(tgt, runtime, repo, *a, **k):
             looked.append(repo.rsplit("/", 1)[-1])
+            if fewer is not None:
+                fewer.append(k["fewer"])
             return {"kept": 1, "removed": 0, "freed": ""}
         n = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
-            "store": {"role": "node", "node": dict(n, modules=["vpn-client", "reverse-proxy", "backup-server"])},
+            "store": {"role": "node", "node": dict(n, docker_dir=self.tmp, modules=["vpn-client", "reverse-proxy", "backup-server"])},
             "quince": {"role": "node", "node": dict(n, vpn_ip="10.8.0.10", modules=["vpn-client", "reverse-proxy", "backup"],
                                                     backup=backup_settings)}}})
         with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@" + h.name), \
@@ -323,6 +325,19 @@ class TestPruneFindsItsClients(Base):
             rc, out, err = tk.TestManage.run_cli(self, "prune", f.path)
         self.assertEqual(rc, 0, out + err)
         return looked
+
+    def test_a_prune_without_an_offsite_address(self):
+        fewer = []
+        self.prune({"servers": ["https://backup.store.kiwi"]}, fewer)
+        script, = fewer
+        self.assertEqual(subprocess.run(["sh", "-c", script]).returncode, 0)
+        word = os.path.join(self.tmp, "kiwi", "backup-offsite.sh")
+        write(word, '#!/bin/sh\necho "$@"\nexit 1\n')
+        os.chmod(word, 0o755)
+        r = subprocess.run(["sh", "-c", script], capture_output=True)
+        self.assertEqual(r.stdout, b"fewer quince.kiwi\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"offsite copy", r.stderr)
 
     def test_a_machine_that_names_the_server_is_pruned(self):
         """The setup names the server at the machine only: the render found it, the prune did not, and said it was done."""
@@ -354,9 +369,12 @@ class TestRestoreSaysWhatIsNotBack(Base):
 
     def ran(self, *argv, lines=()):
         f, ran, out, err = self.network(), [], io.StringIO(), io.StringIO()
-        listing = "".join(lines).encode()
+        def listing():
+            if isinstance(lines, Exception):
+                raise lines
+            return "".join(lines).encode()
         with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), \
-                mock.patch.object(remote, "run", lambda tgt, script, data=None, **k: listing if "snapshots" in script else b""), \
+                mock.patch.object(remote, "run", lambda tgt, script, data=None, **k: listing() if "snapshots" in script else b""), \
                 mock.patch.object(remote, "run_stream", lambda tgt, script, **k: ran.append(script) or 0), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = cli.main(["backups", f.path, "papaya"] + list(argv) + ["--restore"])
@@ -383,8 +401,8 @@ class TestRestoreSaysWhatIsNotBack(Base):
         # not seen at all
         rc, ran, _said = self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [("reverse-proxy", old[1])])])
         self.assertEqual((rc, ran), (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
-        # (all seen, all from before: the newest, as before)
-        self.assertEqual(self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["kiwi-stack restore vault"]))
+        # A newer backup can arrive after this list was read. The machine needs the time even then.
+        self.assertEqual(self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
 
     def test_an_app_that_moved_here_is_restored_from_before_too(self):
         asked = []
@@ -404,6 +422,54 @@ class TestRestoreSaysWhatIsNotBack(Base):
                     mock.patch.object(cli, "restore_from", lambda *a, **k: asked.append((a[5], k.get("every"))) or ""):
                 rc, ran, said = self.ran(*argv, lines=lines)
             self.assertEqual((rc, ran, asked), (0, others, [(["vault"], every)]), said)
+
+    def test_restore_even_when_the_destination_cannot_list_its_backups(self):
+        with mock.patch.object(cli, "broke_off_from", return_value={"vault": "quince.kiwi"}), mock.patch.object(cli, "restore_from", return_value="") as restore:
+            rc, ran, said = self.ran(lines=KiwiError("cannot list"))
+        self.assertEqual(restore.call_count, 1)
+        self.assertEqual((rc, ran), (1, []))             # nothing known about the other apps
+        for word in ("vault", "quince", "cannot list"):
+            self.assertIn(word, said)
+
+    def test_before_with_only_later_backups_in_sight(self):
+        at = "2026-12-20T06:00:00Z"
+        rc, ran, said = self.ran("vault", "--before", at, lines=[self.server("one", [("vault", "2026-12-21T06:00:00Z")]), self.server("two")])
+        self.assertEqual((rc, ran), (0, ["kiwi-stack restore --at %s vault" % at]), said)
+
+    def test_restore_all_finds_an_app_with_only_the_previous_machines_backups(self):
+        def marked(h, parts, tgt):
+            return {"vault": "quince.kiwi"} if "vault" in parts else {}
+        for own in ([], [("reverse-proxy", "2026-12-20T03:00:00Z")]):
+            with mock.patch.object(cli, "broke_off_from", marked), mock.patch.object(cli, "restore_from", return_value="") as restore:
+                rc, ran, said = self.ran(lines=[self.server("backup.lychee.kiwi", own)])
+            self.assertEqual(rc, 0, said)
+            self.assertEqual(ran, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"] if own else [])
+            self.assertEqual(restore.call_args.args[4].name, "quince")
+            self.assertEqual(restore.call_args.args[5], ["vault"])
+            self.assertTrue(restore.call_args.kwargs["every"])
+
+    def test_a_failed_source_does_not_stop_the_other_restores(self):
+        def take(fleet, roles, ms, h, src, parts, **kw):
+            if src.name == "lychee":
+                raise KiwiError("lychee did not answer")
+            return "back from %s" % src.name
+        moved = {"vault": "lychee.kiwi", "cloud": "quince.kiwi"}
+        with mock.patch.object(cli, "restorable", return_value={"vault", "cloud", "reverse-proxy"}), \
+                mock.patch.object(cli, "broke_off_from", return_value=moved), mock.patch.object(cli, "restore_from", take):
+            rc, ran, said = self.ran(lines=[self.server("backup.lychee.kiwi", [(m, "2026-12-20T03:00:00Z") for m in
+                                                                               ("vault", "cloud", "reverse-proxy")])])
+        self.assertIn("lychee did not answer", said)
+        self.assertIn("back from quince", said)
+        self.assertEqual((rc, ran), (1, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"]))
+
+    def test_the_time_of_a_move_goes_to_the_previous_machine(self):
+        at = "2026-12-19T06:00:00Z"
+        for flag in ("--before", "--time"):
+            with self.subTest(flag), mock.patch.object(cli, "broke_off_from", return_value={"vault": "quince.kiwi"}), \
+                    mock.patch.object(cli, "restore_from", return_value="") as restore:
+                rc, ran, said = self.ran("vault", flag, at, lines=[self.server("backup.lychee.kiwi", [("vault", "2026-12-20T03:00:00Z")])])
+                self.assertEqual((rc, ran), (0, []), said)
+                self.assertEqual((restore.call_args.args[4].name, restore.call_args.kwargs["at"]), ("quince", at))
 
 
 class TestStandbyOfTwo(unittest.TestCase):
@@ -484,108 +550,67 @@ class TestMastersState(Base):
             self.assertEqual(util.read_text(path), "all of it\n")
 
     def vpn_copy(self, standby=False):
-        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
-        host = types.SimpleNamespace(name="b2" if standby else "b", standby_of="b" if standby else None, fleet=f,
-                                     modules=["vpn-server"], module_settings={"vpn-server": {"wg_easy": True}},
-                                     role_settings={"docker_dir": self.tmp})
-        write(f.resolve_path("secrets/wg-easy/b.json"), '{"clients": {}}')
-        return host, backup._wireguard_file(host)
-
-    def test_back_from_plain_wireguard_the_stored_peers_replace_the_old_ones(self):
-        master, path = self.vpn_copy()
-        write(path, '{"clients": {"old": {}}}')
-        write(os.path.splitext(path)[0] + ".conf", "# The VPN server of b\n")
-        self.assertTrue(backup.put_back_wireguard(master, "t", runner=self.machine(self.bin())))
-        self.assertEqual(json.loads(util.read_text(path))["clients"], {})
-
-    def test_an_empty_state_is_not_read_over_the_masters_copy(self):
-        master, path = self.vpn_copy()
-        write(path, "")
-        log = os.path.join(self.tmp, "read")
-        run = self.machine(self.bin(cat='echo read > %s\n' % shlex.quote(log)))
-        self.assertIsNone(backup.keep_wireguard(master, "t", runner=run))
-        self.assertFalse(os.path.exists(log))
-        self.assertEqual(util.read_text(backup._wireguard_copy(master)), '{"clients": {}}')
-
-    def test_a_master_that_had_anothers_keys_says_they_were_replaced(self):
-        master, path = self.vpn_copy()
-        key = "A" * 43 + "="
-        write(path, json.dumps({"server": {"publicKey": key}}))
-        with mock.patch.object(backup, "other_masters_keys", return_value=[key]), mock.patch.object(util, "say") as say:
-            self.assertTrue(backup.put_back_wireguard(master, "t", runner=self.machine(self.bin())))
-        self.assertIn("keys of another master", say.call_args[0][0])
-        self.assertIn("has its own again", say.call_args[0][0])
-        self.assertNotIn(key, util.read_text(path))
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"b": {"role": "master", "standby": {"b2": {}}}}})
+        master = f.hosts["b"]
+        master.module_settings = {"vpn-server": {"server_ip": "10.8.0.1"}}
+        peers = wgplain.Peers(f, master)
+        if not peers.client("phone"):
+            peers.create("phone")
+        h = f.hosts["b2"] if standby else master
+        h.role_settings = {"docker_dir": self.tmp}
+        return h, wgplain._conf_on(h)
 
     def test_existing_peers_stay_on_the_master_and_only_changed_peers_go_to_the_standby(self):
         master, path = self.vpn_copy()
         standby, _path = self.vpn_copy(standby=True)
-        # (cmp is on every machine, the control image lacks it)
-        run = self.machine(self.bin(systemctl="exit 0\n", cmp='[ "$(cat "$2" 2>&1)" = "$(cat "$3" 2>&1)" ]\n'))
-        write(path, '{"clients": {"one": {}}}')
-        self.assertFalse(backup.put_back_wireguard(master, "t", runner=run))
-        self.assertIn("one", json.loads(util.read_text(path))["clients"])
-        self.assertTrue(backup.put_back_wireguard(standby, "t", runner=run))
-        self.assertEqual(json.loads(util.read_text(path))["clients"], {})
+        run = self.machine(self.bin(podman="exit 1\n", cmp='[ "$(cat "$2")" = "$(cat "$3")" ]\n'))
+        self.assertTrue(wgplain.push(master, "t", runner=run))
+        self.assertIn("# phone (", util.read_text(path))
         before = os.stat(path)
-        self.assertFalse(backup.put_back_wireguard(standby, "t", runner=run))
+        self.assertFalse(wgplain.push(standby, "t", runner=run))
         self.assertTrue(os.path.samestat(before, os.stat(path)))
         self.assertFalse(os.path.exists(path + ".new"))
+        wgplain.Peers(master.fleet, master).create("laptop")
+        self.assertTrue(wgplain.push(standby, "t", runner=run))
+        self.assertIn("# laptop (", util.read_text(path))
+        self.assertIn("# phone (", util.read_text(path))
 
     def test_a_failed_write_never_moves_the_staging_path_into_place(self):
-        run = self.machine(self.bin(systemctl="exit 0\n"))
         for standby in (False, True):
             host, path = self.vpn_copy(standby)
-            os.makedirs(path + ".new", exist_ok=True)     # the shell cannot write the new file
+            os.makedirs(path + ".new", exist_ok=True)
+            write(path, "old")
             with self.assertRaises(KiwiError):
-                backup.put_back_wireguard(host, "t", runner=run)
-            self.assertFalse(os.path.exists(path))
+                wgplain.push(host, "t", runner=node)
+            self.assertEqual(util.read_text(path), "old")
 
     def test_the_vpn_state_needs_a_list_of_clients_by_id(self):
-        host, path = self.vpn_copy()
+        host, _path = self.vpn_copy()
+        path = wgplain.state_path(host.fleet, host.name)
         for text in ("{", "{}", '{"clients": []}'):
             write(path, text)
-            with self.assertRaisesRegex(KiwiError, "not wg-easy"):
-                backup.wireguard_state(host, "t", runner=node)
-
-    def test_only_one_matching_public_key_can_be_changed_live(self):
-        host, path = self.vpn_copy()
-        conf = os.path.splitext(path)[0] + ".conf"
-        run = self.machine(self.bin(systemctl="exit 0\n"))
-        good, new = "A" * 43 + "=", "B" * 43 + "="
-        for old, copies in ((good, 2), ("partial", 1)):
-            before = ("[Peer]\nPublicKey = %s\n" % old) * copies
-            write(conf, before)
-            state = {"clients": {"phone": {"publicKey": old}}}
-            self.assertEqual(backup._put_keys(host, "t", state, {"phone": ("", new)}, run), "restarted")
-            self.assertEqual(util.read_text(conf), before)
-            self.assertEqual(json.loads(util.read_text(path))["clients"]["phone"]["publicKey"], new)
+            with self.assertRaisesRegex(KiwiError, "not a WireGuard state"):
+                wgplain.Peers(host.fleet, host).create("new")
+            self.assertEqual(util.read_text(path), text)
 
     def test_a_disabled_peer_changes_only_in_the_state_file(self):
-        host, path = self.vpn_copy()
-        os.makedirs(os.path.dirname(path))
-        state = {"clients": {"phone": {"enabled": False, "publicKey": "old"}}}
-        self.assertEqual(backup._put_keys(host, "t", state, {"phone": ("", "new")}, node), "live")
-        self.assertEqual(json.loads(util.read_text(path))["clients"]["phone"]["publicKey"], "new")
-
-    def test_the_conf_must_be_a_file_before_the_key_is_looked_up(self):
-        host, path = self.vpn_copy()
-        state = {"clients": {"phone": {"publicKey": "A" * 43 + "="}}}
-        with mock.patch.object(remote, "run", return_value=b"live\ngiven\n") as run:
-            backup._put_keys(host, "t", state, {"phone": ("", "B" * 43 + "=")}, None)
-        script = run.call_args[0][1]
-        self.assertLess(script.index("[ -f %s.conf ]" % os.path.splitext(path)[0]), script.index("grep -c"))
+        host, _path = self.vpn_copy()
+        peers = wgplain.Peers(host.fleet, host)
+        peers.state["clients"][peers.client("phone")["id"]]["enabled"] = False
+        peers.save()
+        conf = wgplain.conf_path(host.fleet, host.name)
+        before = util.read_text(conf)
+        key = wgplain.new_key()[1]
+        peers.give_key("phone", "", key)
+        self.assertEqual(wgplain.Peers(host.fleet, host).client("phone")["publicKey"], key)
+        self.assertEqual(util.read_text(conf), before)
 
     def test_the_live_reload_waits_for_a_private_state_and_a_completed_configuration(self):
         host, path = self.vpn_copy()
-        conf = os.path.splitext(path)[0] + ".conf"
-        state = {"clients": {"phone": {"publicKey": "A" * 43 + "="}}}
-        with mock.patch.object(remote, "run", return_value=b"live\ngiven\n") as run:
-            backup._put_keys(host, "t", state, {"phone": ("", "B" * 43 + "=")}, None)
-        script = run.call_args[0][1]
-        self.assertIn("|| chmod 600 %s.new\nmv" % path, script)
-        self.assertIn("> %s.new && { chmod" % conf, script)
-        self.assertIn("mv %s.new %s && {" % (conf, conf), script)
+        log = os.path.join(self.tmp, "seen")
+        run = self.machine(self.bin(podman='stat -c %%a %s > %s; cat %s >> %s\n' % (path, log, path, log)))
+        self.assertTrue(wgplain.push(host, "t", runner=run))
+        self.assertEqual(util.read_text(log), "600\n" + util.read_text(wgplain.conf_path(host.fleet, host.name)))
 
     def test_a_key_whose_end_has_passed_starts_the_service_now(self):
         host, _path = self.vpn_copy()
@@ -595,60 +620,34 @@ class TestMastersState(Base):
                 backup.end_key_at(host, "t", "phone", "A" * 43 + "=", 2000000000, now=now)
             self.assertIn("systemctl %s && echo ends" % expected, run.call_args[0][1])
 
-    def test_a_listing_without_an_id_cannot_identify_a_key_to_give_back(self):
-        host, _path = self.vpn_copy()
-        state = {"clients": {"": {"publicKey": "new"}, "1": {"publicKey": "one"}}}
-        listed = [{"id": "", "publicKey": "previous"}, {"id": 1, "publicKey": "old"}]
-        with mock.patch.object(backup, "wireguard_state", return_value=state):
-            self.assertEqual(backup.keys_pending(host, "t", listed), {"1": ("", "one")})
-
     def test_a_quiet_machine_confirms_neither_a_key_change_nor_its_end(self):
         host, _path = self.vpn_copy()
-        state = {"clients": {"phone": {"publicKey": "old"}}}
+        wgplain.Peers(host.fleet, host).give_key("phone", "", wgplain.new_key()[1])
         with mock.patch.object(remote, "run", return_value=b""):
-            with self.assertRaisesRegex(KiwiError, "key was not written"):
-                backup._put_keys(host, "t", state, {"phone": ("", "new")}, None)
+            with self.assertRaisesRegex(KiwiError, "did not confirm"):
+                wgplain.push(host, "t")
             with self.assertRaisesRegex(KiwiError, "was not set there"):
                 backup.end_key_at(host, "t", "phone", "A" * 43 + "=", 2000000000)
 
-    def test_no_keys_to_give_back_means_no_read_and_unchanged_keys_mean_no_write(self):
-        host, _path = self.vpn_copy()
-        state = {"clients": {"phone": {"publicKey": "own"}}}
-        with mock.patch.object(remote, "run", return_value=json.dumps(state).encode()) as run:
-            self.assertIsNone(backup.give_back(host, "t", {}))
-            run.assert_not_called()
-            self.assertIsNone(backup.give_back(host, "t", {"phone": ("", "own"), "gone": ("", "old")}))
-            self.assertEqual(run.call_count, 1)
-
     def test_a_vpn_state_that_was_not_written_is_not_said_written(self):
-        tmp = os.path.join(self.tmp, "master")
-        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
-        write(f.resolve_path("secrets/wg-easy/b.json"), json.dumps({"server": {"publicKey": "k"}, "clients": {}}))
-        stand = types.SimpleNamespace(name="b2", standby_of="b", fleet=f, modules=["vpn-server"], role_settings={"docker_dir": tmp}, cfg={})
-        full = self.machine(self.bin(mv="echo 'mv: cannot move: No space left on device' >&2\nexit 1\n", systemctl="exit 0\n"))
-        with mock.patch("kiwiserver.wgplain.plain", lambda _h: False):
+        full = self.machine(self.bin(mv="echo 'mv: cannot move: No space left on device' >&2\nexit 1\n"))
+        for standby in (False, True):
+            host, path = self.vpn_copy(standby)
+            write(path, "old")
             with self.assertRaises(KiwiError):
-                backup.put_back_wireguard(stand, "core@b2", runner=full)
-            alone = types.SimpleNamespace(name="b", standby_of=None, fleet=f, modules=["vpn-server"], role_settings={"docker_dir": tmp}, cfg={})
-            with mock.patch.object(backup, "other_masters_keys", lambda _h: []):
-                with self.assertRaises(KiwiError):
-                    backup.put_back_wireguard(alone, "core@b", runner=full)
-                self.assertIsNone(backup.keep_wireguard(alone, "core@b", runner=full))      # (nothing there to read)
+                wgplain.push(host, "t", runner=full)
+            self.assertEqual(util.read_text(path), "old")
 
-    def test_the_standbys_keep_their_devices_when_the_masters_state_was_not_read(self):
-        given = []
-        fleet = types.SimpleNamespace(standbys=lambda name: [types.SimpleNamespace(name="b2")])
-        with mock.patch("kiwiserver.wgplain.plain", lambda _h: False), mock.patch.object(remote, "reach", lambda h, ssh=None: "t"), \
-                mock.patch.object(backup, "keep_wireguard", lambda h, tgt: None), \
-                mock.patch.object(backup, "put_back_wireguard", lambda h, tgt: given.append(h.name)), \
-                contextlib.redirect_stderr(io.StringIO()):
-            cli.keep_identity(fleet, types.SimpleNamespace(name="b"))
-        self.assertEqual(given, [])
-        with mock.patch("kiwiserver.wgplain.plain", lambda _h: False), mock.patch.object(remote, "reach", lambda h, ssh=None: "t"), \
-                mock.patch.object(backup, "keep_wireguard", lambda h, tgt: False), \
-                mock.patch.object(backup, "put_back_wireguard", lambda h, tgt: given.append(h.name)):
-            cli.keep_identity(fleet, types.SimpleNamespace(name="b"))
-        self.assertEqual(given, ["b2"])
+    def test_a_standby_gets_the_peers_even_if_the_master_does_not_answer(self):
+        host, path = self.vpn_copy()
+        run = self.machine(self.bin(podman="exit 1\n"))
+        host.fleet.hosts["b2"].role_settings = host.role_settings
+        with mock.patch.object(remote, "reach", side_effect=[None, "t"]):
+            push = wgplain.push
+            with mock.patch.object(wgplain, "push", lambda h, tgt, **kw: push(h, tgt, runner=run)):
+                self.assertEqual(wgplain.push_all(host.fleet, host), ["b"])
+        self.assertIn("# phone (", util.read_text(path))
+
 
 
 class TestAMoveThatStopsHalfWay(Base):

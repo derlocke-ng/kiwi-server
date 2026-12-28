@@ -4,7 +4,7 @@ Description=kiwi stack: km-vpn-server
 StartLimitIntervalSec=0
 
 [Container]
-Image=docker.io/weejewel/wg-easy:7
+Image=ghcr.io/derlocke-ng/wireguard:1.0-kiwi1
 ContainerName=km-vpn-server
 Network=knet-master.network
 IP=172.64.0.3

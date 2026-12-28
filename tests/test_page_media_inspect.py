@@ -29,7 +29,7 @@ PW = "a long enough password"
 # what the made-up network writes; the rest it generates from its seed
 WRITTEN = {"admin": "Adm1nPassw0rd-Never-Shown", "cloud": "Cl0udAdminSecret-Never-Shown",
            "wg": "WgPr1vateKeyAAAA1111bbbbCCCC2222dddd3333eE=", "master_wg": "Mstr+WgKey/AbCdEf0123456789xyzXYZ0123456789=",
-           "easy": "WgEasyPassw0rd!Never", "pihole": "P1holePassw0rd-Never"}
+           "pihole": "P1holePassw0rd-Never"}
 # what the review of #748 made come out (14 Dec 2026): a value YAML writes escaped, role variables and an app's extra
 # environment under any name, short ones, a game's password in its command line, a post script
 PLANTED = {"umlaut": "Schlüssel-Bund-2026", "var_smtp": "Sm7pPassValue", "var_db7": "hunt3r7",
@@ -53,7 +53,7 @@ def network(test):
             "gate": {"role": "master", "target": "debian", "debian": {"encrypt": True}, "mounts": ["LABEL=more /mnt/data xfs"],
                      "master": test.master(**{"vpn-client": {"wireguard_private_key": WRITTEN["master_wg"],
                                                              "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
-                                              "vpn-server": {"wg_host": "vpn.example.org", "wg_password": WRITTEN["easy"]},
+                                              "vpn-server": {"wg_host": "vpn.example.org"},
                                               "dns": {"pihole_password": WRITTEN["pihole"]}})},
             "b": {"role": "bare", "disk": None}}})
 
@@ -211,7 +211,7 @@ class TestMasking(Base):
         self.assertRegex(compose, r"POSTGRES_PASSWORD=••••\(cloud\.[a-z_]+\)")
         self.assertIn("image: ", compose)
         gate = shown[("gate", ("--compose",))]
-        for line in ("WIREGUARD_PRIVATE_KEY=••••(vpn-client.wireguard_private_key)", "PASSWORD=••••(vpn-server.wg_password)",
+        for line in ("WIREGUARD_PRIVATE_KEY=••••(vpn-client.wireguard_private_key)",
                      "FTLCONF_webserver_api_password=••••(dns.pihole_password)"):
             self.assertIn(line, gate)
 
@@ -260,7 +260,9 @@ class TestMasking(Base):
         for text, host in ((script, "n"), (compose, "gate")):
             self.assertTrue(text.startswith("# Not made yet, shown as Apply would make it: secrets/ca/hosts/%s.kiwi, "
                                             "secrets/ca/kiwiCA.key" % host), text[:200])
-            self.assertIn("secrets/seed\n", text.split("\n", 1)[0] + "\n")
+            missing = text.split("\n", 1)[0].split(", ")
+            for path in ("secrets/seed", "secrets/wg-easy/gate.conf", "secrets/wg-easy/gate.json"):
+                self.assertIn(path, missing)
 
     def test_the_whole_file_only_masked_and_a_machine_without_apps(self):
         f = network(self)
@@ -442,7 +444,7 @@ class TestThePage(StoreBase):
         self.assertEqual(st, 200)
         code = [p for p in got["place"]["parts"] if p["kind"] == "code"]
         self.assertEqual(code[0]["title"], "docker-compose.yml")
-        self.assertIn("PASSWORD=••••(vpn-server.wg_password)", code[0]["code"])
+        self.assertIn("FTLCONF_webserver_api_password=••••(dns.pihole_password)", code[0]["code"])
         self.assertEqual([s for s in sorted(secrets) if s in json.dumps(got, ensure_ascii=False)], [])
         self.assertEqual(self.c.audit_tail(1)[0]["user"], "phone")
         # a machine without apps: said, nothing shown

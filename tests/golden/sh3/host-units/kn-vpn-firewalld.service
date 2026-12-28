@@ -1,0 +1,13 @@
+[Unit]
+Description=kiwi stack: the VPN ports in firewalld
+# The mesh needs its nftables table before the network starts. Only this second step can wait for firewalld.
+Requires=kn-vpn-ports.service
+After=kn-vpn-ports.service firewalld.service
+PartOf=kn-vpn-ports.service
+
+[Service]
+Type=oneshot
+ExecStart=-/bin/bash /home/user/docker/kiwi/vpn-ports.sh firewalld
+
+[Install]
+WantedBy=multi-user.target

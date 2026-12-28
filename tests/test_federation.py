@@ -14,6 +14,17 @@ class Linked(server.Base):
     two_fleets = server.TestFederation.two_fleets
     run_cli = server.TestManage.run_cli
 
+    def test_a_linked_ca_cannot_drop_its_permitted_names(self):
+        ca = os.path.join(self.tmp, "ca")
+        _, pem = certs.ensure_ca(ca, key_type="ecdsa-p256", name_constraints=["home"])
+        held = util.read_text(pem)
+        with mock.patch.object(certs, "_permitted", return_value="excluded;DNS:elsewhere"):
+            certs.begin_rotation(ca, "ecdsa-p256", name_constraints=["home"])
+        new = certs.first_cert(util.read_text(pem))
+        self.assertEqual(certs.ca_permitted(new), [])
+        self.assertTrue(certs.signed_by(certs.chain(ca), held))
+        self.assertIsNone(linkinfo.next_ca(held, None, new, certs.chain(ca)))
+
     def test_two_link_files_cannot_give_two_networks_the_same_name_here(self):
         a, b, other = self.two_fleets()
         card = os.path.join(other, "card.yaml")
@@ -80,10 +91,10 @@ class Linked(server.Base):
 
     def test_a_split_tunnel_uses_the_linked_names_and_addresses_as_seen_here(self):
         from kiwiserver import wgplain
-        f = server.TestManage.manage_fleet(self, **{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
+        f = server.TestManage.manage_fleet(self, **{"vpn-server": {"wg_host": "vpn.example.org"}})
         federation.write(self.tmp, "My_Net", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "domain": "kiwi", "dns": "10.8.0.1",
                                               "mesh": "10.8.0.0/16", "seen_as": {"mesh": "10.209.0.0/16", "domain": "my-net.kiwi"}})
-        with mock.patch.object(wgplain, "push_all"):
+        with mock.patch.object(wgplain, "push_all", return_value=[]):
             rc, out, err = self.run_cli("enroll", f.path, "phone", "--split")
         self.assertEqual(rc, 0, err)
         self.assertIn("~kiwi,~my-net.kiwi", out)

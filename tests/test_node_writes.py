@@ -55,7 +55,7 @@ class NodeBase(Base):
         data = dict({"defaults": dict(self.base_defaults(domain="home"), lan={"groups": {
                          "iot": {"subnet": "192.168.20.0/24", "reach": ["cloud.papaya"]}}}),
                      "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": {
-                                   "wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}})},
+                                   "wg_host": "vpn.example.org", "groups": groups}})},
                                "papaya": {"role": "node", "node": self.node_cloud(preset="cloud")}}}, **more)
         write(os.path.join(d, "secrets", "seed"), "T" * 32)
         write(os.path.join(d, "secrets", "wg.conf"), "[Interface]\nPrivateKey=x\n")
@@ -246,13 +246,13 @@ class TestSecretsForgetOnTheNode(NodeBase):
     def test_cleared_there(self):
         before = util.read_text(self.copy)
         with mock.patch.object(controlsync, "settings_api", self.node()):
-            rc, out, err = self.run_cli("secrets", "forget", self.copy, "gate", "vpn-server.wg_password")
+            rc, out, err = self.run_cli("secrets", "forget", self.copy, "gate", "dns.pihole_password")
             self.assertEqual(rc, 0, err)
             rc, out2, err = self.run_cli("secrets", "forget", self.copy, "defaults", "notify.mail.password")
             self.assertEqual(rc, 0, err)
-        self.assertEqual(self.sent, [{"host": "gate", "values": {}, "clear": ["master.vpn-server.wg_password"]},
+        self.assertEqual(self.sent, [{"host": "gate", "values": {}, "clear": ["master.dns.pihole_password"]},
                                      {"host": "", "values": {}, "clear": ["notify.mail.password"]}])
-        self.assertIn("gate vpn-server.wg_password: out of the secret store on the control node", out + err)
+        self.assertIn("gate dns.pihole_password: out of the secret store on the control node", out + err)
         self.assertEqual(self.steps, ["push", "settings", "pull", "push", "settings", "pull"])
         self.assertEqual(util.read_text(self.copy), before)            # (the pull brings what changed there)
 
@@ -263,8 +263,8 @@ class TestSecretsForgetOnTheNode(NodeBase):
         self.assertIn("papaya cloud.admin_password is not kept in the secret store", err)
 
     def test_wrong_ones_are_said_here_before_anything_is_sent(self):
-        for argv, why in ((("nobody", "vpn-server.wg_password"), "no such machine: nobody"),
-                          (("gate", "wg_password"), "a module's setting"),
+        for argv, why in ((("nobody", "dns.pihole_password"), "no such machine: nobody"),
+                          (("gate", "pihole_password"), "a module's setting"),
                           (("defaults", "notify.x.y"), "notify.mail.password or notify.ntfy.token")):
             rc, _out, err = self.run_cli("secrets", "forget", self.copy, *argv)
             self.assertEqual(rc, 1, argv)
@@ -281,12 +281,12 @@ class TestSecretsKeepOnTheNode(NodeBase):
 
         def keep(d, key=None):
             self.steps.append("keep")
-            return ["gate: vpn-server.wg_password"]
+            return ["gate: dns.pihole_password"]
         with mock.patch.object(controlsync, "secrets_keep_api", keep):
             rc, out, err = self.run_cli("secrets", "keep", copy)
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.steps, ["push", "keep", "pull"])
-        self.assertIn("gate: vpn-server.wg_password is in the secret store on the control node now", out + err)
+        self.assertIn("gate: dns.pihole_password is in the secret store on the control node now", out + err)
         self.assertEqual(util.read_text(copy), before)
 
     def test_the_api_call(self):

@@ -634,7 +634,7 @@ def device_rows(folder, names, info):
     import ipaddress
     import json
     import os
-    from . import util, wgeasy
+    from . import util, wgconf
     groups = (info or {}).get("groups") or {}
     two = masters_in_use(info)
     # the master a device connects to (its Endpoint) and that master's site
@@ -674,7 +674,7 @@ def device_rows(folder, names, info):
         row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
                "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
                "tunnel_choice": own.get(n),
-               "own_key": wgeasy.own_key(text)}         # its key made on the phone: nothing here to scan
+               "own_key": wgconf.own_key(text)}         # its key made on the phone: nothing here to scan
         if two:         # a phone's one config has both; a computer's agent has a config per master
             configs = {two[0]["name"]: text}
             for x in two[1:]:

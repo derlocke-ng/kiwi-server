@@ -100,8 +100,8 @@ def _one_end_per_key(host, module_files, where):
 
 
 def _mesh_address_from_wireguard(host, module_files, where):
-    """A node's vpn_ip is the Address of the WireGuard config wg-easy issued
-    for it: fill it in when it is empty, warn when the two disagree (the DNAT
+    """A node's vpn_ip is the Address of its WireGuard config:
+    fill it in when it is empty, warn when the two disagree (the DNAT
     rules and the fleet's DNS records would point at the wrong address). The
     mesh part's first config (config_a) is that same config: a node moved
     from vpn-client to mesh needs no vpn_ip of its own (lab, 8 Dec 2026)."""
@@ -269,15 +269,28 @@ def resolve_settings(role, host, modset=None):
                 # the jail and the rate limit watch the port sshd listens on
                 block["ssh_port"] = int((getattr(host, "admin", None) or {}).get("ssh_port") or 22)
             keys = {s.key for s in mod.settings} | {"container_ip"}
-            unknown = sorted(set(block) - keys)
+            unknown = set(block) - keys
+            if name == "vpn-server":
+                gone = unknown & {"wg_easy", "wg_password", "wg_hostname", "ui_traffic_stats"}
+                if gone:
+                    _warn(host, "wg-easy is gone. The VPN server is plain WireGuard.")
+                    unknown -= gone
             if unknown:
                 raise KiwiError("%s.%s: unknown setting(s): %s (known: %s)" % (
-                    where, name, ", ".join(unknown), ", ".join(sorted(keys))))
+                    where, name, ", ".join(sorted(unknown)), ", ".join(sorted(keys))))
             vals = _resolve_block(mod.settings, block, host, "%s.%s" % (where, name),
                                   module_files, name + "/")
             if block.get("container_ip"):
                 vals["container_ip"] = str(block["container_ip"])
             host.module_settings[name] = vals
+        if "vpn-server" in ordered:
+            server = host.module_settings["vpn-server"]
+            links = server.get("federation")
+            for name, link in (links.items() if isinstance(links, dict) else []):
+                share = link.get("share") if isinstance(link, dict) else None
+                for dest in share if isinstance(share, list) else []:
+                    if modmod._ipv4(dest):
+                        _warn(host, "For linked network %s, share opens %s on TCP port 443 only. Give a port to open another one." % (name, dest))
         if "sftp" in ordered:
             port = host.module_settings["sftp"]["sftp_port"]
             vpn = host.module_settings.get("mesh") or host.module_settings.get("vpn-client") or {}
@@ -289,6 +302,13 @@ def resolve_settings(role, host, modset=None):
         _no_daily_restart_on_own_master(host, raw, module_files)
         if no_vpn:
             _home_address_as_mesh(host, where)
+        if "tor" in ordered:       # a node's address may have come from its WireGuard file
+            rs = host.role_settings
+            address = (host.module_settings.get("vpn-server") or {}).get("server_ip", "")
+            _, port, taken = modmod._vpn_socks(host.module_settings, address, rs.get("mesh_subnet") or "10.8.0.0/16", role.node_type,
+                                               rs.get("at_home"), rs.get("vpn_ip") or address)
+            if taken:
+                _warn(host, "Tor's SOCKS port %s is in use by a page. SOCKS is off until tor.socks_bind names another port." % port)
         allowed = role_keys | {"modules"} | set(ordered)
         left = sorted(set(raw) - allowed)
         # A module that is off keeps its settings: switched on again it has them. (It was an error,

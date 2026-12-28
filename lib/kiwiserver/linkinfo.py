@@ -264,7 +264,7 @@ def next_ca(held_ca, was, ca, cross):
             and certs.public_key(cross) == certs.public_key(ca) and certs.subject(cross) == certs.subject(ca)):
         return None
     before, after = certs.ca_permitted(by), certs.ca_permitted(ca)
-    if before is not None and (after is None or not set(after) <= set(before)):
+    if before is not None and (not after or not set(after) <= set(before)):
         return None
     return ca, by
 

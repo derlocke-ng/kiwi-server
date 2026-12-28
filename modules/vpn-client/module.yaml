@@ -4,7 +4,7 @@ module:
   name: vpn-client
   title: VPN client (gluetun)
   summary: "Connects the machine to your VPN"
-  version: 1.2.1
+  version: 1.2.2
   description: "gluetun — the tunnel every node hangs off: to the master (custom WireGuard config) or to a commercial VPN (the master's exit)"
   category: core
 
@@ -42,7 +42,7 @@ validate:
   - when: "openvpn_config_present and not (vpn_type == 'openvpn' and vpn_provider == 'custom')"
     error: "openvpn_config is for vpn_provider custom with vpn_type openvpn"
   - when: "vpn_type == 'wireguard' and vpn_provider == 'custom' and not wireguard_config_present and not (wireguard_private_key and wireguard_addresses and wireguard_public_key and wireguard_endpoint_ip and vpn_endpoint_port)"
-    error: "provider custom needs wireguard_config (the client config the master's wg-easy issued — `kiwi-server enroll <host>` fetches it into secrets/<hostname>.conf, where it is picked up by itself), or for another provider's WireGuard: wireguard_private_key, wireguard_addresses, wireguard_public_key, wireguard_endpoint_ip and vpn_endpoint_port from its config"
+    error: "provider custom needs wireguard_config (`kiwi-server enroll <host>` fetches it into secrets/<hostname>.conf, where it is picked up by itself), or for another provider's WireGuard: wireguard_private_key, wireguard_addresses, wireguard_public_key, wireguard_endpoint_ip and vpn_endpoint_port from its config"
   - when: "vpn_type == 'wireguard' and vpn_provider != 'custom' and not wireguard_private_key"
     error: "provider {{ vpn_provider }} needs wireguard_private_key: the PrivateKey line of a WireGuard config from the provider's account page"
   - when: "vpn_type == 'wireguard' and vpn_provider in ['mullvad', 'surfshark', 'airvpn', 'windscribe', 'ivpn', 'fastestvpn'] and not wireguard_addresses"
@@ -50,7 +50,14 @@ validate:
   - when: "vpn_type == 'wireguard' and vpn_provider in ['airvpn', 'windscribe'] and not wireguard_preshared_key"
     error: "provider {{ vpn_provider }} needs wireguard_preshared_key: the PresharedKey line of the same WireGuard config"
 
+derived:
+  # Only where post-rules.txt forwards vpn_ports to the machine. A provider's tunnel and a master's exit have none.
+  # With the last port gone an apply can still have a rule to close if firewalld was down.
+  host_ports: "{{ 'yes' if mesh_via and 'mesh' not in modules and node_type != 'master' and vpn_provider == 'custom' and vpn_type == 'wireguard' else '' }}"
+
 templates:
+  ports_script: ../mesh/vpn-ports.sh.j2
+  ports_service: ../mesh/kn-vpn-ports.service.j2
   compose: docker-compose.yml.j2
   post_rules: post-rules.txt.j2
   master_switch: master-switch.sh.j2
@@ -61,6 +68,8 @@ templates:
   through_vpn_service: through-vpn.service.j2
 
 outputs:
+  ports_script: { path: "kiwi/vpn-ports.sh", mode: 0755, when: host_ports }
+  ports_service: { kind: host_unit, name: kn-vpn-ports.service, when: host_ports }
   post_rules: { path: "{{ container_prefix }}-vpn-client/post-rules.txt", mode: 0644 }
   wireguard_config: { path: "{{ container_prefix }}-vpn-client/wg0.conf", mode: 0600 }
   openvpn_config: { path: "{{ container_prefix }}-vpn-client/custom.ovpn", mode: 0600 }
@@ -98,7 +107,7 @@ settings:
   - key: wireguard_config
     type: file
     label: WireGuard config file
-    help: "For provider custom: the WireGuard config issued by the master's wg-easy — it holds the private key and endpoint. Embedded into the role script. Empty: secrets/<hostname>.conf when that exists, which is where `kiwi-server enroll <machine>` puts it."
+    help: "For provider custom, the WireGuard config with the private key and endpoint. Embedded into the role script. Empty: secrets/<hostname>.conf when that exists, which is where `kiwi-server enroll <machine>` puts it."
     placeholder: secrets/sh3.home.conf
     fallback_file: "secrets/{hostname}.conf"
   - key: openvpn_config
@@ -178,7 +187,7 @@ settings:
     type: list
     group: Advanced
     label: More ports on the VPN
-    help: "On a node: ports of the machine that the VPN reaches besides its web server, SSH and its apps' own, like 8080/tcp or 27015-27020/udp."
+    help: "On a node: ports of the machine that the VPN reaches besides its web server, SSH and its apps' own, like 8080/tcp or 27015-27020/udp. Where firewalld runs, these ports open there too, for the VPN's addresses."
     default: []
     pattern: '[0-9]{1,5}(-[0-9]{1,5})?/(tcp|udp)'
   - key: mesh_ssh

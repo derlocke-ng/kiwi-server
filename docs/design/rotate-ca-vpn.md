@@ -106,9 +106,9 @@ looks after takes it by itself:
    to it has the announcement, and every phone Kiwi carries with a tunnel to it has fetched it
    (`vpn_next` in `GET /api/devices/NAME`; a phone Kiwi has not fetched its config from for 30
    days no longer counts); at once when the master has no window. *Switch now* does it at once
-   and waits for nobody. The master's VPN server (wg-easy) takes the new key and starts again. Its standby
-   masters take the same key. The network data's copy of the master's VPN server and every
-   WireGuard config the network keeps name the new key. The machines' tunnels to it are gone
+   and waits for nobody. The master and its standby masters load the new key.
+   The network data and each WireGuard config for this master now have the new key.
+   The machines lose their tunnels to this master
    until they follow (step 3): about 3 to 4 minutes, which is why it waits for the window.
 3. **Follow.** A machine or desktop whose tunnel to that master stays silent for 150 seconds takes
    the other of the two keys and starts the tunnel again (the machine agent; on a desktop the

@@ -326,7 +326,7 @@ class TestKept(unittest.TestCase):
                      ":: b: applied", ":: a: applying itself, detached (this page may drop for a moment)",
                      ":: b: its 2 services answer, no container reports unhealthy", ":: b: its OS update waits for a reboot: rebooting it",
                      "warning: b is unreachable: skipped, nothing changed there (x)", ":: b is asleep: skipped, nothing changed there",
-                     "error: b is applied, and of its services these do not answer: wg.b.home. Stopped here. Not touched: a",
+                     "error: b is applied, and of its services these do not answer: control.b.home. Stopped here. Not touched: a",
                      '{"erase": "dora", "erased": []}'):
             self.assertTrue(jobsummary.counts(line), line)
         for line in ("noise", "b: Pulling image", ":: b: newer container images into use", "warning: b: its clock is 2 s off", ""):

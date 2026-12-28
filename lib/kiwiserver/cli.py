@@ -2240,7 +2240,7 @@ def cmd_remove(args):
             with util.dir_lock(ca):
                 for suffix in suffixes:
                     folder = os.path.join(ca, "hosts", h.hostname + suffix)
-                    if h.hostname + suffix not in used and os.path.isdir(folder):
+                    if h.hostname + suffix not in used and os.path.isdir(folder) and not os.path.islink(folder):
                         shutil.rmtree(folder)
             store.Store.for_fleet(fleet.path).sync()
     # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
@@ -2444,6 +2444,7 @@ def cmd_list(args):
                      "modules": list(h.modules), "disk": None if h.target == "armbian" else h.cfg.get("disk"),
                      # An old certificate may still be there after an app was removed. An apply would never renew it.
                      "ca_dir": str(tls.get("ca_dir") or "secrets/ca"),
+                     "host_tls": tls_needs_ca(h),
                      "onion_tls": bool("onion" in h.modules and onion.get("tls") and onion.get("services")),
                      "netboot_tls": "netboot" in h.modules and bool(tls.get("auto", True)) and "netboot/tls_fullchain" not in h.module_files,
                      "address": h.cfg["network"].get("address") if not h.cfg["network"].get("dhcp", True) else "dhcp",

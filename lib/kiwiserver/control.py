@@ -13697,7 +13697,7 @@ class Control:
             if (self.runbook_line(h, "certificate-due") or {}).get("do") == "tell":
                 continue
             ca = os.path.join(self.fleet_dir, os.path.expanduser(h.get("ca_dir") or "secrets/ca"))
-            for suffix, active in (("", True), (".onion-services", h.get("onion_tls", True)), (".netboot", h.get("netboot_tls", True))):
+            for suffix, active in (("", h.get("host_tls", True)), (".onion-services", h.get("onion_tls", True)), (".netboot", h.get("netboot_tls", True))):
                 if not active:
                     continue
                 folder = os.path.join(ca, "hosts", h["hostname"] + suffix)

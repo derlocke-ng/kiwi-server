@@ -117,7 +117,7 @@ class Renew(server.Base):
         state, problems = status(90 * 86400)[:2]
         self.assertEqual(state, "warn")
         self.assertIn("CA certificate", problems[0]["text"])
-        self.assertIn("kiwi-server rotate", problems[0]["text"])
+        self.assertNotIn("kiwi-server", problems[0]["text"])         # (it goes out by mail and to phones: no command in it)
         self.assertIn("Rotate keys", problems[0]["hint"])
         self.assertIn({"label": "Rotate keys", "do": "lost"}, problems[0]["actions"])
         self.assertEqual(status(-1)[0], "bad")

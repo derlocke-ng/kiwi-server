@@ -174,9 +174,9 @@ def chain(ca_dir):
     # Trust changes before the machines do. CROSS itself goes into place last at begin and goes away
     # last at finish or undo, so it alone cannot say which chain to write.
     trusted, cross = util.read_text(os.path.join(ca_dir, "kiwiCA.pem")), os.path.join(ca_dir, CROSS)
-    if len(certificates(trusted)) > 1:              # (or a CA of one's own with what signed it: no cross certificate then)
+    if len(certificates(trusted)) > 1:              # (or a CA of one's own with what signed it: its chain is not the cross certificate)
         for path in (cross, cross + ".new"):
-            if os.path.isfile(path):
+            if os.path.isfile(path) and public_key(util.read_text(path)) == public_key(first_cert(trusted)):
                 return util.read_text(path)
     return first_cert(trusted)
 
@@ -537,22 +537,24 @@ def begin_rotation(ca_dir, key_type=None, days=DAYS, name_constraints=()):
             raise KiwiError("a rotation of the CA is under way already: finish it, or undo it")
         kind, domains = ca_key_kind(key_type), constraint_domains(name_constraints)
         old_only, nxt_key, cross = (os.path.join(ca_dir, n) for n in (OLD_PEM, "kiwiCA.next.key", CROSS))
-        trusted = certificates(util.read_text(pem))
+        before = util.read_text(pem)
+        trusted = certificates(before)
         # Until both are trusted we can start over. After that keep the very CA another machine
         # may already trust, even if the cut came before its key took the old one's place.
-        if len(trusted) == 1:
-            if not _matches(key, trusted[0]):
+        cut = (len(trusted) > 1 and os.path.isfile(cross + ".new") and os.path.isfile(old_only)
+               and trusted[1:] == certificates(util.read_text(old_only)))
+        if cut and not _matches(nxt_key if os.path.isfile(nxt_key) else key, trusted[0]):
+            raise KiwiError("%s: restore the CA certificate and its private key from a network backup" % ca_dir)
+        if not cut:
+            if not _matches(key, before):
                 raise KiwiError("%s: kiwiCA.key is not the key of kiwiCA.pem: restore them as they were" % ca_dir)
-            util.write_text(old_only, trusted[0], 0o644)
+            util.write_text(old_only, before, 0o644)        # (a CA of one's own: with what signed it)
             util.write_bytes(os.path.join(ca_dir, OLD_KEY), util.read_bytes(key), 0o600)
             _new_key(nxt_key, kind)
             new = _openssl(_ca_argv(nxt_key, ca_subject(), days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else [])).stdout
             _sign_ca_key(key, old_only, new, nxt_key, domains, days, cross + ".tmp")
             util.settle(cross + ".tmp", cross + ".new")
-            util.write_text(pem, new + trusted[0], 0o644)
-        elif not (len(trusted) == 2 and os.path.isfile(cross + ".new") and os.path.isfile(old_only)
-                  and trusted[1] == util.read_text(old_only) and _matches(nxt_key if os.path.isfile(nxt_key) else key, trusted[0])):
-            raise KiwiError("%s: restore the CA certificate and its private key from a network backup" % ca_dir)
+            util.write_text(pem, new + before, 0o644)
         if os.path.isfile(nxt_key):
             util.settle(nxt_key, key)
         labels = reissue_all(ca_dir)
@@ -567,7 +569,7 @@ def _end_rotation(ca_dir):
             os.unlink(os.path.join(ca_dir, n))
     # OLD_PEM is the first file of begin, even before there is a cross certificate to undo.
     for n in ("kiwiCA.next.key.tmp", "kiwiCA.next.key", "kiwiCA.next.pem", CROSS + ".tmp", CROSS + ".new",
-              "kiwiCA.old.srl", OLD_KEY, OLD_PEM, CROSS):
+              "kiwiCA.old.srl", OLD_PEM, OLD_KEY, CROSS):
         path = os.path.join(ca_dir, n)
         if os.path.isfile(path):
             os.unlink(path)
@@ -578,7 +580,10 @@ def finish_rotation(ca_dir):
     with util.dir_lock(ca_dir):
         if not under_way(ca_dir):
             raise KiwiError("no rotation of the CA is under way")
-        pem = os.path.join(ca_dir, "kiwiCA.pem")
+        key, pem = os.path.join(ca_dir, "kiwiCA.key"), os.path.join(ca_dir, "kiwiCA.pem")
+        # (undo puts the old CA's key back first: the new one's is gone then, and its certificate must not stay alone)
+        if not (_matches(key, util.read_text(os.path.join(ca_dir, CROSS))) and _matches(key, util.read_text(pem))):
+            raise KiwiError("undoing the rotation of the CA was cut off: undo it again")
         util.write_text(pem, first_cert(util.read_text(pem)), 0o644)
         _rechain(ca_dir)
         _end_rotation(ca_dir)
@@ -596,6 +601,8 @@ def undo_rotation(ca_dir):
             if under_way(ca_dir) and not _matches(key, util.read_text(os.path.join(ca_dir, CROSS))) and _matches(key, util.read_text(pem)):
                 os.unlink(os.path.join(ca_dir, CROSS))
                 return []
+            if under_way(ca_dir):
+                raise KiwiError("finishing the rotation of the CA was cut off, and the old CA is gone: finish it again")
             raise KiwiError("no rotation of the CA is under way: nothing to undo")
         old = util.read_text(old_pem)
         if not _matches(key, old):

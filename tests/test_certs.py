@@ -8,7 +8,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-from kiwiserver import certs, util
+from kiwiserver import certs, util  # noqa: E402
+from kiwiserver.util import KiwiError
 
 
 class Cut(BaseException):
@@ -134,6 +135,64 @@ class Certificates(unittest.TestCase):
         new = certs.first_cert(util.read_text(self.pem))
         self.cuts(lambda: certs.finish_rotation(self.ca), self.state)
         self.assertEqual(util.read_text(self.pem), new)
+
+    def test_a_cut_undo_is_never_finished(self):
+        """The control node finishes a rotation by itself: after a cut undo that would leave the new CA without its key."""
+        self.begin()
+
+        def stopped():
+            if certs.loads(self.old, self.key):
+                before = util.read_text(self.pem)
+                with self.assertRaises(KiwiError):
+                    certs.finish_rotation(self.ca)
+                self.assertEqual(util.read_text(self.pem), before)
+        self.cuts(lambda: certs.undo_rotation(self.ca), lambda: self.state(old=True), stopped=stopped)
+
+    def test_a_cut_finish_is_undone_or_goes_on(self):
+        self.begin()
+        beside = os.path.join(self.tmp, "beside")
+
+        def stopped():
+            shutil.copytree(self.ca, beside)
+            try:
+                certs.undo_rotation(self.ca)
+            except KiwiError as e:
+                self.assertRegex(str(e), "finish it again|nothing to undo")
+            else:
+                self.state(old=True)
+            shutil.rmtree(self.ca)
+            shutil.move(beside, self.ca)
+
+        def finish():
+            if certs.under_way(self.ca):        # (cut after its last step: nothing is left to do)
+                certs.finish_rotation(self.ca)
+        self.cuts(finish, self.state, stopped=stopped)
+
+    def test_a_ca_of_ones_own_with_what_signed_it(self):
+        _, other = certs.ensure_ca(self.ca + "-above", key_type="ecdsa-p256")
+        own = self.old + util.read_text(other)
+        util.write_text(self.pem, own, 0o644)
+
+        def during():
+            trusted = certs.certificates(util.read_text(self.pem))
+            self.assertTrue(certs.under_way(self.ca))
+            self.assertEqual(trusted[1:], certs.certificates(own))
+            self.assertTrue(certs.loads(trusted[0], self.key))
+            self.assertTrue(certs.signed_by(certs.chain(self.ca), self.old))
+            self.pair(self.machine)
+
+        def undone():
+            self.assertFalse(certs.under_way(self.ca))
+            self.assertEqual(util.read_text(self.pem), own)
+            self.assertEqual(certs.chain(self.ca), self.old)
+            self.assertTrue(certs.loads(self.old, self.key))
+            self.pair(self.machine)
+        self.cuts(self.begin, during)
+        shutil.rmtree(os.path.join(self.tmp, "before"))
+        self.cuts(lambda: certs.undo_rotation(self.ca), undone)
+        self.begin()
+        certs.finish_rotation(self.ca)
+        self.state()
 
     def test_a_killed_copy_of_the_old_key(self):
         # A kill, unlike an exception in util._write, leaves the temporary file beside the next writer's.

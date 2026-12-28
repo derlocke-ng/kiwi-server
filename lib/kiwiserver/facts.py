@@ -1727,7 +1727,7 @@ def assess(f, quiet=(), now=None):
         when = "has expired" if left <= 0 else "expires in %s" % util.count(int(left / 86400), "day")
         if left <= CA_WARNED:
             problems.append(problem("bad" if left < CERTIFICATE_BAD else "warn",
-                                    "the network's CA certificate %s. Run kiwi-server rotate NETWORK ca" % when, "ca-certificate", when.capitalize()))
+                                    "the network's CA certificate %s" % when, "ca-certificate", when.capitalize()))
         else:
             notes.append(Note("the network's CA certificate %s" % when, "CA certificate", when.capitalize()))
     for c in f.get("certificates", []):

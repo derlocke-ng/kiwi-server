@@ -20296,6 +20296,28 @@ class TestControlSync(StoreBase):
             controlsync.pull(self.f, self.h, "t")
         self.assertEqual({n: util.read_bytes(os.path.join(os.path.dirname(self.f.path), n)) for n in here}, here)
 
+    def test_a_save_during_a_pull_stays_here(self):
+        from kiwiserver import merge
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        st = store.Store.for_fleet(self.f.path)
+        changed = util.read_bytes(self.f.path) + b"# changed on the control node\n"
+        util.write_bytes(os.path.join(self.node, "fleet.yaml.age"), store.encrypt_bytes(st.recipients, changed), 0o600)
+        read = merge.store_tree
+
+        def meanwhile(*a):
+            data = read(*a)
+            write(os.path.join(self.secrets, "here"), "added meanwhile")
+            st.sync()
+            return data
+        with mock.patch.object(merge, "store_tree", meanwhile), self.assertRaisesRegex(KiwiError, "changed"):
+            controlsync.pull(self.f, self.h, "t")
+        self.assertNotEqual(util.read_bytes(self.f.path), changed)
+        st.lock()
+        st.unlock(store.keyring_get(st.store_id()))
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "here")), "added meanwhile")
+
     def test_a_save_right_after_a_pull_goes_with_the_next_push(self):
         """The record of the sync is what was put in place: a save right after it goes with the next push (a review, 25 Dec 2026)."""
         self.init()
@@ -20357,6 +20379,7 @@ class TestControlSync(StoreBase):
         os.remove(os.path.join(os.path.dirname(self.f.path), merge.BASE))
         controlsync.push(self.f, self.h, "t")
         # the node changed the fleet file, and so did this copy, elsewhere in it: one copy of the two
+        store.Store.for_fleet(self.f.path).lock()                # (one runtime directory here: the node's turn again)
         n = controlmod.Control(fleet, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram4"))
         self.assertTrue(n.login(self.PW))
         with open(fleet, "a") as fh:

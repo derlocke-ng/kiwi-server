@@ -405,6 +405,41 @@ class TestRestoreSaysWhatIsNotBack(Base):
                 rc, ran, said = self.ran(*argv, lines=lines)
             self.assertEqual((rc, ran, asked), (0, others, [(["vault"], every)]), said)
 
+    def test_restore_all_finds_an_app_with_only_the_previous_machines_backups(self):
+        def marked(h, parts, tgt):
+            return {"vault": "quince.kiwi"} if "vault" in parts else {}
+        for own in ([], [("reverse-proxy", "2026-12-20T03:00:00Z")]):
+            with mock.patch.object(cli, "broke_off_from", marked), mock.patch.object(cli, "restore_from", return_value="") as restore:
+                rc, ran, said = self.ran(lines=[self.server("backup.lychee.kiwi", own)])
+            self.assertEqual(rc, 0, said)
+            self.assertEqual(ran, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"] if own else [])
+            self.assertEqual(restore.call_args.args[4].name, "quince")
+            self.assertEqual(restore.call_args.args[5], ["vault"])
+            self.assertTrue(restore.call_args.kwargs["every"])
+
+    def test_a_failed_source_does_not_stop_the_other_restores(self):
+        def take(fleet, roles, ms, h, src, parts, **kw):
+            if src.name == "lychee":
+                raise KiwiError("lychee did not answer")
+            return "back from %s" % src.name
+        moved = {"vault": "lychee.kiwi", "cloud": "quince.kiwi"}
+        with mock.patch.object(cli, "restorable", return_value={"vault", "cloud", "reverse-proxy"}), \
+                mock.patch.object(cli, "broke_off_from", return_value=moved), mock.patch.object(cli, "restore_from", take):
+            rc, ran, said = self.ran(lines=[self.server("backup.lychee.kiwi", [(m, "2026-12-20T03:00:00Z") for m in
+                                                                               ("vault", "cloud", "reverse-proxy")])])
+        self.assertIn("lychee did not answer", said)
+        self.assertIn("back from quince", said)
+        self.assertEqual((rc, ran), (1, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"]))
+
+    def test_the_time_of_a_move_goes_to_the_previous_machine(self):
+        at = "2026-12-19T06:00:00Z"
+        for flag in ("--before", "--time"):
+            with self.subTest(flag), mock.patch.object(cli, "broke_off_from", return_value={"vault": "quince.kiwi"}), \
+                    mock.patch.object(cli, "restore_from", return_value="") as restore:
+                rc, ran, said = self.ran("vault", flag, at, lines=[self.server("backup.lychee.kiwi", [("vault", "2026-12-20T03:00:00Z")])])
+                self.assertEqual((rc, ran), (0, []), said)
+                self.assertEqual((restore.call_args.args[4].name, restore.call_args.kwargs["at"]), ("quince", at))
+
 
 class TestStandbyOfTwo(unittest.TestCase):
     def test_one_standby_keeps_an_app_ready_for_one_machine(self):

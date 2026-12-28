@@ -3472,9 +3472,14 @@ class Control:
             return self._reload_held()
 
     def _reload_held(self):
-        lost = bool(self._unsaved)              # (the push wins; whoever was told "saving is tried again" hears it)
-        with contextlib.suppress(KiwiError, OSError):
-            lost = lost and self._changed_here()
+        # A push takes the place of the open files. As in _adopt_open, keep what never reached disk beside them,
+        # encrypted. A full disk here must leave the open files alone, so this is before even the close on a failed login.
+        with self.store.alone():
+            lost = self._changed_here()
+            if self.store.is_open() and not self.store.written():
+                util.warn("this controller cannot tell whether the secret store changed on disk. Nothing is saved over it. Check the network data after it opens again")
+            if lost:
+                self._keep_unsaved()
         try:
             self._open(self._identity)
             self._unsaved = ""
@@ -3488,6 +3493,23 @@ class Control:
             self.audit("control", "closed: the pushed secret store does not open with the old password")
             self._say_replaced(lost)
             return "locked"
+
+    def _keep_unsaved(self):
+        def keep(name, data):
+            blob = storemod.encrypt_bytes(self.store.recipients, data)
+            fd, path = tempfile.mkstemp(prefix=name + ".age.unsaved-", dir=self.dir)
+            os.close(fd)
+            util.write_bytes(path, blob, 0o600)
+            self.audit("control", "a controller sent network data. The changes here are kept in %s. Check them before making them again" % path)
+        for name, sha in self._saved.items():
+            path = self._fleet_file(name)
+            if os.path.isfile(path) and util.sha256_file(path) != sha:
+                keep(name, util.read_bytes(path))
+        if self.store.changed():
+            data = storemod.snapshot(self.store.link)
+            keep("secrets", data)
+            # Only these bytes can go with the old opening. A change meanwhile still stops the new one.
+            util.write_text(self.store._digest_file(), hashlib.sha256(data).hexdigest(), 0o600)
 
     def _say_replaced(self, lost):
         if lost:

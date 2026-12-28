@@ -240,7 +240,7 @@ def pull(fleet, host, tgt, force=False, identity=None, keep=None):
     got = _fetch(tgt, rdir)
     if changed_here or not force and (then and not knows or _older_list(st, got) or _written(fleet_dir, fleet_name, st)):      # both changed: push makes one copy of the two and sends it
         return push(fleet, host, tgt, identity=key, keep=keep)
-    n, put = _take(fleet_dir, fleet_name, st, got, key)
+    n, put = _take(fleet_dir, fleet_name, st, got, key, force=force)
     _set_stamp(fleet_dir, put, there)
     _save_base(fleet_dir, fleet_name, st)
     return n
@@ -1049,7 +1049,7 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     # only now is the key worth keeping
     if key_file:
         util.write_text(key_file, secret + "\n", 0o600)
-    elif not storemod.keyring_put(out["store"], secret):
+    elif not storemod.keyring_change(out["store"], held, secret):
         raise KiwiError("joined as %s, but no keyring took the controller key (secret-tool): remove %s on the "
                         "control page (Controllers) and join again with --identity FILE, on a disk that is encrypted"
                         % (got["name"], got["name"]))
@@ -1131,7 +1131,7 @@ def seal(fleet_dir, fleet_name, st):
         os.remove(os.path.join(fleet_dir, KEYS_NOTE))
 
 
-def _take(fleet_dir, fleet_name, st, got, key, way=STAMP):
+def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False):
     """What came from the node or the folder (`way`), opened with this computer's key and put in place."""
     tmp = util.tmp_name(os.path.join(fleet_dir, "control", ".pull.age"))
     os.makedirs(os.path.dirname(tmp), mode=0o700, exist_ok=True)
@@ -1148,19 +1148,23 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP):
         raise KiwiError("the network data that came is not whole (the fleet file or the secret store is missing): nothing was replaced")
     from . import merge
     merge.store_tree(got["secrets.age"], key)
-    was_open, had = st.is_open(), st.exists()
-    before = _tree(fleet_dir, fleet_name, key) if had and way == FOLDER_STAMP and remote_of(fleet_dir) else None
-    _unfinished(fleet_dir, way)
-    for name, content in list(plain.items()) + [(n, got[n]) for n in AS_IS if n in got]:
-        dest = _local(fleet_dir, fleet_name, name)
-        os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
-        util.write_bytes(dest, content, 0o644 if name == "secrets.recipients" else 0o600)
-    if was_open or not had:
-        # the open tree was the old store's (saved before, so nothing is lost), or this copy is
-        # new; a locked store stays locked: the sync runs in the background, people unlock
-        st.unlock(key)
-    if before is not None:
-        _brought(fleet_dir, way, _tree(fleet_dir, fleet_name, key), before)
+    with st.alone():
+        # A save while the files were opening belongs with the next sync. It must not disappear under this one.
+        if not force and _written(fleet_dir, fleet_name, st, way):
+            raise util.NamedError("changed-here", "the network data changed here while it was coming in. Sync again")
+        was_open, had = st.is_open(), st.exists()
+        before = _tree(fleet_dir, fleet_name, key) if had and way == FOLDER_STAMP and remote_of(fleet_dir) else None
+        _unfinished(fleet_dir, way)
+        for name, content in list(plain.items()) + [(n, got[n]) for n in AS_IS if n in got]:
+            dest = _local(fleet_dir, fleet_name, name)
+            os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+            util.write_bytes(dest, content, 0o644 if name == "secrets.recipients" else 0o600)
+        if was_open or not had:
+            # the open tree was the old store's (saved before, so nothing is lost), or this copy is
+            # new; a locked store stays locked: the sync runs in the background, people unlock
+            st.unlock(key)
+        if before is not None:
+            _brought(fleet_dir, way, _tree(fleet_dir, fleet_name, key), before)
     return len(plain) + len([n for n in AS_IS if n in got]), _digest_of(fleet_dir, fleet_name, dict(plain, **{n: got[n] for n in AS_IS if n in got}))
 
 
@@ -1605,15 +1609,19 @@ def move_api(fleet_dir, fleet_name, password, recovery, key_password=None):
     kept = storemod.wrap(secret, key_password) if storemod.is_wrapped(held) else secret
     api, _key = api_for(fleet_dir, old)
     move_id = secrets.token_hex(16)
-    if not (storemod.keyring_put(sid + storemod.BEFORE, held) and storemod.keyring_get(sid + storemod.BEFORE) == held):
-        storemod.keyring_clear(sid + storemod.BEFORE)
-        raise KiwiError("the keyring did not keep the controller key (secret-tool): nothing changed")
-    util.write_text(os.path.join(fleet_dir, MOVE_PENDING), json.dumps(
-        {"what": "a rekey to hybrid keys asked of the control node; its end is not known here yet", "id": move_id,
-         "key": public, "time": int(time.time())}) + "\n", 0o600)
-    if not (storemod.keyring_put(sid, kept) and storemod.keyring_get(sid) == kept):
-        _not_moved(fleet_dir, sid)
-        raise KiwiError("no keyring took the new controller key (secret-tool): nothing changed")
+    with storemod.keyring_lock():       # another copy may be moving too: neither its old key nor its new one may be replaced
+        if storemod.keyring_read(sid) != (held, True) or storemod.keyring_read(sid + storemod.BEFORE) != (None, True):
+            raise KiwiError("the keyring changed or did not answer. Check this controller's keys and try again")
+        if not (storemod.keyring_put(sid + storemod.BEFORE, held) and storemod.keyring_get(sid + storemod.BEFORE) == held):
+            if storemod.keyring_read(sid + storemod.BEFORE) == (held, True):
+                storemod.keyring_clear(sid + storemod.BEFORE)
+            raise KiwiError("the keyring did not keep the controller key (secret-tool): nothing changed")
+        util.write_text(os.path.join(fleet_dir, MOVE_PENDING), json.dumps(
+            {"what": "a rekey to hybrid keys asked of the control node; its end is not known here yet", "id": move_id,
+             "key": public, "time": int(time.time())}) + "\n", 0o600)
+        if not (storemod.keyring_put(sid, kept) and storemod.keyring_get(sid) == kept):
+            _not_moved(fleet_dir, sid)
+            raise KiwiError("no keyring took the new controller key (secret-tool): nothing changed")
     body = {"id": move_id, "password": password or "", "key": public, "recovery": storemod.public_of(recovery),
             "copy_key": storemod.copy_key_from(recovery)}
     try:
@@ -1762,7 +1770,7 @@ def _not_moved(fleet_dir, sid):
     if before is None and now is not None and storemod.held_pq(now):
         raise util.NamedError("move-undo-key", "the control node did not rekey the secret store, and this controller's controller key of "
                               "before is not in its keyring any more: join as controller again with a controller invite")
-    if before is not None and now != before and not (storemod.keyring_put(sid, before) and storemod.keyring_get(sid) == before):
+    if before is not None and now != before and not (storemod.keyring_change(sid, now, before) and storemod.keyring_get(sid) == before):
         raise util.NamedError("move-undo-key", "the control node did not rekey the secret store, but this controller's controller key of "
                               "before could not be put back in the keyring (secret-tool): both controller keys are kept, and the "
                               "next sync tries again")
@@ -2311,7 +2319,7 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     got = {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE}
     if changed_here or not force and (_older_list(st, got) or _written(fleet_dir, fleet_name, st)):      # both changed: push_api makes one copy of the two and sends it
         return _push_api(fleet_dir, fleet_name, key=key, keep=keep, api=api)
-    n, put = _take(fleet_dir, fleet_name, st, got, key)
+    n, put = _take(fleet_dir, fleet_name, st, got, key, force=force)
     _set_stamp(fleet_dir, put, out["revision"])
     _save_base(fleet_dir, fleet_name, st, key)
     return n, api
@@ -2421,23 +2429,23 @@ def _signing_keys(fleet_dir, st, key, first=False):
     """_keys_in this controller's store; a closed one is opened in memory with `key`. `first`: to save with them, so one is made
     when there is none, or when somebody left the list of keys since the newest."""
     from . import merge
-    if st.is_open():
-        with st.alone():
+    with st.alone():
+        if st.is_open():
             if first:
                 st._folder_keys(st._tree(), util.read_text(st.recipients), first)
             tree = merge.read_tree(st._tree())
-        st.sync()
-        return _keys_in({"secrets/" + n: d for n, d in tree.items()})
-    key = key or storemod.keyring_key(st.store_id())
-    if not key:
-        raise util.NamedError("store-locked", "the secret store is closed, and this controller's key is not in the keyring: %s" % util.do(
-            "Open it first", "kiwi-server secrets open first"))
-    tree = merge.store_tree(util.read_bytes(st.file), key)
-    new = first and storemod.folder_keys(tree.get(merge.FOLDER_KEYS), util.read_text(st.recipients), first)
-    if new:
-        tree[merge.FOLDER_KEYS] = new
-        merge.put_tree(fleet_dir, "", (), tree, st=st)
-    return _keys_in(tree)
+            st.sync()
+            return _keys_in({"secrets/" + n: d for n, d in tree.items()})
+        key = key or storemod.keyring_key(st.store_id())
+        if not key:
+            raise util.NamedError("store-locked", "the secret store is closed, and this controller's key is not in the keyring: %s" % util.do(
+                "Open it first", "kiwi-server secrets open first"))
+        tree = merge.store_tree(util.read_bytes(st.file), key)
+        new = first and storemod.folder_keys(tree.get(merge.FOLDER_KEYS), util.read_text(st.recipients), first)
+        if new:
+            tree[merge.FOLDER_KEYS] = new
+            merge.put_tree(fleet_dir, "", (), tree, st=st)
+        return _keys_in(tree)
 
 
 def _before(manifest):
@@ -2633,7 +2641,7 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
         if not had:
             _first(fleet_dir, folder, manifest, came, key, force)
         _note_came(fleet_dir, st, merge.came(mine, came, _came(fleet_dir, key, mine)))
-        n, put = _take(fleet_dir, fleet_name, st, got, key, FOLDER_STAMP)
+        n, put = _take(fleet_dir, fleet_name, st, got, key, FOLDER_STAMP, force)
     except util.NamedError:
         raise
     except KiwiError:
@@ -2686,7 +2694,7 @@ def request_join(fleet_dir, folder, name, key_file=None):
     secret, public = storemod.keygen(st.pq())
     if key_file:
         util.write_text(key_file, secret + "\n", 0o600)
-    elif not storemod.keyring_put(st.store_id(), secret):
+    elif not storemod.keyring_change(st.store_id(), held, secret):
         raise KiwiError("no keyring took the controller key (secret-tool): name a file for it with --identity FILE, "
                         "on a disk that is encrypted")
     _ask(folder, name, public)

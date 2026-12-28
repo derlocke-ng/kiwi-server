@@ -494,13 +494,26 @@ def extract(data, target):
                 raise KiwiError("the secret store holds something that is not a file: %s" % m.name)
 
 
+def keyring_lock():
+    # secret-tool has no "store if still empty". The same keyring serves all the copies of a network in this session,
+    # also while their stores are closed: the lock cannot be in any of their folders.
+    return util.dir_lock(util.ram_dir(), None)
+
+
+def keyring_change(store_id, held, secret):
+    """Put the controller key only if the keyring still holds what this change started from."""
+    with keyring_lock():
+        return keyring_read(store_id) == (held, True) and keyring_put(store_id, secret)
+
+
 def keyring_put(store_id, secret):
     tool = shutil.which("secret-tool")
     if not tool:
         return False
     try:
-        r = subprocess.run([tool, "store", "--label=kiwi-server secret store %s" % store_id, *_KEYRING, store_id],
-                           input=secret, text=True, capture_output=True, timeout=60)
+        with keyring_lock():
+            r = subprocess.run([tool, "store", "--label=kiwi-server secret store %s" % store_id, *_KEYRING, store_id],
+                               input=secret, text=True, capture_output=True, timeout=60)
     except (subprocess.TimeoutExpired, OSError):
         return False
     return r.returncode == 0
@@ -548,7 +561,8 @@ def keyring_clear(store_id):
     if not tool:
         return False
     try:
-        r = subprocess.run([tool, "clear", *_KEYRING, store_id], capture_output=True, timeout=60)
+        with keyring_lock():
+            r = subprocess.run([tool, "clear", *_KEYRING, store_id], capture_output=True, timeout=60)
     except (subprocess.TimeoutExpired, OSError):
         return False
     return r.returncode == 0
@@ -647,8 +661,9 @@ def folder_keys_of_both(here, there):
 class Store:
     made, left = None, ()       # of init: (recovery key, keyring took its key) once the store exists; what a failed one left
 
-    def __init__(self, fleet_dir):
+    def __init__(self, fleet_dir, ram=None):
         self.dir = os.path.abspath(fleet_dir)
+        self.ram = ram
         self.file = os.path.join(self.dir, FILE)
         self.recipients = os.path.join(self.dir, RECIPIENTS)
         self.link = os.path.join(self.dir, "secrets")
@@ -694,14 +709,15 @@ class Store:
     def one_key_each(self, **keep):
         """One key for each name, the rest out: the first one, or `keep`'s for its name where that is there. The names that
         had another. A network backup can hold a list with a name twice; the store is open."""
-        ways, out = self.ways(), {}
-        for n, k in ways:
-            if n not in out or k == keep.get(n):
-                out[n] = k
-        if len(out) == len(ways):
-            return []
-        self._set_ways(list(out.items()), self.store_id())
-        return sorted({n for n, k in ways if out[n] != k})
+        with self.alone():
+            ways, out = self.ways(), {}
+            for n, k in ways:
+                if n not in out or k == keep.get(n):
+                    out[n] = k
+            if len(out) == len(ways):
+                return []
+            self._set_ways(list(out.items()), self.store_id())
+            return sorted({n for n, k in ways if out[n] != k})
 
     def pq(self):
         """Whether its keys are post-quantum. One kind per store: a key added is made of its kind."""
@@ -710,10 +726,13 @@ class Store:
         except OSError:
             return False
 
+    @contextlib.contextmanager
     def alone(self):
-        """The open store for one process: its list of keys and its file change together, and no other command that ends in this
-        moment (sync) finishes the change in between. A closed one has no other writer."""
-        return util.dir_lock(self.runtime()) if self.is_open() else contextlib.nullcontext()
+        """A push over SSH takes .push.lock too. It stays beside the store through a close and another opening, and a
+        private copy can save even while the store is closed. Take it before looking for the open folder."""
+        with util.dir_lock(self.dir, ".push.lock"):
+            with util.dir_lock(self.runtime()) if self.is_open() else contextlib.nullcontext():
+                yield
 
     @contextlib.contextmanager
     def settled(self):
@@ -736,24 +755,21 @@ class Store:
     def _set_ways_alone(self, ways, store_id):
         """Who can open the store, written, and the store encrypted for them. When age refuses them, the
         list is as it was before: a list the store is not encrypted for locked the next save out too."""
-        try:
-            before = util.read_text(self.recipients)
-        except OSError:
-            before = None
+        if not self.is_open():
+            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first", page=util.STORE_CLOSED)
+        self._unchanged_on_disk()       # (before even the list: a rollback could put an older list over another controller's)
+        before = util.read_text(self.recipients)
         util.write_text(self.changing, "", 0o600)
-        self._write_ways(ways, store_id)
+        listed = self._write_ways(ways, store_id)
         try:
             self._reencrypt()
             self._changed()
         except (KiwiError, OSError) as e:       # (OSError: a full disk)
-            if before is not None:
-                tmp = util.tmp_name(self.recipients)
-                with open(tmp, "w") as f:
-                    f.write(before)
-                os.chmod(tmp, 0o644)
-                util.settle(tmp, self.recipients)
-                if isinstance(e, KiwiError):        # (else the store may be written already: the note stays, and it follows the list)
-                    self._changed()
+            if util.read_text(self.recipients) != listed:
+                raise                   # another writer's list: never put ours back over it
+            util.write_text(self.recipients, before)
+            if isinstance(e, KiwiError):        # (else the store may be written already: the note stays, and it follows the list)
+                self._changed()
             if "incompatible recipients" in str(e):
                 raise KiwiError("this secret store's keys and the new one are of two kinds (hybrid and classic), and age "
                                 "does not encrypt for both at once: nothing was changed")
@@ -799,6 +815,7 @@ class Store:
             f.write(text)
         os.chmod(tmp, 0o644)
         util.settle(tmp, self.recipients)
+        return text
 
     def _reencrypt(self):
         """For the keys now listed: from the open tree, after making sure nobody saved over it."""
@@ -822,8 +839,6 @@ class Store:
             else:
                 util.write_bytes(signs, had, 0o600)
             raise
-        with open(self._digest_file(), "w") as f:
-            f.write(hashlib.sha256(data).hexdigest())
 
     @staticmethod
     def _folder_keys(tree, text, first=False):
@@ -837,14 +852,15 @@ class Store:
         """A key for this computer, kept in its keyring; the public half goes to a computer that
         can open the store already (`add`). Refuses when this computer has a key for it; one of the
         other kind is from before the store moved to combined keys, opens nothing new and is replaced."""
-        held = keyring_held(self.store_id())     # (one that did not answer: no new key over what it may hold)
+        sid = self.store_id()
+        held = keyring_held(sid)     # (one that did not answer: no new key over what it may hold)
         if held and held_pq(held) == self.pq():
             raise util.Worded("this controller's keyring already holds a controller key for this secret store: it can open it, or joined before "
                               "and waits for `kiwi-server secrets add` on another controller",
                               "this controller's keyring already holds a controller key for this secret store: it can open it, or "
                               "joined before and waits for another controller to let it in")
         secret, public = keygen(self.pq())
-        if not keyring_put(self.store_id(), secret):
+        if not keyring_change(sid, held, secret):
             raise KiwiError("no keyring took the controller key (secret-tool): a controller without one opens the secret store with its recovery key")
         return public
 
@@ -854,18 +870,19 @@ class Store:
         if not is_public(public):
             raise util.Worded("%r is not an age public key (age1…, as `kiwi-server secrets join` prints it)" % str(public)[:30],
                               "%r is not an age public key (age1…)" % str(public)[:30])
-        other = kind_error(public, self.pq())
-        if other:
-            raise KindError(other)
-        if name == EMERGENCY:           # (its parts are on paper: new parts replace it, take_emergency)
-            raise KiwiError("emergency is the name of the secret store's emergency key: take another name, e.g. laptop")
-        ways = self.ways()
-        if any(n == name for n, _k in ways):
-            raise KiwiError("%s can open the secret store already" % name)
-        if any(k == public for _n, k in ways):
-            raise KiwiError("that controller key opens the secret store already, as %s" % next(n for n, k in ways if k == public))
-        sid = self.store_id()
-        self._set_ways(ways + [(name, public)], sid)
+        with self.alone():
+            other = kind_error(public, self.pq())
+            if other:
+                raise KindError(other)
+            if name == EMERGENCY:           # (its parts are on paper: new parts replace it, take_emergency)
+                raise KiwiError("emergency is the name of the secret store's emergency key: take another name, e.g. laptop")
+            ways = self.ways()
+            if any(n == name for n, _k in ways):
+                raise KiwiError("%s can open the secret store already" % name)
+            if any(k == public for _n, k in ways):
+                raise KiwiError("that controller key opens the secret store already, as %s" % next(n for n, k in ways if k == public))
+            sid = self.store_id()
+            self._set_ways(ways + [(name, public)], sid)
 
     def new_recovery(self, keep=None, secret=None):
         """A new recovery key in place of the old one (lost, or seen by someone): the store is
@@ -1035,7 +1052,7 @@ class Store:
         return gone
 
     def move_pq(self, stay, recovery=None, copy_key=None, also=None, writes=None, keyring=None, keyfile=None,
-                keep_before=False):
+                keep_before=False, held=None):
         """This classic store encrypted anew for combined keys only (ML-KEM-768 with X25519).
         `stay`: {way: its new combined key, secret or public}: the ways that go on opening it (this
         computer, the network password); every other way but the recovery key is dropped.
@@ -1044,7 +1061,7 @@ class Store:
         `also`: {path: plain bytes} of files beside it encrypted for the store's keys (a control node's
         fleet files, the last sync's base), encrypted anew for the new keys. `writes`: {path: bytes}
         written in the same step (the control node's new salt). `keyring`: this computer's new key as
-        its keyring keeps it; `keyfile`: (path, new key, old key) for a computer whose key is in a file
+        its keyring keeps it, `held` the one read before making it; `keyfile`: (path, new key, old key) for a computer whose key is in a file
         instead: the new key is added to it, the old key's line and everything else stays (the file may
         serve more than this store), written through a link to the file it names. `keep_before`: the key of before stays (beside the new one in the keyring, or
         as <file>.before-move) until drop_before, after the synced copy took the move.
@@ -1113,12 +1130,15 @@ class Store:
             keyfile = (os.path.realpath(kpath), text)
         kept = [(n, new[n]) for n, _k in ways if n in new] + [("recovery", rec_public)]
         dropped = [n for n in names if n not in new and n not in ("recovery", EMERGENCY)]     # (new parts make a hybrid emergency key)
-        ram = self.runtime()
         _MOVING.add(self.dir)
         try:
-            with util.dir_lock(os.path.join(self.dir, "control")), util.dir_lock(ram):
+            with util.dir_lock(os.path.join(self.dir, "control")), self.alone(), keyring_lock() if keyring is not None else contextlib.nullcontext():
                 if not self.is_open():          # locked meanwhile: by hand, unused for a while, the screen
                     raise util.NamedError("store-locked", "the secret store was closed meanwhile: open it, then try again")
+                if keyring is not None:
+                    sid = self.store_id()
+                    if (held is not None and keyring_read(sid) != (held, True)) or keyring_read(sid + BEFORE) != (None, True):
+                        raise KiwiError("the keyring changed or did not answer. Check this controller's keys and try again")
                 old = self._move(kept, copy_key, check, also or {}, writes or {}, keyring, keyfile, keep_before)
         finally:
             _MOVING.discard(self.dir)
@@ -1181,7 +1201,7 @@ class Store:
             j["phase"] = "staged"
             self._write_journal(j)
             if keyring is not None:             # the key of before stays beside the new one until the end
-                before = keyring_get(sid)
+                before = keyring_held(sid)
                 if before is not None and not (keyring_put(sid + BEFORE, before) and keyring_get(sid + BEFORE) == before):
                     raise KiwiError("the keyring did not keep this controller's key of before (secret-tool): nothing changed")
                 if not (keyring_put(sid, keyring) and keyring_get(sid) == keyring):
@@ -1252,7 +1272,8 @@ class Store:
             sid = j.get("store") or self.store_id()
             before = keyring_get(sid + BEFORE)
             # put back, and read back, before its copy goes: else both stay, and the next open tries again
-            if before is not None and keyring_get(sid) != before and not (keyring_put(sid, before) and keyring_get(sid) == before):
+            now = keyring_get(sid)
+            if before is not None and now != before and not (keyring_change(sid, now, before) and keyring_get(sid) == before):
                 raise util.NamedError("move-undo-key", "the rekey to hybrid keys is undone, but this controller's key of "
                                       "before could not be put back in the keyring (secret-tool): both keys are kept, and "
                                       "it is put back the next time the secret store opens with the keyring there")
@@ -1471,17 +1492,19 @@ class Store:
 
     def replace(self, name, public):
         """Another key for one of its names (or its first), in one step."""
-        self._set_ways([(n, k) for n, k in self.ways() if n != name] + [(name, public)], self.store_id())
+        with self.alone():
+            self._set_ways([(n, k) for n, k in self.ways() if n != name] + [(name, public)], self.store_id())
 
     def remove(self, name):
-        ways = self.ways()
-        keep = [(n, k) for n, k in ways if n != name]
-        if len(keep) == len(ways):
-            raise KiwiError("nothing called %s opens the secret store (%s)" % (name, ", ".join(n for n, _k in ways)))
-        if not keep:
-            raise KiwiError("%s is the last key that opens the secret store" % name)
-        sid = self.store_id()        # kept in the file, so the other computers' keyrings still find it
-        self._set_ways(keep, sid)
+        with self.alone():
+            ways = self.ways()
+            keep = [(n, k) for n, k in ways if n != name]
+            if len(keep) == len(ways):
+                raise KiwiError("nothing called %s opens the secret store (%s)" % (name, ", ".join(n for n, _k in ways)))
+            if not keep:
+                raise KiwiError("%s is the last key that opens the secret store" % name)
+            sid = self.store_id()        # kept in the file, so the other computers' keyrings still find it
+            self._set_ways(keep, sid)
 
     def set_ways(self, ways):
         """The keys that open the store, as a whole: encrypted anew for them once, whatever joins and leaves."""
@@ -1497,8 +1520,7 @@ class Store:
     def _remember_file(self, digest):
         """The sha256 of secrets.age as this controller opened or wrote it: the bytes it decrypted or wrote, never the file read
         again after the moment (another controller's save in between would be taken for this one's)."""
-        with open(self._file_digest_path(), "w") as f:
-            f.write(digest)
+        util.write_text(self._file_digest_path(), digest, 0o600)
 
     def written(self):
         """The sha256 of secrets.age as this controller last opened or wrote it; None while the store is closed, or not known."""
@@ -1507,21 +1529,15 @@ class Store:
         try:
             with open(self._file_digest_path()) as f:
                 return f.read().strip() or None
-        except OSError:
+        except (OSError, UnicodeError):
             return None
 
     def _unchanged_on_disk(self):
-        try:
-            with open(self._file_digest_path()) as f:
-                opened = f.read().strip()
-        except OSError:
-            return          # opened by an older release: nothing to compare with
-        with open(self.file, "rb") as f:
-            now = hashlib.sha256(f.read()).hexdigest()
-        if now != opened:
-            raise KiwiError("%s changed on disk since this controller opened it (another controller saved it): "
-                            "nothing is saved over it. Close it, take the other controller's network data, open it again; what changed here "
-                            "is still in %s until then" % (self.file, self._tree()))
+        opened = self.written()
+        if not opened or util.sha256_file(self.file) != opened:
+            raise KiwiError("%s changed on disk since this controller opened it, or this controller cannot tell. Nothing is saved over it. "
+                            "Copy your changes from %s to an encrypted disk. Undo them here, close the secret store, take the latest network data and open it again"
+                            % (self.file, self._tree()))
 
     def runtime(self):
         """The open store's folder in RAM: where its link points while it is open, also from a process
@@ -1534,7 +1550,7 @@ class Store:
         # KIWI_STORE_RAM: the control node's folder in the machine's memory (/dev/shm/…, bound into its container), so
         # that its open store outlives a restart of the container (an update), and goes only with the machine's reboot
         # (the owner, 12 Dec 2026: "can it do anything while locked?")
-        base = os.environ.get("KIWI_STORE_RAM") or util.ram_dir()
+        base = self.ram or os.environ.get("KIWI_STORE_RAM") or util.ram_dir()
         return os.path.join(base, "kiwi-server-%s" % self.store_id())
 
     def _linked_runtime(self):
@@ -1547,7 +1563,7 @@ class Store:
         if os.path.basename(target) != "secrets" or not os.path.isdir(d):
             return None
         try:
-            mine = os.path.basename(d) == "kiwi-server-%s" % self.store_id()
+            mine = os.path.basename(d) == os.path.basename(self._home_runtime())
         except OSError:
             return None
         return d if mine else None
@@ -1575,14 +1591,22 @@ class Store:
     def locked(self):
         return self.exists() and not self.is_open()
 
-    def _encrypt(self, data):
+    def _encrypt(self, data, new=None, private=None):
         blob = encrypt_bytes(self.recipients, data, " the secret store")
         tmp = util.tmp_name(self.file)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(blob)
-            util.settle(tmp, self.file)
+            if new is not None:
+                util.settle(tmp, self.file, new=new)
+            else:
+                # The other Kiwi writers wait on the lock. A file copied here by hand during encryption can still be caught.
+                if private is None:
+                    self._unchanged_on_disk()
+                elif util.sha256_file(self.file) != private:
+                    raise KiwiError("%s changed on disk meanwhile: this run's changes are not saved" % self.file)
+                util.settle(tmp, self.file)
         except BaseException:           # on a full disk the half-written file would hold the last room: what comes next must fit
             with contextlib.suppress(OSError):
                 os.remove(tmp)
@@ -1594,9 +1618,17 @@ class Store:
         not move it (save_private): the open tree does not hold what that one wrote, and its next save is refused."""
         digest = self._encrypt(data)
         if os.path.isdir(self.runtime()):
-            self._remember_file(digest)
+            # The tree reached disk. Even if writing the note below fails it can close, but cannot save again before reopening.
+            try:
+                with open(self._digest_file(), "w") as f:
+                    f.write(hashlib.sha256(data).hexdigest())
+                self._remember_file(digest)
+            except OSError as e:        # a failure here must not put back the old list of keys over a store encrypted for the new one
+                util.warn("the secret store was saved, but this controller could not note the save (%s). Close it and open it again before making changes" % e)
 
-    def _decrypt(self, identity):
+    def _decrypt(self, identity, blob=None):
+        if blob is not None:
+            return _decrypt_blob(identity, blob)
         r = _decrypt(identity, self.file)
         if r.returncode != 0:
             raise KiwiError("that key does not open this secret store")
@@ -1606,9 +1638,9 @@ class Store:
         """The store decrypted into a directory of its own for one process: the shared link, and
         a session that opens or locks the store meanwhile, are not touched. Returns a handle for
         save_private."""
-        with open(self.file, "rb") as f:        # before it is decrypted: one saved in between is newer than the copy
-            on_disk = hashlib.sha256(f.read()).hexdigest()
-        data = self._decrypt(identity)
+        blob = util.read_bytes(self.file)
+        on_disk = hashlib.sha256(blob).hexdigest()
+        data = self._decrypt(identity, blob)
         base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
         d = tempfile.mkdtemp(prefix="kiwi-private-", dir=base)
         try:
@@ -1627,32 +1659,38 @@ class Store:
             if hashlib.sha256(data).hexdigest() == copy["digest"]:
                 return False
             with self.alone():          # (a session that opened it meanwhile writes under this lock too)
-                with open(self.file, "rb") as f:
-                    if hashlib.sha256(f.read()).hexdigest() != copy["file"]:
-                        raise KiwiError("%s changed on disk meanwhile: this run's changes are not saved" % self.file)
-                self._encrypt(data)
+                if util.sha256_file(self.file) != copy["file"]:
+                    raise KiwiError("%s changed on disk meanwhile: this run's changes are not saved" % self.file)
+                self._encrypt(data, private=copy["file"])
             return True
         finally:
             shutil.rmtree(copy["dir"], ignore_errors=True)
 
     def _open(self, data):
-        # opened here, in this environment's RAM; an older opening elsewhere goes, so that no second
-        # plaintext copy stays behind when the link moves
+        # unlock saved the open tree before it read the file. A folder that belongs to another copy of this network stays.
         old = self._linked_runtime()
-        if old and old != self._home_runtime():
-            self.sync()                 # what changed there is saved first
-            shutil.rmtree(old, ignore_errors=True)
-        shutil.rmtree(self._home_runtime(), ignore_errors=True)
-        os.makedirs(self._home_runtime(), mode=0o700)
+        home = self._home_runtime()
+        if self.is_open() and self.changed():
+            raise KiwiError("the open secret store changed while it was being opened again. Try again")
+        if old == home:
+            shutil.rmtree(old)
         try:
-            extract(data, os.path.join(self._home_runtime(), "secrets"))
-            with open(os.path.join(self._home_runtime(), "digest"), "w") as f:
-                f.write(hashlib.sha256(snapshot(os.path.join(self._home_runtime(), "secrets"))).hexdigest())
-            with open(os.path.join(self._home_runtime(), "fleet-dir"), "w") as f:    # whose it is: lock_all saves it first
+            os.makedirs(home, mode=0o700)
+        except FileExistsError:
+            raise KiwiError("%s is in use. Close the other copy of the secret store first" % home) from None
+        try:
+            tree = os.path.join(home, "secrets")
+            extract(data, tree)
+            with open(os.path.join(home, "digest"), "w") as f:
+                f.write(hashlib.sha256(snapshot(tree)).hexdigest())
+            with open(os.path.join(home, "fleet-dir"), "w") as f:    # whose it is: lock_all saves it first
                 f.write(self.dir)
         except BaseException:           # (a full RAM, say: no half of the secrets stays there)
-            shutil.rmtree(self._home_runtime(), ignore_errors=True)
+            shutil.rmtree(home, ignore_errors=True)
             raise
+        if old and old != home:
+            shutil.rmtree(old, ignore_errors=True)
+        return home
 
     def init(self, combined=False, more=None):
         """secrets/ into the store. Returns (recovery key, whether the keyring took the desktop key).
@@ -1672,7 +1710,7 @@ class Store:
         # `left` says what could not be. From the link on the store exists: `made` has its recovery key, and nothing is
         # taken back whatever fails.
         self.made, self.left = None, []
-        run, begun, aside = util.Made(), {}, self.link + ".replaced"
+        run, begun, aside = util.Made(), {"sums": {}}, self.link + ".replaced"
         text = ("# who can open secrets.age: one public key per way of opening it\n"
                 "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
         try:
@@ -1680,22 +1718,35 @@ class Store:
             run.created(self.recipients)
             with os.fdopen(fd, "w") as f:
                 f.write(text)
+            begun["sums"][self.recipients] = hashlib.sha256(text.encode()).hexdigest()
             with run.file(os.path.join(self.link, COPY_KEY)), run.file(os.path.join(self.link, COPY_KEY_FOR)):
                 self._write_copy_keys(self.link, copy_key_from(recovery[0]), recovery[1])   # the copies' signature, checked with the recovery key
-            data = with_files(snapshot(self.link), more) if more else snapshot(self.link)
-            with run.file(self.file, new=True):
-                written = self._encrypt(data)       # (the sum of what it wrote: what this controller saw last)
+            plain = snapshot(self.link)
+            data = with_files(plain, more) if more else plain
+            written = begun["sums"][self.file] = self._encrypt(data, new=run)
+            blob = util.read_bytes(self.file)       # both checks on the same bytes, and those we wrote
+            if hashlib.sha256(blob).hexdigest() != written or util.read_text(self.recipients) != text:
+                raise KiwiError("the secret store changed while it was being made. Your secrets folder stays as it was")
             for secret, _public in (desktop, recovery):
-                if self._decrypt(secret) != data:
+                if self._decrypt(secret, blob) != data:
                     raise KiwiError("the secret store did not decrypt to what went in; nothing was removed")
-            begun["keyring"] = list_id(text)        # (each noted before it is done: Ctrl-C can fall in between)
-            saved = keyring_put(begun["keyring"], desktop[0])
-            begun["ram"] = self._home_runtime()     # (its name is this new store's id: nobody else's)
-            self._open(data)
+            if util.read_text(self.recipients) != text:
+                raise KiwiError("the list of controller keys changed. Your secrets folder stays as it was")
+            sid = list_id(text)
+            with keyring_lock():
+                saved = False
+                if keyring_read(sid) == (None, True):
+                    begun["keyring"] = (sid, desktop[0])        # a timeout or Ctrl-C may come after the key went in
+                    saved = keyring_put(sid, desktop[0])
+            begun["ram"] = self._open(data)
             self._remember_file(written)
+            if any(util.sha256_file(p) != digest for p, digest in begun["sums"].items()):
+                raise KiwiError("the secret store changed while it was being made. Your secrets folder stays as it was")
             begun["aside"] = aside
             os.rename(self.link, aside)
             begun["moved"] = True
+            if snapshot(aside) != plain:        # a secret written while the two keys were tried must not go with this folder
+                raise KiwiError("the secrets folder changed while the secret store was being made. Your changes stay there. Try again")
             begun["link"] = self._tree()
             os.symlink(begun["link"], self.link)
             self.made = (recovery[0], saved)
@@ -1726,14 +1777,24 @@ class Store:
             shutil.rmtree(begun["ram"], ignore_errors=True)
             if os.path.lexists(begun["ram"]):
                 left.append((begun["ram"], "delete it"))
-        if begun.get("keyring") and not keyring_clear(begun["keyring"]) and keyring_get(begun["keyring"]):
-            left.append(("the key %s in the keyring" % begun["keyring"], "delete it"))
+        if begun.get("keyring"):
+            sid, secret = begun["keyring"]
+            with keyring_lock():
+                now, answered = keyring_read(sid)
+                if not answered or now == secret and not keyring_clear(sid):
+                    left.append(("the controller key %s in the keyring" % sid, "check whether it belongs to another network"))
         gone = [d for d, _why in left if d == begun.get("aside")]       # (the copy keys went with their folder)
-        return left + [x for x in run.undo() if not (gone and os.path.dirname(x[0]) == self.link)]
+        return left + [x for x in run.undo(begun["sums"]) if not (gone and os.path.dirname(x[0]) == self.link)]
 
     def unlock(self, identity):
-        from . import answers
         self.recover_move()
+        with self.alone():
+            if self.changed():          # the file opened below must include what was still in RAM, in either session
+                self.sync()
+            self._unlock(identity)
+
+    def _unlock(self, identity):
+        from . import answers
         if os.path.exists(self.link) and not os.path.islink(self.link):     # (asked before anything is decrypted into RAM)
             raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
         # the file read once: its sum is of the bytes decrypted. A save in between is newer than what is opened, and the next
@@ -1744,11 +1805,15 @@ class Store:
             raise KiwiError("%s could not be read: %s" % (self.file, e.strerror or e))
         data, pairs = _decrypt_blob(identity, blob), answers.Answers(self)
         had = pairs._state()
-        self._open(data)
-        self._remember_file(hashlib.sha256(blob).hexdigest())
-        if os.path.islink(self.link):
-            os.remove(self.link)
-        os.symlink(self._tree(), self.link)
+        home = self._open(data)
+        try:
+            self._remember_file(hashlib.sha256(blob).hexdigest())
+            if os.path.islink(self.link):
+                os.remove(self.link)
+            os.symlink(self._tree(), self.link)
+        except BaseException:           # a full RAM: no plaintext left beside a closed store, and the next open can try again
+            shutil.rmtree(home, ignore_errors=True)
+            raise
         pairs.opened(identity, had)             # (they lie behind the link)
         if public_of(identity) in [k for _n, k in self.ways()]:     # (another one, an old password say: whoever opened it decides)
             try:
@@ -1765,17 +1830,24 @@ class Store:
         self.recover_move()
         if not self.is_open():
             return False
-        with util.dir_lock(self.runtime()):
+        with self.alone():
+            if not self.is_open():
+                return False
+            try:
+                self._unchanged_on_disk()
+            except KiwiError as e:
+                if self.changed():
+                    raise
+                # Nothing to save: this one can close. Even an unfinished change of keys must wait for the file to open again.
+                util.warn(str(e))
+                return False
             self._finish()
             data = snapshot(self._tree())
             digest = hashlib.sha256(data).hexdigest()
             with open(self._digest_file()) as f:
                 if f.read() == digest:
                     return False
-            self._unchanged_on_disk()
             self._encrypt_open(data)
-            with open(self._digest_file(), "w") as f:
-                f.write(digest)
             return True
 
     def changed(self):
@@ -1789,30 +1861,28 @@ class Store:
         """secrets.age encrypted anew for the keys on its list now, whether something changed or not: a network backup that is
         all that is left of a network takes it so (netdelete.keep_backup). The store has to be open."""
         self.recover_move()
-        if not self.is_open():
-            raise util.NamedError("store-locked", "the secret store is closed: nothing was encrypted", page=util.STORE_CLOSED)
-        with util.dir_lock(self.runtime()):
+        with self.alone():
+            if not self.is_open():
+                raise util.NamedError("store-locked", "the secret store is closed: nothing was encrypted", page=util.STORE_CLOSED)
             self._finish()
             data = snapshot(self._tree())
             self._unchanged_on_disk()
             self._encrypt_open(data)
-            with open(self._digest_file(), "w") as f:
-                f.write(hashlib.sha256(data).hexdigest())
 
     def lock(self):
         self.recover_move()
-        ram = self.runtime()            # taken while the link still says where it is
-        if not os.path.isdir(ram):
+        with self.alone():
+            ram = self._linked_runtime()        # the home folder alone may be another copy's
+            if self.is_open():
+                self.sync()
+            if ram and not self.exists():       # is_open also says no when only the encrypted file went away
+                raise KiwiError("%s is missing. Your changes are still in %s. Put the file back before closing the secret store" % (self.file, self.link))
+            if ram or not os.path.isdir(self._home_runtime()):
+                cancel_lock(self)
             if os.path.islink(self.link):
                 os.remove(self.link)
-            cancel_lock(self)
-            return
-        with util.dir_lock(ram):        # after a move under way: it holds this lock to its end
-            self.sync()
-            cancel_lock(self)
-            if os.path.islink(self.link):
-                os.remove(self.link)
-            shutil.rmtree(ram, ignore_errors=True)
+            if ram:
+                shutil.rmtree(ram, ignore_errors=True)
 
     password_given = None       # from --password-stdin (the app), else asked at the terminal
 

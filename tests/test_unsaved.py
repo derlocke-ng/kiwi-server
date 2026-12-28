@@ -336,8 +336,20 @@ class Restarted(WebBase):
         util.write_bytes(path, mine, 0o600)
         with self.full_disk():
             self.assertNotEqual(self.call("POST", "/api/devices", {"name": "probe-eight"})[0], 200)
+        unsaved = storemod.snapshot(self.c.store.link)
+        settings = util.read_bytes(self.c.fleet_path) + b"# changed here\n"
+        util.write_bytes(self.c.fleet_path, settings, 0o600)
         util.write_bytes(path, theirs, 0o600)
+        with mock.patch.object(storemod, "encrypt_bytes", side_effect=OSError("full")), self.assertRaises(OSError):
+            self.c.reload_if_pushed()
+        self.assertEqual(storemod.snapshot(self.c.store.link), unsaved)
+        self.assertEqual(util.read_bytes(path), theirs)
         self.assertEqual(self.c.reload_if_pushed(), "reloaded")
+        saved, = [name for name in os.listdir(self.c.dir) if name.startswith("fleet.yaml.age.unsaved-")]
+        self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)), settings)
+        kept, = [name for name in os.listdir(self.c.dir) if name.startswith("secrets.age.unsaved-")]
+        self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, kept)), unsaved)
+        self.assertTrue(any(kept in line for line in self.said()))
         self.assertTrue(self.has("pushed.conf"))
         self.assertFalse(self.has("devices/probe-eight.conf"))
         self.assertIn(gone, self.said())

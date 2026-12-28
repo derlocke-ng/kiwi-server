@@ -179,7 +179,7 @@ _held = __import__("threading").local()
 
 def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the lock"):
     """One writer at a time in folder `d`, across processes and threads (flock on d/.kiwi-lock by default).
-    The same thread may take it again inside (a certificate that makes the CA first). `timeout`: seconds to wait for it at
+    With name=None the folder itself is locked. The same thread may take it again inside. `timeout`: seconds to wait for it at
     most (0: one look), then LockBusy, which says `busy`, and nothing inside it ran."""
     import contextlib
     import fcntl
@@ -195,7 +195,7 @@ def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the
             return
         guard_store_dir(d)                  # never the store's folder on disk (a locked store)
         os.makedirs(d, mode=0o700, exist_ok=True)
-        fd = os.open(os.path.join(d, name), os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(d, os.O_RDONLY) if name is None else os.open(os.path.join(d, name), os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if timeout is None:
                 fcntl.flock(fd, fcntl.LOCK_EX)
@@ -274,7 +274,7 @@ def whole(root, read):
         time.sleep(0.05)
 
 
-def settle(tmp, path):
+def settle(tmp, path, new=None):
     """`tmp` becomes `path`, and stays so through a power cut: its bytes are forced to the
     disk before the name changes, and the folder after. Without this a file written and
     renamed a moment before the power went out came back empty (seen on a control node: the
@@ -284,7 +284,12 @@ def settle(tmp, path):
         os.fsync(fd)
     finally:
         os.close(fd)
-    os.replace(tmp, path)
+    if new is None:
+        os.replace(tmp, path)
+    else:                       # a first store: somebody else's file arriving meanwhile must stay
+        os.link(tmp, path)
+        new.created(path, tmp)
+        os.remove(tmp)
     try:
         d = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
     except OSError:
@@ -389,9 +394,9 @@ class Made:
                 continue                    # (somebody else made it just now: theirs)
             self.folders.append(d)
 
-    def created(self, path):
-        """A file this run has just made itself, with O_EXCL."""
-        self.files.append([path, None, self._which(path)])
+    def created(self, path, source=None):
+        """A file this run just made with O_EXCL or linked from its own file."""
+        self.files.append([path, None, self._which(source or path)])
 
     @contextlib.contextmanager
     def file(self, path, new=False):
@@ -416,7 +421,7 @@ class Made:
             if half:
                 half[2] = self._which(tmp)  # (which file the writing left there, if any)
 
-    def undo(self):
+    def undo(self, sums=None):
         """Taken back, the newest first, each on its own. Returns what could not be: [(path, what about it)]."""
         left = []
         for path, was, which in reversed(self.files):
@@ -426,6 +431,14 @@ class Made:
             if now is None or which is None or now != which:    # (moved, or another program's file by now)
                 left.append((path, "it was changed meanwhile, look at it"))
                 continue
+            if sums and path in sums:       # (even a write into the same file)
+                try:
+                    same = sha256_file(path) == sums[path]
+                except OSError:
+                    same = False
+                if not same:
+                    left.append((path, "it was changed meanwhile, look at it"))
+                    continue
             try:
                 if was is None:
                     os.remove(path)

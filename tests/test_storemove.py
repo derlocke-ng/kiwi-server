@@ -113,6 +113,23 @@ class TestStoreMove(Moves, StoreBase):
     def copy_key(self, st):
         return util.read_text(os.path.join(st._tree(), store.COPY_KEY)).strip()
 
+    def test_a_rekey_leaves_a_key_put_in_while_making_the_new_one(self):
+        self.init()
+        st = store.Store(self.tmp)
+        sid = st.store_id()
+        old, other = store.keyring_get(sid), store.keygen()[0]
+        before, new, recovery = util.read_bytes(st.file), store.keygen(), store.keygen()[0]
+
+        def meanwhile(pq):
+            store.keyring_put(sid, other)
+            return new
+        # Only the keyring matters here. Use two keys this computer's age can make, also with age before 1.3.
+        with mock.patch.object(store, "keygen", meanwhile), mock.patch.object(store, "makes_pq", return_value=True), \
+                mock.patch.object(store, "is_pq", lambda k: k in (new[0], recovery)), self.assertRaisesRegex(KiwiError, "keyring"):
+            cli.move_here(self.f.path, st, None, None, recovery, old)
+        self.assertEqual(store.keyring_get(sid), other)
+        self.assertEqual(util.read_bytes(st.file), before)
+
     def test_every_way_opens_it_with_its_new_key_and_the_old_ones_no_longer(self):
         self.needs_pq()
         self.addCleanup(setattr, store.Store, "password_given", None)
@@ -445,9 +462,9 @@ class TestStoreMove(Moves, StoreBase):
                 raise AssertionError("locking never came to the store's lock")
             return real_encrypt(*a, **kw)
 
-        def dir_lock(d):                # locking, at the store's lock: held by someone? (tried and given back at once)
-            if threading.get_ident() == me and os.path.realpath(d) == ram and not locking.is_set():
-                fd = os.open(os.path.join(d, ".kiwi-lock"), os.O_RDWR)
+        def dir_lock(d, name=".kiwi-lock", **kw):      # closing waits at the disk lock, before reaching the open folder
+            if threading.get_ident() == me and name == ".push.lock" and not locking.is_set():
+                fd = os.open(os.path.join(ram, ".kiwi-lock"), os.O_RDWR)
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     saw.append("free")
@@ -456,7 +473,7 @@ class TestStoreMove(Moves, StoreBase):
                 finally:
                     os.close(fd)
                 locking.set()
-            return real_dir_lock(d)
+            return real_dir_lock(d, name, **kw)
 
         def move():
             try:
@@ -1784,6 +1801,7 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
     def test_a_store_that_could_not_be_written_leaves_nothing_behind(self):
         """A disk that is really full fails in the middle of the file: its half would keep the old list of keys from being
         written back."""
+        self.assertTrue(self.c.login(self.PW))
         st, before = self.c.store, util.read_bytes(self.c.store.file)
         for where in ("settle", "fdopen"):
             wrong = OSError(28, "No space left on device")

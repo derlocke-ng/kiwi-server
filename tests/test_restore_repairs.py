@@ -35,6 +35,36 @@ class TestPruneTellsTheOffsiteCopyAfterItsForget(tk.Base):
         self.assertEqual(run.call_count, 2)         # unlock and the rule-based forget only
         self.assertIn("forget --json", run.call_args[0][1])
 
+    def test_a_failed_word_is_a_failed_prune_for_that_repository(self):
+        from kiwiserver import partmove
+        import yaml
+        f = tk.TestPrune.prune_fleet(self)
+        settings = yaml.safe_load(util.read_text(f.path))
+        node = settings["hosts"]["store"]["node"]
+        node["docker_dir"] = self.tmp
+        node["backup-server"].update(offsite_url="https://example.org/copy", offsite_user="me", offsite_password="pw")
+        tk.write(f.path, yaml.safe_dump(settings))
+        os.mkdir(os.path.join(self.tmp, "kn-backup-server"))
+        word = os.path.join(self.tmp, "kiwi", "backup-offsite.sh")
+        tk.write(word, '#!/bin/sh\necho "$@" > "%s/asked"\nexit 1\n' % self.tmp)
+        os.chmod(word, 0o755)
+
+        def run(tgt, script, *args, **kw):
+            if "forget --json" in script:
+                return b'[{"keep":[{}]}]'
+            r = subprocess.run(["sh", "-c", script], capture_output=True)
+            if r.returncode:
+                raise KiwiError(r.stderr.decode() or "failed")
+            return r.stdout
+        with mock.patch.object(remote, "run", run), mock.patch.object(backup, "_restic", return_value="true"), \
+                mock.patch.object(partmove, "left_behind", return_value=[{"part": "vault", "since": []}]), \
+                mock.patch.object(backup, "outlived", return_value=["a" * 64]):
+            rc, out, err = tk.TestManage.run_cli(self, "prune", f.path)
+        self.assertEqual(util.read_text(os.path.join(self.tmp, "asked")), "fewer papaya.kiwi\n")
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(backup.last_prune(backup.read_prune(f), "store")[1], ["papaya.kiwi"])
+        self.assertIn("offsite copy", err)
+
     def prune(self, restic, told, fewer=None):
         def run(tgt, script, *args, **kw):
             if "forget --json" in script:

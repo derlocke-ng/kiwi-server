@@ -17,6 +17,16 @@ The drills reach machines the way kiwi-server does (the fleet's admin key and kn
 the addresses in the fleet file) and run this tree's `bin/kiwi-server`, so they test what is
 checked out. `drill.py` holds what they share.
 
+For the two Linked networks drills, link and apply both test networks first. List B's master
+and its standbys in B's `drills.yaml`. The styles drill also needs A's master, its standbys
+and each machine it applies in A's list. Use a group on B that can reach A. With
+`federation.py`, `--group` chooses it for a new test device. The styles drill uses
+`devices`. An existing test device keeps its address.
+
+Leave A's settings and machines alone while the styles drill runs. It prints where it kept
+the original `federation.yaml`. If it finds a later edit, it leaves both versions for you.
+After a cut or a failed restore, check the file and apply the affected machines again.
+
 | Drill | What it does | Covers |
 |---|---|---|
 | `exit-server-stuck.py FLEET MACHINE` | Makes DNS-over-TLS fail inside a commercial VPN exit, as through a bad server, and waits for the container to be started anew (about eight minutes, the exit is down most of them) | vpn-client's health check, `HealthOnFailure` |

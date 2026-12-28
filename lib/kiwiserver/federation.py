@@ -77,7 +77,7 @@ def public_key(secret):
     return base64.b64encode(_x25519_base(hashlib.sha256(str(secret).encode()).digest())).decode()
 
 
-def partners(fleet_dir):
+def partners(fleet_dir, expand=True):
     p = os.path.join(fleet_dir, FILE)
     if not os.path.isfile(p):
         return {}
@@ -85,6 +85,11 @@ def partners(fleet_dir):
         data = yaml.safe_load(util.read_text(p)) or {}
     except yaml.YAMLError as e:
         raise KiwiError("%s: not valid YAML: %s" % (p, e))
+    return checked(p, data, expand)
+
+
+def checked(p, data, expand=True):
+    """Check a whole file before writing it. The master's rules need ranges, the page keeps the groups by name."""
     if not isinstance(data, dict):
         raise KiwiError("%s: a linked network's name per entry" % p)
     out = {}
@@ -106,7 +111,9 @@ def partners(fleet_dir):
         if bad:         # (it goes into the master's firewall rules)
             raise KiwiError("%s: %s: share: %r is not a machine, a service like cloud.papaya or a port like papaya:22" % (p, name, bad[0]))
         spec["groups"] = {str(k): str(v) for k, v in (spec.get("groups") or {}).items()}
-        spec["from"] = [_source(p, name, spec, x) for x in spec.get("from") or []]
+        sources = [str(x).strip() for x in spec.get("from") or []]
+        ranges = [_source(p, name, spec, x) for x in sources]
+        spec["from"] = ranges if expand else sources
         for k in ("exit", "internet"):
             v = spec.get(k)
             if k == "exit" and isinstance(v, list):     # the way out of these groups only (kiwi-modules 0.121.0)
@@ -179,10 +186,15 @@ def moved(addr, frm, to):
     return str(ipaddress.ip_address(int(t.network_address) + int(a) - int(f.network_address)))
 
 
+def alias_label(name):
+    """The same DNS label on both sides, also for a folder like My_Net."""
+    return re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-") or "partner"
+
+
 def our_alias(name, domain, found):
     """How partners with this network's own domain see it: <its name>.<domain>; None when none has."""
     if any(str(p.get("domain") or "").lower() == str(domain).lower() for p in found.values()):
-        return "%s.%s" % (name, domain)
+        return "%s.%s" % (alias_label(name), domain)
     return None
 
 
@@ -439,12 +451,16 @@ def admin_rules(rules, found, host, admin, domain, words=None):
     """`node_rules` with the node's admin pages (`admin`: their full names) closed to every
     partner, also one that is given the whole node: an admin page opens for a partner only
     when it is named in its share. `words` as in access.node_rules."""
-    if not found or not admin:
+    if not found or not (admin or words):
         return rules
     everyone = [p["as"] for p in found.values() if p.get("as")]
     # the rest (the name a partner of this network's own domain gives it: alias) as it was
     rules = dict(rules or {}, names=dict((rules or {}).get("names") or {}), deny=list((rules or {}).get("deny") or []))
-    for site in admin:
+    for site, word in (words or {}).items():     # paste.papaya in Access rules, paste.home in nginx
+        given = rules["names"].get("%s.%s.%s" % (word, host, domain))
+        if given:
+            rules["names"][site] = given
+    for site in admin or ():
         short = site[:-len(domain) - 1] if site.endswith("." + domain) else site        # control.papaya
         ways = {short} | ({"%s.%s" % (words[site], host)} if site in (words or {}) else set())
         allow = [p["as"] for p in found.values() if p.get("as") and ways & set(p["share"])]
@@ -463,6 +479,10 @@ def inject(fleet_dir, data):
     defaults = data.get("defaults") or {}
     domain = defaults.get("domain") or "home"
     mesh = (defaults.get("master") or {}).get("mesh_subnet") or "10.8.0.0/16"
+    masters = [cfg.get("master") or {} for cfg in (data.get("hosts") or {}).values() if isinstance(cfg, dict)
+               and (cfg.get("role") or defaults.get("role")) == "master"]
+    if len(masters) == 1 and isinstance(masters[0], dict):    # a second master's range for phones is not the VPN subnet
+        mesh = masters[0].get("mesh_subnet") or mesh
     with_addresses(found, mesh)
     for p in found.values():                # what the master's link needs of a translated partner
         if p.get("seen_as"):
@@ -530,11 +550,11 @@ def dump(data):
     return HEAD + yaml.dump(data, Dumper=_Dumper, sort_keys=False, default_flow_style=None, allow_unicode=True)
 
 
-def write(fleet_dir, partner, entry, our_name=None):
+def proposed(fleet_dir, partner, entry, our_name=None, flags=None):
     """One partner's entry, its share and from kept when it is there already (by its name, or by
     its mesh when its folder was renamed). `our_name`: the name this network's link file gave it
     (network_name), kept in this link and in each one that kept none yet; the one a link has stays.
-    The name it is written under."""
+    The name it is written under and the checked text, so both sides can be checked before either changes."""
     p = os.path.join(fleet_dir, FILE)
     data = (yaml.safe_load(util.read_text(p)) or {}) if os.path.isfile(p) else {}
     if partner not in data:     # the same network under the name it had (its folder renamed): that entry
@@ -547,9 +567,20 @@ def write(fleet_dir, partner, entry, our_name=None):
             entry["ca"] = old["ca"]
     if not entry.get("seen_as"):            # only when its mesh or domain is this network's own
         entry.pop("seen_as", None)
-    for k in ("exit", "internet"):          # the owner's, like share and from (exit: the groups that leave that way)
-        if old.get(k):
+    if old.get("ca") and old.get("ca_was") and entry.get("ca") == old["ca"] + old["ca_was"]:
+        entry["ca"] = old["ca"]            # the link file gives the same two together, the report kept them apart
+    if entry.get("ca") == old.get("ca"):    # a new address or link key in the middle of a CA rotation
+        for k in ("ca_was", "ca_since"):
+            if k in old:
+                entry[k] = old[k]
+    for k in ("as", "exit", "internet"):    # the owner's, like share and from
+        if k in old:
             entry[k] = old[k]
+    for k, v in (flags or {}).items():
+        if v:
+            entry[k] = v
+        else:
+            entry.pop(k, None)
     if old.get("our_name") or our_name:
         entry["our_name"] = str(old.get("our_name") or our_name)
     data[partner] = entry
@@ -557,7 +588,13 @@ def write(fleet_dir, partner, entry, our_name=None):
         for x in data.values():             # links from before names were kept: made with the name it has now
             if isinstance(x, dict) and not x.get("our_name"):
                 x["our_name"] = str(our_name)
-    util.write_text(p, dump(data), 0o644)
+    checked(p, data)
+    return partner, dump(data)
+
+
+def write(fleet_dir, partner, entry, our_name=None):
+    partner, text = proposed(fleet_dir, partner, entry, our_name)
+    util.write_text(os.path.join(fleet_dir, FILE), text, 0o644)
     return partner
 
 

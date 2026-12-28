@@ -1069,6 +1069,28 @@ runtime() {
         with mock.patch.object(cli.remote, "reach", lambda h, *a: h.name), mock.patch.object(cli.remote, "run", run):
             self.assertEqual(cli.device_cut(config.Fleet.load(path), "bert"), {"crumble": True})
 
+    def test_a_removed_second_master_leaves_no_key_behind(self):
+        """Backlog 649: secrets/wg-easy/NAME.json and NAME@MASTER.conf stayed, and a new master of that name took the removed one's key."""
+        _before, path = self.two()
+        f = config.Fleet.load(path)
+        write(wgplain.conf_path(f, "crumble-b"), "x")
+        mine = [cli.accounts_file(f, "crumble-b", "cloud"), cli.accounts_file(f, "crumble-b", "control-page")]
+        other = cli.accounts_file(f, "crumble-b-old", "cloud")
+        for p in mine + [other]:
+            write(p, "{}")
+        self.assertTrue([n for n in self.secrets() if n.endswith("@crumble-b.conf")])
+        self.assertIn(2, [t.count("[Peer]") for t in [util.read_text(p) for _n, p in masters.device_files(f)]])
+        with mock.patch.object(cli.remote, "answering", return_value=None), mock.patch.object(cli.remote, "reach", side_effect=KiwiError("away")), \
+                self.no_push():
+            rc, _out, err = self.run_cli("remove", path, "crumble-b", "--yes")
+        self.assertEqual(rc, 0, err)
+        f = config.Fleet.load(path)
+        self.assertEqual([m.name for m in f.masters()], ["crumble"])
+        self.assertEqual([n for n in self.secrets() if "crumble-b" in n and "old" not in n and "removed" not in n], [])
+        self.assertEqual([os.path.exists(p) for p in mine + [other]], [False, False, True])
+        self.assertEqual({util.read_text(p).count("[Peer]") for _n, p in masters.device_files(f)}, {1})
+        self.assertIn("anna", self.clients("crumble"))
+
     def test_an_apply_ends_it(self):
         """`apply` of the first master brings its standby master along: once that runs as one, its own keys of before go."""
         _before, path = self.two()

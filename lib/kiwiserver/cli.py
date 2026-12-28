@@ -2138,6 +2138,8 @@ def cmd_remove(args):
     except KiwiError as e:
         unlocks, words = {}, ["whether it unlocked other machines could not be worked out: %s" % e]
     file_without(fleet, name, unlocks, roles)
+    # (not the first of two masters in use: the devices' own configs are the ones it issued)
+    vpn_files = mastersmod.files_of(fleet, name) if is_master(h) and name not in [m.name for m in fleet.masters()[:1]] else []
     erase, lose = getattr(args, "erase", None), []
     if erase is not None:
         if wipe.never(h) and not getattr(args, "dry_run", False):
@@ -2232,7 +2234,8 @@ def cmd_remove(args):
         off_every_vpn(fleet, roles, ms, h, args)
     # what this computer keeps of it. The files go by its name: a new machine of that name would take the keys of this one, which
     # may still run. (The passwords for its console and its rescue system stay while its disk does: the only ways into it then.)
-    own = [p % name for p in OF_A_MACHINE] + ([p % name for p in ("secrets/admin.%s.password", "secrets/rescue/%s.password")]
+    own = [accounts_file(fleet, name, m, public) for m in list(ms.modules) + list(SSO_MODULE) for public in (False, True)]
+    own += [p % name for p in OF_A_MACHINE] + ([p % name for p in ("secrets/admin.%s.password", "secrets/rescue/%s.password")]
                                              if erase is not None else [])      # (an erase of another day: it may have been installed anew since)
     for rel in ["secrets/ram/%s" % name] + own + (vpn_confs(fleet, h) if not h.standby_of else []):
         p = fleet.resolve_path(rel)
@@ -2272,6 +2275,9 @@ def cmd_remove(args):
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
     util.write_text(fleet.path, file_without(fleet, name, unlocks, roles), 0o600)      # (as the file is now: another change since stays in it)
+    if vpn_files:           # (only now: a master in the file without its key is refused everywhere, wgplain.there)
+        mastersmod.taken_out(config.Fleet.load(fleet.path), vpn_files)
+        store.Store.for_fleet(fleet.path).sync()
     # Only now is its name free. A standby uses its master's certificates, and a longer name may be another machine's.
     if not h.standby_of and h.hostname not in ("", ".", "..") and os.path.basename(h.hostname) == h.hostname:
         ca = fleet.resolve_path("secrets/ca")
@@ -4567,6 +4573,7 @@ OWN_NETWORKS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12",
 
 
 def vps_install(args, fleet, client, server):
+    from . import wipe
     h = fleet.hosts.get(args.target)
     if h is None:
         raise KiwiError("vps install needs a machine of the network; %s is not one" % args.target)
@@ -4722,6 +4729,10 @@ def vps_install(args, fleet, client, server):
             netcup.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
         else:
             netcup.install(client, current, media, key, say, check_start, digest, check_provider)
+            # the system in RAM this server ran before is over: the ISO it started from is on no record after `finish`
+            over = [(x or {}).get("key") for x in (old if old and old["target"] == "coreos-ram" else None, (old or {}).get("updated"), (old or {}).get("fallback"))]
+            for k in wipe.isos_gone(h, client, sid, [k for k in dict.fromkeys(over) if k and k != key]):
+                util.warn("%s: %s" % (h.name, wipe.ISO_STAYS % k))
         try:
             statemod.change(fleet.dir, finish, strict=True)
         except OSError as e:

@@ -35,7 +35,7 @@ import time
 import urllib.parse
 import yaml
 
-from . import VERSION, charge as chargemod, credreset, iso as isomod, pagelock, partmove, selfupdate, spare, store as storemod, thin, util
+from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, pagelock, partmove, selfupdate, spare, store as storemod, thin, util
 from . import shape as shapemod
 from .util import KiwiError
 
@@ -651,6 +651,7 @@ class Control:
         self._login_why = contextvars.ContextVar("login_why", default="")   # a refusal belongs to this request alone
         self._moves_lock = threading.RLock()  # a computer's move begun, asked about, given up: one at a time
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
+        self.emergency_logins = emergencylogin.EmergencyLogins(self)
         self._logins = {}           # login id -> its token's parts as last used (_token): one login, whichever of its cookies asks
         self._page_locked = set()   # login ids that are locked until somebody unlocks them (pagelock.py)
         self._lock_after_kept = (None, pagelock.DEFAULT)
@@ -2138,15 +2139,36 @@ class Control:
             self._for_the_keys_now()
             self._change_ends()
             self._end_logins("admin")             # whoever is logged in with the old one: no longer
-            token = self.again_token() if page else None
+            token = self.again_token(user) if page else None
         self.audit(user, "changed the control password")
         self.cred_reset().proved(user)
         self.arm_auto()                     # the ring held the old password's key
         return token
 
-    def again_token(self):
-        """A login by the network password for who just changed it, after the old logins ended."""
-        return self._token("admin", int(self.clock()))
+    def again_token(self, user="admin"):
+        """A login by the network password for who just changed it, after the old logins ended: an emergency login stays that person's."""
+        return self._token(user if emergencylogin.is_one(user) else "admin", int(self.clock()))
+
+    def tell_all(self, title, text):
+        """On every notification channel of the network, at once and beside what goes on: what the other admins have to hear of."""
+        def work():
+            from . import notify
+            only = None
+            for tries in range(3):
+                try:
+                    cfg, network = self.cred_reset()._channels()
+                    got = notify.send(cfg, "Kiwi %s: %s" % (network, title), text, "emergency", network, **({"only": only} if only else {}))
+                except Exception as e:      # noqa: BLE001 -- said; what it tells of is in the audit log and on the Overview
+                    util.warn("control: not told: %s: %s" % (title, e))
+                    return
+                only = [way for way, ok, _why in got if not ok]
+                for way, ok, why in got:
+                    if ok or not tries:
+                        self.audit("control", "told by %s: %s" % (way, title) if ok else "could not tell by %s: %s" % (way, why))
+                if not only or tries == 2:
+                    return
+                time.sleep(60)
+        threading.Thread(target=work, daemon=True).start()
 
     def reset_password(self, recovery, new, address="?", user=None):
         """The recovery key in place of a forgotten password: it opens the store, and the page
@@ -2180,7 +2202,7 @@ class Control:
             self._held_closed = False
             self._end_logins("admin")
             # The recovery key proved this login already. The new password may be for emergencies only.
-            token = self.again_token() if page else None
+            token = self.again_token(user) if page else None
         self.audit(user, "the recovery key set a new control password", address=address)
         self.cred_reset().proved(user)
         self.arm_auto()
@@ -3375,7 +3397,7 @@ class Control:
         return self._login_why.get()
 
     def login(self, password, address="?", who="admin", look=False):
-        """A session token, or None. The password is right when the key it makes opens the
+        """A session token, or None; in an emergency what the page then asks the name with (emergencylogin.PENDING). The password is right when the key it makes opens the
         store (locked) or is the store's control key (open). Five wrong ones from one address
         in ten minutes: it waits until the oldest is ten minutes old. `who`: whom the audit log
         names (a controller that opens the store with the network password: open_store)."""
@@ -3427,7 +3449,8 @@ class Control:
             finally:
                 self.lock.release()
         self.reload_if_pushed(wait=False)
-        if not opened and who == "admin" and not self.password_taken():
+        why = "store-closed" if opened else self.password_why() if who == "admin" else ""
+        if who == "admin" and not why:
             # (backlog 184: admins log in with their account; the password while the store is closed, the accounts are
             # down, or no account is an admin: the last admin is never locked out. An admin who never logged in with the
             # account may not have a password for it yet)
@@ -3441,22 +3464,31 @@ class Control:
         if closed:
             self._login_why.set("The secret store was closed meanwhile. Log in again.")
             return None
-        token = self._token("admin", int(now))
+        # (with Emergency only on it belongs to a person: the page asks who, and only then it is a login. emergencylogin.py)
+        emergency = who == "admin" and self.password_emergency()
+        token = self.emergency_logins.begin(why, address) if emergency else self._token("admin", int(now))
         if storemod.public_of(identity) != self._control_key():     # (looked at after the token: a change ends the tokens before it)
             self._login_why.set("The network password was just changed. Log in with the new one.")
             return None
         self._note_copy_login(password)
-        self.audit(who, "login", address=address)
+        if not emergency:
+            self.audit(who, "login", address=address)
         if look and opened:
             self._look_after_login()            # (a thread of its own, but "looking" counts before the page that follows is drawn)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
         return token
 
+    def password_why(self):
+        """Why the network password logs in at this moment, with the store open: daily, accounts-down, no-admin; "" when it does not:
+        with Emergency only, while the accounts answer and an admin who logged in here before can do so again (login)."""
+        if not self.password_emergency():
+            return "daily"
+        if not self.accounts_answer():
+            return "accounts-down" if self.admin_client() else "no-admin"
+        return "" if self._admin_now() and set(self.admin_accounts()) & self.accounts_been() else "no-admin"
+
     def password_taken(self):
-        """Does the network password log in at this moment, with the store open? Not with Emergency only, while the accounts answer
-        and an admin who logged in here before can do so again (login)."""
-        return not (self.password_emergency() and self.accounts_answer() and self._admin_now()
-                    and set(self.admin_accounts()) & self.accounts_been())
+        return bool(self.password_why())
 
     def password_shown(self):
         """Does the login page show the network password? As password_taken says it. It asks the accounts, and this page is anybody's:
@@ -3515,6 +3547,7 @@ class Control:
     def _login_ends(self, user):
         """The ends this login came after. The other computer that wrote the account's end may have a fast clock:
         remember the time it wrote, without moving this login or its twelve hours into the future."""
+        user = "admin" if emergencylogin.is_one(user) else user         # (they end with the password they were made with)
         return (self._ended.get(user, 0), self._ended.get("*", 0), self.ended_since(user[8:], raw=True) if user.startswith("account:") else 0)
 
     def _token(self, user, issued, login=None, *ends):
@@ -3526,7 +3559,7 @@ class Control:
                 self._logins.pop(k, None)
                 self._page_locked.discard(k)
         self._logins[got[3]] = got
-        body = "|".join(map(str, got))
+        body = "|".join(map(str, (urllib.parse.quote(user, safe=":"), *got[1:])))       # (an emergency login's name is what somebody typed)
         return "%s|%s" % (body, hmac.new(self._session_key, body.encode(), hashlib.sha256).hexdigest())
 
     def _parts(self, token):
@@ -3539,7 +3572,7 @@ class Control:
         if not hmac.compare_digest(good.encode(), parts[-1].encode()):
             return None
         try:
-            return (parts[0], int(parts[1]), int(parts[2]), parts[3], *map(int, parts[4:7]))
+            return (urllib.parse.unquote(parts[0]), int(parts[1]), int(parts[2]), parts[3], *map(int, parts[4:7]))
         except ValueError:
             return None
 
@@ -4012,7 +4045,7 @@ class Control:
             if str(user).startswith("account:"):
                 if self.account_role(user[8:]) != "admin" or (user in self._ended and user not in self._live):
                     raise KiwiError("%s may not manage the network any more" % user[8:])
-            elif ASKS.get() and user not in OWN_USERS:
+            elif ASKS.get() and user not in OWN_USERS and not emergencylogin.is_one(user):
                 if user not in dict(self.controllers()) or user in self.barred()[0] or self.role_of(user, controller=True) != "admin":
                     raise KiwiError("%s may not manage the network any more" % user)
             now = self.clock()
@@ -4410,7 +4443,7 @@ class Control:
         said = DONE_FOR.get()
         if said and said[0] == controller:
             return said[1]
-        if controller in OWN_USERS or str(controller).startswith("account:"):
+        if controller in OWN_USERS or str(controller).startswith("account:") or emergencylogin.is_one(controller):
             return ""
         person = self.controller_persons().get(controller) or ""
         return SAID_PERSON.get() if person == self.SHARED else "" if person == self.NOBODY else person
@@ -5281,7 +5314,7 @@ class Control:
         from . import may
         who = str(who or "")
         if not controller:
-            return "admin" if who == "admin" else self.account_role(who[8:], kept) if who.startswith("account:") else ""
+            return "admin" if emergencylogin.by_password(who) else self.account_role(who[8:], kept) if who.startswith("account:") else ""
         if who in ("control", "recovery"):      # the control node's own key (the network password's), the recovery key
             return "admin"
         whose = self._whose()
@@ -6191,7 +6224,7 @@ class Control:
         # (a click on the game page: play_start asked for its group; a step of an offboarding goes on without who began it)
         if who in self.OWN or who in self.AUTOMATIC or who.startswith("play:") or meta.get("step"):
             return ""
-        account, page = who[8:] if who.startswith("account:") else "", who == "admin" or who.startswith("account:")
+        account, page = who[8:] if who.startswith("account:") else "", emergencylogin.by_password(who) or who.startswith("account:")
         names, (controllers, accounts) = dict(self.controllers()), self.barred()
         gone = names and who not in names and (meta.get("controller") or self.roles_on())
         if (not page and (who in controllers or gone)) or {account, meta.get("person") or ""} & set(accounts):
@@ -12952,6 +12985,11 @@ class Control:
                     out.append({"key": "logins:%d" % t, "text": "%d wrong passwords in a row at the control page" % len(wrong), "at": int(t)})
             elif what == "login":
                 wrong = []
+            elif str(what).startswith((emergencylogin.SAID, emergencylogin.DENIED)):
+                wrong, denied = [], str(what).startswith("denied")
+                if not str(what).endswith(", on " + who):       # (the phone it was done on knows)
+                    out.append({"key": "emergency-%s:%d" % ("denied" if denied else "login", t), "at": int(t),
+                                "text": "The person it names denied an emergency login" if denied else emergencylogin.TOLD})
             elif what in self.ODD and e.get("user") != who:
                 text = self.ODD[what]
                 out.append({"key": "%s:%s:%d" % (re.sub(r"[^a-z]+", "-", what)[:24], host if "%s" in text else "network", t),

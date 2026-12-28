@@ -158,8 +158,16 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 {% if out %}<script>(function(){if(window.BroadcastChannel)new BroadcastChannel('kiwi-page').postMessage({t:'out'});
 {% if accounts_out %}fetch({{ accounts_out | tojson }},{mode:'no-cors',credentials:'include',cache:'no-store'}).catch(function(){}){% endif %}})()</script>{% endif %}{% endblock %}"""
 
+# after the right network password, with Emergency only on: whose login it is (emergencylogin.py)
+WHO = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="lk-h">""" + PERSON_ICON + """<h1>Who are you?</h1><p class="muted">Emergency login · {{ why }}</p></div>
+<form method="post" action="/login/who" class="card"><input type="hidden" name="mark" value="{{ mark }}">
+{% for n in names %}<p style="margin:0 0 8px"><button class="wide" name="known" value="{{ n }}" formnovalidate>{{ n }}</button></p>{% endfor %}
+<label for="who">{{ "Another name" if names else "Name" }}</label><input id="who" name="person" maxlength="40" autocomplete="off" required{% if not names %} autofocus{% endif %}>
+{% if error %}<p class="bad" role="alert">{{ error }}</p>{% endif %}
+<div class="actions"><button class="primary">Log in</button></div></form></div>{% endblock %}"""
+
 LOCKED = """{% extends "base.html" %}{% from "lock-screen.html" import screen with context %}{% block main %}{{ screen(lock, tok, error or "") }}{% endblock %}"""
-TEMPLATES = {"lock-screen.html": SCREEN, "locked.html": LOCKED, "unlocked.html": UNLOCKED, "arrived.html": ARRIVED, "login.html": LOGIN}
+TEMPLATES = {"lock-screen.html": SCREEN, "locked.html": LOCKED, "unlocked.html": UNLOCKED, "arrived.html": ARRIVED, "who.html": WHO, "login.html": LOGIN}
 IN_BODY = ("""{% if lock is defined and lock.js %}{% from "lock-screen.html" import screen with context %}<template id="kiwi-lock-t">{{ screen(lock, tok) }}</template>"""
            + JS + """{% endif %}""")
 IN_HEAD = CSS + """{% if lock is defined and lock.js %}""" + HEAD_JS + """{% endif %}"""

@@ -32,7 +32,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
-from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, pagelock, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
+from . import VERSION, charge as chargemod, credreset, datadisk, emergencylogin, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, pagelock, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
@@ -3156,7 +3156,7 @@ def make_app(control: Control):
 
     # what a node that another one replaced goes on answering: whether it is one, a login, and a person's word that the
     # other one is gone (Control.act_again)
-    STAYS_OPEN = ("/healthz", "/api/charge", "/api/charge/again", "/api/controller/hello", "/login", "/login/account", "/logout", "/lock", "/controllers/act-again")
+    STAYS_OPEN = ("/healthz", "/api/charge", "/api/charge/again", "/api/controller/hello", "/login", "/login/who", "/login/account", "/logout", "/lock", "/controllers/act-again")
 
     @app.middleware("http")
     async def in_charge_only(request: Request, call_next):
@@ -3275,7 +3275,7 @@ def make_app(control: Control):
         return await call_next(request)
 
     # These API changes take the page's login too. The others ask for their own token or proof.
-    PAGE_WRITES = ("/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}")
+    PAGE_WRITES = ("/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}")
 
     @app.middleware("http")
     async def own_pages_only(request: Request, call_next):
@@ -4948,9 +4948,31 @@ def make_app(control: Control):
         if not token:
             time.sleep(1)
             return login_view(request, control.login_why or "Wrong password. After five tries, wait ten minutes.")
+        if token.startswith(emergencylogin.PENDING):
+            return who_view(token)
         r = RedirectResponse("/", status_code=303)
         secure = request.url.scheme == "https"
         logged_in(r, token, secure)
+        return r
+
+    def who_view(token, error=""):
+        """The password was right, in an emergency: the page asks who it is. The admins' names are shown to nobody before."""
+        ones = control.emergency_logins
+        r = page("who.html", mark=token, names=ones.known(), why=ones.why_of(token), error=error)
+        r.headers["Cache-Control"] = "no-store"
+        return r
+
+    @app.post("/login/who")
+    def login_who(request: Request, mark: str = Form(""), person: str = Form(""), known: str = Form("")):
+        """The name for an emergency login; any name is taken (emergencylogin.py)."""
+        try:
+            token = control.emergency_logins.enter(mark, known or person, address(request))
+        except KiwiError as e:
+            return who_view(mark, str(e))
+        if not token:
+            return login_view(request, "That took too long. Log in again.")
+        r = RedirectResponse("/", status_code=303)
+        logged_in(r, token, request.url.scheme == "https")
         return r
 
     # ---- the lock screen (pagelock.py): these answer a locked login too ----
@@ -5078,6 +5100,8 @@ def make_app(control: Control):
             time.sleep(1)
             return page("recover.html", error="That is not this network's recovery key. After five wrong tries, wait ten minutes.")
         control.look()
+        if control.password_emergency():        # (this login belongs to a person as well)
+            return who_view(control.emergency_logins.begin("recovery-key", address(request)))
         r = went(request, "/", "The new password is set: log in with it from now on.", who=(control.session(token), ""))
         secure = request.url.scheme == "https"
         logged_in(r, token, secure)
@@ -7947,7 +7971,7 @@ def make_app(control: Control):
         hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
         if not allowed(request, "settings"):      # Kiwi Server draws these rows from this answer
             hosts = [shown_peers(h) for h in hosts]
-        return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), silent=silent, locked=control.locked(), down=control.down(),
+        return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), emergency_logins=emergency_seen(request), silent=silent, locked=control.locked(), down=control.down(),
                     unsaved=control.unsaved())
 
     def without_secrets(row):
@@ -10548,6 +10572,7 @@ def make_app(control: Control):
                 # (reset-ask, reset-finish: a program that makes the recovery key itself, /api/credential-reset)
                 "reset-stop": {"post": "/credential-reset/stop", "fields": {"by": rest.partition(":")[0], "at": rest.partition(":")[2]}},
                 "reset-confirm": {"post": "/credential-reset/confirm", "fields": {"by": rest.partition(":")[0], "at": rest.partition(":")[2]}},
+                **{"emergency-%s" % w: {"post": "/emergency-login/" + w, "fields": {"ident": rest}} for w in emergencylogin.ANSWERS},
                 "reset-ask": None, "reset-finish": None, "page-password": {"post": "/controllers/password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
@@ -10679,7 +10704,8 @@ def make_app(control: Control):
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
                  "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}
-        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved()))
+        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved(),
+                                emergency_logins=emergency_seen(request)))
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
         return page("ui.html", request, "/", live=True, adw=True, place=place, body=body)
 
@@ -11213,7 +11239,7 @@ def make_app(control: Control):
                 if new != again:
                     raise KiwiError("the two new passwords are not the same")
                 # (a controller may be called admin: its token gets no login of the page)
-                page = u == "admin" and not any(c for _w, c in asking(request))
+                page = emergencylogin.by_password(u) and not any(c for _w, c in asking(request))
                 token = control.change_password(old, new, u, page=page)
                 if not page:
                     return controllers_page(request, changed=True)
@@ -11281,6 +11307,65 @@ def make_app(control: Control):
         return {"changed": True}
 
     # ---- the network password and the recovery key both lost (credreset.py; docs/design/controllers.md) -----------------
+    def emergency_asker(request):
+        """(who asks, the account whose word it is, an admin by an account or a controller?) for emergencylogin.seen_by. A shared controller's
+        person is what somebody named there, and an emergency login's name what somebody typed: neither confirms anything."""
+        who = asking(request)
+        if not who:
+            return None, "", False
+        name, controller = who[-1]
+        person = control.controller_persons().get(name) or "" if controller else name[8:] if name.startswith("account:") else ""
+        return name, "" if person in (control.SHARED, control.NOBODY) else person, \
+            role(request) == "admin" and (controller or not emergencylogin.by_password(name))
+
+    def emergency_seen(request):
+        """The emergency logins nobody confirmed, as who asks sees them: an admin all of them, anybody else the ones in their name."""
+        name, person, admin = emergency_asker(request)
+        if not name:
+            return []
+        return [r for r in control.emergency_logins.seen_by(person, admin) if role(request) == "admin" or r["can"]]
+
+    def emergency_answer(request, ident, what):
+        name, person, admin = emergency_asker(request)
+        control.emergency_logins.answer(ident, what, name, person, admin, address(request))
+
+    @app.get("/api/emergency-logins")
+    def api_emergency_logins(request: Request):
+        """{logins: [{id, name, known, why, text, at, address, controller, state: open | not-me, can: [mine, not-mine, dismiss]}], names}: the
+        emergency logins nobody confirmed yet. `can`: what who asks may say to one: the person it names, by an account of their own or
+        their own controller; dismiss: another admin."""
+        if not asking(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return JSONResponse({"logins": emergency_seen(request)}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/emergency-logins/{ident}/{what}")
+    def api_emergency_answer(request: Request, ident: str, what: str):
+        """mine (That was me), not-mine or dismiss -> the list (GET). 409 {error, reason}: `reason` confirmed: somebody did already;
+        not-yours: only the person it names."""
+        if not asking(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        if what not in emergencylogin.ANSWERS:
+            return JSONResponse({"error": "mine, not-mine or dismiss"}, status_code=404)
+        try:
+            emergency_answer(request, ident, what)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e), "reason": util.error_name(e) or ""}, status_code=409, headers={"Cache-Control": "no-store"})
+        return api_emergency_logins(request)
+
+    @app.post("/emergency-login/{what}")
+    def page_emergency_answer(request: Request, what: str, ident: str = Form(""), csrf: str = Form("")):
+        """That was me, Not me and Dismiss on the Overview."""
+        if not posted(request, csrf):
+            return login_page()
+        try:
+            if what not in emergencylogin.ANSWERS:
+                raise KiwiError("Nothing was done.")
+            emergency_answer(request, ident, what)
+        except KiwiError as e:
+            return went(request, "/", error=e)
+        return went(request, "/", {"mine": "The emergency login is confirmed.", "not-mine": "Denied. The other admins are told.",
+                                   "dismiss": "The emergency login is dismissed."}[what])
+
     def reset_state(request):
         """The credential reset as who asks sees it (CredentialReset.state); None: nobody is logged in."""
         who = asking(request)

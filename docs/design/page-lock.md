@@ -1,6 +1,7 @@
 # The control page locks itself
 
-Status: designed 28 December 2026, not built. The owner's word: being unlocked is enough for everything an admin can do, so
+Status: built 29 December 2026 (`pagelock.py`, `emergencylogin.py`), tried in a lab with Kanidm 1.12.4 and Chromium
+(`tests/drills/page-lock-kanidm.sh`), not on real hardware. The owner's word: being unlocked is enough for everything an admin can do, so
 the page has to lock soon, "like 5 minutes". Kiwi on the phone and Kiwi Server lock after 5 minutes already.
 
 ## What happens

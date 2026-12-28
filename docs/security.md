@@ -45,8 +45,13 @@ After a power cut at a site all its machines are off at once. The page says whic
 
 Each admin logs in to the control page with their own account (the accounts' group `admins`, with its second factor); the
 audit log names them. Controllers lists them with their last login; **Add admin…** makes one. The network password
-stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed
-or the accounts are down, and each use is in the audit log.
+stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed,
+the accounts are down or no admin has logged in with an account yet.
+
+An emergency login belongs to a person, too. After the password the page asks **Who are you?**, and everything done in that
+login stands in the audit log as *emergency (mira)*. Any name is taken, so nobody is locked out; one that is no known admin is marked *unknown
+name*. The other admins are told at once. The Overview shows the login until mira, logged in with her own account, says **That was me** or
+**Not me**: until then the name is only what somebody typed.
 
 The audit log also has who logged in to a machine by SSH, and which programs they ran there with `sudo`. It names the
 controller and its person. The [security reference](security-reference.md#ssh-logins-in-the-audit-log) says

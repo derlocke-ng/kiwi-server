@@ -726,6 +726,8 @@ def home(net):
         parts.append(group("", [failed(net["unsaved"]["title"], net["unsaved"]["text"])]))
     if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
+    if net.get("emergency_logins"):
+        parts.append(emergency_part(net["emergency_logins"]))
     # what waits for a person first, then the counts (521 B1: "Only the problems maybe could move up")
     waiting = {m["name"] for m in ms if machtable.state(m) == "unlock"}
     attention = [(name, p) for name, p in n["attention"] if name not in waiting]     # (listed with its Unlock disk)
@@ -865,6 +867,22 @@ def reset_part(r, side="app"):
                                                    and (x, side) != ("finish", "page")])],
                  desc="Replaces the network password and the recovery key", info="Not one of you? Stop it, then remove that controller.",
                  key="reset")
+
+
+def emergency_part(logins):
+    """The emergency logins that nobody confirmed (emergencylogin.py): whose, when, why the network password was taken and from where.
+    `can`: That was me and Not me for the person it names, Dismiss for another admin."""
+    def one(r):
+        denied, at = r["state"] == "not-me", ":" + r["id"]
+        buttons = {"mine": button("That was me", "emergency-mine" + at, "suggested"),
+                   "not-mine": button("Not me", "emergency-not-mine" + at, "destructive", ["Was it not you?", "The other admins are told.", "Not me"]),
+                   "dismiss": button("Dismiss", "emergency-dismiss" + at)}
+        name = r["name"] or "No name"
+        return row(name if r["known"] or not r["name"] else "%s · unknown name" % name,
+                   " · ".join(x for x in ("Not %s" % name if denied else "", util.at(r["at"], "%d %b %H:%M"), r["text"], r.get("controller") or "", r.get("address") or "") if x),
+                   dot="bad" if denied else "warn", lines=2, buttons=[buttons[x] for x in ("mine", "not-mine", "dismiss") if x in r["can"]])
+    return group("Emergency login", [one(r) for r in logins], desc="With the network password, not confirmed yet",
+                 info="The name is what somebody typed. That person confirms it with their own account.", key="emergency-logins")
 
 
 def incident_row(e):
@@ -5484,7 +5502,8 @@ def controllers(net):
     if side_page:
         me = net.get("viewer")          # (a controller that shows this place itself, Kiwi: no login of the page to end)
         parts.append(group("This controller", [row(me, "logged in with its controller key") if me else
-                                                row("This page", ("Logged in as %s" % net["session"][8:]) if str(net.get("session") or "").startswith("account:")
+                                                row("This page", ("Logged in as %s" % net["session"].partition(":")[2]) if str(net.get("session") or "").startswith("account:")
+                                                    else "Logged in: %s" % net["session"] if str(net.get("session") or "").startswith("emergency (")
                                                     else "Network password", buttons=[button("Log out", "logout")]),
                                                 # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
                                                 go_row("Recovery key", "Opens the store if all controllers are lost",

@@ -137,6 +137,8 @@ ROUTES.update(_routes(
     "GET:/login POST:/login GET:/login/account GET:/login/back GET:/recover POST:/recover",
     # the lock screen: the login itself is looked at, also a locked one (pagelock.py)
     "GET:/page-lock POST:/page-used POST:/lock-page POST:/unlock-page",
+    # who logs in with the network password in an emergency (emergencylogin.py): the page that was answered to the right password
+    "POST:/login/who",
     "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/offsite POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
     "GET:/api/setup POST:/api/setup POST:/api/setup/code POST:/api/setup/restore POST:/api/setup/hoster GET:/api/setup/hoster/{handle}",
     "POST:/api/setup/fetch POST:/api/setup/offsite",
@@ -164,6 +166,8 @@ ROUTES.update(_routes(
     "GET:/scim/v2/{rest:path} POST:/scim/v2/{rest:path} PUT:/scim/v2/{rest:path} PATCH:/scim/v2/{rest:path}",
     "DELETE:/scim/v2/{rest:path}"))
 ROUTES.update(_routes(SELF, "POST:/logout GET:/api/me"))
+# emergency logins: the person one names and the other admins, each what is theirs (EmergencyLogins.seen_by)
+ROUTES.update(_routes(SELF, "GET:/api/emergency-logins POST:/api/emergency-logins/{ident}/{what} POST:/emergency-login/{what}"))
 ROUTES.update(_routes(WATCH, "GET:/api/watch"))
 ROUTES.update(_routes(
     JOB,

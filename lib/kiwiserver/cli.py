@@ -7125,8 +7125,13 @@ def cmd_apply(args):
         state = {}                      # a master in use this apply took or found away: why it is not well, "" when it is
 
         def others_carry(h):
-            # A person may apply the last master by itself. An update must still leave it running.
-            _others_carry(h, in_use, {n: why for n, why in state.items() if why})
+            # (one that was well is asked again: an upload lies between, up to an hour)
+            try:
+                _others_carry(h, in_use, {n: why for n, why in state.items() if why})
+            except renewmod.NotNow as e:
+                if not alone_asked:
+                    raise
+                util.warn("%s. The VPN is down until it is back" % e)        # (a person named it: their word)
         for i, h in enumerate(todo):
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
             mine = h.name in [m.name for m in in_use]
@@ -7279,10 +7284,6 @@ def cmd_apply(args):
                             if reboot:
                                 break
                     except KiwiError as e:
-                        if alone_asked and isinstance(e, renewmod.NotNow):
-                            util.warn("%s. Reboot waits for the next update or maintenance window." % e)
-                            needs = False
-                            break
                         carefulmod.unclaim(h, remote.run, remote.reach)
                         raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
                     finally:

@@ -100,20 +100,14 @@ class CarefulApply(Sequence):
         self.assertEqual(rc, 0, err)
         self.restart.assert_not_called()
 
-    def test_a_named_master_keeps_its_update_but_waits_to_reboot(self):
+    def test_the_last_master_restarts_on_a_persons_word_and_it_is_said(self):
         self.plan()
         self.net.away.add("gate")
         rc, out, err = self.apply("--update", "gate-b")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("update gate-b", self.net.events)
         self.assertIn("gate-b: update complete", out)
-        self.assertIn("gate is unreachable", out + err)
-        self.restart.assert_not_called()
-        self.close.assert_called_once()
-        self.disarm.assert_called_once()
-        self.net.away.clear()
-        rc, out, err = self.apply("--update", "gate-b")
-        self.assertEqual(rc, 0, out + err)
+        self.assertIn("gate-b is the only master left (gate is unreachable). The VPN is down until it is back", err)
         self.restart.assert_called_once()
 
     def test_held_restart_revokes_temporary_unlocks(self):

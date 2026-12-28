@@ -335,10 +335,8 @@ class TestUpdateTakesThemInTurn(Base):
                         mock.patch.object(careful, "kept_from_restart", return_value=""), mock.patch.object(careful, "restart_and_wait") as restart, \
                         mock.patch.object(careful, "unwell", return_value=[]):
                     rc, out, err = self.run_cli(*commands[job])
-                self.assertEqual((rc, restart.call_count), (0, 0) if how == "named" else (1, 0), out + err)
-                if how == "named":
-                    self.assertEqual(self.events, ["role gate-b", "update gate-b", "look gate", "back gate-b"])
-                else:
+                self.assertEqual((rc, restart.call_count), (0, 1) if how == "named" else (1, 0), out + err)
+                if how != "named":
                     self.assertEqual(self.events, ["look gate"])
 
     def test_the_other_master_goes_away_during_the_role(self):

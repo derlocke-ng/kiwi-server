@@ -36,7 +36,7 @@ sys.path.insert(0, %r)
 from kiwiserver import cli, card
 fleet = types.SimpleNamespace(data={}, hosts={"fig": None}, dir=%r, select=lambda names: [types.SimpleNamespace(target='armbian', name=names[0])])
 cli.load = lambda *a, **k: (fleet, None, None)
-cli.save_store = lambda args: True
+cli.save_store = lambda args, busy=None: True
 cli.remote.reach = lambda host: host.name
 card.probe_on = lambda tgt: %r
 def wrong(*a, **k):

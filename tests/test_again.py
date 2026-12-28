@@ -125,10 +125,10 @@ class TestTheNewestOfThatDay(tk.Base):
         old, new = ("vault", "2026-12-20T03:00:00Z"), ("vault", "2026-12-21T03:00:00Z")
         proxy = ("reverse-proxy", "2026-12-20T03:00:00Z")
         self.assertEqual(self.ran("vault", snaps=[old, new])[:2], (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
-        self.assertEqual(self.ran("vault", snaps=[old])[:2], (0, ["kiwi-stack restore vault"]))
+        # (the time also for one with nothing newer: a backup can come in between)
+        self.assertEqual(self.ran("vault", snaps=[old])[:2], (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
         self.assertEqual(self.ran(snaps=[old, new, proxy])[:2],
-                         (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy",
-                              "KIWI_RESTORE_ALL=1 kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
+                         (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore --at 2026-12-20T06:00:00Z reverse-proxy vault"]))
 
     def test_an_app_whose_first_backup_came_since(self):
         new, proxy = ("vault", "2026-12-21T03:00:00Z"), ("reverse-proxy", "2026-12-20T03:00:00Z")
@@ -136,7 +136,7 @@ class TestTheNewestOfThatDay(tk.Base):
         self.assertEqual((rc, ran), (1, []))
         self.assertIn("papaya: no backup from ", said)
         rc, ran, said = self.ran(snaps=[new, proxy])
-        self.assertEqual((rc, ran), (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"]))
+        self.assertEqual((rc, ran), (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore --at 2026-12-20T06:00:00Z reverse-proxy"]))
         self.assertIn("papaya: not restored: vault (no backup from ", said)
 
     def test_it_goes_with_no_other_time(self):

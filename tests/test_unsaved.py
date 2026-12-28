@@ -181,6 +181,60 @@ class Restarted(WebBase):
         self.assertEqual(self.c.job(jid)["state"], "failed")
         self.assertIn("log in", self.c.log(jid)[0])
 
+    def test_a_job_that_times_out_on_a_process_lock(self):
+        self.restart()
+        self.pushed_over_ssh()
+        why = "After 60 seconds another process still holds the lock"
+        with mock.patch.object(self.c, "_reload", side_effect=util.LockBusy(why)):
+            jid = self.c.start("apply", ["a"], user="admin", wait=True)
+        job = self.c.job(jid)
+        self.assertEqual(job["state"], "failed")
+        self.assertIn(why, job["error"])
+        self.assertTrue(job["ended"] and job["rc"])
+        self.assertFalse(self.c._queue or self.c._going)
+
+    def test_the_job_stops_before_its_turn(self):
+        c = self.c
+        meta = dict(id="test", action="apply", hosts=["a"], state="waiting", ended=None, user="admin")
+        c._enqueue(meta)
+        with mock.patch.object(c, "_pushed", side_effect=util.LockBusy("another process holds the lock")):
+            c._run(meta, [])
+        self.assertEqual(c.job("test")["state"], "failed")
+        self.assertIn("another process", c.job("test")["error"])
+        self.assertTrue(meta["ended"] and meta["rc"])
+        self.assertFalse(c._queue or c._going)
+
+    def test_a_job_that_times_out_saving(self):
+        why = "After 60 seconds another process still holds the lock"
+        with mock.patch.object(self.c, "_save", side_effect=util.LockBusy(why)):
+            job = self.c.job(self.c.start("apply", ["a"], user="admin", wait=True))
+        self.assertEqual((job["state"], job["error"]), ("failed", why))
+        self.assertTrue(job["ended"] and job["rc"])
+        self.assertFalse(self.c._queue or self.c._going)
+
+    def test_the_node_holds_both_locks_before_rekeying(self):
+        import fcntl
+        c = self.c
+
+        def check():
+            for path in (os.path.join(c.dir, ".kiwi-lock"), os.path.join(c.fleet_dir, ".push.lock")):
+                with open(path, "a") as f, self.assertRaises(BlockingIOError):
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raise util.KiwiError("checked")
+        with mock.patch.object(c, "_password_key", return_value=self.secret), mock.patch.object(c, "_control_key", return_value=storemod.public_of(self.secret)), \
+                mock.patch.object(storemod, "password_identity", return_value=self.secret), mock.patch.object(c, "save_fleet", check), \
+                self.assertRaisesRegex(util.KiwiError, "checked"):
+            c._keys_move(self.PW, "admin", "here", None, self.secret, None, {})
+
+    def test_no_answer_about_a_rekey_until_the_list_can_be_read(self):
+        c, request = self.c, "aa" * 16
+        public = storemod.public_of(self.secret)
+        with mock.patch.object(util, "dir_lock", side_effect=util.LockBusy("wait")), self.assertRaises(util.LockBusy):
+            c.keys_move_state(request, public)
+        self.assertNotIn(request, c._given_up())
+        with mock.patch.object(storemod, "is_pq", return_value=True):
+            self.assertEqual(c.keys_move_state(request, public)["state"], "done")
+
     def test_the_page_beside_a_push_over_ssh_that_stalled(self):
         """The push holds .push.lock and does not go on: each request is answered, with what is so."""
         import fcntl
@@ -211,6 +265,37 @@ class Restarted(WebBase):
             self.assertEqual(self.c.job(self.c.start("unlock", ["a"], user="admin", wait=True))["state"], "ok")
         self.assertEqual(self.c.job(self.c.start("apply", ["a"], user="admin", wait=True))["state"], "ok")
         self.assertTrue(self.has("pushed.conf"))
+
+    def test_lock_beside_a_push_over_ssh_that_stalled(self):
+        self.locks_beside_a_push(True)
+
+    def test_lock_beside_a_stalled_push_with_nothing_to_keep(self):
+        self.locks_beside_a_push(False)
+
+    def locks_beside_a_push(self, changed):
+        """The store closes, nothing is written over the network data, and what was never saved is kept beside it, encrypted."""
+        import fcntl
+        self.restart()
+        folder, control = self.c.fleet_dir, os.path.join(self.c.fleet_dir, "control")
+        had = set(os.listdir(control))
+        if changed:
+            util.write_text(os.path.join(folder, "secrets", "never-saved.conf"), "never saved")
+            path = os.path.realpath(self.c.fleet_path)
+            util.write_text(path, util.read_text(path) + "# never saved\n")
+        before = [util.read_bytes(os.path.join(folder, n)) for n in ("secrets.age", "fleet.yaml.age")]
+        with open(os.path.join(folder, ".push.lock"), "a") as push, mock.patch.object(storemod.Store, "CLOSE_WAIT", 0.3):
+            fcntl.flock(push, fcntl.LOCK_EX)
+            began = time.monotonic()
+            self.c.lock_store()
+            self.assertLess(time.monotonic() - began, 30)
+            self.assertTrue(self.c.locked())
+        self.assertFalse(os.path.lexists(os.path.join(folder, "secrets")))
+        self.assertEqual([util.read_bytes(os.path.join(folder, n)) for n in ("secrets.age", "fleet.yaml.age")], before)
+        kept = sorted(n for n in set(os.listdir(control)) - had if ".unsaved-" in n)
+        self.assertEqual([n.split(".age")[0] for n in kept], ["fleet.yaml", "secrets"] if changed else [])
+        for n in kept:
+            self.assertIn(b"never saved", storemod.decrypt_file(self.secret, os.path.join(control, n)))
+            self.assertNotIn(b"never saved", util.read_bytes(os.path.join(control, n)))
 
     def test_what_a_job_changed_and_could_not_be_saved_is_said(self):
         self.restart()
@@ -324,10 +409,191 @@ class Restarted(WebBase):
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         self.assertTrue(self.has("devices/probe-eight.conf"))
 
+    def test_open_when_the_control_node_updated(self):
+        st = self.c.store
+        os.remove(st._file_digest_path())
+        os.remove(os.path.join(st.runtime(), storemod.RECIPIENTS))
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        self.restart()
+        self.assertFalse(self.c._pushed())
+        self.c.lock_store()
+        self.assertTrue(self.c.login(self.PW))
+        self.assertTrue(self.has("mine"))
+        self.assertFalse(self.c._pushed())
+
+    def test_idle_at_the_update_without_a_key(self):
+        st = self.c.store
+        before = util.read_bytes(st.file)
+        os.remove(st._file_digest_path())
+        os.remove(os.path.join(st.runtime(), storemod.RECIPIENTS))
+        self.assertFalse(self.c._changed_here())
+        self.restart(key=False)
+        self.assertIsNone(self.c._key())
+        self.assertEqual(self.call("POST", "/api/devices", {"name": "probe-eight"})[0], 200)
+        self.assertIn(b"devices/probe-eight.conf", storemod.decrypt_file(self.secret, st.file))
+        self.assertEqual(self.c.job(self.c.start("apply", ["a"], user="admin", wait=True))["state"], "ok")
+        folder, = [n for n in os.listdir(st.dir) if n.startswith("before-save-")]
+        self.assertEqual(util.read_bytes(os.path.join(st.dir, folder, storemod.FILE)), before)
+        self.assertEqual(util.read_bytes(os.path.join(st.dir, folder, storemod.RECIPIENTS)), util.read_bytes(st.recipients))
+
+    def test_the_previous_opening_had_only_the_file_sum(self):
+        st = self.c.store
+        listed = os.path.join(st.runtime(), storemod.RECIPIENTS)
+        os.remove(listed)
+        self.assertEqual(st.written(), util.sha256_file(st.file))
+        self.restart()
+        self.assertEqual(util.read_bytes(listed), util.read_bytes(st.recipients))
+        self.pushed_over_ssh()
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        self.assertEqual(self.c.reload_if_pushed(), "reloaded")
+        saved, = [f for f in os.listdir(self.c.dir) if f.startswith("secrets.age.unsaved-")]
+        self.assertIn(b"mine", storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)))
+
+    def test_a_push_already_here_at_the_update(self):
+        st, identity = self.c.store, self.c._identity
+        os.remove(os.path.join(st.runtime(), storemod.RECIPIENTS))
+        self.pushed_over_ssh()
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        new, public = storemod.keygen()
+        util.write_text(st.recipients, st._ways_text(st.ways() + [("new", public)], st.store_id()))
+        self.restart()
+        saved, = [f for f in os.listdir(self.c.dir) if f.startswith("secrets.age.unsaved-")]
+        path = os.path.join(self.c.dir, saved)
+        self.assertIn(b"mine", storemod.decrypt_file(identity, path))
+        with self.assertRaises(util.KiwiError):
+            storemod.decrypt_file(new, path)
+        self.assertTrue(self.has("pushed.conf"))
+
+    def test_close_after_a_push_keeps_the_open_settings(self):
+        from kiwiserver import auditwords
+        self.pushed_over_ssh()
+        util.write_text(self.c.fleet_path, "changed")
+        util.write_text(os.path.join(self.c.store.link, "mine"), "mine")
+        self.c.lock_store()
+        self.assertTrue(self.c.locked())
+        for name, data in (("fleet.yaml", b"changed"), ("secrets", b"mine")):
+            saved, = [f for f in os.listdir(self.c.dir) if f.startswith(name + ".age.unsaved-")]
+            self.assertIn(data, storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)))
+            sentence, = [line for line in self.said() if saved in line]
+            row = auditwords.said({"what": sentence})
+            self.assertNotIn(saved, row["title"] + row["line"])
+            self.assertIn(saved, row["info"])
+
+    def test_reload_holds_the_open_store_until_the_new_one_opens(self):
+        self.pushed_over_ssh()
+        util.write_text(self.c.fleet_path, "changed")
+        st = self.c.store
+
+        def fail(*args, **kw):
+            import fcntl
+            with open(os.path.join(st.runtime(), ".kiwi-lock"), "a") as fh, self.assertRaises(BlockingIOError):
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raise util.KiwiError("cannot read")
+        with mock.patch.object(self.c, "_open", fail), self.assertRaisesRegex(util.KiwiError, "cannot read"):
+            self.c.reload_if_pushed()
+        self.assertEqual(util.read_text(self.c.fleet_path), "changed")
+        self.assertTrue(st.is_open())
+
+    def test_a_push_that_cannot_be_unpacked_leaves_both_files_open(self):
+        st = self.c.store
+        util.write_bytes(st.file, storemod.encrypt_bytes(st.recipients, b"broken tar"), 0o600)
+        util.write_text(self.c.fleet_path, "changed")
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        with self.assertRaisesRegex(util.KiwiError, "Cannot read the files"):
+            self.c.reload_if_pushed()
+        self.assertTrue(st.is_open() and st.changed())
+        self.assertEqual(util.read_text(self.c.fleet_path), "changed")
+        self.assertEqual(util.read_text(os.path.join(st.link, "mine")), "mine")
+        self.assertFalse(any(n.startswith(".opening-") for n in os.listdir(self.run_dir)))
+
+    def test_the_push_opens_only_the_secret_store(self):
+        c, st = self.c, self.c.store
+        self.pushed_over_ssh()
+        pushed = util.read_bytes(st.file)
+        fleet = util.read_bytes(c.fleet_path + ".age")
+        util.write_bytes(c.fleet_path + ".age", storemod.encrypt_to(storemod.public_of(self.secret), b"other"), 0o600)
+        util.write_text(c.fleet_path, "changed")
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        mine = storemod.snapshot(st.link)
+        self.assertEqual(c.reload_if_pushed(), "locked")
+        self.assertTrue(c.locked())
+        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.lexists(st.link))
+        self.assertEqual(util.read_bytes(st.file), pushed)
+        for name, data in (("fleet.yaml", b"changed"), ("secrets", mine)):
+            saved, = [f for f in os.listdir(c.dir) if f.startswith(name + ".age.unsaved-")]
+            self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(c.dir, saved)), data)
+        self.assertEqual(self.ask("/login")[0], 200)
+        util.write_bytes(c.fleet_path + ".age", fleet, 0o600)
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.assertTrue(self.has("pushed.conf"))
+
+    def test_a_busy_store_is_no_wrong_password(self):
+        """Six logins while another process held the store locked the person out for ten minutes."""
+        c = self.c
+        c._close()
+        with mock.patch.object(c, "_open", side_effect=util.NamedError("store-in-use", "in use")):
+            for _ in range(6):
+                self.assertIsNone(c.login(self.PW, "192.168.1.7"))
+        self.assertIn("busy", c._login_why.get())
+        self.assertFalse(c.failures.get("192.168.1.7"))
+        self.assertTrue(c.login(self.PW, "192.168.1.7"))
+
+    def test_a_pushed_settings_file_that_does_not_open_leaves_no_half_open_network(self):
+        """The new store was open, fleet.yaml led to a file in RAM that was gone: every job found no network, and the next look
+        called the file removed."""
+        from kiwiserver import auditwords
+        c, st = self.c, self.c.store
+        self.pushed_over_ssh()
+        fleet = util.read_bytes(c.fleet_path + ".age")
+        util.write_bytes(c.fleet_path + ".age", fleet[:-9], 0o600)          # cut on its way
+        util.write_text(c.fleet_path, "changed")
+        real, seen = storemod.decrypt_file, []
+
+        def damaged(key, path):
+            if path == c.fleet_path + ".age":
+                seen.append(path)
+                raise util.KiwiError("the file is damaged")
+            return real(key, path)
+        with mock.patch.object(storemod, "decrypt_file", damaged), self.assertRaisesRegex(util.KiwiError, "damaged"):
+            c.reload_if_pushed()
+        self.assertTrue(seen and c.locked())
+        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.lexists(st.link))
+        saved, = [f for f in os.listdir(c.dir) if f.startswith("fleet.yaml.age.unsaved-")]
+        self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(c.dir, saved)), b"changed")
+        sentence, = [line for line in self.said() if line.startswith("closed: the network data that came in")]
+        self.assertEqual(auditwords.said({"what": sentence})["title"], "Store closed")
+        self.assertFalse(any("was removed here" in line for line in self.said()))
+        util.write_bytes(c.fleet_path + ".age", fleet, 0o600)
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.assertTrue(self.has("pushed.conf"))
+
+    def test_push_of_another_list_and_a_new_file(self):
+        st = self.c.store
+        old = storemod.snapshot(st.link)
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        changed = storemod.snapshot(st.link)
+        path = self.c._fleet_file("federation.yaml")
+        util.write_bytes(path, b"new", 0o600)
+        os.remove(self.c.fleet_path)
+        new, public = storemod.keygen()
+        util.write_text(st.recipients, st._ways_text([("control", public)], st.store_id()))
+        util.write_bytes(st.file, storemod.encrypt_to(public, old), 0o600)
+        with mock.patch.object(self.c, "_open", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.c.reload_if_pushed()
+        self.assertTrue(st.changed())
+        self.assertEqual(self.c.reload_if_pushed(), "locked")
+        for name, data in (("secrets", changed), ("federation.yaml", b"new")):
+            saved = [os.path.join(self.c.dir, f) for f in os.listdir(self.c.dir) if f.startswith(name + ".age.unsaved-")]
+            self.assertTrue(saved)
+            self.assertEqual(storemod.decrypt_file(self.secret, saved[0]), data)
+            with self.assertRaises(util.KiwiError):
+                storemod.decrypt_file(new, saved[0])
+        self.assertTrue(any("fleet.yaml" in line and "removed" in line for line in self.said()))
+
     def test_a_push_that_replaces_what_was_never_saved_is_said(self):
         """Overview had said that saving is tried again: the push wins, and that is said too, on every surface."""
         from kiwiserver import auditwords
-        gone = "the changes that were not saved are gone: a controller's network data replaced them"
+        gone = "a controller's network data replaced changes here. See Activity for the files kept on the control node"
         self.restart()
         path = self.c.store.file
         mine = util.read_bytes(path)
@@ -336,14 +602,26 @@ class Restarted(WebBase):
         util.write_bytes(path, mine, 0o600)
         with self.full_disk():
             self.assertNotEqual(self.call("POST", "/api/devices", {"name": "probe-eight"})[0], 200)
+        unsaved = storemod.snapshot(self.c.store.link)
+        settings = util.read_bytes(self.c.fleet_path) + b"# changed here\n"
+        util.write_bytes(self.c.fleet_path, settings, 0o600)
         util.write_bytes(path, theirs, 0o600)
+        with mock.patch.object(storemod, "encrypt_bytes", side_effect=OSError("full")), self.assertRaises(OSError):
+            self.c.reload_if_pushed()
+        self.assertEqual(storemod.snapshot(self.c.store.link), unsaved)
+        self.assertEqual(util.read_bytes(path), theirs)
         self.assertEqual(self.c.reload_if_pushed(), "reloaded")
+        saved, = [name for name in os.listdir(self.c.dir) if name.startswith("fleet.yaml.age.unsaved-")]
+        self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)), settings)
+        kept, = [name for name in os.listdir(self.c.dir) if name.startswith("secrets.age.unsaved-")]
+        self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, kept)), unsaved)
+        self.assertTrue(any(kept in line for line in self.said()))
         self.assertTrue(self.has("pushed.conf"))
         self.assertFalse(self.has("devices/probe-eight.conf"))
         self.assertIn(gone, self.said())
         self.assertEqual(auditwords.said({"what": gone})["title"], "Changes not saved")
         self.assertEqual(self.call("GET", "/api/status")[1]["unsaved"],         # (Kiwi Server and phones read it there)
-                         {"title": "Changes not saved", "text": "A controller's network data replaced them. Make them again."})
+                         {"title": "Changes not saved", "text": "A controller's network data replaced them. See Activity for the files kept on the control node."})
         self.ask("/login", {"password": self.PW})
         with mock.patch.dict(os.environ, {"KIWI_UI": "shared"}):
             self.assertIn("network data replaced them", self.ask("/")[1])
@@ -453,7 +731,7 @@ class Command(StoreBase):
         class Out(io.StringIO):
             def fileno(self):
                 return 1
-        with mock.patch.dict(os.environ, env), mock.patch.object(cli, "save_store", lambda args: False), \
+        with mock.patch.dict(os.environ, env), mock.patch.object(cli, "save_store", lambda args, busy=None: False), \
                 mock.patch.object(cli, "cmd_list", does), mock.patch.object(os, "dup2", lambda *a: None), \
                 contextlib.redirect_stdout(Out()), contextlib.redirect_stderr(io.StringIO()):
             return cli.main(["list", self.f.path])

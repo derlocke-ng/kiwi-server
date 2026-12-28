@@ -447,6 +447,11 @@ class TestCredentialReset(WebBase):
         self.assertIn(False, seen)
         self.assertEqual(seen, sorted(seen))            # nothing, then all
 
+    def test_the_page_comes_up_while_a_change_of_the_keys_cannot_be_finished(self):
+        for why in (util.LockBusy("busy"), KiwiError("the disk")):
+            with mock.patch.object(store.Store, "finish_swap", side_effect=why):
+                controlmod.Control(self.f.path, kiwi_cmd=self.c.kiwi, run_dir=os.path.join(self.tmp, "ram2"))
+
     def started(self):
         """Another process on what lies on the disk, after the machine's memory is gone."""
         self.c.store.finish_swap()

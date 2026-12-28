@@ -19,6 +19,7 @@ today is in the [documentation](../README.md).
 | [LAN groups and VLANs](lans.md) | a subnet or VLAN at a site given what it may reach |
 | [Autonomy and recovery](recovery.md) | what runs by itself when something breaks, and what is planned |
 | [Emergency recovery by other people](emergency-recovery.md) | the emergency key and network backups, and the proposed sheets and recovery stick |
+| [Open a backup](open-a-backup.md) | get a file or a folder from a backup server or its offsite copy after a machine is lost (proposal) |
 | [Tor, Nostr and answers from the road](emergency-channel.md) | a way to the machines when the VPN is down, messages over Nostr, who may answer a question of the control node (proposal) |
 | [Desktops and Kiwi Agent](clients.md) | desktops, laptops and pentest systems known and kept by the network. Built (2.329.0 to 2.336.0) |
 | [Onion services](onion.md) | services over Tor, through a VPN by default on a node |

@@ -7059,6 +7059,8 @@ def make_app(control: Control):
         if j["action"] == "card" and len(j["hosts"]) == 2:          # (the board's image, the machine with the card reader)
             what = "%s in %s" % tuple(j["hosts"])
         title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("card", "status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "remove-erase", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load") else "")
+        if j["action"] == "update" and j.get("network_update") is False:
+            title = "Updating %s" % what
         say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
                "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": uimod.job_failed(j),
@@ -11475,6 +11477,10 @@ def make_app(control: Control):
 
     def job_fields(j):
         out = {k: j.get(k) for k in JOB_FIELDS}
+        if "network_update" in j:
+            out["network_update"] = j["network_update"]
+        if j.get("self_job"):
+            out["self_job"] = j["self_job"]
         if j.get("said"):
             out["said"] = j["said"]
         return out

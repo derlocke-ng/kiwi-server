@@ -30,7 +30,7 @@ _WOKE = re.compile(r"^([a-z0-9-]+): is on( already)?( and waits for unlock)?(?:$
 _WOKE_NOT = re.compile(r"^([a-z0-9-]+): ((?:not woken|did not come up)\b.*)$")
 
 # (the book of waiting applies reads these: control._note_applied)
-_APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)")
+_APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|update complete\s*$|applying itself, detached\b|it is applying itself already\b)")
 
 STEP = {"running": "applying", "rebooting": "rebooting"}
 

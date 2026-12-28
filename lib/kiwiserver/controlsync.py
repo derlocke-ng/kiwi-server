@@ -1914,13 +1914,17 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         raise KiwiError("the control node is too old to run a job for a controller: %s" % _update_it())
     if status != 200 or not out.get("job"):
         raise KiwiError("the control node refused: %s" % (out.get("error") or status))
-    jid = out["job"]
+    first = jid = out["job"]
     util.say("on the control node, as job %s" % jid)
     if action == "update" and not hosts:
         jid, api = handed_over(fleet_dir, jid, api, key=key, write=write, wait=wait)
         if jid is None:
             return False
     state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
+    if state is None and jid != first:
+        # A late restart cuts the fallback. The newer release starts its replacement from the same hand-over.
+        jid, api = handed_over(fleet_dir, first, api, key=key, write=write, wait=wait, replaced=jid)
+        state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
     if state is None:                           # the page is back without the job: it ended with the page
         if action == "apply" and again:
             util.say("the control page is back; job %s ended with it. Running it once more: an apply that "
@@ -1966,36 +1970,43 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
     return dest, size
 
 
-def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0):
+def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0, replaced=None):
     """Update network when a newer release is out: the control node takes it first, as job `self-update`, and starts
     the network's update by itself once it runs the newer release (control.py start, selfupdate.py). (the job to
     follow, the API to ask): `jid` itself when it is the update, else the update its own update handed over, followed
     here too; (None, api) when its own update did not go through."""
-    status, meta = api.call("GET", "/api/jobs/%s" % jid)
-    if status != 200 or (meta or {}).get("action") != "self-update":
-        return jid, api
-    status, out = api.call("GET", "/api/jobs")
-    known = {j.get("id") for j in (out or {}).get("jobs") or []} if status == 200 else set()
-    util.say("the control node takes its newer release first; the network's update follows when it is back")
-    if follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait) in ("failed", "stopped"):
-        return None, api
     from . import selfupdate
-    util.say("the control node updated itself: waiting for the network's update, which it starts by itself")
-    end = time.monotonic() + selfupdate.FALLBACK + PATIENCE
+    # The page can be away already at the first question. Until it answers we do not know which job we have.
+    first, end = not replaced, time.monotonic() + PATIENCE
     while time.monotonic() < end:
         try:
-            status, out = api.call("GET", "/api/jobs")
+            status, out = api.call("GET", "/api/jobs/%s" % jid if first else "/api/jobs")
             if status == 401:                   # its restart ended the token
                 api, _key = api_for(fleet_dir, key)
-                continue
         except KiwiError:
             status, out = 0, {}
-        new = sorted(j["id"] for j in (out or {}).get("jobs") or [] if status == 200 and j.get("action") == "update"
-                     and j.get("id") and j["id"] not in known)
-        if new:
-            util.say("the network's update, as job %s" % new[0])
-            return new[0], api
+        out = out if isinstance(out, dict) else {}
+        if status == 200 and first:
+            if out.get("action") == "update":
+                return jid, api
+            if out.get("action") != "self-update":
+                raise KiwiError("job %s is not an update" % jid)
+            util.say("the control node takes its newer release first; the network's update follows when it is back")
+            if follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait) in ("failed", "stopped"):
+                return None, api
+            util.say("waiting for the control node to start the network's update")
+            first, end = False, time.monotonic() + selfupdate.FALLBACK + PATIENCE
+            continue
+        if status == 200:
+            for j in out.get("jobs") or []:
+                if j.get("action") == "update" and j.get("self_job") == jid and j.get("id") and j["id"] != replaced:
+                    util.say("the network's update, as job %s" % j["id"])
+                    return j["id"], api
         time.sleep(max(wait, 5.0) if wait else 0)
+    if replaced:
+        raise KiwiError("The control page restarted during job %s. No new job for this update appeared. Check Activity." % replaced)
+    if first:
+        raise KiwiError("the control node did not say which update job %s runs" % jid)
     raise KiwiError("the control node updated itself, and the network's update did not start within %d minutes: its "
                     "Activity says why%s" % ((selfupdate.FALLBACK + PATIENCE) // 60, util.do("", " (kiwi-server control activity)")))
 
@@ -2010,7 +2021,7 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
     write = write or say
     if api is None:
         api, _key = api_for(fleet_dir, key)
-    offset, state, away, waits = 0, "waiting", None, None
+    offset, state, away, waits, login = 0, "waiting", None, None, None
     while True:
         try:
             status, out = api.call("GET", "/api/jobs/%s/log?offset=%d" % (jid, offset))
@@ -2027,6 +2038,12 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
             time.sleep(max(wait, 2.0) if wait else 0)
             continue
         if status == 401:                       # a long job outlives the token, and a restart ends it: log in again
+            if login is None:
+                login = time.monotonic()
+            elif time.monotonic() - login >= PATIENCE:
+                raise KiwiError("could not log in again to follow job %s" % jid)
+            else:
+                time.sleep(max(wait, 2.0) if wait else 0)
             try:
                 api, _key = api_for(fleet_dir, key)
             except KiwiError:
@@ -2038,7 +2055,7 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
             return None
         if status != 200:
             raise KiwiError("the control node lost job %s (%d)" % (jid, status))
-        away = None
+        away = login = None
         if out.get("waits") and out["waits"] != waits:     # why it waits, each time that changes (install media: for the masters)
             util.say("job %s waits: %s" % (jid, out["waits"]))
         waits = out.get("waits")

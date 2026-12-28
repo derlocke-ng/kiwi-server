@@ -18,7 +18,7 @@ HOSTS = ["a", "b", "c"]
 # a stand-in for kiwi-server: says that it began, waits until the test lets it go, says that it ended
 SCRIPT = ("import os, sys, time\n"
           "tag = '-'.join([sys.argv[1]] + [x for x in sys.argv[3:] if x in %r])\n"
-          "if tag.split('-')[0] not in ('apply', 'plan', 'check', 'unlock', 'power') and not tag.startswith('status-'): sys.exit(0)\n"
+          "if tag.split('-')[0] not in ('apply', 'plan', 'check', 'unlock', 'power', 'next') and not tag.startswith('status-'): sys.exit(0)\n"
           "open(%r, 'a').write('start %%s\\n' %% tag)\n"
           "while not (os.path.exists(os.path.join(%r, tag)) or os.path.exists(os.path.join(%r, 'all'))): time.sleep(0.02)\n"
           "open(%r, 'a').write('end %%s\\n' %% tag)\n"
@@ -71,6 +71,47 @@ class QueueBase(WebBase):
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class TestJobQueue(QueueBase):
+
+    def test_a_second_install_does_not_wait_to_erase_it_again(self):
+        first = self.c.start("setup", ["a"], again=True)
+        self.began("next-a")
+        with self.assertRaisesRegex(util.KiwiError, first):
+            self.c.start("setup", ["a"], again=True)
+        # A plain next from the API can also be the first install.
+        other = self.c.start("setup", ["b"])
+        self.waits(other, 1)
+        with self.assertRaisesRegex(util.KiwiError, other):
+            self.c.start("setup", ["b"], again=True)
+        self.let("next-a")
+        self.ended(first)
+        self.began("next-a", "next-b")
+        self.let("next-b")
+        self.ended(other)
+        self.ended(self.c.start("setup", ["a"], again=True))
+        self.assertEqual(self.said(), ["next-a", "next-b", "next-a"])
+
+    def test_stopping_a_waiter_does_not_hide_the_install(self):
+        first = self.c.start("setup", ["a"], again=True)
+        self.began("next-a")
+        second = self.c.start("setup", ["a"])
+        self.waits(second, 1)
+        self.c.stop(second)
+        self.ended(second, "stopped")
+        with self.assertRaisesRegex(util.KiwiError, first):
+            self.c.start("setup", ["a"], again=True)
+        self.let("next-a")
+        self.ended(first)
+        self.ended(self.c.start("setup", ["a"], again=True))
+
+    def test_a_failed_audit_leaves_no_waiting_install(self):
+        with mock.patch.object(self.c, "audit", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.c.start("setup", ["a"], again=True)
+        self.assertEqual([j["state"] for j in self.c.jobs()], ["failed"])
+        self.assertEqual(self.c.queue(), [])
+        self.let("next-a")
+        self.ended(self.c.start("setup", ["a"], again=True))
+        self.assertEqual(self.said(), ["next-a"])
 
     def test_a_persons_job_goes_before_the_control_nodes_own(self):
         first = self.c.start("apply", ["a"], user="admin")

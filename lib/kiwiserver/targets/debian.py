@@ -112,7 +112,7 @@ def preseed(host, version, poweroff=None):
         "d-i partman-efi/non_efi_system boolean true",
     ]
     if d.get("encrypt") or d["partitioning"] == "crypto":
-        key = d.get("passphrase") or luks.install_key(host)
+        key = luks.install_key(host)
         L += [
             "d-i partman-crypto/passphrase password %s" % key,
             "d-i partman-crypto/passphrase-again password %s" % key,

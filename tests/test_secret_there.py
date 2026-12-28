@@ -16,7 +16,7 @@ PLACES = {                              # file -> what makes it when there is no
     "secrets/openers/a_ed25519": lambda f: unlock.opener_key(f, "a"),
     "secrets/lease/a_ed25519": lambda f: lease.key_path(f, "a"),
     "secrets/standby/a_ed25519": lambda f: partstandby.key_path(f, "a"),
-    "secrets/luks/a.once": lambda f: luks.install_key(types.SimpleNamespace(fleet=f, name="a")),
+    "secrets/luks/a.once": lambda f: luks.install_key(types.SimpleNamespace(fleet=f, name="a", target="coreos", cfg={})),
     "secrets/ca/kiwiCA.key": lambda f: certs._ensure_ca(f.resolve_path("secrets/ca")),
     "secrets/seed": lambda f: config.Fleet.seed(f),
     "secrets/pins.json": lambda f: config.Fleet.pins(f),

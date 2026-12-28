@@ -223,3 +223,22 @@ class TestIsolation(unittest.TestCase):
                 with self.folders(), fixture(getattr(importlib.import_module("test_" + module), cls)) as case:
                     if make:
                         getattr(case, make[0])()
+
+
+class TestServerLocks(unittest.TestCase):
+    HOLD = ("import sys\nsys.path[:0] = sys.argv[2:]\nimport kiwi_test\nkiwi_test.own_server_locks(sys.argv[1])\nfrom kiwiserver import cli\n"
+            "with cli._local_install({'id': 7}, 'gate'):\n    print('held', flush=True)\n    sys.stdin.read()\n")
+
+    def hold(self, shard):
+        here = os.path.dirname(os.path.abspath(__file__))
+        p = subprocess.Popen([sys.executable, "-c", self.HOLD, shard, here, os.path.join(os.path.dirname(here), "lib")], text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(p.communicate)
+        return p
+
+    def test_two_shards_install_the_same_made_up_server(self):
+        """run-parallel.py's processes each have a made-up server 7; two processes of one test still meet at its lock."""
+        name = "isolation-%d" % os.getpid()
+        self.assertEqual(self.hold(name + "a").stdout.readline(), "held\n")
+        self.assertEqual(self.hold(name + "b").stdout.readline(), "held\n")
+        self.assertIn("already installing netcup server 7", self.hold(name + "a").communicate()[1])

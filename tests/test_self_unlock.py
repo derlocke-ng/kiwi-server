@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -697,7 +698,7 @@ class TestAPersonsReboot(unittest.TestCase):
     def test_a_machine_with_it_on_is_not_held_back(self):
         """Its disk opens only when someone unlocks it, says the fleet file; with Self-unlock on it does so itself."""
         h = types.SimpleNamespace(name="x", target="debian", cfg={"unlock": {"rings": [], "threshold": 1}, "debian": {"encrypt": True}})
-        self.assertEqual(careful.kept_from_restart(h, "t", run=lambda t, s: b"self-unlock\n"), "")
+        self.assertEqual(careful.kept_from_restart(h, "t", run=lambda t, s: b"asked\n" if "echo asked" in s else b"self-unlock\n"), "")
         self.assertEqual(careful.kept_from_restart(h, "t", run=lambda t, s: b""), careful.PERSON)
         self.assertEqual(careful.kept_from_restart(h), careful.PERSON)
 
@@ -861,7 +862,9 @@ class TestTheControlNode(StoreBase):
         self.assertEqual(len(self.jobs), 3)
 
     def test_one_job_at_a_time_turns_it_on(self):
-        with mock.patch.object(self.c, "_run", lambda *a: None):        # (it stays waiting)
+        stay = threading.Event()
+        self.addCleanup(stay.set)
+        with mock.patch.object(self.c, "_run", lambda *a, **kw: stay.wait(60)):     # (it stays waiting)
             first = self.c.start("self-unlock-on", ["damson"], user="admin")
             with self.assertRaisesRegex(KiwiError, "damson: Self-unlock is being turned on already"):
                 self.c.start("self-unlock-on", ["damson"], user="control", at="update:" + QUESTION)
@@ -871,6 +874,10 @@ class TestTheControlNode(StoreBase):
             self.c.start("self-unlock-off", ["damson"], user="admin")   # and Off is not held up
             self.c._write(dict(self.c.job(first), state="done"))
             self.c.start("self-unlock-on", ["damson"], user="admin")
+            stay.set()
+            until = time.monotonic() + 20
+            while any(j["state"] in ("waiting", "running") for j in self.c.jobs()) and time.monotonic() < until:
+                time.sleep(0.05)
 
     def test_the_end_of_its_hours_is_in_the_audit_log(self):
         t = int(time.time())

@@ -338,13 +338,13 @@ def kept(pem_path, days=RENEW_DAYS, now=None):
     return life[1] - (clock() if now is None else now) > renew_window(life[0], life[1], days)
 
 
-def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), aliases=(), names=()):
+def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), aliases=(), names=(), key_type=None):
     """(privkey.pem, fullchain.pem) for hostname and *.hostname, reused while
     they exist, cover the names and are not to be renewed yet (kept). `aliases`: other names of the
     machine (and *. of each), the name a linked network with the same domain gives it. `names`:
     names of its parts that are not under its own name (a part named by service, vault.home, or one
     that moved here and kept its name, vault.quince.home): each as it is."""
-    ca_key, ca_pem = _ensure_ca(ca_dir, ca_days, name_constraints)
+    ca_key, ca_pem = _ensure_ca(ca_dir, ca_days, name_constraints, key_type)
     d = os.path.join(ca_dir, "hosts", hostname)
     key = os.path.join(d, "privkey.pem")
     full = os.path.join(d, "fullchain.pem")
@@ -379,7 +379,7 @@ def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_const
     return key, full
 
 
-def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), own=False):
+def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), own=False, key_type=None):
     """(privkey.pem, fullchain.pem) for exactly these names, kept under hosts/<label>: reused
     while they exist, cover the names and are not to be renewed yet (kept). For names that are
     not a machine's own, like the addresses of its hidden services, or an IP address (the
@@ -402,7 +402,7 @@ def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_
         os.chmod(key + ".tmp", 0o600)
         util.settle(key + ".tmp", key)
         return key, full
-    ca_key, ca_pem = _ensure_ca(ca_dir, ca_days, name_constraints)
+    ca_key, ca_pem = _ensure_ca(ca_dir, ca_days, name_constraints, key_type)
     key, full, crt = os.path.join(d, "privkey.pem"), os.path.join(d, "fullchain.pem"), os.path.join(d, "cert.pem")
     if os.path.isfile(key) and os.path.isfile(full) and os.path.isfile(crt) \
             and kept(crt) and set(cert_names(crt)) == set(names) and issued_by(crt, ca_pem):
@@ -432,17 +432,17 @@ def ensure_ca(ca_dir, days=DAYS, name_constraints=(), key_type=None):
         return _ensure_ca(ca_dir, days, name_constraints, key_type)
 
 
-def ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), aliases=(), names=()):
+def ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), aliases=(), names=(), key_type=None):
     """A machine's certificate (_ensure_host_cert), one command at a time per CA folder: two at once
-    could keep the key of one with the certificate of the other."""
+    could keep the key of one with the certificate of the other. `key_type`: tls.ca_key, for a CA that is made with it."""
     with util.dir_lock(ca_dir):
-        return _ensure_host_cert(ca_dir, hostname, days, ca_days, name_constraints, tuple(aliases), tuple(names))
+        return _ensure_host_cert(ca_dir, hostname, days, ca_days, name_constraints, tuple(aliases), tuple(names), key_type)
 
 
-def ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), own=False):
+def ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), own=False, key_type=None):
     """A certificate for these names (_ensure_names_cert), one command at a time per CA folder."""
     with util.dir_lock(ca_dir):
-        return _ensure_names_cert(ca_dir, label, names, days, ca_days, name_constraints, own)
+        return _ensure_names_cert(ca_dir, label, names, days, ca_days, name_constraints, own, key_type)
 
 
 # ---- rotating the CA (docs/design/rotate-ca-vpn.md) ---------------------------------------

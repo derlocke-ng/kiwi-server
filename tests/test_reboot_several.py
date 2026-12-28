@@ -25,6 +25,7 @@ from kiwiserver.control import Control  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 ROLES = {"master": types.SimpleNamespace(node_type="master"), "node": types.SimpleNamespace(node_type="node")}
+BOOT = "eb9b11cf-e322-4bbd-8171-d7f7391ff027"
 
 
 def host(name, role="node", target="debian", person=False, modules=(), ip="", rings=(), threshold=1):
@@ -44,6 +45,7 @@ class Machines:
         self.unlocked, self.down_at, self.guards = unlocked or {}, {}, {}
         self.sick, self.poor = sick or (lambda name, boots: ""), poor           # `poor`: a master whose VPN server is not up
         self.boots, self.rebooted, self.now, self.slept = {h.name: 1 for h in hosts}, [], 0.0, []
+        self.mute = ""                  # one whose answer about its reboot is cut off
         self.turns, self.window = [], ""                        # what a master is told of its turn (turns.py); one whose own window runs
 
     def reach(self, h, ssh=None):
@@ -76,9 +78,9 @@ class Machines:
             return "".join(u + "\n" for u in re.search(r"URLS='?([^'\n]*)", script).group(1).split()
                            if not self.down(at[u.split("/")[2].split(":")[0]])).encode()
         if script == careful.NEEDS_SCRIPT:
-            return b"fine\nboot-%d\n" % self.boots[tgt]
+            return b"" if tgt == self.mute else b"fine\n" + self.run(tgt, "cat /proc/sys/kernel/random/boot_id")
         if script == "cat /proc/sys/kernel/random/boot_id":
-            return b"boot-%d\n" % self.boots[tgt]
+            return b"eb9b11cf-e322-4bbd-8171-%012d\n" % self.boots[tgt]
         if "NAMES=" in script:
             return ("bad %s\n" % self.sick(tgt, self.boots[tgt])).encode()
         if script == careful.HEARD_SCRIPT:
@@ -92,7 +94,7 @@ class Machines:
             self.turns.append(("done " if script == careful.UNCLAIM else "claims ") + tgt)
             return b""
         self.guards[tgt] = self.now
-        return b"rings-silent\n" if tgt in self.silent else b""         # (its guards)
+        return b"rings-silent\nasked\n" if tgt in self.silent else b"asked\n"         # (its guards)
 
     def go(self, me=None):
         """(what it said, how it ended)"""
@@ -150,12 +152,59 @@ class TestOneAfterTheOther(unittest.TestCase):
         self.assertEqual(m.go()[1], "")
         self.assertEqual(m.rebooted, ["mango", "sorbet"])
 
+    def test_a_short_boot_id_cannot_send_both_masters_down(self):
+        m = Machines(host("sorbet", "master", person=True), host("compote", "master", person=True))
+        run = m.run
+        m.run = lambda tgt, script: b"fine\neb9b11cf" if script == careful.NEEDS_SCRIPT else run(tgt, script)
+        said, err = m.go()
+        self.assertEqual(m.rebooted, [], said)
+        self.assertIn("boot ID", err)
+
+    def test_a_restart_during_the_checks_does_not_count_as_the_reboot(self):
+        for during in ("services", "other master", "not waited for"):
+            with self.subTest(during=during):
+                m = Machines(*(host(name, "master", person=during == "not waited for") for name in ("sorbet", "compote")))
+                run = m.run
+
+                def answer(tgt, script):
+                    out = run(tgt, script)
+                    if not m.rebooted and (("NAMES=" in script and during == "services") or
+                                           (script.endswith(careful.TURN_SCRIPT) and m.turns.count("asked compote") == 2 and during != "services")):
+                        m.boots["sorbet"] = 2       # restarted by somebody else, and already answering again
+                        m.hosts[0].person = True    # its requested reboot takes time to go down and it stays down
+                    return out
+                m.run = answer
+                said, err = m.go()
+                self.assertEqual(m.boots["sorbet"], 2, said)
+                self.assertEqual(m.rebooted, ["sorbet"], said)
+                self.assertTrue(err, said)
+
+    def test_the_other_master_can_go_away_during_the_checks(self):
+        for person in (False, True):
+            with self.subTest(person=person):
+                m = Machines(host("sorbet", "master", person=person), host("compote", "master", person=person))
+                run = m.run
+
+                def answer(tgt, script):
+                    if script == careful.NEEDS_SCRIPT and tgt == "sorbet":
+                        m.poor = "compote"
+                    return run(tgt, script)
+                m.run = answer
+                said, err = m.go()
+                self.assertNotIn("sorbet", m.rebooted, said)
+                self.assertIn("compote is not well", said + err)
+        m = Machines(host("sorbet", "master"), host("compote", "master"))
+        m.asked = lambda: m.hosts[:1]
+        m.sleep = lambda seconds: setattr(m, "poor", "compote")     # while it tells the page it is going
+        said, err = m.go(me="sorbet")
+        self.assertEqual(m.rebooted, [], said + err)
+
     def test_the_masters_own_windows_wait_meanwhile(self):
         """Each master says that it goes before the other one is looked at, so that one's own maintenance window waits (turns.py)."""
         m = Machines(host("sorbet", "master"), host("compote", "master"), host("mango"))
         self.assertEqual(m.go()[1], "")
-        self.assertEqual(m.turns, ["reboots mango", "claims sorbet", "asked compote", "reboots sorbet", "done sorbet",
-                                   "claims compote", "asked sorbet", "reboots compote", "done compote"])
+        self.assertEqual(m.turns, ["reboots mango", "claims sorbet", "asked compote", "asked compote", "reboots sorbet", "done sorbet",
+                                   "claims compote", "asked sorbet", "asked sorbet", "reboots compote", "done compote"])
         m = Machines(host("sorbet", "master"), host("compote", "master"))           # compote's own window has begun: both stay as they are
         m.window = "compote"
         said, err = m.go()
@@ -172,6 +221,17 @@ class TestOneAfterTheOther(unittest.TestCase):
         said, err = m.go()
         self.assertEqual(m.rebooted, ["apple"])
         self.assertEqual(err, "apple is back from its reboot, and not well: kn-vault:unhealthy. Stopped here. Not touched: mango")
+
+    def test_one_that_does_not_say_its_boot_id_is_not_rebooted(self):
+        for person in (False, True):
+            m = Machines(host("apple"), host("mango", person=person), host("quince", person=True))
+            m.mute = "mango"
+            said, err = m.go()
+            self.assertEqual(m.rebooted, ["apple"], said)
+            self.assertRegex(err, r"^mango failed: .*boot ID.*Stopped here\. Not touched: quince$")
+            self.assertNotIn("mango: rebooting", said)
+            self.assertEqual([s["state"] for s in jobsummary.summarize(["apple", "mango", "quince"], (said + "error: " + err).splitlines(), "failed")["steps"]],
+                             ["ok", "failed", "left"])
 
     def test_what_was_not_well_before_does_not_stop_it(self):
         m = Machines(host("apple"), host("mango"), sick=lambda n, boots: "kn-vault:unhealthy" if n == "apple" else "")
@@ -385,7 +445,7 @@ class TestAnUpdateThatReboots(Base):
                 mock.patch.object(remote, "run_apart", tk.apart(lambda *a, **k: 0)), mock.patch.object(connect, "resolves", lambda n, s: True), \
                 mock.patch.object(careful, "names_through", lambda r, fleet, h: ["cloud.sh3.kiwi"]), mock.patch.object(careful, "answers", answers), \
                 mock.patch.object(careful, "master_back", lambda *a, **k: []), \
-                mock.patch.object(careful, "needs_restart", lambda *a, **k: (True, "boot-1")), \
+                mock.patch.object(careful, "needs_restart", lambda *a, **k: (True, BOOT)), \
                 mock.patch.object(careful, "kept_from_restart", lambda *a, **k: ""), \
                 mock.patch.object(careful, "restart_and_wait", lambda h, *a, **k: asked.append((h.name, "rebooted"))):
             rc, out, err = self.run_cli("apply", f.path, "--careful", "--reboot", "gate")
@@ -409,7 +469,7 @@ class TestAnUpdateThatReboots(Base):
                     mock.patch.object(remote, "run_apart", tk.apart(lambda *a, **k: 0)), mock.patch.object(connect, "resolves", lambda n, s: True), \
                     mock.patch.object(careful, "names_through", lambda r, fleet, h: []), mock.patch.object(careful, "answers", lambda *a, **k: []), \
                     mock.patch.object(careful, "master_back", lambda *a, **k: []), \
-                    mock.patch.object(careful, "needs_restart", lambda *a, **k: (True, "boot-1")), \
+                    mock.patch.object(careful, "needs_restart", lambda *a, **k: (True, BOOT)), \
                     mock.patch.object(careful, "kept_from_restart", lambda *a, **k: ""), \
                     mock.patch.object(unlock, "images_left", lambda h: left, create=True), \
                     mock.patch.object(careful, "restart_and_wait", lambda h, *a, **k: asked.append((h.name, "rebooted"))):
@@ -431,6 +491,51 @@ class TestTheControlNode(WebBase):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         self.names = [*config.Fleet.load(self.c.fleet_path).hosts, "quince"]
         self.ran = os.path.join(tempfile.mkdtemp(dir=self.tmp), "ran")
+
+    def test_the_page_and_api_keep_the_choice_of_one_machine(self):
+        import urllib.request
+        from kiwiserver import cli
+        token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
+        name = self.names[0]
+        self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": name, "phase": "applied"}, {"name": "quince", "phase": "install"}]}
+        self.c.controller = lambda tok: "phone" if tok == "good" else None
+        jobs = {}
+        self.c._run = lambda meta, argv, secret=None: jobs.update({meta["id"]: cli.build_parser().parse_args(argv[len(self.c.kiwi):])})
+        for names in ([], [name]):
+            code, where = self.ask("/run", [("csrf", token), ("action", "update")] + [("host", n) for n in names])
+            self.assertEqual(code, 303)
+            req = urllib.request.Request(self.url + "/api/jobs", json.dumps({"action": "update", "hosts": names}).encode(),
+                                         {"Authorization": "Bearer good", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req) as reply:
+                api = json.load(reply)["job"]
+            for jid in (where.split("/")[-1], api):
+                args = tk.eventually(lambda: jobs.get(jid))
+                self.assertEqual((args.hosts, args.network_update), ([name], not names))
+                self.assertEqual(json.loads(self.ask("/api/jobs/" + jid)[1])["network_update"], not names)
+                self.assertIn("Updating " + (name if names else "the network"), self.ask("/jobs/" + jid)[1])
+
+    def test_a_self_update_cannot_cancel_or_start_anothers_timer(self):
+        from kiwiserver import selfupdate
+        c = self.c
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                jid = c.job_id()
+                selfupdate.hand_over(c.dir, "admin", "2.1.0", "2.2.0", time.time(), self_job="other")
+                if stopped:
+                    c._stopped[jid] = "admin"     # stopped before its turn came
+                c.start("self-update", [self.names[0]], job=jid, wait=True)
+                self.assertEqual(c.job(jid)["state"], "stopped" if stopped else "ok")
+                got = selfupdate.read(c.dir)
+                self.assertIsNotNone(got)
+                self.assertEqual((got["self_job"], got["ended"]), ("other", None))
+
+    def test_the_jobs_api_names_the_self_update(self):
+        self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": self.names[0], "phase": "applied"}]}
+        self.c._run = mock.Mock()
+        jid = self.c.start("update", self_first=False, self_job="first", wait=True)
+        jobs = json.loads(self.ask("/api/jobs")[1])["jobs"]
+        self.assertEqual(next(j for j in jobs if j["id"] == jid)["self_job"], "first")
+        self.assertEqual(json.loads(self.ask("/api/jobs/" + jid)[1])["self_job"], "first")
 
     def test_each_goes_down_at_its_turn(self):
         a, b = self.names

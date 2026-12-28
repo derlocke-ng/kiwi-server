@@ -40,9 +40,9 @@ On the control page or in Kiwi Server:
    start waits for its LUKS password: **Set up** on its page gives it the
    one-time LUKS password over Boot SSH, adopts it and applies its role.
 
-The first apply replaces the one-time LUKS password with one of its own, binds
-the disk with Clevis to the Tang servers and grows the encrypted volume to the
-card's size. Its settings show it under **Armbian**: *LUKS encryption*,
+The first apply replaces the one-time LUKS password and grows the encrypted
+volume to the card's size. If the board has Tang servers, it also binds the
+disk to them with Clevis. Its settings show it under **Armbian**: *LUKS encryption*,
 *Built on*, *Build version* and *Build kernel*.
 
 **Write card…** beside **Download**: [Write an SD card](write-card.md).
@@ -99,13 +99,16 @@ of=/dev/sdX bs=4M conv=fsync`.
 | Setting | Default | |
 |---|---|---|
 | `armbian.board` | — | required |
-| `armbian.encrypt` | `false` | `true`: built encrypted on its builder (Add machine writes it) |
+| `armbian.encrypt` | `false` | The board's disk is encrypted. Add machine sets this for a build. |
 | `armbian.builder` | — | `control`, a machine of the network, or an SSH name |
+| `armbian.builder_dir` | `/var/tmp/kiwi-armbian-build` | The folder on the builder where Armbian keeps its framework, cache and disk images |
 | `armbian.build_ref` | `main` | **Build version** of Armbian's build framework, a branch, a tag or a full commit ID (40 hex digits) |
 | `armbian.kernel_build` | `false` | **Build kernel** on the builder if Armbian has none ready |
 | `armbian.release` | `trixie` | |
 | `armbian.branch` | `current` | |
 | `armbian.variant` | `minimal` | or `server` |
+| `armbian.reencrypt` | on for a master | Ask for a new [volume key](#the-disks-volume-key) when replacing the builder's one-time LUKS password |
+| `armbian.passphrase` | — | A LUKS password for a board installed by hand, in plain text in the fleet file |
 | `armbian.image_url` | — | another `.img.xz`, its `.sha` beside it (Armbian's own image only) |
 
 A board with a static IP address (`network.address`, `dhcp: false`) gets that
@@ -115,6 +118,45 @@ NetworkManager. An encrypted board's initramfs takes it too, so its disk is firs
 unlocked at that address.
 
 Odroid N2/N2+: the boot switch must be on MMC, not SPI.
+
+### The disk's volume key
+
+The builder uses a one-time LUKS password in `secrets/luks/NAME.once`, even
+when `armbian.passphrase` is set. A failed build can leave that file too.
+While the old card is in the board, Kiwi Server still shows and uses its
+password from `NAME.key` or `armbian.passphrase`. Changing the setting
+does not change the password on the disk.
+
+**LUKS password…** in the machine's menu changes the password of the
+installed disk while Kiwi Server has its password on record. This leaves
+the image alone. On the new card, Apply replaces the one-time password
+with a generated one. If there is no installed password on record, you
+can choose that new password yourself before the first Apply.
+
+The disk image includes a copy of the LUKS header. Changing the password
+alone leaves the volume key in use. Anyone with the image and its one-time
+password could still read later copies of the disk.
+
+With `armbian.reencrypt: true` (the default on a master), the first `apply`
+that replaces the builder's one-time password asks `cryptsetup` to encrypt
+the system disk again. The disk gets a new volume key when that finishes.
+This needs a LUKS2 header that supports the change while the disk is in use.
+Armbian's build framework chooses the header. If the change fails, `apply`
+stops before sending the role. A board encrypted by hand skips this step.
+After success, another `apply` skips it too. Turning it on after the password
+was replaced has no effect on that install.
+
+If interrupted, keep both `NAME.once` and `NAME.next` in `secrets/luks/`.
+Kiwi Server saves the new password in `NAME.next` before changing the disk.
+You may already need it at the console even while Kiwi Server shows the old
+password. Once the board is running, repeat `apply` with the same settings.
+It checks which password works and tries `cryptsetup reencrypt` again.
+With the change still recorded in the LUKS2 header, `cryptsetup` can resume.
+A power cut may require recovery. If the disk finished but the reply was
+lost, the change can start over. On success Kiwi Server keeps the new
+password in `NAME.key` and removes `NAME.once`.
+If you changed cards, the previous card's password stays in
+`NAME.before` or with the passwords set aside under `secrets/luks/removed/`.
 
 ## Adopt a running board
 
@@ -143,14 +185,18 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
 - `builder`: `control`, a machine's name of the network (reached as every apply reaches it, the
   build runs as root there, with Docker or Podman), or an SSH name as your controller's `ssh` knows
   it.
-  There kiwi-server keeps a checkout of Armbian's framework (`builder_dir`, default
-  `/var/tmp/kiwi-armbian-build`, at `build_ref`, default `main`; made inside the container, so the
-  machine needs no git) and one privileged container of its own, `kiwi-armbian-build`. The build takes
-  some GB of disk there.
-  Armbian's own Docker mode is not used: it prunes the machine's container images. Nothing on the
-  builder is removed; the disk images stay in `output/images` there.
-- The builder gets the board's one-time LUKS password on a tmpfs in the container, removed after
-  the build, and public SSH keys: the admin's, for Boot SSH (SSH in the initramfs) on port 2222. With a static
+- Each build uses the same folder (`armbian.builder_dir`) and Armbian's
+  cache there. The folder takes several GB. Disk images stay in `output/images`.
+  The builder locks the folder until the download ends. It refuses a second
+  build there, even from another controller. If SSH breaks, a build still
+  running keeps the lock until it ends.
+- Each build gets a temporary privileged container. It checks out Armbian's
+  framework at `build_ref` (default `main`). The builder needs no git.
+  Armbian's own Docker mode would prune the machine's container images.
+- The builder gets the board's one-time LUKS password on a tmpfs in the container.
+  The builder removes the container and the password when the build ends, even if the
+  controller went away. It also gets the admin's public SSH key and the public key for Boot SSH
+  (SSH in the initramfs) on port 2222. With a static
   IP address, the initramfs takes it, so the disk is first unlocked at that address. Nothing else
   of the network goes there.
 - On an x86 builder the framework runs ARM programs through QEMU: their handlers are registered
@@ -164,11 +210,12 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
 - At its first start **Set up** (`kiwi-server next`) gives the one-time LUKS password (in
   `secrets/luks/NAME.once`) over Boot SSH, as `kiwi-server unlock <fleet> NAME --manual`
   does, then adopts the board as root with the network's SSH key, which the image has for
-  root, and applies. This is network unlock afterwards (NBDE, Network-bound disk encryption):
-  the disk unlocks at boot when its Tang servers answer.
+  root, and applies. With Tang servers set up, the disk then unlocks at boot when
+  enough of them answer (NBDE, Network-bound disk encryption).
 
-A board whose disk image was made by hand is told so with `encrypt: true` and no builder; its
-LUKS password is in `secrets/luks/<name>.key`:
+For a board encrypted by hand, set `encrypt: true` and leave out the builder.
+Kiwi Server uses the LUKS password in `secrets/luks/NAME.key`. If that file
+has no password, it uses `armbian.passphrase` from the fleet file.
 
 ```yaml
 lime:

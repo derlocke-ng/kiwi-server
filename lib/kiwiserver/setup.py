@@ -79,7 +79,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     if preset not in PRESETS:
         raise KiwiError("which preset? %s or %s" % (", ".join(list(PRESETS)[:-1]), list(PRESETS)[-1]))
     if target not in ("", "ucore", "debian", "coreos", "armbian"):
-        raise KiwiError("the operating system is ucore or debian")
+        raise KiwiError("the operating system is ucore, coreos, debian or armbian")
     if target == "armbian" and not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,40}", board or ""):
         raise KiwiError("which board? Its name at dl.armbian.com, like odroidm1 or rockpi-e")
     builder = (builder or "").strip().lower()
@@ -513,13 +513,15 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
     if target:
         lines.append("    target: %s" % target)
     if role == "master":
+        address = str(address or "").strip()     # one YAML string, even a name like yes or 123
         if target in ("", "debian"):        # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
             rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
             lines += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (
                 ", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)) if rings else "")]
         lines += ["" if target else "    target: debian", "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
-                  "      vpn-server: { wg_host: %s }" % (address or "<its public address or name>")]
+                  "      vpn-server: { wg_host: %s }" % json.dumps(address) if address else     # (empty: `validate` asks for it)
+                  '      vpn-server: { wg_host: "" }        # its public address or name']
     elif role == "node" and off:
         lines += ["    node:", "      preset: %s" % (preset or "minimal"), "      vpn: false"]
         if modules is not None:

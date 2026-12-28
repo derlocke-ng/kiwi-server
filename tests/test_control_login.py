@@ -575,6 +575,21 @@ class LoginTest(WebBase):
             self.assertIsNone(self.c.login(self.PW, "10.0.0.8"))
             self.assertTrue(self.c.login("one new network password"))
 
+    def test_the_look_after_a_login_has_begun_when_the_login_answers(self):
+        """In a thread of its own it began a moment later: the next page did not say that a look runs (28 Dec 2026)."""
+        self.c.lock_store()
+        begun = []
+
+        def look():
+            time.sleep(0.2)
+            begun.append(1)
+        with mock.patch.object(self.c, "look", look):
+            self.assertTrue(self.c.login(self.PW, look=True))
+            self.assertEqual(begun, [1])
+        self.c.lock_store()
+        with mock.patch.object(self.c, "look", side_effect=RuntimeError("can't start new thread")):     # (never in a login's way)
+            self.assertTrue(self.c.login(self.PW, look=True))
+
     def test_a_login_looked_at_before_a_password_change_ends_with_it(self):
         for at in ("_key", "reload_if_pushed", "_token"):
             with self.subTest(at):

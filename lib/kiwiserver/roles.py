@@ -91,6 +91,9 @@ def resolve_settings(role, host, modset=None):
             raise util.NamedError(util.NOT_INSTALLED, str(e), "%s has no address on the second master yet: Give addresses on that master comes first" % host.name
                                   if no[1] == "mesh.config_b" else "%s is not installed yet" % host.name)
         raise
+    # A blank or the words "its public address or name" passed the module's required check and went into every WireGuard config.
+    if re.search(r"\s", (host.module_settings.get("vpn-server") or {}).get("wg_host") or ""):
+        raise KiwiError("%s: vpn-server.wg_host needs the master's IP address or name" % host.name)
     privacy.fill(host)
     return out
 

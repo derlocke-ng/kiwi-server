@@ -148,6 +148,8 @@ def not_taken(action, hosts, at="", module="", only=False, again=False):
     address. It erases a server, so it is the value as it came, and True alone means it: "false", "0" and 1 are refused, not guessed."""
     if again is not True and again is not False:
         return "\"again\" is true or false: true installs a server again, which erases it"
+    if only is not True and only is not False:
+        return "\"only\" is true or false. With true, Set up installs nothing."
     if len(hosts) > HOSTS_MOST:
         return "more than %d machines in one job" % HOSTS_MOST
     if hosts and action in WHOLE:
@@ -321,6 +323,12 @@ def update_hosts(listed, hosts=(), last=()):
     if not names:
         raise KiwiError("no machine is set up yet: there is nothing to update")
     return [n for n in names if n not in last] + [n for n in names if n in last]
+
+
+def update_command(path, names, network, check_masters=False):
+    """Only one machine may be set up. The names to apply then say nothing about which ones the person named."""
+    flags = ["--network-update"] if network else ["--check-masters"] if check_masters and len(names) == 1 else []
+    return ["apply", path] + flags + ["--update", "--careful", "--reboot"] + names
 
 
 class Gate:
@@ -583,6 +591,7 @@ class Control:
         self._unwritten = {}                  # a job's id -> its state, when its file could not be written (RAM full)
         self._queue = []                      # the jobs that wait for their turn, in their order (docs/design/jobs.md)
         self._going = {}                      # a job past the queue, until its end: its id -> its machines, or EVERY
+        self._installs = {}                   # job id -> job and its server number, where known
         self._turns = threading.Condition()   # for both: the queue moves when a job ends, is stopped or is asked for
         self.look_lock = threading.Lock()     # one look at a time; it does not wait for a job (refresh_status)
         self._busy = None                     # the machines the running job works on; EVERY: all of them
@@ -670,6 +679,8 @@ class Control:
         self._joined = ""                     # a starter: the network whose control node took it in
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
+        self._vps_looks = {}                  # a Server page waiting for its snapshots, by machine
+        self._vps_lock = threading.Lock()
         self._spare = {}                      # the spare control node as it answered last (spare_tick)
         self._spare_net = None, 0             # the network data as it was last read for it, encrypted, and when that was the newest
         self._spare_had = None                # the network data the spare said last that it has (_spare_files)
@@ -3186,7 +3197,7 @@ class Control:
         selfupdate.started(self.dir, jid, VERSION)
         try:
             with self.done_for(who, got.get("person") or ""):       # (a shared controller: the person it named then)
-                self.start("update", user=who, self_first=False, job=jid)
+                self.start("update", user=who, self_first=False, job=jid, self_job=got.get("self_job"))
         except Exception:
             selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
             raise
@@ -5286,7 +5297,7 @@ class Control:
         return out
 
     # ---- jobs -----------------------------------------------------------------------
-    def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False):
+    def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False, network_update=False, check_masters=False):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
         if again is not False:              # (it erases a server: never dropped, and never taken for something else)
@@ -5299,7 +5310,7 @@ class Control:
             # in steps (the owner, 7 Dec 2026): the least important first, each one's sites and services asked,
             # restarted where its system waits for it and back with its disk open and its rings answering before
             # the next; the first that is not well stops it (careful.py)
-            return list(self.kiwi) + ["apply", self.fleet_path, "--update", "--careful", "--reboot"] + names
+            return list(self.kiwi) + update_command(self.fleet_path, names, network_update or not hosts, check_masters or len(hosts) != 1)
         if action in ("vps-restart", "vps-snapshot"):
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -5671,7 +5682,8 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None, step=False, until=0, again=False):
+              self_first=True, job=None, step=False, until=0, again=False, save_try=None, self_job=None, network_update=False,
+              check_masters=False, confirmed=None):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
@@ -5699,14 +5711,20 @@ class Control:
         if action == "update" and not hosts and self_first and me:
             to = self.newest_release()
             if to and selfupdate.takes(VERSION, to):
-                selfupdate.hand_over(self.dir, user, VERSION, to, time.time(), person=self.person_of(user))
-                return self.start("self-update", [me], user=user, wait=wait, at=to)
+                # The controller follows this job across our restart. Even the same person can start another update meanwhile.
+                first = self.job_id()
+                with self._ending:      # another job can be checking whose hand-over it is as it ends
+                    selfupdate.hand_over(self.dir, user, VERSION, to, time.time(), person=self.person_of(user), self_job=first)
+                return self.start("self-update", [me], user=user, wait=wait, at=to, job=first)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
-        join_wait = self.media_join_group(action, hosts, user, only, again)
         jid = job or self.job_id()
-        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again)
+        # Skip can leave one master, and a person can retry the control node's own job. Neither asked for that master by itself.
+        named_one = len(hosts) == 1 and user not in self.AUTOMATIC and not network_update and not check_masters
+        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again, network_update=network_update,
+                         check_masters=not named_one)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
+            network_update = network_update or not hosts     # Retry names the ones left even when nobody named one
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user, "person": self.person_of(user),
                 "state": "waiting", "started": None, "ended": None, "rc": None,
@@ -5714,16 +5732,31 @@ class Control:
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only)),
                                                   ("again", again)) if v}}      # (`again`: for Retry's question, never run by it)
+        if action == "update":
+            meta["network_update"] = network_update
+            meta["named_one"] = named_one
+        if self_job:
+            meta["self_job"] = self_job
         if step:
             meta["step"] = True
-        if join_wait:
-            meta["join_wait"] = join_wait
         if any(n == user for n, _k in self.controllers()):
             meta["controller"] = True           # (gone from the list when the job's turn comes: _may_no_more)
         if until:
             meta["until"] = int(until)
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
             meta["module"] = module.strip()
+        plan = None
+        if action == "setup" and not only and not at.strip():
+            from . import config, install, providers
+            h = config.Fleet.load(self.fleet_path).hosts.get(hosts[0])
+            if h and providers.installs(h.provider()):
+                plan = install.plan(h, self.media_dir())
+                # A plain next can install too. Only an internal caller may start with the facts as they are now.
+                if confirmed is not None:
+                    install.check(plan, confirmed)
+                argv.append("--confirmed=" + install.confirmed(plan))
+            elif confirmed:
+                raise KiwiError("The server changed. Check the install again.")
         if action == "self-unlock-on":
             with self._self_lock:
                 for h in hosts:
@@ -5731,8 +5764,43 @@ class Control:
                         raise KiwiError("%s: Self-unlock is being turned on already" % h)
                 self._write(meta)
                 self._self_on.update({h: jid for h in hosts})
-        else:
+        elif action == "setup" and not only and not at.strip():
+            # A plain next can install too. A second click must not wait for the first install to let go of
+            # the server. Keep each job until its own end: stopping a waiter must not hide a running job.
+            with self._turns:
+                sid = plan and plan["sid"]
+                for first, server in self._installs.values():
+                    same = first["hosts"] == meta["hosts"] or sid is not None and server == sid
+                    if (again or plan) and same and first["state"] in ("waiting", "running"):
+                        raise KiwiError("The install of %s is already in job %s." % (first["hosts"][0], first["id"]))
+                self._installs[jid] = meta, sid
+        try:
+            join_wait = self.media_join_group(action, hosts, user, only, again, plan)
+            if join_wait:
+                meta["join_wait"] = join_wait
+            if action != "self-unlock-on":
+                self._write(meta)
+            t = self._start_job(meta, argv, secret, at, module, save_try)
+        except BaseException:
+            self._release_job(meta)
+            raise
+        if wait:
+            t.join()
+        return jid
+
+    def _release_job(self, meta):
+        # Even a failed audit write or a worker that never reached its turn must leave no place in the queue.
+        with self._turns:
+            self._installs.pop(meta["id"], None)
+            self._queue[:] = [q for q in self._queue if q["id"] != meta["id"]]
+            self._held_ids().discard(meta["id"])
+            self._turns.notify_all()
+        if meta["state"] in ("waiting", "running"):
+            meta.update(state="failed", ended=self.clock(), rc=1)
             self._write(meta)
+
+    def _start_job(self, meta, argv, secret, at, module, save_try=None):
+        action, hosts, user, jid = meta["action"], meta["hosts"], meta["user"], meta["id"]
         if action in CHANGES:
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
             if action == "ai-load":         # which model (a name, no secret)
@@ -5770,18 +5838,16 @@ class Control:
                 self._keep(meta)
         if action == "card":
             secret = self._card_disks()
-        t = threading.Thread(target=self._run, args=(meta, argv, secret), daemon=True)
-        me = self._enqueue(meta, t)             # (before its thread runs: its place is the one it was asked at)
-        try:
-            t.start()
-        except RuntimeError:                    # (no thread to be had: it holds nobody up)
-            with self._turns:
-                if me in self._queue:
-                    self._queue.remove(me)
-            raise
-        if wait:
-            t.join()
-        return jid
+
+        def worker():
+            try:
+                self._run(meta, argv, secret, **({"save_try": save_try} if save_try else {}))
+            finally:
+                self._release_job(meta)
+        t = threading.Thread(target=worker, daemon=True)
+        self._enqueue(meta, t)             # (before its thread runs: its place is the one it was asked at)
+        t.start()
+        return t
 
     # ---- the queue (docs/design/jobs.md): which waiting job is next -------------------------------------------------
     OWN = ("control", "riseup", "certificate", "runbook")       # who the control node's own jobs are asked by: after a person's
@@ -6028,10 +6094,10 @@ class Control:
     PUSHED_WAIT = 300       # seconds a job waits for the node's lock to take a copy pushed over SSH (for a push that is not
     #                         finished: PUSH_WAIT, as every change; it holds the node's lock meanwhile)
 
-    def _run(self, meta, argv, secret=None):
+    def _run(self, meta, argv, secret=None, save_try=None):
         ASKS.set(False)                 # (a job waits for its turn, never refused as a request is: Gate.WAITERS)
         try:
-            self._run_job(meta, argv, secret)
+            self._run_job(meta, argv, secret, save_try)
         except (KiwiError, OSError) as e:
             # A process lock can time out even before _turn has taken this job out of the queue.
             with self._turns:
@@ -6047,7 +6113,7 @@ class Control:
             with contextlib.suppress(OSError, ValueError):
                 self._keep(meta)
 
-    def _run_job(self, meta, argv, secret):
+    def _run_job(self, meta, argv, secret, save_try=None):
         # a copy pushed over SSH since this node opened its own is the one the job works with: the job
         # waits for what holds the node (the look after a login, lab 8 Dec 2026), and never runs on the old one
         refuse, free = None, meta["action"] in self.FREE and bool(meta.get("hosts"))
@@ -6115,6 +6181,10 @@ class Control:
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
                                                     start_new_session=True)
                             self._procs[meta["id"]] = proc
+                            if save_try:        # a restart loses the queue: only a backup that began uses a try
+                                if save_try["tries"] == 1:
+                                    save_try["first"] = int(self.clock())
+                                self._keep_saves(meta["hosts"][0], save_try)
                             if self.logs_dir != self.jobs_dir:      # what is kept of its log, while it runs
                                 threading.Thread(target=self._mirroring, args=(meta["id"], proc), daemon=True).start()
                             if meta["id"] in self._stopped:     # stopped while it was being started
@@ -6127,6 +6197,8 @@ class Control:
                                         proc.stdin.write((secret + "\n").encode())
                                         proc.stdin.close()
                                 rc = self._wait(proc, meta, log)
+                                if save_try and rc:
+                                    self._keep_saves(meta["hosts"][0], dict(save_try, failed=True))
                             finally:
                                 self._procs.pop(meta["id"], None)
                             if meta["id"] in self._stopped:
@@ -6214,7 +6286,8 @@ class Control:
                         # all the same, twenty minutes later: a review, 20 Dec 2026)
                         # (one this node stopped itself, because it said nothing any more, failed: as any other)
                         person = meta["state"] == "stopped" and not self._stopped[meta["id"]].startswith("control (")
-                        selfupdate.done(self.dir) if person else selfupdate.ended(self.dir, time.time())
+                        if (selfupdate.read(self.dir) or {}).get("self_job") == meta["id"]:
+                            selfupdate.done(self.dir) if person else selfupdate.ended(self.dir, time.time())
                 if meta["action"] == "update":          # the update a self-update handed over has ended: taken
                     with contextlib.suppress(OSError, ValueError):
                         if (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
@@ -8063,7 +8136,11 @@ class Control:
         self._sums[path] = (st.st_size, st.st_mtime_ns, h.hexdigest())
         return h.hexdigest()
 
-    def media_state(self, name, sha=False, building=None):
+    def media_record(self, name, sha=False):
+        from . import install
+        return install.saved_media(self.fleet_path, name, os.path.join(self.media_dir(), name, name + ".iso"), sha)
+
+    def media_state(self, name, sha=False, building=None, desktop=False):
         """A machine's or desktop's install media as the API gives them: {state, size, kind, file, sha256, outdated}. `state`:
         none, building (a job makes them; a file there may be half written) or ready. `sha256`: with `sha`, else
         only when it was taken already (None then). `outdated`: made before keys they carry were rotated. `building`:
@@ -8075,6 +8152,15 @@ class Control:
         path, size = m
         file = thin.name_of(path)
         kind = next(k for end, k in self.MEDIA_KINDS if file.endswith(end))
+        if kind == "iso" and not desktop:
+            rec = self.media_record(name, sha)
+            if not rec:
+                return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": True}
+            state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": rec["sha256"], "install": rec,
+                     "outdated": self.media_outdated(name)}
+            if sha:
+                state["media_id"] = rec["id"]
+            return state
         have = self._sums.get(path)
         try:
             if sha or thin.sha256(path):
@@ -8270,11 +8356,34 @@ class Control:
         return {"text": r.stdout}
 
     def vps_server(self, name):
-        """A rented machine at its provider, for its Server page: {snapshots: [{name, creationTime, online,
-        description}], rescue_password: bool} — or {error}. Asked live (netcup's API, the token in the store)."""
+        """Only the snapshots need the provider. The page comes back for them, also when the first look failed."""
         from . import config
         if self.locked():
             return {"error": "the secret store is closed: log in"}
+        fleet = config.Fleet.load(self.fleet_path)
+        kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
+        mark = os.stat(self.fleet_path).st_mtime_ns
+        with self._vps_lock:
+            look = self._vps_looks.get(name)
+            if not look or look["mark"] != mark or self.clock() > look["until"]:
+                look = self._vps_looks[name] = {"mark": mark, "until": self.clock() + 90}
+
+                def work():
+                    try:
+                        result = self._vps_snapshots(name)
+                    except subprocess.TimeoutExpired:
+                        result = {"error": "Its provider took too long to answer."}
+                    except Exception as e:      # even a bad reply must end the page's wait
+                        result = {"error": util.in_words(e) or "The hosting provider did not answer."}
+                    with self._vps_lock:
+                        look["answer"] = result
+                threading.Thread(target=work, daemon=True).start()
+            answer = look.get("answer")
+            if answer is not None:
+                del self._vps_looks[name]
+        return dict(answer or {"waiting": True}, rescue_password=os.path.isfile(kept))
+
+    def _vps_snapshots(self, name):
         r = subprocess.run(list(self.kiwi) + ["vps", "snapshots", self.fleet_path, name, "--porcelain"], capture_output=True,
                            text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=60)
         if r.returncode != 0:
@@ -8283,9 +8392,7 @@ class Control:
             rows = json.loads(r.stdout or "[]")
         except ValueError:
             rows = []
-        fleet = config.Fleet.load(self.fleet_path)
-        kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
-        return {"snapshots": [x for x in rows if isinstance(x, dict)][::-1], "rescue_password": os.path.isfile(kept)}
+        return {"snapshots": [x for x in rows if isinstance(x, dict)][::-1]}
 
     def rescue_password(self, name):
         """The root password of a rented machine's rescue system while it is on (kept by `vps rescue … on`), or None."""
@@ -9202,7 +9309,9 @@ class Control:
             raise KiwiError("no machine is left to go on with")
         ask = self.asked_again(job)
         return self.start(job["action"], what["skip"] if skip else what["hosts"], user=user, at=ask.get("at") or "",
-                          module=ask.get("module") or "", only=bool(ask.get("only")) or job["action"] == "setup")
+                          module=ask.get("module") or "", only=bool(ask.get("only")) or job["action"] == "setup",
+                          **({"network_update": bool(job.get("network_update")), "check_masters": job.get("named_one") is not True}
+                             if job["action"] == "update" else {}))
 
     def stop(self, jid, user="admin", why=""):
         """Stop a running job (the research of 13 Dec 2026: a hung job held every other one, the look and the RAM masters'
@@ -9487,7 +9596,7 @@ class Control:
         return os.path.join(self.dir, "waiting.json")
 
     def waiting(self):
-        """{machine: {since, tries, user}}: the applies that wait for their machine."""
+        """{machine: {since, tries, user, action}}: the applies and updates that wait for their machine."""
         try:
             data = json.loads(util.read_text(self._waiting_path()))
             return data if isinstance(data, dict) else {}
@@ -9504,13 +9613,23 @@ class Control:
             self._write_waiting(data)
 
     def _note_applied(self, meta):
+        try:
+            self._read_applied(meta)
+        finally:
+            # A missing log leaves the job's result unknown. The next look must still be able to try its machines.
+            if meta.get("user") == "control":
+                with self._book:
+                    self._retrying.difference_update(meta["hosts"])
+
+    def _read_applied(self, meta):
         """After an apply: the machines its log says were applied leave the book; the others of
         the job are in it. A try this node made by itself counts; the last one gives up. The control
         node's own machine applies itself detached (cli.cmd_apply): it has its role then, and says
         so instead of "applied" (8 Dec 2026: each Apply of it from the page started three more)."""
         with open(self._log_path(meta["id"]), errors="replace") as fh:
             said = fh.read()
-        done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)", said, re.M))
+        end = "update complete" if meta["action"] == "update" else "applied"
+        done = set(re.findall(r"^:: (\S+): (?:%s\s*$|applying itself, detached\b|it is applying itself already\b)" % end, said, re.M))
         # A machine still off or left alone to carry the network had no try of its own.
         off = set(re.findall(r"^:: (\S+) is switched off: skipped", said, re.M))
         left = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
@@ -9530,7 +9649,8 @@ class Control:
             # crumble). Only who was away or asleep waits, for its update
             wanted = [h for h in wanted if h in away]
         for h in list(data):
-            if h not in names or (h in done and (meta["action"] == "update" or data[h].get("action") != "update")):
+            # An update brings the settings too. A plain apply, even one that went through, leaves the images to update.
+            if h not in names or h in done and (meta["action"] == "update" or data[h].get("action") != "update"):
                 del data[h]
         for h in wanted:
             if h in done:
@@ -9539,7 +9659,7 @@ class Control:
             if own and h not in data and (h not in off | left or h in self._retrying):
                 continue
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
-            if meta["action"] == "update" and h not in stopped:     # a plain apply does not bring newer images into use
+            if meta["action"] == "update" and h not in stopped:     # even where an apply waited already, with its tries so far
                 e["action"] = "update"
             if own and h not in kept:
                 e["tries"] = int(e.get("tries") or 0) + 1
@@ -9548,9 +9668,6 @@ class Control:
                 self.audit("control", "gave up applying %s by itself: %d tries while it answered" % (h, e["tries"]), host=h)
                 continue
             data[h] = e
-        if own:                             # only the try itself ends the try
-            with self._book:
-                self._retrying -= set(wanted)
         if json.dumps(data, sort_keys=True) != before:
             self._write_waiting(data)
 
@@ -11870,7 +11987,7 @@ class Control:
         try:
             if isinstance(((fleetstate.read(self.fleet_dir).get("erase") or {}).get(name)), dict):
                 fleetstate.change(self.fleet_dir, drop)
-        except (OSError, ValueError) as e:
+        except (KiwiError, OSError, ValueError) as e:
             util.warn("control: whether %s was installed anew since its erase could not be noted: %s" % (name, e))
 
     def _note_runs(self, name, engine, boot=None):
@@ -11920,7 +12037,7 @@ class Control:
                 os.remove(os.path.join(self.run, "fleet.json"))
             except OSError:
                 pass
-        except (OSError, ValueError) as e:
+        except (KiwiError, OSError, ValueError) as e:
             util.warn("control: %s runs its bundle, and that could not be noted: %s" % (name, e))
 
     def _back(self, name):
@@ -12974,7 +13091,7 @@ class Control:
 
     JOIN_WAIT = 900         # seconds media with a one-time VPN key wait for the masters to take its group's rules, at most
 
-    def media_join_group(self, action, hosts, user="admin", only=False, again=False):
+    def media_join_group(self, action, hosts, user="admin", only=False, again=False, plan=None):
         """Install media that carry a one-time VPN key (install.over_vpn): the group the key goes into (join.its_group: one that
         reaches nothing, else access.JOIN_GROUP, made here where the network has neither, as for the first phone code) has to be
         on every master first. In no group the key reaches everything; with the group's rules not taken yet
@@ -12992,10 +13109,20 @@ class Control:
         rows = {h["name"]: h for h in info.get("hosts") or []}
         for name in hosts:
             h = rows.get(name) or {}
-            if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build" and not again):
-                continue            # (Set up makes its media only while it has none: `next`; installed again, it does where it has none unused)
-            if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
-                continue            # made already: its media carry that one
+            if plan is not None:
+                # The command checks this same choice when its turn comes. If the media or the join key
+                # went away, the next question takes the build path, with the group's rules first.
+                if not plan["build"] or not plan["join"]:
+                    continue
+            else:
+                if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build" and not again):
+                    continue
+                if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
+                    continue
+                if action == "setup" and again:
+                    from . import install
+                    if not install.saved(self.fleet_path, name, self.media_dir())["build"]:
+                        continue
             group = self._join_group_of(info)
             if group == accessmod.JOIN_GROUP:
                 self.join_group(user, media=name)
@@ -13477,7 +13604,7 @@ class Control:
         return {h for j in map(self.job, ids) if j and j.get("action") == "save" for h in j.get("hosts") or []}
 
     def _saves(self):
-        """What is kept of the overdue backups: {machine: {last, seen, first, tries}}, in the network's state (`saves`), and in
+        """What is kept of the overdue backups: {machine: {last, seen, first, tries, failed?}}, in the network's state (`saves`), and in
         memory what could not be written there. `last`: when its last backup worked, as the machine says it (0: none did);
         `seen`: when this node first saw that; `first`: when it started the first of the `tries` since. One that is no such
         thing is none."""
@@ -13542,16 +13669,13 @@ class Control:
         return due
 
     def save_overdue(self):
-        """A backup of each machine whose own is overdue (docs/design/runbook.md). A job counts once accepted, even if this node
-        stops while the job waits. A refused job does not count or keep the other machines from their turn."""
+        """A backup of each machine whose own is overdue (docs/design/runbook.md). A refused job does not keep the other machines
+        from their turn. Its try counts only when the command starts (_run)."""
         for name, entry in self.backups_due().items():
             try:
-                self.start("save", [name], user="runbook")
+                self.start("save", [name], user="runbook", save_try=entry)
             except Exception as e:      # noqa: BLE001 -- said, never the end of the others'
                 util.warn("control: the overdue backup of %s was not started: %s" % (name, e))
-                continue
-            if entry:
-                self._keep_saves(name, entry)
 
     def certificates_due(self):
         """The machines whose certificate from the network's own CA is to be renewed (certs.kept: 30 days

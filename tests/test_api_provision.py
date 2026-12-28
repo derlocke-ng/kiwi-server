@@ -399,6 +399,65 @@ class TestProvisionApi(StoreBase):
         self.assertEqual((st, list(out["wrong"])), (400, ["vpn"]), out)
 
     # ---- a hosting provider, for a network that runs ---------------------------------------------------------
+    def test_the_first_answer_has_the_login_address(self):
+        self.network(NO_MASTER)
+        ready = {"state": "signing-in", "url": "https://login.example/x", "user_code": "WDJB-MJHT"}
+        with mock.patch.object(self.c, "hoster_start", return_value="mine"), \
+                mock.patch.object(self.c, "hoster_state", side_effect=[{"state": "starting"}, ready]):
+            st, out, _h = self.call("POST", "/api/hosters/netcup/login", {})
+        self.assertEqual((st, out), (200, dict(ready, handle="mine", error="")))
+        with mock.patch.object(self.c, "hoster_start", return_value="mine"), mock.patch.object(self.c, "hoster_state", return_value={"state": "starting"}), \
+                mock.patch("kiwiserver.web.asyncio") as clock:
+            clock.sleep = mock.AsyncMock()
+            st, out, _h = self.call("POST", "/api/hosters/netcup/login", {})
+        self.assertEqual((st, out["state"], out["handle"]), (200, "starting", "mine"))
+        self.assertAlmostEqual(sum(c.args[0] for c in clock.sleep.await_args_list), 15)
+
+    def test_a_failed_snapshot_lookup_ends_the_wait(self):
+        name = next(iter(self.network()))
+        url = "/hosts/%s/server" % name
+        with mock.patch.object(self.c, "_vps_snapshots", side_effect=ValueError("bad reply")):
+            for _ in range(20):
+                _st, body, headers = self.call("GET", url, headers={"Accept": "application/json"})
+                if "Waiting for" not in str(body):
+                    break
+                time.sleep(0.05)
+        self.assertIn("bad reply", str(body))
+        self.assertNotIn("Refresh", headers)
+
+    def test_the_server_page_does_not_wait_for_snapshots(self):
+        import threading
+        name = next(iter(self.network()))
+        asked, go = threading.Event(), threading.Event()
+        run = controlmod.subprocess.run
+
+        def wait(argv, *args, **kw):
+            if "snapshots" not in argv:
+                return run(argv, *args, **kw)
+            asked.set()
+            go.wait(10)
+            return mock.Mock(returncode=0, stdout='[{"name":"before-the-install"}]')
+
+        url = "/hosts/%s/server" % name
+        with mock.patch.object(controlmod.subprocess, "run", wait):
+            try:
+                body = self.page(url)[1]
+                self.assertTrue(asked.wait(2))
+                self.assertIn("Waiting for", body)
+                self.assertNotIn("before-the-install", body)
+                st, place, headers = self.call("GET", url, headers={"Accept": "application/json"})
+                self.assertEqual(st, 200)
+                self.assertIn("Waiting for", str(place))
+                self.assertEqual(headers.get("Refresh"), "3")
+            finally:
+                go.set()
+            for _ in range(20):
+                body = self.page(url)[1]
+                if "before-the-install" in body:
+                    break
+                time.sleep(0.05)
+            self.assertIn("before-the-install", body)
+
     def test_a_master_at_netcup_from_the_phone(self):
         api = FakeNetcup()
         self.addCleanup(api.close)
@@ -408,7 +467,7 @@ class TestProvisionApi(StoreBase):
             st, out, headers = self.call("POST", "/api/hosters/netcup/login", {})
             self.assertEqual(st, 200, out)
             self.assertEqual(headers.get("Cache-Control"), "no-store")
-            self.assertEqual((out["url"], out["user_code"], out["state"]), ("https://login.example/x", "WDJB-MJHT", "signing-in"))
+            self.assertEqual((out["url"], out["user_code"]), ("https://login.example/x", "WDJB-MJHT"))
             handle = out["handle"]
             for _ in range(200):
                 st, s, _h = self.call("GET", "/api/hosters/netcup/login/" + handle)
@@ -416,6 +475,7 @@ class TestProvisionApi(StoreBase):
                     break
                 time.sleep(0.1)
         self.assertEqual((s["state"], s["error"], s["provider"]), ("listed", "", "netcup"), s)
+        self.assertEqual((s["url"], s["user_code"]), ("https://login.example/x", "WDJB-MJHT"))
         self.assertEqual(s["servers"], [{"id": 7, "name": "crumble", "address": "203.0.113.9"}])
         self.assertNotIn("token", json.dumps(s))                        # the login stays on the control node
         self.assertEqual(self.call("GET", "/api/hosters/netcup/login/made-up")[0], 404)
@@ -435,12 +495,41 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(self.audit(1)[0]["user"], "phone")
         # its next step is the page's: installed there by a job, after the question that it erases the server
         install = next(a for a in made["next"]["actions"] if a.get("job"))
+        self.assertTrue(install["job"].pop("confirmed"))
         self.assertEqual(install["job"], {"action": "setup", "hosts": ["trifle"], "again": True})     # (Install at …: by name)
         self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", install["confirm"])
         got = self.call("GET", "/api/machines/add")[1]
         self.assertEqual(got["providers"], [{"provider": "netcup", "name": "netcup", "login_kept": True}])
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "netcup", "address": "203.0.113.8"})
         self.assertEqual((st, list(out["wrong"])), (400, ["way"]), out)        # a master now: only a standby master
+
+    def test_a_changed_server_needs_a_new_yes_on_the_page_and_in_the_api(self):
+        import yaml
+        self.network()
+        data = yaml_load(self.c.fleet_path)
+        name = next(n for n, h in data["hosts"].items() if h.get("role") == "master")
+        data["hosts"][name]["vps"] = {"provider": "netcup", "server": 7}
+        util.write_text(self.c.fleet_path, yaml.safe_dump(data))
+        self.c.fleet_info(fresh=True)
+        page = self.page("/")[1]
+        form = next(f for f in page.split("<form ") if ">Install at netcup</button>" in f)
+        fields = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', form.split("</form>")[0]))
+        step = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]
+        install = next(a for a in step["actions"] if a["label"] == "Install at netcup")
+        data["hosts"][name]["vps"]["server"] = 8
+        util.write_text(self.c.fleet_path, yaml.safe_dump(data))
+        with mock.patch.object(self.c, "media_join_group", return_value=None) as made:
+            self.assertNotIn("/jobs/", self.page("/run", fields)[1])
+            self.assertEqual(self.call("POST", "/api/jobs", install["job"])[0], 400)
+            self.assertEqual(self.call("POST", "/api/jobs", {"action": "setup", "hosts": [name], "again": True})[0], 400)
+            made.assert_not_called()
+        self.assertIn("7", install["confirm"])
+        self.assertEqual(fields["confirmed"], install["job"]["confirmed"])
+        self.c.fleet_info(fresh=True)
+        step = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]
+        new = next(a for a in step["actions"] if a["label"] == "Install at netcup")
+        self.assertIn("8", new["confirm"])
+        self.assertEqual(self.call("POST", "/api/jobs", new["job"])[0], 200)
 
     def test_a_boards_build_settings(self):
         self.network(NO_MASTER)
@@ -678,6 +767,138 @@ class TestProvisionApi(StoreBase):
                 self.c.argv("card", hosts, at, module)
 
     # ---- install media ----------------------------------------------------------------------------------------
+    def test_listing_ten_machines_opens_no_image(self):
+        import yaml
+        from kiwiserver import config, install
+        self.network(NO_MASTER)
+        data = yaml_load(self.c.fleet_path)
+        data["hosts"] = {"node%d" % i: dict(data["hosts"]["mango"]) for i in range(10)}
+        util.write_text(self.c.fleet_path, yaml.safe_dump(data))
+        fleet = config.Fleet.load(self.c.fleet_path)
+        images = set()
+        for name, h in fleet.hosts.items():
+            path = os.path.join(self.c.media_dir(), name, name + ".iso")
+            images.add(path)
+            util.write_text(path, "iso")
+            util.write_text(path + ".id", name)
+            install.made(h, path)
+        self.c.fleet_info(fresh=True)
+        opened, real = [], open
+
+        def count(path, *args, **kw):
+            if path in images:
+                opened.append(path)
+            return real(path, *args, **kw)
+
+        with mock.patch("builtins.open", count):
+            self.assertEqual(self.page("/machines")[0], 200)
+            hosts = self.call("GET", "/api/machines")[1]["hosts"]
+            self.assertEqual([h["media"]["size"] for h in hosts], [3] * 10)
+            steps = self.call("GET", "/api/steps")[1]["steps"]
+            self.assertEqual([s["media"]["state"] for s in steps], ["ready"] * 10)
+            self.assertEqual(opened, [])
+            self.assertEqual(self.call("GET", "/api/machines/node0/media?info=1")[1]["state"], "ready")
+            self.assertEqual(opened, [os.path.join(self.c.media_dir(), "node0", "node0.iso")])
+        with mock.patch.object(thin, "open_media", return_value=io.BytesIO(b"bad")):
+            self.assertTrue(self.call("GET", "/api/machines/node1/media?info=1")[1]["outdated"])
+
+    def test_thin_download_keeps_the_size_it_checked(self):
+        from kiwiserver import config, install
+        self.network(NO_MASTER)
+        stock = os.path.join(self.c.media_dir(), "stock.iso")
+        iso = os.path.join(self.c.media_dir(), "mango", "mango.iso")
+        util.write_text(stock, "original")
+        proc = mock.Mock(stdout=io.BytesIO(b"original"), stderr=io.BytesIO())
+        proc.wait.return_value = 0
+        thin.write(["make"], stock, iso, popen=mock.Mock(return_value=proc))
+        util.write_text(iso + ".id", "fresh")
+        install.made(config.Fleet.load(self.c.fleet_path).hosts["mango"], iso)
+        check = install.checked_media
+
+        def replace(path, sha):
+            f = check(path, sha)
+            os.unlink(path)
+            return f
+        with mock.patch.object(install, "checked_media", replace):
+            st, body, headers = self.call("GET", "/api/machines/mango/media", raw=True, headers={"Range": "bytes=3-"})
+        self.assertEqual((st, body, headers.get("Content-Range")), (206, b"ginal", "bytes 3-7/8"))
+
+    def test_only_matching_media_are_offered_by_hand(self):
+        import yaml
+        from kiwiserver import config, install
+        self.network()
+        data = yaml_load(self.c.fleet_path)
+        name = next(n for n, h in data["hosts"].items() if h.get("role") == "master")
+        host = data["hosts"][name]
+        host.update(target="ucore", disk="/dev/sda", vps={"server": "west", "provider": "netcup"})
+        iso = os.path.join(self.c.media_dir(), name, name + ".iso")
+        url = "/api/machines/%s/media" % name
+        page = "/hosts/%s/media" % name
+        util.write_text(iso, "iso")
+        util.write_text(iso + ".id", "fresh")
+        def save():
+            util.write_text(self.c.fleet_path, yaml.safe_dump(data))
+            self.c.fleet_info(fresh=True)
+            return config.Fleet.load(self.c.fleet_path).hosts[name]
+        install.made(save(), iso)
+        self.assertEqual(self.call("GET", url, raw=True)[:2], (200, b"iso"))
+        host.update(target="coreos-ram", unlock={"rings": []})
+        h = save()
+        for what in ("target", "scratch", "missing", "bytes"):
+            if what == "scratch":
+                h.cfg["ram"] = {"scratch_disk": "/dev/vda"}
+                install.made(h, iso)
+            elif what == "missing":
+                os.remove(iso + ".install")
+            elif what == "bytes":
+                install.made(save(), iso)
+                util.write_text(iso, "bad")
+            with self.subTest(what=what):
+                step = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]
+                self.assertIn("again", step["title"] + step["text"])
+                self.assertNotIn("disk stays", step["text"])
+                self.assertNotIn("Fetch install media", [a["label"] for a in step["actions"]])
+                self.assertNotEqual(step["media"]["state"], "ready")
+                self.assertNotIn('href="%s"' % page, self.page("/")[1])
+                self.assertNotIn('href="%s"' % page, self.page("/hosts/%s/install-media" % name)[1])
+                self.assertNotEqual(self.page(page)[0], 200)
+                self.assertNotEqual(self.call("GET", url, raw=True)[0], 200)
+        install.made(save(), iso)
+        step = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]
+        self.assertIn("disk stays", step["text"])
+        self.assertEqual(self.call("GET", url, raw=True)[:2], (200, b"bad"))
+        state = self.c.media_state
+
+        def replaced(*args, **kw):
+            checked = state(*args, **kw)
+            util.write_text(iso, "another installer")
+            return checked
+        with mock.patch.object(self.c, "media_state", replaced):
+            self.assertEqual(self.call("GET", url, raw=True)[0], 409)
+            util.write_text(iso, "iso")
+            install.made(save(), iso)
+            st, back, _c = self.page(page)
+            self.assertEqual((st, back.split("?")[0]), (303, "/hosts/" + name))
+        self.assertIn("Make them again", self.page(back)[1])
+
+    def test_page_and_job_submission_do_not_look_up_a_nickname(self):
+        import yaml
+        from kiwiserver import netcup
+        self.network()
+        data = yaml_load(self.c.fleet_path)
+        name = next(n for n, h in data["hosts"].items() if h.get("role") == "master")
+        data["hosts"][name]["vps"] = {"provider": "netcup", "server": "west"}
+        util.write_text(self.c.fleet_path, yaml.safe_dump(data))
+        util.write_text(os.path.join(self.dir, "secrets", "netcup.token"), "{}")
+        with mock.patch.object(netcup.Netcup, "find", return_value={"id": 7}) as find:
+            self.c.fleet_info(fresh=True)
+            self.assertIn("west", self.page("/")[1])
+            action = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]["actions"][-1]
+            self.assertIn("west", action["confirm"])
+            self.assertTrue(action["job"]["confirmed"])
+            self.assertEqual(self.call("POST", "/api/jobs", action["job"])[0], 200)
+            find.assert_not_called()
+
     def test_a_controller_has_them_made_and_fetches_them(self):
         """kiwi-server build on a computer without the programs for it (a Flatpak): the job, its log, the file, checked (backlog 150)."""
         from kiwiserver import controlsync
@@ -686,8 +907,12 @@ class TestProvisionApi(StoreBase):
         folder = os.path.join(self.c.media_dir(), master)
         os.makedirs(folder, exist_ok=True)
         data = os.urandom((2 << 20) + 5)
-        with open(os.path.join(folder, master + ".iso"), "wb") as fh:
-            fh.write(data)
+        from kiwiserver import config, install
+        iso = os.path.join(folder, master + ".iso")
+        util.write_bytes(iso, data, 0o600)
+        util.write_text(iso + ".id", "fresh")
+        util.write_text(iso + ".bare", "bare")
+        install.made(config.Fleet.load(self.c.fleet_path).hosts[master], iso)
         api = controlsync.Api(self.url)
         api.token = "tok"
         here = os.path.join(self.tmp, "here")
@@ -697,6 +922,10 @@ class TestProvisionApi(StoreBase):
         self.assertEqual((path, size), (os.path.join(here, master, master + ".iso"), len(data)))
         with open(path, "rb") as fh:
             self.assertEqual(hashlib.sha256(fh.read()).digest(), hashlib.sha256(data).digest())
+        self.assertEqual(install.media_id(path), "fresh")
+        self.assertEqual(install.built(path), install.built(iso))
+        self.assertTrue(install.saved_media(self.c.fleet_path, master, path))
+        self.assertTrue(os.path.isfile(path + ".bare"))
         self.assertIn("build", [j["action"] for j in self.c.jobs()])
         self.assertIn("install media fetched", str(self.c.audit_tail(5)))
 
@@ -716,17 +945,21 @@ class TestProvisionApi(StoreBase):
         self.assertEqual([x for _d, _s, f in os.walk(self.c.media_dir()) for x in f if x.endswith((".iso", ".thin"))], ["stock.iso"])
 
     def streamed(self, keep):
+        from kiwiserver import config, install
         self.network()
         master = next(n for n, h in self.hosts().items() if h.get("role") == "master")
         data = os.urandom(300000)
         iso = os.path.join(self.c.media_dir(), master, master + ".iso")
         os.makedirs(os.path.dirname(iso), exist_ok=True)
         keep(iso, data)
+        util.write_text(iso + ".id", "fresh")
+        install.made(config.Fleet.load(self.c.fleet_path).hosts[master], iso)
         self.assertEqual(b"".join(iter(lambda f=thin.open_media(thin.find(iso)): f.read(70001), b"")), data)
         sha = hashlib.sha256(data).hexdigest()
         st, info, headers = self.call("GET", "/api/machines/%s/media?info=1" % master)
         self.assertEqual(st, 200, info)
         self.assertEqual(info, {"state": "ready", "size": len(data), "kind": "iso", "file": master + ".iso", "sha256": sha,
+                                "install": install.built(iso), "media_id": "fresh",
                                 "outdated": False, "url": "/api/machines/%s/media" % master})
         before = len(self.audit(5000))
         st, body, headers = self.call("GET", "/api/machines/%s/media" % master, raw=True)

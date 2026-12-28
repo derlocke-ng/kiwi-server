@@ -2,12 +2,14 @@
 beside a push (a review of the updates, 27 Dec 2026)."""
 import contextlib
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -15,7 +17,7 @@ from kiwi_test import own_network
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from kiwiserver import control, facts, jobsummary, util  # noqa: E402
+from kiwiserver import control, facts, jobsummary, selfupdate, util  # noqa: E402
 
 
 class Update(unittest.TestCase):
@@ -29,6 +31,93 @@ class Update(unittest.TestCase):
         c.store.runtime.return_value = str(self.d)
         c.store.is_open.return_value = True
         return c
+
+    def test_a_waiting_apply_gets_the_update_and_keeps_its_try_count(self):
+        c = self.node()
+        c.fleet_info = lambda: {"hosts": [{"name": "lime"}]}
+        c.start = mock.Mock(return_value="next")
+        c.audit = mock.Mock()
+        rows = {"lime": {"state": "ok"}}
+
+        def ended(action, user, said=""):
+            Path(c.jobs_dir, "job.log").write_text(said)
+            c._note_applied({"id": "job", "hosts": ["lime"], "action": action, "user": user})
+        ended("apply", "anna")
+        ended("apply", "control")
+        ended("update", "anna", "warning: lime is unreachable: skipped, nothing changed there\n")
+        self.assertEqual(c.waiting()["lime"]["action"], "update")
+        ended("apply", "anna", ":: lime: applied\n")     # a plain apply cannot bring its newer images
+        self.assertEqual(c.waiting()["lime"]["tries"], 1)
+        for _ in range(c.RETRIES - 1):
+            self.assertEqual(c._apply_who_is_back(rows), "next")
+            c.start.assert_called_with("update", ["lime"], user="control", self_first=False)
+            ended("update", "control")
+        self.assertEqual(c.waiting(), {})
+        self.assertIsNone(c._apply_who_is_back(rows))
+        c.audit.assert_called_once()
+
+    def test_retrying_the_one_machine_left_is_still_a_network_update(self):
+        from kiwiserver import cli
+        c = self.node()
+        c.controllers = lambda: []
+        c.audit = mock.Mock()
+        c.fleet_info = lambda: {"hosts": [{"name": "lime", "phase": "applied"}]}
+        jobs = {}
+        c._run = lambda meta, argv, secret=None: jobs.update({meta["id"]: cli.build_parser().parse_args(argv[len(c.kiwi):])})
+        for names in ([], ["lime"]):
+            jid = c.start("update", names, wait=True)
+            c._write(dict(c.job(jid), state="failed"))
+            start = c.start
+            with mock.patch.object(c, "start", lambda *a, **k: start(*a, **k, wait=True)):
+                again = jobs[c.again(jid)]
+            self.assertEqual((again.hosts, again.network_update), (["lime"], not names))
+
+    def test_a_missing_log_does_not_hold_the_next_try(self):
+        c = self.node()
+        c.fleet_info = lambda: {"hosts": [{"name": "lime"}]}
+        c.start = mock.Mock(side_effect=["first", "next"])
+        waiting, rows = {"lime": {"action": "update", "tries": 1}}, {"lime": {"state": "ok"}}
+        c._write_waiting(waiting)
+        self.assertEqual(c._apply_who_is_back(rows), "first")
+        self.assertIsNone(c._apply_who_is_back(rows))
+        with self.assertRaises(FileNotFoundError):
+            c._note_applied({"id": "first", "hosts": ["lime"], "action": "update", "user": "control"})
+        self.assertEqual(c.waiting(), waiting)
+        self.assertEqual(c._apply_who_is_back(rows), "next")
+
+    def test_a_shortened_log_keeps_the_end_of_each_update(self):
+        log = jobsummary.Kept(4096)
+        log.add(b"many lines\n" * 500 + b":: lime: update complete\n" + b"more lines\n" * 500)
+        self.assertIn(b":: lime: update complete\n", log.text())
+
+    def test_the_network_job_names_the_control_nodes_job_after_a_restart(self):
+        def node():
+            c = self.node()
+            c.fleet_info = lambda: {"hosts": [{"name": "lime", "phase": "applied"}]}
+            c.controllers = lambda: []
+            c._run = mock.Mock()
+            c.audit = mock.Mock()
+            return c
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "lime"}), mock.patch.object(control, "VERSION", "2.1.0"):
+            c = node()
+            c.newest_release = lambda: "2.2.0"
+            first = c.start("update", wait=True)
+            self.assertEqual(c.job(first)["action"], "self-update")
+            with mock.patch.object(control, "VERSION", "2.2.0"):
+                back = node()
+                job = back.job(back.handed_tick())
+            self.assertEqual((job["action"], job["hosts"], job.get("self_job")), ("update", ["lime"], first))
+            # handed over by the release before, which did not write whose job it was: it starts all the same
+            c = node()
+            c.newest_release = lambda: "2.2.0"
+            selfupdate.hand_over(c.dir, "admin", "2.1.0", "2.2.0", time.time())
+            with open(selfupdate._path(c.dir)) as fh:
+                old = json.load(fh)
+            del old["self_job"]
+            util.write_text(selfupdate._path(c.dir), json.dumps(old), 0o600)
+            with mock.patch.object(control, "VERSION", "2.2.0"):
+                back = node()
+                self.assertEqual(back.job(back.handed_tick())["action"], "update")
 
     def test_partial_render_is_retried(self):
         from kiwiserver import pieces

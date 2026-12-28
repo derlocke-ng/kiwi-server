@@ -257,6 +257,19 @@ class TestTheRoutes(tk.WebBase):
             self.assertEqual(self.api(body), (200, {"job": "j1"}))
         self.assertEqual(started, [("setup", [name], "", True)] * 2 + [("setup", [name], "", False)] * 3)
 
+    def test_only_takes_a_boolean(self):
+        body = {"action": "setup", "hosts": [sorted(self.f.hosts)[0]]}
+        with mock.patch.object(self.c, "start", return_value="j1") as start, \
+                mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
+            for value in ("false", "true", 1, 0, None, [], {}):
+                code, got = self.api(dict(body, only=value))
+                self.assertEqual(code, 400, value)
+                self.assertIn("only", got["error"])
+            start.assert_not_called()
+            for asked in (dict(body, only=True), dict(body, only=False), body):
+                self.assertEqual(self.api(asked), (200, {"job": "j1"}))
+            self.assertEqual([c.kwargs["only"] for c in start.call_args_list], [True, False, False])
+
     def test_a_wrong_again_makes_nothing(self):
         """Control.start: the group of a one-time VPN key was made for the media before the job was refused."""
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)         # (a closed store refuses every job)

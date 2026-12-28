@@ -42,6 +42,8 @@ FLAGS = ("peers", "internet", "admin")
 JOIN_GROUP = "kiwi-join"
 FLAG_DEFAULT = {"peers": True, "internet": True, "admin": False}
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
+# what a rule's words mean (canon, words): a group with such a name could not be told from it
+RESERVED = ("all", "nodes", "nothing", "apps")
 WORD = re.compile(r"^[a-z0-9][a-z0-9.-]{0,120}(:[0-9]{1,5})?$")
 
 
@@ -64,6 +66,15 @@ def machines(fleet, roles, records, admin=None, words=None):
                     "services": sorted({short(n) for a, n in records if a == ip} - {None}),
                     "admin": sorted({short(n) for n in (admin or {}).get(h.hostname, [])} - {None})})
     return out
+
+
+def name_problem(name):
+    """Why a new group cannot have this name, in a sentence, or ""."""
+    if name in RESERVED:
+        return "%s is not a name for a group: access rules use the words %s for what a group may reach" % (name, ", ".join(RESERVED))
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        return "a new group needs a name of its own with 1 to 31 lowercase letters, digits or hyphens, starting with a letter or digit"
+    return ""
 
 
 def _address(text):
@@ -284,9 +295,12 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
             raise KiwiError("%r is not a subnet on site, like 192.168.20.0/24" % text)
         return str(text)
     todo = []
-    if new:
-        if not NAME.match(new) or new in now:
-            raise KiwiError("a new group needs a name of its own: lowercase letters, digits and hyphens")
+    if new not in ("", None):
+        problem = name_problem(new)
+        if problem:
+            raise KiwiError(problem)
+        if new in now:
+            raise KiwiError("a new group needs a name of its own")
         lan = ["--lan", subnet_of(new_lan)] if new_lan else []      # a group of the local network (docs/design/lans.md)
         if new in changes:      # its own rules, as `access --new` takes them: what it reaches, the switches named
             c = changes[new]
@@ -434,7 +448,10 @@ def lan_problems(lan, mesh="", vpn_groups=(), ranges=()):
         uses.append(("the VPN subnet", own))
     bad, seen = [], []
     for name, g in (lan or {}).items():
-        if not NAME.match(str(name)) or name in ("all", "nodes", "nothing", "apps"):
+        if name in RESERVED:
+            bad.append("lan.groups.%s: %s" % (name, name_problem(name)))
+            continue
+        if not NAME.match(str(name)):
             bad.append("lan.groups: %r is not a name for a LAN group (lowercase letters, digits and hyphens)" % name)
             continue
         if name in (vpn_groups or ()):
@@ -624,12 +641,13 @@ def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new
     the master its Internet goes through, one of `masters` (the masters in use, the network's
     first first); the first master is the one without it, so naming it takes `exit` away."""
     groups = {k: dict(v or {}) for k, v in (groups or {}).items()}
-    if name not in groups:
+    if not isinstance(name, str) or name not in groups:
         if not new:
             raise KiwiError("no group called %s (there is: %s). --new makes it; --new --lan 192.168.20.0/24 a LAN "
                             "group" % (name, ", ".join(groups) or "none"))
-        if not NAME.match(name) or name in ("all", "nodes", "nothing"):
-            raise KiwiError("a group's name: lowercase letters, digits and hyphens")
+        problem = name_problem(name)
+        if problem:
+            raise KiwiError(problem)
         groups[name] = {"subnet": next_range(groups, mesh, reserved), "reach": [], "peers": False}
     g = groups[name]
     have = _loose(g.get("reach", ["all"]), found, domain, True, partners)

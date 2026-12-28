@@ -464,7 +464,7 @@ class TestTheDefaultIsNeverSilent(Home):
         net = self.network()
         for words in (["remove", "papaya"], ["data", "restore", "papaya", "nextcloud"], ["update"], ["rotate", "ssh"],
                       ["secrets", "forget", "papaya", "wg_password"], ["prune"], ["wake", "papaya"],
-                      ["vps", "revert", "sorbet", "--name", "x"], ["control", "run", "remove", "papaya"]):
+                      ["vps", "revert", "sorbet", "--name", "x"], ["next", "sorbet", "--install-again"], ["control", "run", "remove", "papaya"]):
             with self.subTest(words):
                 got, err = self.said(*words)                                    # nobody at a terminal
                 self.assertIsInstance(got, KiwiError)
@@ -757,12 +757,36 @@ class TestUpdateIsUpdateNetwork(Home):
     def parsed(argv):
         return {k: v for k, v in parse(argv).items() if k != "fn"}
 
+    def test_kiwi_server_keeps_a_ticked_master_distinct_from_update_network(self):
+        import ast
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            tree = ast.parse(fh.read())
+        dialog, win = mock.Mock(), mock.Mock()
+        env = dict(os=os, gui_conf=lambda: {}, Adw=mock.Mock())
+        env["Adw"].AlertDialog.return_value = dialog
+        methods = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in ("update_all", "update_ticked", "via_control_node")]
+        exec(compile(ast.Module(methods, []), "kiwi-server-gui", "exec"), env)
+        win.doc.path, win.status = self.net, {"gate": {}, "gate-b": {}}
+        win.doc.hosts.return_value = list(win.status)
+        win.phase_of = lambda name: "applied" if name == "gate" else "install"
+        self.on_node_file()
+        for action, button, names in (("update_all", "go", []), ("update_ticked", "update", ["gate"])):
+            with self.subTest(action=action):
+                win.ticked = names
+                env[action](win)
+                dialog.connect.call_args.args[1](dialog, button)
+                args = win.spawn.call_args.args[0]
+                self.assertEqual(env["via_control_node"](win, args), ["control", "run", self.net, "update"] + names)
+                local = cli.build_parser().parse_args(args)
+                self.assertEqual(local.hosts, ["gate"])
+                self.assertEqual(getattr(local, "network_update", False), not names)
+
     def test_without_a_control_node_the_apply_the_job_runs_here(self):
         self.fleet = Fleet(self.net, [h["name"] for h in self.LISTED])     # no machine runs the control node
         self.assertEqual(cli.update_argv(self.net, self.fleet),
-                         ["apply", self.net, "--update", "--careful", "--reboot", "sorbet", "damson", "papaya"])
+                         ["apply", self.net, "--network-update", "--update", "--careful", "--reboot", "sorbet", "damson", "papaya"])
         got = self.applied("update")                    # the machines set up, in the network's order
-        self.assertEqual(got, [self.parsed(["apply", self.net, "--update", "--careful", "--reboot", "sorbet", "damson", "papaya"])])
+        self.assertEqual(got, [self.parsed(["apply", self.net, "--network-update", "--update", "--careful", "--reboot", "sorbet", "damson", "papaya"])])
         got = self.applied("update", "papaya", "damson")
         self.assertEqual(got, [self.parsed(["apply", self.net, "--update", "--careful", "--reboot", "damson", "papaya"])])
 
@@ -772,7 +796,7 @@ class TestUpdateIsUpdateNetwork(Home):
         self.assertIn("this network has a control node (damson): join it as a controller", err)
         self.assertIn("KIWI_NO_FORWARD=1", err)
         os.environ["KIWI_NO_FORWARD"] = "1"             # updated from here on purpose: the job's apply, its node last
-        self.assertEqual(self.applied("update"), [self.parsed(["apply", self.net, "--update", "--careful", "--reboot",
+        self.assertEqual(self.applied("update"), [self.parsed(["apply", self.net, "--network-update", "--update", "--careful", "--reboot",
                                                                "sorbet", "papaya", "damson"])])
         self.on_node_file()                             # joined, and still kept here
         self.assertEqual(len(self.applied("update")), 1)
@@ -827,15 +851,19 @@ class TestUpdateIsUpdateNetwork(Home):
                      (200, {"text": "", "offset": 24, "state": "restarted"}),      # back: its restart ended that job
                      (200, {"text": "papaya: updated\n", "offset": 16, "state": "running"}),
                      (200, {"text": "", "offset": 16, "state": "ok"})],
-                    meta={"job1": {"action": "self-update"}},
+                    meta={"job1": {"action": "self-update", "user": "anna", "hosts": ["damson"]}},
                     listed=[(200, {"jobs": [{"id": "job0", "action": "update"}]}), (401, {}),
-                            (200, {"jobs": [{"id": "job0", "action": "update"}, {"id": "job7", "action": "update"}]})])
+                            (200, {"jobs": [{"id": "job0", "action": "update"},
+                                            {"id": "job2", "action": "update", "user": "bo", "hosts": ["lime"]},
+                                            {"id": "job3", "action": "update", "user": "anna", "hosts": ["papaya", "damson"], "self_job": "job0"},
+                                            {"id": "job7", "action": "update", "user": "anna", "hosts": ["papaya", "damson"], "self_job": "job1"}]})])
         page.hosts = []
         rc, said, err = self.on_node(page)
         self.assertEqual(rc, 0, err)
         self.assertIn("control node to 2.360.0", said)
         self.assertIn("the network's update, as job job7", said)
         self.assertIn("papaya: updated", said)
+        self.assertEqual(page.asked[-1][1], "/api/jobs/job7/log")
         self.assertEqual([a[1] for a in page.asked if a[0] == "POST"], ["/api/jobs"])     # asked once
 
     def test_its_own_update_that_failed_ends_it(self):

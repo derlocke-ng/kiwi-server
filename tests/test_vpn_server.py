@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_kiwiserver as tk
-from kiwiserver import cli, remote, util, wgplain
+from kiwiserver import cli, config, remote, util, wgplain
 
 WARNING = "wg-easy is gone. The VPN server is plain WireGuard."
 
@@ -65,6 +65,35 @@ class TestServer(tk.Base):
         self.assertEqual(rc, 1)
         self.assertRegex(err, "gate: its WireGuard key and its peers are gone.*Restore the network backup")
         self.assertFalse(os.path.exists(path))
+        with mock.patch.object(wgplain, "push", side_effect=AssertionError("nothing goes to the master")):
+            rc, _out, err = self.run_cli("enroll", f.path, "annas-phone")       # (whoever adds or removes a device: the same)
+        self.assertEqual(rc, 1)
+        self.assertIn("its peers are gone", err)
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_lost_phone_is_gone_only_once_the_master_answered(self):
+        f = self.fleet({"defaults": self.base_defaults(domain="home", master=self.master()), "hosts": {"gate": {"role": "master"}}})
+        up = ["gate"]
+
+        def reach(h, ssh=None):
+            if h.name not in up:
+                raise util.KiwiError("no route to it")
+            return "root@" + h.name
+        names = lambda: [c["name"] for c in wgplain.Peers(config.Fleet.load(f.path), f.hosts["gate"]).clients()]  # noqa: E731
+        waits = lambda: (cli.fleet_state(f).get("vpn_off") or {}).get("gate") or {}                               # noqa: E731
+        with mock.patch.object(cli.remote, "reach", reach), mock.patch.object(wgplain, "push", lambda *a, **kw: True):
+            rc, _out, err = self.run_cli("enroll", f.path, "annas-phone")
+            self.assertEqual((rc, names()), (0, ["annas-phone"]), err)
+            up.clear()
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--remove")
+            self.assertEqual((rc, names(), list(waits())), (1, [], ["annas-phone"]))
+            self.assertIn("gate did not answer", err)
+            self.assertNotIn("is off the VPN", out)
+            up.append("gate")
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--remove")
+            self.assertEqual((rc, names(), waits()), (0, [], {}), err)
+            self.assertIn("annas-phone is off the VPN", out)
+            self.assertEqual(self.run_cli("enroll", f.path, "annas-phone", "--remove")[0], 1)      # (there is none any more)
 
     def test_every_peer_of_a_machines_name_comes_off(self):
         """Two peers of one name, from a state of before: a removed machine keeps no way onto the VPN."""

@@ -18241,7 +18241,7 @@ class TestLogins(Base):
         self.assertEqual(rows["sh3"], [("cloud", "Files (Nextcloud)", "https://cloud.sh3.kiwi", "admin"),
                                        ("vault", "Passwords (Vaultwarden)", "https://vault.sh3.kiwi", ""),
                                        ("portainer", "Portainer", "https://portainer.sh3.kiwi", "admin")])
-        # the ports are the ones the machines' settings resolve to, written down or from the seed
+        # the passwords are the ones the machines' settings resolve to, written down or from the seed
         want = {n: self.settings(f.path, n) for n in ("gate", "m1", "sh3")}
         got = {n: {x["label"]: x["password"] for x in h["logins"] if x["module"] != "console"} for n, h in hosts.items()}
         self.assertEqual(got["gate"], {"DNS server (Pi-hole)": want["gate"]["dns"]["pihole_password"]})
@@ -19243,7 +19243,7 @@ class TestControl(StoreBase):
                     break
                 time.sleep(0.05)
         self.assertEqual(c.job(answer["job"])["state"], "ok")
-        self.assertEqual(util.read_text(got), "True")                   # the port came on its input
+        self.assertEqual(util.read_text(got), "True")                   # the password came on its input
         start, end = lines[1], lines[0]
         self.assertEqual((start["user"], start["what"], start["name"], start["chosen"]),
                          ("account:ada", "export", "dora", ["accounts@lychee", "signup@lychee"]))
@@ -19251,7 +19251,7 @@ class TestControl(StoreBase):
                          ("ok", "dora", ["accounts@lychee", "signup@lychee"], []))
         self.assertNotIn("x.zip", json.dumps(lines))                     # never the file's name
         self.assertNotIn("1 group", json.dumps(lines))                   # nor what was taken
-        for d in (c.dir, c.run, self.f.dir):                             # the port: on no disk, in no log
+        for d in (c.dir, c.run, self.f.dir):                             # the password: on no disk, in no log
             for root, _dirs, files in os.walk(d):
                 for n in files:
                     with open(os.path.join(root, n), "rb") as fh:
@@ -20548,7 +20548,7 @@ class TestHealth(Base):
         with mock.patch.dict(os.environ, {"SSL_CERT_FILE": os.path.join(ca, "kiwiCA.pem")}):
             sent = notify.send(cfg, "Kiwi home: Käse", "Wrong: lychee does not answer")
         self.assertEqual(sent, [("mail", True, "")])
-        self.assertTrue(got["auth_over_tls"])                                   # the port only inside TLS
+        self.assertTrue(got["auth_over_tls"])                                   # the password only inside TLS
         self.assertEqual(base64.b64decode(got["auth"].split()[2]), b"\0kiwi\0the mail password")
         self.assertIn("<kiwi@example.org>", got["from"])
         self.assertEqual(len(got["to"]), 2)
@@ -28446,7 +28446,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("restored from a network backup", str(c2.audit_tail(5)))
         self.assertEqual(self.ask("/setup")[:2], (303, "/login"))
         self.assertEqual(self.send("/setup/restore", form, copy)[:2], (303, "/login"))
-        # the port of the page that was lost opens nothing here; the new one does
+        # the password of the page that was lost opens nothing here; the new one does
         c2.lock_store()
         self.assertIsNone(c2.login(self.PW, "10.0.0.1"))
         self.assertTrue(c2.locked())
@@ -28557,7 +28557,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(asked[-1], ("203.0.113.7", "2222", "0o600"))
         self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
         c2.lock_store()
-        self.assertIsNotNone(c2.login(self.PW, "10.0.0.1"))                     # the port stays the password
+        self.assertIsNotNone(c2.login(self.PW, "10.0.0.1"))                     # the password stays the password
         mine = lambda: copylogin.read(os.path.join(folder, "secrets"))                           # noqa: E731
         self.assertEqual(mine()["key"], public)                                 # and the machines need nothing new
         # who manages it with Kiwi never logs in to the page: the password Kiwi opens the store with is noted too

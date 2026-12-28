@@ -148,7 +148,7 @@ class TestMoveLeavesARecord(Base):
             write(f.path, yaml.safe_dump(data, sort_keys=False))
             f = config.Fleet.load(f.path)
         for m in f.masters():               # (a master that was applied has its VPN server's keys in the network's data)
-            wgplain.Peers(f, m).save()
+            wgplain.Peers(f, m, new=True).save()
         for name in f.hosts:
             cli.record_applied(f, name)
         return f

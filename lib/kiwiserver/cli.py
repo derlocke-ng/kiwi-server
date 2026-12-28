@@ -653,11 +653,7 @@ class Renderer:
             if not master.modules:          # (what it runs is known once its settings were read; they are read again after this)
                 with reachmod.unwatched(), contextlib.suppress(KiwiError):
                     self.prepare(master)
-            if not os.path.isfile(wgplain.state_path(self.fleet, master.name)):
-                if (fleet_state(self.fleet).get("applied") or {}).get(master.name):
-                    # a new key and no peers would put every device off its VPN, this one too
-                    raise KiwiError("%s: its WireGuard key and its peers are gone from the network's data (secrets/wg-easy/%s.json). Nothing "
-                                    "was changed. Restore the network backup that has them" % (master.name, master.name))
+            if not util.there(wgplain.state_path(self.fleet, master.name)):
                 wgplain.Peers(self.fleet, master).save()
             wgplain.write_confs(self.fleet, master)
 
@@ -9672,6 +9668,7 @@ def enroll_one(args):
         if host:
             raise KiwiError("%s is a machine of the network, not a device: remove it from the fleet file instead" % name)
         if c is not None:
+            note_vpn_off(fleet, master, [c["name"]])
             peers.delete(c["id"])
         mastersmod.forget_exit(fleet, name)
         for b in mastersmod.changing(fleet):        # a second master in use until lately: it runs with its own keys and peers yet
@@ -9680,8 +9677,14 @@ def enroll_one(args):
             mastersmod.drop_left(fleet, b.name, name)
         dest = fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, master, name))
         had = os.path.isfile(dest)
+        silent = []
         if c is not None or had:        # before its files here go, so the same command can finish after a cut
-            wgplain.push_all(fleet, master, args.ssh)
+            silent = wgplain.push_all(fleet, master, args.ssh, off=client_name)
+            if master.name in silent:       # (its files here stay: the same command goes on from there)
+                raise util.NamedError("vpn-place-kept", "%s did not answer: it accepts the WireGuard key of %s until its next update. "
+                                      "Remove it again" % (master.name, name))
+            if not silent:
+                note_vpn_off(fleet, master, [client_name], done=True)
         if had:
             os.remove(dest)
         if os.path.isfile(pubfile):
@@ -9694,11 +9697,13 @@ def enroll_one(args):
         if os.path.isfile(ends) and not left:      # off every master: its end goes too
             os.remove(ends)
         if name.endswith("-join"):      # a one-time place: the master's own timer for it goes too
-            try:
-                backupmod.drop_end(remote.reach(master, args.ssh), client_name)
-            except KiwiError as e:
-                util.warn("%s: its timer for %s stays; it ends a VPN key that is gone (%s)" % (master.name, name, e))
-        util.say("%s is off the VPN: its WireGuard key no longer works" % name)
+            for m in [master] + list(fleet.standbys(master.name)):
+                try:
+                    backupmod.drop_end(remote.reach(m, args.ssh if m is master else None), client_name)
+                except KiwiError as e:
+                    util.warn("%s: its timer for %s stays; it ends a VPN key that is gone (%s)" % (m.name, name, e))
+        if not silent:                  # (else said there: a master that did not answer accepts its key until its next update)
+            util.say("%s is off the VPN: its WireGuard key no longer works" % name)
         return
     if own and any(x.get("publicKey") == own and x.get("name") != client_name for x in peers.clients()):
         raise KiwiError("something else on the VPN of %s has this WireGuard key: a phone makes a key of its own" % master.name)

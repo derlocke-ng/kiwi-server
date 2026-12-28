@@ -40,12 +40,12 @@ def new_key():
 class Peers:
     """A master's WireGuard peers in the network's data."""
 
-    def __init__(self, fleet, master):
+    def __init__(self, fleet, master, new=False):
         self.fleet, self.master = fleet, master
         self.name = owner(master)
         self.vs = (master.module_settings or {}).get("vpn-server") or {}
         self.path = state_path(fleet, self.name)
-        if os.path.isfile(self.path):
+        if util.there(self.path):
             try:
                 self.state = json.loads(util.read_text(self.path))
             except ValueError as e:
@@ -54,6 +54,10 @@ class Peers:
                 raise KiwiError("%s: %s is not a WireGuard state (missing peers)" % (self.name, self.path))
         else:
             from . import cli
+            if not new and (cli.fleet_state(fleet).get("applied") or {}).get(self.name):
+                # a new key and no peers would put every device off its VPN, this one too
+                raise KiwiError("%s: its WireGuard key and its peers are gone from the network's data (secrets/wg-easy/%s.json). Nothing "
+                                "was changed. Restore the network backup that has them" % (self.name, self.name))
             private, public = new_key()
             self.state = {"server": {"privateKey": private, "publicKey": public,
                                      "address": str(self.vs.get("server_ip") or cli.master_address(fleet, master) or "10.8.0.1")},
@@ -279,9 +283,9 @@ def push(host, tgt, runner=subprocess.run, loaded=None):
     {host's name: whether its running VPN server has this conf now} (else it does within ten seconds)."""
     text = util.read_bytes(conf_path(host.fleet, host.name))
     f = shlex.quote(_conf_on(host))
-    script = ('mkdir -p "$(dirname %s)" || exit 1\numask 077\ncat > %s.new || exit 1\n'
+    script = ('mkdir -p "$(dirname %s)" || exit 1\numask 077\ncat > %s.new || { rm -f %s.new; exit 1; }\nsync %s.new\n'
               'if cmp -s %s.new %s; then rm -f %s.new; echo same; else mv %s.new %s || exit 1; echo put; fi\n'
-              % (f, f, f, f, f, f, f)) + LOADED_SH.replace("@CONF@", f)
+              % ((f,) * 9)) + LOADED_SH.replace("@CONF@", f)
     out = remote.run(tgt, script, text, runner=runner)
     if not {b"same", b"put"}.intersection(out.splitlines()):
         raise KiwiError("%s did not confirm the WireGuard config" % host.name)

@@ -74,6 +74,19 @@ class Media(unittest.TestCase):
         self.assertTrue(thin.drop(self.out))
         self.assertFalse(os.path.exists(path))
 
+    def test_a_replacement_stock_image_needs_a_new_check(self):
+        from kiwiserver import install
+        path = self.make()
+        sha = thin.sha256(path)
+        with install.checked_media(path, sha) as f:
+            self.assertEqual(f.read(), self.whole)
+        st = os.stat(self.base)
+        with open(self.base, "r+b") as f:
+            f.write(b"changed")
+        os.utime(self.base, ns=(st.st_atime_ns, st.st_mtime_ns))
+        with self.assertRaisesRegex(KiwiError, "again"):
+            install.checked_media(path, sha)
+
     def test_a_tool_that_fails_leaves_nothing_behind(self):
         with self.assertRaisesRegex(KiwiError, r"failed \(exit 3\)\n  no such disk"):
             thin.write([sys.executable, "-c", "import sys; print('no such disk', file=sys.stderr); sys.exit(3)"], self.base, self.out)

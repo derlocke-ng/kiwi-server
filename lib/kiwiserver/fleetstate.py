@@ -14,6 +14,7 @@ state before and after: two computers that change different machines' lines neve
 import copy
 import json
 import os
+import tempfile
 import time
 
 from . import util
@@ -36,15 +37,42 @@ def lock(fleet_dir):
     return util.dir_lock(os.path.join(fleet_dir, "output"))
 
 
-def read(fleet_dir):
+def read(fleet_dir, strict=False):
     try:
         state = json.loads(util.read_text(path(fleet_dir)))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        state = None
+    if _readable(state):
+        return state
+    if strict:          # an unreadable record is no reason to install a server a second time
+        raise util.KiwiError("Cannot read the network's state in %s. Put it back from a network backup." % path(fleet_dir))
+    if isinstance(state, dict):
+        # A look at the network still needs the other notes, in particular who takes whose backups.
+        for key in ("installed_media", "applied", "server_installs"):
+            if key in state and not _readable({key: state[key]}):
+                del state[key]
+        return state
+    return {}
+
+
+def _readable(state):
+    # A broken map used to count as no installs. Even an apply of another machine could then erase the evidence.
+    return (isinstance(state, dict) and all(isinstance(state.get(k, {}), dict) for k in ("installed_media", "applied", "server_installs"))
+            and all(isinstance(mid, str) and mid for mid in state.get("installed_media", {}).values())
+            and all(isinstance(at, (int, float)) and not isinstance(at, bool) for at in state.get("applied", {}).values())
+            and all(isinstance(server, str) and server.startswith("netcup:") and server.isascii() and server[7:].isdigit() and isinstance(r, dict)
+                    and all(isinstance(r.get(k), str) and r[k] for k in ("name", "key", "media", "target"))
+                    and ("finished" not in r or isinstance(r["finished"], dict)
+                         and all(isinstance(r["finished"].get(k), str) and r["finished"][k] for k in ("media", "key")))
+                    and isinstance(r.get("tried", []), list) and all(isinstance(m, str) and m for m in r.get("tried", []))
+                    and isinstance(r.get("pending"), bool) for server, r in state.get("server_installs", {}).items()))
 
 
 def _write(fleet_dir, state):
+    if not _readable(state):
+        raise util.KiwiError("Cannot save the network's state. Check its install and apply records.")
     util.write_text(path(fleet_dir), json.dumps(state, indent=1, sort_keys=True) + "\n", 0o644)
 
 
@@ -62,7 +90,8 @@ def diff(before, after, at=()):
     for k in sorted(set(before) | set(after), key=str):
         where = list(at) + [k]
         b, a = before.get(k), after.get(k)
-        if isinstance(b, dict) or isinstance(a, dict):
+        # An install's key and whether it ended have one time. A late "finished" belongs to its own key.
+        if at != ["server_installs"] and (isinstance(b, dict) or isinstance(a, dict)):
             if isinstance(b, dict) and isinstance(a, dict):
                 steps += diff(b, a, where)
                 continue
@@ -84,7 +113,11 @@ def diff(before, after, at=()):
     return steps
 
 
-def apply(state, steps):
+def _record_step(op, where, value):
+    return len(where) == 2 and (op == "del" or op == "set" and _readable({where[0]: {str(where[1]): value}}))
+
+
+def apply(state, steps, stamps=None, now=None):
     """`state` with the steps done (in place, and returned). A step that does not fit (a path
     through something that is no map) is left out: the keeper's state stays whole."""
     for step in steps or []:
@@ -94,6 +127,39 @@ def apply(state, steps):
             continue
         if not where or op not in ("set", "del", "add", "remove"):
             continue
+        # A finish can arrive on either side of a sync, even in the same second as the next start.
+        # Compare with the record left by the preceding step, including a start in this very outbox.
+        old = None
+        if where[0] == "server_installs":
+            # Only a whole record can say which install a change belongs to. A deletion names no key.
+            records = state.get("server_installs", {})
+            if not isinstance(records, dict) or not _record_step(op, where, step[2] if len(step) > 2 else None):
+                continue
+            old = records.get(where[1])
+            if old and op == "del" and old["pending"]:
+                continue
+        follows = False
+        if old and op == "set":
+            new = step[2]
+            if new.get("pending") is False:
+                if new.get("key") != old["key"]:
+                    continue
+                follows = True
+            elif old["pending"] and new.get("key") != old["key"]:
+                # Even a start and finish can arrive together. Only the job that checked that this
+                # installer was detached may replace it.
+                if new.get("replaces") != old["key"]:
+                    continue
+                follows = True
+        if stamps is not None:
+            if op in ("add", "remove") and len(step) < 3:
+                continue
+            when, line = (step[3] if len(step) > 3 else None), _line(step)
+            if isinstance(when, (int, float)) and stamps.get(line, 0) > when:
+                if not follows:
+                    continue
+                when = stamps[line]
+            stamps[line] = when if isinstance(when, (int, float)) else now
         node, chain = state, []
         for k in where[:-1]:
             if not isinstance(node, dict):
@@ -124,11 +190,34 @@ def apply(state, steps):
 
 
 def outbox(fleet_dir):
-    try:
-        steps = json.loads(util.read_text(os.path.join(fleet_dir, OUTBOX)))
-    except (OSError, ValueError):
-        return []
-    return steps if isinstance(steps, list) else []
+    def readable(s):
+        if not isinstance(s, list) or len(s) != 4:
+            return False
+        op, where, value, when = s
+        if not isinstance(where, list) or not where or not all(type(k) in (str, int) for k in where) or type(when) not in (int, float):
+            return False
+        if where[0] in ("server_installs", "installed_media", "applied"):
+            return _record_step(op, where, value)
+        return op in ("set", "del", "add", "remove")
+
+    # A sync looks here outside change(). Never put aside a new file an apply wrote after our read.
+    p = os.path.join(fleet_dir, OUTBOX)
+    with lock(fleet_dir):
+        try:
+            steps = json.loads(util.read_text(p))
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError):
+            steps = None
+        good = [s for s in steps if readable(s)] if isinstance(steps, list) else []
+        if isinstance(steps, list) and len(good) == len(steps):
+            return steps
+        # One bad line takes no other with it: an install that was started here has to reach the control node.
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(p), prefix=os.path.basename(p) + ".unreadable-", delete=False) as saved:
+            saved.write(util.read_bytes(p))
+        _set_outbox(fleet_dir, good)
+        util.warn("Cannot read %s in %s. Kept them in %s." % ("some of the changes" if good else "the changes", p, saved.name))
+        return good
 
 
 def _set_outbox(fleet_dir, steps):
@@ -163,24 +252,30 @@ def _set_times(fleet_dir, stamps, now):
     util.write_text(os.path.join(fleet_dir, TIMES), json.dumps(stamps, sort_keys=True) + "\n", 0o644)
 
 
-def change(fleet_dir, mutate):
+def change(fleet_dir, mutate, strict=False):
     """Change what is remembered: `mutate(state)` changes the map it is given (and may return
     something, which is returned). Written here at once; on a computer with a control node the
     steps also wait in the outbox for the next sync, which sends them, each with its time."""
     with lock(fleet_dir):
-        before = read(fleet_dir)
+        before = read(fleet_dir, strict=True)
         after = copy.deepcopy(before)
         result = mutate(after)
         steps = diff(before, after)
         if steps:
+            waiting = outbox(fleet_dir) if kept_elsewhere(fleet_dir) else None
             _write(fleet_dir, after)
-            now = int(time.time())
-            if kept_elsewhere(fleet_dir):
-                _set_outbox(fleet_dir, outbox(fleet_dir) + _timed(steps, now))
-            else:                           # the keeper's own change: its lines are this new
-                stamps = _times(fleet_dir)
-                stamps.update({_line(s): now for s in steps})
-                _set_times(fleet_dir, stamps, now)
+            try:
+                now = int(time.time())
+                if waiting is not None:
+                    _set_outbox(fleet_dir, waiting + _timed(steps, now))
+                else:                           # the keeper's own change: its lines are this new
+                    stamps = _times(fleet_dir)
+                    stamps.update({_line(s): now for s in steps})
+                    _set_times(fleet_dir, stamps, now)
+            except OSError:
+                if strict:          # a failed change stops the install before it starts
+                    _write(fleet_dir, before)
+                raise
     return result
 
 
@@ -201,8 +296,11 @@ def take(fleet_dir, theirs, sent=0):
     """The keeper's state came (a sync): it becomes this copy's, with the changes made here since
     that it has not had yet. `sent`: how many of the outbox's steps it took with this answer."""
     with lock(fleet_dir):
+        read(fleet_dir, strict=True)
+        if not _readable(theirs):
+            raise util.KiwiError("Cannot read the control node's install and apply records.")
         left = outbox(fleet_dir)[sent:]
-        _write(fleet_dir, apply(copy.deepcopy(theirs if isinstance(theirs, dict) else {}), left))
+        _write(fleet_dir, apply(copy.deepcopy(theirs), left))
         _set_outbox(fleet_dir, left)
 
 
@@ -211,18 +309,9 @@ def receive(fleet_dir, steps):
     change of its line here gives way (the review of 22 Nov 2026: an outbox sent hours later wrote
     over newer values); one without a time is taken, as before."""
     with lock(fleet_dir):
-        stamps, now, taken = _times(fleet_dir), int(time.time()), []
-        for s in steps or []:
-            try:
-                when, line = (s[3] if len(s) > 3 else None), _line(s)
-            except (TypeError, IndexError, KeyError):
-                continue
-            if isinstance(when, (int, float)) and stamps.get(line, 0) > when:
-                continue
-            taken.append(s)
-            stamps[line] = when if isinstance(when, (int, float)) else now
-        state = apply(read(fleet_dir), taken)
-        if taken:
+        stamps, now = _times(fleet_dir), int(time.time())
+        state = apply(read(fleet_dir, strict=True), steps, stamps, now)
+        if steps:
             _write(fleet_dir, state)
             _set_times(fleet_dir, stamps, now)
         return state
@@ -236,7 +325,7 @@ def hand_over(fleet_dir, theirs):
     """The first exchange of a copy that kept its own notes until now: the steps that give the
     keeper what is newer here (a machine this computer applied after the control node did, a
     copy of the network made here, install media used from here). The rest is the keeper's."""
-    mine, theirs, steps = read(fleet_dir), theirs or {}, []
+    mine, theirs, steps = read(fleet_dir, strict=True), theirs or {}, []
     for name, t in (mine.get("applied") or {}).items():
         if isinstance(t, (int, float)) and t > ((theirs.get("applied") or {}).get(name) or 0):
             steps.append(["set", ["applied", name], t])
@@ -247,7 +336,7 @@ def hand_over(fleet_dir, theirs):
         if name not in (theirs.get("installed_media") or {}):
             steps.append(["set", ["installed_media", name], mid])
     # a machine switched off from here, a part held back from here: the keeper had no word of them
-    for key in ("off", "hold", "hold_parts", "renewed", "os_image", "os_image_failed"):
+    for key in ("server_installs", "off", "hold", "hold_parts", "renewed", "os_image", "os_image_failed"):
         for name, v in (mine.get(key) or {}).items():
             if name not in (theirs.get(key) or {}):
                 steps.append(["set", [key, name], v])

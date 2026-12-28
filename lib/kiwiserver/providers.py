@@ -58,6 +58,13 @@ def installs(name):
     return name if name in PROVIDERS else ""
 
 
+def ram_boot(scratch):
+    """A RAM master starts from its image. A scratch disk (targets/ram.py) is the one disk it does erase."""
+    if scratch:
+        return "It starts from its OS image in RAM. The scratch disk %s is erased at every boot." % scratch
+    return "It starts from its OS image in RAM and its disk stays as it is."
+
+
 def get(name):
     if name not in PROVIDERS:
         raise KiwiError("%r is no hosting provider kiwi-server knows (it knows: %s)" % (name, ", ".join(PROVIDERS)))

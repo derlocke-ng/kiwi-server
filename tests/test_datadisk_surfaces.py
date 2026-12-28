@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -17,7 +18,7 @@ import test_kiwiserver  # noqa: E402     (its classes by this name: one imported
 from test_kiwiserver import ROOT, _have_web, have  # noqa: E402
 import test_api_node_writes  # noqa: E402
 from test_datadisk import BYID_LINKS, DRIVES, LSBLK, SIGNS, SSD  # noqa: E402
-from kiwiserver import cli, config, datadisk, facts, remote, ui, unlock, util  # noqa: E402
+from kiwiserver import cli, config, datadisk, facts, form, remote, ui, unlock, util  # noqa: E402
 
 WD = "ata-WDC_WD20EFAX-68B2RN1_WD-WX12D80"
 ARCHIVE = "ata-ST4000VN008-2DR166_ZDH1ABCD"
@@ -299,6 +300,35 @@ class TestTheControlNode(test_api_node_writes.NodeApi):
         self.assertEqual(self.lines(), [first["line"]])                         # one line, the first click's
         st, out = self.call("POST", "/api/machines/%s/disks" % self.host, {"disk": ARCHIVE, "how": "keep"})
         self.assertEqual(st, 200, out)                                          # afterwards the next one goes through
+
+    def test_a_data_disk_saved_while_it_waits_for_a_job_stays(self):
+        """Backlog 646, 2.11: the Data disks were read before the wait for the jobs that run, and written whole after it."""
+        import threading
+        with mock.patch.object(self.c, "disks", lambda name: canned([])):
+            with self.c.lock.machines({"another-machine"}):
+                t = threading.Thread(target=lambda: self.c.use_disk(self.host, WD, "use"))
+                t.start()
+                for _i in range(400):
+                    if self.c.lock._asking:
+                        break
+                    time.sleep(0.05)
+                path = os.path.realpath(self.c.fleet_path)
+                doc = form.Doc.parse(util.read_text(path))
+                doc.apply(self.host, {("mounts",): ["LABEL=media /mnt/media"]})
+                util.write_text(path, doc.dump(), 0o600)
+            t.join(30)
+        self.assertEqual([str(x).split()[0] for x in self.lines()], ["LABEL=media", "/dev/disk/by-id/" + WD])
+
+    def test_an_erase_waits_for_a_job_on_its_machine(self):
+        import threading
+        with mock.patch.object(self.c, "disks", lambda name: canned([])):
+            with self.c.lock.machines({self.host}):
+                t = threading.Thread(target=lambda: self.c.use_disk(self.host, SSD, "erase", typed=SSD, mark=MARK))
+                t.start()
+                time.sleep(2)
+                self.assertEqual(self.erases(), [])
+            t.join(30)
+        self.assertEqual((len(self.erases()), len(self.lines())), (1, 1))
 
     def test_no_line_carries_an_erase(self):
         """There is no erase word: Settings and the settings API take no line with one, for this disk or another (the

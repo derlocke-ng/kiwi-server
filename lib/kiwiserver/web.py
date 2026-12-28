@@ -188,7 +188,9 @@ var s=open[0].querySelector(':scope>summary');open.forEach(function(d){d.open=fa
 if(open.length&&['ArrowDown','ArrowUp','Home','End'].indexOf(e.key)>=0){var xs=items(open[open.length-1]);if(!xs.length)return;e.preventDefault();
 var i=xs.indexOf(document.activeElement),n=xs.length;i=e.key=='Home'?0:e.key=='End'?n-1:e.key=='ArrowDown'?(i+1)%n:(i<=0?n-1:i-1);xs[i].focus()}});
 addEventListener('scroll',all,true);addEventListener('resize',all);addEventListener('load',all);all();
-function hash(){var e=location.hash&&document.getElementById(location.hash.slice(1));if(e&&e.tagName=='DETAILS'){e.open=true;e.scrollIntoView()}}
+function hash(){var e=location.hash&&document.getElementById(location.hash.slice(1));if(!e)return;
+for(var p=e;p;p=p.parentElement){if(p.tagName=='DETAILS')p.open=true;if(p.id=='adw-side'&&phone.matches)window.adwSide(true)}
+e.scrollIntoView()}
 addEventListener('hashchange',hash);hash()})()</script>"""
 
 # the header bar works as Kiwi Server's (the owner, 8 Dec 2026: "the webui should look and work like an app and not
@@ -459,7 +461,7 @@ button.hb{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font-s
 <div class="pop" role="menu">{% for e in main_menu %}{% if e is none %}<hr>{% elif e[1] == "logout" %}<form method="post" action="/logout">{{ tok }}<button class="mi adw-mi" role="menuitem"><span>{{ e[0] }}</span></button></form>
 {% elif e[1] == "preferences" %}<a class="mi adw-mi" role="menuitem" href="#adw-prefs" onclick="document.getElementById('adw-prefs').open=true;event.preventDefault()"><span>{{ e[0] }}</span></a>
 {% else %}<a class="mi adw-mi" role="menuitem" href="{{ "/help#about" if e[1] == "about" else e[1] }}"><span>{{ e[0] }}</span></a>{% endif %}{% endfor %}</div></details>
-{{ addmenu("list-add-symbolic") }}<div class="adw-wt"><b>{{ brand_name or "Kiwi" }}</b><small>{{ sh.domain or "control page" }}</small></div>
+{{ addmenu("list-add-symbolic", sidebar=true) }}<div class="adw-wt"><b>{{ brand_name or "Kiwi" }}</b><small>{{ sh.domain or "control page" }}</small></div>
 <details class="pm" id="adw-prefs" data-menu="prefs"><summary class="adw-btn flat" title="Preferences" aria-label="Preferences">{{ icon("emblem-system-symbolic") }}</summary>
 <div class="pop" role="menu"><p class="mh">Style</p>{% for t, w in (("", "Follow the system"), ("light", "Light"), ("dark", "Dark")) %}<button class="mi" role="menuitem" type="button"
 onclick="var d=document.documentElement;{% if t %}d.dataset.theme='{{ t }}';document.cookie='kiwi_theme={{ t }};path=/;max-age=31536000;samesite=strict'{% else %}delete d.dataset.theme;document.cookie='kiwi_theme=;path=/;max-age=0;samesite=strict'{% endif %}"><span><b>{{ w }}</b></span></button>{% endfor %}</div></details></div>
@@ -574,10 +576,10 @@ router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }
 # a popup menu (the owner, 8 Dec 2026): the + in the corner (areas.ADD, the same in Kiwi Server); a machine's,
 # a device's, a desktop's and a controller's ⋮ use item() inside one
 MENUS = """{% macro item(name, line="", pic="") %}{% if pic %}{{ icon(pic) }}{% endif %}<span><b>{{ name }}</b>{% if line %}<small>{{ line }}</small>{% endif %}</span>{% endmacro %}
-{% macro addmenu(pic="plus") %}{% if add_menu %}<details class="pm start add" data-menu="add"><summary title="Add" aria-label="Add">{{ icon(pic) }}</summary>
+{% macro addmenu(pic="plus", sidebar=false) %}{% if add_menu %}<details class="pm start add" data-menu="add"><summary title="Add" aria-label="Add">{{ icon(pic) }}</summary>
 <div class="pop" role="menu">{% for key, name, line, pic in add_menu %}{% if not loop.first and add_section.get(key, 3) != add_section.get(add_menu[loop.index0 - 1][0], 3) %}<hr>{% endif %}{% if key == "app" %}{% set names = shell.machines if shell and shell.machines else [] %}
-{% if names %}<details class="sub" data-menu="add-app"><summary class="mi" role="menuitem">{{ item(name, line, pic) }}<span class="go">›</span></summary>
-<div class="sublist"><p class="mh">{{ add_app }}</p>{% for n, kind in names %}<a class="mi" role="menuitem" href="/hosts/{{ n }}/settings#s-role">{{ item(n, kind) }}</a>{% endfor %}</div></details>
+{% if names %}<details class="sub" data-menu="add-app"{% if sidebar %} id="add-app"{% endif %}><summary class="mi" role="menuitem">{{ item(name, line, pic) }}<span class="go">›</span></summary>
+<div class="sublist"><p class="mh">{{ add_app }}</p>{% for n, kind in names %}<a class="mi" role="menuitem" href="/hosts/{{ n }}/settings{{ "?section=parts" if adw_look() else "#s-role" }}">{{ item(n, kind) }}</a>{% endfor %}</div></details>
 {% else %}<span class="mi" style="opacity:.55">{{ item(name, "No machine yet: add one first", pic) }}</span>{% endif %}
 {% else %}<a class="mi" role="menuitem" href="{{ add_links[key] }}">{{ item(name, line, pic) }}</a>{% endif %}{% endfor %}</div></details>{% endif %}{% endmacro %}"""
 
@@ -1168,7 +1170,7 @@ control node remembers that address.</span></p>
 {% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Restart now</button></form>{% endif %}
 {% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}</p>{% endif %}
 {% if ui_tabs %}{{ ui_tabs }}{% else %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(m.name, tab) }}{% endif %}
-{% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->", overview_details())|replace("<!--kiwi:extras-->", overview_extras())|replace("<!--kiwi:next-step-->", overview_step()) }}</div>
+{% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->"|safe, overview_details())|replace("<!--kiwi:extras-->", overview_extras())|replace("<!--kiwi:next-step-->", overview_step()) }}</div>
 {% elif tab in ("services", "backups", "history") and ui_body %}<div class="adw-col adw-ov">{{ ui_body }}</div>
 {% elif tab == "overview" %}
 {% if m.bars %}<div class="stats">{% if m.facts.uptime is number and m.facts.uptime %}<div class="stat"><span class="lbl">Uptime</span>
@@ -9879,6 +9881,8 @@ def make_app(control: Control):
                 if bits[0] == "hosts" and len(bits) == 2 and q.get("tab") == "settings":
                     return {"href": "/hosts/%s/settings%s" % (bits[1], "?" + keep if keep else "")}
                 if bits == ["settings"]:
+                    if q.get("section") == "base:Documents" and os.environ.get("KIWI_UI") == "classic":
+                        return {"href": "/settings#documents"}
                     return {"href": "/settings%s" % ("?" + keep if keep else "")}
                 if where == "/api/client/ca":       # a file, not a place: Kiwi downloads it (type download)
                     return ca_file_act(do)
@@ -10018,12 +10022,13 @@ def make_app(control: Control):
                     [("way", host)] + ([("kind", rest.split(":")[1])] if rest.startswith("debian:") else []))},
                 "add-device": {"post": addone.ROUTES.get(rest), "fields": {"back": "add", "managed": "yes" if rest == "managed" else ""}
                                if rest in ("desktop", "managed") else {}},
-                "add": {"href": {"machine": "/machines/add", "desktop": "/add?kind=pc&way=desktop"}.get(rest, "/add")},
+                "add": {"href": {"machine": "/machines/add", "desktop": "/add?kind=pc&way=desktop",
+                                 "app": "/machines#add-app" if by else "/machines/add"}.get(rest, "/add")},
                 "adopt": {"href": "/machines/add"},
                 "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
                 "logins": {"href": "/hosts/%s?tab=services#logins" % host}, "move": {"href": "/hosts/%s?tab=backups#move" % host},
                 "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},
-                "backup-file": {"href": "/backups/network.tar"}, "restore-all": {"href": "/backups/%s" % host},
+                "backup-file": {"href": "/backups/network.tar"}, "restore-all": run("restore"),
                 "start-new": run("start-new"), "prune": run("prune"),
                 "restore-app": run("restore", module=rest.split(":")[0]), "start-anyway": run("start-anyway", module=rest.split(":")[0]),
                 "backup-to": {"post": "/run", "fields": {"action": "backup-to", "host": host, "module": rest.split(":")[0]}},

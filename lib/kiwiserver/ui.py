@@ -60,8 +60,8 @@ WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable"
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
          "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
-QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "unhealthy", "not-applied",
-             "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
+QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
+             "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
 
 
 def word(state):
@@ -2209,8 +2209,9 @@ def backup_rows(m, listed=False, places=()):
                             buttons=[button("Back up now", "backup-now:%s" % name), button("Restore…", "snapshots:%s" % name, "flat")]))
         if b.get("held"):
             rows.append(row("%s: rebuilt, waiting" % name if listed else "Rebuilt: waiting", b["held"], lines=3, buttons=[
-                button("Restore all", "restore-all:%s" % name, "", ["Restore everything?", "Every app of %s comes back from "
-                                                                                          "its newest backup." % name, "Restore"]),
+                button("Restore all", "restore-all:%s" % name, "", [
+                    "Restore everything?", "Every app of %s comes back from its newest backup. What it has now is replaced. "
+                                           "Apps stop for a moment." % name, "Restore"]),
                 button("Back up without restoring", "start-new:%s" % name, "", [
                     "Back up without restoring?", "%s keeps what it has now and backs that up; the old backups stay until "
                                                   "pruned." % name, "Back up without restoring"])]))
@@ -2477,7 +2478,7 @@ def machine_backups(m, net):
         if targets:
             titles = net.get("titles") or {}
             parts.append({"kind": "form", "title": "Move app", "desc": said, "key": "move", "do": "move-plan:" + name, "where": "page",
-                          "submit": button("Preview move", "move-plan"),
+                          "submit": button("Preview move", "move-plan:" + name),
                           "fields": [{"name": "part", "label": "App", "kind": "choice",
                                       "options": [(x, titles.get(x) or x) for x in m["modules"]]},
                                      {"name": "to", "label": "Destination", "kind": "choice", "options": [(x, x) for x in targets]},
@@ -2934,13 +2935,16 @@ def tang_rows(machines):
 def self_unlock_rows(m):
     """Self-unlock (selfunlock.py) inside a machine's row of Disk unlock: one row, opening to the two switches the owner knows,
     Self-unlock once and Self-unlock for updates (25 Dec 2026), with the hours and that its TPM is not safe if it is stolen."""
-    from . import unlock
+    from . import unlock, unlockset
     s, name = m.get("self_unlock") or {}, m["name"]
     if not s or m["way"] in ("in RAM", "not encrypted"):
         return []
     on = bool(s.get("until") or s.get("stuck"))
-    for_updates = row("Self-unlock for updates", "Each time an update reboots it", value="On" if s.get("updates") else "Off",
-                      go="/hosts/%s?tab=settings&section=%s" % (name, urllib.parse.quote("base:Disk unlock")))
+    updates = bool(s.get("updates"))
+    sw = {"on": updates, "do": unlockset.do("self", "off" if updates else "updates", name), "tip": "Self-unlock for updates"}
+    if not updates:
+        sw["ask"] = ["Self-unlock for updates on %s?" % name, selfunlock.THEFT, "Turn on"]
+    for_updates = row("Self-unlock for updates", "Each time an update reboots it", switch=sw)
     if not s.get("can") and not on:     # (what is on can be turned off, whatever changed meanwhile)
         why = s.get("why") or ""
         # (a line under a title ends without a period: docs/design/look.md; the sentence stays for the command line)
@@ -4062,7 +4066,7 @@ def help_place(version="", auto=None):
            ("Restore", "See Recovery plan",
             "Scenarios: app data, lost machine, master, lost device or controller. Includes a readiness check.", "Recovery plan", "/recovery"),
            ("Audit documents", "Documents for audits",
-            "Drafts: TOM, record of processing, crypto and backup concepts. For the DPO to review.", "Network settings", "/settings"),
+            "Drafts: TOM, record of processing, crypto and backup concepts. For the DPO to review.", "Network settings", "/settings?section=base:Documents"),
            ("Add a machine", "Machines → Add machine", "It asks its kind, install method, preset and name.",
             "Add machine", "add:machine"),
            ("Unreachable machine", "Check power, link",
@@ -6083,7 +6087,7 @@ def conformity(v, only=""):
                                 "with all points."))
     parts.append({"kind": "note", "text": "Facts about this network, not a certificate. Your DPO or tax advisor confirms."})
     return {"key": "compliance", "title": "Compliance", "sub": "", "parts": parts,
-            "menu": [{"label": "Documents for audits", "line": "TOM, Art. 30 record, procedure", "do": "/settings#documents"},
+            "menu": [{"label": "Documents for audits", "line": "TOM, Art. 30 record, procedure", "do": "/settings?section=base:Documents"},
                      {"label": "Incident report…", "line": "For the 24 h and 72 h reports", "do": "/compliance/incident"}]}
 
 

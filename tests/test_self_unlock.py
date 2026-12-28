@@ -770,11 +770,12 @@ class TestItsButtons(unittest.TestCase):
         self.assertIn("Not safe if the machine is stolen", row["info"])
         self.assertEqual((once["title"], once["switch"]["on"], once["switch"]["do"]), ("Self-unlock once", False, "run:self-unlock-on:quince"))
         self.assertIn(selfunlock.THEFT, once["switch"]["ask"][1])
-        self.assertEqual((for_updates["title"], for_updates["value"]), ("Self-unlock for updates", "Off"))
-        self.assertIn("Disk%20unlock", for_updates["go"])
+        self.assertEqual((for_updates["title"], for_updates["switch"]["on"]), ("Self-unlock for updates", False))
+        self.assertEqual(for_updates["switch"]["do"], "unlock-set:self:updates:quince")
+        self.assertIn(selfunlock.THEFT, for_updates["switch"]["ask"][1])
         row, (once, for_updates) = self.two(updates=True, self_unlock={"until": 1800000000, "why": "restart"})
         self.assertRegex(row["sub"], r"^On for the next reboot, until .*\d\d:\d\d$")
-        self.assertEqual((once["switch"]["on"], once["switch"]["do"], "ask" in once["switch"], for_updates["value"]), (True, "run:self-unlock-off:quince", False, "On"))
+        self.assertEqual((once["switch"]["on"], once["switch"]["do"], "ask" in once["switch"], for_updates["switch"]["on"]), (True, "run:self-unlock-off:quince", False, True))
         self.assertIn("On for its update", self.two(self_unlock={"until": 1800000000, "why": "update"})[0]["sub"])
         stuck, (once, _u) = self.two(self_unlock={"stuck": True})
         self.assertEqual((once["switch"]["on"], stuck["sub"]), (True, "Still on: its key slot was not removed"))
@@ -785,7 +786,7 @@ class TestItsButtons(unittest.TestCase):
 
     def test_after_new_secure_boot_keys_it_says_why_and_can_still_be_turned_off(self):
         row, (for_updates,) = self.two(updates=True, firmware_waits=True)
-        self.assertEqual((row["sub"], row.get("switch"), for_updates["value"]), (selfunlock.WHY_NOT["firmware"].rstrip("."), None, "On"))
+        self.assertEqual((row["sub"], row.get("switch"), for_updates["switch"]["do"]), (selfunlock.WHY_NOT["firmware"].rstrip("."), None, "unlock-set:self:off:quince"))
         for was in ({"until": 1800000000, "why": "restart"}, {"stuck": True}):
             self.assertEqual(self.two(firmware_waits=True, self_unlock=was)[1][0]["switch"]["do"], "run:self-unlock-off:quince")
 

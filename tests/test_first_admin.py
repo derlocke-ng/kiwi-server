@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -58,7 +59,8 @@ class FirstAdminTest(unittest.TestCase):
         c.fleet_info = lambda: {"hosts": [{"name": "quince", "modules": ["accounts"], "phase": "applied"}]}
         c.admin_client = lambda: None
         c.audit_lines, c.ran = [], []
-        c._ended = {}
+        c._ended, c._password_lock = {}, threading.Lock()
+        c.last_logins = lambda n: {}
         c.audit = lambda user, what, **kw: c.audit_lines.append((user, what, kw))
         def accounts(*argv, user="admin"):
             c.ran.append(argv)

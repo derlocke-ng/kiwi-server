@@ -28888,6 +28888,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(c2.controller(said["token"]), "phone")
         self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
         # who else is a controller cannot be read: the phone does not take that for "nobody"
+        c2.lock_store()             # (one memory for all machines of this test: a second copy of an open network is refused there)
         c3, _folder, self.url = self.another_machine("node3")
         with mock.patch.object(offsite, "_open", dav), contextlib.redirect_stderr(io.StringIO()), mock.patch.object(c3, "restored_who", side_effect=full):
             status, said, text, _cookie = self.phone("/api/setup/offsite", dict(form, code=c3.setup_code()))

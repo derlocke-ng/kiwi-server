@@ -683,6 +683,21 @@ class TestTheMedia(keys.TestTheInstallMedia):
             self.assertIn("is a data disk of this machine now", self.ask(disk, "UUID=9-9 /mnt/data"))
         self.assertEqual(self.ask("/dev/sdc", "UUID=9-9 /mnt/data"), "ok /dev/sda /dev/sdb")
 
+    def test_a_data_disk_in_a_partition_of_a_raid_is_every_disk_under_it(self):
+        """md0p1 on sda and sdb: its members were not named, so an install on one of them erased it without a word."""
+        write(os.path.join(self.t, "dev", "md0p1"), "")
+        array = os.path.join(self.t, "sys/devices/virtual/block/md0")
+        os.makedirs(os.path.join(array, "slaves"))
+        write(os.path.join(array, "md0p1", "partition"), "1")
+        for x, to in (("md0", "../../devices/virtual/block/md0"), ("md0p1", "../../devices/virtual/block/md0/md0p1")):
+            os.symlink(to, os.path.join(self.t, "sys/class/block", x))
+        for x, to in (("sda1", "../../../../sda/sda1"), ("sdb", "../../../../sdb")):
+            os.symlink(to, os.path.join(array, "slaves", x))
+        self.link("by-uuid/7-7", "md0p1")
+        self.assertEqual(self.ask("auto", "UUID=7-7 /mnt/data"), "ok /dev/sda /dev/sdb")
+        for disk in ("/dev/sda", "/dev/sdb"):
+            self.assertIn("is a data disk of this machine now", self.ask(disk, "UUID=7-7 /mnt/data"))
+
     def test_debians_installer_goes_on_only_when_the_check_said_yes(self):
         host = mock.Mock(cfg={"mounts": ["/dev/disk/by-id/ata-DATA /mnt/data xfs"]})
         host.name = "papaya"

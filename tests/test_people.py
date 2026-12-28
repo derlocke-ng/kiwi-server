@@ -373,6 +373,7 @@ class TestPeople(unittest.TestCase):
         n.settle()
         n.settle(erased="anna")                             # still noted there: data of that name is kept somewhere
         self.assertIn(ANNA, n.kept["gone"])
+        self.assertEqual(self.everywhere(ANNA), ["off"] * 3)        # (and every app ended their logins, before the note goes)
         n.accounts = answer(person(BEN, "ben"))
         n.settle(erased="anna")
         self.assertNotIn(ANNA, json.dumps({k: v for k, v in n.kept.items() if k != "ended"}))

@@ -1380,7 +1380,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% endblock %}""",
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
-<p id="say" class="banner {{ 'warn' if job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
+<p id="say" class="banner {{ 'warn' if job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) or job.state == 'stopped' and job.rc == 75 else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
 {% if archive %}<a class="btn primary" href="{{ archive.href }}">Download zip</a> <span class="muted">One download only.</span>{% endif %}
 {% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
@@ -1391,7 +1391,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 <span class="rt"><b>{{ x.name }}</b><small>{% if x.go %}not woken · <a href="/hosts/{{ x.name }}/settings?section=base:LAN">{{ x.why }}</a>{% else %}{{ x.line }}{% endif %}</small></span>
 {% if x.button and may_log %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="unlock"><input type="hidden" name="host" value="{{ x.name }}"><button class="primary">{{ x.button.label }}</button></form>{% endif %}</div>{% endfor %}</div>
 {% elif steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
-<span class="rt"><b>{{ x.name }}</b><small>{{ x.said if x.said else {'ok': 'done', 'failed': 'failed', 'skipped': 'skipped', 'left': 'not reached', 'running': x.step or 'working', 'waiting': 'waiting'}.get(x.state, x.state) }}{% if x.error %}: {{ x.error }}{% endif %}{% if x.unlocked %} · unlocked by {{ x.unlocked.by }}{% endif %}</small></span></div>{% endfor %}</div>
+<span class="rt"><b>{{ x.name }}</b><small>{{ x.said if x.said else {'ok': 'done', 'failed': 'failed', 'skipped': 'skipped', 'left': 'not reached', 'running': x.step or 'working', 'waiting': 'waiting'}.get(x.state, x.state) }}{% if x.error %}: {{ x.error }}{% endif %}{% for image in x.images %}<br>{{ image }}{% endfor %}{% if x.unlocked %} · unlocked by {{ x.unlocked.by }}{% endif %}</small></span></div>{% endfor %}</div>
 {% endif %}
 {% if retry %}<div class="actions">
 <form class="inline" method="post" action="/jobs/{{ job.id }}/again"{% if retry.ask %} onsubmit="return confirm({{ retry.ask | tojson | forceescape }})"{% endif %}>{{ tok }}<button class="primary">Retry</button></form>
@@ -7223,6 +7223,8 @@ def make_app(control: Control):
         elif cut:
             say["restarted"] = "The control node restarted before this job was through.%s" % (
                 " Retry goes on with the machines left." if goes_on else "")
+        if j.get("rc") == 75 and j.get("said"):
+            say["stopped"] = j["said"] if retry else "Update unfinished."
         if j["action"] == "plan":
             say["ok"] = "Done. Nothing was changed; the lines below say what Apply would do."
         write_mtu = None
@@ -7270,6 +7272,8 @@ def make_app(control: Control):
             say["ok"] = "%s is out of the network. %s. Erase that disk yourself." % (what, wipe.not_erased(j["kept"]))
         if j["action"] == "erase":
             say["ok"] = "Done. The lines below say what was erased and what was kept."
+            if j.get("waits"):
+                say["ok"] = "Erased, but a login is not ended yet: %s. App access under Accounts shows when it is." % ", ".join(j["waits"])
             say["failed"] = "Not erased everywhere, so the account stays. The lines below say where; erase again when it answers."
         archive = export_act(request, j)
         if j["action"] == "export":
@@ -7752,7 +7756,7 @@ def make_app(control: Control):
             return PlainTextResponse(whole, headers=head)
         text, off = control.log(jid, offset)
         now = control.job(jid)
-        return {"text": text, "offset": off, "state": now["state"], "waits": now.get("waits") if now["state"] == "waiting" else None}
+        return {"text": text, "offset": off, "state": now["state"], "rc": now.get("rc"), "waits": now.get("waits") if now["state"] == "waiting" else None}
 
     @app.get("/api/status")
     @app.get("/api/v1/status")

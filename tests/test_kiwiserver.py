@@ -553,7 +553,7 @@ class TestDebian(Base):
         it on the installed system's /boot, and its guard looks for it before anything is erased."""
         self.assertNotEqual(iso.media_id(), iso.media_id())                    # a new one each time media are made
         host, ps, files = self.make()
-        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh\n", ps)       # a named disk too
+        self.assertIn("d-i partman/early_command string [ -s /cdrom/kiwi-server/guard.sh ] && sh /cdrom/kiwi-server/guard.sh || {", ps)       # a named disk too
         self.assertIn("guard.sh", files)
         self.assertIn("$(cat $S/media-id)", files["late.sh"][0])
         self.assertIn("> $T/boot/kiwi-installed", files["late.sh"][0])
@@ -667,7 +667,7 @@ class TestDebian(Base):
     def test_disk_auto_lets_the_installer_find_the_one_disk(self):
         _h, ps, _files = self.make(disk="auto")
         self.assertNotIn("d-i partman-auto/disk string", ps)
-        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh; D=$(for d in $(list-devices disk)", ps)
+        self.assertRegex(ps, r"d-i partman/early_command string \[ -s /cdrom/kiwi-server/guard\.sh \] && sh /cdrom/kiwi-server/guard\.sh \|\| \{ [^\n]* done; \}; D=\$\(for d in \$\(list-devices disk\)")
         self.assertIn('debconf-set partman-auto/disk "$D"', ps)       # only when there is exactly one
         self.assertIn("readlink -f /sys/block/${d##*/} | grep -q /usb ||", ps)   # a USB backup disk is never chosen
         from kiwiserver import iso
@@ -677,11 +677,11 @@ class TestDebian(Base):
     def test_the_installer_erases_no_data_disk(self):
         disk = "/dev/disk/by-id/ata-DATA"
         _h, ps, files = self.make(disk="auto", mounts=[disk + " /mnt/data xfs"])
-        self.assertIn("guard.sh; X=$(sh /cdrom/kiwi-server/data-disks.sh auto) && [ -n \"$X\" ] || { for t in /dev/console", ps)
+        self.assertIn("done; }; X=$(sh /cdrom/kiwi-server/data-disks.sh auto) && [ -n \"$X\" ] || { for t in /dev/console", ps)
         self.assertIn("; D=$(for d in $(list-devices disk); do case \"$X\" in *\" $d \"*) continue ;; esac; grep", ps)      # (run: test_datadisk_swapped.py)
         self.assertIn(disk, files["data-disks.sh"][0])
         _h, ps, files = self.make(disk="/dev/sda", mounts=[disk + " /mnt/data xfs"])
-        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh; sh /cdrom/kiwi-server/data-disks.sh /dev/sda > /dev/null || { for t in /dev/console", ps)
+        self.assertIn("done; }; sh /cdrom/kiwi-server/data-disks.sh /dev/sda > /dev/null || { for t in /dev/console", ps)
         self.assertEqual(subprocess.run(["sh", "-n"], input=files["data-disks.sh"][0], text=True).returncode, 0)
         with self.assertRaisesRegex(KiwiError, "is one of its data disks"):
             self.make(disk=disk, mounts=[disk + " /mnt/data xfs"])
@@ -1270,7 +1270,7 @@ print("\n".join(d.get("sigs", [])))
             host = mock.Mock(cfg={"disk": disk, "coreos": {}, "install": {}}, unlock_standin=False)
             host.name = "kiwano"
             with mock.patch.object(iso, "live_butane", return_value=""):
-                argv, _mid, _bu = iso.customize_args(host, os.path.join(self.tmp, "k.ign"))
+                argv, _mid = iso.customize_args(mock.Mock(), host, os.path.join(self.tmp, "k.ign"), self.tmp)
             pre = util.read_text(argv[argv.index("--pre-install") + 1])
             self.assertIn(target + "\n", pre)
             self.assertIn("kiwano is not installed", pre)
@@ -1812,14 +1812,19 @@ class TestAdopt(Base):
                                    env=env, capture_output=True, text=True)
             return r.returncode, r.stdout.split()
         self.assertEqual(run(0), (0, ["updated"]))
-        self.assertEqual(run(cli.NOT_UP), (76, ["updated"]))        # and the unit still says that something is down
+        self.assertEqual(run(cli.NOT_UP), (0, ["updated"]))
         self.assertEqual(run(1), (1, []))
-        self.assertEqual(run(cli.NOT_UP, update=False), (76, []))
-        self.assertIn("KS_NOT_UP=%d\n" % cli.NOT_UP, util.read_text(os.path.join(ROOT, "roles", "common", "lib.sh")))
-        # another machine, over SSH: the same, and the job fails as before
-        src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py"))
-        there = src[src.index("if rc == NOT_UP and update:"):]
-        self.assertLess(there.index("UPDATE_IMAGES"), there.index('raise KiwiError("the role script exited with'))
+        self.assertEqual(run(cli.NOT_UP, update=False), (0, []))
+        self.assertEqual(run(75), (1, []))      # only an update's 75 gets another try
+        lib = os.path.join(ROOT, "roles", "common", "lib.sh")
+        role = subprocess.run(["bash", "-c", '. "$1"; ks_not_up "an image waits"; exit 0', "role", lib], capture_output=True)
+        self.assertEqual(role.returncode, cli.NOT_UP)
+        for rc in (0, 75, 1, 76):
+            update = cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "(exit %d)" % rc).replace(cli.OWN_LOOK, ":")
+            with mock.patch.object(cli, "UPDATE_OWN_GUARDED", update), mock.patch.object(cli, "OWN_NOTED", "own_note() { :; }"), \
+                    mock.patch.object(cli, "OWN_LOOK", ":"):
+                r = subprocess.run(["bash", "-c", cli.self_apply(True, role="true")], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, rc, r.stderr)
 
     def test_the_control_nodes_own_update_goes_back_when_the_new_page_does_not_answer(self):
         """The unit names an exact release, so the role itself brings a newer one and restarts the page onto it. What
@@ -2175,6 +2180,40 @@ class TestArmbian(Base):
         self.assertEqual(armbian_t.download_url(self.host().cfg["armbian"]),
                          "https://dl.armbian.com/odroidn2/Trixie_current_minimal")
 
+    def test_a_failed_board_image_leaves_no_private_copy(self):
+        import lzma
+        out, base = self.tmp + "/board.img", self.tmp + "/base.img.xz"
+        util.write_bytes(base, lzma.compress(b"board"))
+        write(out, "previous")
+        parts = []
+
+        def run(argv, **kw):
+            if argv[0] == "sh":
+                subprocess.run(argv, check=True, umask=0o022)
+                return
+            parts.append((argv[-1], os.stat(argv[-1]).st_mode & 0o777))
+            raise KiwiError("no table")
+        with self.assertRaisesRegex(KiwiError, "no table"):
+            armbian_t.image(mock.Mock(run=run), self.host(), "", base, out, self.tmp + "/work")
+        self.assertEqual(util.read_text(out), "previous")
+        self.assertEqual((parts[0][1], os.path.exists(parts[0][0])), (0o600, False))
+
+    def test_a_failed_board_download_leaves_no_part(self):
+        parts = []
+
+        def run(argv, **kw):
+            if "-w" in argv:
+                return types.SimpleNamespace(stdout="https://example.org/base.img.xz")
+            if "-o" not in argv:
+                return types.SimpleNamespace(stdout="0" * 64)
+            path = argv[argv.index("-o") + 1]
+            write(path, "half")
+            parts.append((path, os.stat(path).st_mode & 0o777))
+            raise KiwiError("cut")
+        with self.assertRaisesRegex(KiwiError, "cut"):
+            armbian_t.base_image(mock.Mock(run=run), self.host().cfg["armbian"], self.tmp)
+        self.assertEqual((parts[0][1], os.path.exists(parts[0][0])), (0o600, False))
+
     def test_an_encrypted_image_built_on_a_builder(self):
         """armbian.builder (targets/armbian_build.py): Armbian's framework on a machine with Docker,
         the board's one-time key on a tmpfs there, public keys and the fixed address only; the
@@ -2347,6 +2386,26 @@ class TestArmbian(Base):
 
 
 class TestIso(Base):
+    def test_auto_disk_explains_a_stop_on_each_console(self):
+        script = iso.AUTO_DISK_SCRIPT.replace("/dev/", self.tmp + "/").replace("/etc/", self.tmp + "/etc/")
+        tools = """findmnt() { return 1; }
+lsblk() {
+    if [ "$1" = -d ]; then echo "sda 10G"; else echo "sda disk 0 0 10000000000 usb"; fi
+}
+"""
+        for missing in (False, True):
+            if missing:
+                os.mkdir(self.tmp + "/console")
+            result = subprocess.run(["bash"], input=tools + script, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            for name in (["tty1", "ttyS0"] if missing else ["console", "tty1", "ttyS0"]):
+                path = os.path.join(self.tmp, name)
+                message = util.read_text(path)
+                self.assertIn("this one has 0", message)
+                self.assertIn("sda 10G", message)
+                self.assertIn("Set the disk", message)
+                os.unlink(path)
+
     def test_other_release_needs_iso_url(self):
         with self.assertRaisesRegex(KiwiError, "debian.iso_url"):
             iso.debian_base_iso(None, {"release": "bookworm"}, self.tmp)
@@ -2429,11 +2488,16 @@ class TestIso(Base):
                         "hosts": {"a": {}}})
         base = os.path.join(self.tmp, "fcos.iso")
         write(base, "")
-        calls = []
+        calls, files = [], {}
 
         class FakeTC:
             def run(self, argv, **kw):
                 calls.append(list(argv))
+                if argv[0] == "butane":
+                    files["live"] = util.read_text(argv[-1])
+                if "customize" in argv:
+                    for flag in ("--pre-install", "--post-install"):
+                        files[flag] = util.read_text(argv[argv.index(flag) + 1])
                 return type("R", (), {"stdout": base + "\n", "stderr": ""})()
         ign = os.path.join(self.tmp, "o", "a.ign")
         os.makedirs(os.path.dirname(ign))
@@ -2443,8 +2507,7 @@ class TestIso(Base):
         self.assertEqual(calls[0][:4], ["coreos-installer", "download", "-s", "stable"])
         # the live environment gets its own Ignition: root and the admin may log in, the disks are printed
         self.assertEqual(calls[1][:2], ["butane", "--strict"])
-        with open(os.path.join(self.tmp, "o", "a.live.bu")) as fh:
-            live = fh.read()
+        live = files["live"]
         self.assertIn("name: root", live)
         self.assertIn("password_hash: $6$", live)
         self.assertIn("lsblk -d", live)
@@ -2457,19 +2520,16 @@ class TestIso(Base):
         self.assertEqual(cust[cust.index("--dest-console") + 1], "ttyS0,115200n8")
         self.assertEqual(cust[cust.index("--dest-karg-append") + 1], "mitigations=auto")
         # install.on_done: poweroff (the default): the live system skips its reboot and a
-        # post-install script, next to the Ignition, turns the machine off
+        # post-install script turns the machine off
         self.assertEqual(cust[cust.index("--live-karg-append") + 1], "coreos.inst.skip_reboot")
-        post = cust[cust.index("--post-install") + 1]
-        self.assertEqual(os.path.dirname(post), os.path.dirname(ign))
-        with open(post) as fh:
-            self.assertIn("systemctl poweroff", fh.read())
+        self.assertIn("systemctl poweroff", files["--post-install"])
         self.assertEqual(cust[-1], base)
         # install.on_done: reboot keeps the live ISO's own reboot
         f2 = self.fleet({"defaults": self.base_defaults(install={"on_done": "reboot"}), "hosts": {"a": {}}})
         calls.clear()
         iso.coreos_iso(FakeTC(), f2.hosts["a"], ign, os.path.join(self.tmp, "o", "a.iso"), self.tmp)
         self.assertNotIn("--live-karg-append", calls[2])
-        after = util.read_text(calls[2][calls[2].index("--post-install") + 1])      # the mark is left all the same
+        after = files["--post-install"]      # the mark is left all the same
         self.assertNotIn("systemctl poweroff", after)
         self.assertIn(iso.MARK, after)
         # disk: auto: no device is named; a script of the live system finds the machine's one disk
@@ -2478,22 +2538,21 @@ class TestIso(Base):
         calls.clear()
         iso.coreos_iso(FakeTC(), f3.hosts["a"], ign, os.path.join(self.tmp, "o", "a.iso"), self.tmp)
         self.assertNotIn("--dest-device", calls[2])
-        pre = calls[2][calls[2].index("--pre-install") + 1]
-        script = util.read_text(pre)
+        script = files["--pre-install"]
         self.assertIn("dest-device: %s", script)
         self.assertIn("disk: auto needs a machine with one disk", script)
-        self.assertEqual(subprocess.run(["bash", "-n", pre]).returncode, 0)
+        self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
         # encrypted with the TPM standing in (no ring answers yet): the install checks for a TPM first,
         # before it chooses the disk, and its Ignition binds the root to the TPM
         h = f3.hosts["a"]
         h.unlock_standin = True
         calls.clear()
         iso.coreos_iso(FakeTC(), h, ign, os.path.join(self.tmp, "o", "a.iso"), self.tmp)
-        script = util.read_text(calls[2][calls[2].index("--pre-install") + 1])
+        script = files["--pre-install"]
         self.assertLess(script.index("tpm_version_major"), script.index("dest-device: %s"))
         self.assertIn("switch Disk encryption off in the settings of a (Next install)", script)
         self.assertEqual(script.count("#!/bin/bash"), 1)
-        self.assertEqual(subprocess.run(["bash", "-n", calls[2][calls[2].index("--pre-install") + 1]]).returncode, 0)
+        self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
         self.assertEqual(coreos_t.build_butane(h, "echo role\n")["boot_device"], {"luks": {"tpm2": True, "discard": True}})
         h.unlock_standin = False
         self.assertNotIn("boot_device", coreos_t.build_butane(h, "echo role\n"))
@@ -2585,6 +2644,49 @@ class TestIso(Base):
 
 
 class TestNetboot(Base):
+    def test_only_the_build_has_its_live_files(self):
+        from kiwiserver import netboot
+        h = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}}).hosts["a"]
+        folder, cache = self.tmp + "/out", self.tmp + "/cache"
+        ign, out = folder + "/a.ign", folder + "/a.iso"
+        write(ign, "installed")
+        for kind in ("iso", "pxe"):
+            for fail in ("butane", "customize", None):
+                with self.subTest(kind=kind, fail=fail):
+                    modes = {}
+                    tc = self.fake_tc(b"stock", b"tail", [])
+                    run = tc.run
+
+                    def tool(argv, **kw):
+                        if argv[0] == "butane":
+                            with open(argv[argv.index("-o") + 1], "w") as f:
+                                modes["ign"] = os.fstat(f.fileno()).st_mode & 0o777
+                            modes["bu"] = os.stat(argv[-1]).st_mode & 0o777
+                            if fail == "butane":
+                                raise KiwiError("stopped")
+                        if "customize" in argv:
+                            for flag in ("--pre-install", "--post-install"):
+                                modes[flag] = os.stat(argv[argv.index(flag) + 1]).st_mode & 0o777
+                            if fail == "customize":
+                                raise KiwiError("stopped")
+                            if kind == "iso":
+                                write(out, "iso")
+                        return run(argv, **kw)
+
+                    tc.run = tool
+                    with self.assertRaisesRegex(KiwiError, "stopped") if fail else contextlib.nullcontext():
+                        if kind == "iso":
+                            with mock.patch.object(iso, "fcos_base_iso", return_value="base"):
+                                iso.coreos_iso(tc, h, ign, out, cache)
+                            self.assertTrue(util.read_text(out + ".id").strip())
+                        else:
+                            piece = netboot.coreos_piece(tc, h, ign, cache, "52:54:00:81:00:21", self.HTTPS, b"ca")
+                            self.assertTrue(piece["secret"]["live.ign"])
+                    self.assertEqual(util.read_text(ign), "installed")
+                    self.assertEqual(set(os.listdir(folder)) - {"a.ign", "a.iso", "a.iso.id"}, set())
+                    self.assertEqual([oct(x) for x in modes.values() if x & 0o077], [])
+                    self.assertEqual(len(modes), 2 if fail == "butane" else 4)
+
     """Netboot (docs/design/local-first.md, 2): a machine's installer for the netboot app, made by the
     functions its install media are made with. Only public files over HTTP; its own file over HTTPS, the
     netboot node's certificate checked against the network's CA."""
@@ -2632,6 +2734,8 @@ class TestNetboot(Base):
                 elif argv[0] == "butane":
                     write(argv[argv.index("-o") + 1], "{}")
                 elif argv[:3] == ["coreos-installer", "pxe", "customize"]:
+                    for flag in ("--pre-install", "--post-install"):
+                        calls.append([flag, util.read_text(argv[argv.index(flag) + 1])])
                     with open(argv[argv.index("-o") + 1], "wb") as fh:
                         fh.write(stock + tail)
                 elif argv[:4] == ["coreos-installer", "pxe", "ignition", "unwrap"]:
@@ -2669,10 +2773,10 @@ class TestNetboot(Base):
         self.assertEqual(cust[cust.index("--dest-ignition") + 1], ign)
         self.assertNotIn("--dest-device", cust)                       # disk: auto, as on the media
         self.assertTrue(cust[cust.index("--live-ignition") + 1].endswith("a.live.ign"))
-        post = util.read_text(cust[cust.index("--post-install") + 1])
+        post = next(c[1] for c in calls if c[0] == "--post-install")
         self.assertIn(iso.MARK, post)                                 # the mark, as from the media
         self.assertNotIn("systemctl poweroff", post)                  # but no power-off: it starts from its disk
-        self.assertIn(piece["id"], util.read_text(cust[cust.index("--pre-install") + 1]))   # the guard knows this installer
+        self.assertIn(piece["id"], next(c[1] for c in calls if c[0] == "--pre-install"))   # the guard knows this installer
         args = ("coreos.live.rootfs_url=@BASE@/files/builds.example/45.1/fcos-live-rootfs ignition.firstboot "
                 "ignition.platform.id=metal BOOTIF=01-52-54-00-81-00-21 console=tty0 console=ttyS0,115200n8")
         s = piece["boot.ipxe"]
@@ -6971,7 +7075,7 @@ class TestLocalCache(Base):
                          {"gate": None, "store": None, "near": "http://192.168.7.30:3142", "far": None, "friend": None})
         seed = debian_t.preseed(f.hosts["near"], "test")
         early = next(x for x in seed.splitlines() if x.startswith("d-i partman/early_command"))     # (the network is up then)
-        self.assertIn("guard.sh; P=http://192.168.7.30:3142; if http_proxy=$P wget -q -T 5 -O /dev/null http://deb.debian.org/debian/dists/", early)
+        self.assertIn("done; }; P=http://192.168.7.30:3142; if http_proxy=$P wget -q -T 5 -O /dev/null http://deb.debian.org/debian/dists/", early)
         self.assertIn("/Release; then debconf-set mirror/http/proxy $P/; fi", early)       # (a cache that is off: 0, the install goes on)
         self.assertIn("d-i mirror/http/proxy string\n", seed + "\n")               # nothing fixed: the probe decides
         self.assertIn("sed -i '/^Acquire::http::Proxy /d' $T/etc/apt/apt.conf", debian_t.late_script(f.hosts["near"]))
@@ -15530,7 +15634,7 @@ class TestEraseCommand(Base):
             self.assertEqual(rc, 0, err)
             done = json.loads(out.strip().splitlines()[-1])
             self.assertEqual(done, {"erase": "dora", "erased": ["cloud:7c9e6679@lychee", "git:7c9e6679@lychee", "accounts@lychee"],
-                                    "kept": ["paperless:7c9e6679@lychee"], "failed": [], "by_hand": []})
+                                    "kept": ["paperless:7c9e6679@lychee"], "failed": [], "by_hand": [], "waits": []})
             erased = [s for _t, s in sent if "KIWI-PART" not in s]
             self.assertIn("occ user:delete 7c9e6679-7425-40de-944b-e07fc1f90ae7", erased[0])
             self.assertIn("forgejo admin user delete --id 5 --username dora --purge", erased[1])
@@ -29357,13 +29461,18 @@ class TestFirstRunPage(StoreBase):
             util.write_text(os.path.join(m, "hold"), "")
             was = len(whole())
             change()
-            write(os.path.join(m, "rc"), "76")
+            write(os.path.join(m, "rc"), "1")
             tick()
             self.assertEqual((applied()[-1], os.path.join(eng, back) in whole()[was:]), (os.path.join(eng, back), whole_role))
             self.assertEqual(set(util.read_text(os.path.join(m, "hold")).split()), {"1"})
-            os.remove(os.path.join(m, "rc"))
+            # With only an image waiting, keep the new pieces and finish the agent install.
+            write(os.path.join(m, "rc"), "76")
+            before = len(applied())
             tick()
+            self.assertEqual(len(applied()), before + 1)
+            self.assertNotEqual("-".join(reported()["runs"]), back)
             self.assertNotIn("failed", {k: v for k, v in reported().items() if v})
+            os.remove(os.path.join(m, "rc"))
 
         # a disk that is not encrypted gets no secrets bundle (atrest.py), unless a person accepted that
         util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.12"), 0o600)
@@ -29931,6 +30040,9 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual((handed["user"], handed["from"], handed["to"]), ("anna", VERSION, later))
             self.assertTrue(handed["ended"])
             self.assertIsNone(self.c.handed_tick(now=time.time()))            # it waits for the restart
+            with self.assertRaisesRegex(KiwiError, "under way already"):     # a second one does not take its place
+                self.c.start("update", user="ben")
+            self.assertEqual(selfupdate.read(self.c.dir), handed)
             # back on the newer release. Its update ends before start() returns (backlog 92: it ended unnamed, and the
             # hand-over stayed), and the hand-over is taken before the job's end is written (seen as it was a moment)
             start, write_meta, at_end = self.c.start, self.c._write, []
@@ -30065,7 +30177,7 @@ class TestFirstRunPage(StoreBase):
         write(os.path.join(kept, meta["id"] + ".json"), json.dumps(meta))
         write(os.path.join(self.c.jobs_dir, meta["id"] + ".log"),
               ":: one after the other, each asked before the next: %s, %s\n:: %s: sending the role script to x\n"
-              ":: %s: its 2 services answer, no container reports unhealthy\n" % (a, b, a, a))
+              ":: %s: its 2 services answer, no container reports unhealthy\n:: %s: update complete\n" % (a, b, a, a, a))
         again = controlmod.Control(self.c.fleet_path, run_dir=self.c.run, kiwi_cmd=self.c.kiwi)
         got = json.loads(util.read_text(os.path.join(kept, meta["id"] + ".json")))
         self.assertEqual(got["state"], "restarted")

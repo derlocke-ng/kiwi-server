@@ -429,6 +429,29 @@ class WriteAStick(unittest.TestCase):
         stick.write(self.image, "/dev/sdb", bus=bus)
         self.assertEqual(util.read_text(self.target), "bad")
 
+    def test_a_disk_image_is_checked_before_the_stick_is_touched(self):
+        for end in (".img", ".img.xz"):
+            path = os.path.join(self.tmp, "board" + end)
+            util.write_text(path, "image")
+            digest = util.sha256_file(path)
+            bus = Drives(self.target)
+            for recorded, given in (("0" * 64, None), ("", None), ("bad", digest), (digest, "0" * 64), ("0" * 64, digest)):
+                util.write_text(path + ".sha256", recorded + "\n")
+                with self.subTest(end=end, recorded=recorded, given=given), self.assertRaises(util.KiwiError):
+                    with stick._source(path, given):
+                        pass
+            util.write_text(path + ".sha256", digest + "\n")
+            util.write_text(path, "other")
+            with self.assertRaises(util.KiwiError):
+                stick.write(path, "/dev/sdb", bus=bus)
+            self.assertEqual((bus.unmounted, bus.opened), ([], []))
+            util.write_text(path, "image")
+            stick.write(path, "/dev/sdb", bus=bus)
+            self.assertEqual(util.read_text(self.target), "image")
+            os.unlink(path + ".sha256")
+            with stick._source(path) as src:
+                self.assertEqual(src.read(), b"image")
+
     def test_the_terminal_keeps_the_file_it_asked_about(self):
         bus = Drives(self.target)
         util.write_text(self.image, "asked")

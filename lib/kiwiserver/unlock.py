@@ -22,7 +22,7 @@ import threading
 import time
 import urllib.parse
 
-from . import atrest, bootopen, luks, remote, selfunlock, unitsh, util
+from . import atrest, bootopen, bootrelay, luks, remote, selfunlock, unitsh, util
 from .util import KiwiError
 
 DEBIAN_PACKAGES = "clevis clevis-luks clevis-initramfs"
@@ -146,12 +146,16 @@ boot_images() {
         fi
     }
     one() {
-        v=$1 i=/boot/initrd.img-$1 u=/boot/uInitrd-$1 state='' why=''
+        v=$1 i=/boot/initrd.img-$1 u=/boot/uInitrd-$1 k=/boot/.kiwi-uInitrd-$1 state='' why=''
         case $v in -*|*[!A-Za-z0-9._+~-]*) grep -q '^image ? ' "$t/res" || echo "image ? failed $(room) - name" >> "$t/res"; return ;; esac
         if [ ! -d "/lib/modules/$v" ]; then echo "image $v failed $(room) - modules" >> "$t/res"; return; fi
+        [ -z "$uboot" ] || [ ! -f "$k" ] || mv -f "$k" "$u"          # (cut off in the middle of the write below)
         st=$(look)
         if awk -v v="$v" -v s="$st $now" '$1 == v && substr($0, length(v) + 2) == s { f = 1 } END { exit !f }' @SEEN@; then state=ok
         elif ! awk -v v="$v" '$1 == v && $2 == "due" { f = 1 } END { exit !f }' @SEEN@ && has; then state=ok
+        elif [ -n "$uboot" ] && [ -f "$u" ] && ! { cp -p "$u" "$k.new" && mv -f "$k.new" "$k"; } 2>/dev/null; then
+            # (the board's hook writes over the file the board starts from: without room for a copy of it, it stays as it is)
+            rm -f "$k.new"; why=full
         else
             if update-initramfs -u -k "$v" > "$t/out" 2>&1 </dev/null; then
                 has; r=$?
@@ -159,6 +163,8 @@ boot_images() {
             elif grep -q 'No space left on device' "$t/out"; then why=full
             else why="said $(grep -v '^update-initramfs: Generating\|^I: \|^W: ' "$t/out" | tail -n 1 | tr -cd '[:print:]' | cut -c1-120)"
             fi
+            # a write that broke off: the one that worked comes back
+            if [ -f "$k" ]; then if [ -n "$state" ] || [ "$why" = unmarked ]; then rm -f "$k"; else mv -f "$k" "$u"; fi; fi
             [ "$v" = "$boots" ] || back
         fi
         if [ -z "$state" ]; then
@@ -359,6 +365,8 @@ set -eu
 keys=$(cat)
 # (before its package: what it puts in goes into the mark, the lab of 26 Dec 2026)
 boot_lock || exit 1
+changed=
+''' + bootrelay.DEBIAN_PRIVATE.replace("%", "%%") + r'''
 dpkg_left
 # (in, not only known: a purge that stopped halfway leaves it "config-files". Its install makes the running kernel's boot
 # system at once, which fails on a full /boot once the package is in: every kernel's is looked at below and said by its name)
@@ -369,7 +377,6 @@ fi
 d=/etc/dropbear/initramfs
 # the files below first, then every kernel's boot system made with them where it lacks them (boot_images: a failed
 # update-initramfs, /boot full, or a cut is found by the image, not by what this run changed; the review of 24 Dec 2026)
-changed=
 if [ "$(cat $d/authorized_keys 2>/dev/null)" != "$keys" ]; then
     printf '%%s\n' "$keys" > $d/authorized_keys; chmod 0600 $d/authorized_keys; changed=1
 fi
@@ -1793,7 +1800,15 @@ dpkg_left
 there=
 case $(pkg_state dropbear-initramfs) in ''|not-installed) ;; *) there=1 ;; esac
 for f in $files /etc/dropbear/initramfs /etc/dropbear-initramfs @ON_MACHINE@ $due; do if [ -e "$f" ]; then there=1; fi; done
-if [ -n "$there" ]; then : > $due; fi
+if [ -n "$there" ]; then
+    : > $due
+    # The mark for a boot without SSH must be made without its UMASK file. Until every image is clear, keep the protection.
+    still_private() {
+        [ -e "$due" ] || return 0
+''' + bootrelay.DEBIAN_PRIVATE + r'''
+    }
+    trap still_private EXIT
+fi
 # (its purge makes the running kernel's boot system at once: on a full /boot that fails once its hook is gone, the package left
 # "config-files" for the next apply. Every kernel's is looked at below and said by its name)
 purged=yes e=$(mktemp)
@@ -1890,6 +1905,8 @@ def boot_ssh_off(host, tgt, images=None):
         util.warn("%s: its Boot SSH is off, but still in its boot system: %s. The next apply tries again" % (host.name, str(e).splitlines()[-1][:160]))
         return False
     bootrelay.no_boot_ssh(host)
+    if debian_like(host) and images_left(host)[0]:
+        return False          # a failed purge or an old boot image can still let those controllers in
     got = _json_at(host.fleet, CONTROLLER_KEYS_IN)          # (no controller's key is in its boot system any more)
     if host.name in got:
         del got[host.name]
@@ -3045,7 +3062,10 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
     use, and needs no key or tunnel of its own on the unencrypted boot partition. A disk that is not bound to that Tang
     server (set up before it ran, or its Tang keys are others) never opens so: after TANG_TAKES that is said, where its LUKS
     password can be sent instead, and after `timeout` in any case (the lab, 16 Dec 2026: a new master waited for good, the
-    control node holding the line)."""
+    control node holding the line). Never before its first apply: its host key is on nobody's record yet, and its disk is bound
+    to no Tang server (docs/security-reference.md); type_key gives it the one-time password then."""
+    if luks.at_first_boot(host):
+        raise KiwiError("%s: no Tang server is forwarded to it before its first apply: its one-time LUKS password opens it" % host.name)
     name, forward = _forward(host, servers, ring)
     util.say("%s: waiting for its initramfs; forwarding the Tang server %s" % (host.name, name))
     ways = ways_in(host, address, port, tunnels)

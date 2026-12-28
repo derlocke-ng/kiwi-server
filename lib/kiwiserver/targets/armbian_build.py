@@ -22,12 +22,13 @@ import glob
 import hashlib
 import ipaddress
 import os
+import re
 import secrets
 import shlex
 import subprocess
 import time
 
-from .. import config, luks, util
+from .. import bootrelay, config, luks, util
 from ..util import KiwiError
 
 CONTAINER = "kiwi-armbian-build"
@@ -245,7 +246,7 @@ def customize(host):
     unlock at a known address); root takes the fleet admin's key, so `adopt` needs no password,
     and Armbian's first-login questions are skipped (adopt locks root's password). Nothing secret."""
     net = host.cfg.get("network") or {}
-    lines = ["#!/bin/bash", "# kiwi-server: for %s" % host.name, "set -e"]
+    lines = ["#!/bin/bash", "# kiwi-server: for %s" % host.name, "set -e", bootrelay.DEBIAN_PRIVATE]
     pub = host.fleet.resolve_path("secrets/admin_ed25519.pub")
     if os.path.isfile(pub):
         key = " ".join(util.read_text(pub).split()[:2])
@@ -321,6 +322,9 @@ def image(host, out_img):
                 raise KiwiError("%s: no encrypted disk image of %s in %s/output/images" % (host.name, board, wdir))
             raise KiwiError("%s: Armbian's build failed on %s (its log: %s/output/logs)" % (host.name, builder.name, wdir))
         want = p.stdout.readline().decode(errors="replace").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", want):
+            p.kill()            # (the image itself comes next)
+            raise KiwiError("%s: nothing to compare the disk image with: no SHA-256 in the build's .sha file on %s" % (host.name, builder.name))
         util.say("%s: fetching %s" % (host.name, os.path.basename(src)))
         os.makedirs(os.path.dirname(out_img), exist_ok=True)
         digest = hashlib.sha256()
@@ -330,7 +334,7 @@ def image(host, out_img):
                 if time.time() - os.path.getmtime(old) > 86400:
                     os.unlink(old)
         try:
-            with open(part, "xb") as fh:
+            with os.fdopen(os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as fh:
                 for chunk in iter(lambda: p.stdout.read(1 << 20), b""):
                     digest.update(chunk)
                     fh.write(chunk)
@@ -339,7 +343,7 @@ def image(host, out_img):
             with contextlib.suppress(OSError):
                 os.unlink(part)
             raise
-    if rc != 0 or (want and digest.hexdigest() != want):
+    if rc != 0 or digest.hexdigest() != want:
         os.unlink(part)
         raise KiwiError("%s: the disk image could not be fetched from %s%s" % (
             host.name, builder.name, "" if rc else ": its SHA-256 is not the one the build wrote"))

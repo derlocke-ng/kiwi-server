@@ -313,6 +313,7 @@ def role_unit(host, extra_conditions=(), after=("network-online.target",)):
         "Type=oneshot",
         "RemainAfterExit=yes",
         "ExecStart=/usr/bin/bash %s" % ROLE_SCRIPT,
+        "SuccessExitStatus=76",     # the role took effect. Its agent must start even when an image waits.
         # its machine agent, when the media brought it: once, after a role that worked
         "ExecStartPost=-/usr/bin/bash -c '[ -f %s ] || exit 0; /usr/bin/bash %s < %s && rm -f %s %s'"
         % (AGENT_INSTALL, AGENT_INSTALL, AGENT_INSTALL_KEY, AGENT_INSTALL, AGENT_INSTALL_KEY),

@@ -1,6 +1,6 @@
 """An opener (docs/design/unlock.md): a machine on site that opens the way for a machine away from
 home which waits at boot for a ring of this one. Once a minute it looks whether that machine's
-boot system answers (Debian: port 2222, closed while the system runs) and, if so, offers it its
+boot system answers (Debian: port 2222, closed while the system runs; CoreOS: port 22, with its boot key) and, if so, offers it its
 ring through an SSH tunnel with a key that can do nothing else there. Without it only the control
 node opens a master at a hoster: off after a power cut, the master stayed locked.
 """
@@ -12,15 +12,19 @@ SCRIPT_PATH = "/usr/local/sbin/kiwi-opener"
 UNIT = "kiwi-opener"
 SCRIPT = r'''#!/bin/bash
 # kiwi-server: opens the way for a machine that waits at boot for a ring of this machine (openers,
-# docs/design/unlock.md). Run every minute. Its key can only offer the ring's port in that boot system.
+# docs/design/unlock.md). Run every minute. Its key can only offer the ring's port in that boot system. known_hosts names each
+# with its port, 22 too, where ssh itself would look for the bare address: so the alias.
 d=/etc/kiwi-server/opener
 exec 9>/run/kiwi-opener.lock; flock -n 9 || exit 0
 while read -r name addr port via ring; do
     [ -n "$ring" ] || continue
     timeout 3 bash -c "</dev/tcp/$addr/$port" 2>/dev/null || continue      # it waits only then
+    # CoreOS: its running system answers on 22 too. It waits when the key on record of its boot system answers
+    [ "$port" != 22 ] || ssh-keyscan -T 5 -p 22 "$addr" 2>/dev/null </dev/null | awk -v at="[$addr]:22" '
+        NR == FNR { if ($1 == at) known[$2 " " $3]; next } ($2 " " $3) in known { found = 1 } END { exit !found }' "$d/known_hosts" - || continue
     logger -t kiwi-opener "$name waits at $addr: offering it the ring at $ring"
     timeout 600 ssh -i "$d/key" -o UserKnownHostsFile="$d/known_hosts" -o StrictHostKeyChecking=yes \
-        -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
+        -o HostKeyAlias="[$addr]:$port" -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
         -p "$port" -N -R "127.0.0.1:$via:$ring" "root@$addr" </dev/null
     rc=$?; [ $rc = 255 ] && logger -t kiwi-opener "$name: its boot system is done (it went on booting)" \
         || logger -t kiwi-opener "$name: the way is closed again (exit $rc)"

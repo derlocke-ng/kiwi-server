@@ -226,6 +226,12 @@ def verify(src, sha256=None):
         if not rec or sha256 is not None and sha256 != rec["sha256"]:
             raise KiwiError(install.MAKE_AGAIN)
         sha256 = rec["sha256"]
+    if image.endswith((".img", ".img.xz")) and os.path.lexists(image + ".sha256"):
+        from . import card
+        recorded = card.build_sum(image)
+        if sha256 is not None and sha256.lower() != recorded:
+            raise KiwiError(install.MAKE_AGAIN)
+        sha256 = recorded
     if sha256 is not None:
         src.seek(0)
         digest = hashlib.sha256()

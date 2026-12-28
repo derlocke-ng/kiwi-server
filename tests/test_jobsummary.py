@@ -12,6 +12,20 @@ KIWI2 = [":: one after the other, each asked before the next: crumble-b, crumble
 
 
 class SummaryTest(unittest.TestCase):
+    def test_only_the_finished_update_is_done(self):
+        lines = [":: a: update complete", ":: b: applying itself, detached", ":: c: sending the role script to core@c",
+                 ":: c: its 1 service answers", "error: c: could not start the new OS image"]
+        steps = jobsummary.summarize(["a", "b", "c"], lines, "failed", update=True)["steps"]
+        self.assertEqual([s["state"] for s in steps], ["ok", "waiting", "failed"])
+        self.assertIn("OS image", steps[2]["error"])
+
+    def test_a_plain_apply_can_finish_beside_a_missed_update(self):
+        lines = [":: a: update complete", ":: b: sending the role script to core@b",
+                 ":: b: applied. Some container images still wait. The machine tries again.", ":: b: applied"]
+        steps = jobsummary.summarize(["a", "b"], lines, "ok", update=False)["steps"]
+        self.assertEqual([s["state"] for s in steps], ["ok", "ok"])
+        self.assertIn("tries again", steps[1]["said"])
+
     def test_a_careful_update_that_stopped_says_who_failed_why_and_who_is_left(self):
         got = jobsummary.summarize(["--careful", "--reboot", "crumble", "crumble-b", "damson"], KIWI2, "failed")
         self.assertEqual([(s["name"], s["state"]) for s in got["steps"]],

@@ -3186,12 +3186,20 @@ class Control:
     def handed_tick(self, now=None):
         """The network's update its self-update handed over (selfupdate.py): started once this node runs the newer
         release, or FALLBACK seconds after a self-update that brought no restart. The job's id, or None."""
-        got = selfupdate.due(self.dir, VERSION, now if now is not None else time.time())
-        if not got:
-            return None
+        # A second tick must not take the same request, or put this job's name on a later one.
+        with self._ending:
+            got = selfupdate.due(self.dir, VERSION, now if now is not None else time.time())
+            if not got:
+                return None
+            if got.get("expired"):
+                selfupdate.done(self.dir)
+            else:
+                jid = self.job_id()
+                if (selfupdate.read(self.dir) or {}).get("self_job") != got.get("self_job"):
+                    return None
+                selfupdate.started(self.dir, jid, VERSION)
         who = got.get("user") or "admin"
         if got.get("expired"):          # said, never dropped silently (a store that stayed closed after the restart)
-            selfupdate.done(self.dir)
             self.audit(who, "update", hosts=[], result="failed",
                        error="not started: the control node was not ready within %d minutes of its own update. "
                              "Update network starts it again" % (selfupdate.VALID // 60))
@@ -3199,15 +3207,13 @@ class Control:
         if not got["moved"]:
             util.warn("control: the update to %s brought this node no restart: the network's update runs on %s"
                       % (got.get("to") or "?", VERSION))
-        # named in the hand-over before the job can end: its end takes the hand-over by that name (an update that
-        # ended at once used to end unnamed, and the hand-over stayed)
-        jid = self.job_id()
-        selfupdate.started(self.dir, jid, VERSION)
         try:
             with self.done_for(who, got.get("person") or ""):       # (a shared controller: the person it named then)
                 self.start("update", user=who, self_first=False, job=jid, self_job=got.get("self_job"))
         except Exception:
-            selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
+            with self._ending:
+                if (selfupdate.read(self.dir) or {}).get("job") == jid:
+                    selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
             raise
         return jid
 
@@ -5722,8 +5728,19 @@ class Control:
                 # The controller follows this job across our restart. Even the same person can start another update meanwhile.
                 first = self.job_id()
                 with self._ending:      # another job can be checking whose hand-over it is as it ends
+                    # One that is under way goes on by itself after the restart. A second request took its place, person and all.
+                    # (one whose first step failed can be asked for again at once)
+                    before = selfupdate.read(self.dir) or {}
+                    if not before.get("job") and ((before.get("self_job") and self.job(before["self_job"])) or {}).get("state") in ("waiting", "running", "ok"):
+                        raise KiwiError("Update network is under way already. It goes on by itself.")
                     selfupdate.hand_over(self.dir, user, VERSION, to, time.time(), person=self.person_of(user), self_job=first)
-                return self.start("self-update", [me], user=user, wait=wait, at=to, job=first)
+                try:
+                    return self.start("self-update", [me], user=user, wait=wait, at=to, job=first)
+                except Exception:
+                    with self._ending:
+                        if (selfupdate.read(self.dir) or {}).get("self_job") == first:
+                            selfupdate.done(self.dir)
+                    raise
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
         jid = job or self.job_id()
@@ -6250,9 +6267,10 @@ class Control:
                         got = (fleetstate.read(self.fleet_dir).get(wipe.KEPT) or {}).get(meta["hosts"][0])
                         if isinstance(got, dict) and got.get("disks"):
                             meta["kept"] = list(got["disks"])
-                if meta["action"] in ("apply", "update"):
+                if meta["action"] in ("apply", "update") or meta["action"] == "self-update" and rc == 75:
                     try:
-                        self._note_applied(meta)
+                        if self._note_applied(meta) and rc == 0:
+                            rc = 75
                     except (OSError, ValueError) as e:
                         util.warn("control: what waits for its apply was not written: %s" % e)
                 if meta["action"] in ("switch", "switch-gone", "move", "move-gone"):
@@ -6270,6 +6288,8 @@ class Control:
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
+                if rc == 75 and meta["action"] in ("apply", "update", "self-update") and not meta.get("error"):
+                    meta.update(state="stopped", said="Update unfinished. Choose Retry to try again now.")
                 if meta["action"] in ("setup", "adopt", "adopt-debian") and rc == 0:
                     # next and adopt run enroll themselves. Its stderr is in the log already, beside what else they did.
                     said = self._enroll_said(meta["hosts"][0], self._log_lines(meta), job=True)
@@ -6280,6 +6300,12 @@ class Control:
                     off = [m.group(1) for m in (re.search(r"(\S+) is switched off: skipped, nothing changed there", x) for x in self._log_lines(meta)) if m]
                     if off:         # (an update of one machine that is off said Done, 28 Dec 2026)
                         meta["said"] = "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))
+                if rc == 0 and meta["action"] in ("apply", "setup", "adopt", "adopt-debian") and not meta.get("said"):
+                    for line in self._log_lines(meta):
+                        m = jobsummary.ROLE_WAIT.match(line.removeprefix(":: "))
+                        if m:
+                            meta["said"] = m.group()[:140]
+                            break
                 if meta["state"] == "failed" and not meta.get("error"):
                     meta["error"] = self._why(meta) or refuse or ""
                 if meta["action"] in ("move", "old-data"):     # what a move left behind: its record, kept or ended
@@ -6293,7 +6319,7 @@ class Control:
                         # (stopped by a person: they stopped Update network, of which this was the first step. It came
                         # all the same, twenty minutes later: a review, 20 Dec 2026)
                         # (one this node stopped itself, because it said nothing any more, failed: as any other)
-                        person = meta["state"] == "stopped" and not self._stopped[meta["id"]].startswith("control (")
+                        person = meta["id"] in self._stopped and not self._stopped[meta["id"]].startswith("control (")
                         if (selfupdate.read(self.dir) or {}).get("self_job") == meta["id"]:
                             selfupdate.done(self.dir) if person else selfupdate.ended(self.dir, time.time())
                 if meta["action"] == "update":          # the update a self-update handed over has ended: taken
@@ -6316,7 +6342,13 @@ class Control:
         why = {k: v for k, v in (("error", said.get("stopped")), ("left", said.get("left"))) if v}
         if meta["action"] in CHANGES:           # how it ended, in the log that outlives a restart (a machine's History)
             failed = self._failed_hosts(meta) if len(meta["hosts"]) > 1 and meta["state"] == "failed" else None
-            if failed:                          # several at once: each machine's own result
+            if meta["action"] == "update" and meta["state"] in ("failed", "stopped") and said.get("steps"):
+                # History is per machine. One can be done, another still waiting and a third have failed.
+                for s in said["steps"]:
+                    result = "stopped" if s["state"] in ("waiting", "left", "skipped") else s["state"]
+                    self.audit(meta["user"], "update", hosts=[s["name"]], job=meta["id"], result=result,
+                               person=meta.get("person"), error=s.get("error") or "")
+            elif failed:                          # several at once: each machine's own result
                 for res, names in (("ok", [h for h in meta["hosts"] if h not in failed]),
                                    ("failed", [h for h in meta["hosts"] if h in failed])):
                     if names:
@@ -6349,7 +6381,8 @@ class Control:
 
     def _erase_said(self, meta):
         """What an erase did, from its last words (`accounts erase` prints them as JSON): the account's
-        name and the parts by name, erased, kept, failed and left to their admin page. {} without."""
+        name and the parts by name, erased, kept, failed, left to their admin page, and where a login is not ended yet
+        (`waits`). {} without."""
         try:
             with open(self._log_path(meta["id"])) as fh:
                 lines = fh.read()[-20000:].splitlines()
@@ -6362,7 +6395,7 @@ class Control:
                 except ValueError:
                     return {}
                 return {"name": str(said.get("erase") or ""), **{k: [str(x) for x in said.get(k) or []][:50]
-                                                                  for k in ("erased", "kept", "failed", "by_hand")}}
+                                                                  for k in ("erased", "kept", "failed", "by_hand", "waits")}}
         return {}
 
     def _export_said(self, meta):
@@ -9129,7 +9162,9 @@ class Control:
                 for kept in (self._boots, self._reported_at, self._reported_to, self._engine_said, self._host_keys_asked, self._noted,
                              self._names_held):
                     kept.pop(n, None)
-                self.opened().pop(n, None)
+                with self._opened_lock:
+                    if self.opened().pop(n, None) is not None:
+                        util.write_text(os.path.join(self.dir, "opened.json"), json.dumps(self._opened, sort_keys=True) + "\n", 0o600)
                 self._keep_held(n, False)
 
     def _write(self, meta):
@@ -9205,7 +9240,7 @@ class Control:
         for meta in cut:
             if meta.get("action") not in CHANGES:
                 continue
-            left = [s["name"] for s in (meta.get("summary") or {}).get("steps") or [] if s.get("state") in ("waiting", "left")]
+            left = [s["name"] for s in (meta.get("summary") or {}).get("steps") or [] if s.get("state") in ("waiting", "left", "running")]
             with contextlib.suppress(OSError, ValueError):
                 self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],
                            result="restarted", **({"left": left} if left else {}))
@@ -9281,7 +9316,7 @@ class Control:
         hosts, skip = list(job.get("hosts") or []), []
         steps = (job.get("summary") or {}).get("steps") or []
         if steps:
-            open_ = ("failed", "left") if state == "failed" else ("failed", "left", "waiting", "running")
+            open_ = ("failed", "left") if state == "failed" and action != "update" else ("failed", "left", "waiting", "running")
             hosts = [s["name"] for s in steps if s.get("state") in open_]
             if action in MANY and any(s.get("state") == "failed" for s in steps):
                 skip = [s["name"] for s in steps if s.get("state") == "left"]
@@ -9382,8 +9417,11 @@ class Control:
 
     def summary(self, meta):
         from . import jobsummary
-        got = jobsummary.summarize(meta.get("hosts") or [], self._log_lines(meta),
-                                   "failed" if meta.get("state") == "stopped" else meta.get("state") if meta.get("state") in ("ok", "failed") else "running")
+        state = meta.get("state")
+        if state == "stopped" and meta.get("rc") != 75:
+            state = "failed"
+        got = jobsummary.summarize(meta.get("hosts") or [], self._log_lines(meta), state if state in ("ok", "failed", "stopped") else "running",
+                                   update=meta.get("action") in ("update", "self-update"))
         return self._unlocks_in(meta, got)
 
     @staticmethod
@@ -9628,7 +9666,7 @@ class Control:
 
     def _note_applied(self, meta):
         try:
-            self._read_applied(meta)
+            return self._read_applied(meta)
         finally:
             # A missing log leaves the job's result unknown. The next look must still be able to try its machines.
             if meta.get("user") == "control":
@@ -9642,12 +9680,17 @@ class Control:
         so instead of "applied" (8 Dec 2026: each Apply of it from the page started three more)."""
         with open(self._log_path(meta["id"]), errors="replace") as fh:
             said = fh.read()
-        end = "update complete" if meta["action"] == "update" else "applied"
-        done = set(re.findall(r"^:: (\S+): (?:%s\s*$|applying itself, detached\b|it is applying itself already\b)" % end, said, re.M))
+        detached = set(re.findall(r"^:: (\S+): (?:applying itself, detached\b|it is applying itself already\b)", said, re.M))
+        waiting = set(re.findall(r"^:: (\S+): update waits: ", said, re.M))
+        if meta["action"] in ("update", "self-update"):
+            done = set(re.findall(r"^:: (\S+): update complete\s*$", said, re.M))
+            waiting = (waiting | detached) - done
+        else:
+            done = set(re.findall(r"^:: (\S+): applied\s*$", said, re.M)) | detached
         # A machine still off or left alone to carry the network had no try of its own.
         off = set(re.findall(r"^:: (\S+) is switched off: skipped", said, re.M))
         left = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
-        kept = off | left
+        kept = off | left | waiting
         # ... nor had one the job stopped before
         stopped = {n for names in re.findall(r"Not touched: ([a-z0-9, -]+?)\.?\s*$", said, re.M) for n in re.split(r",\s*", names)}
         kept |= stopped
@@ -9657,11 +9700,13 @@ class Control:
         data = self.waiting()
         before = json.dumps(data, sort_keys=True)
         own = meta.get("user") == "control"
-        if meta["action"] == "update" and not own:
+        if meta["action"] == "self-update":
+            wanted = [h for h in wanted if h in waiting]
+        elif meta["action"] == "update" and not own:
             # an update in steps that stopped stays stopped: the machines after the stop are "not touched", and no
             # apply comes for them a minute later (kiwi2, 13 Dec 2026: damson was applied after every stop at
             # crumble). Only who was away or asleep waits, for its update
-            wanted = [h for h in wanted if h in away]
+            wanted = [h for h in wanted if h in away or h in waiting]
         for h in list(data):
             # An update brings the settings too. A plain apply, even one that went through, leaves the images to update.
             if h not in names or h in done and (meta["action"] == "update" or data[h].get("action") != "update"):
@@ -9670,9 +9715,15 @@ class Control:
             if h in done:
                 continue
             # An automatic network update can find a machine off for the first time. A retry cancelled meanwhile stays cancelled.
-            if own and h not in data and (h not in off | left or h in self._retrying):
+            if own and h not in data and (h not in off | left | waiting or h in self._retrying):
                 continue
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
+            if h in waiting:
+                e["action"] = "update"
+                # Let the machine's own timer have its turn. A person's Retry still works at once.
+                from . import jobsummary
+                if ":: %s: update waits: %s" % (h, jobsummary.AGAIN) in said:
+                    e["after"] = int(self.clock()) + 6 * 3600
             if meta["action"] == "update" and h not in stopped:     # even where an apply waited already, with its tries so far
                 e["action"] = "update"
             if own and h not in kept:
@@ -9684,6 +9735,7 @@ class Control:
             data[h] = e
         if json.dumps(data, sort_keys=True) != before:
             self._write_waiting(data)
+        return waiting
 
     def _apply_who_is_back(self, rows):
         """After a look: the machines whose apply waits and that answer now get it, as one job."""
@@ -9693,7 +9745,7 @@ class Control:
         busy = self._busy
         with self._book:                    # two looks at once must not both start a try for one machine
             back = [h for h in sorted(data) if (rows.get(h) or {}).get("state") in ("ok", "warn", "bad")
-                    and h not in self._retrying and busy is not EVERY and h not in (busy or ())]
+                    and data[h].get("after", 0) <= self.clock() and h not in self._retrying and busy is not EVERY and h not in (busy or ())]
             # two masters in use: one waits while the other does not answer (it carries everyone: never both away at once);
             # when that one is back both go in one job, one after the other (careful.py)
             # (the other one answering is not enough: with something wrong on it, it may carry nobody)
@@ -10902,6 +10954,10 @@ class Control:
         if r.returncode != 0:
             raise util.failed(r.stderr or r.stdout, "the desktop was not removed")
         self._forget_reports([name], desktops=True)
+        try:                        # its install media: a code that is dead, and the LUKS password of a desktop that is gone
+            self._drop_media(name)
+        except OSError as e:
+            util.warn("control: the install media of the removed desktop %s stay until the control node restarts: %s" % (name, e))
         self.audit(user, "removed the desktop %s" % name)
 
     def set_computer_kind(self, name, managed, user="admin"):
@@ -11338,7 +11394,7 @@ class Control:
 
     def _still(self, o):
         from . import machineagent as agent
-        return o.get("state") in ("waiting", "sent") and self.clock() - int(o.get("at") or 0) <= agent.ORDER_AGE
+        return "done" not in o and o.get("state") in ("waiting", "sent") and self.clock() - int(o.get("at") or 0) <= agent.ORDER_AGE
 
     def order(self, host, what, target="", user="control"):
         """An order for a machine's agent: restart, start or stop one of its services, or update.
@@ -11381,7 +11437,7 @@ class Control:
         for o in self._orders():
             if host is not None and o.get("host") != host:
                 continue
-            if o.get("state") in ("waiting", "sent") and now - int(o.get("at") or 0) > agent.ORDER_AGE:
+            if "done" not in o and o.get("state") in ("waiting", "sent") and now - int(o.get("at") or 0) > agent.ORDER_AGE:
                 o = dict(o, state="gone", said="%s did not take it within %d minutes" % (
                     "Kiwi Agent" if o.get("client") else "its machine agent", agent.ORDER_AGE // 60))
             out.append(o)
@@ -11420,9 +11476,20 @@ class Control:
             for o in orders:
                 if o.get("host") != name or bool(o.get("client")) != client:
                     continue
-                if o["id"] in done and o.get("state") in ("waiting", "sent"):
+                if "done" in o:
+                    continue
+                update = not client and o["what"] == "update"
+                if o["id"] in done and (o.get("state") in ("waiting", "sent") or update and o.get("state") == "gone"):
                     rc, said = done[o["id"]]
-                    o.update(state="ok" if rc == 0 else "failed", rc=rc, said=said, done=now)
+                    state = "ok" if rc == 0 else "failed"
+                    if update:
+                        from . import jobsummary
+                        if said.startswith("images: "):
+                            said = ". ".join(jobsummary.image_waits(said))
+                        if rc == 75:
+                            state = "waiting"
+                            said = jobsummary.AGAIN + (" " + said if said else "")
+                    o.update(state=state, rc=rc, said=said[:140] if update else said[:200], done=now)
                     told.append(o)
                 elif o.get("state") in ("waiting", "sent") and now - o["at"] > agent.ORDER_AGE:
                     o.update(state="gone", said="%s did not take it within %d minutes" % (
@@ -11440,7 +11507,7 @@ class Control:
         for o in told:
             self.audit("control", "%s's %s: %s%s %s%s" % (
                 name, "Kiwi Agent" if client else "machine agent", o["what"], "" if o["target"] == "-" else " " + o["target"],
-                {"ok": "done", "failed": "failed", "gone": "not taken"}[o["state"]], (": " + o["said"]) if o.get("said") else ""),
+                {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "unfinished"}[o["state"]], (": " + o["said"]) if o.get("said") else ""),
                 host=name)
         if not lines:
             return []
@@ -12687,6 +12754,14 @@ class Control:
             return []
         return sorted(f[:-5] for f in os.listdir(d) if f.endswith(".conf") and HOST.match(f[:-5]))
 
+    def left_on(self, name):
+        """The masters a removed device is still on (secrets/devices/NAME@MASTER.conf without its own file): one did not answer
+        when it was removed. It is no device any more, and Remove again takes it off there."""
+        d = os.path.join(self.fleet_dir, "secrets", "devices")
+        if self.locked() or not HOST.match(name or "") or not os.path.isdir(d) or os.path.isfile(os.path.join(d, name + ".conf")):
+            return []
+        return sorted(f[len(name) + 1:-5] for f in os.listdir(d) if f.startswith(name + "@") and f.endswith(".conf"))
+
     def device_rows(self):
         """Every device with what its file says: [{name, address, group, split, places, internet}]. Its address and
         what goes through the tunnel are read; its key stays where it is. With two masters in use (two-masters.md):
@@ -12981,7 +13056,7 @@ class Control:
         """A device off the VPN (a lost phone): the master forgets its key."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        if name not in self.devices():
+        if name not in self.devices() and not self.left_on(name):
             raise util.NamedError("no-such-device", "there is no device called %s" % name)
         with self.lock:
             r = subprocess.run(list(self.kiwi) + ["enroll", self.fleet_path, name, "--remove"], capture_output=True,

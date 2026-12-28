@@ -7,6 +7,7 @@ import contextlib
 import copy
 import io
 import ipaddress
+import json
 import os
 import re
 import shutil
@@ -492,7 +493,11 @@ class TestZone(Base):
             self.assertEqual(published.call_count, 1)
         self.assertFalse(zone.holds("m1", c.reports_dir))
         c._names_seen("m1", {"names": "ab" * 32})
+        opened = os.path.join(c.dir, "opened.json")
+        write(opened, json.dumps({n: {"boot": "b", "how": "tang"} for n in ("m1", "papaya")}))
+        c._opened = None
         c._forget_reports(["m1"])                                              # taken out of the network
+        self.assertEqual(list(json.loads(open(opened).read())), ["papaya"])    # (it came back with the control node's next start)
         self.assertEqual((zone.holds("m1", c.reports_dir), zone.held(c.dir)), (False, []))
 
     def test_an_apply_puts_the_zone_where_the_agent_keeps_it(self):

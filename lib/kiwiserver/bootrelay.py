@@ -1708,7 +1708,7 @@ DEBIAN_CONF = "UMASK=0077\n"
 # (uInitrd) with the default mode: after every rebuild, by whatever made it, all of them for root only. run-parts takes
 # them by name: zz-kiwi-relay after 99-uboot and zz-flash-kernel. A boot partition on FAT (/boot/firmware) has no modes.
 DEBIAN_POST_UPDATE = r'''#!/bin/sh
-# kiwi-server: the boot system holds the unlock tunnel's key: its images for root only (backlog 209, 18 Dec 2026)
+# kiwi-server: Boot SSH's host key is in the boot system: its images for root only (backlog 209, 18 Dec 2026)
 for f in /boot/initrd.img-* /boot/uInitrd-* /boot/uInitrd /boot/initrd.img; do
     if [ -e "$f" ]; then chmod 0600 "$f"; fi
 done
@@ -1716,18 +1716,28 @@ exit 0
 '''
 POST_UPDATE_PATH = "/etc/initramfs/post-update.d/zz-kiwi-relay"
 
+# Even without a tunnel, Dropbear has its own private host key. Before the first boot and before apt can rebuild an image.
+DEBIAN_PRIVATE = r'''
+it=/etc/initramfs-tools
+pu=@POST_UPDATE_PATH@
+relay_put() {       # PATH MODE: stdin becomes PATH, unless it is that already
+    cat > "$1.new"
+    if cmp -s "$1.new" "$1" && [ "$(stat -c %a "$1")" = "${2#0}" ]; then rm -f "$1.new"; else chmod "$2" "$1.new"; mv -f "$1.new" "$1"; changed=1; fi
+}
+mkdir -p $it/conf.d "$(dirname $pu)"
+relay_put $it/conf.d/kiwi-relay 0644 <<'KIWI_EOF'
+@CONF@KIWI_EOF
+relay_put $pu 0755 <<'KIWI_EOF'
+@POST_UPDATE@KIWI_EOF
+sh $pu          # (the images there now: a rebuild below runs it again)
+'''.replace("@CONF@", DEBIAN_CONF).replace("@POST_UPDATE_PATH@", POST_UPDATE_PATH).replace("@POST_UPDATE@", DEBIAN_POST_UPDATE)
+
 # A part of unlock.PREPARE_DROPBEAR (`changed` when a file changed), which makes every kernel's boot system after it where one
 # lacks what is set (unlock.BOOT_IMAGES). stdout: "relay KEY".
 DEBIAN_PART = r'''
 # the unlock tunnel (backlog 209, 18 Dec 2026): this boot system dials the masters and offers its SSH there
 r=@ON_MACHINE@
-it=/etc/initramfs-tools
-pu=@POST_UPDATE_PATH@
 relay_key='@KEY@' relay_on='@ON@'
-relay_put() {       # PATH MODE: stdin becomes PATH, unless it is that already
-    cat > "$1.new"
-    if cmp -s "$1.new" "$1"; then rm -f "$1.new"; else chmod "$2" "$1.new"; mv -f "$1.new" "$1"; changed=1; fi
-}
 if [ -n "$relay_key" ]; then
     mkdir -p $r; chmod 0700 $r
     if [ ! -s $r/key ]; then dropbearkey -t ed25519 -f $r/key >/dev/null 2>&1; changed=1; fi
@@ -1743,14 +1753,8 @@ if [ -n "$relay_on" ]; then
 @PREMOUNT@KIWI_EOF
     relay_put $it/scripts/init-bottom/kiwi-relay 0755 <<'KIWI_EOF'
 @BOTTOM@KIWI_EOF
-    relay_put $it/conf.d/kiwi-relay 0644 <<'KIWI_EOF'
-@CONF@KIWI_EOF
-    mkdir -p "$(dirname $pu)"
-    relay_put $pu 0755 <<'KIWI_EOF'
-@POST_UPDATE@KIWI_EOF
-    sh $pu          # (the images there now: a rebuild below runs it again)
 else
-    for f in $it/hooks/kiwi-relay $it/scripts/init-premount/kiwi-relay $it/scripts/init-bottom/kiwi-relay $it/conf.d/kiwi-relay $pu; do
+    for f in $it/hooks/kiwi-relay $it/scripts/init-premount/kiwi-relay $it/scripts/init-bottom/kiwi-relay; do
         if [ -e $f ]; then rm -f $f; changed=1; fi
     done
     rm -f "${r:?}/targets" "${r:?}/known_hosts" "${r:?}"/hosts/*
@@ -1766,8 +1770,7 @@ def debian_part(host, targets):
     return (DEBIAN_PART.replace("@ON_MACHINE@", ON_MACHINE).replace("@KEY@", "1" if host.name in participants(host.fleet) else "")
             .replace("@ON@", "1" if on else "").replace("@TARGETS@", _targets_text(targets))
             .replace("@HOSTS@", _hosts_part(host, targets) if on else "")
-            .replace("@HOOK@", DEBIAN_HOOK).replace("@PREMOUNT@", DEBIAN_PREMOUNT).replace("@BOTTOM@", DEBIAN_BOTTOM)
-            .replace("@CONF@", DEBIAN_CONF).replace("@POST_UPDATE_PATH@", POST_UPDATE_PATH).replace("@POST_UPDATE@", DEBIAN_POST_UPDATE))
+            .replace("@HOOK@", DEBIAN_HOOK).replace("@PREMOUNT@", DEBIAN_PREMOUNT).replace("@BOTTOM@", DEBIAN_BOTTOM))
 
 
 # CoreOS, uCore: dracut, with systemd. The client is OpenSSH's; kiwi-relay.service runs it until the system starts.

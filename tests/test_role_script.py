@@ -53,6 +53,19 @@ class TestTwoApplies(unittest.TestCase):
             self.assertLess(time.monotonic(), end)
             time.sleep(0.05)
 
+    def test_first_boot_can_install_the_agent_while_an_image_waits(self):
+        import configparser
+        from types import SimpleNamespace
+        from kiwiserver import targets
+        unit = configparser.RawConfigParser()
+        unit.read_string(targets.role_unit(SimpleNamespace(role="node", hostname="lime")))
+        service = unit["Service"]
+        ok = {0} | {int(n) for n in service.get("SuccessExitStatus", "").split()}
+        for status in (0, 1, 75, 76):
+            self.put("exit %d" % status)
+            rc = subprocess.run(service["ExecStart"].replace(targets.ROLE_SCRIPT, self.path).split()).returncode
+            self.assertEqual(rc in ok and bool(service.get("ExecStartPost")), status in (0, 76))
+
     def test_the_second_one_runs_its_own_script_once_the_first_has_ended(self):
         out, go = os.path.join(self.dir, "out"), os.path.join(self.dir, "go")
         self.put("echo first >> %s; while [ ! -e %s ]; do sleep 0.05; done\n" % (out, go))

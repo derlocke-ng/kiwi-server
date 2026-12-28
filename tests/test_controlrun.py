@@ -50,6 +50,15 @@ class TestControlRun(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual((text, page.jobs), ("one\n", 1))
 
+    def test_an_unfinished_update_brings_changes_back_before_it_reports_the_wait(self):
+        from kiwiserver import renew
+        pulled = []
+        cs.pull_api = lambda *a, **k: pulled.append(True)
+        with self.assertRaises(renew.ImagesWaiting):
+            self.run_with([(200, {"text": "", "state": "stopped", "rc": 75})], action="update")
+        self.assertEqual(pulled, [True])
+        self.assertFalse(self.run_with([(200, {"text": "", "state": "stopped"})], action="update")[0])
+
     def test_an_unknown_first_job_cannot_finish_the_update(self):
         page = Page([(502, {}), (200, {"action": "self-update"}), (200, {"state": "ok"}),
                      (200, {"jobs": [{"id": "j2", "action": "update", "self_job": "j1"}]})])

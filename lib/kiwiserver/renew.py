@@ -251,8 +251,8 @@ class Renewal:
                 self.clean([key])
             raise
         if self.rec().get("new") != key:        # (an upload takes a while: somebody else took it for ended)
-            self._check_attachment(server, attached, key)
-            self.client.delete_iso(key)
+            if self.client.attached_iso(server) != key:
+                self.client.delete_iso(key)
             raise KiwiError("another controller changes the OS image of %s now. Nothing was changed from here" % self.host.name)
         self.note(phase="switch", since=int(self.clock()))
 
@@ -274,10 +274,9 @@ class Renewal:
             except (KiwiError, OSError):
                 return
 
-    def _check_attachment(self, sid, expected, delete=None):
-        """A power change and even a refused deletion can take long enough for a person to choose another image."""
-        attached = self.client.attached_iso(sid)
-        if attached != expected or delete and attached == delete:
+    def _check_attachment(self, sid, expected):
+        """Switching it off can take long enough for a person to choose another image meanwhile."""
+        if self.client.attached_iso(sid) != expected:
             raise Stuck("%s has another OS image at its provider. It stays there" % self.host.name)
 
     def _start(self, rec, key):
@@ -300,7 +299,9 @@ class Renewal:
                 raise Stuck("%s runs another OS image (%s). It stays on it" % (self.host.name, version))
             if state == "busy":
                 raise NotNow("%s is still applying its role" % self.host.name)
-            if not (down and state == "blank"):    # a lost answer says nothing about whether it still carries the network
+            # A lost answer says nothing about whether it still carries the network. One that has said nothing since its start from
+            # the new image goes back whatever the other master does: with both away nothing else brings the network back
+            if not (down and state == "blank") and not (rec.get("silent") and state == "unreachable"):
                 if rec.get("phase") == "switch":
                     in_time(rec.get("until"), self.clock())
                 self.ready()
@@ -351,7 +352,9 @@ class Renewal:
             return False
         left = []
         for key in dict.fromkeys(k for k in list(keys) + list(rec.get("drop") or []) if k):
-            self._check_attachment(rec["server"], rec.get("attached"), key)
+            if self.client.attached_iso(rec["server"]) == key:      # (a person chose it meanwhile: theirs from now on)
+                self.say("the OS image %s is in use: it stays in the provider's storage" % key)
+                continue
             try:
                 self.client.delete_iso(key)
             except KiwiError as e:
@@ -387,11 +390,11 @@ class Renewal:
         self.outcome, self.why = ("back", str(rec.get("why") or "")) if back else ("done", "")
         # the other one's name on record before it is deleted: a run that ends between the two leaves it to the next
         drop = list(rec.get("drop") or []) + [rec["new"] if back else rec.get("old")]
-        self.note(phase="clean", attached=rec["old"] if back else rec["new"], drop=[k for k in drop if k])
+        self.note(phase="clean", drop=[k for k in drop if k])
         self.clean([], force=True)
         return True
 
-    def _go_back(self, rec, why):
+    def _go_back(self, rec, why, silent=False):
         if rec.get("stay"):                 # (tried: that is how it came back to this one. Not off and on for ever)
             raise NoWayBack("%s does not work on its new OS image (%s), and the one before cannot be started at its provider: its "
                             "console there says more" % (self.host.name, why))
@@ -400,7 +403,7 @@ class Renewal:
                             "says more" % (self.host.name, why))
         self.say("the new OS image %s %s there (%s): back to the one before"
                  % (rec["version"], "does not work" if rec.get("started") else "could not be started", why))
-        self.note(phase="back", why=why, tries=0, since=int(self.clock()), images_left=False)
+        self.note(phase="back", why=why, tries=0, since=int(self.clock()), images_left=False, silent=silent)
         return False
 
     def settle_for(self):
@@ -482,7 +485,8 @@ class Renewal:
             return False
         if phase == "return":
             raise Stuck("%s has not confirmed its previous OS image. Its console at the provider says more" % self.host.name)
-        return self._go_back(rec, "it still runs %s" % version if version else "it did not answer within %d minutes" % (BACK // 60))
+        return self._go_back(rec, "it still runs %s" % version if version else "it did not answer within %d minutes" % (BACK // 60),
+                             silent=state == "unreachable")
 
     def through(self, every=10):
         """All steps to the end: "done" or "back". KiwiError when the provider stays away or the machine does: the record

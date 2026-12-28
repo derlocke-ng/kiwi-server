@@ -277,11 +277,34 @@ class TestTheChange(Base):
                     w.undeletable.clear()
                     w.now += renew.CLEAN_AGAIN
                 w.log, w.attached = [], "old.iso"
-                with self.assertRaises(renew.Stuck):
-                    w.renewal().step()
+                self.assertTrue(w.renewal().step())
                 self.assertIn("old.iso", w.store)
                 self.assertNotIn("delete old.iso", w.done())
-                self.assertTrue(r.rec())
+                self.assertFalse(r.rec())           # theirs from now on: it stands in the way of no later update
+                w.begin("third.iso")
+                self.assertEqual(r.rec()["old"], "old.iso")
+
+    def test_one_that_never_answered_goes_back_whatever_the_other_master_does(self):
+        """Both masters away: nothing else would bring the network back."""
+        w = self.w
+        w.starts[NEW] = False
+        r = w.begin()
+        self.assertFalse(r.step())
+        w.other_gone = "gate is down"
+        self.assertEqual(r.through(), "back")
+        self.assertEqual((w.attached, w.runs, w.power_on), ("old.iso", OLD, True))
+
+    def test_one_that_answers_again_waits_for_the_other_master(self):
+        w = self.w
+        w.starts[NEW] = False
+        r = w.begin()
+        self.assertFalse(r.step())
+        w.now += renew.BACK
+        self.assertFalse(r.step())                  # it said nothing: back to the one before
+        self.assertTrue(r.rec()["silent"])
+        w.up_at, w.role, w.other_gone = 0, True, "gate is down"
+        self.assertRaises(renew.NotNow, r.step)     # it is up after all, and carries the network alone
+        self.assertEqual((w.attached, w.power_on), ("new.iso", True))
 
     def test_a_failed_role_on_return_does_not_finish_the_change(self):
         w = self.w

@@ -1488,8 +1488,8 @@ The boot partition stays readable: it has the kernel, and with *Disk unlock* the
 its unlock tunnel. That key opens no disk. When a machine is removed, erased or not, the masters stop accepting it. The network
 backup there (`/boot/kiwi-network-backup/`) is deleted before the first key slot goes: its own files alone, by their names, and
 only where `/boot` is a boot partition of its own; anything else in that folder, a link in its place or a file system mounted
-there is left as it is. One that could not be deleted is named, and so is one that is on record while its boot partition was
-not mounted. `remove` alone leaves it there, and names it.
+there is left as it is. A `/boot` mounted `ro` is made writable for the deletion and read-only again after it, as for the write.
+One that could not be deleted is named, and so is one that is on record while its boot partition was not mounted. `remove` alone leaves it there, and names it.
 
 The machine's LUKS passwords are deleted with it. While a LUKS disk on it was not erased, or a data disk it has or had was not
 attached, they are set aside in the secret store instead (`secrets/luks/removed/<day>/`): that disk may still open with them.

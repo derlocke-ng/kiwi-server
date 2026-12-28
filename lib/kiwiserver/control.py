@@ -6267,8 +6267,8 @@ class Control:
                         got = (fleetstate.read(self.fleet_dir).get(wipe.KEPT) or {}).get(meta["hosts"][0])
                         if isinstance(got, dict) and got.get("disks"):
                             meta["kept"] = list(got["disks"])
-                        if isinstance(got, dict) and got.get("isos"):       # (its ISOs that its provider still has)
-                            meta["left"] = {"isos": list(got["isos"])}
+                        if isinstance(got, dict):       # (its network backup on /boot, and its ISOs that its provider still has: wipe.besides)
+                            meta["left"] = {k: got[k] for k in ("copy", "isos") if got.get(k)}
                 if meta["action"] in ("apply", "update") or meta["action"] == "self-update" and rc == 75:
                     try:
                         if self._note_applied(meta) and rc == 0:

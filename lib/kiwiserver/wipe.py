@@ -229,13 +229,14 @@ echo looked
 # stays readable. Only where backup.py puts it (a boot partition of its own at /boot, of a kind it writes, its folder at the top) and only
 # its files there, by their names: never a folder, a link or another file system mounted there, which can be anybody's. A read-only /boot
 # is written in a mount namespace of its own, where only that mount's own flag is lifted (a bind remount): for everybody else it stays
-# read-only. backup.py's lock is held from here until the machine powers off, so that no new one is put there in between. Says:
+# read-only. Mounted `ro` (fstab's, on Debian and Armbian), the file system is read-only in itself too: that flag is lifted for the
+# deletion and put back, under the same terms and with the same mark as for the write (backup._BOOT_SCRIPT). backup.py's lock is held from here until the machine powers off, so that no new one is put there in between. Says:
 #   copy gone | copy none (no file of it there) | copy stays (one of them could not be deleted) | copy unsure (deleted, but not known
 #   for good, or not known whether one is there) | copy unseen (no such boot partition at /boot, or something else at its folder: a
 #   boot partition that is not mounted, or what is beneath that, can still hold one)
 _OURS = ('"$F"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.age "$F"/.incoming.??????')     # (backup._BOOT_PUT's names)
 _COPY_DELETE = r'''B=$2; F=$3
-[ "$1" = rw ] || mount -o remount,bind,rw "$B" || exit 3
+[ "$1" = rw ] || mount -o "$1" "$B" || exit 3
 bad=0
 for p in @OURS@; do
     [ -f "$p" ] && [ ! -L "$p" ] || continue
@@ -247,9 +248,9 @@ exit $bad
 '''.replace("@OURS@", _OURS)
 BOOT_COPY = r'''
 boot_copy() {
-    B=@BOOT@; F=@COPY@
+    B=@BOOT@; F=@COPY@; lifted=@WORK@/kiwi-boot-copy-lifted
     mountpoint -q "$B" 2>/dev/null || { echo "copy unseen"; return; }
-    set -f; set -- $(findmnt -n -r -o FSTYPE,VFS-OPTIONS,FS-OPTIONS,FSROOT --mountpoint "$B" 2>/dev/null | tail -n 1); set +f
+    set -f; set -- $(findmnt -n -r -o FSTYPE,VFS-OPTIONS,FS-OPTIONS,FSROOT,MAJ:MIN --mountpoint "$B" 2>/dev/null | tail -n 1); set +f
     case "${1:-}" in @FS@) ;; *) echo "copy unseen"; return ;; esac
     [ "${4:-}" = / ] || { echo "copy unseen"; return; }
     if command -v flock >/dev/null 2>&1; then           # (before the folder is looked at: a writer may be making the first one)
@@ -260,14 +261,25 @@ boot_copy() {
     mountpoint -q "$F" 2>/dev/null; [ $? = 32 ] || { echo "copy unseen"; return; }
     ours() { for p in @OURS@; do [ -f "$p" ] && [ ! -L "$p" ] && return 0; done; return 1; }
     ours || { echo "copy none"; return; }
-    case ",${3:-}," in *,ro,*) echo "copy stays"; return ;; esac        # (the file system itself is read-only: nothing is written)
-    case ",${2:-}," in *,ro,*) w=ro ;; *) w=rw ;; esac
-    if [ "$w" = ro ]; then
-        unshare -m --propagation private sh -c '@DELETE@' _ ro "$B" "$F" </dev/null >/dev/null 2>&1
-    else
+    case ",${2:-},/,${3:-}," in
+        *,ro,*/*,ro,*)
+            case "${5:-}" in *[!0-9:]*|'') echo "copy stays"; return ;; esac
+            findmnt -n -r -o MAJ:MIN,VFS-OPTIONS | awk -v d="$5" '$1 == d && ("," $2 ",") !~ /,ro,/ { x = 1 } END { exit x }' \
+                && printf '%s\n' "$5" > "$lifted.new" && mv -f "$lifted.new" "$lifted" || { rm -f "$lifted.new"; echo "copy stays"; return; }
+            w=remount,rw ;;
+        */*,ro,*) echo "copy stays"; return ;;          # (read-only beneath a writable mount, as after an error: nothing is written)
+        *,ro,*/*) w=remount,bind,rw ;;
+        *) w=rw ;;
+    esac
+    if [ "$w" = rw ]; then
         sh -c '@DELETE@' _ rw "$B" "$F" </dev/null >/dev/null 2>&1
+    else
+        unshare -m --propagation private sh -c '@DELETE@' _ "$w" "$B" "$F" </dev/null >/dev/null 2>&1
     fi
     rc=$?
+    if [ "$w" = remount,rw ]; then          # (one that does not go back keeps the mark: the next network backup there puts it back)
+        for _try in 1 2 3 4 5; do mount -o remount,ro "$B" >/dev/null 2>&1 && { rm -f "$lifted"; break; }; sleep 1; done
+    fi
     if ours; then echo "copy stays"; elif [ $rc = 0 ]; then echo "copy gone"; else echo "copy unsure"; fi
 }
 '''.replace("@OURS@", _OURS).replace("@DELETE@", _COPY_DELETE).replace("@BOOT@", backup.BOOT) \

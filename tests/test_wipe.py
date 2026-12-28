@@ -82,6 +82,8 @@ elif me == "unshare":          # (a mount namespace of its own: here the command
     rest = a[a.index("private") + 1:]
     os.execvp(rest[0], rest)
 elif me == "mount":
+    if a[:2] == ["-o", "remount,rw"] and not os.path.exists(os.environ["FAKE_COPY"] + "-lifted"):
+        sys.exit(9)         # (lifted without the mark that a killed run leaves)
     sys.exit(32 if s.get("mount_fails") else 0)
 elif me == "mountpoint":        # (the boot partition, and what is mounted at its folder: "bootcopy")
     sys.exit(0 if a[-1] in s.get("mountpoints", ["/boot"]) or a[-1].endswith("/bootcopy") and "bootcopy" in s.get("mountpoints", []) else 32)
@@ -89,7 +91,11 @@ elif me == "sync":
     sys.exit(1 if s.get("sync_fails") else 0)
 elif me == "findmnt":
     if any("VFS-OPTIONS" in x for x in a):
-        print("%s %s %s" % (s.get("bootfs", "ext4"), s.get("bootopts", "rw,relatime rw,seclabel"), s.get("bootroot", "/")))
+        opts = s.get("bootopts", "rw,relatime rw,seclabel")
+        if "--mountpoint" in a:
+            print("%s %s %s 254:3" % (s.get("bootfs", "ext4"), opts, s.get("bootroot", "/")))
+        else:
+            print("\n".join(["254:3 " + opts.split()[0]] + s.get("bootmounts", [])))
     elif "FSTYPE" in a:
         print("tmpfs" if s.get("ram") else "xfs")
     elif "SOURCE,TARGET" in a:
@@ -172,7 +178,7 @@ class Machine:
             write(os.path.join(self.tmp, "ostree"), "")
         write(os.path.join(self.tmp, "boot_id"), self.boot + "\n")
         script = script.replace("exec sleep 300", "exec true").replace("flock -w 60 ", "flock -w %d " % self.lock_wait)
-        for a, b in (("/boot/kiwi-network-backup", "bootcopy"), ("/run/kiwi-boot-copy.lock", "bootcopy.lock"), ("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
+        for a, b in (("/boot/kiwi-network-backup", "bootcopy"), ("/run/kiwi-boot-copy.lock", "bootcopy.lock"), ("/run/kiwi-boot-copy-lifted", "bootcopy-lifted"), ("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
                      ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose"),
                      ("/etc/kiwi-server/disks/table", "table")):
             script = script.replace(a, os.path.join(self.tmp, b))
@@ -617,7 +623,7 @@ class OnMachine(unittest.TestCase):
 
     def test_a_read_only_boot_partition_is_written_only_where_that_mount_alone_is_read_only(self):
         # (VFS-OPTIONS, FS-OPTIONS: Fedora CoreOS 45 has "ro,nosuid,nodev,relatime rw,seclabel", the lab VM, 26 Dec 2026)
-        for opts, mounted, said in (("ro,nosuid,nodev,relatime rw,seclabel", True, "gone"), ("ro ro", False, "stays")):
+        for opts, mounted, said in (("ro,nosuid,nodev,relatime rw,seclabel", True, "gone"), ("rw ro", False, "stays")):
             m = self.machine(bootopts=opts)
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(m.path + ".log")          # (what the one before ran)
@@ -630,6 +636,22 @@ class OnMachine(unittest.TestCase):
         self.copy_on_boot()
         self.assertEqual(self.erase()["copy"], "stays")
         self.assertEqual(m.slots()[SYS], 0)                 # (it is said, and the erase goes on)
+
+    def test_a_boot_partition_mounted_read_only_is_lifted_for_the_deletion_and_put_back(self):
+        """Backlog 646, 2.3: the network backup is written on a /boot with fstab's `ro` (backup._BOOT_SCRIPT), and an erase left it there."""
+        m, copy = self.machine(bootopts="ro,relatime ro"), self.copy_on_boot()
+        mark = os.path.join(self.tmp, "bootcopy-lifted")
+        self.assertEqual(self.erase()["copy"], "gone")
+        self.assertEqual([x[1:] for x in m.ran("mount")], [["-o", "remount,rw", "/boot"], ["-o", "remount,ro", "/boot"]])
+        self.assertEqual((os.path.exists(copy), os.path.exists(mark)), (False, False))
+        # mounted once more, writable: it would be written through that one too, so nothing is lifted (as for the backup)
+        m, copy = self.machine(bootopts="ro ro", bootmounts=["254:3 rw,relatime"]), self.copy_on_boot()
+        os.unlink(m.path + ".log")
+        self.assertEqual((self.erase()["copy"], m.ran("mount"), os.path.exists(copy), os.path.exists(mark)), ("stays", [], True, False))
+        # it cannot be lifted, nor put back: it stays, and so does the mark that the next network backup there reads
+        m = self.machine(bootopts="ro ro", mount_fails=True)
+        self.assertEqual((self.erase()["copy"], os.path.exists(copy), util.read_text(mark)), ("stays", True, "254:3\n"))
+        self.assertEqual(m.slots()[SYS], 0)
 
     def test_only_its_own_files_go_from_the_boot_partition(self):
         """Review of #1268: the folder went with everything in it (rm -rf). Only backup.py's files go, by their names; what else is in
@@ -1228,7 +1250,7 @@ class TestRemoveAndErase(Base):
         self.assertEqual(cli.boot_copy_of(cli.fleet_state(f), "quince"), "")
         f = self.net()
         d = self.on_boot(f)
-        self.m.set(disks(bootopts="ro ro"))         # (a file system that is read-only for everybody: not written)
+        self.m.set(disks(bootopts="rw ro"))         # (a file system that is read-only after an error: not written)
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertTrue(os.path.exists(d))
@@ -2302,6 +2324,8 @@ class TestTheJobsEnd(WebBase):
         """Backlog 646: the job page said "Done." while its ISO stayed at the provider."""
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         self.left_is_named({"isos": ["kiwi-quince-1-aa.iso"]}, "Not deleted: its ISO kiwi-quince-1-aa.iso at its hosting provider. Delete it there.")
+        self.left_is_named({"copy": "stays"}, wipe.COPY_STAYS)
+        self.left_is_named({"copy": "unknown"}, wipe.COPY_UNKNOWN)
 
     def left_is_named(self, left, words):
         cli.change_state(self.f, lambda s: s.__setitem__(wipe.KEPT, {"quince": dict({"at": 1, "disks": []}, **left)}))

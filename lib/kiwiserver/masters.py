@@ -574,127 +574,281 @@ def _owners(fleet):
 def unknown_peers(fleet, name):
     """Names on this master's VPN that belong to nothing in the network. A rotation gives one named peer two keys."""
     from . import addone
-    names = (c.get("name") for c in _peers(fleet, name) or [])
-    peers = {n for n in names if isinstance(n, str) and n.strip() and not n.endswith(addone.JOIN_SUFFIX)}
-    if not peers:
-        return []
+    path = fleet.resolve_path("secrets/wg-easy/%s.json" % name)
     try:
+        if not util.there(path):       # a master that has yet to start
+            return []
+        names = [c["name"] for c in json.loads(util.read_text(path))["clients"].values()]
+        peers = {n for n in names if n.strip() and not n.endswith(addone.JOIN_SUFFIX)}
         known = _owners(fleet) | _link_names(fleet)
         known.update(_device_peers(fleet, peers - known))
-    except (KiwiError, OSError):
-        return []       # without the owners' names there is no telling
+    except (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise KiwiError("VPN peer check failed. Could not read the peer names or their owners.") from None
     return sorted(peers - known)
 
 
-def _known_keys(fleet):
-    """The public keys the network has a use for, on any master. A name in a master's copy alone is no owner:
-    it may be a machine that left, or a peer somebody put there by hand. Never make a missing copy (wgplain.Peers)."""
-    from . import addone, bootrelay, cli, clientagent, join, machinekey, rotate, wgeasy, wgplain
-    keys, names = set(), _owners(fleet)
+def _known_keys(fleet, name, remote=None):
+    """What the network has a use for, on any master. A name in a master's list alone is no owner: it may be a
+    machine that left. Read the lists without making any (wgplain.Peers), including the master's own at removal."""
+    from kiwimodules import resolver
+    from . import addone, cli, control, fleetstate, join, machinekey, rotate, wgeasy, wgplain
+    keys = set()
+    source = "the fleet file"
 
-    def add(key):
+    class Disagreement(Exception):
+        pass
+
+    def public(key):
         if not wgeasy.is_public_key(key):
             raise ValueError
-        keys.add(key)
+        return key
 
-    def config_keys(path, own=True):
-        text = util.read_text(path)
-        if own:
-            add(wgeasy.config_public(text))
-        # A master's VPN client can have its exit in a WireGuard config. A server_config the person named
-        # themselves is a list of intended peers too, unlike our own generated copy of the server's state.
-        sections = wgeasy._sections(text)
-        if not any(s == "Interface" for s, _ in sections):
+    def agree(values):
+        if len(set(values)) != 1:
+            raise Disagreement("WireGuard keys disagree in %s" % source)
+        keys.update(values)
+
+    def belongs(owner):
+        return owner in names or owner.endswith(addone.JOIN_SUFFIX)
+
+    devices = {}
+
+    def phone_key(device, key):
+        names.add(device)
+        agree([public(key), devices.setdefault(device, key)])
+
+    def config_keys(text, side=None, listed=None):
+        # WireGuard ignores case and comments. A damaged header must not make a whole peer disappear.
+        own = [] if side is None else [public(side)]
+        section = ""
+        peer = private = False
+        named = None
+        for line in text.splitlines():
+            if listed is not None:
+                # A plain master has only wg0.conf. Its generated comments name the client and the second
+                # key of a rotation. Unnamed additions by hand still go through the same ownership check.
+                label = re.fullmatch(r"# (?:Client: )?(.+) \(([-A-Za-z0-9]+)\)", line)
+                if label:
+                    named = label.groups()
+                if line.startswith("# Next = "):
+                    old, new, address = line[9:].split()
+                    public(new)
+                    if public(old) in keys:
+                        keys.add(new)
+            if re.match(r"^\s*#\s*PublicKey\b", line, re.I):
+                own.append(public(line.partition("=")[2].partition("#")[0].strip()))
+            line = line.partition("#")[0].strip()
+            if not line:
+                continue
+            if line.startswith("["):
+                if section == "peer" and not peer:
+                    raise ValueError
+                if line.lower() == "[interface]" and not section:
+                    section = "interface"
+                elif line.lower() == "[peer]" and private:
+                    section, peer = "peer", False
+                else:
+                    raise ValueError
+                continue
+            field, sep, value = line.partition("=")
+            field, value = field.strip().lower(), value.strip()
+            if not section or not sep or not field.isalpha():
+                raise ValueError
+            if field == "privatekey":
+                if private or section != "interface":
+                    raise ValueError
+                private = True
+                if value:
+                    own.append(wgeasy.public_key(value))
+            elif field == "publickey":
+                if peer or section != "peer":
+                    raise ValueError
+                peer = True
+                public(value)
+                if listed is None:
+                    keys.add(value)
+                elif named:
+                    owner, cid = named
+                    if cid in listed and (listed[cid][0] != owner or listed[cid][1][0] != value):
+                        raise Disagreement("The VPN peer records in %s and in the network data disagree" % source)
+                    if belongs(owner):
+                        keys.add(value)
+                    named = None
+        if not private or not own or section == "peer" and not peer:
             raise ValueError
-        for section, pairs in sections:
-            if section == "Peer":
-                public, = [v for k, v in pairs if k == "PublicKey"]
-                add(public)
+        agree(own)
+        return own[0]
 
-    every = fleet.masters()
-    for h in fleet.hosts.values():
-        files = set()
-        for app, field in (("mesh", "config_a"), ("mesh", "config_b"), ("vpn-client", "wireguard_config"), ("vpn-server", "server_config")):
-            path = (h.role_settings_raw.get(app) or {}).get(field)
-            if path:
-                files.add((fleet.resolve_path(path), h.role != "master"))
+    def records(saved):
+        server = saved["server"]
+        server_key = public(server["publicKey"])
+        agree([server_key] + ([wgeasy.public_key(server["privateKey"])] if server.get("privateKey") else []))
+        by_id, by_key, by_owner = {}, {}, {}
+        for cid, c in saved["clients"].items():
+            owner = c["name"]
+            if not cid or not isinstance(owner, str) or not owner.strip():
+                raise ValueError
+            pair = [public(c["publicKey"])]
+            if c.get("privateKey") and wgeasy.public_key(c["privateKey"]) != pair[0]:
+                raise Disagreement("WireGuard keys disagree in %s" % source)
+            if "next" in c:
+                pair.append(public(c["next"]["publicKey"]))
+            by_id[cid] = (owner, pair)
+            for k in pair:
+                if k in by_key:
+                    raise Disagreement("Two VPN peers have the same WireGuard key in %s" % source)
+                by_key[k] = (owner, pair)
+            if belongs(owner):
+                if by_owner.setdefault(owner, pair) != pair:
+                    raise Disagreement("WireGuard keys disagree in %s" % source)
+                keys.update(pair)
+        return server_key, by_id, by_key, by_owner
+
+    try:
+        if fleet.errors:
+            raise ValueError
+        names = _owners(fleet)
+        every = fleet.masters()
+        # Resolve only the VPN keys, also for machines outside this status request. Resolving a whole
+        # machine here could create a seed or fetch a provider's config just to read the peer list.
+        roles = cli.rolesmod.discover()
+        settings = [s for s in cli.modset().get("vpn-client").settings if s.key in ("wireguard_private_key", "wireguard_public_key")]
+        for h in fleet.hosts.values():
+            source = "%s's VPN settings" % h.name
+            raw, role = h.role_settings_raw, roles[h.role]
+            client = dict(role.defaults_for("vpn-client", raw), **(raw.get("vpn-client") or {}))
+            current = resolver._resolve_block(settings, client, h, source, {}, "vpn-client/")
+            actual = h.module_settings.get("vpn-client") or {}
+            inline = [wgeasy.public_key(x["wireguard_private_key"]) for x in (current, actual) if x.get("wireguard_private_key")]
+            if inline:
+                agree(inline)
+            endpoints = [public(x["wireguard_public_key"]) for x in (current, actual) if x.get("wireguard_public_key")]
+            if endpoints:
+                agree(endpoints)
+            files = set()
+            for app, field in (("mesh", "config_a"), ("mesh", "config_b"), ("vpn-client", "wireguard_config"), ("vpn-server", "server_config")):
+                path = (raw.get(app) or {}).get(field, role.defaults_for(app, raw).get(field))
+                if path:
+                    files.add(fleet.resolve_path(path))
+                # The server's generated copy is not a declaration of ownership.
+                data = h.module_files.get(app + "/" + field)
+                if data is not None and app != "vpn-server":
+                    config_keys(data.decode())
+            for m in every:
+                path = fleet.resolve_path("secrets/%s.conf" % cli.conf_stem(fleet, m, h.hostname))
+                if util.there(path):
+                    files.add(path)
+            for path in sorted(files):
+                source = os.path.basename(path)
+                config_keys(util.read_text(path))
+
+        for folder in ("secrets/devices", "secrets/join"):
+            source = folder
+            path = fleet.resolve_path(folder)
+            try:
+                files = set(os.listdir(path))
+            except FileNotFoundError:       # no device or join yet
+                continue
+            for stem in sorted({f.rsplit(".", 1)[0] for f in files if f.endswith((".pub", ".conf")) and not f.startswith(".")}):
+                n = stem.partition("@")[0]
+                names.add(n if folder == "secrets/devices" else join.peer_name(join.desk(n)))
+                source = stem + ".pub"
+                side = public(util.read_text(os.path.join(path, source)).strip()) if source in files else None
+                if side:
+                    keys.add(side)
+                source = stem + ".conf"
+                if source in files:
+                    side = config_keys(util.read_text(os.path.join(path, source)), side)
+                if folder == "secrets/devices":
+                    devices[stem] = side
+
+        source = fedmod.FILE
+        links = fedmod.partners(fleet.dir) if util.there(os.path.join(fleet.dir, source)) else {}
+        names.update(links)
+        keys.update(public(link["public_key"]) for link in links.values())
         for m in every:
-            path = fleet.resolve_path("secrets/%s.conf" % cli.conf_stem(fleet, m, h.hostname))
-            if util.there(path):
-                files.add((path, True))
-        for path, own in files:
-            config_keys(path, own)
-    for h in list(fleet.hosts.values()) + [join.desk(n) for n in clientagent.names(fleet)]:
-        if util.there(join.path(fleet, h)):
-            config_keys(join.path(fleet, h))
-    folder = fleet.resolve_path("secrets/devices")
-    try:
-        files = set(os.listdir(folder))
-    except FileNotFoundError:       # no device yet
-        files = set()
-    for file in files:
-        stem, _, ext = file.rpartition(".")
-        n, _, master = stem.partition("@")
-        if ext not in ("pub", "conf") or file.startswith(".") or master and master not in fleet.hosts:
-            continue
-        names.add(n)
-        if ext == "pub":
-            add(util.read_text(os.path.join(folder, file)).strip())
-        else:       # a phone's own key is in its .pub: its PrivateKey line here is empty
-            config_keys(os.path.join(folder, file), stem + ".pub" not in files)
+            source = "%s's VPN settings" % m.name
+            for settings in (m.role_settings_raw, m.module_settings):
+                vs = settings.get("vpn-server") or {}
+                for n, link in (vs.get("federation") or {}).items():
+                    names.add(n)
+                    keys.add(public(link["public_key"]))
+                other = vs.get("other_master")
+                if other:
+                    names.add(other["name"])
+                    keys.add(public(other["public_key"]))
+                    if other.get("next_key"):
+                        keys.add(public(other["next_key"]))
 
-    # A linked network may be an exit too. Each link can also be given in the master's own block.
-    links = fedmod.partners(fleet.dir) if util.there(os.path.join(fleet.dir, fedmod.FILE)) else {}
-    names.update(links)
-    for link in links.values():
-        add(link["public_key"])
-    for m in every:
-        vs = bootrelay._vpn_settings(m)
-        for n, link in (vs.get("federation") or {}).items():
-            names.add(n)
-            add(link["public_key"])
-        other = vs.get("other_master")
-        if other:
-            names.add(other["name"])
-            add(other["public_key"])
-            if other.get("next_key"):
-                add(other["next_key"])
-        exit_ = (m.role_settings_raw.get("vpn-client") or {}).get("wireguard_public_key")
-        if exit_:
-            add(exit_)
-    state = rotate.load(fleet)
-    for change in rotate.wireguard_under_way(fleet, state).values():
-        add(change["old"])
-        add(change["new"])
-    for change in machinekey.under_way(state).values():
-        for pair in change["at"].values():
-            add(pair["old"])
-            add(pair["new"])
-    for m in every:
-        saved = json.loads(util.read_text(wgplain.state_path(fleet, m.name)))
-        add(saved["server"]["publicKey"])
-        for c in saved["clients"].values():
-            name = c["name"]
-            if not isinstance(name, str) or not name.strip() or not wgeasy.is_public_key(c["publicKey"]):
-                raise ValueError
-            if "next" in c and not wgeasy.is_public_key(c["next"]["publicKey"]):
-                raise ValueError
-            if name in names or name.endswith(addone.JOIN_SUFFIX):
-                add(c["publicKey"])
-                if "next" in c:
-                    add(c["next"]["publicKey"])
-    return keys
+        source = "rotation.json"
+        state = rotate.load(fleet)
+        changes = rotate.wireguard_under_way(fleet, state)
+        pairs = [change["at"] for change in machinekey.under_way(state).values()]
+        pairs.extend(state.get(machinekey.WHAT, {}).get("both", {}).values())
+        for group in [changes] + pairs:
+            for pair in group.values():
+                keys.update((public(pair["old"]), public(pair["new"])))
+                if pair.get("private"):
+                    agree([pair["new"], wgeasy.public_key(pair["private"])])
+        for m in every:
+            for which, field in (("next", "new"), ("old", "old")):
+                path = rotate._wg_key(fleet, m.name, which)
+                source = os.path.basename(path)
+                if util.there(path):
+                    key = wgeasy.public_key(util.read_text(path).strip())
+                    agree([key, changes.get(m.name, {}).get(field, key)])
 
+        source = fleetstate.FILE
+        path = fleetstate.path(fleet.dir)
+        if util.there(path):
+            for waiting in json.loads(util.read_text(path)).get("vpn_off", {}).values():
+                keys.update(public(k) for k in waiting.values())
+        for path in ("secrets/" + control.Control.WHOSE, "control/controller-persons.json", "control/" + control.Control.PHONES):
+            source = os.path.basename(path)
+            path = fleet.resolve_path(path)
+            if not util.there(path):
+                continue
+            data = json.loads(util.read_text(path))
+            if source == control.Control.PHONES:
+                for n, phone in data.items():
+                    if "key" in phone:
+                        phone_key(n, phone["key"])
+                    keys.update(public(k) for k in phone.get("told", []))
+            else:
+                for controller in data["controllers"].values():
+                    if "device" in controller:
+                        device = controller["device"]
+                        names.add(device["name"])
+                        if "key" in device:
+                            phone_key(device["name"], device["key"])
 
-def unknown_running(fleet, name, peers):
-    """Only a whole list can say that nobody owns a key. An unreadable second master leaves the first in doubt too."""
-    if not peers or fleet.errors or name not in [m.name for m in fleet.masters()]:
-        return []
-    try:
-        known = _known_keys(fleet)
-        return [p for p in peers if p["key"] not in known]
+        for m in every:
+            source = "%s.json" % m.name
+            here = records(json.loads(util.read_text(wgplain.state_path(fleet, m.name))))
+            if m.name == name and remote is not None:
+                conf, state = remote
+                if state:
+                    source = "wg0.json on %s" % name
+                    there = records(json.loads(state))
+                    # A peer may be missing from one copy. A matching id or key may not say two different things.
+                    if here[0] != there[0] or any(a[k] != b[k] for a, b in zip(here[1:], there[1:]) for k in a.keys() & b.keys()):
+                        raise Disagreement("The VPN peer records on %s and in the network data disagree" % name)
+                if conf:
+                    source = "wg0.conf on %s" % name
+                    config_keys(conf.decode(), here[0], here[1])
+        return keys
+    except Disagreement as e:
+        raise KiwiError("VPN peer check failed. %s." % e) from None
     except (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise KiwiError("VPN peer check failed. Could not read the WireGuard keys in %s." % source) from None
+
+
+def unknown_running(fleet, name, peers, remote=None):
+    """Each key is owned or unowned. If we cannot tell, report why instead of returning an empty list."""
+    if name not in [m.name for m in fleet.masters()]:
         return []
+    known = _known_keys(fleet, name, remote)
+    return [p for p in peers if p["key"] not in known]
 
 
 def _own(mine, theirs, path=()):

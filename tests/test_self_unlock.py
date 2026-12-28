@@ -697,7 +697,9 @@ class TestAPersonsReboot(unittest.TestCase):
     def test_a_machine_with_it_on_is_not_held_back(self):
         """Its disk opens only when someone unlocks it, says the fleet file; with Self-unlock on it does so itself."""
         h = types.SimpleNamespace(name="x", target="debian", cfg={"unlock": {"rings": [], "threshold": 1}, "debian": {"encrypt": True}})
-        self.assertEqual(careful.kept_from_restart(h, "t", run=lambda t, s: b"self-unlock\n"), "")
+        answers = mock.Mock(side_effect=[b"self-unlock\n", b"asked\n"])
+        self.assertEqual(careful.kept_from_restart(h, "t", run=answers), "")
+        self.assertEqual(answers.call_count, 2)
         self.assertEqual(careful.kept_from_restart(h, "t", run=lambda t, s: b""), careful.PERSON)
         self.assertEqual(careful.kept_from_restart(h), careful.PERSON)
 

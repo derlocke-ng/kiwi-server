@@ -23,6 +23,7 @@ that is not: a new release, a setting nobody tried yet.
   everyone. Never both away at once.
 """
 import contextlib
+import re
 import shlex
 import time
 
@@ -194,6 +195,12 @@ def shook(host, tgt, run=remote.run):
     return int(up), {p[1]: int(p[2]) if p[2].isdigit() else None for p in peers if len(p) == 3}
 
 
+def _health(out):
+    # A missing or repeated line cannot tell us that everything is back.
+    rows = [line.split()[1:] for line in out.splitlines() if line.split()[:1] == ["bad"]]
+    return rows[0] if len(rows) == 1 else ["?"]
+
+
 def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep=time.sleep, clock=time.monotonic, say=util.say):
     """What is not back on a master after its apply or its restart, in words; [] when it is: its VPN server up, its Pi-hole
     answering and no longer saying that it stops, and, when its VPN server started anew since `before` (heard), the
@@ -209,11 +216,15 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
         except (KiwiError, OSError) as e:
             bad, shook, need = ["%s does not answer (%s)" % (host.name, str(e).splitlines()[-1][:80])], 0, len(keys)
         else:
-            bad = [BACK_WORDS.get(b, b) for b in (_said(out, "bad") or ("?" if "bad" not in out else "")).split()
+            bad = [BACK_WORDS.get(b, b) for b in _health(out)
                    if not (b.startswith("dns:") and getattr(host, "modules", None) and "dns" not in host.modules)]     # (one without a Pi-hole)
-            shook = int(_said(out, "shook")) if _said(out, "shook").isdigit() else 0
+            starts = re.findall(r"^started[ \t]+(\S+)[ \t]*$", out, re.M)
+            counts = re.findall(r"^shook[ \t]+([0-9]{1,10})[ \t]*$", out, re.M)
+            if not bad and (len(starts) != 1 or len(counts) != 1 or starts == ["-"]):
+                bad = ["?"]
+            shook = int(counts[0]) if counts else 0
             # its VPN server was not started anew: every session is the one from before
-            need = 0 if started and started != "-" and _said(out, "started") == started else len(keys)
+            need = 0 if started and started != "-" and starts == [started] else len(keys)
         waited = clock() - begun
         if not bad and (shook >= need or not wait):
             return [] if shook or not need else [BACK_WORDS["vpn-server:nobody"]]
@@ -303,10 +314,15 @@ def other_masters_gone(host, masters, known, look):
     return gone
 
 
+BOOT_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+
+
 def needs_restart(host, tgt, run=remote.run):
     """(whether its system waits for a restart, its boot id now)."""
     out = run(tgt, NEEDS_SCRIPT).decode(errors="replace").split()
-    return (bool(out) and out[0] == "needs"), (out[1] if len(out) > 1 else "")
+    if len(out) != 2 or out[0] not in ("needs", "fine") or not BOOT_ID.fullmatch(out[1]):
+        raise KiwiError("%s did not say whether it needs a reboot or which boot it is on" % host.name)
+    return out[0] == "needs", out[1]
 
 
 def _rings(host):
@@ -365,6 +381,8 @@ def kept_from_restart(host, tgt=None, run=remote.run, opened=False):
         said = run(tgt, GUARDS_SCRIPT % {"key": unlock.KEY_ONLY_PATH, "rings": unlock.RINGS_ANSWER_PATH}).decode(errors="replace").split()
     except (KiwiError, OSError):
         return "it did not say whether it can unlock by itself"
+    if said not in (["asked"], ["key-only", "asked"], ["rings-silent", "asked"], ["key-only", "rings-silent", "asked"]):
+        return "it did not say whether it can unlock by itself"
     if "key-only" in said:
         return PERSON
     if "rings-silent" in said:
@@ -375,13 +393,15 @@ def kept_from_restart(host, tgt=None, run=remote.run, opened=False):
 def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sleep, clock=time.monotonic, script=REBOOT_SCRIPT):
     """Restart the machine and wait until it answers with another boot id: its disk opened (by its rings, or
     its LUKS password typed). KiwiError when it is not back within `wait` seconds."""
+    if not BOOT_ID.fullmatch(boot or ""):
+        raise KiwiError("%s did not say which boot it is on" % host.name)
     run(reach(), script)
     end = clock() + wait
     sleep(20)
     while True:
         try:
             now = run(reach(), "cat /proc/sys/kernel/random/boot_id").decode(errors="replace").strip()
-            if now and now != boot:
+            if BOOT_ID.fullmatch(now) and now != boot:
                 return
         except (KiwiError, OSError):
             pass
@@ -496,8 +516,7 @@ def answers(host, tgt, names, run=remote.run, wait=WAIT, sleep=time.sleep, clock
         except (KiwiError, OSError) as e:
             bad = ["%s (%s)" % (host.name, str(e).splitlines()[-1][:80])]
         else:
-            line = next((ln for ln in out.splitlines() if ln.startswith("bad")), "bad ?")
-            bad = line[3:].split()
+            bad = _health(out)
             busy = next((ln for ln in out.splitlines() if ln.startswith("busy")), "busy")[4:].split()
         now = clock()
         if not wait or not (bad or busy):
@@ -563,7 +582,7 @@ def _back(host, boot, run, reach):
         now = run(reach(host), "cat /proc/sys/kernel/random/boot_id").decode(errors="replace").strip()
     except (KiwiError, OSError):
         return False
-    return bool(now) and now != boot
+    return bool(BOOT_ID.fullmatch(now)) and now != boot
 
 
 def _opener_gone(host, tgt, gone, run=remote.run, reach=remote.reach, sleep=time.sleep, clock=time.monotonic):

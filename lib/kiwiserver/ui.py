@@ -2630,6 +2630,40 @@ def new_address_ask(name, x):
 NEW_ADDRESS_OTHER = "Read at its site (a page that shows your IP address) and not listed here. Allowed only if %s dials from there now."
 
 
+def unlock_reply(text, addresses=False):
+    """The live answer to Boot key or New address. Only the complete answer can say there is nothing to do."""
+    import json
+    from . import bootrelay
+
+    def words(values):
+        return isinstance(values, list) and all(isinstance(v, str) and v.strip() for v in values)
+
+    def place(x):
+        return isinstance(x["machine"], str) and x["machine"] and bootrelay._an_address(x["address"])
+
+    def until(x):
+        return place(x) and type(x["until"]) is int and 0 <= x["until"] < 10**10
+
+    def ask(x):
+        return (place(x) and all(words(x[k]) for k in ("masters", "was", "let", "beside", "others"))
+                and all(type(x[k]) is bool for k in ("copied", "changes", "here"))
+                and all(type(x[k]) is int for k in ("first", "last", "more")) and x["near"] in ("", "same", "range")
+                and isinstance(x["site"], list) and all(place(y) for y in x["site"]) and (x["wait"] is None or until(x["wait"])))
+
+    try:
+        got = json.loads(text)
+        if addresses:
+            if (words(got["silent"]) and isinstance(got["asks"], list) and all(ask(x) for x in got["asks"])
+                    and isinstance(got["allowed"], list) and all(until(x) and words(x["masters"]) for x in got["allowed"])):
+                return got
+        elif got == {} or (words([got["address"], got["key"]]) and type(got["port"]) is int and 0 < got["port"] <= 65535
+                           and re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", got["fingerprint"])):
+            return got
+    except (ValueError, KeyError, TypeError):
+        pass
+    return {"error": "The masters' answer could not be read. Try again." if addresses else "The answer about its boot key could not be read. Try again."}
+
+
 def new_address_place(name, got, now=None):
     """A machine that waits at boot and dials its masters from an address they do not know (backlog 395): each of its
     addresses beside the one before, what speaks against it, and Allow once; and a field for one that is not listed. `got`:

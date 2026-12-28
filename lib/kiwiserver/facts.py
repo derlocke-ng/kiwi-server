@@ -68,7 +68,9 @@ if shook=$("$rt" exec "$server" wg show wg0 latest-handshakes 2>/dev/null); then
     if ips=$("$rt" exec "$server" wg show wg0 allowed-ips 2>/dev/null); then
         printf '%s\n' "$shook" | sed '/^$/d; s/^/vpn_handshake=/'
         printf '%s\n' "$ips" | sed '/^$/d; s/^/vpn_ips=/'
+    else echo vpn_failed=addresses
     fi
+else echo vpn_failed=handshakes
 fi
 """
 PROBE = r"""
@@ -736,26 +738,47 @@ def _private(said):
     return str(ip) if any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")) else ""
 
 
+VPN_FAILED = "VPN peer check failed. The master did not report all its VPN peers."
+
+
 def vpn_peers(handshakes, addresses, total):
     """Public keys with their latest handshake (0: never) and first VPN address. A desktop at home may have none."""
     from . import wgeasy
-    if not total or len(handshakes) != total or len(addresses) != total:
-        return []
+    if len(handshakes) != total or len(addresses) != total:
+        return None
     try:
         times = dict(line.split() for line in handshakes)
         ips = dict(line.split(None, 1) for line in addresses)
         if len(times) != total or times.keys() != ips.keys():
-            return []
+            return None
         out = []
         for key, when in times.items():
             if not wgeasy.is_public_key(key) or not re.fullmatch(r"[0-9]{1,10}", when):
-                return []
+                return None
             nets = [] if ips[key] == "(none)" else [ipaddress.ip_interface(x) for x in ips[key].split()]
             ip = next((str(x.ip) for x in nets if x.network.num_addresses == 1), str(nets[0]) if nets else "")
             out.append({"key": key, "address": ip, "handshake": int(when)})
         return out
     except ValueError:
-        return []
+        return None
+
+
+def valid_peers(peers):
+    """A cached report must still have every field the page and validation use."""
+    from . import wgeasy
+    if not isinstance(peers, list):
+        return False
+    try:
+        for p in peers:
+            if not (wgeasy.is_public_key(p["key"]) or p.get("remove") is False and re.fullmatch(r"[A-Za-z0-9+/]{8}", p["key"])):
+                return False
+            if type(p["handshake"]) is not int or not 0 <= p["handshake"] < 10**10 or not isinstance(p["address"], str):
+                return False
+            if p["address"]:
+                ipaddress.ip_interface(p["address"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return True
 
 
 def peer_line(peer):
@@ -1104,8 +1127,13 @@ def parse(data, local_now=None):
                          "mtu": _int(raw.get("tunnel")), "forward": raw.get("forward") == "1"}
     if len(peers) == 2:
         out["peers"] = {"total": peers[0], "recent": peers[1]}
-        if handshakes:
-            out["vpn_peers"] = vpn_peers(handshakes, addresses, peers[0])
+    if "peers" in raw or handshakes or addresses or "vpn_failed" in raw:
+        valid = re.fullmatch(r"[0-9]+\s+[0-9]+", raw.get("peers", "")) and peers[1] <= peers[0] and "vpn_failed" not in raw
+        running = vpn_peers(handshakes, addresses, peers[0]) if valid else None
+        if running is None:
+            out["vpn_error"] = VPN_FAILED
+        else:
+            out["vpn_peers"] = running
     if tang_keys:
         out["tang_keys"] = tang_keys
     if tang_said:
@@ -1313,6 +1341,7 @@ WORDS = {
     "new-addresses": ("Several addresses", "Its disk may have been copied"),
     "elsewhere": ("Unknown address", "It waits for unlock, not at its site's address"),
     "role-failed": ("Apply failed", "Its last apply stopped half way"),
+    "vpn-peers": ("VPN peer check failed", "Check the VPN server"),
     "not-applied": ("Not applied yet", "Apply sets it up"),
     "service": ("{who} stopped", "Its container does not run"),
     "unhealthy": ("{who} unhealthy", "Its health check fails"),
@@ -1443,6 +1472,8 @@ def assess(f, quiet=(), now=None):
     warn = lambda text, key, line=None, **kw: problem("warn", text, key, line, **kw)      # noqa: E731
     problems, notes = [], []
     booting = 0 < f.get("uptime", 0) < BOOTING
+    if f.get("vpn_error"):
+        problems.append(warn(f["vpn_error"], "vpn-peers", f["vpn_error"].partition(". ")[2]))
     if f.get("role_failed"):
         problems.append(bad("the role failed: %s" % f["role_failed"], "role-failed"))
     elif not f.get("applied"):

@@ -76,9 +76,9 @@ class Machines:
             return "".join(u + "\n" for u in re.search(r"URLS='?([^'\n]*)", script).group(1).split()
                            if not self.down(at[u.split("/")[2].split(":")[0]])).encode()
         if script == careful.NEEDS_SCRIPT:
-            return b"fine\nboot-%d\n" % self.boots[tgt]
+            return b"fine\nab2b8a61-69a6-44d8-9d82-%012d\n" % self.boots[tgt]
         if script == "cat /proc/sys/kernel/random/boot_id":
-            return b"boot-%d\n" % self.boots[tgt]
+            return b"ab2b8a61-69a6-44d8-9d82-%012d\n" % self.boots[tgt]
         if "NAMES=" in script:
             return ("bad %s\n" % self.sick(tgt, self.boots[tgt])).encode()
         if script == careful.HEARD_SCRIPT:
@@ -92,7 +92,7 @@ class Machines:
             self.turns.append(("done " if script == careful.UNCLAIM else "claims ") + tgt)
             return b""
         self.guards[tgt] = self.now
-        return b"rings-silent\n" if tgt in self.silent else b""         # (its guards)
+        return b"rings-silent\nasked\n" if tgt in self.silent else b"asked\n"         # (its guards)
 
     def go(self, me=None):
         """(what it said, how it ended)"""

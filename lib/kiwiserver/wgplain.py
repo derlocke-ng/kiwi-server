@@ -276,30 +276,16 @@ def _conf_on(host):
 def without_peer(conf, state, key):
     """Only this public key out of wg0.conf and wg0.json. Do not render the master's files from our copy:
     it may have peers added by hand, or two with the same name. Keep the comments above the following section."""
-    parts = re.split(rb"(?im)(?=^[ \t]*\[[a-z]+\])", conf)
-    keys = set()
-    for i, part in enumerate(parts):
-        if not part.lstrip().lower().startswith(b"[peer]"):
-            continue
-        public, = re.findall(rb"(?im)^[ \t]*PublicKey[ \t]*=[ \t]*([A-Za-z0-9+/]{43}=)[ \t]*(?:#.*)?\r?$", part)
-        keys.add(public.decode())
-        if public == key.encode():
-            lines = part.splitlines(keepends=True)
-            end = len(lines)
-            while end and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith(b"#")):
-                end -= 1
-            parts[i] = b"".join(lines[end:])
-    conf = b"".join(parts)
-    if key in keys:       # run.sh follows this pair only as long as both keys are there
-        conf = re.sub(rb"(?m)^# Next = (?:\S+ )?" + re.escape(key.encode()) + rb" .*\n", b"", conf)
+    promoted = address = None
     if state:
         saved = json.loads(state)
         clients = saved["clients"]
         for cid, c in list(clients.items()):
             if c["publicKey"] == key:
                 if c.get("next"):
-                    c["privateKey"] = ""
-                    c.update(c.pop("next"))
+                    promoted, address = c["next"]["publicKey"], c["address"] + "/32"
+                    new = c.pop("next")
+                    c.update(publicKey=promoted, preSharedKey=new["preSharedKey"], privateKey="")
                 else:
                     del clients[cid]
             elif (c.get("next") or {}).get("publicKey") == key:
@@ -307,6 +293,41 @@ def without_peer(conf, state, key):
             else:
                 continue
             state = (json.dumps(saved, indent=2) + "\n").encode()
+    # A plain master runs with just wg0.conf. Its rotation instruction has the same address as the saved pair.
+    for line in conf.splitlines():
+        if line.startswith(b"# Next = "):
+            old, new, route = line[9:].decode().split()
+            if old == key:
+                if promoted and (promoted, address) != (new, route):
+                    raise KiwiError("The WireGuard keys or their addresses disagree. Check them first.")
+                promoted, address = new, route
+    parts = re.split(rb"(?im)(?=^[ \t]*\[[a-z]+\])", conf)
+    keys = set()
+    for i, part in enumerate(parts):
+        if not part.lstrip().lower().startswith(b"[peer]"):
+            continue
+        public, = re.findall(rb"(?im)^[ \t]*PublicKey[ \t]*=[ \t]*([A-Za-z0-9+/]{43}=)[ \t]*(?:#.*)?\r?$", part)
+        keys.add(public.decode())
+        if public.decode() == promoted:
+            # run.sh hands the address over only while both keys stand in the file. The next one now stands alone.
+            routes = re.findall(rb"(?im)^[ \t]*AllowedIPs[ \t]*=[ \t]*([^#\r\n]*)", part)
+            if routes and [x.strip() for x in routes] != [address.encode()]:
+                raise KiwiError("The VPN addresses of the two WireGuard keys disagree. Check them first.")
+            if not routes:
+                if ipaddress.ip_interface(address).network.prefixlen != 32:
+                    raise ValueError
+                parts[i] = re.sub(rb"(?im)^([ \t]*PublicKey[^\r\n]*)", lambda m: m[1] + b"\nAllowedIPs = " + address.encode(), part)
+        if public == key.encode():
+            lines = part.splitlines(keepends=True)
+            end = len(lines)
+            while end and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith(b"#")):
+                end -= 1
+            parts[i] = b"".join(lines[end:])
+    if key in keys and promoted and promoted not in keys:
+        raise KiwiError("The next WireGuard key is missing from the VPN server's config. Check it first.")
+    conf = b"".join(parts)
+    if key in keys:       # run.sh follows this pair only as long as both keys are there
+        conf = re.sub(rb"(?m)^# Next = (?:\S+ )?" + re.escape(key.encode()) + rb" .*\n", b"", conf)
     return conf, state, keys
 
 

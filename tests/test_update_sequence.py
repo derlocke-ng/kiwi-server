@@ -114,7 +114,31 @@ class CarefulApply(Sequence):
         self.assertEqual(rc, 1)
         self.assertIn("not back", err)
         self.disarm.assert_called_once()
+        self.close.assert_called_once()
         self.assertNotIn("role gate-b", self.net.events)
+
+    def test_error_opening_a_planned_restart_takes_back_its_minutes(self):
+        from kiwiserver import tangkeys
+        fleet = self.net.f
+        h = fleet.hosts["gate"]
+        h.cfg["unlock"] = {}
+        state = {}
+        with mock.patch.object(cli.unlock, "wanted", return_value=True), mock.patch.object(tangkeys, "acts", return_value="planned"), \
+                mock.patch.object(cli.unlock, "ring_servers", return_value={}), mock.patch.object(cli, "change_state", lambda f, change: change(state)), \
+                mock.patch.object(tangkeys, "let", side_effect=util.KiwiError("lost reply")), mock.patch.object(tangkeys, "shut", return_value={}) as shut:
+            self.assertFalse(cli.planned_open(fleet, {}, None, h))
+        self.assertNotIn(h.name, state["unlock_windows"])
+        shut.assert_called_once_with(fleet, {}, [h.name])
+
+    def test_guard_error_closes_both_temporary_unlocks(self):
+        self.plan()
+        self.guard.side_effect = util.KiwiError("lost contact")
+        rc, _, err = self.apply()
+        self.assertEqual(rc, 1)
+        self.assertIn("lost contact", err)
+        self.restart.assert_not_called()
+        self.close.assert_called_once()
+        self.disarm.assert_called_once()
 
     def test_unwell_after_restart_stops_next_master(self):
         self.plan()

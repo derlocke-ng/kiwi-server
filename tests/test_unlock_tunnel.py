@@ -1290,11 +1290,13 @@ class TestAllowOnce(Tunnel):
         f = self.carried()
         asked = []
         a, b = self.masters(asked, crumble=self.says(self.knock(), "was damson " + self.OLD, "knock stranger 192.0.2.1 1 2",
-                                                     "knock damson not-an-address 1 2", "rubbish"),
+                                                     "rubbish"),
                             crumble_b=self.says("knock damson %s %d %d" % (self.NEW, self.NOW - 1100, self.NOW - 1020), ago=1000))
         with a, b:
             got = bootrelay.ask_dials(f)
             text, _err = self.unlock(f, "--addresses")
+        broken = self.dials(f, self.says(self.knock(), "knock damson not-an-address 1 2"), self.says())
+        self.assertEqual(broken["silent"], ["crumble"])
         # (crumble-b's clock is 1000 s slow: its times are by this one)
         self.assertEqual(got["asks"], [{"machine": "damson", "address": self.NEW, "was": [self.OLD], "near": "range", "site": [], "here": False,
                                         "wait": None, "beside": [], "others": [], "more": 0, "copied": False, "changes": False, "let": [],

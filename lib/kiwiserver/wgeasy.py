@@ -35,12 +35,9 @@ class WgEasy:
             with self.opener.open(req, timeout=30) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as e:
-            detail = (e.read() or b"").decode(errors="replace").strip()
-            try:
-                detail = json.loads(detail).get("error") or detail
-            except ValueError:
-                pass
-            raise KiwiError("wg-easy %s %s: %s %s" % (method, path, e.code, detail[:200]))
+            # A refused login can echo the password in the answer.
+            e.close()
+            raise KiwiError("wg-easy %s %s: HTTP %s" % (method, path, e.code)) from None
         except urllib.error.URLError as e:
             raise KiwiError("wg-easy at %s is not reachable: %s" % (self.url, e.reason))
         if raw:

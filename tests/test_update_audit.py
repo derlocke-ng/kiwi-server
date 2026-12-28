@@ -50,8 +50,30 @@ class Health(unittest.TestCase):
 
     def test_empty_boot_id_is_not_a_new_boot(self):
         with self.assertRaisesRegex(util.KiwiError, "not back"):
-            careful.restart_and_wait(reboot.host("lime"), lambda: "lime", "old",
+            careful.restart_and_wait(reboot.host("lime"), lambda: "lime", "ab2b8a61-69a6-44d8-9d82-f7d8d719a0c1",
                                      run=lambda *_: b"\n", wait=0, sleep=lambda _: None)
+
+    def test_incomplete_restart_check_keeps_the_machine_up(self):
+        host = reboot.host("lime", ip="192.0.2.1")
+        for reply in (b"", b"nonsense asked", b"asked asked"):
+            with self.subTest(reply=reply):
+                self.assertTrue(careful.kept_from_restart(host, "lime", run=lambda *_: reply))
+        for reply in (b"needs", b"fine junk", b"unknown", b""):
+            with self.subTest(reply=reply), self.assertRaises(util.KiwiError):
+                careful.needs_restart(host, "lime", run=lambda *_: reply)
+        run = mock.Mock(return_value=b"unchanged")
+        with self.assertRaises(util.KiwiError):
+            careful.restart_and_wait(host, lambda: "lime", "", run=run, wait=0, sleep=lambda _: None)
+        run.assert_not_called()
+        with self.assertRaisesRegex(util.KiwiError, "not back"):
+            careful.restart_and_wait(host, lambda: "lime", "ab2b8a61-69a6-44d8-9d82-f7d8d719a0c1", run=run, wait=0, sleep=lambda _: None)
+
+    def test_only_complete_health_records_can_clear_a_master(self):
+        host = reboot.host("gate", "master")
+        for reply in (b"not bad", b"bad", b"bad\nstarted new\nshook ?\n", b"bad\nbad dns:down\nstarted new\nshook 0"):
+            with self.subTest(reply=reply):
+                self.assertTrue(careful.master_back(host, "gate", ("", []), wait=0, run=lambda *_: reply))
+        self.assertTrue(careful.answers(host, "gate", [], wait=0, run=lambda *_: b"bad\nbad vault:down\n"))
 
     def test_ram_master_goes_after_waited_machines(self):
         machines = reboot.Machines(reboot.host("gate", "master", "coreos-ram"), reboot.host("other", "master"))

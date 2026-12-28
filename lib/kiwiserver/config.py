@@ -809,6 +809,11 @@ class Host:
         return ["%s: %s" % (self.name, e) for e in errs]
 
 
+def vpn_lock(path):
+    """Adding a machine or a device and removing an unknown VPN peer must see each other's changes, even from two terminals."""
+    return util.dir_lock(os.path.dirname(os.path.realpath(path)), ".vpn.lock")
+
+
 def vpn_conf(host):
     """Where a machine's WireGuard config lies, as its file says it (the mesh app's or the VPN client's), else where its
     master puts it: secrets/<hostname>.conf."""

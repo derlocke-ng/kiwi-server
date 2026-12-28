@@ -1,4 +1,5 @@
 """Disk unlock reports, from synthetic boot evidence to the shared page and app rows."""
+import json
 import subprocess
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from test_kiwiserver import Base
+from test_app_changes import window_part
 import test_bootopen
 import test_unlock_set
 from kiwiserver import bootopen, bootrelay, control, luks, remote, selfunlock, ui, unlock, util
@@ -194,11 +196,42 @@ class TestUnlockDetails(unittest.TestCase):
     def test_an_unreadable_answer_is_not_an_all_clear(self):
         """A lookup that ends well with half an answer said "Nothing to accept" and "Nothing to allow", with an OK icon."""
         me = SimpleNamespace(locked=lambda: False, kiwi=["kiwi-server"], fleet_path="/n/fleet.yaml", fleet_dir="/", _env=dict)
-        for look, broken in ((control.Control.boot_key, "{"), (control.Control.new_addresses, "{"), (control.Control.boot_key, "warning: x")):
-            with mock.patch.object(control.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=broken, stderr="")):
-                self.assertIn("could not be read", look(me, "lime")["error"])
-        with mock.patch.object(control.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
+        for look in (control.Control.boot_key, control.Control.new_addresses):
+            for broken in ("{", "", "null", "[]", '{"other":1}', '{"asks":[{}],"allowed":[],"silent":[]}', '{"fingerprint":"x"}'):
+                with self.subTest(look=look, broken=broken), mock.patch.object(control.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, broken, "")):
+                    self.assertIn("could not be read", look(me, "lime")["error"])
+        with mock.patch.object(control.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "{}", "")):
             self.assertEqual(control.Control.boot_key(me, "lime"), {})
+            self.assertIn("error", control.Control.new_addresses(me, "lime"))
+
+    def test_window_reports_bad_replies_and_silent_masters(self):
+        w = SimpleNamespace(cli="kiwi-server", doc=SimpleNamespace(path="fleet.yaml"), toast=mock.Mock())
+        ns = dict(json=json, uimod=ui, GLib=SimpleNamespace(idle_add=lambda fn, *args: fn(*args)),
+                  threading=SimpleNamespace(Thread=lambda target, daemon: SimpleNamespace(start=target)))
+        for method in ("boot_key_ask", "new_address_ask"):
+            ask = window_part(method, ns)
+            for reply in ("", "null", "[]", '{"other":1}', '{"asks":[null],"allowed":[],"silent":[]}'):
+                with self.subTest(method=method, reply=reply):
+                    ns["run_cli"] = lambda *a, **k: (0, reply, "")
+                    ask(w, "fig")
+                    self.assertIn("could not", w.toast.call_args.args[0])
+        ns["run_cli"] = lambda *a, **k: (0, '{"asks":[],"allowed":[],"silent":["lime"]}', "")
+        ask(w, "fig")
+        self.assertIn("lime", w.toast.call_args.args[0])
+
+    def test_failed_second_scan_does_not_clear_an_unknown_boot_key(self):
+        with mock.patch.object(unlock, "boot_key_unknown", return_value="192.0.2.1"), mock.patch.object(unlock, "ssh_port", return_value=22):
+            for rc, out in ((1, b""), (0, b""), (0, b"host ssh-ed25519 broken")):
+                with self.subTest(rc=rc, out=out), self.assertRaises(util.KiwiError):
+                    unlock.boot_key_seen(SimpleNamespace(name="fig"), runner=lambda *a, **k: subprocess.CompletedProcess([], rc, out))
+
+    def test_a_broken_gate_record_makes_just_that_master_silent(self):
+        masters = [SimpleNamespace(name=n) for n in ("plum", "lime")]
+        with mock.patch.object(bootrelay, "carriers", return_value=masters), mock.patch.object(bootrelay, "_masters", return_value=[]), \
+                mock.patch.object(bootrelay, "participants", return_value={}):
+            for line in ("knock fig", "open fig 192.0.2.1,oops", "seen fig bad 1", "more fig 4"):
+                got = bootrelay.dials(None, {"plum": ("now 500\n" + line, 500), "lime": ("now 500", 500)}, now=500)
+                self.assertEqual(got["silent"], ["plum"], line)
 
     def test_readable_tang_keys_take_priority_over_provider_notice(self):
         server = dict(ring="home", on=True, unlocks=["fig"], plain=True, rented=True)

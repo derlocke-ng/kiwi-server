@@ -654,10 +654,11 @@ runtime() {
         self.assertEqual(facts.parse(text)["vpn_peers"], [{"key": a, "address": "", "handshake": 0},
                                                         {"key": b, "address": "10.10.0.4", "handshake": now}])
         for bad in (report(1), text.replace(a, b, 1), text.replace(a, "oops"), text.replace("/32", "/99"), text.replace(str(now), "bad")):
-            self.assertFalse(facts.parse(bad).get("vpn_peers"), bad)
+            self.assertIn("VPN peer check failed", facts.parse(bad)["vpn_error"], bad)
+        self.assertEqual(facts.parse("peers=0 0\n")["vpn_peers"], [])
 
     def test_running_keys_of_every_owner_and_both_rotations_are_known(self):
-        _, path = self.two(more=lambda t: t + "clients:\n  desk1: {}\n")
+        _, path = self.two(more=lambda t: t.replace("wireguard_private_key: k,", "wireguard_private_key: " + wg_key(23) + ",") + "clients:\n  desk1: {}\n")
         f = config.Fleet.load(path)
         write(f.resolve_path("federation.yaml"), yaml.safe_dump({
             "pear": {"endpoint": "vpn.pear.example", "public_key": wg_key(3), "mesh": "10.30.0.0/16", "exit": True}}))
@@ -683,7 +684,7 @@ runtime() {
         self.assertEqual(masters.unknown_running(f, second.name, said[:-2]), [])
 
     def test_no_running_peer_is_called_unknown_with_an_incomplete_list(self):
-        _, path = self.two()
+        _, path = self.two(more=lambda t: t.replace("wireguard_private_key: k,", "wireguard_private_key: " + wg_key(23) + ","))
         f = config.Fleet.load(path)
         said = [{"key": wg_key(9), "address": "", "handshake": 0}]
         def unknown():
@@ -695,15 +696,17 @@ runtime() {
             p = f.resolve_path(file)
             had = util.read_text(p) if os.path.isfile(p) else None
             write(p, bad)
-            self.assertEqual(unknown(), [], file)
+            with self.subTest(file=file), self.assertRaisesRegex(KiwiError, "VPN peer check failed"):
+                unknown()
             if had is not None:
                 write(p, had)
             else:
                 os.remove(p)
-        with mock.patch.object(os, "listdir", side_effect=PermissionError()):
-            self.assertEqual(unknown(), [])
+        with mock.patch.object(os, "listdir", side_effect=PermissionError()), self.assertRaisesRegex(KiwiError, "VPN peer check failed"):
+            unknown()
         os.remove(wgplain.state_path(f, "crumble-b"))
-        self.assertEqual(unknown(), [])
+        with self.assertRaisesRegex(KiwiError, "crumble-b"):
+            unknown()
 
     def test_validate_names_a_removed_machine_only_on_the_master_that_kept_it(self):
         _before, path = self.two()

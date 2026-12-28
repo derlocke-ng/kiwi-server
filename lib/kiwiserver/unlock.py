@@ -2733,13 +2733,18 @@ def boot_key_seen(host, runner=subprocess.run):
     if not at:
         return None
     port = ssh_port(host)
-    r = runner(["ssh-keyscan", "-T", "4", "-t", "ed25519", "-p", str(port), at], capture_output=True)
-    for ln in (r.stdout or b"").decode(errors="replace").splitlines():
-        f = ln.split()
-        if len(f) >= 3 and f[1] == "ssh-ed25519":
-            key = "%s %s" % (f[1], f[2])
-            return {"address": at, "port": port, "key": key, "fingerprint": ssh_fingerprint(key)}
-    return None
+    try:
+        r = runner(["ssh-keyscan", "-T", "4", "-t", "ed25519", "-p", str(port), at], capture_output=True)
+        for ln in (r.stdout or b"").decode(errors="replace").splitlines():
+            f = ln.split()
+            if not r.returncode and len(f) >= 3 and f[1] == "ssh-ed25519":
+                blob = base64.b64decode(f[2], validate=True)
+                if len(blob) == 51 and blob.startswith(b"\0\0\0\x0bssh-ed25519\0\0\0 "):
+                    key = "%s %s" % (f[1], f[2])
+                    return {"address": at, "port": port, "key": key, "fingerprint": ssh_fingerprint(key)}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    raise KiwiError("%s showed an unknown Boot SSH key but it could not be read. Try again." % host.name)
 
 
 def accept_boot_key(host, fingerprint, runner=subprocess.run):

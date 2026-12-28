@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
@@ -25,7 +26,7 @@ class TestRunning(Base):
     def setUp(self):
         super().setUp()
         self.path = os.path.join(self.tmp, "fleet.yaml")
-        write(self.path, (FLEET % "").replace("node: {preset: minimal, vpn-client: {wireguard_config: secrets/wg.conf}, vpn_ip: 10.10.0.9}",
+        write(self.path, (FLEET % "").replace("wireguard_private_key: k,", "wireguard_private_key: " + wg_key(20) + ",").replace("node: {preset: minimal, vpn-client: {wireguard_config: secrets/wg.conf}, vpn_ip: 10.10.0.9}",
                                               "node: {preset: minimal}"))
         self.f = config.Fleet.load(self.path)
         self.master = self.f.hosts["crumble"]
@@ -84,7 +85,7 @@ class TestRunning(Base):
             write(path, json.dumps(status))
             self.assertIn(A[:8], self.cli("validate", "crumble"))
             write(path, json.dumps(status).replace('"handshake"', '"missing"'))
-            self.assertNotIn(A[:8], self.cli("validate", "crumble"))
+            self.assertIn("VPN peer check failed", self.cli("validate", "crumble"))
             os.remove(path)
             with mock.patch.object(controlsync, "remote_of", return_value={"controller": "pixel"}), mock.patch.object(controlsync, "status_api", return_value=status):
                 self.assertIn(A[:8], self.cli("validate", "crumble"))
@@ -97,7 +98,7 @@ class TestRunning(Base):
         self.conf, self.state = [os.path.join(d, "wg0." + ext) for ext in ("conf", "json")]
         self.live = os.path.join(self.tmp, "live")
         write(self.live, A + "\n" + B + "\n")
-        write(self.conf, "[Interface]\nPrivateKey = private\n# by hand\n[Peer]\nPublicKey=" + A + "\nAllowedIPs=10.10.0.5/32\n"
+        write(self.conf, "[Interface]\nPrivateKey = " + self.peers.state["server"]["privateKey"] + "\n# by hand\n[Peer]\nPublicKey=" + A + "\nAllowedIPs=10.10.0.5/32\n"
                          "# keep this\n[Peer]\nPublicKey = " + B + "\nAllowedIPs = 10.10.0.6/32\n")
         self.peers.state["clients"] = {"one": {"name": "gone", "publicKey": A, "address": "10.10.0.5"},
                                        "two": {"name": "gone", "publicKey": B, "address": "10.10.0.6"}}
@@ -186,6 +187,8 @@ esac
 
     def test_wg_easy_must_still_have_that_key_under_that_id(self):
         self.server()
+        # The names in wg-easy's wg0.conf, as in its saveConfig (test_kiwiserver).
+        write(self.conf, util.read_text(self.conf).replace("# by hand", "# Client: gone (one)").replace("# keep this", "# Client: gone (two)"))
         self.enterContext(mock.patch.object(cli.remote, "Tunnel"))
         api = self.enterContext(mock.patch.object(cli.wgeasy, "WgEasy")).return_value.login.return_value
         api.clients.return_value = [{"id": "one", "publicKey": wg_key(14)}, {"id": "two", "publicKey": B}]
@@ -219,7 +222,8 @@ esac
             return masters.unknown_running(self.f, "crumble", said)
         path = self.f.resolve_path("secrets/elsewhere.conf")
         self.f.hosts["papaya"].role_settings_raw["mesh"] = {"config_b": "secrets/elsewhere.conf"}
-        self.assertEqual(unknown(), [])
+        with self.assertRaisesRegex(util.KiwiError, "elsewhere.conf"):
+            unknown()
         write(path, "[Interface]\n# PublicKey = %s\nPrivateKey =\n" % A)
         self.assertEqual(unknown(), said[1:])
         self.master.role_settings_raw["vpn-client"]["wireguard_config"] = "secrets/exit.conf"
@@ -231,7 +235,8 @@ esac
         self.assertEqual(unknown(), [])
         del self.master.role_settings_raw["vpn-server"]["server_config"]
         write(path, "broken")
-        self.assertEqual(unknown(), [])
+        with self.assertRaisesRegex(util.KiwiError, "elsewhere.conf"):
+            unknown()
 
     def test_a_stale_pair_loses_only_the_selected_key(self):
         self.server()
@@ -243,33 +248,331 @@ esac
             text, saved, _keys = wgplain.without_peer(conf, state, gone)
             self.assertNotIn(gone.encode(), text)
             self.assertIn(stays.encode(), text)
+            self.assertIn(b"AllowedIPs = 10.10.0.5/32", text.split(stays.encode(), 1)[1].split(b"[Peer]", 1)[0])
             clients = json.loads(saved)["clients"]
             self.assertEqual(clients["one"]["publicKey"], stays)
             self.assertNotIn("next", clients["one"])
             self.assertEqual(clients["two"]["publicKey"], B)
+            # Plain WireGuard has only wg0.conf on the master.
+            self.assertEqual(wgplain.without_peer(conf, b"", gone)[0], text)
 
     def test_rechecks_ownership_and_the_running_interface_before_any_change(self):
         run = self.server()
         self.assertFalse(front.reads("masters", ["crumble"], {"remove_peer", "yes"}))
-        def refused(key, host="crumble", yes=True):
-            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        def refused(key, reason, host="crumble", yes=True):
+            with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
                 try:
                     rc = cli.main(["masters", self.path, host, "--remove-peer", key] + (["--yes"] if yes else []))
                 except SystemExit as e:
                     rc = e.code
             self.assertTrue(rc)
-        refused(A, yes=False)
-        refused(A[:8])
-        refused(A, "papaya")
-        refused(A, "crumble-b")
+            self.assertIn(reason, err.getvalue())
+        refused(A, "Confirm", yes=False)
+        refused(A[:8], "Confirm")
+        refused(A, "master in use", "papaya")
+        refused(A, "master in use", "crumble-b")
         run.assert_not_called()
         write(self.live, B + "\n")              # an old page
-        refused(A)
+        refused(A, "no longer")
         write(self.live, A + "\n" + B + "\n")
         write(self.f.resolve_path("secrets/devices/found.pub"), A)
-        refused(A)
+        refused(A, "belongs")
         write(self.f.resolve_path("secrets/devices/found.pub"), "bad")
-        refused(A)
+        refused(A, "found.pub")
         self.assertEqual(util.read_text(self.live), A + "\n" + B + "\n")
         for path in (self.conf, self.peers.path, self.state):
             self.assertIn(A, util.read_text(path))
+        os.remove(self.f.resolve_path("secrets/devices/found.pub"))
+        self.remove(A)
+        self.assertEqual(util.read_text(self.live), B + "\n")
+
+    def test_inline_and_kept_keys_of_a_machine_keep_its_peer(self):
+        self.server()
+        private = wg_key(17)
+        public = cli.wgeasy.public_key(private)
+        text = util.read_text(self.path).replace("node: {preset: minimal}", "node: {modules: [vpn-client], vpn_ip: 10.10.0.9, "
+                 "vpn-client: {wireguard_private_key: %s, wireguard_addresses: 10.10.0.9/32, wireguard_public_key: %s, "
+                 "wireguard_endpoint_ip: 192.0.2.1, vpn_endpoint_port: 51820}}" % (private, B))
+        write(self.live, public + "\n" + B + "\n")
+        for path in (self.conf, self.state, self.peers.path, wgplain.conf_path(self.f, self.master.name)):
+            write(path, util.read_text(path).replace(A, public))
+        for kept in (False, True):
+            write(self.path, text.replace(private, '""') if kept else text)
+            if kept:
+                write(self.f.resolve_path("secrets/pins.json"), json.dumps({"papaya.kiwi/vpn-client/wireguard_private_key": private}))
+            f = config.Fleet.load(self.path)
+            h = f.hosts["papaya"]
+            cli.rolesmod.resolve_settings(self.roles["node"], h, self.ms)
+            self.assertEqual(h.module_settings["vpn-client"]["wireguard_private_key"], private)
+            with self.subTest(kept=kept), self.assertRaisesRegex(util.KiwiError, "belongs"):
+                self.remove(public)
+            self.assertIn(public, util.read_text(self.live))
+            self.assertEqual(masters.unknown_running(f, "crumble", [{"key": B}]), [])
+
+    def test_a_client_key_from_the_preset_is_checked_again(self):
+        self.server()
+        private = wg_key(25)
+        public = cli.wgeasy.public_key(private)
+        self.roles["node"].presets["minimal"]["module_defaults"]["vpn-client"] = {"wireguard_private_key": private}
+        write(self.path, util.read_text(self.path).replace("node: {preset: minimal}", "node: {preset: minimal, modules: [vpn-client]}"))
+        write(self.live, util.read_text(self.live) + public + "\n")
+        with mock.patch.object(cli.rolesmod, "discover", return_value=self.roles), self.assertRaisesRegex(util.KiwiError, "belongs"):
+            self.remove(public)
+        self.assertIn(public, util.read_text(self.live))
+
+    def test_declared_peers_and_damaged_sections(self):
+        self.server()
+        write(self.path, util.read_text(self.path).replace("wg_password: w", "wg_password: w, server_config: secrets/declared.conf"))
+        for section in ("[Peer] # desk", "[peer]", "[Peer", "[Other]", "", "[Peer]\nPrivateKey ="):
+            write(self.f.resolve_path("secrets/declared.conf"), "[Interface]\nPrivateKey=%s\n%s\npublickey = %s # desk\n" % (wg_key(2), section, A))
+            with self.subTest(section=section), self.assertRaisesRegex(util.KiwiError, "belongs" if section in ("[Peer] # desk", "[peer]") else "declared.conf"):
+                self.remove(A)
+            self.assertIn(A, util.read_text(self.live))
+
+    def test_each_device_key_must_agree(self):
+        self.server()
+        path = self.f.resolve_path("secrets/devices/desk")
+        private = wg_key(22)
+        public = cli.wgeasy.public_key(private)
+        write(path + ".pub", public)
+        write(path + ".conf", "[Interface]\nPrivateKey =\n")
+        said = [{"key": public}, {"key": B}]
+        self.assertEqual(masters.unknown_running(self.f, "crumble", said), said[1:])
+        for comment, side in (("", A), ("# PublicKey = %s" % A, public), ("# PublicKey = bad", public)):
+            write(path + ".pub", side)
+            write(path + ".conf", "[Interface]\n%s\nPrivateKey = %s\n" % (comment, private))
+            with self.subTest(comment=comment), self.assertRaisesRegex(util.KiwiError, "desk"):
+                self.remove(B)
+            self.assertIn(B, util.read_text(self.live))
+        write(path + ".conf", "[Interface]\n# PublicKey = %s\nPrivateKey = %s\n" % (public, private))
+        self.remove(B)
+
+    def test_master_knows_a_machine_or_join_only_there_and_its_next_key(self):
+        self.server()
+        state = json.loads(util.read_text(self.state))
+        write(self.peers.path, json.dumps(dict(state, clients={})))
+        for owner in ("papaya.kiwi", "join-papaya", "phone-join"):
+            state["clients"] = {"other": {"name": owner, "publicKey": A, "next": {"publicKey": B}}}
+            write(self.state, json.dumps(state))
+            for key in (A, B):
+                with self.subTest(owner=owner, key=key), self.assertRaisesRegex(util.KiwiError, "belongs"):
+                    self.remove(key)
+                self.assertIn(key, util.read_text(self.live))
+
+    def test_contradictory_master_record_blocks_even_another_key(self):
+        self.server()
+        state = json.loads(util.read_text(self.state))
+        state["clients"]["two"]["publicKey"] = wg_key(24)
+        write(self.state, json.dumps(state))
+        with self.assertRaisesRegex(util.KiwiError, "disagree"):
+            self.remove(A)
+        self.assertIn(A, util.read_text(self.live))
+
+    def test_plain_master_with_just_its_wireguard_file(self):
+        self.server()
+        os.remove(self.state)
+        state = json.loads(util.read_text(self.peers.path))
+        state["clients"]["one"]["name"] = "papaya.kiwi"
+        write(self.conf, wgplain.server_conf(state, "crumble"))
+        with self.assertRaisesRegex(util.KiwiError, "belongs|disagree"):
+            self.remove(A)
+        self.assertIn(A, util.read_text(self.live))
+        write(self.conf, wgplain.server_conf(self.peers.state, "crumble"))
+        self.remove(B)
+        self.assertEqual(util.read_text(self.live), A + "\n")
+
+    def test_phones_waiting_keys_and_rotation_files(self):
+        said = [{"key": A}, {"key": B}]
+        for path, text in (("secrets/controllers.json", json.dumps({"controllers": {"kiwi": {"device": {"name": "phone", "key": A}}}})),
+                           ("control/kiwi-phones.json", json.dumps({"phone": {"key": A}})),
+                           (".kiwi-state.json", json.dumps({"vpn_off": {"crumble": {"desk": A}}})),
+                           ("secrets/wg-easy/crumble.next.key", wg_key(31))):
+            write(self.f.resolve_path(path), text)
+            with self.subTest(path=path):
+                key = cli.wgeasy.public_key(text) if path.endswith(".key") else A
+                self.assertEqual(masters.unknown_running(self.f, "crumble", [{"key": key}, said[1]]), said[1:])
+            os.remove(self.f.resolve_path(path))
+
+    def test_a_phone_record_and_its_file_must_agree(self):
+        write(self.f.resolve_path("secrets/devices/phone.pub"), A)
+        write(self.f.resolve_path("control/kiwi-phones.json"), json.dumps({"phone": {"key": B}}))
+        with self.assertRaisesRegex(util.KiwiError, "disagree"):
+            masters.unknown_running(self.f, "crumble", [{"key": wg_key(19)}])
+
+    def test_wg_easy_must_agree_before_deleting_anything(self):
+        self.server()
+        self.enterContext(mock.patch.object(cli.remote, "Tunnel"))
+        api = self.enterContext(mock.patch.object(cli.wgeasy, "WgEasy")).return_value.login.return_value
+        api.clients.return_value = [{"id": "one", "publicKey": A}, {"id": "two", "publicKey": wg_key(11)}]
+        with mock.patch.object(cli.backupmod, "give_back", side_effect=util.KiwiError("too late")), self.assertRaisesRegex(util.KiwiError, "first"):
+            self.remove(A, True)
+        api.delete.assert_not_called()
+        self.assertIn(B, util.read_text(self.live))
+
+    def test_wg_easy_must_not_switch_another_client_off(self):
+        self.server()
+        self.enterContext(mock.patch.object(cli.remote, "Tunnel"))
+        api = self.enterContext(mock.patch.object(cli.wgeasy, "WgEasy")).return_value.login.return_value
+        api.clients.return_value = [{"id": "one", "publicKey": A}, {"id": "two", "publicKey": B, "enabled": False}]
+        with self.assertRaisesRegex(util.KiwiError, "disagree"):
+            self.remove(A, True)
+        api.delete.assert_not_called()
+
+    def test_the_name_in_wg_easy_cannot_contradict_its_file(self):
+        self.server()
+        self.enterContext(mock.patch.object(cli.remote, "Tunnel"))
+        api = self.enterContext(mock.patch.object(cli.wgeasy, "WgEasy")).return_value.login.return_value
+        api.clients.return_value = [{"id": "one", "publicKey": A, "name": "papaya.kiwi"}, {"id": "two", "publicKey": B}]
+        with self.assertRaisesRegex(util.KiwiError, "disagree"):
+            self.remove(A, True)
+        api.delete.assert_not_called()
+
+    def test_wg_easy_is_asked_even_with_no_matching_record_on_disk(self):
+        self.server()
+        state = json.loads(util.read_text(self.state))
+        del state["clients"]["one"]
+        write(self.state, json.dumps(state))
+        self.enterContext(mock.patch.object(cli.remote, "Tunnel"))
+        api = self.enterContext(mock.patch.object(cli.wgeasy, "WgEasy")).return_value.login.return_value
+        api.clients.return_value = [{"id": "one", "publicKey": A}, {"id": "two", "publicKey": B}]
+        with self.assertRaisesRegex(util.KiwiError, "wg-easy"):
+            self.remove(A, True)
+        api.clients.assert_called_once()
+        api.delete.assert_not_called()
+        self.assertIn(A, util.read_text(self.live))
+
+    def test_add_and_enrol_wait_until_removal_is_done(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.server()
+        self.master.modules = ["vpn-server"]
+        def add():
+            cli.setupmod.add_host(self.path, "new", "node")
+        def enrol():
+            cli.enroll_one(SimpleNamespace(fleet=self.path, name="desk", remove=False, group=None, existing=False, master=None, api=None,
+                                           address=None, ssh=None, mtu=None, split=False, qr=False))
+        page = mock.Mock(fleet_path=self.path, _own_lock=contextlib.nullcontext(), lock=contextlib.nullcontext())
+        page.own_device.return_value = {"name": "phone", "group": "devices"}
+        page.devices.return_value = []
+        page.add_device.return_value = ""
+        def phone():
+            control.Control.add_own_device(page, "person", "phone", "", False, A, True)
+        with ThreadPoolExecutor(3) as pool, mock.patch.object(wgplain, "push_all", return_value=[]):
+            before = wgplain.remove_on
+            pending = []
+            def during(*args):
+                pending.extend(pool.submit(fn) for fn in (add, enrol, phone))
+                for future in pending:
+                    with self.assertRaises(TimeoutError):
+                        future.result(timeout=.2)
+                before(*args)
+            with mock.patch.object(wgplain, "remove_on", during):
+                cli.remove_peer(self.master, A)
+            for future in pending:
+                future.result(timeout=10)
+        page._own_put.assert_called_once_with("phone", key=A)
+        self.assertIn("new", config.Fleet.load(self.path).hosts)
+        self.assertTrue(os.path.isfile(self.f.resolve_path("secrets/devices/desk.conf")))
+
+    def test_failed_remote_write_is_not_a_success_in_activity(self):
+        self.server()
+        self.master.modules = ["vpn-server"]
+        with mock.patch.object(wgplain, "remove_on", side_effect=util.KiwiError("changed")), self.assertRaisesRegex(util.KiwiError, "changed"):
+            cli.remove_peer(self.master, A, audit=True)
+        path = os.path.join(self.tmp, "control", "audit.jsonl")
+        if os.path.exists(path):
+            self.assertNotIn("peer-remove", [json.loads(line)["what"] for line in util.read_text(path).splitlines()])
+
+    def test_rejected_login_reports_only_operation_and_status(self):
+        import urllib.error
+        api = cli.wgeasy.WgEasy("http://localhost", "very-private")
+        for body in (b'{"error":"very-private"}', b'["very-private"]', b"very-private"):
+            error = urllib.error.HTTPError(api.url, 403, "refused", {}, io.BytesIO(body))
+            with mock.patch.object(api.opener, "open", side_effect=error), self.assertRaises(util.KiwiError) as caught:
+                api.login()
+            self.assertIn("403", str(caught.exception))
+            self.assertIn("session", str(caught.exception))
+            self.assertNotIn("very-private", str(caught.exception))
+
+    def test_window_logs_only_the_start_but_sends_the_full_key(self):
+        import shlex
+        from test_app_changes import window_part
+        process = mock.Mock(stdout=[], wait=lambda: 0)
+        popen = mock.Mock(return_value=process)
+        ns = dict(shlex=shlex, cli_env=dict, agent_ask=mock.Mock(), split_names=mock.Mock(),
+                  GLib=SimpleNamespace(timeout_add_seconds=mock.Mock(), idle_add=lambda fn, *args: fn(*args)),
+                  threading=SimpleNamespace(Thread=lambda target, daemon: SimpleNamespace(start=target)), subprocess=subprocess)
+        w = mock.Mock(busy=False, cli="kiwi-server", via_control_node=mock.Mock(return_value=None))
+        with mock.patch.object(subprocess, "Popen", popen):
+            window_part("spawn", ns)(w, ["masters", self.path, "crumble", "--remove-peer", A, "--yes"], "Removing")
+        self.assertIn(A, popen.call_args.args[0])
+        logged = w.append_log.call_args.args[0]
+        self.assertIn(A[:8], logged)
+        self.assertNotIn(A, logged)
+
+    def test_bad_report_or_owner_is_a_warning_in_both_views_and_validation(self):
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=os.path.dirname(self.report)):
+            for bad in (REPORT.split("vpn_ips=")[0], REPORT.replace("/32", "/99"), REPORT):
+                write(self.report, bad)
+                if bad == REPORT:
+                    write(self.f.resolve_path("secrets/devices/lost.pub"), "bad")
+                with self.subTest(bad=bad):
+                    got = json.loads(self.cli("status", "crumble", "--reports", os.path.dirname(self.report), "--porcelain"))["hosts"][0]
+                    self.assertNotIn("unknown_peers", got["facts"])
+                    self.assertIn("VPN peer check failed", got["facts"]["vpn_error"])
+                    self.assertIn("VPN peer check failed", self.cli("validate", "crumble"))
+                    view = ui.machine_overview(ui.machine("crumble", {"role": "master"}, got))
+                    for side in ("page", "app"):
+                        self.assertIn("VPN peer check failed", json.dumps(ui.for_side(view, side)))
+
+    def test_unreadable_report_or_saved_list_also_warns_without_a_live_list(self):
+        with mock.patch.dict(os.environ, XDG_RUNTIME_DIR=self.tmp, KIWI_AGENT_REPORTS=""):
+            where = os.path.join(control.runtime_dir(self.path), "reports", "crumble.txt")
+            os.makedirs(where)
+            self.assertIn("crumble: VPN peer check failed", self.cli("validate", "crumble"))
+            os.rmdir(where)
+            write(self.peers.path, "{")
+            self.assertIn("crumble: VPN peer check failed", self.cli("validate", "crumble"))
+
+    def test_bad_cache_keeps_the_other_master_and_uses_its_own_time(self):
+        masters.in_use(self.f, "crumble-b")
+        f = config.Fleet.load(self.path)
+        wgplain.Peers(f, f.hosts["crumble-b"]).save()
+        one, two = facts.parse(REPORT)["vpn_peers"]
+        st = {"time": time.time(), "hosts": [{"host": n, "ok": True, "facts": {"unknown_peers": [p]}}
+                                            for n, p in (("crumble", one), ("crumble-b", dict(two, handshake=None)))]}
+        with mock.patch.object(controlsync, "remote_of", return_value=True), mock.patch.object(controlsync, "status_api", return_value=st):
+            before = self.cli("validate")
+            st["hosts"][1]["facts"]["unknown_peers"] = [two]
+            st["hosts"][0]["seen"] = 1
+            after = self.cli("validate")
+        self.assertIn("crumble: Unknown VPN peer", before)
+        self.assertIn("crumble-b: VPN peer check failed", before)
+        self.assertIn("crumble-b: Unknown VPN peer", after)
+        self.assertNotIn("crumble: Unknown VPN peer", after)
+
+    def test_validation_reports_a_master_that_did_not_answer(self):
+        st = {"time": time.time(), "hosts": [{"host": "crumble", "ok": False, "facts": {}}]}
+        with mock.patch.object(controlsync, "remote_of", return_value=True), mock.patch.object(controlsync, "status_api", return_value=st):
+            self.assertIn("crumble: VPN peer check failed", self.cli("validate", "crumble"))
+            st["hosts"][0].update(ok=True, facts={"peers": {"total": 2, "recent": 1}})
+            self.assertIn("crumble: VPN peer check failed", self.cli("validate", "crumble"))
+
+    def test_a_failed_cached_check_never_offers_remove(self):
+        good = {"unknown_peers": facts.parse(REPORT)["vpn_peers"]}
+        page = SimpleNamespace(run=self.tmp, opened=dict)
+        for bad in (dict(good, vpn_error=facts.VPN_FAILED), {"unknown_peers": [{}]}):
+            write(os.path.join(self.tmp, "status.json"), json.dumps({"hosts": [{"host": n, "state": "ok", "facts": f}
+                                                                            for n, f in (("lime", bad), ("pear", good))]}))
+            lime, pear = control.Control.status(page)["hosts"]
+            self.assertNotIn("unknown_peers", lime["facts"])
+            self.assertEqual(lime["state"], "warn")
+            self.assertIn("VPN peer check failed", str(lime["problems"]))
+            self.assertEqual(pear["facts"], good)
+
+    def test_joined_status_checks_each_machines_time(self):
+        args = SimpleNamespace(hosts=[], ssh=False, porcelain=True)
+        st = {"time": time.time(), "hosts": [{"host": n} for n in self.f.names()]}
+        with mock.patch.object(controlsync, "remote_of", return_value=True), mock.patch.object(controlsync, "status_api", return_value=st):
+            self.assertIsNotNone(cli.status_from_control(self.f, args))
+            st["hosts"][0]["seen"] = 1
+            self.assertIsNone(cli.status_from_control(self.f, args))

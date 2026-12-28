@@ -304,6 +304,8 @@ class RoutesTest(WebBase):
                             self.assertEqual(started, [], "%s %s as %s" % (action, at, role))
 
     def test_only_an_admin_can_confirm_one_unknown_vpn_peer_and_the_job_records_who(self):
+        self.assertIn("peer-remove", controlmod.ACTIONS)
+        self.assertEqual(may.job_needs("peer-remove", ""), "settings")
         key = "abcdefgh" + "A" * 34 + "E="
         self.info["hosts"][0]["role"] = "master"
         peer = {"key": key, "address": "10.10.3.4", "handshake": 0}
@@ -319,7 +321,10 @@ class RoutesTest(WebBase):
                     self.assertTrue("10.10.3.4" in html, role)
                     self.assertEqual('value="peer-remove"' in html, role == "admin")
                     got = self.call("GET", "/api/status")[1]["hosts"][0]["facts"]["unknown_peers"][0]
-                    self.assertEqual(got.get("remove", True), role == "admin")
+                    seen = self.call("GET", "/api/machines/" + self.machine)[1]["status"]["facts"]["unknown_peers"][0]
+                    for item in (got, seen):
+                        self.assertEqual(item.get("remove", True), role == "admin")
+                        self.assertEqual(item["key"], key if role == "admin" else key[:8])
             with self.as_role("admin"):
                 self.assertTrue("Remove VPN peer abcdefgh from papaya?" in html)
                 self.assertTrue('name="at" value="%s"' % key in html)

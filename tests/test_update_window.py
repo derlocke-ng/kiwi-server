@@ -11,7 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 
-from kiwiserver import ui
+from kiwiserver import control, ui
 
 
 def window_methods():
@@ -107,7 +107,13 @@ class UpdateWindow(unittest.TestCase):
         self.assertIsNone(w.via_control_node(args))
         self.assertIsNone(w.via_control_node(args + ["lime", "--no-run"]))
         self.assertEqual(w.via_control_node(args + ["lime"]), command + ["lime"])
-        self.assertEqual(w.via_control_node(args + ["lime", "gate"]), command)
+        self.assertEqual(w.via_control_node(args + ["lime", "gate"]), command + ["lime", "gate"])
+        self.assertEqual(w.via_control_node(args + ["lime", "gate"], network=True), command)
+        w.status = {"lime": "applied"}
+        w.phase_of = w.status.get
+        listed = [{"name": n, "phase": "applied"} for n in ("lime", "fig")]
+        targets = w.via_control_node(args + ["lime"])[4:]
+        self.assertEqual(control.update_hosts(listed, targets), ["lime"])
         w.status.clear()
         self.assertEqual(w.via_control_node(args + ["lime"]), command + ["lime"])
 

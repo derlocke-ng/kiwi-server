@@ -4212,7 +4212,9 @@ class Control:
                 return {"config": got["config"], "split": got["split"]}
             if not admin and not own.get("tunnel_choice"):
                 split = own["tunnel"] == "split"
-            with self.lock:                     # (first: an answer lost in a restart finds whose key it was)
+            from . import config as configmod
+            # The enrolment process takes the same lock. Leave the key on record before handing over to it.
+            with self.lock, configmod.vpn_lock(self.fleet_path):
                 self._own_put(name, key=public_key)
             try:
                 config = self.add_device(name, group or own["group"], controller, split=split, public_key=public_key)
@@ -7916,10 +7918,8 @@ class Control:
                            text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=60)
         if r.returncode != 0:
             return {"error": str(util.failed(r.stderr or r.stdout, "it did not answer"))}
-        try:
-            return json.loads(r.stdout or "{}") or {}
-        except ValueError:          # (no answer is no "nothing found")
-            return {"error": "The answer about its boot key could not be read. Try again."}
+        from . import ui
+        return ui.unlock_reply(r.stdout)
 
     def new_addresses(self, name):
         """The addresses a machine that waits at boot dials its masters from and they do not know, asked live (`unlock NAME
@@ -7933,10 +7933,8 @@ class Control:
             return {"error": "The masters took too long to answer."}
         if r.returncode != 0:
             return {"error": str(util.failed(r.stderr or r.stdout, "no master answered"))}
-        try:
-            return json.loads(r.stdout or "{}") or {}
-        except ValueError:          # (no answer is no "nothing found")
-            return {"error": "The masters' answer could not be read. Try again."}
+        from . import ui
+        return ui.unlock_reply(r.stdout, addresses=True)
 
     def tunnel_doubt(self, name, master=""):
         """May this machine's LUKS password go to it through a master now (`unlock NAME --tunnel`): {safe, why}, asked live
@@ -9214,6 +9212,16 @@ class Control:
         except (OSError, ValueError):
             return None
         for h in (st.get("hosts") or [] if isinstance(st, dict) else []):     # who opened its disk at its last start
+            measured = h.get("facts") if isinstance(h, dict) else None
+            if isinstance(measured, dict) and "unknown_peers" in measured:
+                from . import facts
+                if measured.get("vpn_error") or not facts.valid_peers(measured["unknown_peers"]):
+                    del measured["unknown_peers"]
+                    why = measured.get("vpn_error") or facts.VPN_FAILED
+                    measured["vpn_error"] = why
+                    h.setdefault("problems", []).append(facts.problem("warn", why, "vpn-peers", why.partition(". ")[2]))
+                    if h.get("state") == "ok":
+                        h["state"] = "warn"
             o = self.opened().get(h.get("host")) if isinstance(h, dict) else None
             if o and o.get("how"):
                 h["opened"] = {k: v for k, v in o.items() if k != "boot"}

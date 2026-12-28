@@ -7538,6 +7538,11 @@ def make_app(control: Control):
         now = control.job(jid)
         return {"text": text, "offset": off, "state": now["state"], "waits": now.get("waits") if now["state"] == "waiting" else None}
 
+    def shown_peers(h):
+        # The full key goes back with Remove. Shorten a copy: an admin may ask for the same status next.
+        peers = (h.get("facts") or {}).get("unknown_peers")
+        return dict(h, facts=dict(h["facts"], unknown_peers=[dict(p, key=p["key"][:8], remove=False) for p in peers])) if peers else h
+
     @app.get("/api/status")
     @app.get("/api/v1/status")
     def api_status(request: Request):
@@ -7556,9 +7561,7 @@ def make_app(control: Control):
         engine = {n: e for n, e in control.engine().items() if n not in asking}
         hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
         if not allowed(request, "settings"):      # Kiwi Server draws these rows from this answer
-            for h in hosts:
-                for p in (h.get("facts") or {}).get("unknown_peers") or []:
-                    p["remove"] = False
+            hosts = [shown_peers(h) for h in hosts]
         return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), silent=silent, locked=control.locked(), down=control.down(),
                     unsaved=control.unsaved())
 
@@ -11447,6 +11450,8 @@ def make_app(control: Control):
         if row is None:
             return JSONResponse({"error": "no such machine"}, status_code=404)
         seen = next((h for h in (control.status() or {}).get("hosts") or [] if h.get("host") == name), None)
+        if seen and not allowed(request, "settings"):
+            seen = shown_peers(seen)
         games_shown(request, [row])
         if not allowed(request, "secrets"):
             row = without_secrets(row)

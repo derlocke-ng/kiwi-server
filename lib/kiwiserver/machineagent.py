@@ -1118,7 +1118,7 @@ def fresh_report(folder, name, now=None):
     return got[0] if got else None
 
 
-def fresh_report_at(folder, name, now=None):
+def fresh_report_at(folder, name, now=None, strict=False):
     """(text, when it came) of a machine's report if one came within FRESH seconds, else None. When
     it came is what its time is measured against: its clock is not off by the minute it waited. A report from before
     its last one ("it restarts") says nothing about now."""
@@ -1131,7 +1131,11 @@ def fresh_report_at(folder, name, now=None):
         if (now if now is not None else time.time()) - came > FRESH:
             return None
         return util.read_text(path), came
+    except FileNotFoundError:
+        return None
     except OSError:
+        if strict:
+            raise
         return None
 
 

@@ -172,9 +172,9 @@ class TestRestartInSteps(unittest.TestCase):
         h.role_settings_raw["tang"] = {"rings": {"infra": "7500", "home": "7501"}}
         self.assertEqual(careful.ring_ports(h), ["7500", "7501"])
         self.assertEqual(careful.ring_ports(host("fig")), [])
-        self.assertEqual(careful.needs_restart(h, "t", run=lambda t, s: b"needs\nboot-1\n"), (True, "boot-1"))
-        self.assertEqual(careful.needs_restart(h, "t", run=lambda t, s: b"fine\nboot-1\n"), (False, "boot-1"))
-        sent, answers, now = [], iter([KiwiError("refused"), b"boot-1\n", b"boot-2\n"]), [0.0]
+        self.assertEqual(careful.needs_restart(h, "t", run=lambda t, s: b"needs\nab2b8a61-69a6-44d8-9d82-f7d8d719a0c1\n"), (True, "ab2b8a61-69a6-44d8-9d82-f7d8d719a0c1"))
+        self.assertEqual(careful.needs_restart(h, "t", run=lambda t, s: b"fine\nab2b8a61-69a6-44d8-9d82-f7d8d719a0c1\n"), (False, "ab2b8a61-69a6-44d8-9d82-f7d8d719a0c1"))
+        sent, answers, now = [], iter([KiwiError("refused"), b"ab2b8a61-69a6-44d8-9d82-f7d8d719a0c1\n", b"ab2b8a61-69a6-44d8-9d82-f7d8d719a0c2\n"]), [0.0]
 
         def run(tgt, script):
             sent.append(script)
@@ -184,13 +184,13 @@ class TestRestartInSteps(unittest.TestCase):
             if isinstance(got, Exception):
                 raise got
             return got
-        careful.restart_and_wait(h, lambda: "core@lime", "boot-1", run=run, sleep=lambda s: now.__setitem__(0, now[0] + s),
+        careful.restart_and_wait(h, lambda: "core@lime", "ab2b8a61-69a6-44d8-9d82-f7d8d719a0c1", run=run, sleep=lambda s: now.__setitem__(0, now[0] + s),
                                  clock=lambda: now[0])
         self.assertIn("systemctl reboot", sent[0])
         self.assertEqual(sent.count("cat /proc/sys/kernel/random/boot_id"), 3)     # away, the same boot, then back
         # not back in time (its disk waits for its LUKS password): said, and nothing after it goes
         with self.assertRaisesRegex(KiwiError, "waiting for unlock"):
-            careful.restart_and_wait(h, lambda: "core@lime", "boot-2", run=lambda t, s: b"boot-2\n", wait=60,
+            careful.restart_and_wait(h, lambda: "core@lime", "ab2b8a61-69a6-44d8-9d82-f7d8d719a0c2", run=lambda t, s: b"ab2b8a61-69a6-44d8-9d82-f7d8d719a0c2\n", wait=60,
                                      sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
         # its rings answer with their advertisements before the next machine goes
         self.assertIn('curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:$p/adv"', careful.RINGS_SCRIPT)
@@ -269,7 +269,8 @@ class RestartGuardTest(unittest.TestCase):
         # TPM opens the disk (cli.self_unlock_for_update turned it on first); without that it is kept back, and so is every
         # restart outside an update, where Self-unlock is off
         both = host(rings=["infra"], at_boot="on-demand", self="updates")
-        self.assertEqual(careful.kept_from_restart(both, "t", run=says("self-unlock")), "")
+        replies = iter([b"self-unlock\n", b"asked\n"])
+        self.assertEqual(careful.kept_from_restart(both, "t", run=lambda t, s: next(replies)), "")
         self.assertIn("someone unlocks", careful.kept_from_restart(both, "t", run=says()))
         self.assertIn("did not say", careful.kept_from_restart(host(), "t", run=silent))           # no answer: not rebooted
         self.assertEqual(careful.kept_from_restart(host()), "")                                    # (not asked: the fleet's word)

@@ -2796,23 +2796,40 @@ def _last_words(r, sent=""):
 def _as_new_installation(host, address, port, runner):
     """Only a one-time password may go to an unknown boot system. A supplied password stays on the new disk,
     so its boot system must prove it holds the key the person accepted for that install."""
-    supplied = luks.supplied_key(host)
-    key = supplied or luks.one_time_key(host)
+    once, supplied = luks.on_media(host)
+    key = once or supplied or luks.one_time_key(host)
     if not key:
         raise KiwiError("%s: its initramfs at %s shows an SSH host key that is not on record and there is no one-time LUKS "
                         "password (%s) for a new installation: if it was reinstalled, build its install media again" % (host.name, address, luks.once_file(host)))
+    pinned = luks.install_boot_file(host)
+    accepted = os.path.isfile(pinned)
+    if supplied and not accepted:
+        raise KiwiError("%s: check and accept the new Boot SSH key before unlocking, or type the LUKS password at the console" % host.name)
     with tempfile.TemporaryDirectory() as d:
-        path, strict = luks.install_boot_file(host), "yes"
-        if not os.path.isfile(path):
-            if supplied:
-                raise KiwiError("%s: check and accept the new Boot SSH key before unlocking, or type the LUKS password at the console" % host.name)
-            path, strict = os.path.join(d, "known_hosts"), "accept-new"
+        def send(words, path=None):
+            argv = (["ssh", "-o", "UserKnownHostsFile=%s" % (path or os.path.join(d, "known_hosts")),
+                     "-o", "StrictHostKeyChecking=%s" % ("yes" if path else "accept-new"), "-o", "GlobalKnownHostsFile=/dev/null",
+                     "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + remote.ssh_opts(identities=False)
+                    + ["-p", str(port), "root@%s" % address, "unlock"])
+            return runner(argv, input=words.encode(), capture_output=True)
+        r = send(key, pinned) if accepted else None
+        if r is None or not supplied and _key_not_on_record(r):     # (or a later image than the one whose key was accepted)
+            accepted = False
             util.say("%s: its initramfs shows an SSH host key that is not on record: a new installation, it gets the one-time LUKS password"
                      % host.name)
-        argv = (["ssh", "-o", "UserKnownHostsFile=%s" % path, "-o", "StrictHostKeyChecking=%s" % strict, "-o", "GlobalKnownHostsFile=/dev/null",
-                 "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + remote.ssh_opts(identities=False)
-                + ["-p", str(port), "root@%s" % address, "unlock"])
-        return runner(argv, input=key.encode(), capture_output=True), key
+            r = send(key)
+        # A person accepted this boot system. It can be the installed disk's own, whose SSH key was made anew, while an image waits.
+        now = luks.current_key(host)
+        if accepted and now and now != key and r.returncode not in (0, 255) and "Timeout reached" not in _last_words(r, key):
+            util.say("%s: its disk does not have the password of its install media: it gets the LUKS password on record" % host.name)
+            again = send(now, pinned)
+            given = again.returncode == 0 or GIVEN.encode() in (again.stdout or b"")
+            if given:
+                record_boot_key(host, util.read_text(pinned).splitlines())
+                os.remove(pinned)
+            if given or again.returncode != 255:
+                r, key = again, now
+        return r, key
 
 
 QUIET, QUIET_THROUGH = 10, 40       # seconds without an answer, on its LAN and through a master (bootrelay.RETRY: 20 s)

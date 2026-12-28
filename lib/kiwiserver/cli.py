@@ -13881,7 +13881,7 @@ def cmd_unlock(args):
         h = fleet.hosts[args.host]
         if args.accept_boot_key:
             seen = unlock.accept_boot_key(h, args.accept_boot_key)
-            util.say("%s: its boot key %s is on record now; Unlock disk sends it its disk's key" % (h.name, seen["fingerprint"]))
+            util.say("%s: its boot key %s is accepted now. Unlock disk sends it the LUKS password" % (h.name, seen["fingerprint"]))
             return 0
         seen = unlock.boot_key_seen(h)
         if args.porcelain:

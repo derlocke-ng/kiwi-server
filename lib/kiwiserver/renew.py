@@ -45,6 +45,10 @@ class NotNow(KiwiError):
     """Nothing was taken down, and this is no fault of the image: the other master went away meanwhile."""
 
 
+class Taken(NotNow):
+    """Another process or controller changes the image of this machine now: nothing of it is touched from here."""
+
+
 class Stuck(KiwiError):
     """It answers on no image: a person has to look."""
 
@@ -197,6 +201,7 @@ class Renewal:
         self.why = ""
         self.started = False        # ...did it start from the new image at all
         self.left = []              # what is not well on the new image, and was not before it either
+        self.went_down = False      # its own restart came before the change was given up
 
     def say(self, text):
         self._say("%s: %s" % (self.host.name, text))
@@ -246,17 +251,20 @@ class Renewal:
         self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()),
                   attached=attached, before=[careful.which(x) for x in before],
                   **({"until": int(until)} if own and until.isdigit() else {}))
-        uploaded = False
+        made = True             # (its name is a random one: whatever is there under it came from here, also when the reply was lost)
         try:
             self.say("uploading its new OS image %s (%d MB); it runs meanwhile" % (version, thin.size(media) >> 20))
-            self.client.upload_iso(key, media, say=self.say)
-            uploaded = True
+            try:
+                self.client.upload_iso(key, media, say=self.say)
+            except KiwiError as e:
+                made = not re.match(r"netcup POST\b.*?: 4[0-9][0-9] ", str(e))      # refused: one of that name is somebody else's
+                raise
             if self.rec().get("new") == key:
                 self.note(uploaded=key)
             self.keep()
         except (KiwiError, OSError, KeyboardInterrupt):
             if self.rec().get("new") == key:
-                self.clean([key] if uploaded else [])
+                self.clean([key] if made else [])
             raise
         if self.rec().get("new") != key:        # (an upload takes a while: somebody else took it for ended)
             if self.client.attached_iso(server) != key:
@@ -375,7 +383,8 @@ class Renewal:
         if power == "RUNNING":
             if attached == key:
                 # The new image is attached only once the server is off. Seen running it, somebody switched it on at the provider.
-                if rec.get("off") and not rec.get("starting") and (rec["phase"] != "switch" or self._look(rec)[0] != rec["version"]):
+                its = rec["version"] if rec["phase"] == "switch" else rec.get("had")
+                if rec.get("off") and not rec.get("starting") and (not its or self._look(rec)[0] != its):
                     raise NotNow("the provider has not switched the server off yet")
                 return True
             self._switch_off(rec, attached)
@@ -435,12 +444,18 @@ class Renewal:
                 self.say("the OS image %s stays in the provider's storage. Kiwi has no record of making it." % key)
                 continue
             try:
-                if self.client.attached_iso(rec["server"]) == key:      # (a person chose it meanwhile: theirs from now on)
+                try:
+                    attached = self.client.attached_iso(rec["server"])
+                except KiwiError as e:
+                    if not re.match(r"netcup GET /servers/\d+/iso: 404 ", str(e)):     # (its server is gone, nothing else)
+                        raise
+                    attached = None
+                if attached == key:                     # (a person chose it meanwhile: theirs from now on)
                     self.say("the OS image %s is in use: it stays in the provider's storage" % key)
                     continue
                 self.client.delete_iso(key)
             except KiwiError as e:
-                if ": 404 " not in str(e):          # (not there any more: that is what was asked for)
+                if not re.match(r"netcup DELETE \S+: 404 ", str(e)):    # (not there any more: that is what was asked for)
                     left.append(key)
                     self.say("the OS image %s stays in the provider's storage for now: %s" % (key, str(e).splitlines()[-1][:120]))
         if left:
@@ -521,6 +536,7 @@ class Renewal:
                 # Once the window closes the next window needs a fresh upload, as before.
                 expired = rec.get("until") and int(rec["until"]) <= self.clock()
                 if phase == "switch" and (expired or not self.rec().get("waiting")):
+                    self.went_down = bool(self.rec().get("down"))       # (its record goes now)
                     self.clean([rec["new"]])
                 raise
             except KiwiError as e:
@@ -560,6 +576,8 @@ class Renewal:
                 if apply:                       # (now, not with the control node's next look: there may be none)
                     if tries >= TRIES:
                         raise Stuck("%s is on its previous OS image but its role failed %d times" % (self.host.name, tries))
+                    if state == "ready":        # only its containers wait: while the other master carries the network too
+                        self.ready()
                     try:
                         self._apply()
                     except (KiwiError, OSError) as e:
@@ -570,6 +588,8 @@ class Renewal:
         elif version == rec["version"] and state != "unreachable":
             if apply and tries >= TRIES:
                 return self._go_back(rec, "its role failed %d times" % tries)
+            if apply and state == "ready":      # it carries the network: only while the other master does too
+                self.ready()
             bad = self._settle(apply)
             if not bad:
                 return self._over(rec, back=False)
@@ -588,6 +608,26 @@ class Renewal:
             raise Stuck("%s has not confirmed its previous OS image. Its console at the provider says more" % self.host.name)
         return self._go_back(rec, "it still runs %s" % version if version else "it did not answer within %d minutes" % (BACK // 60))
 
+    def _role_back(self):
+        """Its own restart left it blank, and then the other master went away: its role on the image it still runs. The look
+        every minute does the same, but an update from a person's computer may have nobody who looks."""
+        rec = self.rec()
+        if not self.went_down and (rec.get("phase") != "switch" or not rec.get("down")):
+            return
+        for _ in range(BACK // 10):
+            state = self.look()[1]
+            if state == "ready":
+                return
+            if state == "blank":
+                self.say("it is back on the OS image from before, without its role: sending it")
+                try:
+                    self.role()
+                except (KiwiError, OSError) as e:
+                    self.say("its role failed: %s" % (str(e).splitlines() or ["?"])[-1][:160])
+                return
+            self.sleep(10)
+        self.say("it has not come back from its reboot yet")
+
     def through(self, every=10):
         """All steps to the end: "done" or "back". KiwiError when the provider stays away or the machine does: the record
         stays, and the control node's look (or the next update) goes on with it."""
@@ -603,6 +643,7 @@ class Renewal:
                     raise Stuck("The server may still switch off. %s" % e)
                 if self.rec().get("phase") == "back":
                     raise Stuck("it cannot go back to its previous OS image yet. %s" % e)
+                self._role_back()
                 raise
             except Stuck:
                 raise

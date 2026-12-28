@@ -533,6 +533,9 @@ class TestThePage(StoreBase):
         # made: fetched from here (audited), removed from here
         iso = os.path.join(self.c.media_dir(), "n", "n.iso")
         write(iso, "ISO" * 1000)
+        from kiwiserver import install
+        write(iso + ".id", "fresh")
+        install.made(self.f.hosts["n"], iso)
         st, body, _h = self.get("/hosts/n/install-media")
         self.assertIn("n.iso", body)
         self.assertIn('href="/hosts/n/media"', body)

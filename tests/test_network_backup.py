@@ -24,6 +24,16 @@ class TestNetworkBackup(StoreBase):
         fleet.defaults.setdefault("backup", {})["extra"] = list(extra)
         return fleet
 
+    def test_an_unreadable_copy_has_no_date(self):
+        data = backup.create_copy(self.fleet_with())
+        self.assertIsNotNone(backup.made_at(data))
+        self.assertIsNone(backup.made_at(data[:100]))
+
+    def test_an_extra_never_takes_the_store_or_its_contents_twice(self):
+        fleet = self.fleet_with("notes.txt", "secrets", "secrets.age", "secrets.recipients", "also.txt")
+        os.symlink(fleet.resolve_path("secrets/seed"), fleet.resolve_path("also.txt"))
+        self.assertEqual(sorted(name for _path, name in backup.copy_files(fleet)), ["fleet.yaml", "notes.txt"])
+
     def test_what_is_named_and_not_there_is_said_in_it_and_beside_it(self):
         fleet = self.fleet_with("notes.txt", "usb/keys.kdbx")
         self.assertEqual(backup.missing(fleet), ["usb/keys.kdbx"])

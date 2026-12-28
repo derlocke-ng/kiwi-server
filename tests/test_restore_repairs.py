@@ -18,6 +18,23 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 
 class TestPruneTellsTheOffsiteCopyAfterItsForget(tk.Base):
+    def test_a_dry_run_counts_moved_snapshots_but_never_forgets_them(self):
+        answer = b'[{"keep": [{"id": "old"}]}]'
+        with mock.patch.object(remote, "run", return_value=answer) as run, \
+                mock.patch.object(backup, "outlived", return_value=["a" * 64]):
+            got = backup.prune_repository("t", "podman", self.tmp, "image", "pw", dry_run=True, moved=[{}])
+        self.assertEqual((got["moved"], got["removed"], got["kept"]), (1, 1, 0))
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("--dry-run", run.call_args[0][1])
+
+    def test_one_incomplete_snapshot_id_stops_the_whole_forget(self):
+        with mock.patch.object(remote, "run", return_value=b"[]") as run, \
+                mock.patch.object(backup, "outlived", return_value=["a" * 64, "b" * 63]):
+            with self.assertRaisesRegex(KiwiError, "could not be read"):
+                backup.prune_repository("t", "podman", self.tmp, "image", "pw", moved=[{}])
+        self.assertEqual(run.call_count, 2)         # unlock and the rule-based forget only
+        self.assertIn("forget --json", run.call_args[0][1])
+
     def prune(self, restic, told, fewer=None):
         def run(tgt, script, *args, **kw):
             if "forget --json" in script:

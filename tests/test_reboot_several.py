@@ -92,7 +92,7 @@ class Machines:
             self.turns.append(("done " if script == careful.UNCLAIM else "claims ") + tgt)
             return b""
         self.guards[tgt] = self.now
-        return b"rings-silent\n" if tgt in self.silent else b""         # (its guards)
+        return b"rings-silent\nasked\n" if tgt in self.silent else b"asked\n"         # (its guards)
 
     def go(self, me=None):
         """(what it said, how it ended)"""

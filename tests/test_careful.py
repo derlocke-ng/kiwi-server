@@ -167,6 +167,16 @@ class TestRestartInSteps(unittest.TestCase):
     its disk open, its rings answering (the owner, 7 Dec 2026: "upgrades in steps, so that we wait until unlock
     nodes and needed services are up")."""
 
+    def test_no_reboot_without_a_boot_id_to_compare(self):
+        h, sent = host("lime"), []
+        with self.assertRaises(KiwiError):
+            careful.restart_and_wait(h, lambda: "t", "", run=lambda t, s: sent.append(s) or b"same-boot\n", wait=0, sleep=lambda s: None)
+        self.assertEqual(sent, [])
+        self.assertFalse(careful._back(h, "", lambda t, s: b"same-boot\n", lambda h: "t"))
+        for reply in (b"", b"needs\n", b"fine\n", b"?\nboot-1\n", b"needs\nboot-1\nextra\n"):
+            with self.subTest(reply=reply), self.assertRaises(KiwiError):
+                careful.needs_restart(h, "t", run=lambda t, s: reply)
+
     def test_a_machine_is_restarted_and_waited_for(self):
         h = host("lime", modules=["tang"])
         h.role_settings_raw["tang"] = {"rings": {"infra": "7500", "home": "7501"}}
@@ -240,6 +250,13 @@ class StandbyTest(unittest.TestCase):
 
 
 class RestartGuardTest(unittest.TestCase):
+    def test_the_disk_check_must_finish(self):
+        h = types.SimpleNamespace(name="lime", target="coreos", cfg={"unlock": {"rings": []}})
+        for reply in (b"", b"ask", b"not-asked\n", b"asked\nmore\n", b"not asked\n"):
+            with self.subTest(reply=reply):
+                self.assertTrue(careful.kept_from_restart(h, "t", run=lambda t, s: reply))
+        self.assertEqual(careful.kept_from_restart(h, "t", run=lambda t, s: b"asked\n"), "")
+
     def test_an_update_does_not_restart_a_machine_that_cannot_unlock_by_itself(self):
         """kiwi2, 13 Dec 2026: Update network rebooted crumble-b, whose disk opens only with its LUKS password over SSH; it
         waited at boot until morning. Its own maintenance window holds back for that; the update now does too. And only
@@ -269,7 +286,7 @@ class RestartGuardTest(unittest.TestCase):
         # TPM opens the disk (cli.self_unlock_for_update turned it on first); without that it is kept back, and so is every
         # restart outside an update, where Self-unlock is off
         both = host(rings=["infra"], at_boot="on-demand", self="updates")
-        self.assertEqual(careful.kept_from_restart(both, "t", run=says("self-unlock")), "")
+        self.assertEqual(careful.kept_from_restart(both, "t", run=lambda t, s: b"asked\n" if "echo asked" in s else b"self-unlock\n"), "")
         self.assertIn("someone unlocks", careful.kept_from_restart(both, "t", run=says()))
         self.assertIn("did not say", careful.kept_from_restart(host(), "t", run=silent))           # no answer: not rebooted
         self.assertEqual(careful.kept_from_restart(host()), "")                                    # (not asked: the fleet's word)

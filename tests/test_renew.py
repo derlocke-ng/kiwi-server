@@ -170,6 +170,91 @@ class Base(unittest.TestCase):
 
 
 class TestTheChange(Base):
+    def test_only_the_recorded_release_counts_as_back(self):
+        for version in ("45.20261215.3.0", "", NEW):
+            with self.subTest(version=version):
+                w = World(self.tmp)
+                r = w.begin()
+                r.note(phase="return", started=True)
+                w.runs = version
+                self.assertFalse(r.step())
+                w.now += renew.BACK
+                self.assertRaises(renew.Stuck, r.step)
+                self.assertFalse(r.settle_for())
+                self.assertEqual((r.outcome, w.done(), r.rec()["phase"]), ("", ["upload new.iso"], "return"))
+                self.assertFalse(renew.failed(w.state, "trifle"))
+                w.runs = OLD
+                self.assertTrue(r.step())
+                self.assertEqual(r.outcome, "back")
+                self.settled(w, OLD)
+
+    def test_a_busy_machine_is_neither_done_nor_waited_for_forever(self):
+        for phase, version in (("boot", NEW), ("return", OLD)):
+            with self.subTest(phase=phase):
+                w = World(self.tmp)
+                r = w.begin()
+                r.note(phase=phase, started=True)
+                r.look = lambda: (version, "busy")
+                self.assertFalse(r.step())
+                w.now += renew.BACK
+                self.assertRaises(renew.Stuck, r.step)
+                self.assertFalse(r.settle_for())
+                self.assertEqual(w.done(), ["upload new.iso"])
+
+    def test_another_image_chosen_while_the_change_waited_stays(self):
+        for phase in ("switch", "back"):
+            with self.subTest(phase=phase):
+                w = World(self.tmp)
+                r = w.begin()
+                r.note(phase=phase)
+                w.attached, w.runs, w.power_on = "mine.iso", "45.20261215.3.0", False
+                w.store[w.attached] = w.runs
+                self.assertRaises(renew.Stuck, r.step)
+                self.assertEqual((w.attached, w.done()), ("mine.iso", ["upload new.iso"]))
+                w.power_on = True
+                w.attached = "old.iso" if phase == "switch" else "new.iso"      # the machine alone says it
+                self.assertRaises(renew.Stuck, r.step)
+                self.assertEqual(w.done(), ["upload new.iso"])
+
+    def test_going_back_waits_for_the_other_master_too(self):
+        w = self.w
+        r = w.begin()
+        r.note(phase="back", started=True)
+        w.attached, w.runs, w.other_gone = "new.iso", NEW, "gate is down"
+        self.assertRaises(renew.NotNow, r.step)
+        self.assertEqual((r.rec()["phase"], w.done()), ("back", ["upload new.iso"]))
+        w.other_gone = ""
+        self.assertEqual(r.through(), "back")
+        self.settled(w, OLD)
+
+    def test_a_failed_role_on_return_does_not_finish_the_change(self):
+        w = self.w
+        r = w.begin()
+        r.note(phase="return", started=True)
+        w.role = False
+        r.role = mock.Mock(side_effect=KiwiError("role failed"))
+        with self.assertRaises(renew.Stuck):
+            for _ in range(renew.TRIES + 1):
+                self.assertFalse(r.step())
+        self.assertRaises(renew.Stuck, r.step)
+        self.assertEqual((r.role.call_count, w.done()), (renew.TRIES, ["upload new.iso"]))
+        w.role = True
+        self.assertEqual(r.through(), "back")
+        self.settled(w, OLD)
+
+    def test_a_failed_role_without_a_way_back_runs_out_of_tries_too(self):
+        w = self.w
+        w.attached, w.store = None, {}
+        r = w.begin()
+        r.role = mock.Mock(side_effect=KiwiError("role failed"))
+        self.assertRaises(renew.Stuck, r.through)
+        self.assertRaises(renew.Stuck, r.step)
+        self.assertEqual(r.role.call_count, renew.TRIES)
+        self.assertFalse(r.settle_for())
+        w.role = True                       # somebody helped it
+        self.assertTrue(r.step())
+        self.settled(w, NEW)
+
     def test_a_newer_image(self):
         w = self.w
         self.assertEqual(w.begin().through(), "done")
@@ -831,7 +916,8 @@ class TestUpdateNetwork(tk.Base):
     def broken_off(self):
         """The control node restarts while gate is off: what the network remembers of it."""
         w = self.w["gate"]
-        w.store["new-gate.iso"], w.power_on = NEW, False
+        # Also after another update in the same test: the attached image is the one this change began with.
+        w.store, w.attached, w.runs, w.power_on = {"old-gate.iso": OLD, "new-gate.iso": NEW}, "old-gate.iso", OLD, False
         cli.change_state(self.f, lambda st: st.setdefault(renew.KEY, {}).update(gate={
             "phase": "switch", "server": 7, "new": "new-gate.iso", "old": "old-gate.iso", "version": NEW, "had": OLD, "drop": [],
             "tries": 0, "since": int(self.now[0]), "at": int(self.now[0]), "by": renew.me(self.f)}))
@@ -890,6 +976,26 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual((w.power_on, w.runs, w.role, list(w.store)), (True, OLD, True, ["old-gate.iso"]), said)
         self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
         self.assertEqual(renew.failed(cli.fleet_state(self.f), "gate"), {})
+
+    def test_the_look_does_not_start_the_failed_role_again_after_the_last_try(self):
+        self.broken_off()
+        w = self.w["gate"]
+        w.power_on, w.role = True, False
+        cli.change_state(self.f, lambda st: st[renew.KEY]["gate"].update(phase="return", started=True))
+        w.send = mock.Mock(side_effect=KiwiError("role failed"))
+        said = self.look(renew.TRIES + 2)
+        self.assertEqual(w.send.call_count, renew.TRIES, said)
+        self.assertEqual(set(w.store), {"old-gate.iso", "new-gate.iso"})
+
+    def test_a_stopped_image_change_still_keeps_what_the_master_holds_in_ram(self):
+        self.broken_off()
+        w = self.w["gate"]
+        w.power_on, w.attached = True, "mine.iso"
+        w.store[w.attached] = w.runs = "45.20261215.3.0"
+        with mock.patch.object(ram, "keep") as keep:
+            said = self.look(1)
+        self.assertIn("gate", [call.args[0].name for call in keep.call_args_list], said)
+        self.assertEqual((self.log, w.attached), ([], "mine.iso"))
 
     def test_a_full_disk_here_does_not_keep_the_role_back(self):
         self.broken_off()

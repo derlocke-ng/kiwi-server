@@ -30,6 +30,48 @@ class Update(unittest.TestCase):
         c.store.is_open.return_value = True
         return c
 
+    def test_a_waiting_apply_gets_the_update_and_keeps_its_try_count(self):
+        c = self.node()
+        c.fleet_info = lambda: {"hosts": [{"name": "lime"}]}
+        c.start = mock.Mock(return_value="next")
+        c.audit = mock.Mock()
+        rows = {"lime": {"state": "ok"}}
+
+        def ended(action, user, said=""):
+            Path(c.jobs_dir, "job.log").write_text(said)
+            c._note_applied({"id": "job", "hosts": ["lime"], "action": action, "user": user})
+        ended("apply", "anna")
+        ended("apply", "control")
+        ended("update", "anna", "warning: lime is unreachable: skipped, nothing changed there\n")
+        self.assertEqual(c.waiting()["lime"]["action"], "update")
+        ended("apply", "anna", ":: lime: applied\n")     # a plain apply cannot bring its newer images
+        self.assertEqual(c.waiting()["lime"]["tries"], 1)
+        for _ in range(c.RETRIES - 1):
+            self.assertEqual(c._apply_who_is_back(rows), "next")
+            c.start.assert_called_with("update", ["lime"], user="control", self_first=False)
+            ended("update", "control")
+        self.assertEqual(c.waiting(), {})
+        self.assertIsNone(c._apply_who_is_back(rows))
+        c.audit.assert_called_once()
+
+    def test_the_network_job_names_the_control_nodes_job_after_a_restart(self):
+        def node():
+            c = self.node()
+            c.fleet_info = lambda: {"hosts": [{"name": "lime", "phase": "applied"}]}
+            c.controllers = lambda: []
+            c._run = mock.Mock()
+            c.audit = mock.Mock()
+            return c
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "lime"}), mock.patch.object(control, "VERSION", "2.1.0"):
+            c = node()
+            c.newest_release = lambda: "2.2.0"
+            first = c.start("update", wait=True)
+            self.assertEqual(c.job(first)["action"], "self-update")
+            with mock.patch.object(control, "VERSION", "2.2.0"):
+                back = node()
+                job = back.job(back.handed_tick())
+            self.assertEqual((job["action"], job["hosts"], job.get("self_job")), ("update", ["lime"], first))
+
     def test_partial_render_is_retried(self):
         from kiwiserver import pieces
         c = self.node()

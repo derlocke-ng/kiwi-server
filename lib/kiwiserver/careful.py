@@ -306,7 +306,9 @@ def other_masters_gone(host, masters, known, look):
 def needs_restart(host, tgt, run=remote.run):
     """(whether its system waits for a restart, its boot id now)."""
     out = run(tgt, NEEDS_SCRIPT).decode(errors="replace").split()
-    return (bool(out) and out[0] == "needs"), (out[1] if len(out) > 1 else "")
+    if len(out) != 2 or out[0] not in ("needs", "fine"):
+        raise KiwiError("%s did not give its reboot status and boot ID" % host.name)
+    return out[0] == "needs", out[1]
 
 
 def _rings(host):
@@ -364,27 +366,27 @@ def kept_from_restart(host, tgt=None, run=remote.run, opened=False):
     try:
         said = run(tgt, GUARDS_SCRIPT % {"key": unlock.KEY_ONLY_PATH, "rings": unlock.RINGS_ANSWER_PATH}).decode(errors="replace").split()
     except (KiwiError, OSError):
-        return "it did not say whether it can unlock by itself"
+        said = []
     if "key-only" in said:
         return PERSON
     if "rings-silent" in said:
         return "the Tang servers that open its disk do not answer now"
+    if said != ["asked"]:              # a cut-off answer may have lost the reason to stay up
+        return "it did not say whether it can unlock by itself"
     return ""
 
 
 def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sleep, clock=time.monotonic, script=REBOOT_SCRIPT):
     """Restart the machine and wait until it answers with another boot id: its disk opened (by its rings, or
     its LUKS password typed). KiwiError when it is not back within `wait` seconds."""
+    if not boot or not boot.strip():
+        raise KiwiError("%s gave no boot ID before its reboot" % host.name)
     run(reach(), script)
     end = clock() + wait
     sleep(20)
     while True:
-        try:
-            now = run(reach(), "cat /proc/sys/kernel/random/boot_id").decode(errors="replace").strip()
-            if now and now != boot:
-                return
-        except (KiwiError, OSError):
-            pass
+        if _back(host, boot, run, lambda h: reach()):
+            return
         if clock() >= end:
             raise KiwiError("%s is not back %d minutes after its reboot: it may be waiting for unlock (no Tang server "
                             "answered: %s), or it did not start"
@@ -558,12 +560,12 @@ def _not_waited(host, run, reach, opened=False):
 
 
 def _back(host, boot, run, reach):
-    """Is a machine nobody waited for there again, with another boot id than before its reboot?"""
+    """Is the machine there again, with another boot id than before its reboot?"""
     try:
-        now = run(reach(host), "cat /proc/sys/kernel/random/boot_id").decode(errors="replace").strip()
+        now = run(reach(host), "cat /proc/sys/kernel/random/boot_id").decode(errors="replace").split()
     except (KiwiError, OSError):
         return False
-    return bool(now) and now != boot
+    return bool(boot and boot.strip()) and len(now) == 1 and now[0] != boot.strip()
 
 
 def _opener_gone(host, tgt, gone, run=remote.run, reach=remote.reach, sleep=time.sleep, clock=time.monotonic):

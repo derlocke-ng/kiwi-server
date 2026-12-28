@@ -49,6 +49,16 @@ class TestControlRun(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual((text, page.jobs), ("one\n", 1))
 
+    def test_an_unknown_first_job_cannot_finish_the_update(self):
+        page = Page([(502, {}), (200, {"action": "self-update"}), (200, {"state": "ok"}),
+                     (200, {"jobs": [{"id": "j2", "action": "update", "self_job": "j1"}]})])
+        self.assertEqual(cs.handed_over("/nowhere", "j1", page, wait=0)[0], "j2")
+
+    def test_a_login_that_never_works_stops_waiting_for_the_job(self):
+        from unittest import mock
+        with mock.patch.object(cs.time, "monotonic", side_effect=range(0, 100000, 100)), self.assertRaises(KiwiError):
+            self.run_with([(401, {})] * 10)
+
     def test_the_page_is_away_for_a_moment_and_the_job_is_still_there(self):
         ok, text, page = self.run_with([(200, {"text": "one\n", "offset": 4, "state": "running"}), (502, {}),
                                         KiwiError("does not answer"), (503, {}),

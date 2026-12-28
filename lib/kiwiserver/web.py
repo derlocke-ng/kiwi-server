@@ -11388,6 +11388,8 @@ def make_app(control: Control):
 
     def job_fields(j):
         out = {k: j.get(k) for k in JOB_FIELDS}
+        if j.get("self_job"):
+            out["self_job"] = j["self_job"]
         if j.get("said"):
             out["said"] = j["said"]
         return out

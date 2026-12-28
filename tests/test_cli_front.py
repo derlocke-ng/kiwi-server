@@ -827,15 +827,19 @@ class TestUpdateIsUpdateNetwork(Home):
                      (200, {"text": "", "offset": 24, "state": "restarted"}),      # back: its restart ended that job
                      (200, {"text": "papaya: updated\n", "offset": 16, "state": "running"}),
                      (200, {"text": "", "offset": 16, "state": "ok"})],
-                    meta={"job1": {"action": "self-update"}},
+                    meta={"job1": {"action": "self-update", "user": "anna", "hosts": ["damson"]}},
                     listed=[(200, {"jobs": [{"id": "job0", "action": "update"}]}), (401, {}),
-                            (200, {"jobs": [{"id": "job0", "action": "update"}, {"id": "job7", "action": "update"}]})])
+                            (200, {"jobs": [{"id": "job0", "action": "update"},
+                                            {"id": "job2", "action": "update", "user": "bo", "hosts": ["lime"]},
+                                            {"id": "job3", "action": "update", "user": "anna", "hosts": ["papaya", "damson"], "self_job": "job0"},
+                                            {"id": "job7", "action": "update", "user": "anna", "hosts": ["papaya", "damson"], "self_job": "job1"}]})])
         page.hosts = []
         rc, said, err = self.on_node(page)
         self.assertEqual(rc, 0, err)
         self.assertIn("control node to 2.360.0", said)
         self.assertIn("the network's update, as job job7", said)
         self.assertIn("papaya: updated", said)
+        self.assertEqual(page.asked[-1][1], "/api/jobs/job7/log")
         self.assertEqual([a[1] for a in page.asked if a[0] == "POST"], ["/api/jobs"])     # asked once
 
     def test_its_own_update_that_failed_ends_it(self):

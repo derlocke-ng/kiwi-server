@@ -188,6 +188,7 @@ class TestUpdateTakesThemInTurn(Base):
             "gate": {"role": "master", "master": self.master()},
             "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
         self.away, self.events, self.back, self.agent = set(), [], {}, None
+        self.images = 0         # what the update of the container images returns
         self.asked, self.said, self.prints = ([], False), (lambda *a, **k: []), b""
 
     def run_cli(self, *args):
@@ -202,6 +203,8 @@ class TestUpdateTakesThemInTurn(Base):
         def role(tgt, script, prefix="", **k):
             name = tgt.split("@")[-1].split(".")[0]
             self.events.append(("update " if script == cli.UPDATE_IMAGES else "role ") + name)
+            if script == cli.UPDATE_IMAGES and self.images:
+                return self.images
             if self.agent:
                 self.agent(name)
             return 0
@@ -231,6 +234,53 @@ class TestUpdateTakesThemInTurn(Base):
         # the first one is asked again before the second's turn: well when its turn ended is not well now (a review, 27 Dec 2026)
         self.assertEqual(self.events, ["look gate-b", "role gate", "back gate", "look gate", "role gate-b", "back gate-b"])
         self.assertIn("gate: its VPN server and its Pi-hole are back, 1 peer shook hands with it", out)
+
+    def test_a_missing_role_is_not_a_request_for_one_master(self):
+        script = cli.Renderer.script
+
+        def render(renderer, h):
+            if h.name == "gate":
+                raise KiwiError("cannot make its role")
+            return script(renderer, h)
+        self.back["gate"] = ["its VPN server is not up"]
+        with mock.patch.object(cli.Renderer, "script", render):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+        self.assertIn("cannot make its role", err)
+        self.assertEqual((rc, self.events), (1, ["look gate"]), out + err)
+
+    def test_one_changed_master_was_not_asked_for_by_name(self):
+        self.back["gate"] = ["its VPN server is not up"]
+        with mock.patch.object(cli, "changed_since_apply", side_effect=[["gate-b"], []]):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--changed")
+        self.assertEqual((rc, self.events), (1, ["look gate"]), out + err)
+
+    def test_a_failed_image_update_stops_before_the_second_master(self):
+        self.images = 1
+        with mock.patch.object(cli, "record_backup_clients", wraps=cli.record_backup_clients) as kept:
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--update", "gate", "gate-b")
+        self.assertEqual((rc, self.events), (1, ["look gate-b", "role gate", "update gate"]), out + err)
+        self.assertIn("the container images were not updated", err)
+        self.assertEqual(kept.call_args.args[1].name, "gate")
+        steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")["steps"]
+        self.assertEqual([s["state"] for s in steps], ["failed", "left"])
+
+    def test_a_missing_disk_check_holds_the_reboot_and_fails_the_job(self):
+        guard = careful.kept_from_restart
+        with mock.patch.object(careful, "needs_restart", return_value=(True, "boot-1")), \
+                mock.patch.object(careful, "kept_from_restart", lambda h, tgt, **kw: guard(h, tgt, run=answers(""), **kw)), \
+                mock.patch.object(careful, "restart_and_wait") as restart:
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--reboot", "gate")
+        restart.assert_not_called()
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(jobsummary.summarize(["gate"], (out + err).splitlines(), "failed")["steps"][0]["state"], "failed")
+
+    def test_a_missing_boot_id_stops_the_update_at_that_master(self):
+        needs = careful.needs_restart
+        with mock.patch.object(careful, "needs_restart", lambda h, tgt: needs(h, tgt, run=answers("fine"))):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--reboot", "gate", "gate-b")
+        self.assertEqual((rc, self.events), (1, ["look gate-b", "role gate"]), out + err)
+        steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")["steps"]
+        self.assertEqual([s["state"] for s in steps], ["failed", "left"])
 
     def test_a_first_one_that_is_not_back_stops_it_before_the_second(self):
         self.back["gate"] = ["its VPN server is not up", "its Pi-hole does not answer"]

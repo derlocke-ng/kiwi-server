@@ -3120,7 +3120,7 @@ class Control:
         selfupdate.started(self.dir, jid, VERSION)
         try:
             with self.done_for(who, got.get("person") or ""):       # (a shared controller: the person it named then)
-                self.start("update", user=who, self_first=False, job=jid)
+                self.start("update", user=who, self_first=False, job=jid, self_job=got["self_job"])
         except Exception:
             selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
             raise
@@ -5432,7 +5432,7 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None, step=False, until=0, again=False):
+              self_first=True, job=None, step=False, until=0, again=False, self_job=None):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
@@ -5460,8 +5460,10 @@ class Control:
         if action == "update" and not hosts and self_first and me:
             to = self.newest_release()
             if to and selfupdate.takes(VERSION, to):
-                selfupdate.hand_over(self.dir, user, VERSION, to, time.time(), person=self.person_of(user))
-                return self.start("self-update", [me], user=user, wait=wait, at=to)
+                # The controller follows this job across our restart. Even the same person can start another update meanwhile.
+                first = self.job_id()
+                selfupdate.hand_over(self.dir, user, VERSION, to, time.time(), person=self.person_of(user), self_job=first)
+                return self.start("self-update", [me], user=user, wait=wait, at=to, job=first)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
         join_wait = self.media_join_group(action, hosts, user, only, again)
@@ -5475,6 +5477,8 @@ class Control:
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only)),
                                                   ("again", again)) if v}}      # (`again`: for Retry's question, never run by it)
+        if self_job:
+            meta["self_job"] = self_job
         if step:
             meta["step"] = True
         if join_wait:
@@ -9233,7 +9237,7 @@ class Control:
         return os.path.join(self.dir, "waiting.json")
 
     def waiting(self):
-        """{machine: {since, tries, user}}: the applies that wait for their machine."""
+        """{machine: {since, tries, user, action}}: the applies and updates that wait for their machine."""
         try:
             data = json.loads(util.read_text(self._waiting_path()))
             return data if isinstance(data, dict) else {}
@@ -9272,7 +9276,8 @@ class Control:
             # crumble). Only who was away or asleep waits, for its update
             wanted = [h for h in wanted if h in away]
         for h in list(data):
-            if h not in names or (h in done and (meta["action"] == "update" or data[h].get("action") != "update")):
+            # An update brings the settings too. A plain apply, even one that went through, leaves the images to update.
+            if h not in names or h in done and (meta["action"] == "update" or data[h].get("action") != "update"):
                 del data[h]
         for h in wanted:
             if h in done:
@@ -9281,7 +9286,7 @@ class Control:
             if own and h not in data and (h not in off or h in self._retrying):
                 continue
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
-            if meta["action"] == "update":      # a plain apply does not bring newer images into use
+            if meta["action"] == "update":      # even where an apply waited already, with its tries so far
                 e["action"] = "update"
             if own and h not in kept:
                 e["tries"] = int(e.get("tries") or 0) + 1

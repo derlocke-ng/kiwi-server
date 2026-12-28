@@ -1238,6 +1238,15 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.assertEqual(self.c.rotation_tick(), ["job"])
         self.assertEqual(self.started[-1][:4], ("rotate-wireguard", "switch", "gate", "control"))
         self.assertIn("maintenance window", self.started[-1][4])
+        # its answer was lost: it goes on after half an hour, not a week later in the next window
+        st = rotate.load(self.f)
+        st["wireguard"]["gate"]["put"] = {"to": "new", "number": 1, "at": "2026-12-13T03:31:00"}
+        rotate._save(self.f, st)
+        self.now += 6 * 3600
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        st = rotate.load(self.f)
+        st["wireguard"]["gate"]["put"] = None
+        rotate._save(self.f, st)
         # a machine without the announcement holds the switch back
         self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next")
         self.now += 3600

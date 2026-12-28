@@ -2743,7 +2743,8 @@ class Control:
                 sw = rotatemod.switch_waits(fleet, master, self.reports_dir, self._seen_path(), self._phones_path(), now)
                 row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
                 if e.get("switch") == "window" and not sw:
-                    row["switches"] = now if window == "-" else pieces.window_next(window, now, h.cfg.get("timezone") or "UTC")
+                    # (one that did not end goes on at once: the master may have the new key already)
+                    row["switches"] = now if window == "-" or e.get("put") else pieces.window_next(window, now, h.cfg.get("timezone") or "UTC")
             else:
                 fw = rotatemod.wireguard_waits(fleet, master, *counted, step="finish")
                 row["waits"] = [{"name": n, "why": w} for n, w in fw]

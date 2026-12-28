@@ -7032,7 +7032,7 @@ def cmd_apply(args):
                     with _window_lock(fleet, h.name):
                         opened = planned_open(fleet, roles, ms, h)     # Planned restarts: its Tang servers answer for it first
                         if opened:
-                            until = ((fleet_state(fleet).get("unlock_planned") or {}).get(h.name) or {}).get("until")
+                            until = (fleet_state(fleet).get("unlock_planned") or {}).get(h.name)
                     try:
                         why = carefulmod.kept_from_restart(h, remote.reach(h), opened=opened)
                         if not why and h.name in images and unlock.images_left(h)[1]:
@@ -14381,7 +14381,7 @@ def fallback_refused(h, state, now):
     tunnels."""
     from . import rings as ringsmod
     u = h.cfg.get("unlock") or {}
-    asked = ((state.get("unlock_windows") or {}).get(h.name) or 0) > now
+    asked = unlock.minutes_until(state, h.name) > now
     if not unlock.takes_password(h):
         return "%s has no Boot SSH: its LUKS password at its screen, or Unlock disk" % h.name
     if not asked and unlock.waits_for_a_person(h):
@@ -14454,23 +14454,16 @@ def _window_lock(fleet, name):
 
 
 def _window_open(st, name, until, planned):
-    """The end of Unlock disk's minutes, for this machine. A planned restart's never shorten those a person gave, and it notes its
-    own beside: they alone go when it is over."""
-    windows = st.setdefault("unlock_windows", {})
-    if planned:
-        had = windows.get(name) or 0
-        st.setdefault("unlock_planned", {})[name] = {"until": until, "had": had}
-        until = max(had, until)
-    windows[name] = until
+    """The end of a machine's unlock minutes: a person's and a planned restart's stand beside each other (unlock.minutes_until), so
+    that neither shortens or ends the other's."""
+    st.setdefault("unlock_planned" if planned else "unlock_windows", {})[name] = until
 
 
 def _window_end(st, name, until):
-    """A planned restart's minutes are over: what a person gave before or meanwhile stays."""
-    windows, mine = st.get("unlock_windows") or {}, (st.get("unlock_planned") or {}).pop(name, None) or {}
-    if until is None or windows.get(name) == until:
-        windows.pop(name, None)
-        if (mine.get("had") or 0) > time.time():
-            windows[name] = mine["had"]
+    """A planned restart's minutes are over: these, and no later ones."""
+    planned = st.get("unlock_planned") or {}
+    if planned.get(name) == until:
+        planned.pop(name)
 
 
 def planned_over(fleet, roles, ms, h, until=None):
@@ -14480,13 +14473,13 @@ def planned_over(fleet, roles, ms, h, until=None):
     from . import tangkeys
     # (and the control node no longer sends its LUKS password by itself: a restart after this one is no planned one)
     with _window_lock(fleet, h.name):
-        until = until or ((fleet_state(fleet).get("unlock_planned") or {}).get(h.name) or {}).get("until")
+        until = until or (fleet_state(fleet).get("unlock_planned") or {}).get(h.name)
         if not until:                   # (no minutes of a planned restart are open: what is open is a person's)
             return
         change_state(fleet, lambda st: _window_end(st, h.name, until))
         try:
             servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
-            failed = tangkeys.shut(fleet, servers, [h.name], until=until) if until is not None else tangkeys.shut(fleet, servers, [h.name])
+            failed = tangkeys.shut(fleet, servers, [h.name], until=until)
         except KiwiError as e:
             failed = {("", ""): str(e)}
     for (ring, _machine), why in sorted(dict(failed or {}).items()):

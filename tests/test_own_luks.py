@@ -388,6 +388,55 @@ class TestOwnLuks(Base):
         self.assertEqual((old.key, luks.shown_key(h), luks.chosen(h)), (OWN, OWN, ""))
         self.assertEqual(luks.one_time_key(h), "image password")
 
+    def board(self, once="", key="", passphrase=OWN):
+        h = self.machine(once=once, key=key)
+        h.target = "armbian"
+        h.cfg["armbian"].update(board="rockpi-e", builder="lime", encrypt=True, passphrase=passphrase)
+        return h
+
+    def test_the_first_apply_gives_a_built_board_the_password_of_its_settings(self):
+        """The owner, 28 Dec 2026: who set armbian.passphrase relies on it. A builder's image had a generated one for good."""
+        for passphrase, now in ((OWN, OWN), ("short one", "short one"), (12345678901234, "12345678901234")):
+            with self.subTest(passphrase=passphrase):
+                h, disk = self.board(once="image password", passphrase=passphrase), Disk("image password")
+                with mock.patch.object(remote, "run", disk.run):
+                    luks.swap(h, "core@fig")
+                self.assertEqual((disk.key, luks.current_key(h), luks.shown_key(h), self.left(h)), (now, now, now, ["fig.key"]))
+                h.cfg["armbian"]["passphrase"] = "changed in the settings since"
+                with mock.patch.object(remote, "run", disk.run):
+                    luks.swap(h, "core@fig")
+                self.assertEqual((disk.key, luks.current_key(h)), (now, now))       # the disk's own stays on record
+
+    def test_a_built_board_keeps_a_generated_password_where_the_one_set_cannot_be_typed(self):
+        for passphrase in ("a pässword of mine", " a space before", "two\nlines of it"):
+            with self.subTest(passphrase=passphrase):
+                h, disk = self.board(once="image password", passphrase=passphrase), Disk("image password")
+                with mock.patch.object(remote, "run", disk.run), mock.patch.object(util, "warn") as warned:
+                    luks.swap(h, "core@fig")
+                self.assertIn("armbian.passphrase is not used", warned.call_args[0][0])
+                self.assertNotIn(passphrase, warned.call_args[0][0])
+                self.assertEqual((disk.key, self.left(h)), (util.read_text(luks.key_file(h)), ["fig.key"]))
+                self.assertNotIn(disk.key, (passphrase, "image password"))
+
+    def test_a_password_typed_since_beats_the_one_of_a_boards_settings(self):
+        h, disk = self.board(once="image password"), Disk("image password")
+        luks.choose(h, "typed in the menu since")
+        with mock.patch.object(remote, "run", disk.run):
+            luks.swap(h, "core@fig")
+        self.assertEqual((disk.key, self.left(h)), ("typed in the menu since", ["fig.key"]))
+
+    def test_an_installed_card_with_the_password_of_the_settings_is_not_taken_for_the_new_one(self):
+        # a new image waits: the card's password stays, and so does the image's
+        h, old = self.board(once="image password"), Disk(OWN)
+        with mock.patch.object(remote, "run", old.run):
+            luks.swap(h, "core@fig")
+        self.assertEqual((old.key, luks.current_key(h), luks.one_time_key(h), self.left(h)), (OWN, OWN, "image password", ["fig.once"]))
+        # then the new card goes in: it takes the same one
+        new = Disk("image password")
+        with mock.patch.object(remote, "run", lambda tgt, script, data=None, **kw: b"uuid-2 " if script == luks.DISKS_SCRIPT else new.run(tgt, script, data)):
+            luks.swap(h, "core@fig")
+        self.assertEqual((new.key, luks.current_key(h), self.left(h)), (OWN, OWN, ["fig.key"]))
+
     def test_a_debian_reinstall_with_a_one_time_password_keeps_the_previous_password(self):
         h = self.machine(key="old disk")
         debian.preseed(h, "test")
@@ -427,15 +476,17 @@ class TestOwnLuks(Base):
         class Off(BaseException):
             pass
         for start in ({"key": "old-old-old-1"}, {"once": "one-time-14ch"}, {"key": "old-old-old-1", "waits": "a-run-cut-off-1"},
-                      {"key": "old-old-old-1", "waits": "a-run-cut-off-1", "has": "a-run-cut-off-1"}):
+                      {"key": "old-old-old-1", "waits": "a-run-cut-off-1", "has": "a-run-cut-off-1"},
+                      {"once": "one-time-14ch", "board": True}):            # (OWN is the one of its settings, nobody typed one)
             step, cuts = 0, 0
             while True:
                 step += 1
-                h = self.machine(once=start.get("once", ""), key=start.get("key", ""))
+                h = (self.board if start.get("board") else self.machine)(once=start.get("once", ""), key=start.get("key", ""))
                 folder = os.path.dirname(luks.key_file(h))
                 if start.get("waits"):
                     write(luks.key_file(h)[:-3] + "renew", start["waits"])
-                luks.choose(h, OWN)
+                if not start.get("board"):
+                    luks.choose(h, OWN)
                 saved = os.path.join(tempfile.mkdtemp(dir=self.tmp), "saved")
                 shutil.copytree(folder, saved)
                 disk, count = Disk(start.get("has") or start.get("once") or start["key"]), [0]

@@ -336,6 +336,11 @@ def own_problem(password):
     line, of characters every console has."""
     if len(password) < OWN_LENGTH:
         return "a LUKS password needs %d characters at least" % OWN_LENGTH
+    return untypable(password)
+
+
+def untypable(password):
+    """Why a boot screen, or Unlock disk, cannot give a disk this password, or ""."""
     if len(password) > 512:                             # (cryptsetup reads that much from a terminal)
         return "a LUKS password has 512 characters at most"
     if password != password.strip(" "):                  # (nobody sees one there: never cut off without a word)
@@ -379,6 +384,21 @@ def choose(host, password):
         _make(own_file(host), 0, password)
     elif os.path.isfile(own_file(host)):
         os.remove(own_file(host))
+
+
+def _set_in_the_settings(host, new):
+    """armbian.passphrase of a board whose image a builder made: the disk just took `new` in place of the one-time password, and
+    the one that is set goes in after it, as one a person chose (the owner, 28 Dec 2026: who set it relies on it). In two steps:
+    the installed card may have that very password while the image waits, and the first step tells the two cards apart. One typed
+    since (LUKS password… in the menu) is the newer word."""
+    typed = str((host.cfg.get("armbian") or {}).get("passphrase") or "") if host.target == "armbian" and uses_one_time_key(host) else ""
+    if not typed or typed == new or chosen(host):
+        return
+    why = untypable(typed)
+    if why:
+        util.warn("%s: armbian.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, why))
+        return
+    _make(own_file(host), 0, typed)
 
 
 def _chosen_is_on(host):
@@ -494,6 +514,8 @@ def _swap(host, tgt, keep):
     # The previous system disk can still need that password even on a machine without a separate data disk.
     if current != new:
         keep_earlier(host, current)
+    if once:
+        _set_in_the_settings(host, new)     # (before the one-time one goes: a run that is cut off comes by here again)
     if once and wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())

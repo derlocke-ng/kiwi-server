@@ -4125,11 +4125,18 @@ def audit_log(items, show="all", missing=(), host=None):
         for i in entries[:150]:
             word = timeline.badge(i)
             hosts = [] if host else list(i.get("hosts") or [])
-            title, whole = named(i["what"], hosts) if hosts and not i.get("named") else (i["what"], True)
+            title, whole, line = i["what"], True, i.get("line") or ""
+            if hosts and not i.get("named"):        # the machine right after the words: "Loaded a model on guava", then the model
+                words, _, rest = title.partition(" · ")
+                title, whole = named(words, hosts)
+                if rest and len(title) + 3 + len(rest) <= TEXT_LIMITS["title"]:
+                    title += " · " + rest
+                elif rest:
+                    line = " · ".join(x for x in (rest, line) if x)
             said = " · ".join(x for x in (timeline.clock(i), i.get("who")) if x)
-            both = "\n".join(x for x in (said, i.get("line")) if x)
+            both = "\n".join(x for x in (said, line) if x)
             fits = len(both) <= TEXT_LIMITS["sub"]
-            rows.append(row(title, both if fits else said, info=info_of("" if whole else ", ".join(hosts), "" if fits else i.get("line"), i.get("info"),
+            rows.append(row(title, both if fits else said, info=info_of("" if whole else ", ".join(hosts), "" if fits else line, i.get("info"),
                                                                        "With %s" % i["device"] if i.get("device") else ""),
                             lines=3, go="/jobs/%s" % i["job"] if i.get("job") else None,
                             pills=[(word, "bad" if i.get("state") == "failed" else "dim")] if word else []))

@@ -10081,10 +10081,10 @@ class TestWake(Base):
 
         def run(tgt, script, data=None):
             calls.append(script)
-            return b"eth0 02:00:00:00:00:40 192.168.2.40/24\nwol d\n" if "Wake-on" in script else b""
+            return b"eth0 02:00:00:00:00:40 192.168.2.40/24\nwol d\n"
         with mock.patch.object(util, "warn") as warned:
             wakemod.after_apply(f.hosts["fig"], "core@fig", runner=run)
-        self.assertIn("WakeOnLan=magic", calls[0])                       # network.wol: on at the card
+        self.assertEqual(calls, [wakemod.LEARN])                         # (its role switched it on: TestWakeSetting)
         self.assertEqual(wakemod.known(f)["fig"]["mac"], "02:00:00:00:00:40")
         self.assertIn("does not wake on a magic packet yet", str(warned.call_args))
         wakemod.after_apply(f.hosts["papaya"], "core@papaya", runner=lambda t, s, d=None: b"")
@@ -10174,7 +10174,7 @@ class TestWake(Base):
         c = Clock()
         with self.assertRaises(KiwiError) as e:
             wakemod.power_on(f, f.hosts["fig"], look=lambda h: None, reach=lambda h: "core@" + h.name, runner=run, clock=c, sleep=c.sleep)
-        self.assertIn("fig: did not come up within 5 minutes: Wake-on-LAN may be off in its firmware (BIOS/UEFI), or it has no power",
+        self.assertIn("fig: did not come up within 5 minutes: it has come up by Power on before; it may have no power or no LAN cable",
                       str(e.exception))
         self.assertEqual(c.t, wakemod.WAIT)
 
@@ -10210,6 +10210,135 @@ class TestWake(Base):
         data["hosts"]["fig"]["network"]["mac"] = "not-a-mac"
         write(f.path, yaml.safe_dump(data))
         self.assertIn("network.mac must be like", TestManage.run_cli(self, "validate", f.path)[2])
+
+    def lan(self, **more):
+        """fig (off) and who could wake it: a virtual master, a node on a subnet that leaves fig out, two boards, one of them the gateway."""
+        node = lambda ip, addr, **k: {"role": "node", "network": dict({"dhcp": False, "address": addr, "gateway": "192.168.1.1"}, **k),     # noqa: E731
+                                      "node": {"vpn-client": {"wireguard_config": "secrets/wg.conf"}, "vpn_ip": ip, "preset": "minimal"}}
+        hosts = {"gate": {"role": "master", "target": "debian", "master": self.master(),
+                          "network": {"dhcp": False, "address": "192.168.2.70/16", "gateway": "192.168.1.1"}},
+                 "papaya": node("10.8.0.25", "192.168.2.30/24"), "plum": node("10.8.0.28", "192.168.200.12/16"),
+                 "quince": node("10.8.0.29", "192.168.200.10/16"), "fig": node("10.8.0.26", "192.168.200.11/16", wol=True)}
+        hosts["quince"]["node"]["modules"] = ["vpn-client", "gateway"]
+        for name, data in more.items():
+            hosts[name].update(data)
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": hosts})
+        wakemod.remember(f, "gate", {"card": "enp1s0", "mac": "52:54:00:00:00:70", "address": "192.168.2.70/16"})
+        wakemod.remember(f, "fig", {"card": "eth0", "mac": "02:00:00:00:00:11", "address": "192.168.200.11/16", "wol": "g", "supports": "ug"})
+        return f
+
+    def power_on(self, f, answers=lambda t, sent: None, refuse=(), **kw):
+        """(how it ended, [(second, machine, as a broadcast)], what the log said) of a Power on of fig."""
+        now, sent, said = [0.0], [], []
+
+        def run(tgt, script, data=None):
+            if tgt in refuse:
+                raise KiwiError("ssh: no answer")
+            sent.append((int(now[0]), tgt, "lladdr ff:ff:ff:ff:ff:ff" in script))
+            return b"sent on eth0\n"
+        with mock.patch.object(util, "say", said.append):
+            try:
+                got = wakemod.power_on(f, f.hosts["fig"], look=lambda h: answers(now[0], sent), reach=lambda h: h.name, runner=run,
+                                       clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s), **kw)
+            except KiwiError as e:
+                got = str(e)
+        self.assertLessEqual(now[0], wakemod.WAIT)
+        return got, sent, said
+
+    def test_the_next_machine_sends_it_when_the_first_one_did_not_wake_it(self):
+        """27 Dec 2026, a board: its packet went out from a virtual master, although two boards stood on its switch, and nothing
+        else was tried within the 5 minutes."""
+        f = self.lan()
+        net = ipaddress.ip_network("192.168.0.0/16")
+        self.assertEqual([h.name for h in wakemod.wakers(f, f.hosts["fig"], net, address="192.168.200.11")], ["quince", "plum", "gate", "papaya"])
+        got, sent, said = self.power_on(f)
+        self.assertIn("fig: did not come up within 5 minutes", got)
+        self.assertEqual(sent, [(0, "quince", False), (60, "plum", False), (120, "quince", True), (180, "gate", False)])
+        self.assertEqual([x for x in said if "packet" in x], [
+            "fig: packet sent from quince (02:00:00:00:00:11, sent on eth0)", "fig: packet sent from plum (02:00:00:00:00:11, sent on eth0)",
+            "fig: packet sent from quince (02:00:00:00:00:11, as a broadcast, sent on eth0)",
+            "fig: packet sent from gate (02:00:00:00:00:11, sent on eth0)"])
+        # one that does not send is named, and the next one sends at once
+        got, sent, said = self.power_on(f, refuse=("quince",))
+        self.assertEqual(sent[:3], [(0, "plum", False), (60, "gate", False), (120, "plum", True)])
+        self.assertIn("fig: quince did not send the packet: ssh: no answer", said)
+        # all others off: two are asked at a time, then the broadcast from the one that can send
+        got, sent, said = self.power_on(f, refuse=("plum", "gate", "papaya"))
+        self.assertEqual(sent, [(0, "quince", False), (60, "quince", True)])
+        self.assertEqual([x.split()[1] for x in said if "did not send" in x], ["plum", "gate", "papaya"])
+        # --via: that one alone, then as a broadcast
+        self.assertEqual(self.power_on(f, via="plum")[1], [(0, "plum", False), (60, "plum", True)])
+        # it answers (its boot system too): nothing more is sent
+        got, sent, _said = self.power_on(f, answers=lambda t, sent: "waits" if t >= 40 else None)
+        self.assertEqual((got, len(sent)), ("waits", 1))
+
+    def test_power_on_keeps_whether_it_has_worked(self):
+        """27 Dec 2026: "Power on starts it again" stood before the first Power off of a board that no packet woke, twice."""
+        from kiwiserver import power as powermod
+        f = self.lan()
+        fig = f.hosts["fig"]
+
+        def asked():
+            return powermod.what(fig, self.roles, "off")[-1]
+
+        def able():
+            return wakemod.able(fig, wakemod.known(f)["fig"])
+        hand = "someone may have to switch it on by hand"
+        self.assertEqual((asked(), able()["can"], able()["line"]), ("Power on has not worked for it yet: %s." % hand, True, "Has not worked for it yet"))
+        got, _sent, _said = self.power_on(f, now=lambda: 1798372800)                     # 27 Dec 2026
+        self.assertEqual((asked(), able()["can"], able()["line"]), ("Power on did not work on 27 Dec 2026: %s." % hand, True, "Did not work on 27 Dec 2026"))
+        self.assertIn("not every machine can be woken once it is switched off, or it has no power", got)
+        self.assertEqual(self.power_on(f, answers=lambda t, sent: "on" if len(sent) == 2 else None, now=lambda: 1798459200)[0], "on")
+        rec = wakemod.known(f)["fig"]
+        self.assertEqual((rec["woken"], "failed" in rec), ({"at": 1798459200, "mac": "02:00:00:00:00:11", "by": ["quince", "plum"]}, False))
+        self.assertEqual((asked(), able()["line"]), ("Power on starts it again (Wake-on-LAN), as on 28 Dec 2026.", ""))
+        # the next apply and the next report keep it; another network card was never tried
+        wakemod.remember(f, "fig", {"card": "eth0", "mac": "02:00:00:00:00:11", "address": "192.168.200.11/16", "wol": "g", "supports": "ug"})
+        wakemod.heard(f, "fig", "g pumbg", "eth0")
+        self.assertIn("starts it again", asked())
+        wakemod.remember(f, "fig", {"card": "eth0", "mac": "02:00:00:00:00:12", "address": "192.168.200.11/16", "wol": "g"})
+        self.assertIn("has not worked for it yet", asked())
+        wakemod.remember(f, "fig", {"card": "eth0", "mac": "02:00:00:00:00:11", "address": "192.168.200.11/16", "wol": "g"})
+        # it does not come up once: no promise, and the day it worked is said; every word fits its place
+        got, _sent, _said = self.power_on(f, now=lambda: 1798545600)
+        self.assertIn("it has come up by Power on before", got)
+        self.assertEqual((able()["line"], able()["info"]), ("Did not work on 29 Dec 2026", "It worked on 28 Dec 2026. Someone may have to switch it on by hand."))
+        self.assertIn("did not work on 29 Dec 2026", asked())
+        # who woke it once sends first; one that answered already was not woken by Power on
+        wakemod.tried(f, "fig", "02:00:00:00:00:11", ["plum"], True)
+        self.assertEqual(wakemod.wakers(f, fig, None)[0].name, "plum")
+        before = wakemod.known(f)["fig"]
+        self.assertEqual((self.power_on(f, answers=lambda t, sent: "on")[0], wakemod.known(f)["fig"]), ("already", before))
+        # rented: its hosting provider starts it; a card that cannot wake: nothing of Power on
+        self.assertEqual(powermod.words("off", wake={"can": True, "woken": "", "failed": ""}, rented=True)[-1], "Start it again at its hosting provider.")
+        self.assertEqual(powermod.words("off", wake={"can": False, "woken": "", "failed": ""})[-1], "Only someone at the machine can power it on again.")
+
+    def test_a_board_is_told_of_no_firmware(self):
+        """A board (Armbian's image, or one adopted with its Debian: it says so itself) has no BIOS/UEFI to switch anything on in;
+        one that has not said what it is gets neither word."""
+        told = "eth0 02:00:00:00:00:11 192.168.200.11/16\nwolcan ug\nwol g\n"
+        self.assertEqual([wakemod.parse(told + x).get("board") for x in ("board\n", "pc\n", "")], [True, False, None])
+        armbian = {"fig": {"target": "armbian", "armbian": {"board": "orangepi4-lts"}}}
+        words = {True: "many boards cannot be woken once they are switched off", False: "firmware (BIOS/UEFI)",
+                 None: "not every machine can be woken once it is switched off"}
+        for board, says, more in ((True, None, armbian), (True, True, {}), (False, False, {}), (None, None, {})):
+            f = self.lan(**more)
+            fig = f.hosts["fig"]
+            if says is not None:
+                wakemod.remember(f, "fig", dict(wakemod.known(f)["fig"], board=says))
+                wakemod.heard(f, "fig", "g pumbg", "eth0")          # (a report's word leaves it as it is)
+            seen = wakemod.known(f)["fig"]
+            self.assertIs(wakemod.is_board(fig, seen), board)
+            got = self.power_on(f)[0]
+            self.assertIn(words[board], got)
+            for s in (seen, {k: v for k, v in seen.items() if k != "wol"}, dict(seen, wol="d"), wakemod.known(f)["fig"],
+                      dict(seen, instead={"card": "enp7s0", "mac": "02:00:00:00:00:12"}), dict(seen, wol="", supports="")):
+                for wol in (True, False):
+                    fig.cfg["network"]["wol"] = wol
+                    can = wakemod.able(fig, s)
+                    self.assertTrue(len(can["line"]) <= 50 and len(can["info"]) <= 140, can)
+                    if board is not False:
+                        self.assertNotRegex(" ".join([can["line"], can["info"], can["cli"], got]), "(?i)firmware|BIOS")
 
 
 class TestStandby(Base):
@@ -19236,6 +19365,49 @@ class TestMotd(StoreBase):
         write(motd, "written by someone\n")
         self.assertEqual(run(""), "")                                # not the network's: left alone
         self.assertEqual(util.read_text(motd), "written by someone\n")
+
+
+class TestWakeSetting(StoreBase):
+    """network.wol reaches the card with the machine's role, which it fetches itself: 27 Dec 2026, a board: "takes it within a
+    minute" was said, and only an apply switched it on."""
+
+    def test_the_role_carries_it_and_a_change_counts(self):
+        def script(wol=None):
+            net = {} if wol is None else {"network": {"wol": wol}}
+            return self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {"x": dict({"role": "bare"}, **net)}}), "x")
+        plain, on = script(), script(True)
+        self.assertNotIn("KS_WOL=", plain)
+        self.assertIn("KS_WOL=1\n", on)
+        tail = on.split("ks_role_apply() {", 1)[1]
+        self.assertLess(tail.index("    ks_wol\n"), tail.index("    ks_role_apply_role\n"))
+        # what the network says for it changed, and it is the role's: its whole role runs, not the stack's steps alone
+        self.assertNotEqual(rolesmod.data_print_of(on), rolesmod.data_print_of(plain))
+        self.assertEqual(rolesmod.data_print_of(script(False)), rolesmod.data_print_of(plain))
+        self.assertNotEqual(cli._system_print(on), cli._system_print(plain))
+        from kiwiserver import ui as uimod
+        self.assertFalse(uimod.apply_only("network.wol"))               # (so the page may say that the machine takes it)
+
+    def test_it_is_switched_on_at_every_wired_card(self):
+        """The role script's part, run with lib.sh against stand-ins: the drop-in and ethtool; off again, the drop-in goes."""
+        lib, drop = os.path.join(ROOT, "roles", "common", "lib.sh"), os.path.join(self.tmp, "etc", "link.d", "kiwi-wol.conf")
+        for card, kinds in (("eth0", ["device"]), ("eno1", ["device"]), ("wlan0", ["device", "wireless"]), ("veth1", [])):
+            for k in kinds or [""]:
+                os.makedirs(os.path.join(self.tmp, "net", card, k), exist_ok=True)
+        same = "" if have("cmp") else 'cmp() { shift 2; [[ $(sha256sum < "$1") == "$(sha256sum < "$2")" ]]; }; '
+
+        def run(on, tool='ethtool() { echo "ethtool $*"; [[ $2 != eno1 ]]; }; '):
+            line = ('set -euo pipefail; source "$1"; ks_say() { echo "say $*"; }; ' + same + tool +
+                    'KS_STATE_DIR=$2; KS_WOL_FILE=$3; KS_WOL_CARDS=$4; KS_WOL_OWNER="$(id -un):$(id -gn)"; ' + ("KS_WOL=1\n" if on else "\n")
+                    + "\n".join(wakemod.role_lines()) + "\nks_wol\n")
+            r = subprocess.run(["bash", "-c", line, "_", lib, os.path.join(self.tmp, "state"), drop, os.path.join(self.tmp, "net")],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.splitlines()
+        self.assertEqual(run(False), [])                                        # never set: nothing to do
+        self.assertEqual(run(True), ["ethtool -s eno1 wol g", "say eno1: does not take Wake-on-LAN", "ethtool -s eth0 wol g"])
+        self.assertEqual(util.read_text(drop), "# kiwi-server: network.wol (Wake-on-LAN)\n[Link]\nWakeOnLan=magic\n")
+        self.assertEqual(run(False), ["say Wake-on-LAN off from its next start"])
+        self.assertFalse(os.path.exists(drop))
 
 
 class TestControl(StoreBase):
@@ -31667,6 +31839,7 @@ class TestRecovery(Base):
             powermod.what(quince, self.roles, "explode")
         # one text for every surface, true for the machine and without a command (the research of 13 Dec 2026: the page
         # said "back by itself" for every machine, and Kiwi Server's named a shell command)
+        woken = {"can": True, "woken": "3 Dec 2026", "failed": ""}
         person = powermod.words("restart", opens="by a person", ssh=True)
         self.assertEqual(person, ["It is away for a few minutes.", "Its disk waits for its LUKS password: Unlock disk on its page sends it."])
         own = " ".join(powermod.words("restart", control=True, opens="by a person", ssh=True))        # the control node's own
@@ -31675,8 +31848,8 @@ class TestRecovery(Base):
         self.assertIn("typed at its screen", " ".join(powermod.words("restart", opens="by a person")))
         self.assertIn("unlocks by its Tang servers", " ".join(powermod.words("restart", opens="by itself")))
         self.assertIn("sets it up again by itself", " ".join(powermod.words("restart", opens="in RAM", master=True)))
-        self.assertIn("When it starts again, its disk waits", " ".join(powermod.words("off", opens="by a person", ssh=True, wol=True)))
-        for said in (person, [own], powermod.words("off", wol=True), powermod.words("off", rented=True)):
+        self.assertIn("When it starts again, its disk waits", " ".join(powermod.words("off", opens="by a person", ssh=True, wake=woken)))
+        for said in (person, [own], powermod.words("off", wake=woken), powermod.words("off", wake={"can": True}), powermod.words("off", rented=True)):
             self.assertNotRegex(" ".join(said), r"kiwi-server|--|'|\"")          # no command, nothing a confirm() trips on
         told = []
         with mock.patch.object(remote, "run", lambda t, sc, *a, **kw: told.append(sc) or b"ok"), \

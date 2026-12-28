@@ -6,17 +6,19 @@ waits for its key, a machine without Wake-on-LAN comes back only by hand.
 import os
 import shlex
 
-from . import remote, selfunlock, unlock, util
+from . import remote, selfunlock, unlock, util, wake as wakemod
 from .util import KiwiError
 
 ACTIONS = ("off", "restart")
 
 
-def words(action, master=False, control=False, opens="", ssh=False, wol=False, rented=False, self_unlock=False):
+def words(action, master=False, control=False, opens="", ssh=False, wake=None, rented=False, self_unlock=False):
     """[sentences]: what switching a machine off or restarting it means, for every surface (the terminal, the page,
     Kiwi Server, Kiwi) and without a command. `opens`: unlock._way. The research of 13 Dec 2026: the page said "back
     by itself" for every machine, also one whose disk then waits for its LUKS password, and for the control node's own
-    machine, whose page (the only place with Unlock disk) goes with it. `self_unlock`: its TPM unlocks its disk."""
+    machine, whose page (the only place with Unlock disk) goes with it. `wake`: wake.able's word on Power on, promised only
+    where it has worked (27 Dec 2026: "Power on starts it again" stood before the first Power off of a board that no packet
+    woke). `self_unlock`: its TPM unlocks its disk."""
     if action not in ACTIONS:
         raise KiwiError("off or restart")
     if self_unlock:
@@ -43,8 +45,12 @@ def words(action, master=False, control=False, opens="", ssh=False, wol=False, r
     elif opens == "in RAM" and action == "restart":
         out.append("It starts empty, and the control node sets it up again by itself.")
     if action == "off":
-        if wol:
-            out.append("Power on starts it again (Wake-on-LAN).")
+        wake = wake or {}
+        if wake.get("can") and wake.get("woken") and not wake.get("failed"):
+            out.append("Power on starts it again (Wake-on-LAN), as on %s." % wake["woken"])
+        elif wake.get("can") and not rented:
+            out.append("Power on %s: %s." % ("did not work on %s" % wake["failed"] if wake.get("failed") else "has not worked for it yet",
+                                             wakemod.BY_HAND))
         elif master or rented:
             out.append("Start it again at its hosting provider.")
         else:
@@ -73,7 +79,7 @@ def what(host, roles, action, self_unlock=False):
     return words(action, master=role is not None and role.node_type == "master",
                  control="control" in (host.modules or []) or os.environ.get("KIWI_CONTROL_HOST") == host.name,
                  opens=unlock._way(host), ssh=bool((host.cfg.get("unlock") or {}).get("ssh")) and unlock.takes_password(host),
-                 wol=bool((host.cfg.get("network") or {}).get("wol")), rented=bool(host.provider()), self_unlock=self_unlock)
+                 wake=wakemod.able(host, wakemod.known(host.fleet).get(host.name)), rented=bool(host.provider()), self_unlock=self_unlock)
 
 
 # the reason first, for the machine's last report (machineagent.py): the control node then knows the

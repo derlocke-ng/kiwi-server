@@ -85,7 +85,7 @@ BASE_GROUPS = [
         dict(path=("network", "interface"), type="string", label="Network interface", default="",
              help="Empty: the first wired one"),
         dict(path=("network", "wol"), type="bool", label="Wake-on-LAN", default=False,
-             help="Wake-on-LAN from another machine on its LAN. May need enabling in firmware."),
+             help="Power on from another machine on its LAN. PCs may need it in their firmware too; many boards cannot."),
         dict(path=("network", "mac"), type="string", label="MAC address", scope="host", default="",
              help="Empty: learned at each apply. Only for a machine that has not been applied yet, like aa:bb:cc:dd:ee:ff"),
         dict(path=("keep_ready",), type="object", label="Warm standby", scope="host", default={},

@@ -6699,7 +6699,7 @@ def cmd_apply(args):
                 # its system's update waits for a restart: now, and the next machine waits until it is back with
                 # its disk open, its rings answering and its sites and services well (careful.py)
                 try:
-                    needs, boot = carefulmod.needs_restart(h, remote.reach(h))
+                    needs, _boot = carefulmod.needs_restart(h, remote.reach(h))
                 except KiwiError as e:
                     raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
                 itself = needs and self_unlock_for_update(h)
@@ -6718,7 +6718,9 @@ def cmd_apply(args):
                 elif needs:
                     try:
                         others_carry(h)         # the role and the disk checks may have taken minutes
-                    except renewmod.NotNow as e:
+                        tgt = remote.reach(h)
+                        boot = carefulmod.needs_restart(h, tgt)[1]
+                    except KiwiError as e:
                         if itself:
                             self_unlock_over(h)
                         if opened:
@@ -6727,7 +6729,7 @@ def cmd_apply(args):
                         raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
                     try:
-                        carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
+                        carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot, tgt=tgt)
                     except KiwiError:
                         if itself:              # (it runs on, or it is away: then the next start ends it)
                             self_unlock_over(h)
@@ -8482,25 +8484,25 @@ def _watch_once(args):
         a = argparse.Namespace(**vars(args))
         a.hosts, a.no_run = [h.name], False
         rec = renewmod.record(fleet_state(fleet), h.name)
-        stuck = False
         if rec:             # a change of its OS image that broke off (this node restarted meanwhile): one step on
             if rec.get("images_left"):
                 a.update = True         # a plain apply could not finish the step the update missed
             in_use = fleet.masters() if len(fleet.masters()) > 1 else []
+            sent = False
+
+            def send(a=a):
+                nonlocal sent
+                sent = True
+                cmd_apply(a)
             try:
-                ended, _why = finish_image(args, fleet, h, lambda a=a: cmd_apply(a), lambda h=h: carefulmod.unwell(h, remote.reach(h), []),
+                ended, _why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []),
                                            lambda h=h: _others_carry(h, in_use, {}), whole=False)
                 util.say("%s: the change of its OS image: %s" % (h.name, ended or "under way"))
-            except renewmod.NotNow as e:
+            except (KiwiError, OSError) as e:
                 util.warn("%s: the change of its OS image: %s" % (h.name, e))
+            # A change can wait or stop on any image. The master still needs its role, once at most on this look.
+            if sent:
                 continue
-            except (KiwiError, OSError) as e:       # (its provider is away, the disk here is full: a blank master gets its role all the same)
-                # The provider's token may be missing before step can say that the role has had its last try.
-                stuck = isinstance(e, renewmod.Stuck) or (rec.get("phase") in ("boot", "return") and int(rec.get("tries") or 0) >= renewmod.TRIES)
-                util.warn("%s: the change of its OS image: %s" % (h.name, e))
-            else:
-                if rec.get("phase") != "clean":
-                    continue
         tgt = remote.reach(h, args.ssh)
         st = ram_t.state(tgt)
 
@@ -8518,7 +8520,8 @@ def _watch_once(args):
                 util.warn("%s: could not record its answer: %s" % (h.name, e))
         if st != "unreachable" and rec.get("answered") is False and rec.get("phase") in ("boot", "back"):
             note(answered=True)
-        if st == "blank" and not stuck:
+        spent = rec.get("phase") in ("boot", "return") and int(rec.get("tries") or 0) >= renewmod.TRIES
+        if st == "blank" and not spent:
             util.say("%s: booted and blank, sending its role" % h.name)
             try:
                 cmd_apply(a)

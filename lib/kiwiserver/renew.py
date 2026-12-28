@@ -298,72 +298,92 @@ class Renewal:
             except (KiwiError, OSError):
                 return
 
+    def _power_on(self, sid):
+        # Only after seeing it off and asking for power can RUNNING mean it is back. The reply can be lost here too.
+        self.note(starting=True)
+        self.client.power(sid, True)
+        return self.client.state(sid) == "RUNNING"
+
     def _power_back(self, sid, why):
         """Once the change stops here, even a later look may only restore power."""
         if self.rec().get("phase") != "power":
             self.note(phase="power", why=why)
         try:
             state = self.client.state(sid)
-            if state == "SHUTOFF":
-                self.client.power(sid, True)
-                state = self.client.state(sid)
+            on = self._power_on(sid) if state == "SHUTOFF" else state == "RUNNING" and self.rec().get("starting")
         except KiwiError as e:
             raise Stuck("%s Kiwi will try again to switch the server on. %s" % (why, e))
-        if state != "RUNNING":
+        if not on:
             raise Stuck("%s Kiwi will try again to switch the server on." % why)
+        self.note(off=False)
         self.clean([self.rec().get("new")])     # (with its SSH host key: not left there. One that is attached stays)
         raise Stuck("%s The server is switched back on." % why)
 
-    def _changed(self, sid, off):
-        if off:
+    def _changed(self, sid):
+        if self.rec().get("off"):
             self._power_back(sid, "%s has another OS image at its provider. It stays attached." % self.host.name)
         raise Stuck("%s has another OS image at its provider. It stays there" % self.host.name)
 
-    def _start(self, rec, key):
-        """The machine on this image: asked for twice, it is done once."""
+    def _switch_off(self, rec, attached):
+        """Only for a server that is running. Nothing here may keep a server that is off from starting again."""
         sid = rec["server"]
-        attached = self.client.attached_iso(sid)
-        if attached == key:
-            if self.client.state(sid) == "SHUTOFF":
-                self.client.power(sid, True)
-            return
-        # A person may have chosen another image since the upload, even while the machine was off.
-        if (rec.get("off") and attached != rec["from_iso"]) or ("attached" in rec and attached and attached not in (rec["attached"], rec.get("old"), rec["new"])):
-            self._changed(sid, rec.get("off"))
-        if self.client.state(sid) != "SHUTOFF":
-            # `down`: it went down by itself for this step already, and its provider did not switch it off then. It is not
-            # rebooted with every look, and one that is blank since goes on whatever the other master does
-            down = rec.get("down")
-            version, state = self._look(rec)
-            if version and version not in (rec.get("had"), rec["version"]):
-                raise Stuck("%s runs another OS image (%s). It stays on it" % (self.host.name, version))
-            if state == "busy":
-                raise NotNow("%s is still applying its role" % self.host.name)
-            # Losing SSH after even one answer says nothing about whether its VPN still works. A blank master says for itself
-            # that it carries nothing. One that never answered on the new image may be the only way to bring the network back.
-            back = rec["phase"] == "back"
-            empty = state == "blank" and (back or down and not rec.get("waiting"))
-            silent = back and state == "unreachable" and rec.get("answered") is False
-            check = not (empty or silent)
-            if check:
-                if not back:
-                    in_time(rec.get("until"), self.clock())
-                self.ready()
-                if not back and state == "ready":
-                    self.keep()                     # peers that came while it uploaded
-            if not down:
-                self._down(check, back)
-            if self.client.attached_iso(sid) != attached:
-                self._changed(sid, False)
-            if check:
-                self._ready()
-            # A cut can come after the provider switches it off and before we hear back. The next look owes it power too.
-            self.note(off=True, from_iso=attached)
-            self.client.power(sid, False)
+        down, back = rec.get("down"), rec["phase"] == "back"
+        version, state = self._look(rec)
+        if version and version not in (rec.get("had"), rec["version"]):
+            raise Stuck("%s runs another OS image (%s). It stays on it" % (self.host.name, version))
+        if state == "busy":
+            raise NotNow("%s is still applying its role" % self.host.name)
+        # Losing SSH after even one answer says nothing about whether its VPN still works. One that never answered on
+        # the new image may be the only way to bring the network back.
+        empty = state == "blank" and (back or down and not rec.get("waiting"))
+        silent = back and state == "unreachable" and rec.get("answered") is False
+        check = not (empty or silent)
+        if check:
+            if not back:
+                in_time(rec.get("until"), self.clock())
+            self.ready()
+            if not back and state == "ready":
+                self.keep()                     # peers that came while it uploaded
+        if not down:                            # one reboot, however often the provider has to be asked
+            self._down(check, back)
         if self.client.attached_iso(sid) != attached:
-            self._changed(sid, self.rec().get("off"))
-        self.client.attach_iso(sid, key)
-        self.client.power(sid, True)
+            self._changed(sid)
+        if check:
+            self._ready()
+        # The request can outlive its caller. Only a refusal of this first request rules out a later power-off.
+        self.note(off=True, starting=False, attached=attached)
+        try:
+            self.client.power(sid, False)
+        except KiwiError as e:
+            if not rec.get("off") and re.match(r"netcup PATCH /servers/%s: (?:4[0-9][0-9]|503) " % sid, str(e)):
+                self.note(off=False)
+            raise
+        if self.client.state(sid) != "SHUTOFF":
+            raise KiwiError("the provider has not switched the server off yet")
+
+    def _start(self, rec, key):
+        """A power-off may still be on its way, or we may have missed the reply to the start itself."""
+        sid = rec["server"]
+        power = self.client.state(sid)
+        if power not in ("RUNNING", "SHUTOFF"):
+            raise KiwiError("the provider has not said whether the server is on")
+        attached = self.client.attached_iso(sid)
+        # After an interrupted attachment either the image we saw or the one we asked for can be there, even when
+        # the next step already goes the other way. Anything else is a person's choice.
+        if attached != key and attached not in (rec.get("attached", attached), rec.get("last", rec["new"])):
+            self._changed(sid)
+        if power == "RUNNING":
+            if attached == key:
+                if rec.get("off") and not rec.get("starting"):
+                    raise NotNow("the provider has not switched the server off yet")
+                return True
+            self._switch_off(rec, attached)
+        if attached != key:
+            if self.client.attached_iso(sid) != attached:
+                self._changed(sid)
+            self.note(attached=attached, last=key)
+            self.client.attach_iso(sid, key)
+        return self._power_on(sid)
 
     def _look(self, rec):
         version, state = self.look()
@@ -403,6 +423,8 @@ class Renewal:
     def clean(self, keys, force=False):
         """Delete these images at the provider; the record goes with the last one. False while one is left."""
         rec, name = self.rec(), self.host.name
+        if rec.get("off"):              # even a request without a reply can still switch it off
+            return False
         if not force and rec.get("refused") and self.clock() - int(rec["refused"]) < CLEAN_AGAIN:
             return False
         left = []
@@ -480,14 +502,18 @@ class Renewal:
         phase, tries = rec.get("phase"), int(rec.get("tries") or 0)
         if not rec:
             return True
-        if phase == "power":
-            self._power_back(rec["server"], rec["why"])
+        if phase == "power" or rec.get("off") and phase not in ("switch", "back"):
+            self._power_back(rec["server"], rec.get("why") or "The change of OS image stopped.")
         if phase in ("upload", "clean"):        # (a run that ended while it uploaded: the machine was never touched)
             self.clean([rec.get("new")] if phase == "upload" else [])
             return True
         if phase in ("switch", "back"):
             try:
-                self._start(rec, rec["new"] if phase == "switch" else rec["old"])
+                if not self._start(rec, rec["new"] if phase == "switch" else rec["old"]):
+                    # The provider took the request but the server is still off. Give it its usual three tries.
+                    if rec.get("starting"):
+                        raise KiwiError("the server is still switched off at its provider")
+                    return False
             except Stuck:
                 raise
             except NotNow:
@@ -498,13 +524,19 @@ class Renewal:
                 raise
             except KiwiError as e:
                 self.note(tries=tries + 1)
-                if phase == "switch" and tries + 1 >= TRIES:
+                if tries + 1 < TRIES:
+                    raise
+                # RUNNING is also what the provider says while a power-off is on its way. Going back then would
+                # take the still attached previous image for a completed start.
+                if (phase == "back" or self.rec().get("off")) and self.client.state(rec["server"]) != "SHUTOFF":
+                    raise
+                if phase == "switch":
                     if rec.get("old") and not rec.get("stay"):
                         return self._go_back(rec, str(e).splitlines()[-1][:160])
                     # No stored image to go back to. The provider may still have the one it ran from attached.
                     if self.rec().get("off") and self.client.attached_iso(rec["server"]) != rec["new"]:
                         self._power_back(rec["server"], "%s could not start its new OS image (%s)." % (self.host.name, str(e).splitlines()[-1][:120]))
-                if phase == "back" and tries + 1 >= TRIES and self.client.state(rec["server"]) == "SHUTOFF":
+                else:
                     # the one before cannot be attached any more (deleted at the provider, a fault there): on again from
                     # the new one, and it stays on it, well or not. Better than a master that is switched off
                     self.say("the OS image before cannot be started (%s): on from the new one again" % str(e).splitlines()[-1][:120])
@@ -512,7 +544,7 @@ class Renewal:
                     return False
                 raise
             # The next look may send the role, and lose the reply after the role already says ready.
-            self.note(phase="boot" if phase == "switch" else "return", tries=0, offs=0, down=False, off=False, since=int(self.clock()),
+            self.note(phase="boot" if phase == "switch" else "return", tries=0, offs=0, down=False, off=False, starting=False, since=int(self.clock()),
                       **({"started": True, "answered": False, "images_left": rec.get("update", True)} if phase == "switch" else {}))
             return False
         version, state = self._look(rec)
@@ -566,6 +598,8 @@ class Renewal:
                 away = 0
             except NotNow as e:
                 # Skipping an upload is harmless. With the new image still in use and not well the next master must stay up.
+                if self.rec().get("off"):
+                    raise Stuck("The server may still switch off. %s" % e)
                 if self.rec().get("phase") == "back":
                     raise Stuck("it cannot go back to its previous OS image yet. %s" % e)
                 raise

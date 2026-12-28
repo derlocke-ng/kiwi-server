@@ -379,12 +379,12 @@ def kept_from_restart(host, tgt=None, run=remote.run, opened=False):
     return ""
 
 
-def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sleep, clock=time.monotonic, script=REBOOT_SCRIPT):
+def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sleep, clock=time.monotonic, script=REBOOT_SCRIPT, tgt=None):
     """Restart the machine and wait until it answers with another boot id: its disk opened (by its rings, or
     its LUKS password typed). KiwiError when it is not back within `wait` seconds."""
     if not BOOT_ID.fullmatch(boot or ""):
         raise KiwiError("%s gave no boot ID before its reboot" % host.name)
-    run(reach(), script)
+    run(tgt or reach(), script)
     end = clock() + wait
     sleep(20)
     while True:
@@ -661,12 +661,6 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             if mine:
                 unclaim(h, run, reach)
             continue
-        try:                            # (asked before a word of a reboot: without an answer there is none)
-            boot = needs_restart(h, tgt, run=run)[1]
-        except KiwiError as e:
-            if mine:
-                unclaim(h, run, reach)
-            raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, e, left))
         if not why:
             # what was not well before it does not stop the ones after it
             asked, master = to_ask(renderer, roles, h)
@@ -675,14 +669,22 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             asked, every = [n for n in asked if n not in before], [n for n in every if n not in before]
             in_use = h.name in [m.name for m in masters]
             peers, began = heard(h, tgt, run) if in_use else ("", ()), time.time()
-        elif h.name == me:
-            util.say("%s: rebooting" % h.name)
-            sleep(TOLD)
-        if mine:                        # the other master may have gone while we asked about disks and services
-            no = alone(h)
-            if no:
+        try:
+            if mine or h.name == me:
+                needs_restart(h, tgt, run=run)      # before announcing a reboot or taking the last look at the other master
+            if h.name == me:
+                util.say("%s: rebooting" % h.name)
+                sleep(TOLD)
+            if mine:                    # the other master may have gone while we asked about disks and services
+                no = alone(h)
+                if no:
+                    raise KiwiError(no)
+            # It may have restarted during any of those checks. Only a change since this answer counts.
+            boot = needs_restart(h, tgt, run=run)[1]
+        except KiwiError as e:
+            if mine:
                 unclaim(h, run, reach)
-                raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, no, left))
+            raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, e, left))
         if h.name != me:
             util.say("%s: rebooting" % h.name)
         if why:
@@ -691,7 +693,7 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             run(tgt, reason + REBOOT_SCRIPT)
             continue
         try:
-            restart_and_wait(h, lambda h=h: reach(h), boot, script=reason + REBOOT_SCRIPT, **how)
+            restart_and_wait(h, lambda h=h: reach(h), boot, script=reason + REBOOT_SCRIPT, tgt=tgt, **how)
         except KiwiError as e:
             raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, e, left))
         bad = [b for b in unwell(h, reach(h), asked, every, peers, **how) if which(b) not in before]

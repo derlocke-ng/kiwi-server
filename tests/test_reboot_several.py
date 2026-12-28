@@ -160,6 +160,25 @@ class TestOneAfterTheOther(unittest.TestCase):
         self.assertEqual(m.rebooted, [], said)
         self.assertIn("boot ID", err)
 
+    def test_a_restart_during_the_checks_does_not_count_as_the_reboot(self):
+        for during in ("services", "other master", "not waited for"):
+            with self.subTest(during=during):
+                m = Machines(*(host(name, "master", person=during == "not waited for") for name in ("sorbet", "compote")))
+                run = m.run
+
+                def answer(tgt, script):
+                    out = run(tgt, script)
+                    if not m.rebooted and (("NAMES=" in script and during == "services") or
+                                           (script.endswith(careful.TURN_SCRIPT) and m.turns.count("asked compote") == 2 and during != "services")):
+                        m.boots["sorbet"] = 2       # restarted by somebody else, and already answering again
+                        m.hosts[0].person = True    # its requested reboot takes time to go down and it stays down
+                    return out
+                m.run = answer
+                said, err = m.go()
+                self.assertEqual(m.boots["sorbet"], 2, said)
+                self.assertEqual(m.rebooted, ["sorbet"], said)
+                self.assertTrue(err, said)
+
     def test_the_other_master_can_go_away_during_the_checks(self):
         for person in (False, True):
             with self.subTest(person=person):

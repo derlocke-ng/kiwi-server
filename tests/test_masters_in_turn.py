@@ -326,6 +326,17 @@ class TestUpdateTakesThemInTurn(Base):
         self.assertEqual(rc, 1, out + err)
         self.assertIn("gate-b is not well", out + err)
 
+    def test_the_update_measures_its_reboot_after_the_last_master_check(self):
+        second = "721b3293-7abf-4dc7-b836-133ad2ac431d"
+
+        def needs(h, tgt):
+            return h.name == "gate", second if self.events.count("look gate-b") == 2 else BOOT
+        with mock.patch.object(careful, "needs_restart", needs), mock.patch.object(careful, "kept_from_restart", return_value=""), \
+                mock.patch.object(careful, "restart_and_wait") as restart, mock.patch.object(careful, "unwell", return_value=[]):
+            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate", "gate-b")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(restart.call_args.args[2], second)
+
     def test_one_changed_master_was_not_asked_for_by_name(self):
         self.back["gate"] = ["its VPN server is not up"]
         with mock.patch.object(cli, "changed_since_apply", side_effect=[["gate-b"], []]):

@@ -232,6 +232,88 @@ class TestTheChange(Base):
         self.assertIn(r.step(), (False, None))
         self.assertEqual((w.attached, w.power_on), ("new.iso", True))
 
+    def test_an_interrupted_switch_without_the_attachment_on_record(self):
+        """The record before Kiwi noted the attachment. The old image was still attached but missing from the storage list."""
+        w, key = self.w, "kiwi-trifle-1798123457.iso"
+        w.store, w.power_on, w.role = {key: NEW}, False, False
+        w.state = {renew.KEY: {"trifle": {"phase": "switch", "server": 7, "new": key, "old": "", "version": NEW, "had": OLD,
+                                           "drop": [], "tries": 0, "since": 1000, "before": [], "down": True, "at": 1000, "by": renew.me(w.fleet)}}}
+        w.other_gone = "gate is down"
+        self.assertEqual(w.renewal().through(), "done")
+        self.assertEqual(w.done(), ["attach " + key, "on", "role"])
+        self.settled(w, NEW)
+
+    def test_a_failed_power_on_goes_back_to_the_working_image(self):
+        w = self.w
+        power, refused = w.power, []
+
+        def start(sid, on):
+            if on and w.attached == "new.iso":
+                refused.append(w.attached)
+                raise KiwiError("cannot start this image")
+            power(sid, on)
+            w.other_gone = "gate is down"
+        w.power = start
+        r = w.begin()
+        for _ in range(renew.TRIES):
+            with contextlib.suppress(KiwiError):
+                w.renewal().step()
+        self.assertEqual((len(refused), r.rec()["phase"], w.power_on), (renew.TRIES, "back", False))
+        self.assertEqual(w.renewal().through(), "back")
+        self.assertEqual(w.done()[-4:], ["attach " + TRIFLE, "on", "role", "delete new.iso"])
+        self.settled(w, OLD)
+
+    def test_a_late_power_off_keeps_the_record_until_power_is_back(self):
+        for change in ("other master", "window", "attachment", "more lost replies", "no earlier image"):
+            with self.subTest(change=change):
+                w = World(self.tmp)
+                if change == "no earlier image":
+                    w.store.clear()
+                power = w.power
+                w.power = mock.Mock(side_effect=KiwiError("no reply"))
+                r = w.begin()
+                self.assertRaises(KiwiError, r.step)
+                w.now += 60
+                w.role = True                       # back from its own reboot, the provider still says RUNNING
+                if change == "other master":
+                    w.other_gone = "gate is down"
+                elif change == "window":
+                    r.note(until=1)
+                elif change == "attachment":
+                    w.attached = "mine.iso"
+                    w.store[w.attached] = OLD
+                for _ in range(renew.TRIES + 1):
+                    with contextlib.suppress(KiwiError):
+                        w.renewal().step()
+                    self.assertTrue(r.rec().get("off"))
+                    self.assertIn("new.iso", w.store)
+                w.power = power
+                w.power(7, False)                   # only now does the provider finish the first request
+                with contextlib.suppress(renew.Stuck):
+                    w.renewal().through()
+                self.assertTrue(w.power_on)
+                self.assertFalse(r.rec())
+                if change == "attachment":
+                    self.assertEqual((w.attached, w.store["mine.iso"]), ("mine.iso", OLD))
+                else:
+                    self.settled(w, NEW)
+
+    def test_only_a_server_that_is_off_can_have_its_image_changed(self):
+        w = self.w
+        r = w.begin()
+        r.client.power = mock.Mock()        # the request got through, but power-off is still to come
+        with contextlib.suppress(KiwiError):
+            r.step()
+        self.assertTrue(r.rec().get("off"))
+        self.assertEqual(w.attached, TRIFLE)
+        w.power(7, False)
+        w.other_gone = "gate is down"
+        r.step()                           # the reply to power-on also comes before the server is on
+        self.assertTrue(r.rec().get("off"))
+        self.assertFalse(w.power_on)
+        self.assertEqual(w.renewal().through(), "done")
+        self.settled(w, NEW)
+
     def test_going_back_waits_for_the_other_master_too(self):
         w = self.w
         r = w.begin()
@@ -312,6 +394,23 @@ class TestTheChange(Base):
             r.step()
         self.assertEqual((w.power_on, w.attached, w.done()), (True, "mine.iso", ["upload new.iso", "reboot", "off", "on", "delete new.iso"]))
         self.assertIn("switched back on", str(said.exception))
+        self.assertFalse(r.rec())
+
+    def test_another_image_chosen_before_the_power_on_reply(self):
+        w = self.w
+        w.store["mine.iso"] = OLD
+        r = w.begin()
+
+        def power(sid, on):
+            if on:
+                w.attached = "mine.iso"
+            w.power(sid, on)
+            if on:
+                raise Cut()
+        r.client.power = power
+        self.assertRaises(Cut, r.step)
+        self.assertRaises(renew.Stuck, w.renewal().step)
+        self.assertEqual((w.power_on, w.attached, w.store["mine.iso"]), (True, "mine.iso", OLD))
         self.assertFalse(r.rec())
 
     def test_a_cut_after_power_off_and_a_refused_power_on(self):
@@ -1370,6 +1469,123 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual((w.power_on, w.runs, w.role, list(w.store)), (True, OLD, True, [GATE]), said)
         self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
         self.assertEqual(renew.failed(cli.fleet_state(self.f), "gate"), {})
+
+    def test_the_watch_restores_the_role_while_the_switch_waits(self):
+        self.broken_off()
+        w, other = self.w["gate"], self.w["gate-b"]
+        w.power_on = True
+        run = w.run
+
+        def alone(tgt, script):
+            out = run(tgt, script)
+            if "systemctl reboot" in script:
+                other.power_on = False
+            return out
+        w.run = alone
+        said = self.look(5)
+        self.assertEqual((w.power_on, w.runs, w.role), (True, OLD, True), said)
+        self.assertEqual(self.log, ["gate: reboot", "gate: role"])
+        self.assertEqual(renew.record(cli.fleet_state(self.f), "gate")["phase"], "switch")
+        other.power_on = True
+        self.look(4)
+        self.assertEqual((w.power_on, w.runs, w.role), (True, NEW, True))
+        self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
+
+    def test_a_cut_after_every_provider_call_with_or_without_the_other_master(self):
+        """Include reads. The provider has done its part, but the reply and everything outside the record are lost."""
+        loaded = cli.load(argparse.Namespace(fleet=self.f.path))
+        phases = set()
+
+        def play(end, cut=None, away=False):
+            w, other = World(self.tmp), self.w["gate-b"]
+            self.w["gate"], w.fleet, w.host = w, self.f, self.f.hosts["gate"]
+            key = "kiwi-gate-1798123457.iso"
+            w.attached, w.store = GATE, {GATE: OLD, "mine.iso": OLD}
+            if end == "not attached":
+                w.refused.add(key)
+            other.power_on = True
+            r, calls = w.renewal(), []
+            op = w.op
+
+            def operation(what):
+                if what in ("off", "reboot"):
+                    self.assertTrue(other.power_on, w.log)
+                op(what)
+            w.op = operation
+
+            def provider(method, *args, **kw):
+                calls.append((r.rec().get("phase"), method.__name__))
+                if method == w.attach_iso:
+                    self.assertEqual(r.rec().get("last"), args[1])
+                if method == w.power and not args[1]:
+                    self.assertTrue(r.rec().get("off"))
+                try:
+                    if method == w.power and args[1] and end == "refused" and w.attached == key:
+                        raise KiwiError("cannot start this image")
+                    result = method(*args, **kw)
+                    if method == w.power and not args[1] and end == "power":
+                        w.attached = "mine.iso"         # somebody chose another image while it was off
+                    return result
+                finally:
+                    if len(calls) == cut:
+                        raise Cut()
+            for name, method in vars(r.client).items():
+                setattr(r.client, name, functools.partial(provider, method))
+            try:
+                with mock.patch.object(thin, "size", return_value=1 << 30):
+                    r.begin(7, "/media/gate.iso", key, NEW, OLD)
+                if end == "back":
+                    w.sick = ["ring:7500"]
+                r.through(every=30)
+            except renew.Stuck:
+                self.assertEqual(end, "power")
+            except Cut:
+                pass
+            if cut is None:
+                phases.update(phase for phase, _ in calls)
+                return calls
+            self.assertEqual(len(calls), cut)
+            self.now[0] = w.now + 60
+            # A second failure while this one is already off cannot be prevented. Lose contact in either case, and
+            # take the other master down only when this one carries the network.
+            other.power_on = not (away and w.power_on and w.role)
+            with mock.patch.object(cli, "load", return_value=loaded), mock.patch.object(cli, "cmd_apply", lambda a: w.send()), \
+                    mock.patch.object(cli, "fleet_state", lambda f: w.state), mock.patch.object(cli, "change_state", lambda f, fn: w.change(fn)), \
+                    mock.patch.object(self, "client", lambda: r.client), mock.patch.object(ram, "keep_due", return_value=False), \
+                    mock.patch.object(careful, "unwell", lambda *a, **kw: list(w.sick) if w.runs == NEW else []):
+                for n in range(12):
+                    if n == 3:
+                        other.power_on = True
+                    with mock.patch.object(careful, "look", return_value="is unreachable" if away and n < 3 else ""):
+                        self.look(1)
+                    self.assertTrue(other.power_on or w.power_on and w.role, w.log)
+                    if not r.rec() and w.role:
+                        break
+            self.assertEqual((w.power_on, w.role, r.rec()), (True, True, {}), w.log)
+            self.assertEqual(w.store["mine.iso"], OLD)
+            self.assertNotIn("delete mine.iso", w.log)
+            if end == "power" and "off" in w.log:
+                self.assertEqual(w.attached, "mine.iso")
+
+        for end in ("done", "back", "power", "refused", "not attached"):
+            for i, call in enumerate(play(end), 1):
+                for away in (False, True):
+                    with self.subTest(end=end, cut=i, call=call, away=away):
+                        play(end, i, away)
+        self.assertTrue({"upload", "switch", "boot", "back", "return", "power", "clean"} <= phases)
+
+    def test_a_blank_master_on_another_image_gets_its_role(self):
+        for phase in ("switch", "boot", "back", "return"):
+            with self.subTest(phase=phase):
+                self.broken_off()
+                w = self.w["gate"]
+                w.power_on, w.role, w.attached = True, False, "mine.iso"
+                w.store[w.attached] = w.runs = "45.20261215.3.0"
+                cli.change_state(self.f, lambda st: st[renew.KEY]["gate"].update(phase=phase))
+                self.log = []
+                said = self.look(2)
+                self.assertEqual((w.role, w.attached, self.log), (True, "mine.iso", ["gate: role"]), said)
+                self.assertEqual(set(w.store), {GATE, "new-gate.iso", "mine.iso"})
 
     def test_an_answer_while_the_provider_token_is_missing_counts_too(self):
         self.broken_off()

@@ -6466,7 +6466,7 @@ def cmd_apply(args):
                 return remote.reach(h, args.ssh)
             if after_boot and update and not pending:
                 # The role can finish and say ready even when its reply never reaches us.
-                change_state(fleet, lambda state: state[renewmod.KEY][h.name].update(images_left=True))
+                change_state(fleet, lambda state: ((state.get(renewmod.KEY) or {}).get(h.name) or {}).update(images_left=True))
             rc, tgt = remote.run_apart(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix, again=anew)
             if rc == NOT_UP and update:
                 util.say("%s: newer container images into use: one may be what the container that is not up needs" % h.name)

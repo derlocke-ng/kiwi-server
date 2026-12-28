@@ -295,7 +295,7 @@ class TestTheChange(Base):
         r = w.begin()
         with self.assertRaises(renew.Stuck) as said:
             r.step()
-        self.assertEqual((w.power_on, w.attached, w.done()), (True, "mine.iso", ["upload new.iso", "reboot", "off", "on"]))
+        self.assertEqual((w.power_on, w.attached, w.done()), (True, "mine.iso", ["upload new.iso", "reboot", "off", "on", "delete new.iso"]))
         self.assertIn("switched back on", str(said.exception))
         self.assertFalse(r.rec())
 
@@ -321,7 +321,7 @@ class TestTheChange(Base):
             self.assertTrue(r.rec())
         self.assertRaises(renew.NotNow, w.begin, "third.iso")
         self.assertRaises(renew.Stuck, w.renewal().step)
-        self.assertEqual((w.power_on, w.attached, w.done()), (True, "mine.iso", ["upload new.iso", "reboot", "off", "on"]))
+        self.assertEqual((w.power_on, w.attached, w.done()), (True, "mine.iso", ["upload new.iso", "reboot", "off", "on", "delete new.iso"]))
         self.assertFalse(r.rec())
 
     def test_an_image_selected_again_stays_even_at_a_later_cleanup(self):

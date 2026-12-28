@@ -311,7 +311,7 @@ class Renewal:
             raise Stuck("%s Kiwi will try again to switch the server on. %s" % (why, e))
         if state != "RUNNING":
             raise Stuck("%s Kiwi will try again to switch the server on." % why)
-        self.clean([])
+        self.clean([self.rec().get("new")])     # (with its SSH host key: not left there. One that is attached stays)
         raise Stuck("%s The server is switched back on." % why)
 
     def _changed(self, sid, off):

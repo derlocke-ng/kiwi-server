@@ -13696,9 +13696,17 @@ class Control:
                 continue
             if (self.runbook_line(h, "certificate-due") or {}).get("do") == "tell":
                 continue
-            crt = os.path.join(self.fleet_dir, "secrets", "ca", "hosts", h["hostname"], "cert.pem")
-            if os.path.isfile(crt) and (not certs.kept(crt) or fleetstate.renewed_since_apply(state, h["name"])):
-                due.append(h["name"])
+            ca = os.path.join(self.fleet_dir, os.path.expanduser(h.get("ca_dir") or "secrets/ca"))
+            for suffix, active in (("", True), (".onion-services", h.get("onion_tls", True)), (".netboot", h.get("netboot_tls", True))):
+                if not active:
+                    continue
+                folder = os.path.join(ca, "hosts", h["hostname"] + suffix)
+                crt = os.path.join(folder, "cert.pem")
+                if suffix == ".onion-services" and not os.path.isfile(crt):
+                    crt = os.path.join(folder, "fullchain.pem")     # signed by itself when the CA may not sign .onion
+                if os.path.isfile(crt) and (not certs.kept(crt) or fleetstate.renewed_since_apply(state, h["name"])):
+                    due.append(h["name"])
+                    break
         return due
 
     def riseup_due(self):

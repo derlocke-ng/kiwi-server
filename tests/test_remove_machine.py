@@ -161,6 +161,37 @@ class TestOffEveryMaster(RemoveBase):
 
 
 class TestCheckedFirst(RemoveBase):
+    def test_only_its_certificates_go_after_the_fleet_file_is_written(self):
+        f = self.network()
+        folder = f.resolve_path("secrets/ca/hosts")
+        host = f.hosts["papaya"].hostname
+        labels = [host, host + ".netboot", host + ".onion-services", host + ".more", host + "s"]
+        for label in labels:
+            write(os.path.join(folder, label, "privkey.pem"), label)
+        save = util.write_text
+
+        def cut(path, *args, **kw):
+            if path == self.path:
+                raise Cut
+            save(path, *args, **kw)
+
+        with mock.patch.object(util, "write_text", cut), self.assertRaises(Cut):
+            self.remove()
+        self.assertIn("papaya", self.load().hosts)
+        self.assertCountEqual(os.listdir(folder), labels)
+        rc, said = self.remove()
+        self.assertEqual(rc, 0, said)
+        self.assertCountEqual(os.listdir(folder), labels[3:])
+
+    def test_another_machine_can_have_the_netboot_name(self):
+        f = self.network(FLEET % "" + "  pear: {role: bare, hostname: papaya.kiwi.netboot}\n")
+        folder = f.resolve_path("secrets/ca/hosts")
+        for h in ("papaya", "pear"):
+            write(os.path.join(folder, f.hosts[h].hostname, "privkey.pem"), h)
+        rc, said = self.remove()
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(os.listdir(folder), ["papaya.kiwi.netboot"])
+
     def snapshot(self):
         """Everything of the network's folder but its lock files."""
         out = {}
@@ -193,12 +224,15 @@ class TestCheckedFirst(RemoveBase):
         self.network(FLEET % more)
         f = self.load()
         self.assertEqual(sorted(f.hosts), ["crumble", "crumble-b", "crumble-c", "papaya"])
+        key = f.resolve_path("secrets/ca/hosts/%s/privkey.pem" % f.hosts["crumble"].hostname)
+        write(key, "shared")
         before = self.snapshot()
         rc, said = self.remove("crumble")
         self.assertEqual(rc, 1, said)
         self.assertIn("crumble has a standby master, crumble-c, which would go with it. Remove crumble-c first", said)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.remove("crumble-c")[0], 0)
+        self.assertEqual(util.read_text(key), "shared")
         self.assertEqual(sorted(self.load().hosts), ["crumble", "crumble-b", "papaya"])
 
     def test_its_line_in_backup_hosts_goes_with_it(self):

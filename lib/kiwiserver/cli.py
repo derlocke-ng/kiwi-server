@@ -588,10 +588,7 @@ class Renderer:
         tls = host.cfg.get("tls") or {}
         if "netboot/tls_fullchain" in host.module_files or not tls.get("auto", True):
             return
-        key, full = certs.ensure_names_cert(self.ca_dir(host), "%s.netboot" % host.hostname, [lan, host.hostname],
-                                            days=int(tls.get("cert_days") or certs.CERT_DAYS),
-                                            ca_days=int(tls.get("days") or certs.DAYS),
-                                            name_constraints=tls.get("name_constraints") or [], key_type=tls.get("ca_key"))
+        key, full = self.certificate(host, [lan, host.hostname], ".netboot")
         host.module_files["netboot/tls_fullchain"] = util.read_bytes(full)
         host.module_files["netboot/tls_privkey"] = util.read_bytes(key)
         ns["tls_fullchain"], ns["tls_privkey"] = "fullchain.pem", "privkey.pem"
@@ -883,10 +880,29 @@ class Renderer:
         tls = host.cfg.get("tls") or {}
         return self.fleet.resolve_path(tls.get("ca_dir") or "secrets/ca")
 
+    def certificate(self, host, names, suffix="", own=False):
+        """A render can renew any of the machine's certificates before the control node looks for one due."""
+        tls = host.cfg.get("tls") or {}
+        ca, label = self.ca_dir(host), host.hostname + suffix
+        crt = os.path.join(ca, "hosts", label, "fullchain.pem" if own else "cert.pem")
+        due = util.read_bytes(crt) if os.path.isfile(crt) and not certs.kept(crt) else None
+        settings = dict(days=int(tls.get("cert_days") or certs.CERT_DAYS), ca_days=int(tls.get("days") or certs.DAYS),
+                        name_constraints=tls.get("name_constraints") or [], key_type=tls.get("ca_key"))
+        if suffix:
+            pair = certs.ensure_names_cert(ca, label, names, own=own, **settings)
+        else:
+            pair = certs.ensure_host_cert(ca, label, aliases=host_aliases(host), names=names, **settings)
+        if due is not None and util.read_bytes(crt) != due:
+            # renewed by this render: the control node applies the machine (certificates_due)
+            try:
+                statemod.note_renewed(self.fleet.dir, host.name, time.time())
+            except OSError as e:
+                util.warn("%s: its renewed certificate was not noted: %s" % (host.name, e))
+        return pair
+
     def tls_for(self, host):
         if not tls_needs_ca(host):
             return
-        tls = host.cfg.get("tls") or {}
         mf = host.module_files
         # the names of its parts that its own name does not cover: a part named by service (vault.home),
         # or one that moved here and kept its name (vault.quince.home). Without them in the certificate
@@ -897,19 +913,7 @@ class Renderer:
         more = [n for n in self._names.get(host.hostname, []) + self.ready_names(host)
                 if own and n.endswith(own) and n != host.hostname and not (n.endswith(under) and "." not in n[:-len(under)])]
         more = list(dict.fromkeys(more))
-        crt = os.path.join(self.ca_dir(host), "hosts", host.hostname, "cert.pem")
-        due = util.read_bytes(crt) if os.path.isfile(crt) and not certs.kept(crt) else None
-        key, full = certs.ensure_host_cert(self.ca_dir(host), host.hostname,
-                                           days=int(tls.get("cert_days") or certs.CERT_DAYS),
-                                           ca_days=int(tls.get("days") or certs.DAYS),
-                                           name_constraints=tls.get("name_constraints") or [],
-                                           aliases=host_aliases(host), names=more, key_type=tls.get("ca_key"))
-        if due is not None and util.read_bytes(crt) != due:
-            # renewed by this render: the control node applies the machine (certificates_due)
-            try:
-                statemod.note_renewed(self.fleet.dir, host.name, time.time())
-            except OSError as e:
-                util.warn("%s: its renewed certificate was not noted: %s" % (host.name, e))
+        key, full = self.certificate(host, more)
         mf["reverse-proxy/tls_fullchain"] = util.read_bytes(full)
         mf["reverse-proxy/tls_privkey"] = util.read_bytes(key)
         host.module_settings["reverse-proxy"]["tls_fullchain"] = "fullchain.pem"
@@ -982,11 +986,7 @@ class Renderer:
                 tls = host.cfg.get("tls") or {}
                 limits = tls.get("name_constraints") or []
                 own = bool(limits) and not any(str(x).lstrip(".") == "onion" for x in limits)
-                key, full = certs.ensure_names_cert(self.ca_dir(host), "%s.onion-services" % host.hostname,
-                                                    [k["address"] for k in keys.values()],
-                                                    days=int(tls.get("cert_days") or certs.CERT_DAYS),
-                                                    ca_days=int(tls.get("days") or certs.DAYS), name_constraints=limits, own=own,
-                                                    key_type=tls.get("ca_key"))
+                key, full = self.certificate(host, [k["address"] for k in keys.values()], ".onion-services", own=own)
                 host.module_files["reverse-proxy/onion_fullchain"] = util.read_bytes(full)
                 host.module_files["reverse-proxy/onion_privkey"] = util.read_bytes(key)
                 host.module_settings["reverse-proxy"]["onion_fullchain"] = "onion-fullchain.pem"
@@ -2231,6 +2231,18 @@ def cmd_remove(args):
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
     util.write_text(fleet.path, file_without(fleet, name, unlocks), 0o600)      # (as the file is now: another change since stays in it)
+    # Only now is its name free. A standby uses its master's certificates, and a longer name may be another machine's.
+    if not h.standby_of and h.hostname not in ("", ".", "..") and os.path.basename(h.hostname) == h.hostname:
+        ca = fleet.resolve_path("secrets/ca")
+        if os.path.isdir(os.path.join(ca, "hosts")):
+            suffixes = ("", ".onion-services", ".netboot")
+            used = {x.hostname + s for x in others for s in suffixes}
+            with util.dir_lock(ca):
+                for suffix in suffixes:
+                    folder = os.path.join(ca, "hosts", h.hostname + suffix)
+                    if h.hostname + suffix not in used and os.path.isdir(folder):
+                        shutil.rmtree(folder)
+            store.Store.for_fleet(fleet.path).sync()
     # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
     # of that name counted as set up)
     def forget(state):
@@ -2399,6 +2411,8 @@ def cmd_list(args):
         mesh_ip = (h.role_settings or {}).get("vpn_ip") or own_ip.get(h.name) or (
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")
         nxt = next_step(fleet, roles, h, errs, o)
+        tls = h.cfg.get("tls") or {}
+        onion = (h.module_settings or {}).get("onion") or {}
         rows.append({"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role, "standby_of": h.standby_of or "",
                      # a board: the machine that builds its encrypted image ("": Armbian's own image, not encrypted)
                      "builder": str((h.cfg.get("armbian") or {}).get("builder") or "") if h.target == "armbian"
@@ -2428,6 +2442,10 @@ def cmd_list(args):
                      "adopted": (fleet_state(fleet).get("adopted") or {}).get(h.name),      # taken over as it runs, and when
                      "lost": h.name in (fleet_state(fleet).get("lost") or {}),      # restored: another machine takes its place
                      "modules": list(h.modules), "disk": None if h.target == "armbian" else h.cfg.get("disk"),
+                     # An old certificate may still be there after an app was removed. An apply would never renew it.
+                     "ca_dir": str(tls.get("ca_dir") or "secrets/ca"),
+                     "onion_tls": bool("onion" in h.modules and onion.get("tls") and onion.get("services")),
+                     "netboot_tls": "netboot" in h.modules and bool(tls.get("auto", True)) and "netboot/tls_fullchain" not in h.module_files,
                      "address": h.cfg["network"].get("address") if not h.cfg["network"].get("dhcp", True) else "dhcp",
                      "wol": bool(h.cfg["network"].get("wol")),      # Wake-on-LAN on: a Wake button while it is off
                      # ...and whether Power on can wake it, as it last said ({can, why, line, info, go, cli}: backlog 459)

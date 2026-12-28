@@ -105,7 +105,7 @@ class ImageChange(images.Base):
             with self.subTest(result=result), mock.patch.object(r, "look", return_value=result):
                 self.assertFalse(r.step())
                 self.assertEqual(r.rec()["phase"], "boot")
-                self.assertIn("old.iso", self.w.store)
+                self.assertIn(images.OLD, self.w.store.values())
 
     def test_transient_fault_gets_another_look(self):
         r = self.w.begin()
@@ -152,7 +152,7 @@ class FollowUpdate(unittest.TestCase):
     def test_unrelated_job_after_self_update(self):
         page = front.Page([(200, {"state": "ok"})], meta={"first": {"action": "self-update"}},
                           listed=[(200, {"jobs": []}), (200, {"jobs": [
-                              {"id": "a", "action": "status"}, {"id": "b", "action": "update"}]})])
+                              {"id": "a", "action": "update"}, {"id": "b", "action": "update", "self_job": "first"}]})])
         self.assertEqual(controlsync.handed_over(".", "first", page, wait=0)[0], "b")
 
 

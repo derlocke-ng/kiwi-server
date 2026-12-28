@@ -83,7 +83,7 @@ class UpdateWindow(unittest.TestCase):
         w.update_all()
         self.adw.AlertDialog.assert_not_called()
 
-    def confirm(self, action, yes, names):
+    def confirm(self, action, yes, names, network=False):
         action()
         dialog = self.adw.AlertDialog.return_value
         response = dialog.connect.call_args.args[1]
@@ -92,10 +92,10 @@ class UpdateWindow(unittest.TestCase):
         response(dialog, yes)
         self.win.spawn.assert_called_once()
         self.assertEqual(self.win.spawn.call_args.args[0],
-                         ["apply", self.path, "--update", "--careful", "--reboot"] + names)
+                         ["apply", self.path] + ["--network-update"] * network + ["--update", "--careful", "--reboot"] + names)
 
     def test_only_installed_machines_and_control_last(self):
-        self.confirm(self.win.update_all, "go", ["lime", "gate"])
+        self.confirm(self.win.update_all, "go", ["lime", "gate"], network=True)
 
     def test_ticked_machines_only(self):
         self.confirm(self.win.update_ticked, "update", ["lime"])
@@ -108,7 +108,7 @@ class UpdateWindow(unittest.TestCase):
         self.assertIsNone(w.via_control_node(args + ["lime", "--no-run"]))
         self.assertEqual(w.via_control_node(args + ["lime"]), command + ["lime"])
         self.assertEqual(w.via_control_node(args + ["lime", "gate"]), command + ["lime", "gate"])
-        self.assertEqual(w.via_control_node(args + ["lime", "gate"], network=True), command)
+        self.assertEqual(w.via_control_node(args + ["--network-update", "lime", "gate"]), command)
         w.status = {"lime": "applied"}
         w.phase_of = w.status.get
         listed = [{"name": n, "phase": "applied"} for n in ("lime", "fig")]

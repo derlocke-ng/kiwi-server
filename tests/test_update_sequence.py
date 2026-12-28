@@ -114,7 +114,7 @@ class CarefulApply(Sequence):
         self.assertEqual(rc, 1)
         self.assertIn("not back", err)
         self.disarm.assert_called_once()
-        self.close.assert_called_once()
+        self.close.assert_not_called()          # (it may still be starting: its planned minutes end by their timer)
         self.assertNotIn("role gate-b", self.net.events)
 
     def test_error_opening_a_planned_restart_takes_back_its_minutes(self):
@@ -125,10 +125,11 @@ class CarefulApply(Sequence):
         state = {}
         with mock.patch.object(cli.unlock, "wanted", return_value=True), mock.patch.object(tangkeys, "acts", return_value="planned"), \
                 mock.patch.object(cli.unlock, "ring_servers", return_value={}), mock.patch.object(cli, "change_state", lambda f, change: change(state)), \
+                mock.patch.object(cli, "fleet_state", lambda f: state), \
                 mock.patch.object(tangkeys, "let", side_effect=util.KiwiError("lost reply")), mock.patch.object(tangkeys, "shut", return_value={}) as shut:
             self.assertFalse(cli.planned_open(fleet, {}, None, h))
-        self.assertNotIn(h.name, state["unlock_windows"])
-        shut.assert_called_once_with(fleet, {}, [h.name])
+        self.assertFalse(state.get("unlock_planned"))
+        self.assertEqual([c.args for c in shut.call_args_list], [(fleet, {}, [h.name])])
 
     def test_guard_error_closes_both_temporary_unlocks(self):
         self.plan()

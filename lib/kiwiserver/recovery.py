@@ -1030,7 +1030,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     def rebuild(h, label, line, info):
         # The terminal prints the line above the command. A changed public address alone still selects the old server.
         if providers.installs(h.provider()):
-            line = REPLACEMENT + " " + line
+            line = "%s. %s" % (line, REPLACEMENT) if line else REPLACEMENT      # (first whether this machine is lost at all)
         return _how(label, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name, line, info)
 
     # a machine

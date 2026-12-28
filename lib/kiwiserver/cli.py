@@ -4436,7 +4436,7 @@ def vps_install(args, fleet, client, server):
     label = server.get("nickname") or server.get("name") or str(sid)
     question = installmod.question(p)
     if args.dry_run:
-        util.say("%s %s Nothing done" % (label, question))
+        util.say("%s: %s Nothing done" % (label, question))
         return
     if not args.yes:
         if not sys.stdin.isatty():

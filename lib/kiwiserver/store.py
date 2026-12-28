@@ -1504,13 +1504,13 @@ class Store:
         return os.path.isfile(os.path.join(self.dir, SWAP, "list"))
 
     def _swap_in(self, folder):
-        for i, (path, mode, before) in enumerate(json.loads(util.read_text(os.path.join(folder, "list")))):
+        for i, (path, mode, *before) in enumerate(json.loads(util.read_text(os.path.join(folder, "list")))):     # (cut off before 2.449.0: without `before`)
             new, path = os.path.join(folder, str(i)), self._abs(path)
             if not os.path.exists(new):         # (in place before the cut)
                 continue
             # A person may have edited the destination since a cut. A copy across mounts may already be there.
             now = util.sha256_file(path) if os.path.lexists(path) else None
-            if now != before:
+            if before and now != before[0]:
                 if now == util.sha256_file(new):
                     continue
                 raise util.NamedError("changed-here", "%s changed while the new files were being saved. Both files are kept. Check %s and %s" % (path, path, new))

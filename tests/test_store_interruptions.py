@@ -781,6 +781,18 @@ with mock.patch.object(util.time, 'monotonic', side_effect=[0, 60]):
         self.st.finish_swap()
         self.assertEqual(util.read_bytes(path), b"first")
 
+    def test_a_swap_cut_off_by_the_release_before_goes_on(self):
+        """Its list had only the path and the mode. An update between the cut and the next opening must not lock anybody out."""
+        path = os.path.join(self.st.dir, "fleet.yaml")
+        util.write_text(path, "before", 0o600)
+        with mock.patch.object(self.st, "_swap_in", side_effect=OSError("full")), self.assertRaises(KiwiError):
+            self.st.swap({path: (b"after", 0o600)})
+        listed = os.path.join(self.st.dir, store.SWAP, "list")
+        util.write_text(listed, json.dumps([entry[:2] for entry in json.loads(util.read_text(listed))]), 0o600)
+        self.st.finish_swap()
+        self.assertEqual(util.read_bytes(path), b"after")
+        self.assertFalse(os.path.lexists(os.path.dirname(listed)))
+
     def test_cleanup_of_a_remote_move_takes_no_second_copy(self):
         old = store.keyring_get(self.sid)
         new, recovery = self.hybrid()

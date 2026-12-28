@@ -120,6 +120,8 @@ class Steps(tk.StoreBase):
             self.each(start, lambda st: st.init(), again)
 
     def test_change_keys(self):
+        self.new, self.public = store.keygen(store.is_pq(store.public_of(self.old)))       # (of the store's kind)
+
         def again(st, _first):
             self.assertTrue(store.decrypt_file(self.old, st.file))
             st.sync()

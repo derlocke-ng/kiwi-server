@@ -206,6 +206,14 @@ class TestNames(unittest.TestCase):
             return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
         self.assertEqual(self.raised(backup.prune_repository, "c@n", "podman", "/d/x", "r:1", "p", lock="/l", runner=busy), "offsite-busy")
 
+    def test_push_closed(self):
+        api = mock.Mock()
+        api.call.return_value = (423, {"closed": True, "error": "Open the secret store on the control node and send again."})
+        with mock.patch.object(controlsync, "_store"), mock.patch.object(controlsync, "_revision", return_value=("abc", False)), \
+                mock.patch.object(controlsync, "_blobs", return_value={}):
+            self.assertEqual(self.raised(controlsync._push_api, self.tmp, "fleet.yaml", True, None, None, api=api), "push-closed")
+        self.assertEqual(controlsync._stamp(self.tmp), ("", ""))
+
     def test_reset_closed(self):
         """A credential reset with the store closed takes the controller's own key: it is sent then, and never before."""
         from kiwiserver import credreset
@@ -882,7 +890,8 @@ class TestNames(unittest.TestCase):
         """A controller that would be no admin itself once roles count: the first person, and Controller roles on."""
         whose = {"controllers": {}}
         node = types.SimpleNamespace(
-            SHARED="*", NOBODY="-", _no_ones=set(), _ids={}, lock=contextlib.nullcontext(), controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
+            SHARED="*", NOBODY="-", _no_ones=set(), _ids={}, lock=contextlib.nullcontext(), _changing_controllers=contextlib.nullcontext,
+            controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
             has_accounts=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
             controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get,
             _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "")

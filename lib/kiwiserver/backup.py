@@ -414,7 +414,7 @@ def _signature(key, manifest):
 
 def signed_with(manifest, key):
     """Is the copy's list signed with this copy key (the network's own, from its recovery key)?"""
-    return bool(key) and "signature" in manifest and hmac.compare_digest(str(manifest["signature"]), _signature(key, manifest))
+    return bool(key) and "signature" in manifest and util.same_mark(str(manifest["signature"]), _signature(key, manifest))
 
 
 def pack(fleet_name, files, when=None, key=None, without=(), second=None):
@@ -519,7 +519,7 @@ def check_signature(manifest, identity, unsigned_ok=False, emergency=False):
         if unsigned_ok:
             return said
         raise util.NamedError("unsigned-copy", said + ": open it only when you know it is yours (--unsigned)")
-    if hmac.compare_digest(str(manifest[field]), _signature(storemod.copy_key_from(identity), manifest)):
+    if util.same_mark(str(manifest[field]), _signature(storemod.copy_key_from(identity), manifest)):
         return None
     raise KiwiError("this network backup is not your network's: its signature does not match your %s. Someone may have put "
                     "another network in its place; nothing was opened" % ("emergency key" if emergency else "recovery key"))

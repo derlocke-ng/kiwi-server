@@ -12108,7 +12108,7 @@ class Window(Adw.ApplicationWindow):
                 status, got = api.call("GET", "/compliance/incident.md?" + urllib.parse.urlencode(typed), markdown=True)
                 if isinstance(got, tuple):
                     name, data = got
-                    GLib.idle_add(self.save_file, os.path.basename(name), data)
+                    GLib.idle_add(self.save_file, os.path.basename(name).strip(".") or "incident.md", data)
                 else:
                     GLib.idle_add(self.toast, got.get("error") or str(status), "bad")
             except (KiwiError, OSError) as e:

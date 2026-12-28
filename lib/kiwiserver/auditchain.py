@@ -10,6 +10,8 @@ import hmac
 import json
 import os
 
+from . import util
+
 KEY_INFO = b"kiwi-server audit log"
 
 
@@ -60,11 +62,16 @@ def last_hash(path):
             fh.seek(0, os.SEEK_END)
             size = fh.tell()
             back = min(size, 65536)
-            fh.seek(size - back)
-            lines = [x for x in fh.read().split(b"\n") if x.strip()]
+            while True:
+                fh.seek(size - back)
+                lines = fh.read().split(b"\n")
+                # The first line of the piece may have its beginning further back.
+                if back == size or any(x.strip() for x in lines[1:]):
+                    break
+                back = min(size, back * 2)
     except OSError:
         return ""
-    return line_hash(lines[-1]) if lines else ""
+    return next((line_hash(x) for x in reversed(lines) if x.strip()), "")
 
 
 def entry(fields, prev, key=None):
@@ -103,7 +110,7 @@ def verify(path, keys=()):
             out["chained"] += 1
             if "mac" in e:
                 out["signed"] += 1
-                fits = [i for i, k in enumerate(keys) if i >= at and hmac.compare_digest(str(e["mac"]), _mac(k, e))]
+                fits = [i for i, k in enumerate(keys) if i >= at and util.same_mark(e["mac"], _mac(k, e))]
                 if fits:
                     at = fits[0]
                 elif keys:

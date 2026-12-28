@@ -9918,7 +9918,7 @@ ks_main() {
                                env=dict(os.environ, PATH=self.tmp + ":" + os.environ["PATH"]))
             self.assertEqual((r.returncode, r.stderr), (0, ""))
             self.assertIn("applied", r.stdout)                       # nothing to remove must not end the role
-            self.assertNotRegex(r.stdout, r"rtcwake|systemctl (?:\S*start|enable .*--now|suspend)")
+            self.assertNotRegex(r.stdout, r"rtcwake|systemctl (?:suspend|start \S*\.service)")
             return r.stdout, rolesmod.data_print_of(role), cli._system_print(role)
 
         for folder in (True, False):
@@ -9926,6 +9926,7 @@ ks_main() {
             self.assertEqual(off, "applied\n")
             on, changed, whole = apply({"from": "23:12", "until": "06:00"}, folder)
             self.assertIn("enable -q kiwi-asleep.timer", on)
+            self.assertIn("systemctl start kiwi-asleep.timer", on)
             self.assertIn("OnCalendar=*-*-* 23:12:00", util.read_text(timer))
             self.assertIn("ExecStart=" + script, util.read_text(service))
             self.assertTrue(os.access(script, os.X_OK))
@@ -9937,7 +9938,8 @@ ks_main() {
             self.assertNotIn("systemctl stop", same)
             self.assertNotIn("daemon-reload", same)
             said, moved, again = apply({"from": "23:12", "until": "07:00"}, folder)
-            self.assertLess(said.index("stop kiwi-asleep.timer"), said.index("daemon-reload"))
+            order = [said.index(x) for x in ("stop kiwi-asleep.timer", "disable -q kiwi-asleep.timer", "daemon-reload")]
+            self.assertEqual(order, sorted(order))           # (or systemd starts it at once: image-timer-systemd.sh)
             os.unlink(active)
             self.assertNotEqual(changed, moved)
             self.assertNotEqual(whole, again)
@@ -9970,7 +9972,8 @@ ks_main() {
             os.remove(log)
         for name, body in (("rtcwake", 'echo "$@" > %s' % log), ("logger", "true"),
                            # SubState as systemd says it: a finished one-shot (kiwi-role) is "exited", a running one "start"
-                           ("systemctl", '[ "$5" = "%s.service" ] && echo start || echo exited' % busy),
+                           ("systemctl", 'if [ "$1" = list-units ]; then %s; exit; fi; [ "$5" = "%s.service" ] && echo start || echo exited'
+                            % ("echo kiwi-apply-1a2b.service loaded active running" if busy == "apply" else ":", busy)),
                            ("pgrep", "exit 0" if busy == "restic" else "exit 1"), ("podman", "exit 1"), ("docker", "exit 1")):
             write(os.path.join(bin_, name), "#!/bin/sh\n%s\n" % body)
             os.chmod(os.path.join(bin_, name), 0o755)
@@ -9992,6 +9995,7 @@ ks_main() {
         self.assertIsNone(self.run_script(hm(5), hm(10)))               # outside its window: awake
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="restic"))   # a backup runs: not now
         self.assertIsNone(self.run_script(hm(-5), hm(5), busy="kiwi-role"))
+        self.assertIsNone(self.run_script(hm(-5), hm(5), busy="apply"))         # an apply over SSH (remote.run_apart)
 
     def test_a_machine_off_on_demand_that_waits_for_its_password_says_so(self):
         """lemonaide (24 Dec 2026): switched on, its boot system waited for the LUKS password, and the apps said Suspended:
@@ -28150,7 +28154,7 @@ class TestFirstRunPage(StoreBase):
             ("DNS server (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", pihole)])
         # the audit says that they were shown, and of which machine: nothing else
         last = self.c.audit_tail(1)[0]
-        self.assertEqual(sorted(k for k in last if k not in ("prev", "mac")), ["hosts", "time", "user", "what"])   # (+ its chain)
+        self.assertEqual(sorted(k for k in last if k not in ("prev", "mac")), ["address", "hosts", "time", "user", "what"])   # (+ its chain)
         self.assertEqual((last["what"], last["hosts"], last["user"]), ("logins shown", [master], "admin"))
         log = util.read_text(os.path.join(self.c.dir, "audit.jsonl"))
         for secret in (wg, pihole):

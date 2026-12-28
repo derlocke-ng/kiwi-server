@@ -400,6 +400,7 @@ settings:
   - key: turn_secret
     type: secret
     generate: true
+    needed_when: talk
     # Talk keeps it with the server's address. One that a person entered for a server of their own stays. 77: Talk has servers and
     # neither value is with one of them
     rotate:
@@ -415,6 +416,7 @@ settings:
   - key: signaling_secret
     type: secret
     generate: true
+    needed_when: talk
     rotate:
       name: nextcloud-aio-nextcloud
       run: |-
@@ -428,36 +430,42 @@ settings:
   - key: talk_internal_secret
     type: secret
     generate: true
+    needed_when: talk
     rotate: restart
     group: Generated
     help: "Shared by Talk's signaling server and its recording server. Empty: generated from the network's seed."
   - key: recording_secret
     type: secret
     generate: true
+    needed_when: talk_recording
     rotate: restart
     group: Generated
     help: "Shared by Nextcloud and Talk's recording server. Empty: generated from the network's seed."
   - key: onlyoffice_secret
     type: secret
     generate: true
+    needed_when: onlyoffice
     rotate: restart
     group: Generated
     help: "Signs what Nextcloud and OnlyOffice send each other. Empty: generated from the network's seed."
   - key: imaginary_secret
     type: secret
     generate: true
+    needed_when: imaginary
     rotate: restart
     group: Generated
     help: "Shared by Nextcloud and Imaginary. Empty: generated from the network's seed."
   - key: fulltextsearch_password
     type: secret
     generate: true
+    needed_when: fulltextsearch
     rotate: restart
     group: Generated
     help: "The password of Elasticsearch's user elastic, which Nextcloud logs in with. Empty: generated from the network's seed."
   - key: whiteboard_secret
     type: secret
     generate: true
+    needed_when: whiteboard
     rotate: restart
     group: Generated
     help: "Signs the tokens Nextcloud hands to the whiteboard server. Empty: generated from the network's seed."

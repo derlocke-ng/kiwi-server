@@ -158,8 +158,11 @@ def alias_cert(host, key, alias):
     not run out. None: the alias name shows the machine's own certificate, as before."""
     import glob
     mine = None
+    linked = fedmod.partners(host.fleet.dir)
     for path in sorted(glob.glob(os.path.join(os.path.dirname(key), "alias-*.pem"))):
         partner = os.path.basename(path)[len("alias-"):-len(".pem")]
+        if partner not in linked or str(linked[partner].get("domain") or "").lower() != host.domain.lower():
+            continue        # the file stays when a link goes, but another network's devices do not trust it
         pem = util.read_text(path)
         mine = mine or certs.public_key(key, private=True)
         if certs.public_key(pem) != mine:
@@ -1081,7 +1084,7 @@ class Renderer:
             if rules:
                 host.module_settings["reverse-proxy"]["access"] = dict(rules, **{
                     k: v for k, v in (host.module_settings["reverse-proxy"].get("access") or {}).items() if k == "admin"})
-            if pages and self._partners:        # a linked network opens an admin page only when it is named for it
+            if (pages or words) and self._partners:        # a service can have a name of its own, admin pages too
                 rp = host.module_settings["reverse-proxy"]
                 rp["federation"] = fedmod.admin_rules(rp.get("federation"), self._partners, host.name, pages,
                                                      str(self.fleet.defaults.get("domain") or "home"), words)
@@ -11978,11 +11981,20 @@ def _seen_as(fleet, entry, them, theirs):
         mine = had.get("mesh")
         out["mesh"] = mine if mine and int(mine.split(".")[1]) not in taken else setupmod.free_mesh(taken=taken)
     if str(theirs.get("domain") or "").lower() == str(entry.get("domain") or "").lower() and entry.get("domain"):
-        label = re.sub(r"[^a-z0-9-]", "-", them.lower()).strip("-") or "partner"
+        label = fedmod.alias_label(them)
         if label in fleet.hosts:
             raise KiwiError("%s would be seen here as %s.%s, which is the name of this network's machine %s: rename "
                             "one of them" % (them, label, entry["domain"], label))
         out["domain"] = "%s.%s" % (label, entry["domain"])
+    domain = str(out.get("domain") or theirs.get("domain") or "").lower().strip(".")
+    for n, x in others.items():
+        if domain and fedmod.seen(x)[1].lower().strip(".") == domain:
+            if "domain" in out or (x.get("seen_as") or {}).get("domain"):       # a name given here: it can be another one
+                raise KiwiError("%s already has the name %s here. Give %s a different %s." %
+                                (n, domain, them, "name" if "domain" in out else "domain"))
+            # two networks with a domain of their own that is the same: linked as before, by their addresses
+            util.warn("%s and %s both have the domain %s: its names lead to one of them only. Give one of them a "
+                      "different domain." % (n, them, domain))
     return out or None
 
 
@@ -12046,7 +12058,7 @@ def _take_signed(fleet, name, raw, path):
     partner_ca = found[by].get("ca")
     if not partner_ca:
         raise KiwiError("%s: %s's CA is not known here (its link file is from before 2.222.0): take its link file again" % (path, by))
-    alias = "%s.%s" % (name, str(fleet.defaults.get("domain") or "home"))       # how a partner with this domain calls it
+    alias = "%s.%s" % (fedmod.alias_label(name), str(fleet.defaults.get("domain") or "home"))
     took, refused = [], []
     for short, pem in sorted((str(k), str(v)) for k, v in signed.items()):
         why = linkinfo.why_not(fleet, by, alias, short, pem, partner_ca)
@@ -12103,10 +12115,16 @@ def link_on_node(fleet, card_path, them, name):
     from . import controlsync
     if not to_control_node(fleet.dir):
         return None
+
+    def said(out):
+        linked = out.get("network") or them
+        if out.get("share"):
+            util.say("%s is a linked network of %s on the control node. Shares kept. Apply the master." % (linked, name))
+        else:
+            util.say("%s is a linked network of %s now, on the control node; nothing is shared yet: kiwi-server access %s %s WHAT"
+                     % (linked, name, typed_path(fleet.path), linked))
     out = controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.link_accept_api(
-        fleet.dir, util.read_text(card_path)), lambda out: util.say(
-        "%s is a linked network of %s now, on the control node; nothing is shared yet: kiwi-server access %s %s WHAT"
-        % (str(out.get("network") or "") or them, name, typed_path(fleet.path), str(out.get("network") or "") or them)))
+        fleet.dir, util.read_text(card_path)), said)
     return str(out.get("network") or "") or them
 
 
@@ -12170,9 +12188,11 @@ def cmd_federate(args):
                 seen = _seen_as(fleet, entry, them, theirs)
                 them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen), our_name=name)
                 _say_seen(them, seen)
-                fedmod.partners(fleet.dir)
-                util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
-                         % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
+                if fedmod.partners(fleet.dir)[them]["share"]:
+                    util.say("%s is a linked network of %s. Shares kept. Apply the master." % (them, name))
+                else:
+                    util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
+                             % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
             warn = fedmod.whole_ending(dict(theirs, seen_as=seen))
             if warn:
                 util.say(warn)
@@ -12186,6 +12206,10 @@ def cmd_federate(args):
         return
     if not args.other:
         raise KiwiError("link NETWORK OTHER-NETWORK, or NETWORK --invite LINK-FILE / NETWORK --accept LINK-FILE")
+    args.other = frontmod._fleet_file(args.other)       # save_store needs the fleet file too
+    groups = [g.strip() for g in args.exit.split(",") if g.strip()] if isinstance(args.exit, str) else None
+    if groups == []:
+        raise KiwiError("Name at least one VPN group or use --exit on its own for every device.")
     sides = [_federation_side(args, path) for path in (args.fleet, args.other)]
     (fa, na, ea), (fb, nb, eb) = sides
     if na == nb:
@@ -12193,8 +12217,30 @@ def cmd_federate(args):
     if not ea["mesh"] or not eb["mesh"]:
         raise KiwiError("both VPN subnets must be set (%s, %s)" % (ea["mesh"], eb["mesh"]))
     seen_b, seen_a = _seen_as(fa, ea, nb, eb), _seen_as(fb, eb, na, ea)
-    nb, na = (fedmod.write(fa.dir, nb, dict(eb, seen_as=seen_b), our_name=na),         # the names each side knows the other by
-              fedmod.write(fb.dir, na, dict(ea, seen_as=seen_a), our_name=nb))
+    flags_a, flags_b = {}, {}
+    if args.exit or args.no_exit:
+        on = bool(args.exit)
+        flags_a, flags_b = {"exit": groups or on}, {"internet": on}
+    # A refused exit, or a group missing from a new link file, must leave both networks as they were.
+    (nb, text_a), (na, text_b) = (fedmod.proposed(fa.dir, nb, dict(eb, seen_as=seen_b), na, flags_a),
+                                  fedmod.proposed(fb.dir, na, dict(ea, seen_as=seen_a), nb, flags_b))
+    # A full disk on the second side must not leave the first using an exit that cannot let it out.
+    run, first = util.Made(), os.path.join(fa.dir, fedmod.FILE)
+    try:
+        with run.file(first):
+            util.write_text(first, text_a, 0o644)
+        try:
+            util.write_text(os.path.join(fb.dir, fedmod.FILE), text_b, 0o644)
+        except BaseException:
+            # Made checks that it is still our file. An editor can also have changed it in place.
+            if util.read_bytes(first) == text_a.encode():
+                for path, why in run.undo():
+                    util.warn("%s: %s" % (path, why))
+            else:
+                util.warn("%s changed meanwhile. Check the link on both networks." % first)
+            raise
+    except OSError as e:
+        raise KiwiError("Could not save the link. %s" % e)
     _say_seen(nb, seen_b)
     _say_seen(na, seen_a)
     _alias_certs(fa, fb, seen_b, na)        # a translated partner's names, signed by the CA of the side that uses them
@@ -12202,12 +12248,6 @@ def cmd_federate(args):
     if args.exit or args.no_exit:
         # the first network leaves to the internet through the second, over the link: the
         # first says so (exit), the second allows it (internet)
-        on = bool(args.exit)
-        groups = [g for g in str(args.exit).split(",") if g.strip()] if isinstance(args.exit, str) else None
-        fedmod.set_flag(fa.dir, nb, "exit", [g.strip() for g in groups] if groups else on)
-        fedmod.set_flag(fb.dir, na, "internet", on)
-        fedmod.partners(fa.dir)             # says so when two partners would be the exit, or the two leave through each other
-        fedmod.partners(fb.dir)
         if on:
             who = ("%s's groups %s" % (na, ", ".join(groups))) if groups else na
             util.say("%s exit%s through %s, over their link. Apply %s's master first (it lets %s out), "
@@ -16253,5 +16293,8 @@ def main(argv=None):
         util.QUIET = False      # (a command whose stdout is a value or a script sets it, for itself)
         if not busy:             # a timeout must not wait for the same lock again or save another command's changes
             saved = save_store(args)
+            if args.fn is cmd_federate and args.other and not (args.ca or args.invite or args.accept):
+                # Linking can make a CA and sign certificates in both stores. Save both even if one failed.
+                saved = save_store(argparse.Namespace(fleet=args.other)) and saved
     # what is not saved is not done. (Run by the control page: what the command did stands, and the page saves and judges: control.Gate)
     return rc or (1 if saved is False and not os.environ.get(util.PARENT_SAVES) else 0)

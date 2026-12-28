@@ -2104,12 +2104,11 @@ class SharedPageTest(unittest.TestCase):
             self.skipTest("fastapi or uvicorn not installed")
         if not (t.have("age") and t.have("age-keygen")):
             self.skipTest("age not installed")
-        os.environ["KIWI_UI"] = "shared"
-        self.addCleanup(os.environ.pop, "KIWI_UI", None)
+        self.enterContext(mock.patch.dict(os.environ, KIWI_UI="shared"))
         case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
+        self.addCleanup(case.doCleanups)
         case.setUp()
         self.addCleanup(case.tearDown)
-        self.addCleanup(case.doCleanups)
         case.ask("/login", {"password": case.PW})
         status, body = case.ask("/")
         self.assertEqual(status, 200)
@@ -2233,7 +2232,6 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn('<a href="/hosts/papaya/settings" class="on" aria-current="page">', body)
         self.assertIn('<div class="adw-spage adw-col" id="s-base-LAN" data-sec="base:LAN">', body)       # (the one asked for)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
-        from unittest import mock
         saved = []                          # (the same handler as the page's own form: only what changed is written)
         with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
             code, where = case.ask("/hosts/papaya/settings", {"csrf": csrf, "then": "", "f:timezone": "Europe/Paris"})[:2]
@@ -2279,7 +2277,6 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn('<details class="adw-group adw-gfold" id="who-family">', body)
         self.assertIn('name="apps.family" value="yes" checked', body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
-        from unittest import mock
         asked = []
         with mock.patch.object(case.c, "save_access", lambda changes, **kw: asked.append((changes, kw)) or []):
             code, where = case.ask("/access", {"csrf": csrf, "apps.family": "yes", "p.family": ""})[:2]

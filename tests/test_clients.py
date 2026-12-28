@@ -43,7 +43,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
     def setUp(self):
         import base64
-        self.t = tempfile.mkdtemp()
+        self.t = self.enterContext(tempfile.TemporaryDirectory())
         for d in ("agent", "bin", "run", "state", "anchors"):
             os.makedirs(os.path.join(self.t, d))
 
@@ -932,7 +932,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
     def test_the_profile_says_split_or_full_from_the_config(self):
         import base64
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
 
         class F(FakeFleet):
             defaults = {"domain": "home"}
@@ -959,7 +959,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
 class TestClientAgent(unittest.TestCase):
     def setUp(self):
-        self.t = tempfile.mkdtemp()
+        self.t = self.enterContext(tempfile.TemporaryDirectory())
         for d in ("agent", "bin", "run"):
             os.makedirs(os.path.join(self.t, d))
 
@@ -1123,7 +1123,7 @@ class TestClientAgent(unittest.TestCase):
         self.assertIn('echo QUJD | base64 -d > "$c"; s=$(curl -sS --fail-with-body --cacert "$c" '
                       'https://control.papaya.home/api/client/join/abc_DEF-123); r=$?; rm -f "$c"', c)
         # run for real against stand-ins: the script goes to sudo sh; a spent code fails and says why
-        t = tempfile.mkdtemp()
+        t = self.enterContext(tempfile.TemporaryDirectory())
         for name, body in (("curl", 'case "$*" in *spent*) echo "kiwi-server: used up"; exit 22 ;; esac; echo "echo ran-the-script"\n'),
                            ("sudo", '"$@"\n')):
             with open(os.path.join(t, name), "w") as f:
@@ -1151,7 +1151,7 @@ class TestClientAgent(unittest.TestCase):
         self.assertEqual(clientagent.names(FakeFleet(None)), {})
 
     def test_rows_say_whether_a_client_is_on_and_on_which_box(self):
-        folder = tempfile.mkdtemp()
+        folder = self.enterContext(tempfile.TemporaryDirectory())
         clientagent.keep(folder, "desk", b"box abc\nos Bluefin\nvpn wg0 10.9.0.40/32\n")
         old = os.path.join(folder, "clients", "desk.txt")
         rows = clientagent.rows(folder, ["desk", "laptop"], boxes={"abc": "lemonaide"}, now=os.path.getmtime(old) + 10)

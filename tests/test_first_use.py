@@ -8,6 +8,8 @@ import shutil
 import tempfile
 import unittest
 
+from kiwi_test import own_network
+
 import yaml
 
 from kiwiserver import cli, config, recovery, roles as rolesmod, setup
@@ -30,6 +32,7 @@ class FirstUse(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-first-use-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
 
     def network(self, a):
         data, _made = setup.make(a, self.tmp)

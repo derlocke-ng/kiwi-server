@@ -389,8 +389,8 @@ class TestWhoItWas(unittest.TestCase):
         self.assertEqual(bootopen.words({"how": "password", "by": ["alex"]}), ("Unlocked by alex", "LUKS password"))
         self.assertEqual([bootopen.words({"how": x})[1] for x in ("unknown", "")], ["By a Tang server or at its console", ""])
         now = START + 6 * 3600                                  # 22 Dec 2026, 14:20 UTC
+        self.addCleanup(util.network_zone, util._network["path"])
         util.network_zone(self.zoned("Europe/Berlin"))
-        self.addCleanup(util.network_zone, None)
         for o in ({"how": "tpm"}, {"how": "console"}, {"how": "unknown"}, {"how": "tang", "by": []}, {"how": "password", "stranger": True}):
             r = ui.opened_row({"opened": dict(o, at=START + 540, key=OTHER)}, now)
             self.assertTrue(r["title"].startswith("Unlocked") and r["title"].endswith(" at 09:29"), r)      # (the network's clock)
@@ -412,8 +412,8 @@ class TestWhoItWas(unittest.TestCase):
 
     def test_the_message_that_it_is_reachable_again_says_it(self):
         """Backlog 255: a machine was away for twenty minutes, and the message said only that it is back."""
+        self.addCleanup(util.network_zone, util._network["path"])
         util.network_zone(self.zoned("Europe/Berlin"))
-        self.addCleanup(util.network_zone, None)
         gone, back = START, START + 1200
 
         def said(o):

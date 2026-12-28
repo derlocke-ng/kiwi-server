@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_card import CARD, MB, card, sample, util  # noqa: E402
 from kiwiserver import cli, control  # noqa: E402
@@ -16,6 +18,7 @@ class Jobs(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        own_network(self)
         self.folder = tmp.name
         self.path = os.path.join(self.folder, "fleet.yaml")
         util.write_text(self.path, "hosts: {}\n")

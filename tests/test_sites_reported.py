@@ -10,7 +10,6 @@ import copy
 import ipaddress
 import json
 import os
-import shutil
 import sys
 import tempfile
 import time
@@ -18,10 +17,11 @@ import types
 import unittest
 from unittest import mock
 
+from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT
 
 import yaml  # noqa: E402
 
@@ -39,10 +39,8 @@ def lan(address, **more):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="kiwi-sites-")
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="kiwi-sites-"))
+        own_network(self)
 
     def fleet(self, hosts, reported=None, applied=None):
         """A fleet in a folder of the test's own; `reported`: what the control node keeps in the fleet's state."""

@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 import unittest
+
+from kiwi_test import own_network
 import zipfile
 from unittest import mock
 
@@ -70,6 +72,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-compliance-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
         os.makedirs(os.path.join(self.tmp, "secrets"))
         with open(os.path.join(self.tmp, "secrets", "seed"), "w") as f:
             f.write("S" * 32)

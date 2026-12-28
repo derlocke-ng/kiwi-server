@@ -41,7 +41,7 @@ class TestLanCache(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
-        self.addCleanup(setattr, iso, "LAN_CACHE", None)
+        self.addCleanup(setattr, iso, "LAN_CACHE", iso.LAN_CACHE)
         iso.LAN_CACHE = {"name": "cache.papaya.home", "address": "192.168.2.30", "ca": os.path.join(self.dir, "ca.pem")}
         self.image = b"debian netinst"
         base = iso.DEBIAN_BASE % "amd64"

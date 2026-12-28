@@ -26,6 +26,8 @@ import types
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "drills"))
 
@@ -550,6 +552,7 @@ class EveryCommandThePageRunsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-page-words-")
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        own_network(self)
         util.write_text(os.path.join(self.tmp, "fleet.yaml"), "defaults: {}\nhosts: {}\n", 0o600)
         # a page served anywhere: the control node's own word for it is not there, the commands are run as an app's still
         self.enterContext(mock.patch.dict(os.environ, {}))

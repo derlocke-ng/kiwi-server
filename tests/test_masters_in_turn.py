@@ -115,7 +115,7 @@ class TestAMasterIsBack(unittest.TestCase):
                          ["its VPN server is not up"])
 
     def test_its_report_at_the_control_node(self):
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         path = os.path.join(d, "gate.txt")
         c = Clock()
         kw = {"sleep": c.kw()["sleep"], "clock": c.kw()["clock"]}
@@ -145,7 +145,7 @@ class TestAMasterIsBack(unittest.TestCase):
 
     def run_script(self, podman, runtime="podman", script=None):
         """What a script says on a master whose stack runs under `runtime`; the other program is there too (uCore)."""
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         util.write_text(os.path.join(d, "stack.env"), "STACK_RUNTIME=%s\n" % runtime)
         for name in ("podman", "docker"):
             with open(os.path.join(d, name), "w") as f:

@@ -12,10 +12,11 @@ import sys
 import tempfile
 import unittest
 
+from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT
 
 from kiwiserver import cli, config, pieces, targets, windows  # noqa: E402
 
@@ -45,6 +46,7 @@ class TestWindowsByRole(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-windows-role-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
 
     def fleet(self, hosts, **defaults):
         d = {"target": "debian", "role": "node", "domain": "home", "timezone": "Europe/Berlin", "disk": "/dev/sda",

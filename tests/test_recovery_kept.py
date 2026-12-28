@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 
@@ -20,6 +22,7 @@ KEY = "AGE-SECRET-KEY-1" + "Q" * 50 + "ABCD1234"
 
 class OnTheControlNode(unittest.TestCase):
     def setUp(self):
+        own_network(self)
         self.now, self.said = [1000.0], []
         self.c = control.Control.__new__(control.Control)
         self.c.clock = lambda: self.now[0]
@@ -59,6 +62,7 @@ class InATerminal(unittest.TestCase):
 
 
     def test_a_full_disk_is_a_sentence_and_the_key_of_a_store_that_exists_is_shown_first(self):
+        own_network(self)
         class Store:
             made, left = None, []
 

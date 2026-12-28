@@ -910,9 +910,8 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.c = controlmod.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"), clock=lambda: self.now)
         self.reports = self.c.reports_dir
         self.started = []
-        self.addCleanup(mock.patch.stopall)
-        mock.patch.object(controlmod.Control, "start", lambda c, action, hosts=(), **kw: (
-            self.started.append((action, kw.get("at"), kw.get("module", ""), kw.get("user"), kw.get("why"))) or "job")).start()
+        self.enterContext(mock.patch.object(controlmod.Control, "start", lambda c, action, hosts=(), **kw: (
+            self.started.append((action, kw.get("at"), kw.get("module", ""), kw.get("user"), kw.get("why"))) or "job")))
 
     def all_have_the_new_ca(self):
         for n in ("ctl", "deb2", "gate", "gateb", "off"):

@@ -35,10 +35,11 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
+from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT
 
 import yaml  # noqa: E402
 
@@ -102,16 +103,15 @@ def seeded(seed):
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-server-test-")
-        write(os.path.join(self.tmp, "secrets", "wg.conf"), "[Interface]\nPrivateKey=x\n")
-        self.roles = rolesmod.discover()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         # nobody is asked which releases there are: tests failed the moment one came out (23 Dec 2026). A test that wants an
         # answer gives its own (newest_release, newest_major)
         asks = mock.patch.object(selfupdatemod, "ask", side_effect=OSError("a test asks nobody outside"))
         asks.start()
         self.addCleanup(asks.stop)
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        own_network(self)
+        write(os.path.join(self.tmp, "secrets", "wg.conf"), "[Interface]\nPrivateKey=x\n")
+        self.roles = rolesmod.discover()
 
     def fleet(self, data):
         path = os.path.join(self.tmp, "fleet.yaml")
@@ -11707,8 +11707,8 @@ class TestUnlock(Base):
             if "clevis luks list" in script:
                 return listing.encode()
             return b"updated\n" if "update-initramfs" in script else b""
-        unlock._RING_FACTS.clear()      # what a run remembers of the rings is this test's own
-        tangkeys.forget_heard()
+        self.enterContext(mock.patch.dict(unlock._RING_FACTS, clear=True))
+        self.enterContext(mock.patch.dict(tangkeys._HEARD, clear=True))
         return calls, mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "core@%s" % h.name)
 
     def test_a_ring_at_home_is_relayed_for_a_machine_at_another_site(self):
@@ -12599,6 +12599,10 @@ class TestClientAddress(Base):
 
 
 class TestRemote(Base):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(tempfile, "tempdir", self.tmp))
+
     def test_a_key_scan_asks_for_the_kinds_on_record_only(self):
         """Every kind of key asked for meant six connections, some of a kind the server lacks; fail2ban
         (aggressive) banned the operator's computer after a few looks (power-cut drill, 16 Nov)."""
@@ -14743,11 +14747,8 @@ class StoreBase(Base):
                     '  clear) rm -f "$FAKE_KEYRING/item" ;;\nesac\n')
         os.chmod(tool, 0o755)
         # (the page's tests read its former templates, KIWI_UI=classic; the shared look's: tests/test_ui.py)
-        env = mock.patch.dict(os.environ, dict({"XDG_RUNTIME_DIR": self.run_dir, "FAKE_KEYRING": self.keyring,
-                                                "PATH": fakebin + os.pathsep + os.environ.get("PATH", "")},
-                                               **({} if os.environ.get("KIWI_UI") else {"KIWI_UI": "classic"})))
-        env.start()
-        self.addCleanup(env.stop)
+        os.environ.update(XDG_RUNTIME_DIR=self.run_dir, FAKE_KEYRING=self.keyring, PATH=fakebin + os.pathsep + os.environ.get("PATH", ""),
+                          KIWI_UI=os.environ.get("KIWI_UI") or "classic")
         timer = mock.patch.object(store, "schedule_lock", lambda *_a: False)
         timer.start()
         self.addCleanup(timer.stop)
@@ -16252,7 +16253,7 @@ class TestAppDoc(unittest.TestCase):
         """The app's own copy of the page's bug: saving medlar's smartfritz settings dropped its
         hidden services (`onion: services: {git: {}}`) again, 17 Nov 2026."""
         FleetDoc = self.app_doc()
-        path = os.path.join(tempfile.mkdtemp(), "fleet.yaml")
+        path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "fleet.yaml")
         util.write_text(path, yaml.safe_dump({"hosts": {"medlar": {"node": {
             "modules": ["onion", "smartfritz"], "onion": {"services": {"git": {}, "jabber": {}}, "tls": True}}}}}))
         doc = FleetDoc(path)
@@ -16266,7 +16267,7 @@ class TestAppDoc(unittest.TestCase):
 class TestModulePages(unittest.TestCase):
     def test_a_module_names_its_pages_on_the_start_and_status_pages(self):
         from kiwiserver import health
-        self.addCleanup(health.PAGES.clear)
+        self.enterContext(mock.patch.dict(health.PAGES, clear=True))
         self.assertEqual(health.label("grow.medlar.home"), "Grow")              # nobody said anything
         health.register({"grow": {"label": "Grow lights", "about": "Light schedules for the plugs"}})
         self.assertEqual((health.label("grow.medlar.home"), health.about("grow.medlar.home")),
@@ -16278,8 +16279,7 @@ class TestModulePages(unittest.TestCase):
         here said "Ad blocker (Pi-hole)" and "This page" long after the modules said otherwise; the
         names now come from module.yaml, and only the sites of a module with more than one are named here."""
         from kiwiserver import health, modules as modmod, titles
-        health.PAGES.clear()
-        self.addCleanup(health.PAGES.clear)
+        self.enterContext(mock.patch.dict(health.PAGES, clear=True))
         ms = modmod.discover()
         sites = health.sites_of(ms)
         self.assertTrue(sites)
@@ -16324,7 +16324,7 @@ class TestNetcupDropped(unittest.TestCase):
         t = threading.Thread(target=drop, daemon=True)
         t.start()
         self.addCleanup(srv.close)
-        api = netcupmod.Netcup(os.path.join(tempfile.mkdtemp(), "t"), base="http://127.0.0.1:%d" % port)
+        api = netcupmod.Netcup(os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "t"), base="http://127.0.0.1:%d" % port)
         with self.assertRaisesRegex(KiwiError, "netcup did not answer .*try again in a minute"):
             api._form("/token", grant_type="x")
 
@@ -18930,8 +18930,7 @@ class TestStoreKinds(StoreBase):
         """age and age-keygen as before 1.3: no -pq, and no post-quantum key read or encrypted for. No
         container image with a newer age either, unless `container` (then fake_podman's)."""
         real = subprocess.run
-        store._IMAGE_AGE.clear()
-        self.addCleanup(store._IMAGE_AGE.clear)
+        self.enterContext(mock.patch.dict(store._IMAGE_AGE, clear=True))
 
         def run(argv, **kw):
             argv = [str(a) for a in argv]
@@ -20806,10 +20805,20 @@ def serve_app(test, app, port=0, **config):
     sock.bind(("127.0.0.1", port))
     port = sock.getsockname()[1]
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, **config))
+    before = set(threading.enumerate())
     t = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     t.start()
     test.addCleanup(sock.close)
-    test.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
+
+    def stop():
+        server.should_exit = True
+        t.join(5)
+        test.assertFalse(t.is_alive(), "the page did not stop")
+        # The loop tells its workers to stop. They may still be leaving when the server returns.
+        for worker in set(threading.enumerate()) - before:
+            if worker.name == "AnyIO worker thread" and worker.loop.is_closed():
+                worker.join()
+    test.addCleanup(stop)
     for _ in range(600):
         if server.started:
             break
@@ -21324,8 +21333,7 @@ class TestControllerLan(WebBase):
     page's login: the proxy lets the LAN in, and nginx cannot check a token."""
 
     def setUp(self):
-        os.environ["KIWI_CONTROLLER_LANS"] = "127.0.0.0/8"          # the test's own address stands for the LAN
-        self.addCleanup(os.environ.pop, "KIWI_CONTROLLER_LANS", None)
+        self.enterContext(mock.patch.dict(os.environ, KIWI_CONTROLLER_LANS="127.0.0.0/8"))          # the test's own address stands for the LAN
         super().setUp()
 
     def raw(self, path, method="GET", headers=None, data=None):
@@ -27175,14 +27183,6 @@ class TestFirstRunPage(StoreBase):
         self.server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
 
-    def tearDown(self):
-        # the look that a login or a job's end starts writes into the folder that goes now, a second control node's too: it ends
-        # first (28 Dec 2026, a traceback in CI's log)
-        for t in threading.enumerate():
-            if t.name.endswith("(refresh_status)"):
-                t.join(30)
-        super().tearDown()
-
     def ask(self, path, form=None, cookie=""):
         """(status, body or Location, the session cookie it set)."""
         import urllib.error
@@ -30567,6 +30567,7 @@ class TestFirstRunPage(StoreBase):
                   "for h in names: print(':: %%s: applied' %% h)\n" % ([a, b], book, go))
         self.c.kiwi = [sys.executable, "-c", script]
         write(book, "")
+        self.addCleanup(write, go, "")          # a failed check must also let the jobs go
         starts = lambda: util.read_text(book).split("\n")[:-1]
 
         def until(n):
@@ -33047,7 +33048,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_the_key_is_the_stores_for_studio_and_the_fleets_for_llama_cpp(self):
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         fleet, h = self.host_and_fleet(tmp)
         self.assertEqual((ai.lean(h), ai.api_key(fleet, h)), (False, ""))       # Studio, no key put in yet
         os.makedirs(os.path.join(tmp, "secrets", "ai"))
@@ -33113,7 +33114,7 @@ class TestLocalAI(unittest.TestCase):
         """ai.engine: llama: nothing is chosen per load. The fleet names the models and their context;
         `load` loads one ahead of the first request, and the benchmark asks each in turn."""
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         fleet, h = self.host_and_fleet(tmp)
         h.module_settings = {"ai": {"engine": "llama", "api_key": "key-from-the-seed-0123456789", "context": 8192,
                                     "models": [self.GEMMA, self.QWEN8]}}
@@ -33278,7 +33279,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_opencode_gets_the_context_the_patience_and_the_top_k(self):
         from kiwiserver import ai
-        _fleet, h = self.host_and_fleet(tempfile.mkdtemp())
+        _fleet, h = self.host_and_fleet(self.enterContext(tempfile.TemporaryDirectory()))
         block = ai.opencode_block(h, self.TIEL, "UD-Q4_K_S", 262144)
         p = block["provider"]["kiwi-desk"]
         self.assertEqual(p["options"], {"baseURL": "https://ai.desk.home/v1", "apiKey": "{env:KIWI_AI_DESK_KEY}",
@@ -33299,7 +33300,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_opencodes_file_keeps_the_rest_and_a_copy_of_the_old_one(self):
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         _fleet, h = self.host_and_fleet(tmp)
         path = os.path.join(tmp, "config", "opencode", "opencode.json")
         block = ai.opencode_block(h, self.TIEL, "UD-Q4_K_S", 262144, local_only=True)
@@ -33328,7 +33329,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_a_loaded_model_stays_unless_something_else_is_asked_for(self):
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         fleet, h = self.host_and_fleet(tmp)
         self.assertEqual(ai.load_body(self.TIEL, "UD-Q4_K_S", 262144),
                          {"model_path": self.TIEL, "gguf_variant": "UD-Q4_K_S", "max_seq_length": 262144,
@@ -33364,7 +33365,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_the_benchmark_loads_each_model_and_puts_back_the_one_that_was_loaded(self):
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         fleet, h = self.host_and_fleet(tmp)
         answers = {"17 multiplied": "391", "capital of Australia": "Canberra", "bloops": "Yes",
                    "German": "Die Katze schläft auf dem Sofa.", "is_even": "def is_even(n):\n    return n % 2 == 0"}
@@ -33403,7 +33404,7 @@ class TestLocalAI(unittest.TestCase):
         import io
         import urllib.error
         from kiwiserver import ai
-        fleet, h = self.host_and_fleet(tempfile.mkdtemp())
+        fleet, h = self.host_and_fleet(self.enterContext(tempfile.TemporaryDirectory()))
         with self.assertRaises(KiwiError) as e:
             ai._call(fleet, h, "/v1/models")
         self.assertIn("no API key on record", str(e.exception))
@@ -33427,7 +33428,7 @@ class TestLocalAI(unittest.TestCase):
 
     def test_connect_sets_up_every_opencode_of_this_computer(self):
         from kiwiserver import ai
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         fleet, h = self.host_and_fleet(os.path.join(tmp, "fleet"))
         home = os.path.join(tmp, "home")
         util.write_text(os.path.join(fleet.dir, "secrets", "ai", "desk.key"), "sk-test-0123456789abcdef\n", 0o600)
@@ -33549,7 +33550,7 @@ class TestLockedStoreWrites(unittest.TestCase):
     secrets.age: an apply that outlived the idle lock did, 23 Nov 2026."""
 
     def test_no_secrets_folder_on_disk_while_the_store_is_locked(self):
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         util.write_bytes(os.path.join(tmp, "secrets.age"), b"sealed", 0o600)
         with self.assertRaisesRegex(KiwiError, "the secret store is closed"):
             util.write_text(os.path.join(tmp, "secrets", "luks", "x.key"), "k\n", 0o600)
@@ -33564,7 +33565,7 @@ class TestLockedStoreWrites(unittest.TestCase):
         """23 Nov 2026: with the store locked, a command made a new CA (and its private key) in a plain
         secrets/ca beside secrets.age, and the store could not be opened any more."""
         from kiwiserver import certs
-        tmp = tempfile.mkdtemp()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         util.write_bytes(os.path.join(tmp, "secrets.age"), b"sealed", 0o600)
         with self.assertRaisesRegex(KiwiError, "the secret store is closed"):
             certs.ensure_ca(os.path.join(tmp, "secrets", "ca"))

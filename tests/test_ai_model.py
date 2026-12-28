@@ -21,7 +21,6 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), HERE]
-os.environ.setdefault("KIWI_SERVER_HOME", ROOT)
 
 import yaml  # noqa: E402
 
@@ -540,6 +539,17 @@ class TestThePage(unittest.TestCase):
             page = fh.read()
         self.assertIn('if verb == "ai-load":', page[page.index("    def page_act(net"):page.index("    class PageCtx")])
 
+    def test_activity_names_the_machine_and_keeps_the_model(self):
+        model = "ai: %s:UD-Q4_K_S" % TIEL
+        start = {"what": "ai-load", "job": "1", "hosts": ["guava"], "part": model}
+        end = {"what": "ai-load", "job": "1", "hosts": ["guava"], "result": "ok"}
+        for state, log, title in (("running", [start], "Loading"), ("ok", [start], "Loaded"), ("ok", [end, start], "Loaded")):
+            items = timeline.merge(jobs=[{"id": "1", "action": "ai-load", "state": state}], log=log)
+            self.assertEqual([(i["what"], i["hosts"]) for i in items], [(title + " a model on · " + model, ["guava"])])
+            rows = [r for p in ui.audit_log(items)["parts"] if p["kind"] == "group" for r in p["rows"] if r.get("go") == "/jobs/1"]
+            self.assertEqual([r["title"] for r in rows], [title + " a model on guava"])
+            self.assertIn(model[4:], rows[0]["sub"] + rows[0]["info"])
+
     def test_guavas_services_tab_and_its_load(self):
         import re
         import time
@@ -547,16 +557,13 @@ class TestThePage(unittest.TestCase):
         if not (t._have_web() and t.have("age") and t.have("age-keygen")):
             self.skipTest("fastapi, uvicorn or age not installed")
         import madeup
-        # (put back last, after the page's own cleanups: one of them sets the environment it found again)
-        saved = {k: os.environ.get(k) for k in ("KIWI_UI", "KIWI_PREVIEW_AI")}
-        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in saved.items()])
-        os.environ.update(KIWI_UI="shared", KIWI_PREVIEW_AI="1")
-        listed, said = madeup.answers()             # (guava on: only for its answers)
-        os.environ.pop("KIWI_PREVIEW_AI")
+        with mock.patch.dict(os.environ, KIWI_PREVIEW_AI="1"):
+            listed, said = madeup.answers()
+        self.enterContext(mock.patch.dict(os.environ, KIWI_UI="shared"))
         case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
+        self.addCleanup(case.doCleanups)
         case.setUp()
         self.addCleanup(case.tearDown)
-        self.addCleanup(case.doCleanups)
         case.ask("/login", {"password": case.PW})
         case.wait_look()                            # the look the login starts is over before the stand-in answers
         stand_in = os.path.join(case.tmp, "stand-in.py")
@@ -577,16 +584,28 @@ class TestThePage(unittest.TestCase):
         self.assertIn(">Load</button>", group)
         tok = re.search(r'name="csrf" value="([^"]+)"', group).group(1)
         other = madeup.AI_MODELS[1][0] + ":" + madeup.AI_MODELS[1][1][0]
+        # Activity can read the job's end with only its first audit line.
+        writing, go = threading.Event(), threading.Event()
+        audit = case.c.audit
+
+        def slow(user, what, **more):
+            if what == "ai-load" and more.get("result"):
+                writing.set()
+                go.wait()
+            audit(user, what, **more)
+
+        case.c.audit = slow
+        self.addCleanup(go.set)
         code, where = case.ask("/run", {"action": "ai-load", "host": "guava", "at": other, "csrf": tok})
         self.assertEqual(code, 303)
         jid = where.rsplit("/", 1)[-1]
-        for _ in range(100):
-            if (case.c.job(jid) or {}).get("state") in ("ok", "failed"):
-                break
-            time.sleep(0.1)
+        self.assertTrue(writing.wait(60))
         self.assertEqual(case.c.job(jid)["state"], "ok")
         self.assertIn("ran ai load %s guava %s --save" % (case.c.fleet_path, other), case.c.log(jid)[0])
-        self.assertIn("Loaded a model on guava", case.ask("/activity")[1])
+        body = case.ask("/activity")[1]
+        self.assertIn("Loaded a model on guava", body)
+        self.assertIn(other, body)
+        go.set()
         # a name that is not a model's: no job
         code, where = case.ask("/run", {"action": "ai-load", "host": "guava", "at": "x; reboot", "csrf": tok})
         self.assertEqual(code, 303)

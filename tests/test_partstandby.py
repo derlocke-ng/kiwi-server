@@ -234,7 +234,7 @@ open("%(tmp)s/done", "w").close()
 
 class TestStandby(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
 
     def test_a_parts_folders_come_from_the_backup_script(self):
         self.assertEqual(ps.folders(bundle(), "vault"), {"frozen": ["/home/user/docker/kn-vault"], "bulk": [], "volumes": [],

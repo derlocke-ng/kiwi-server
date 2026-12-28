@@ -36,7 +36,7 @@ class TestSignup(unittest.TestCase):
     def setUp(self):
         self.k = FakeKanidm()
         self.t = [1_800_000_000.0]
-        self.s = signupmod.Signup(tempfile.mkdtemp(), id_host="id.example.org", opener=self.k, clock=lambda: self.t[0])
+        self.s = signupmod.Signup(self.enterContext(tempfile.TemporaryDirectory()), id_host="id.example.org", opener=self.k, clock=lambda: self.t[0])
 
     def test_revoking_one_invite_leaves_the_other_usable(self):
         with mock.patch.object(signupmod, "_code", side_effect=["kiwi-1111-2222-3333", "kiwi-1111-2222-4444"]):
@@ -193,7 +193,7 @@ class TestSignup(unittest.TestCase):
 
     def test_the_name_of_a_deleted_account_is_taken(self):
         """accounts.sh notes it in a folder the sign-up page only reads: Forgejo and Immich keep it for that person."""
-        noted = os.path.join(tempfile.mkdtemp(), "used-names")
+        noted = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "used-names")
         env = mock.patch.dict(os.environ, {"KIWI_USED_NAMES": noted})
         env.start(); self.addCleanup(env.stop)
         self.assertFalse(self.s.was_used("anna"))           # nobody was deleted yet: no file
@@ -225,7 +225,7 @@ class TestSignup(unittest.TestCase):
                 names[who] = body[0]
                 return None
             return {"attrs": {"name": [who], "displayname": [names[who]]}}
-        s = signupmod.Signup(tempfile.mkdtemp(), id_host="id.example.org", kanidm="https://kn-accounts:8443", opener=kanidm,
+        s = signupmod.Signup(self.enterContext(tempfile.TemporaryDirectory()), id_host="id.example.org", kanidm="https://kn-accounts:8443", opener=kanidm,
                              name_client="kiwi-display-name", id_onion="abc.onion")
         asked = []
 
@@ -314,7 +314,7 @@ class TestSignup(unittest.TestCase):
         self.assertNotIn("emil", self.k.people)
 
     def test_who_comes_over_tor_gets_a_link_on_tor(self):
-        s = signupmod.Signup(tempfile.mkdtemp(), id_host="id.example.org", opener=self.k, clock=lambda: self.t[0],
+        s = signupmod.Signup(self.enterContext(tempfile.TemporaryDirectory()), id_host="id.example.org", opener=self.k, clock=lambda: self.t[0],
                              id_onion="abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion")
         made = s.join(s.invite(uses=2), "tora", page="abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion")
         self.assertEqual(made["link"], "http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion/ui/reset?token=tok-tora")
@@ -371,7 +371,7 @@ class FakeEjabberd:
 class TestJabberSignup(unittest.TestCase):
     def setUp(self):
         self.e = FakeEjabberd()
-        self.s = signupmod.Signup(tempfile.mkdtemp(), opener=self.e, ejabberd={
+        self.s = signupmod.Signup(self.enterContext(tempfile.TemporaryDirectory()), opener=self.e, ejabberd={
             "jabber.medlar.home": {"api": "http://kn-xmpp:5281/api", "host": "medlar.home"},
             "xmpp.example.org": {"api": "http://kn-xmpp-public:5281/api", "host": "xmpp.example.org"}})
 
@@ -461,7 +461,7 @@ class TestJabberSignup(unittest.TestCase):
 
 
     def test_the_open_way_takes_the_picture_tests_letters_once(self):
-        s = signupmod.Signup(tempfile.mkdtemp(), opener=self.e, ejabberd=self.s.ejabberd, invites=False, requests=False,
+        s = signupmod.Signup(self.enterContext(tempfile.TemporaryDirectory()), opener=self.e, ejabberd=self.s.ejabberd, invites=False, requests=False,
                              captcha=True)
         pid, text = s.picture_test()
         self.assertEqual(s.picture_text(pid), text)
@@ -489,7 +489,7 @@ class TestJabberSignup(unittest.TestCase):
         import urllib.request
         pages = {"jabber.medlar.home": dict(self.s.ejabberd["jabber.medlar.home"], brand="jabber.medlar.home"),
                  "xmpp.example.org": dict(self.s.ejabberd["xmpp.example.org"], brand="xmpp.example.org")}
-        s = signupmod.Signup(tempfile.mkdtemp(), opener=self.e, ejabberd=pages)
+        s = signupmod.Signup(self.enterContext(tempfile.TemporaryDirectory()), opener=self.e, ejabberd=pages)
         _server, port = serve_app(self, signupmod.make_app(s, brand="xmpp.example.org"), log_level="error")
         for host in ("jabber.medlar.home", "xmpp.example.org"):
             req = urllib.request.Request("http://127.0.0.1:%d/" % port, headers={"Host": host})
@@ -522,7 +522,7 @@ class TestKanidmTLS(unittest.TestCase):
         if not shutil.which("openssl"):
             self.skipTest("openssl not installed")
         web = web_module()
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         _k, cert, _fp = web.self_signed(os.path.join(d, "real"))
         _k2, other, _fp2 = web.self_signed(os.path.join(d, "other"))
 
@@ -537,6 +537,8 @@ class TestKanidmTLS(unittest.TestCase):
         ctx.load_cert_chain(cert, os.path.join(d, "real", "page.key"))
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: self.assertEqual(srv.fileno(), -1))
+        self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         token = os.path.join(d, "token")
         with open(token, "w") as f:

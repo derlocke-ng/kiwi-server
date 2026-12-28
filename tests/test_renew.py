@@ -10,7 +10,6 @@ import os
 import shutil
 import sys
 import tempfile
-import time
 import types
 import unittest
 from unittest import mock
@@ -1062,15 +1061,12 @@ class TestInItsWindow(tk.Base):
 
             def poll(self):
                 return 0
-        mock.patch.stopall()
         info = {"hosts": [{"name": "gate", "role": "master"}, {"name": "gate-b", "role": "master"}]}
         with mock.patch.object(controlmod.Control, "locked", lambda _self: False), mock.patch.object(self.c, "fleet_info", lambda *a, **k: info), \
                 mock.patch.object(controlmod.subprocess, "Popen", Ran), mock.patch.object(self.c, "_pushed", lambda: False), \
                 mock.patch.object(self.c, "look", lambda: None):
-            self.c.start("update", ["gate"], user="control", self_first=False, until=self.sunday + 5400)
-            end = time.time() + 20
-            while not seen and time.time() < end:
-                time.sleep(.05)
+            # Only this call needs the real start. The timer's stand-in is on the instance.
+            controlmod.Control.start(self.c, "update", ["gate"], user="control", self_first=False, until=self.sunday + 5400, wait=True)
         self.assertEqual(seen[:1], [{"KIWI_UNTIL": str(int(self.sunday + 5400)), "KIWI_CONTROL_OWN": "1"}])
 
     def test_the_timer_looks(self):

@@ -48,8 +48,8 @@ class Node(http.server.BaseHTTPRequestHandler):
 
 class TestFetch(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        Node.breaks, Node.asked, Node.data, Node.sha = 0, [], DATA, SHA
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.multiple(Node, breaks=0, asked=[], data=DATA, sha=SHA))
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Node)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.server_close)

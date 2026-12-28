@@ -12,11 +12,11 @@ import os
 import re
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(HERE, "drills"), HERE]
-os.environ.setdefault("KIWI_SERVER_HOME", ROOT)
 
 import test_ui  # noqa: E402
 from kiwiserver import areas, form, recovery, ui  # noqa: E402
@@ -254,12 +254,11 @@ class ThePage(unittest.TestCase):
             self.skipTest("fastapi or uvicorn not installed")
         if not (t.have("age") and t.have("age-keygen")):
             self.skipTest("age not installed")
-        os.environ["KIWI_UI"] = "shared"
-        self.addCleanup(os.environ.pop, "KIWI_UI", None)
+        self.enterContext(mock.patch.dict(os.environ, KIWI_UI="shared"))
         case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
+        self.addCleanup(case.doCleanups)
         case.setUp()
         self.addCleanup(case.tearDown)
-        self.addCleanup(case.doCleanups)
         case.ask("/login", {"password": case.PW})
         status, body = case.ask("/")
         self.assertEqual(status, 200)

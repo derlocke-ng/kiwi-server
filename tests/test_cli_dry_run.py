@@ -8,6 +8,8 @@ import sys
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 from kiwiserver import backup, cli, controlsync, front, remote, util  # noqa: E402
@@ -49,6 +51,7 @@ class TestTheSameWordEverywhere(unittest.TestCase):
         self.assertEqual(both, set(BOTH))
 
     def test_dry_run_wins_over_yes_before_any_handler_runs(self):
+        own_network(self)
         for name, words in BOTH.items():
             seen = []
             fn = SUBS[name].get_default("fn")

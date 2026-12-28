@@ -13,6 +13,8 @@ import time
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -377,6 +379,7 @@ class TestARotationElsewhere(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
         self.path = os.path.join(self.tmp, "fleet.yaml")
         self.enterContext(mock.patch.object(cli, "_spare_off", {}))
         self.answer, self.asked = {}, []

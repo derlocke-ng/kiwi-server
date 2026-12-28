@@ -5956,10 +5956,11 @@ class Control:
                         if (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
                             selfupdate.done(self.dir)
                 self._sweep_jobs()      # before its end is written: who sees the job ended sees the old files gone
+                # A restart of this node as soon as the job says done must still hold the other master (_down_from_jobs).
+                kept = {}
+                with contextlib.suppress(OSError, ValueError):
+                    kept = self._keep(meta)
                 self._write(meta)
-        kept = {}
-        with contextlib.suppress(OSError, ValueError):  # (the job's result and why, beyond a restart of this node)
-            kept = self._keep(meta)
         if meta["action"] == "erase":
             with contextlib.suppress(OSError, ValueError, KiwiError):
                 self._nobodys_put()

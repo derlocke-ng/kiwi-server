@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 from kiwiserver import cli, front  # noqa: E402
@@ -144,6 +146,7 @@ class Home(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
         self.home = os.path.join(self.tmp, "home")
         self.conf = os.path.join(self.home, ".config")
         os.makedirs(self.conf)

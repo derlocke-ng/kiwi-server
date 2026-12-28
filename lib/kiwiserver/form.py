@@ -13,7 +13,7 @@ from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
 TARGETS = {"ucore": "uCore", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian", "coreos-ram": "Fedora CoreOS in RAM"}
-GONE_DO = {"tell": "Report without rebooting", "restart": "Restart", "reinstall": "Restart (reinstall is not built yet)"}
+GONE_DO = {"tell": "Alert only", "restart": "Restart", "reinstall": "Restart (reinstall is not built yet)"}
 
 # ---------------------------------------------------------------------------
 # base fields: (path, type, label, help, scope)   scope: all | defaults | host

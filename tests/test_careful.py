@@ -145,7 +145,7 @@ class TestCareful(unittest.TestCase):
         self.assertEqual(careful.names_of(r, host("medlar")), ["git.medlar.home", "paste.medlar.home"])
 
     def test_the_script_counts_a_login_or_a_redirect_as_an_answer(self):
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         with open(os.path.join(d, "curl"), "w") as f:
             f.write('#!/bin/sh\nfor a in "$@"; do u=$a; done\ncase $u in *ok*) printf 200 ;; *login*) printf 401 ;; *moved*) printf 302 ;; '
                     '*down*) printf 502 ;; *) exit 7 ;; esac\n')

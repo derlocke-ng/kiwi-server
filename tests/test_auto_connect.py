@@ -83,8 +83,8 @@ def lines_of(body, key):
     return [line[len(key) + 1:] for line in body.decode().splitlines() if line.startswith(key + " ")]
 
 
-def network_folder(two=True, clients=None):
-    tmp = tempfile.mkdtemp()
+def network_folder(test, two=True, clients=None):
+    tmp = test.enterContext(tempfile.TemporaryDirectory())
     os.makedirs(os.path.join(tmp, "secrets", "ca"))
     os.makedirs(os.path.join(tmp, "secrets", "devices"))
     with open(os.path.join(tmp, "secrets", "ca", "kiwiCA.pem"), "w") as f:
@@ -102,7 +102,7 @@ class TestTheProfile(unittest.TestCase):
 
     def test_one_master_gets_the_file_version_2_as_two_do(self):
         """No version 1, and no gateways: no LAN is trusted (docs/design/pc-at-home.md)."""
-        body = clientagent.profile(network_folder(two=False), "desk")
+        body = clientagent.profile(network_folder(self, two=False), "desk")
         self.assertEqual(json.loads(base64.b64decode(lines_of(body, "killswitch")[0])), ONE)
         self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1 10.10.0.1"])     # (its DNS server; where its connection reaches it; its own address)
         for key in ("gateway", "killswitch2", "auto_connect", "vpn_b"):
@@ -110,7 +110,7 @@ class TestTheProfile(unittest.TestCase):
         self.assertFalse(hasattr(clientagent, "killswitch_policy"))                # (the writer of version 1 is gone)
 
     def test_two_masters_give_both_in_one_file(self):
-        body = clientagent.profile(network_folder(), "desk")
+        body = clientagent.profile(network_folder(self), "desk")
         v2 = json.loads(base64.b64decode(lines_of(body, "killswitch")[0]))
         self.assertEqual(v2, {
             "version": 2, "network": "home", "modes": ["full", "network", "off"], "default": "full", "locked": False,
@@ -121,7 +121,7 @@ class TestTheProfile(unittest.TestCase):
         # the one address alone on both connections: with its /24 on each, what goes to that range could leave through crumble-b's
         for key in ("vpn", "vpn_b"):
             self.assertIn("Address = 10.10.0.40/32\n", base64.b64decode(lines_of(body, key)[0]).decode())
-        f = network_folder()                                                    # a master whose VPN address is not its DNS server's
+        f = network_folder(self)                                                    # a master whose VPN address is not its DNS server's
         f.hosts["crumble"].overrides = {"master": {"vpn-server": {"server_ip": "10.10.0.254"}}}
         self.assertEqual(lines_of(clientagent.profile(f, "desk"), "master")[0], "a crumble 10.10.0.1 home 10.10.0.254 10.10.0.254")
 
@@ -147,7 +147,7 @@ class TestTheProfile(unittest.TestCase):
         self.assertEqual((got["modes"], got["locked"], "choice" in got), (["full", "network", "off"], False, False))
         # without a kill switch there yet, its agent goes by the profile: the network's setting, not how its config was made
         for block, mode in (({}, "full"), ({"tunnel": "split"}, "split"), ({"tunnel": "off"}, "off")):
-            f = network_folder(clients={"desk": dict(block, kind="managed")})
+            f = network_folder(self, clients={"desk": dict(block, kind="managed")})
             self.assertEqual(lines_of(clientagent.profile(f, "desk"), "vpn_mode"), [mode])
 
     def test_the_file_keeps_to_kiwi_killswitchs_rules(self):
@@ -223,7 +223,7 @@ class TestTheProfile(unittest.TestCase):
             self.assertEqual(sorted(h["name"] for h in json.loads(r.stdout)["hosts"]), ["gate", "lime"], extra)
 
     def test_the_network_is_told_what_is_over_the_kill_switchs_limits(self):
-        f = network_folder()
+        f = network_folder(self)
         self.assertEqual(clientagent.killswitch_problems(f), [])
         f.masters = lambda: [NS(name="m%d" % n) for n in range(9)]
         rows = clientagent.killswitch_over(f)
@@ -241,7 +241,7 @@ class TestTheProfile(unittest.TestCase):
         v2 = clientagent.killswitch_masters("home", {}, [("crumble", "kiwi-home", CONF_A, "10.0.0.0/8"),
                                                          ("crumble-b", "kiwi-home-b", CONF_B, "10.20.0.0/16")])
         self.assertEqual([(m["name"], m["mesh"]) for m in v2["masters"]], [("crumble", ["10.0.0.0/8"])])
-        f = network_folder()
+        f = network_folder(self)
         f.hosts["crumble"].role_settings_raw["mesh_subnet"] = "10.0.0.0/8"
         f.defaults["master"]["mesh_subnet"] = "10.0.0.0/8"
         f.hosts["crumble-b"].role_settings_raw["mesh_subnet"] = "10.20.0.0/16"
@@ -260,9 +260,9 @@ class TestTheProfile(unittest.TestCase):
 
     def test_auto_connect_off_stays_off_and_keeps_the_file(self):
         """Its person's or the network's choice survives: the same file version 2, and the agent looks once a minute."""
-        body = clientagent.profile(network_folder(clients={"desk": {"auto_connect": False}}), "desk")
+        body = clientagent.profile(network_folder(self, clients={"desk": {"auto_connect": False}}), "desk")
         self.assertEqual(lines_of(body, "auto_connect"), ["off"])
-        on = clientagent.profile(network_folder(), "desk")
+        on = clientagent.profile(network_folder(self), "desk")
         for key in ("master",):
             self.assertEqual(lines_of(body, key), lines_of(on, key), key)
         self.assertEqual(lines_of(on, "auto_connect"), [])
@@ -278,7 +278,7 @@ class TestTheProfile(unittest.TestCase):
         self.assertEqual(machtable.desk_exit({"exit_via": "10.11.0.2"}, masters), "crumble-b")
 
     def test_the_watch_is_installed_with_the_agent_and_removed_with_it(self):
-        s = clientagent.install_script(Fleet(tempfile.mkdtemp(), {"desk": {}}), "desk", "https://control.home", CA)
+        s = clientagent.install_script(Fleet(self.enterContext(tempfile.TemporaryDirectory()), {"desk": {}}), "desk", "https://control.home", CA)
         self.assertIn("kiwi_unit kiwi-client-watch.service <<'KIWI_EOF'\n[Unit]", s)
         self.assertIn("ExecStart=/usr/local/sbin/kiwi-client-agent watch\nExecStopPost=/usr/local/sbin/kiwi-client-agent forget\n", s)
         self.assertNotIn("kiwi_enable kiwi-client-watch", s)                      # (its profile enables it)
@@ -540,7 +540,7 @@ class Harness(unittest.TestCase):
     two = True
 
     def setUp(self):
-        self.t = tempfile.mkdtemp()
+        self.t = self.enterContext(tempfile.TemporaryDirectory())
         for d in ("agent", "bin", "run", "state", "anchors", "sys/net", "udp"):
             os.makedirs(os.path.join(self.t, d))
         self.w("agent/conf", "URL=https://control.home\nNAME=desk\n")
@@ -591,7 +591,7 @@ class Harness(unittest.TestCase):
         with open(path, "w") as f:
             f.write(self.script)
         os.chmod(path, 0o755)
-        self.give(clientagent.profile(network_folder(two=self.two), "desk"))
+        self.give(clientagent.profile(network_folder(self, two=self.two), "desk"))
 
     def w(self, p, text, mode=0o644):
         path = os.path.join(self.t, p)
@@ -614,7 +614,7 @@ class Harness(unittest.TestCase):
         """The masters' configs with a name as their server (CONF_A's address: `a`, CONF_B's: `b`), each name answered by the
         system's resolver (through the VPN) with T/ip.NAME, and outside it by resolvectl on a card with T/out.CARD.NAME; every
         question to resolvectl is written down (T/resolved)."""
-        f = network_folder(two=self.two)
+        f = network_folder(self, two=self.two)
         for path, was in (("desk.conf", "203.0.113.10"), ("desk@crumble-b.conf", "192.168.2.70")):
             path = os.path.join(f.dir, "secrets", "devices", path)
             if os.path.exists(path):
@@ -1061,7 +1061,7 @@ class TestTheAgent(Harness):
         """Away from the VPN every name is asked through the VPN that is being made: the name has no address then."""
         self.w("bin/getent", '#!/bin/bash\ncase "$2" in vpn.test) cat %s/master-ip 2>/dev/null ;; esac\n' % self.t, 0o755)
         self.w("master-ip", "203.0.113.9 STREAM vpn.test\n")
-        named = network_folder()
+        named = network_folder(self)
         for f in ("desk.conf", "desk@crumble-b.conf"):
             path = os.path.join(named.dir, "secrets", "devices", f)
             with open(path) as fh:
@@ -1466,7 +1466,7 @@ class TestTheAgent(Harness):
         self.assertEqual((self.read("state/exit"), self.nd()), ("b\n", ("yes", "no")))
         self.assertEqual(self.v6(), (self.V6_NONE, self.V6_BLOCKS))               # (its IPv6 part moves with the Internet)
         # added without --full: only the network, from the first moment
-        split = network_folder()
+        split = network_folder(self)
         for f in ("desk.conf", "desk@crumble-b.conf"):
             p = os.path.join(split.dir, "secrets", "devices", f)
             with open(p) as fh:
@@ -1543,7 +1543,7 @@ class TestTheAgent(Harness):
         """kiwi-killswitch's docs/network-masters.md. The file is written over, never taken away: the kill switch forgets its
         person's mode with the file."""
         self.apply()
-        self.give(clientagent.profile(network_folder(two=False), "desk"))
+        self.give(clientagent.profile(network_folder(self, two=False), "desk"))
         self.w("nm", "")
         self.w("state/exit", "b\n")
         self.w("state/prefer", "b\n")
@@ -1570,7 +1570,7 @@ class TestTheAgent(Harness):
         (agent 18)."""
         self.apply()
         self.w("state/exit", "b\n")
-        f = network_folder()
+        f = network_folder(self)
         f.exit_order = lambda address: list(reversed(f.masters()))
         self.give(clientagent.profile(f, "desk"))
         self.assertEqual(lines_of(self.body, "master"), ["a crumble-b 10.11.0.2 home 10.11.0.2 10.10.0.2", "b crumble 10.10.0.1 home 10.10.0.1 10.10.0.1"])
@@ -1727,7 +1727,7 @@ class TestTheAgent(Harness):
                 with self.subTest(block=block, network=network, own=own):
                     word = "on\n" if network else "off\n"
                     self.w("ks-status", FULL)
-                    self.give(clientagent.profile(network_folder(clients={"desk": dict(block, auto_connect=network)}), "desk"))
+                    self.give(clientagent.profile(network_folder(self, clients={"desk": dict(block, auto_connect=network)}), "desk"))
                     self.apply()
                     self.look(now)
                     self.assertEqual(self.read("state/auto"), word)
@@ -1741,7 +1741,7 @@ class TestTheAgent(Harness):
         # allowed no more: the network's setting with the profile that says so
         self.w("ks-status", FULL.rstrip("\n") + "\nnetwork_auto_connect = off\n")
         for choice, word in ((True, "off\n"), (False, "on\n")):
-            self.give(clientagent.profile(network_folder(clients={"desk": {"kind": "managed", "tunnel_choice": choice}}), "desk"))
+            self.give(clientagent.profile(network_folder(self, clients={"desk": {"kind": "managed", "tunnel_choice": choice}}), "desk"))
             self.apply()
             self.assertEqual(self.read("state/auto"), word)
 
@@ -1751,7 +1751,7 @@ class TestTheAgent(Harness):
         the next minute's report.)"""
         self.apply()
         v2 = self.policy()
-        self.give(clientagent.profile(network_folder(clients={"desk": {"auto_connect": False}}), "desk"))
+        self.give(clientagent.profile(network_folder(self, clients={"desk": {"auto_connect": False}}), "desk"))
         self.w("systemctl", "")
         self.apply()
         self.assertNotIn("disable -q --now kiwi-client-watch.service", self.read("systemctl"))
@@ -1771,7 +1771,7 @@ class TestTheAgent(Harness):
         self.look(1045)
         self.assertEqual(self.read("active"), "")
         # on again: it moves again
-        self.give(clientagent.profile(network_folder(), "desk"))
+        self.give(clientagent.profile(network_folder(self), "desk"))
         self.apply()
         self.assertEqual(self.read("state/auto"), "on\n")
         self.assertIn("Auto-connect is on: its VPN follows where it is", self.read("logged"))
@@ -1925,7 +1925,7 @@ class TestTheAgent(Harness):
                 ({}, "network", (["full"], "full", None), ("full", False), ("no", "yes")),                # taken back: the admin's, at once
                 ({"tunnel_choice": True}, "network", (both, "full", True), ("network", True), ("yes", "yes")))):   # allowed again: the pick
             self.w("pick", pick)
-            self.give(clientagent.profile(network_folder(clients={"desk": dict(block, kind="managed")}), "desk"))
+            self.give(clientagent.profile(network_folder(self, clients={"desk": dict(block, kind="managed")}), "desk"))
             self.apply(fresh=True)
             self.look(1000 + 15 * n)
             p = self.policy()
@@ -1969,7 +1969,7 @@ class TestTheAgent(Harness):
         # the network sends changed settings: written, which ends it on the kill switch's side
         self.w("sys/kiwi-killswitch/network.json", before)
         self.w("state/killswitch.sum", hashlib.sha256(before.rstrip("\n").encode()).hexdigest() + "\n")
-        f = network_folder(clients={"desk": {"kind": "managed", "tunnel": "split"}})
+        f = network_folder(self, clients={"desk": {"kind": "managed", "tunnel": "split"}})
         self.give(clientagent.profile(f, "desk"))
         self.apply()
         self.assertEqual(self.policy()["default"], "network")

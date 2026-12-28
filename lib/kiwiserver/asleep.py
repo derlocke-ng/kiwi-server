@@ -54,10 +54,11 @@ kiwi_unit %(unit)s.service <<'KIWI_EOF'
 %(service)sKIWI_EOF
 kiwi_unit %(unit)s.timer <<'KIWI_EOF'
 %(timer)sKIWI_EOF
-# A running timer can fire at once when systemd reads a changed calendar. Leave the new one for the next boot.
+# (systemd fires a running timer at once when a changed calendar has a time between its last run and now: tried 28 Dec 2026.
+# Stopped first and started anew, it waits for the next time)
 if [ -n "$kiwi_wrote" ] && systemctl is-active -q %(unit)s.timer; then systemctl stop %(unit)s.timer; fi
 kiwi_reload
-kiwi_enable %(unit)s.timer
+kiwi_enable --now %(unit)s.timer
 echo "Suspend from %(from)s until %(until)s (it wakes by its clock)"
 '''
 # (nothing of it there: nothing to do. `systemctl disable` makes systemd read all its units again even then)

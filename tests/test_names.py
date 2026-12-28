@@ -23,10 +23,11 @@ import types
 import unittest
 from unittest import mock
 
+from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-os.environ["KIWI_SERVER_HOME"] = ROOT
 from kiwiserver import backup, cli, config, control as controlmod, controlsync, form as formmod, merge, providers, remote, store, takeover, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
@@ -135,6 +136,7 @@ class TestNames(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-names-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_network(self)
         self.path = os.path.join(self.tmp, "fleet.yaml")
         with open(self.path, "w") as f:
             f.write(FLEET)
@@ -673,7 +675,7 @@ class TestNames(unittest.TestCase):
     def test_connect_to_vpn_never_installs(self):
         """The step's button, pressed on a card drawn before another controller connected the machine: its next step was an
         install by then, and the job made its media and installed it."""
-        c = controlmod.Control(self.path)
+        c = controlmod.Control(self.path, run_dir=os.path.join(self.tmp, "run"))
         ran = self.rented("{provider: netcup}", {"installed_media": {}, "applied": {}})
         with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as f:
             self.assertIn('{"label": "Connect to VPN", "job": job("setup", only=True)}', f.read())
@@ -769,7 +771,7 @@ class TestNames(unittest.TestCase):
         buttons pass it, its follow-up a minute later never does, and Rebuild's commands name it."""
         from kiwiserver import recovery
         from test_kiwiserver import web_module
-        c = controlmod.Control(self.path)
+        c = controlmod.Control(self.path, run_dir=os.path.join(self.tmp, "run"))
         self.assertEqual(c.argv("setup", ["gate"], again=True)[-5:], ["next", self.path, "gate", "--yes", "--install-again"])
         self.assertNotIn("--install-again", c.argv("setup", ["gate"]))
         self.assertEqual([controlmod.not_taken(*a, **k) != "" for a, k in (

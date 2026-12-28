@@ -9,6 +9,8 @@ import time
 import types
 import unittest
 
+from kiwi_test import own_network
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import people, play                 # noqa: E402
 from kiwiserver.util import KiwiError               # noqa: E402
@@ -112,6 +114,7 @@ class TestPeople(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
+        own_network(self)
         self.net = Network(t.name, [host("mango", "git", plain=("accounts",)), host("fig", "cloud", "vault")])
         for name, app in (("mango", "git"), ("fig", "cloud"), ("fig", "vault")):
             self.net.put(name, app, {ANNA: "on", BEN: "on"})

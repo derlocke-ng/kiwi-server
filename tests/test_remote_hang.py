@@ -3,7 +3,9 @@
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
@@ -12,6 +14,9 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 
 class TestRemoteHang(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(tempfile, "tempdir", self.enterContext(tempfile.TemporaryDirectory())))
+
     def test_a_dead_connection_is_noticed(self):
         opts = remote.SSH_OPTS
         self.assertIn("ServerAliveInterval=10", opts)

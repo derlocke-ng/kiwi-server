@@ -11,6 +11,8 @@ import threading
 import unittest
 from unittest import mock
 
+from kiwi_test import own_network
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from kiwiserver import control, facts, jobsummary, util  # noqa: E402
@@ -19,6 +21,7 @@ from kiwiserver import control, facts, jobsummary, util  # noqa: E402
 class Update(unittest.TestCase):
     def setUp(self):
         self.d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        own_network(self)
 
     def node(self):
         c = control.Control(str(self.d / "fleet.yaml"), run_dir=str(self.d / "run"))

@@ -567,7 +567,10 @@ class TestTheScriptOnTheMachine(unittest.TestCase):
                     return
                 with c:
                     c.sendall(text.encode())
-        threading.Thread(target=run, daemon=True).start()
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(srv.shutdown, socket.SHUT_RDWR)          # close alone need not wake accept in the other thread
         self.s.env["KT_PEER_PORT"] = str(srv.getsockname()[1])
         with open(self.s.conf, "a") as f:
             f.write('peers="127.0.0.1"\n')
@@ -622,6 +625,9 @@ def host(name, u=None, tang=None, role="node"):
 
 
 class TestWhoMay(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(tangkeys._HEARD, clear=True))
+
     def fleet(self, defaults=None, **hosts):
         d = tempfile.mkdtemp(prefix="tangkeys-fleet-")
         self.addCleanup(shutil.rmtree, d, True)
@@ -674,8 +680,6 @@ class TestWhoMay(unittest.TestCase):
     def test_an_unreachable_server_needs_every_requested_advertisement_on_file(self):
         f = self.fleet()
         lime = f.hosts["lime"]
-        tangkeys.forget_heard()
-        self.addCleanup(tangkeys.forget_heard)
         util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"lime/infra": {"quince": "{}"}}))
         with mock.patch.object(tangkeys, "ask", side_effect=KiwiError("away")):
             self.assertEqual(tangkeys.advs(f, lime, "infra", ["quince"]), {"quince": "{}"})
@@ -685,8 +689,6 @@ class TestWhoMay(unittest.TestCase):
     def test_only_complete_requested_key_records_are_saved(self):
         f = self.fleet()
         lime = f.hosts["lime"]
-        tangkeys.forget_heard()
-        self.addCleanup(tangkeys.forget_heard)
         for reply in ("note quince t {}", "key quince t {", "key other t {}", ""):
             with self.subTest(reply=reply), mock.patch.object(tangkeys, "ask", return_value=reply):
                 with self.assertRaisesRegex(KiwiError, "no key for quince"):
@@ -696,8 +698,6 @@ class TestWhoMay(unittest.TestCase):
     def test_fresh_advertisements_are_reused_and_unchanged_ones_not_rewritten(self):
         f = self.fleet()
         lime = f.hosts["lime"]
-        tangkeys.forget_heard()
-        self.addCleanup(tangkeys.forget_heard)
         path = f.resolve_path(tangkeys.ADVS)
         with mock.patch.object(tangkeys, "ask", return_value="key quince t {}") as ask, \
                 mock.patch.object(tangkeys.time, "monotonic", return_value=10) as clock:
@@ -713,8 +713,6 @@ class TestWhoMay(unittest.TestCase):
 
     def test_forgetting_a_server_keeps_the_other_servers_cache(self):
         f = self.fleet()
-        tangkeys.forget_heard()
-        self.addCleanup(tangkeys.forget_heard)
         with mock.patch.object(tangkeys, "ask", return_value="key quince t {}") as ask:
             for r, (s, _) in self.servers(f).items():
                 tangkeys.advs(f, s, r, ["quince"])
@@ -741,8 +739,6 @@ class TestWhoMay(unittest.TestCase):
     def test_a_removed_name_loses_both_cached_advertisements(self):
         f = self.fleet()
         lime = f.hosts["lime"]
-        tangkeys.forget_heard()
-        self.addCleanup(tangkeys.forget_heard)
         names = ["quince", "quince.now"]
         with mock.patch.object(tangkeys, "ask", return_value="key quince t {}\nkey quince.now u {}") as ask:
             tangkeys.advs(f, lime, "infra", names)
@@ -783,8 +779,6 @@ class TestWhoMay(unittest.TestCase):
     def test_only_the_uncached_advertisement_is_requested(self):
         f = self.fleet()
         lime = f.hosts["lime"]
-        tangkeys.forget_heard()
-        self.addCleanup(tangkeys.forget_heard)
         with mock.patch.object(tangkeys, "ask", side_effect=["key quince t {}", "key sloe u {}"]) as ask:
             tangkeys.advs(f, lime, "infra", ["quince"])
             tangkeys.advs(f, lime, "infra", ["quince", "sloe"])

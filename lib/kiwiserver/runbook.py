@@ -18,7 +18,7 @@ from .util import KiwiError
 
 # case: (who sees it, its actions, what it is in words)
 CASES = {
-    "part-down": ("machine", ("restart", "tell"), "a container is down"),
+    "part-down": ("machine", ("restart", "tell"), "an app is down"),
     # old snapshots are pruned from where the keys are (kiwi-server prune): a machine cannot delete its backups
     "disk-full": ("machine", ("prune-images", "tell"), "its disk fills up"),
     "update-failed": ("machine", ("roll-back", "tell"), "an update fails"),
@@ -40,7 +40,7 @@ KEYS = ("case", "for", "do", "after", "tries", "at")
 DOING = {"none": "nothing is done", "restart": "restarted", "tell": "you are told", "prune-images": "old images of its apps are removed",
          "roll-back": "it goes back to the OS image before when an app that ran does not run any more",
          "keep-running": "it keeps running", "stop": "it keeps running, stopping its apps is not built yet",
-         "backup-now": "a backup is requested", "apply": "it is applied"}
+         "backup-now": "a backup starts", "apply": "it is applied"}
 
 
 def lines(cfg, where="runbook"):
@@ -153,7 +153,7 @@ def acting(host, roles):
 
 
 # the cases as rows: a title, and what is done under it
-TITLES = {"part-down": "Container down", "disk-full": "Disk fills up", "update-failed": "Update fails", "cut-off": "Cut off",
+TITLES = {"part-down": "App down", "disk-full": "Disk fills up", "update-failed": "Update fails", "cut-off": "Cut off",
           "machine-gone": "Unreachable", "backup-overdue": "Backup overdue", "certificate-due": "Certificate expires"}
 ACTS = {"none": "Nothing is done", "restart": "Restart", "tell": "You are told", "prune-images": "Old images removed", "roll-back": "Back to the OS image before",
         "keep-running": "Keeps running", "stop": "Keeps running (stop is not built yet)", "backup-now": "Back up", "apply": "Apply"}
@@ -191,7 +191,7 @@ def words(case, line):
     if case == "machine-gone" and line.get("after"):
         return title, _gone(line)
     if case == "part-down" and line.get("for", "").startswith("part:"):
-        title = "%s container down" % line["for"][5:]
+        title = "%s down" % line["for"][5:]
     said = ACTS[line["do"]] + _after(line) + \
         (" at %d %%" % line["at"] if line.get("at") is not None else "")
     if case == "certificate-due":
@@ -215,7 +215,7 @@ def sentence(case, line):
     if case == "machine-gone" and line.get("after"):
         return "When %s: %s." % (what, _gone(line, long=True))
     if case == "part-down" and line.get("for", "").startswith("part:"):
-        what = "a container of %s is down" % line["for"][5:]
+        what = "%s is down" % line["for"][5:]
     do = DOING[line["do"]]
     parts = [do + _after(line, long=True)]
     if line.get("at") is not None:

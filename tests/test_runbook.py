@@ -7,6 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import runbook  # noqa: E402
@@ -529,6 +530,10 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
 
 
 class TestSshReuse(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(tempfile, "tempdir", self.enterContext(tempfile.TemporaryDirectory())))
+        self.enterContext(mock.patch.dict(os.environ, KIWI_SSH_REUSE="1"))
+
     def test_plain_calls_share_a_connection_probes_and_forwards_do_not(self):
         from kiwiserver import remote
         seen = []
@@ -541,10 +546,7 @@ class TestSshReuse(unittest.TestCase):
         self.assertNotIn("ControlMaster=no", on)                      # ssh keeps the first value: replaced
         self.assertIn("ControlMaster=no", " ".join(seen[1]))          # a forward: its own connection
         os.environ["KIWI_SSH_REUSE"] = "0"
-        try:
-            remote.run("core@lime", "true", runner=fake)
-        finally:
-            del os.environ["KIWI_SSH_REUSE"]
+        remote.run("core@lime", "true", runner=fake)
         self.assertIn("ControlMaster=no", " ".join(seen[2]))
         self.assertEqual(remote.ssh_opts().count("ControlMaster=no"), 1)  # probes and the others as before
 
@@ -592,11 +594,9 @@ class TestAnOsUpdateThatFailed(MachineBase):
         self.put("conf/conf", runbook.conf([("-", "update-failed", "roll-back", 15, 1)]))
         for c in ("kn-nginx", "kn-git", "kn-paste"):
             self.put("quadlets/%s.container" % c, "")
-        os.environ.update(KIWI_LOOK="0", KIWI_QUADLETS=os.path.join(self.net, "quadlets"), KIWI_UPTIME=os.path.join(self.net, "uptime"),
-                          KIWI_APPLY_LOCK=os.path.join(self.net, "apply.lock"), KIWI_KEY_ONLY=os.path.join(self.bin, "key-only"),
-                          KIWI_RINGS_ANSWER=os.path.join(self.bin, "rings"))
-        for k in ("KIWI_LOOK", "KIWI_QUADLETS", "KIWI_UPTIME", "KIWI_APPLY_LOCK", "KIWI_KEY_ONLY", "KIWI_RINGS_ANSWER"):
-            self.addCleanup(os.environ.pop, k, None)
+        self.enterContext(mock.patch.dict(os.environ, KIWI_LOOK="0", KIWI_QUADLETS=os.path.join(self.net, "quadlets"), KIWI_UPTIME=os.path.join(self.net, "uptime"),
+                                             KIWI_APPLY_LOCK=os.path.join(self.net, "apply.lock"), KIWI_KEY_ONLY=os.path.join(self.bin, "key-only"),
+                                             KIWI_RINGS_ANSWER=os.path.join(self.bin, "rings")))
         self.image("aaaaaaaaaa", up=90)
         self.runs("kn-nginx", "kn-git")             # (kn-paste was down before already)
 

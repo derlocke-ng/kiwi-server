@@ -22,7 +22,6 @@ import time
 import yaml
 
 from . import util
-from .modules import VPN_UNUSED
 from .util import KiwiError
 from kiwimodules.util import deep_merge as _deep_merge
 
@@ -902,6 +901,8 @@ def old_seeds(pins):
     return sorted(k for k in pins if re.fullmatch(r"removed/[^/]+/seed/[0-9a-f]+", k))
 
 
+# settings of the VPN server that went with wg-easy: read past, never an error
+VPN_UNUSED = {"wg_easy", "wg_password", "wg_hostname", "ui_traffic_stats"}
 VPN_WARNING = "wg-easy is gone. The VPN server is plain WireGuard."
 
 

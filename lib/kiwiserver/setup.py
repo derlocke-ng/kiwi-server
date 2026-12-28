@@ -754,7 +754,7 @@ def suggest(subnet, n, gateway=""):
 def apps_catalogue():
     """The apps a machine on site may run, for the first run's picker: ([{category, apps: [{name, title, text}]}],
     [{preset, title, apps}]), as Add machine has them (addflow.parts, addflow.starts)."""
-    from . import modules as modmod
+    from kiwimodules import modules as modmod
     from . import addflow, roles as rolesmod
     ms = modmod.discover()
     mods = [{"name": n, "title": m.title, "summary": m.summary, "description": m.description, "category": m.category, "node_types": m.node_types}

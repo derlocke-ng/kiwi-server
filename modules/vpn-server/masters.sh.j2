@@ -182,7 +182,8 @@ decide() {
         if (( h <= FAST )); then fast[$a]=$(( ${fast[$a]:-0} + 1 )); else fast[$a]=0; fi
         if (( t <= FAST )); then theirs[$a]=$(( ${theirs[$a]:-0} + 1 )); else theirs[$a]=0; fi
         if [ -n "${via[$a]:-}" ]; then
-            if (( t > SLOW )) || (( ${fast[$a]} >= ROW )) || (( h <= FAST && t >= LOST )); then
+            # (a phone that sends its keepalive to both in the same second is never heard here alone: as good here as there is here)
+            if (( t > SLOW )) || (( ${fast[$a]} >= ROW )) || (( h <= SLOW && t >= LOST && h <= t + FAST )); then
                 ip route del "$a/32" dev "$link" 2>/dev/null; unset "via[$a]"
                 if (( h <= SLOW )); then say "$a is heard here again"; else say "$a is not heard by $name any more either"; fi
             fi

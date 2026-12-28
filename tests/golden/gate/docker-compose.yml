@@ -51,7 +51,7 @@ services:
     - gate.home:172.64.0.3
     - pihole.gate.home:172.64.0.3
   km-vpn-server:
-    image: docker.io/weejewel/wg-easy:7
+    image: ghcr.io/derlocke-ng/wireguard:1.0-kiwi1
     container_name: km-vpn-server
     cap_add:
     - NET_ADMIN

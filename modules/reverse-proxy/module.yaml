@@ -150,7 +150,7 @@ settings:
   - key: network_mode
     group: Advanced
     label: Network mode
-    help: "Empty: own address, ports 80 and 443 published on the machine (a node). vpn-server: inside the WireGuard server's network stack, reachable at the server's VPN address only (a master): wg.<hostname>, pihole.<hostname>."
+    help: "Empty: own address, ports 80 and 443 published on the machine (a node). vpn-server: inside the WireGuard server's network stack, reachable at the server's VPN address only (a master): pihole.<hostname>."
     default: ""
   - key: tls_fullchain
     group: Advanced

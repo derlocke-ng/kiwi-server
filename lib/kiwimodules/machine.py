@@ -84,6 +84,19 @@ class Secrets:
         return derive_secret(self.seed(), *parts, length=length)
 
 
+def name_records(records):
+    # Check before converting to strings. Two letters or the two keys of a mapping used to count as a record.
+    error = "In dns_records give an address and a name, optionally followed by machine or page."
+    try:
+        rows = list(records or [])
+    except TypeError:
+        raise KiwiError(error)
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or not (len(row) == 2 or (len(row) == 3 and row[2] in ("machine", "page"))):
+            raise KiwiError(error)
+    return rows
+
+
 class Machine:
     def __init__(self, data, directory):
         if not isinstance(data, dict) or not data.get("name"):
@@ -100,7 +113,7 @@ class Machine:
         self.role_settings, self.role_files, self.modules, self.module_settings, self.module_files = {}, {}, [], {}, {}
         self.warnings = []
         self.secrets = Secrets(directory, data.get("seed"))
-        self.dns_records = [(str(ip), str(n)) for ip, n in (data.get("dns_records") or [])]
+        self.dns_records = [tuple(map(str, record)) for record in name_records(data.get("dns_records"))]
         self.lan_addresses = {str(k): str(v) for k, v in (data.get("lan_addresses") or {}).items()}
         self.mesh_only = [str(n) for n in data.get("mesh_only") or []]
         self.master_ip = str(data.get("master_ip") or "")

@@ -26,7 +26,7 @@ import zlib
 import yaml
 
 from . import quadlet, util
-from .machine import Secrets
+from .machine import Secrets, name_records
 from .schema import load_logins, load_settings
 from .util import KiwiError
 
@@ -165,7 +165,7 @@ def _ipv4(value, bits=False):
         return False
 
 
-def _vpn_targets(entries):
+def _vpn_targets(entries, share=False):
     """What goes into groups.rules or a link's share. A name can be unknown (a machine that left);
     a bad address or port would keep the whole file from loading."""
     if entries is None or entries == "":         # written empty
@@ -173,20 +173,61 @@ def _vpn_targets(entries):
     if not isinstance(entries, list):
         return False
     for value in entries:
-        if _ipv4(value):
-            continue
-        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*(:[1-9][0-9]{0,4})?", value):    # (iptables reads 022 as octal)
+        if not isinstance(value, str):
             return False
-        host, _, port = value.partition(":")
-        if (port and int(port) > 65535) or (host.count(".") == 3 and re.fullmatch("[0-9.]+", host)):
+        host, colon, port = value.partition(":")
+        if colon and (not re.fullmatch("[1-9][0-9]{0,4}", port) or int(port) > 65535):    # iptables reads 022 as octal
+            return False
+        if (share or not colon) and _ipv4(host):
+            continue
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", host) or (host.count(".") == 3 and re.fullmatch("[0-9.]+", host)):
             return False
     return True
+
+
+def _vpn_names(records, domain):
+    """One lookup for reach and share. A machine wins over a page, even by its short name or with a port."""
+    machines, pages = {}, {}
+    seen = {ip for ip, name, *kind in records if kind == ["machine"]}
+    for ip, name, *kind in records:
+        if not _ipv4(ip):
+            continue
+        # With just address and name the machine comes first at its address. A record that names its kind can come anywhere.
+        machine = kind[0] == "machine" if kind else ip not in seen
+        if machine:
+            seen.add(ip)
+        names = machines if machine else pages
+        names[name] = names[name.split(".")[0]] = ip
+
+    def lookup(host, port):
+        full = host if not domain or host.endswith("." + domain) else host + "." + domain
+        ip = machines.get(full) or machines.get(host)
+        if ip:
+            return ip, True
+        ip = pages.get(full) or pages.get(host)
+        # A page with a name of its own (control.home) can also be given as control.papaya. A port needs a real record.
+        if not ip and not port and "." in (full[:-(len(domain) + 1)] if domain else full):
+            ip = machines.get(full.partition(".")[2])
+        return ip, False
+
+    return lookup
 
 
 def _vpn_group(group):
     # (reach: written empty is nothing, as in groups.rules; a switch written empty is off)
     return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach"))
             and all(group.get(k) is None or isinstance(group.get(k), bool) for k in ("admin", "internet", "peers")))
+
+
+def _bad_brackets(links):
+    # start.sh gives bracketed endpoints straight to WireGuard, without a name lookup in the background.
+    for name, link in links.items():
+        endpoint = str(link.get("endpoint", "")) if isinstance(link, dict) else ""
+        if "[" in endpoint or "]" in endpoint:
+            m = re.fullmatch(r"\[([^]]+)\](?::[A-Za-z0-9._-]+)?", endpoint)
+            if not m or not _address(m[1], 6):
+                return name
+    return ""
 
 
 def _vpn_links(links, own):
@@ -197,7 +238,7 @@ def _vpn_links(links, own):
         return False
     local = ipaddress.ip_network(own, strict=False)
     for p in links.values():
-        if not isinstance(p, dict) or not _ipv4(p.get("mesh"), bits=True) or not _vpn_targets(p.get("share")):
+        if not isinstance(p, dict) or not _ipv4(p.get("mesh"), bits=True) or not _vpn_targets(p.get("share"), share=True):
             return False
         leave = p.get("exit")          # (written empty: off, as a group's switches)
         if leave is not None and not isinstance(leave, bool) and not (isinstance(leave, list) and all(isinstance(g, str) for g in leave)):
@@ -252,6 +293,31 @@ def _socks_port(value):
     return jinja2.filters.do_int(port, default=9050)
 
 
+def _vpn_socks(config, server_ip, mesh_subnet="10.8.0.0/16", node_type="master", at_home=False, vpn_ip=""):
+    """Tor's network, its port on the VPN and whether a page already answers there."""
+    tor = config.get("tor") or {}
+    client = "vpn-client" in config
+    if (node_type != "master" or at_home) and not client and not tor.get("without_vpn"):
+        return "none", 0, False
+    via = tor.get("network_mode") or ("vpn-client" if node_type != "master" and client else "")
+    if not via:
+        return via, 0, False
+    server = config.get("vpn-server") or {}
+    bind = str(tor.get("socks_bind", ""))
+    port = _socks_port(bind)
+    address = bind.split()[0].rpartition(":")[0] if bind.strip() else (vpn_ip if via == "vpn-server" else "")
+    addresses = parallel(server_ip, [mesh_subnet, server.get("phones_subnet")]) if via == "vpn-server" else []
+    if via == "vpn-client" and node_type != "master":
+        addresses = [vpn_ip]
+    if address not in ("", "*", "0.0.0.0", "[::]") and address not in addresses:
+        return via, 0, False
+    proxy = (config.get("reverse-proxy") or {}).get("network_mode") == via
+    dns = config.get("dns") or {}
+    page = dns.get("web_port") or (8081 if proxy else 80)
+    taken = proxy and port in (80, 443)
+    return via, port, taken or (dns.get("network_mode") == via and str(port) == str(page))
+
+
 def _jinja():
     """The one environment every render uses: its settings never change, so its compiled
     templates can be kept (_COMPILED)."""
@@ -271,7 +337,10 @@ def _jinja():
     env.filters["names_address"] = names_address
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     env.filters["link_ranges"] = link_ranges
+    env.filters["vpn_names"] = _vpn_names
+    env.filters["bad_brackets"] = _bad_brackets
     env.filters["socks_port"] = _socks_port
+    env.filters["vpn_socks"] = _vpn_socks
     env.filters["network"] = lambda value: str(ipaddress.ip_network(str(value), strict=False))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
@@ -728,8 +797,8 @@ class StackSpec:
         self.at_home = bool(at_home)            # a master at home: its own connection is the home line
         self.docker_dir = docker_dir.rstrip("/")
         self.docker_subnet = docker_subnet or DEFAULT_SUBNET[node_type]
-        # two MTUs, not one: the tunnels' (gluetun, wg-easy's wg0 and the configs it
-        # issues) and the bridge's, which carries the tunnels' encrypted packets —
+        # two MTUs, not one: the tunnels' (gluetun, wg0 and the devices)
+        # and the bridge's, which carries the tunnels' encrypted packets —
         # padded to a multiple of 16, then 60 bytes bigger over IPv4, 80 over IPv6.
         # One value for both split every full-size tunnel packet in two on the
         # bridge. `mtu` is the old single setting, taken as the tunnels' MTU.
@@ -749,7 +818,8 @@ class StackSpec:
         self.variables = dict(variables or {})
         self.module_config = {k: dict(v or {}) for k, v in (module_config or {}).items()}
         self.files = dict(files or {})        # "module/key" -> bytes (embedded file settings)
-        self.dns_records = list(dns_records or [])  # (ip, name) pairs for the dns module
+        self.vpn_records = name_records(dns_records)
+        self.dns_records = [(r[0], r[1]) for r in self.vpn_records]       # DNS itself only needs the address and name
         self.lan_addresses = dict(lan_addresses or {})  # mesh address: LAN address, of the nodes on this one's LAN
         # names that keep their mesh address on a LAN too: the service answers there only (Jabber's
         # ports on a node are at its VPN address, not at its address at home)
@@ -957,6 +1027,7 @@ class Renderer:
             "module_config": {m: dict(v) for m, v in spec.module_config.items()},
             "mesh_ips": sorted({ip for ip, _n in spec.dns_records}),
             "dns_records": list(spec.dns_records),
+            "vpn_records": spec.vpn_records,
             "lan_addresses": dict(spec.lan_addresses), "mesh_only": sorted(spec.mesh_only),
             "moving_names": list(spec.moving),
             "master_ip": spec.master_ip, "mesh_subnet": spec.mesh_subnet, "domain": spec.domain,
@@ -971,6 +1042,11 @@ class Renderer:
         }
         for n in ordered:
             ctx["has_" + n.replace("-", "_")] = True
+        # A part kept ready has settings and a container, but no listener here.
+        running = {n: spec.module_config.get(n, {}) for n in ordered if n not in spec.ready}
+        ctx["running"] = running
+        ctx["tor_via"], ctx["socks"], ctx["tor_taken"] = _vpn_socks(running, running.get("vpn-server", {}).get("server_ip", "10.8.0.1"),
+                                                                   spec.mesh_subnet, spec.node_type, spec.at_home, spec.vpn_ip)
         ctx.update(_lower_keys(spec.variables))
         return ctx
 
@@ -1485,8 +1561,8 @@ class Renderer:
 
     def admin_names(self, spec):
         """The names among service_names that are admin pages (`admin: true` in a module's
-        nginx block): the control page, Portainer, Pi-hole, the WireGuard page, the backup
-        server, the cache. Who on the VPN may open them is decided apart from the apps."""
+        nginx block): the control page, Portainer, Pi-hole, the backup server and
+        the cache. Who on the VPN may open them is decided apart from the apps."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
         _upstreams, servers = self.nginx_blocks(spec, ordered, base)

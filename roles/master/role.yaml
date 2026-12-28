@@ -1,7 +1,7 @@
 # roles/master — the kiwi-master: the public entry point of a Kiwi Network.
 #
 # Only the WireGuard port is public. Clients come in through vpn-server
-# (wg-easy), leave through vpn-client (gluetun to a commercial VPN — the
+# (WireGuard), leave through vpn-client (gluetun to a commercial VPN — the
 # double hop), resolve through dns (Pi-hole on the server's network stack)
 # and can use tor as a SOCKS proxy. Exactly the live kiwi-master layout.
 name: master
@@ -14,7 +14,7 @@ modules: [vpn-client, vpn-server, dns, tor, reverse-proxy, fail2ban]
 settings_include: [common/stack]
 # Pi-hole, Tor and nginx share the WireGuard server's network stack, so clients
 # reach them at the server's mesh address (10.8.0.1) — how the live master
-# runs, plus names for the admin pages: wg.<hostname>, pihole.<hostname>.
+# runs, with Pi-hole at pihole.<hostname>.
 # The exit is Mullvad, so the mesh can use Mullvad's SOCKS5 proxies by name.
 module_defaults:
   vpn-client: { vpn_provider: mullvad, mss_clamp: true }

@@ -240,7 +240,7 @@ def unresolved(fleet, roles, ms, hosts):
 def load(path):
     """(fleet, roles, modules) as cli.load gives them, without the network and without changing
     anything: module sources only as this computer has them already, the store not touched."""
-    from . import modules as modmod
+    from kiwimodules import modules as modmod
     from . import names as namesmod, roles as rolesmod, sources as sourcesmod, store as storemod
     st = storemod.Store.for_fleet(path)
     if st.locked() and not os.environ.get("KIWI_SECRETS_DIR"):

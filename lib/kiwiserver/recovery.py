@@ -20,6 +20,7 @@ Two parts:
 import getpass
 import hashlib
 import json
+import math
 import os
 import sys
 import textwrap
@@ -785,6 +786,7 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
         from . import watchdog
         try:
             after, do = watchdog.policy(fleet, watchdog.kind(h, roles), h)       # its own runbook line first, as the control node reads it
+            after = math.ceil(after)        # (whole minutes, as the look counts them and the runbook's row says)
         except KiwiError:
             after, do = 15, "tell"
         if n in applied and not control:

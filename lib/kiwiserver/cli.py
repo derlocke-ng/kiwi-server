@@ -12405,8 +12405,7 @@ def cmd_parts(args):
         by.setdefault(r["machine"], []).append(r)
     for machine in sorted(want) or by:              # (one named without an app has its runbook all the same)
         mine = by.get(machine) or []
-        if mine:
-            print(policymod.summary(machine, mine))
+        print(policymod.summary(machine, mine))
         if want:                                    # a machine named: each of its parts, and its runbook
             for r in mine:
                 print("   %s" % r["sentence"])

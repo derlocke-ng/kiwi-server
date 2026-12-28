@@ -393,21 +393,26 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
         self.assertEqual(runbook.sentence("certificate-due", runbook.acting(f.hosts["medlar"], ROLES)["certificate-due"]),
                          "When a certificate runs out: it is applied.")
         self.assertEqual(self.said(self.net([{"case": "certificate-due", "do": "tell"}]), "medlar", "certificate-due"), "You are told")
-        self.assertIsNone(self.said(self.net(control=False), "medlar", "certificate-due"))      # no control node: nobody applies it
+        self.assertEqual(self.said(self.net(control=False), "medlar", "certificate-due"), "Nobody is told: no control node")
 
     def test_recovery_is_said_where_no_line_is(self):
         gone = {"master": {"after": 20, "do": "restart"}, "node": {"after": 60, "do": "restart"}}
         self.assertEqual(self.said(self.net(recovery=gone), "sorbet", "machine-gone"), "Restart after 20 min")
-        self.assertIsNone(self.said(self.net(recovery=gone), "medlar", "machine-gone"))         # it stands at no provider
-        self.assertIsNone(self.said(self.net(recovery=gone, provider="another"), "sorbet", "machine-gone"))
-        self.assertIsNone(self.said(self.net(recovery=gone, at_home=True), "sorbet", "machine-gone"))
+        cannot = "You are told (not at a hosting provider that can reboot it)"
+        self.assertEqual(self.said(self.net(recovery=gone), "medlar", "machine-gone"), cannot)
+        self.assertEqual(self.said(self.net(recovery=gone, provider="another"), "sorbet", "machine-gone"), cannot)
+        self.assertEqual(self.said(self.net(recovery=gone, at_home=True), "sorbet", "machine-gone"), cannot)
         self.assertIsNone(self.said(self.net(), "sorbet", "machine-gone"))
         line = [{"case": "machine-gone", "do": "restart"}]
         self.assertEqual(self.said(self.net(line), "sorbet", "machine-gone"), "Restart after 15 min")    # recovery's minutes
         again = {"master": {"after": 15, "do": "reinstall"}}
         self.assertEqual(self.said(self.net(recovery=again), "sorbet", "machine-gone"), "Restart after 15 min")
-        self.assertIsNone(self.said(self.net(line, recovery={"master": {"after": "soon"}}), "sorbet", "machine-gone"))  # the look fails on it
-        self.assertIsNone(self.said(self.net(line, login=False), "sorbet", "machine-gone"))
+        self.assertEqual(self.said(self.net(line, recovery={"master": {"after": "soon"}}), "sorbet", "machine-gone"),
+                         "You are told (its recovery setting cannot be read)")
+        out = self.net(line, login=False)
+        self.assertEqual(self.said(out, "sorbet", "machine-gone"), "You are told (no login at its hosting provider)")
+        self.assertEqual(runbook.sentence("machine-gone", runbook.acting(out.hosts["sorbet"], ROLES)["machine-gone"]),
+                         "When it is unreachable: you are told (no login at its hosting provider).")
         self.assertEqual(self.said(self.net(recovery={"master": {"after": 1.5, "do": "restart"}}), "sorbet", "machine-gone"),
                          "Restart after 2 min")         # (whole minutes are counted: watchdog.step)
 
@@ -415,9 +420,13 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
         lines = [{"case": "machine-gone", "do": "restart"}, {"case": "backup-overdue", "do": "backup-now"}, {"case": "certificate-due", "do": "apply"}]
         cases = ("machine-gone", "backup-overdue", "certificate-due")
         alone = self.net(lines, control=False)
-        self.assertEqual([self.said(alone, n, c) for n in alone.hosts for c in cases], [None] * 6)      # no control node
+        self.assertEqual({self.said(alone, n, c) for n in alone.hosts for c in cases + ("disk-full",)}, {"Nobody is told: no control node"})
+        self.assertEqual(runbook.sentence("disk-full", runbook.acting(alone.hosts["medlar"], ROLES)["disk-full"]),
+                         "When its disk fills up: nobody is told, there is no control node.")
+        own = self.net([{"case": "part-down", "do": "restart"}], control=False)
+        self.assertEqual(self.said(own, "medlar", "part-down"), "Restart")          # the machine does it itself
         f = self.net(lines)
-        self.assertEqual([self.said(f, "sorbet", c) for c in cases], ["Restart after 15 min", None, "Apply"])    # it has no backup app
+        self.assertEqual([self.said(f, "sorbet", c) for c in cases], ["Restart after 15 min", "Nothing is done (no backup app)", "Apply"])
         self.assertEqual(self.said(f, "medlar", "backup-overdue"), "Back up after 36 h, every 6 h until one works")
         with self.assertRaises(TypeError):
             runbook.acting(f.hosts["sorbet"])           # (without the roles a master would count as a node)
@@ -436,7 +445,10 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
 
     def test_an_overdue_backup_says_its_hours_and_a_zero(self):
         self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "tries": 2}]), "medlar", "backup-overdue"),
-                         "Back up after 36 h, 2× at most")
+                         "Back up after 36 h, 2× at most in a week")
+        twice = runbook.acting(self.net([{"case": "backup-overdue", "do": "backup-now", "tries": 2}]).hosts["medlar"], ROLES)
+        self.assertEqual(runbook.sentence("backup-overdue", twice["backup-overdue"]),
+                         "When its backup is overdue: a backup starts after 36 hours, at most 2 times in a week.")
         self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "after": 0}]), "medlar", "backup-overdue"),
                          "Back up after 6 h, every 6 h until one works")
         bare = runbook.acting(self.net([{"case": "backup-overdue", "do": "backup-now", "after": 0}]).hosts["medlar"], ROLES)

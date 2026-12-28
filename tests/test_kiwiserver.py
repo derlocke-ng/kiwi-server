@@ -8044,27 +8044,34 @@ class TestOnion(Base):
                 {"name": "fig", "hostname": "fig.home", "phase": "applied", "modules": ["backup"], "runbook": []}]
         c.fleet_info = lambda fresh=False: {"hosts": rows}
         look = lambda name, age: {"host": name, "ok": True, "facts": {"backup": {"age": age, "last": 1000000 - age}}}      # noqa: E731
-        c.jobs = lambda n=20: []
+        c._queue, c._going, c._turns = [], {}, threading.Condition()
+        c.clock = lambda: 1000000
         c.status = lambda: {"hosts": [look("quince", 7 * 3600), look("lime", 5 * 86400), look("fig", 5 * 86400)]}
         self.assertEqual(list(c.backups_due()), ["quince"])        # its line: an hour, so six; lime only tells; fig has no line
         c.status = lambda: {"hosts": [look("quince", 5 * 3600)]}
         self.assertEqual(list(c.backups_due()), [])
         self.assertEqual(c.runbook_line(rows[1], "certificate-due")["do"], "tell")
 
-    def overdue(self, **line):
-        """A control node with quince, whose runbook line is `line`; `self.row`: what its last look found; `self.started`: its jobs."""
+    NOW = 1000000
+
+    def overdue(self, *more, **line):
+        """A control node with quince (and `more`), whose runbook line is `line`; `self.rows`: what its last look found;
+        `self.started`: its jobs."""
         c = controlmod.Control.__new__(controlmod.Control)
-        c.fleet_dir, c.clock, self.started = self.tmp, lambda: 1000000, []
-        c.fleet_info = lambda fresh=False: {"hosts": [{"name": "quince", "modules": ["backup"], "runbook": [
-            dict({"case": "backup-overdue", "do": "backup-now"}, **line)]}]}
-        c.status = lambda: {"hosts": [self.row]}
-        c.jobs = lambda n=20: []
+        c.fleet_dir, self.now, self.started, self.rows, self.jobs = self.tmp, self.NOW, [], {}, {}
+        c.clock = lambda: self.now
+        c._queue, c._going, c._turns, c._unwritten, c.jobs_dir, c.dir = [], {}, threading.Condition(), {}, self.tmp, self.tmp
+        c.job = self.jobs.get
+        c.fleet_info = lambda fresh=False: {"hosts": [{"name": n, "modules": ["backup"], "runbook": [
+            dict({"case": "backup-overdue", "do": "backup-now"}, **line)]} for n in ("quince",) + more]}
+        c.status = lambda: {"hosts": list(self.rows.values())}
         c.start = lambda action, hosts, user: self.started.append((action, hosts, user))
-        self.looked(900000, 100000)
+        for n in ("quince",) + more:
+            self.looked(900000, 100000, name=n)
         return c
 
-    def looked(self, last, age, ok=True, held=""):
-        self.row = {"host": "quince", "ok": ok, "facts": {"backup": {"last": last, "age": age, "held": held}}}
+    def looked(self, last, age, ok=True, held="", name="quince"):
+        self.rows[name] = {"host": name, "ok": ok, "facts": {"backup": {"last": last, "age": age, "held": held}}}
 
     def saves(self, c, checks=1):
         del self.started[:]
@@ -8076,19 +8083,46 @@ class TestOnion(Base):
         c = self.overdue(after=600, tries=2)
         self.assertEqual(self.saves(c), 1)
         self.assertEqual(self.started, [("save", ["quince"], "runbook")])
-        c.jobs = lambda n=20: [{"user": "anna", "action": "apply", "hosts": ["fig"], "state": "ok", "asked": 999999}] * n     # 301 others since
-        self.assertEqual(self.saves(c, 5), 1)               # the second, and no third
+        self.assertEqual(self.saves(c, 5), 1)               # the second, and no third (no job is asked for: none is in the history)
         c = self.overdue(after=600, tries=2)                # the control node restarted: the count is on its disk
         self.assertEqual(self.saves(c, 3), 0)
-        self.looked(900000, 100000)
-        c.clock = lambda: 1000000 + 90000                   # the same old look, read a day later
-        self.assertEqual(self.saves(c), 0)
-        self.looked(899000, 101000)                         # an older answer is no newer backup
+        self.now += 90000                                   # the same old look, read a day later
         self.assertEqual(self.saves(c), 0)
         self.looked(990000, 100)                            # one worked: nothing is due
         self.assertEqual(self.saves(c), 0)
         self.looked(990000, 100000)                         # and overdue again: a new count
         self.assertEqual(self.saves(c, 5), 2)
+
+    def test_a_spent_count_never_holds_the_backups_off_for_good(self):
+        c = self.overdue(after=600, tries=2)
+        self.looked(2000000, 100000)                        # its clock was ahead, and so is the time of its last backup
+        self.assertEqual(self.saves(c, 5), 2)
+        self.looked(1500000, 100000)                        # corrected, and one worked: an earlier time, a new count
+        self.assertEqual(self.saves(c, 5), 2)
+        self.now += 6 * 86400
+        self.assertEqual(self.saves(c, 5), 0)
+        self.now += 2 * 86400                               # none has worked for a week: its tries start again
+        self.assertEqual(self.saves(c, 5), 2)
+        self.now -= 300 * 86400                             # this node's own clock was ahead
+        self.assertEqual(self.saves(c, 5), 2)
+
+    def test_a_machine_without_a_backup_that_worked_is_overdue_and_an_unknown_one_is_not(self):
+        for last, age in ((0, None), (3000000, -2000000)):      # none has worked; its last one lies in the future
+            c = self.overdue(after=600, tries=1)
+            self.looked(last, age)
+            self.assertEqual(self.saves(c), 0)              # seen for the first time
+            self.now += 599 * 60
+            self.assertEqual(self.saves(c), 0)
+            c = self.overdue(after=600, tries=1)            # (a restart: since when is on the disk)
+            self.now += 601 * 60
+            self.looked(last, age)
+            self.assertEqual(self.saves(c, 3), 1)
+        c = self.overdue(after=600)
+        for facts in ({}, {"backup": {}}, {"backup": {"last": None, "age": None}}, {"backup": {"last": 900000, "age": None}}):
+            self.rows["quince"]["facts"] = facts
+            self.assertEqual(self.saves(c), 0)
+            self.now += 90 * 86400
+            self.assertEqual(self.saves(c), 0, facts)
 
     def test_a_backup_is_started_only_where_it_can_run(self):
         c = self.overdue(after=600)
@@ -8097,30 +8131,57 @@ class TestOnion(Base):
         self.looked(900000, 100000, held="its disk is new")
         self.assertEqual(self.saves(c), 0)
         self.looked(900000, 100000)
-        c.jobs = lambda n=20: [{"action": "save", "hosts": ["quince"], "state": "running"}]
-        self.assertEqual(self.saves(c), 0)                  # one is under way
-        c.jobs = lambda n=20: [{"action": "save", "hosts": ["quince"], "state": "failed"}]
+        self.jobs["j1"] = {"action": "save", "hosts": ["quince"], "user": "anna"}
+        c.jobs = lambda n=20: []                            # (a long one: 300 others came after it)
+        c._queue.append({"id": "j1"})
+        self.assertEqual(self.saves(c), 0)                  # one waits for its turn
+        c._queue.clear()
+        c._going["j1"] = {"quince"}
+        self.assertEqual(self.saves(c), 0)                  # it runs
+        c._going.clear()
         self.assertEqual(self.saves(c, 3), 3)               # no tries: at every check until one works, as its row says
+        self.assertEqual(c._saves(), {})                    # and nothing is counted
 
-    def test_a_backup_that_is_refused_is_no_try_and_none_starts_uncounted(self):
-        from kiwiserver import fleetstate
-        c = self.overdue(after=600, tries=1)
-        start, c.start = c.start, mock.Mock(side_effect=KiwiError("the secret store is closed: log in"))
-        for _ in range(3):
-            with self.assertRaises(KiwiError):
-                c.save_overdue()
+    def test_a_refused_backup_is_no_try_and_the_others_get_theirs(self):
+        c = self.overdue("lime", "fig", after=600, tries=1)
+        start = c.start
+
+        def refuse(action, hosts, user):
+            if hosts == ["quince"]:
+                raise KiwiError("not a machine's name")
+            start(action, hosts, user)
+        c.start = refuse
+        self.assertEqual(self.saves(c, 3), 2)
+        self.assertEqual([h for _a, h, _u in self.started], [["lime"], ["fig"]])
         c.start = start
-        with mock.patch.object(fleetstate, "change", side_effect=OSError("no space left")), self.assertRaises(OSError):
+        self.assertEqual(self.saves(c, 3), 1)               # quince's try was not lost
+
+    def test_a_try_counts_once_its_job_is_accepted(self):
+        c = self.overdue(after=600, tries=1)
+
+        class Cut(BaseException):
+            """The control node ends in this moment."""
+        start, c.start = c.start, mock.Mock(side_effect=Cut)
+        with self.assertRaises(Cut):
             c.save_overdue()
-        self.assertEqual(self.started, [])
+        c.start = start
         self.assertEqual(self.saves(c, 3), 1)
+
+    def test_tries_that_cannot_be_written_are_kept_in_memory(self):
+        from kiwiserver import fleetstate
+        c = self.overdue(after=600, tries=2)
+        with mock.patch.object(fleetstate, "change", side_effect=OSError("no space left")):
+            self.assertEqual(self.saves(c, 5), 2)
+        self.assertEqual(self.saves(c, 5), 0)
+        write(os.path.join(self.tmp, ".kiwi-state.json"), json.dumps({"saves": {"quince": "x", "lime": {"last": 1}}}))   # no such thing
+        self.assertEqual(self.saves(self.overdue(after=600, tries=2), 5), 2)
 
     def test_no_minutes_are_the_six_hours_between_two_checks(self):
         for tries, many in ((None, 3), (2, 2), (0, 0)):
             c = self.overdue(after=0, tries=tries)
-            self.looked(1000000 + (tries or 0), 5 * 3600)       # a backup worked since the last check
+            self.looked(900000 + (tries or 0), 5 * 3600)        # a backup worked since the last check
             self.assertEqual(self.saves(c, 3), 0)
-            self.looked(1000000 + (tries or 0), 7 * 3600)
+            self.looked(900000 + (tries or 0), 7 * 3600)
             self.assertEqual(self.saves(c, 3), many)
 
     @unittest.skipUnless(have("openssl"), "openssl not installed")
@@ -16604,7 +16665,8 @@ class TestVps(Base):
                     line = runbookmod.acting(h, roles)["machine-gone"]
                     real(["gone", f.path, "--porcelain", "--status", seen])
                     self.assertEqual(did, ["x"] if rebooted and login else [])
-                    self.assertEqual(bool(line), bool(did))
+                    self.assertEqual(line["do"], "restart" if did else "tell")
+                    self.assertEqual(bool(line.get("why")), not did)
 
 
 class TestWatchdog(unittest.TestCase):
@@ -32314,6 +32376,11 @@ class TestRecovery(Base):
         self.assertEqual(outage()["line"], "Reported after 7 minutes, not rebooted")
         f.hosts["sorbet"].overrides["runbook"] = [{"case": "machine-gone", "do": "restart", "after": 7}]
         self.assertEqual(outage()["line"], "Rebooted at its provider after 7 minutes")
+        f.hosts["sorbet"].overrides["runbook"] = []
+        f.defaults["recovery"]["master"]["after"] = 1.5         # as its row says it: whole minutes
+        self.assertEqual(outage()["line"], "Rebooted at its provider after 2 minutes")
+        del f.defaults["recovery"]["master"]["after"]
+        f.hosts["sorbet"].overrides["runbook"] = [{"case": "machine-gone", "do": "restart", "after": 7}]
         # at a hosting provider kiwi-server cannot log in to, netcup's login reboots nothing
         f.hosts["sorbet"].cfg["vps"] = {"provider": "another"}
         self.assertEqual((outage()["ok"], outage()["line"]), (None, "Reported after 7 minutes, not rebooted"))
@@ -32339,6 +32406,7 @@ class TestRecovery(Base):
         self.assertIn("When its disk fills up: you are told; nothing is done.", out)
         rc, out, err = self.run_cli("parts", f.path, "fig")         # a machine without an app has its runbook too
         self.assertEqual(rc, 0, err)
+        self.assertIn("When fig stops: nothing runs there.", out)
         self.assertIn("When a certificate runs out: it is applied.", out)
 
     def test_a_mesh_client_is_not_a_control_node(self):

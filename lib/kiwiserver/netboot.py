@@ -457,7 +457,8 @@ def debian_piece(tc, host, preseed_text, files_dir, cache_dir, mac, https, ca_pe
     folder = "%s/m/%s/kiwi-server.tar" % (https, mac)
     own_preseed = preseed_text.rstrip("\n") + "\n\n### netboot: its files over HTTPS, then the network as above\n" + (
         "d-i preseed/early_command string mkdir -p %s && fetch-url %s /tmp/kiwi-server.tar && tar -xf /tmp/kiwi-server.tar "
-        "-C %s && rm -f /tmp/kiwi-server.tar && kill-all-dhcp; netcfg\n" % (debian_t.CDROM_DIR, folder, debian_t.CDROM_DIR))
+        "-C %s && rm -f /tmp/kiwi-server.tar || %s; kill-all-dhcp; netcfg\n"       # (without them: no guard, and no late command)
+        % (debian_t.CDROM_DIR, folder, debian_t.CDROM_DIR, debian_t._STOP % "its files could not be fetched from the netboot node"))
     # public: the network's CA among the installer's certificates (its wget checks the netboot node's against them)
     h = ca_hash(ca_pem)
     stub = gzip.compress(newc([("etc", None, 0o755), ("etc/ssl", None, 0o755), ("etc/ssl/certs", None, 0o755),

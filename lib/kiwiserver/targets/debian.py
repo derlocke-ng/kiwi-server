@@ -95,8 +95,9 @@ def preseed(host, version, poweroff=None):
         "d-i clock-setup/ntp boolean true",
         "",
         "### partitioning — THE WHOLE DISK IS WIPED WITHOUT ASKING",
-        # first of all the guard: this install media installed the machine already? Then nothing is erased
-        "d-i partman/early_command string " + "; ".join(x for x in ("sh %s/guard.sh" % CDROM_DIR, probe.rstrip("; "), install_disk_command(c.get("disk"), bool(data))) if x),
+        # first of all the guard: this install media installed the machine already? Then nothing is erased. Nor when the guard
+        # cannot be read or run (the installer itself goes on after an early command that failed)
+        "d-i partman/early_command string " + "; ".join(x for x in ("sh %s/guard.sh || %s" % (CDROM_DIR, _STOP % NO_GUARD), probe.rstrip("; "), install_disk_command(c.get("disk"), bool(data))) if x),
         *([] if c.get("disk") == "auto" else ["d-i partman-auto/disk string %s" % (c.get("disk") or "/dev/sda")]),
         "d-i partman-auto/method string %s" % ("crypto" if d.get("encrypt") else d["partitioning"]),
         "d-i partman-auto-lvm/guided_size string max",
@@ -245,6 +246,7 @@ MARK = "kiwi-installed"         # iso.MARK: the same file name on a uCore machin
 # the installer goes no further: said on its consoles, switched off, and never a step on
 _STOP = ("{ for t in /dev/console /dev/tty1 /dev/ttyS0; do echo 'kiwi-server: not installed: %s. Nothing was erased.' > $t; done 2>/dev/null; "
          "sleep 60; poweroff -f; while :; do sleep 60; done; }")
+NO_GUARD = "its install files cannot be read"
 
 
 def install_disk_command(disk, data):
@@ -302,7 +304,7 @@ def guard_script(host):
         "# kiwi-server: the guard. This install media installed this machine already: not again.",
         "S=%s" % CDROM_DIR,
         "[ -s $S/media-id ] || exit 0",
-        "id=$(cat $S/media-id)",
+        "id=$(cat $S/media-id) && [ -n \"$id\" ] || exit 1",
         "case \" $(cat /proc/cmdline) \" in *\" kiwi.reinstall \"*) exit 0 ;; esac",
         "modprobe ext4 2>/dev/null || true",
         "m=/tmp/kiwi-guard; mkdir -p $m",

@@ -554,7 +554,7 @@ class TestDebian(Base):
         it on the installed system's /boot, and its guard looks for it before anything is erased."""
         self.assertNotEqual(iso.media_id(), iso.media_id())                    # a new one each time media are made
         host, ps, files = self.make()
-        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh\n", ps)       # a named disk too
+        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh || {", ps)       # a named disk too
         self.assertIn("guard.sh", files)
         self.assertIn("$(cat $S/media-id)", files["late.sh"][0])
         self.assertIn("> $T/boot/kiwi-installed", files["late.sh"][0])
@@ -668,7 +668,7 @@ class TestDebian(Base):
     def test_disk_auto_lets_the_installer_find_the_one_disk(self):
         _h, ps, _files = self.make(disk="auto")
         self.assertNotIn("d-i partman-auto/disk string", ps)
-        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh; D=$(for d in $(list-devices disk)", ps)
+        self.assertRegex(ps, r"d-i partman/early_command string sh /cdrom/kiwi-server/guard\.sh \|\| \{ [^\n]* done; \}; D=\$\(for d in \$\(list-devices disk\)")
         self.assertIn('debconf-set partman-auto/disk "$D"', ps)       # only when there is exactly one
         self.assertIn("readlink -f /sys/block/${d##*/} | grep -q /usb ||", ps)   # a USB backup disk is never chosen
         from kiwiserver import iso
@@ -678,11 +678,11 @@ class TestDebian(Base):
     def test_the_installer_erases_no_data_disk(self):
         disk = "/dev/disk/by-id/ata-DATA"
         _h, ps, files = self.make(disk="auto", mounts=[disk + " /mnt/data xfs"])
-        self.assertIn("guard.sh; X=$(sh /cdrom/kiwi-server/data-disks.sh auto) && [ -n \"$X\" ] || { for t in /dev/console", ps)
+        self.assertIn("done; }; X=$(sh /cdrom/kiwi-server/data-disks.sh auto) && [ -n \"$X\" ] || { for t in /dev/console", ps)
         self.assertIn("; D=$(for d in $(list-devices disk); do case \"$X\" in *\" $d \"*) continue ;; esac; grep", ps)      # (run: test_datadisk_swapped.py)
         self.assertIn(disk, files["data-disks.sh"][0])
         _h, ps, files = self.make(disk="/dev/sda", mounts=[disk + " /mnt/data xfs"])
-        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh; sh /cdrom/kiwi-server/data-disks.sh /dev/sda > /dev/null || { for t in /dev/console", ps)
+        self.assertIn("done; }; sh /cdrom/kiwi-server/data-disks.sh /dev/sda > /dev/null || { for t in /dev/console", ps)
         self.assertEqual(subprocess.run(["sh", "-n"], input=files["data-disks.sh"][0], text=True).returncode, 0)
         with self.assertRaisesRegex(KiwiError, "is one of its data disks"):
             self.make(disk=disk, mounts=[disk + " /mnt/data xfs"])
@@ -6974,7 +6974,7 @@ class TestLocalCache(Base):
                          {"gate": None, "store": None, "near": "http://192.168.7.30:3142", "far": None, "friend": None})
         seed = debian_t.preseed(f.hosts["near"], "test")
         early = next(x for x in seed.splitlines() if x.startswith("d-i partman/early_command"))     # (the network is up then)
-        self.assertIn("guard.sh; P=http://192.168.7.30:3142; if http_proxy=$P wget -q -T 5 -O /dev/null http://deb.debian.org/debian/dists/", early)
+        self.assertIn("done; }; P=http://192.168.7.30:3142; if http_proxy=$P wget -q -T 5 -O /dev/null http://deb.debian.org/debian/dists/", early)
         self.assertIn("/Release; then debconf-set mirror/http/proxy $P/; fi", early)       # (a cache that is off: 0, the install goes on)
         self.assertIn("d-i mirror/http/proxy string\n", seed + "\n")               # nothing fixed: the probe decides
         self.assertIn("sed -i '/^Acquire::http::Proxy /d' $T/etc/apt/apt.conf", debian_t.late_script(f.hosts["near"]))

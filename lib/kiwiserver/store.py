@@ -1426,7 +1426,7 @@ class Store:
     def _drop_before(self, j, undo=False):
         if j.get("keyring"):
             with keyring_lock():
-                finish_items(j["store"], j, undo, self.file)
+                finish_items(j.get("store") or self.store_id(), j, undo, self.file)
         kf = j.get("keyfile")
         if kf and os.path.exists(kf + KEPT):
             os.remove(kf + KEPT)
@@ -1938,17 +1938,13 @@ class Store:
             except OSError as e:
                 util.warn("The secret store is closed. Check the files left in memory in %s before deleting them (%s)" % (gone, e))
 
-    def _open(self, data):
-        # unlock saved the open tree before it read the file. A folder that belongs to another copy of this network stays.
+    def _open(self, data, kept=None):
+        # A folder that belongs to another copy of this network stays.
         old = self._linked_runtime()
         home = self._home_runtime()
         busy = util.NamedError("store-in-use", "%s is in use. Close the other copy of the secret store first" % home)
-        if self.is_open() and self.changed():
-            raise KiwiError("the open secret store changed while it was being opened again. Try again")
-        if os.path.lexists(home):
-            if not self._owns(home):
-                raise busy
-            self._discard(home)
+        if os.path.lexists(home) and not self._owns(home):
+            raise busy
         # Publish only a nonempty directory with an owner. Two copies cannot rename over each other.
         base = os.path.dirname(home)
         os.makedirs(base, mode=0o700, exist_ok=True)
@@ -1958,6 +1954,13 @@ class Store:
             tree = os.path.join(work, "secrets")
             extract(data, tree)
             util.write_text(os.path.join(work, "digest"), hashlib.sha256(snapshot(tree)).hexdigest(), 0o600)
+            # A broken archive or a full RAM must leave the open store and the fleet files beside it in place.
+            if kept is not None:
+                self.close_kept(kept)
+            elif self.is_open() and self.changed():
+                raise KiwiError("the open secret store changed while it was being opened again. Try again")
+            if os.path.lexists(home):
+                self._discard(home)
             try:
                 os.rename(work, home)
             except OSError as e:
@@ -2033,10 +2036,10 @@ class Store:
             begun["moved"] = True
             if snapshot(aside) != plain:        # a secret written while the two keys were tried must not go with this folder
                 raise KiwiError("the secrets folder changed while the secret store was being made. Your changes stay there. Try again")
-            begun["link"] = self._tree()
-            os.symlink(begun["link"], self.link)
             if not _unused(aside, plain):
                 raise KiwiError("A file may still be open. The original secrets folder stays in plain text. Check for changes and try again")
+            begun["link"] = self._tree()
+            os.symlink(begun["link"], self.link)
             self.made = (recovery[0], saved)
         except BaseException:
             if not self.made:
@@ -2097,9 +2100,7 @@ class Store:
             raise KiwiError("%s could not be read: %s" % (self.file, e.strerror or e))
         data, pairs = self._decrypt(identity, blob), answers.Answers(self)
         had = pairs._state()
-        if kept is not None:
-            self.close_kept(kept)
-        home = self._open(data)
+        home = self._open(data, kept)
         try:
             self._remember_file(hashlib.sha256(blob).hexdigest())
             if os.path.islink(self.link):

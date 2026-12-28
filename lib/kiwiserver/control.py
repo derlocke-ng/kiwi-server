@@ -1562,7 +1562,7 @@ class Control:
                 self.audit("control", "the network data in memory is saved to the disk again (a fix of 2.369.0); the file from before is kept")
         with self.store.alone():
             # A store can stay open through an update. Only take the list beside the file we opened.
-            if not os.path.lexists(self.store._file_digest_path()) and not self._fleet_pushed() and self._changed_here():
+            if not os.path.lexists(self.store._file_digest_path()) and not self._fleet_pushed():
                 self.store._keep_unrecorded()
             if not self._pushed() and not os.path.exists(os.path.join(self.store.runtime(), storemod.RECIPIENTS)):
                 self.store._remember_file(self.store.written())
@@ -3512,7 +3512,7 @@ class Control:
                 return "reloaded"
             except storemod.WrongKey:
                 self.answers.keep_own()
-                if kept is not None and self.store.is_open():
+                if kept is not None and self.store.changed():     # the store may have opened and only the fleet file failed
                     self.store.close_kept(kept)
                 self._close(rescued=True)
                 self.audit("control", "closed: the pushed secret store does not open with the old password")

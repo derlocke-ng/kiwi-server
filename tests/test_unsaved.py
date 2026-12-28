@@ -390,6 +390,21 @@ class Restarted(WebBase):
         self.assertTrue(self.has("mine"))
         self.assertFalse(self.c._pushed())
 
+    def test_idle_at_the_update_without_a_key(self):
+        st = self.c.store
+        before = util.read_bytes(st.file)
+        os.remove(st._file_digest_path())
+        os.remove(os.path.join(st.runtime(), storemod.RECIPIENTS))
+        self.assertFalse(self.c._changed_here())
+        self.restart(key=False)
+        self.assertIsNone(self.c._key())
+        self.assertEqual(self.call("POST", "/api/devices", {"name": "probe-eight"})[0], 200)
+        self.assertIn(b"devices/probe-eight.conf", storemod.decrypt_file(self.secret, st.file))
+        self.assertEqual(self.c.job(self.c.start("apply", ["a"], user="admin", wait=True))["state"], "ok")
+        folder, = [n for n in os.listdir(st.dir) if n.startswith("before-save-")]
+        self.assertEqual(util.read_bytes(os.path.join(st.dir, folder, storemod.FILE)), before)
+        self.assertEqual(util.read_bytes(os.path.join(st.dir, folder, storemod.RECIPIENTS)), util.read_bytes(st.recipients))
+
     def test_the_previous_opening_had_only_the_file_sum(self):
         st = self.c.store
         listed = os.path.join(st.runtime(), storemod.RECIPIENTS)
@@ -447,6 +462,39 @@ class Restarted(WebBase):
             self.c.reload_if_pushed()
         self.assertEqual(util.read_text(self.c.fleet_path), "changed")
         self.assertTrue(st.is_open())
+
+    def test_a_push_that_cannot_be_unpacked_leaves_both_files_open(self):
+        st = self.c.store
+        util.write_bytes(st.file, storemod.encrypt_bytes(st.recipients, b"broken tar"), 0o600)
+        util.write_text(self.c.fleet_path, "changed")
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        with self.assertRaisesRegex(util.KiwiError, "Cannot read the files"):
+            self.c.reload_if_pushed()
+        self.assertTrue(st.is_open() and st.changed())
+        self.assertEqual(util.read_text(self.c.fleet_path), "changed")
+        self.assertEqual(util.read_text(os.path.join(st.link, "mine")), "mine")
+        self.assertFalse(any(n.startswith(".opening-") for n in os.listdir(self.run_dir)))
+
+    def test_the_push_opens_only_the_secret_store(self):
+        c, st = self.c, self.c.store
+        self.pushed_over_ssh()
+        pushed = util.read_bytes(st.file)
+        fleet = util.read_bytes(c.fleet_path + ".age")
+        util.write_bytes(c.fleet_path + ".age", storemod.encrypt_to(storemod.public_of(self.secret), b"other"), 0o600)
+        util.write_text(c.fleet_path, "changed")
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        mine = storemod.snapshot(st.link)
+        self.assertEqual(c.reload_if_pushed(), "locked")
+        self.assertTrue(c.locked())
+        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.lexists(st.link))
+        self.assertEqual(util.read_bytes(st.file), pushed)
+        for name, data in (("fleet.yaml", b"changed"), ("secrets", mine)):
+            saved, = [f for f in os.listdir(c.dir) if f.startswith(name + ".age.unsaved-")]
+            self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(c.dir, saved)), data)
+        self.assertEqual(self.ask("/login")[0], 200)
+        util.write_bytes(c.fleet_path + ".age", fleet, 0o600)
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.assertTrue(self.has("pushed.conf"))
 
     def test_push_of_another_list_and_a_new_file(self):
         st = self.c.store

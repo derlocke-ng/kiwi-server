@@ -303,10 +303,12 @@ def _rename_new(tmp, path):
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     if not rename:
         return False
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
     if rename(-100, os.fsencode(tmp), -100, os.fsencode(path), 1) == 0:     # AT_FDCWD, RENAME_NOREPLACE
         return True
     error = ctypes.get_errno()
-    if error not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+    if error not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.EPERM):
         raise OSError(error, os.strerror(error), path)
     return False
 
@@ -331,6 +333,7 @@ def settle(tmp, path, new=None):
             if e.errno not in (errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS, errno.EMLINK, errno.EXDEV):
                 raise
             if not _rename_new(tmp, path):
+                new.files.pop()       # the copy has its own inode, and only if O_EXCL succeeds
                 # Neither operation available: keep the complete file under a known name until the exclusive
                 # copy has reached disk. After a power cut the original secrets folder is still there too.
                 folder = path + ".starting"

@@ -100,6 +100,27 @@ st.init()
         self.assertFalse(os.path.lexists(st.file))
         self.assertIn(b"private", store.decrypt_file(st.init()[0], st.file))
 
+    def test_a_mount_that_refuses_both_link_and_rename(self):
+        st = store.Store(self.tmp)
+        with mock.patch.object(os, "link", side_effect=PermissionError(errno.EPERM, "no links")), \
+                mock.patch("ctypes.CDLL") as libc, mock.patch("ctypes.get_errno", return_value=errno.EPERM):
+            libc.return_value.renameat2.return_value = -1
+            key, _ = st.init()
+        self.assertIn(b"private", store.decrypt_file(key, st.file))
+        self.assertFalse(os.path.exists(st.file + ".starting"))
+
+    def test_an_exclusive_copy_that_lost_the_name_has_nothing_to_undo(self):
+        st = store.Store(self.tmp)
+
+        def meanwhile(tmp, path):
+            tk.write(path, "someone else's")
+            return False
+        with mock.patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no links")), \
+                mock.patch.object(util, "_rename_new", meanwhile), self.assertRaises(FileExistsError):
+            st.init()
+        self.assertEqual(util.read_text(st.file), "someone else's")
+        self.assertFalse(st.left)
+
     def test_keyring_lock_is_private(self):
         with mock.patch.object(util, "dir_lock", wraps=util.dir_lock) as lock:
             with store.keyring_lock():
@@ -166,14 +187,17 @@ except util.LockBusy:
         self.assertIn(b"private after the rename", store.decrypt_file(st.init()[0], st.file))
 
     def test_a_failed_last_look_keeps_the_original(self):
-        st, snapshot = store.Store(self.tmp), store.snapshot
+        st, snapshot, looks = store.Store(self.tmp), store.snapshot, []
 
         def fail(folder):
-            if folder == st.link + ".replaced" and os.path.islink(st.link):
-                raise OSError("read failed")
+            if folder == st.link + ".replaced":
+                looks.append(os.path.islink(st.link))
+                if len(looks) == 2:
+                    raise OSError("read failed")
             return snapshot(folder)
         with mock.patch.object(store, "snapshot", fail), self.assertRaisesRegex(KiwiError, "plain text"):
             st.init()
+        self.assertFalse(any(looks))         # nothing can be written through a link that is about to go
         self.assertFalse(st.exists())
         self.assertEqual(util.read_text(os.path.join(st.link, "deep", "key")), "private")
 
@@ -360,6 +384,21 @@ class Open(moves.Moves, tk.StoreBase):
                 st.lock()
         self.assertFalse([n for n in os.listdir(self.run_dir) if n.startswith((".before-keys-", ".closing-"))])
         self.assertEqual(store.snapshot(st._tree()), data)
+
+    def test_an_edit_while_the_next_store_is_unpacked(self):
+        st, extract = self.st, store.extract
+        tk.write(self.mine, "mine")
+        kept = store.snapshot(st.link)
+
+        def meanwhile(data, tree):
+            extract(data, tree)
+            self.assertEqual(util.read_text(self.mine), "mine")
+            tk.write(self.mine, "later")
+        with mock.patch.object(store, "extract", meanwhile), self.assertRaisesRegex(KiwiError, "changed again"):
+            st.unlock(self.key, kept=kept)
+        self.assertEqual(util.read_text(self.mine), "later")
+        self.assertTrue(st.changed())
+        self.assertFalse(any(n.startswith(".opening-") for n in os.listdir(self.run_dir)))
 
     def test_full_at_the_first_note(self):
         st, replace = self.st, os.replace
@@ -643,6 +682,23 @@ with mock.patch.object(util.time, 'monotonic', side_effect=[0, 60]):
         self.assertTrue(self.st.drop_before())
         self.assertEqual((store.keyring_get(self.sid), store.keyring_get(backup)), (new, None))
 
+    def test_a_move_note_without_the_store_name(self):
+        old, backup = store.keyring_get(self.sid), self.sid + store.BEFORE
+        new, recovery = self.hybrid()
+        store.keyring_put(backup, old)
+        store.keyring_put(self.sid, new)
+        note = dict(store.move_items(old, new), phase="staged", keyring=True, files=[])
+        util.write_text(os.path.join(self.tmp, store.JOURNAL), json.dumps(note))
+        self.assertEqual(self.st.recover_move(), "undone")
+        self.assertEqual((store.keyring_get(self.sid), store.keyring_get(backup)), (old, None))
+        self.st.move_pq({"desktop": new}, recovery, keyring=new, keep_before=True)
+        path = os.path.join(self.tmp, store.PUSH_WAITS)
+        note = json.loads(util.read_text(path))
+        del note["store"]
+        util.write_text(path, json.dumps(note))
+        self.assertTrue(self.st.drop_before())
+        self.assertEqual((store.keyring_get(self.sid), store.keyring_get(backup)), (new, None))
+
     def test_cleanup_does_not_close_the_new_opening(self):
         new, recovery = self.hybrid()
         st = self.st
@@ -689,6 +745,36 @@ with mock.patch.object(util.time, 'monotonic', side_effect=[0, 60]):
             controlsync.pull_dir(dest, "fleet.yaml", folder, key=self.key)
         self.assertEqual(util.read_text(path), "mine")
         self.assertFalse(os.path.exists(os.path.join(dest, store.RECIPIENTS)))
+
+    def test_only_a_wrong_key_is_not_accepted(self):
+        folder, dest = [os.path.join(self.tmp, n) for n in ("shared", "other")]
+        controlsync.push_dir(self.tmp, "fleet.yaml", folder)
+        with self.assertRaises(util.NamedError) as why:
+            controlsync.pull_dir(dest, "fleet.yaml", folder, key=store.keygen()[0])
+        self.assertEqual(why.exception.name, "join-not-accepted")
+        for error in (KiwiError("the new files could not be written"), KiwiError("A previous change is still being saved"),
+                      store.AgeTooOld("age is too old")):
+            with self.subTest(error=error), mock.patch.object(store.Store, "swap", side_effect=error):
+                with self.assertRaises(KiwiError) as why:
+                    controlsync.pull_dir(dest, "fleet.yaml", folder, key=self.key)
+                self.assertIs(why.exception, error)
+                self.assertFalse(os.path.exists(os.path.join(dest, store.FILE)))
+
+    def test_a_broken_store_when_the_list_changed_or_both_copies_changed(self):
+        got = controlsync._blobs(self.tmp, "fleet.yaml", self.st)
+        got[store.FILE] = store.encrypt_bytes(self.st.recipients, b"broken tar")
+        got[store.RECIPIENTS] = self.st._ways_text([("desktop", dict(self.st.ways())["desktop"])], self.sid).encode()
+        with mock.patch.object(controlsync, "_from_folder", return_value=(got, "another", [], True)):
+            for force in (True, False):
+                with self.subTest(force=force), self.assertRaisesRegex(KiwiError, "Cannot read the files"):
+                    controlsync.pull_dir(self.tmp, "fleet.yaml", os.path.join(self.tmp, "shared"), key=self.key, force=force)
+
+    def test_signing_keys_in_a_broken_store(self):
+        self.st.lock()
+        util.write_bytes(self.st.file, store.encrypt_bytes(self.st.recipients, b"broken tar"))
+        with self.assertRaisesRegex(KiwiError, "Cannot read the files"):
+            controlsync._signing_keys(self.tmp, self.st, self.key)
+        self.assertFalse(self.st.is_open())
 
     def test_broken_list_from_a_folder(self):
         folder, dest = [os.path.join(self.tmp, n) for n in ("shared", "other")]
@@ -949,6 +1035,17 @@ with mock.patch.object(util.time, 'monotonic', side_effect=[0, 60]):
         with mock.patch.object(controlsync, "remote_state", return_value=("", False)), mock.patch.object(controlsync.remote, "run", run), \
                 self.assertRaises(util.LockBusy):
             controlsync.push(self.f, host, "local")
+
+    def test_an_ssh_push_to_a_folder_starting_with_a_dash(self):
+        host = types.SimpleNamespace(role_settings={"docker_dir": "-data"})
+        tk.write(os.path.join(self.tmp, "control", "salt"), "salt")
+
+        def run(_target, script, data=None):
+            return subprocess.run(["sh", "-c", script], cwd=self.tmp, input=data, capture_output=True, check=True).stdout
+        with mock.patch.object(controlsync.remote, "run", run):
+            self.assertTrue(controlsync.push(self.f, host, "local"))
+            self.assertEqual(controlsync.remote_state("local", controlsync.remote_dir(host))[0], controlsync._stamp(self.tmp)[1])
+        self.assertEqual(util.read_bytes(os.path.join(self.tmp, "-data", "kn-control", store.FILE)), util.read_bytes(self.st.file))
 
     def test_identity_file_changes_during_rekey(self):
         old = store.keyring_get(self.sid)

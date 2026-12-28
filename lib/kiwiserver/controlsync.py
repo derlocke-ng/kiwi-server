@@ -66,7 +66,8 @@ def control_host(fleet, name=None):
 
 
 def remote_dir(host):
-    return "%s/kn-control" % (host.role_settings.get("docker_dir") or "/home/user/docker")
+    path = "%s/kn-control" % (host.role_settings.get("docker_dir") or "/home/user/docker")
+    return "./" + path if path.startswith("-") else path     # also for cd and find, where quoting alone does not help
 
 
 def _local(fleet_dir, fleet_name, name):
@@ -1466,9 +1467,7 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
     base = None if cut else kept
     try:
         there = _there_tree(fleet_dir, got, key)
-    except storemod.AgeTooOld:
-        raise
-    except KiwiError:
+    except storemod.WrongKey:
         # moved to combined keys here, and the other copy not yet (its push failed, and another
         # computer saved there since): it opens with this computer's key of before, kept until then
         old = st.key_before() if st is not None else None
@@ -2553,9 +2552,13 @@ def _signing_keys(fleet_dir, st, key, first=False):
                 "Open it first", "kiwi-server secrets open first"))
         if not first:
             # Just the two regular files. No plaintext on disk and no writable folder, even for a temporary file.
-            with tarfile.open(fileobj=io.BytesIO(storemod.decrypt_file(key, st.file))) as tar:
-                return _keys_in({"secrets/" + m.name: tar.extractfile(m).read() for m in tar
-                                 if m.isreg() and m.name in (storemod.FOLDER_KEYS, storemod.COPY_KEY)})
+            data = storemod.decrypt_file(key, st.file)
+            try:
+                with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                    return _keys_in({"secrets/" + m.name: tar.extractfile(m).read() for m in tar
+                                     if m.isreg() and m.name in (storemod.FOLDER_KEYS, storemod.COPY_KEY)})
+            except (tarfile.TarError, EOFError, OSError):
+                raise KiwiError("Cannot read the files in the secret store")
         tree = merge.store_tree(util.read_bytes(st.file), key)
         new = first and storemod.folder_keys(tree.get(merge.FOLDER_KEYS), util.read_text(st.recipients), first)
         if new:
@@ -2747,21 +2750,20 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
         if me_out:
             try:
                 merge.store_tree(got["secrets.age"], key)
-            except KiwiError:
+            except storemod.WrongKey:
                 raise _not_accepted(folder)         # (it was removed: the store is not encrypted for it either)
             raise _shuts_out(folder)
         if keys and not force:
             return push_dir(fleet_dir, fleet_name, folder, keep=keep, key=key)          # (it asks)
     try:
-        came, mine = _there_tree(fleet_dir, got, key), _tree(fleet_dir, fleet_name, key) if had else {}
-        if not had:
-            _first(fleet_dir, folder, manifest, came, key, force)
-        note = merge.came(mine, came, _came(fleet_dir, key, mine))
-        n, put = _take(fleet_dir, fleet_name, st, got, key, FOLDER_STAMP, force, came=note)
-    except util.NamedError:
-        raise
-    except KiwiError:
+        came = _there_tree(fleet_dir, got, key)
+    except storemod.WrongKey:
         raise _not_accepted(folder)
+    mine = _tree(fleet_dir, fleet_name, key) if had else {}
+    if not had:
+        _first(fleet_dir, folder, manifest, came, key, force)
+    note = merge.came(mine, came, _came(fleet_dir, key, mine))
+    n, put = _take(fleet_dir, fleet_name, st, got, key, FOLDER_STAMP, force, came=note)
     if had:
         _say_who(fleet_dir, now, was)
     _note_had(fleet_dir, there)
@@ -2777,7 +2779,7 @@ def _first(fleet_dir, folder, manifest, tree, key, force):
     if not _signed_by_all(_keys_in(tree)[0], manifest):
         raise _not_signed(folder)
     if storemod.public_of(key) not in {k for _n, k in storemod.list_ways(tree["secrets.recipients"].decode())}:
-        raise _not_accepted(folder)
+        raise _shuts_out(folder)
     if not (force or folder_of(fleet_dir) == folder or _signs(storemod.copy_key_from(key), manifest, manifest.get("copy"))):
         raise util.NamedError("folder-not-signed", "this computer cannot check who saved the network data in %s, and nothing was taken: %s" % (
             folder, util.do("Join as controller…, with the synced folder", "--identity FILE with the network's recovery key checks it, "

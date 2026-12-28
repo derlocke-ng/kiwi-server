@@ -434,7 +434,7 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(controlsync, "_in_folder", lambda f: ({}, {"secrets.recipients": b"age1" + b"x" * 58, "secrets.age": b"blob", "fleet.yaml.age": b"fleet"}, "a revision")), \
                 mock.patch.object(store, "keyring_key", lambda *a: "AGE-SECRET-KEY-1X"), \
                 mock.patch.object(store.Store, "store_id", lambda self: "id"), \
-                mock.patch.object(merge, "store_tree", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
+                mock.patch.object(merge, "store_tree", mock.Mock(side_effect=store.WrongKey("age: no identity matched"))):
             self.assertEqual(self.raised(controlsync._pull_dir, self.tmp, "fleet.yaml", folder), "join-not-accepted")
 
     def test_folder_not_complete(self):

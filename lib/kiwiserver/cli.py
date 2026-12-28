@@ -11959,8 +11959,12 @@ def _seen_as(fleet, entry, them, theirs):
     domain = str(out.get("domain") or theirs.get("domain") or "").lower().strip(".")
     for n, x in others.items():
         if domain and fedmod.seen(x)[1].lower().strip(".") == domain:
-            raise KiwiError("%s already has the name %s here. Give %s a different %s." %
-                            (n, domain, them, "name" if "domain" in out else "domain"))
+            if "domain" in out or (x.get("seen_as") or {}).get("domain"):       # a name given here: it can be another one
+                raise KiwiError("%s already has the name %s here. Give %s a different %s." %
+                                (n, domain, them, "name" if "domain" in out else "domain"))
+            # two networks with a domain of their own that is the same: linked as before, by their addresses
+            util.warn("%s and %s both have the domain %s: its names lead to one of them only. Give one of them a "
+                      "different domain." % (n, them, domain))
     return out or None
 
 

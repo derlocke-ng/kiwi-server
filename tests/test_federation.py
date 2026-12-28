@@ -54,17 +54,16 @@ class Linked(server.Base):
         self.assertEqual(util.read_text(path), before)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, federation.FILE)))
 
-    def test_a_name_in_the_settings_can_belong_to_only_one_link(self):
+    def test_a_file_with_the_same_name_twice_is_read_as_it_was(self):
         first = {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "domain": "kiwi", "mesh": "10.11.0.0/16",
                  "seen_as": {"domain": "my-net.kiwi"}}
         second = dict(first, endpoint="elsewhere.example.org", public_key="B" * 43 + "=", mesh="10.12.0.0/16",
                       seen_as={"domain": "MY-NET.kiwi"})
         path = os.path.join(self.tmp, federation.FILE)
         server.write(path, federation.dump({"My_Net": first, "my-net": second}))
-        with self.assertRaisesRegex(util.KiwiError, "My_Net.*my-net.kiwi"):
-            federation.partners(self.tmp)
+        self.assertEqual(sorted(federation.partners(self.tmp)), ["My_Net", "my-net"])     # (a file of today is read as it was)
 
-    def test_a_new_link_cannot_take_another_networks_own_domain(self):
+    def test_two_networks_with_the_same_domain_of_their_own_are_linked_and_it_says_so(self):
         a, b, other = self.two_fleets()
         self.assertEqual(self.run_cli("link", a, b)[0], 0)
         path = os.path.join(self.tmp, federation.FILE)
@@ -73,10 +72,11 @@ class Linked(server.Base):
         server.write(card, federation.card_text("third", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=",
                                                          "domain": "Internal", "mesh": "10.11.0.0/16"}))
         rc, _out, err = self.run_cli("link", a, "--accept", card)
-        self.assertNotEqual(rc, 0)
+        self.assertEqual(rc, 0, err)
         self.assertIn("other", err)
         self.assertIn("different domain", err)
-        self.assertEqual(util.read_text(path), before)
+        self.assertNotEqual(util.read_text(path), before)
+        self.assertIn("third", federation.partners(self.tmp))
 
     def test_a_split_tunnel_uses_the_linked_names_and_addresses_as_seen_here(self):
         from kiwiserver import wgplain
@@ -101,21 +101,15 @@ class Linked(server.Base):
                 self.assertIn("group", err)
                 self.assertEqual([util.read_text(p) for p in paths], before)
 
-    def test_empty_exit_groups_in_the_settings_are_refused(self):
+    def test_empty_exit_groups_in_a_file_or_from_the_page_mean_off(self):
         entry = {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "mesh": "10.11.0.0/16"}
         path = os.path.join(self.tmp, federation.FILE)
         server.write(path, federation.dump({"other": dict(entry, exit=[])}))
-        with self.assertRaisesRegex(util.KiwiError, "group"):
-            federation.partners(self.tmp)
-
-    def test_writing_empty_exit_groups_leaves_the_settings_alone(self):
-        entry = {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "mesh": "10.11.0.0/16"}
-        federation.write(self.tmp, "other", dict(entry, exit=["family"]))
-        with self.assertRaisesRegex(util.KiwiError, "group"):
-            federation.set_flag(self.tmp, "other", "exit", [])
+        self.assertIs(federation.partners(self.tmp)["other"]["exit"], False)
+        federation.set_flag(self.tmp, "other", "exit", ["family"])
         self.assertEqual(federation.partners(self.tmp)["other"]["exit"], ["family"])
-        with self.assertRaisesRegex(util.KiwiError, "group"):
-            federation.proposed(self.tmp, "other", entry, flags={"exit": []})
+        federation.set_flag(self.tmp, "other", "exit", [])
+        self.assertIs(federation.partners(self.tmp)["other"]["exit"], False)
 
     def test_both_networks_can_be_folders(self):
         a, b, other = self.two_fleets()

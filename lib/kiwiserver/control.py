@@ -6220,7 +6220,7 @@ class Control:
                         raise KiwiError("%r is not a machine, machine:port or service.machine" % x)
                 entry = dict(data[name] or {}, share=share, **{"from": frm})
                 for k in ("exit", "internet"):
-                    if c.get(k) or (k == "exit" and isinstance(c.get(k), list)):   # checked refuses an empty list
+                    if c.get(k):        # exit: true, or the groups that leave that way
                         entry[k] = [str(x) for x in c[k]] if k == "exit" and isinstance(c[k], list) else True
                     else:
                         entry.pop(k, None)

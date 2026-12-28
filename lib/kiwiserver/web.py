@@ -9390,7 +9390,7 @@ def make_app(control: Control):
                     raise KiwiError("%s: {share: [...], from: [...], exit, internet}" % name)
                 changes[name] = {"share": [str(x) for x in c["share"]] if "share" in c else had[name].get("share") or [],
                                  "from": [str(x) for x in c["from"]] if "from" in c else had[name].get("from") or [],
-                                 "exit": ([str(x) for x in c["exit"]] if isinstance(c["exit"], list) else c["exit"] is True)
+                                 "exit": (([str(x) for x in c["exit"]] or False) if isinstance(c["exit"], list) else c["exit"] is True)
                                          if "exit" in c else (had[name].get("exit") or False),
                                  "internet": (c["internet"] is True) if "internet" in c else bool(had[name].get("internet"))}
             await run_in_threadpool(control.save_federation, changes, who)

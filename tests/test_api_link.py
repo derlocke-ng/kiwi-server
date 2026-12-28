@@ -248,20 +248,14 @@ class TestLinkApi(StoreBase):
         self.assertNotIn(self.dir, out["error"])
         self.assertEqual(list(self.c.federation()), ["My_Net"])
 
-    def test_an_empty_list_cannot_turn_off_a_groups_exit(self):
+    def test_an_empty_list_turns_a_groups_exit_off(self):
         self.network()
         path = "/api/federation"
         self.assertEqual(self.call("POST", path + "/accept", {"card": their_card()})[0], 200)
         self.assertEqual(self.call("POST", path, {"kiwi2": {"exit": ["family"]}})[0], 200)
-        before = self.audit(20)
-        st, out, _h = self.call("POST", path, {"kiwi2": {"exit": [], "share": ["mango"]}})
-        self.assertEqual(st, 400, out)
-        self.assertIn("group", out["error"])
-        self.assertEqual(self.audit(20), before)
+        self.assertEqual(self.call("POST", path, {"kiwi2": {"exit": [], "share": ["mango"]}})[0], 200)
         row = self.call("GET", path)[1]["kiwi2"]
-        self.assertEqual((row["exit"], row["share"]), (["family"], []))
-        self.assertEqual(self.call("POST", path, {"kiwi2": {"exit": False}})[0], 200)
-        self.assertIs(self.call("GET", path)[1]["kiwi2"]["exit"], False)
+        self.assertEqual((row["exit"], row["share"]), (False, ["mango"]))
 
     def test_their_link_file_is_taken_as_the_page_takes_it(self):
         self.network()

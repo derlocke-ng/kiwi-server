@@ -92,7 +92,7 @@ def checked(p, data, expand=True):
     """Check a whole file before writing it. The master's rules need ranges, the page keeps the groups by name."""
     if not isinstance(data, dict):
         raise KiwiError("%s: a linked network's name per entry" % p)
-    out, domains = {}, {}
+    out = {}
     for name, spec in data.items():
         if spec is not None and not isinstance(spec, dict):
             raise KiwiError("%s: %s holds its settings on lines under it" % (p, name if isinstance(name, str) else "a linked network"))
@@ -117,25 +117,16 @@ def checked(p, data, expand=True):
         for k in ("exit", "internet"):
             v = spec.get(k)
             if k == "exit" and isinstance(v, list):     # the way out of these groups only (kiwi-modules 0.121.0)
-                if not v:
-                    raise KiwiError("%s: %s: name at least one VPN group for the exit" % (p, name))
                 groups = [str(x) for x in v]
                 bad = [g for g in groups if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", g)]
                 if bad:
                     raise KiwiError("%s: %s: exit: %r is not a group's name" % (p, name, bad[0]))
-                spec[k] = groups
+                spec[k] = groups or False
                 continue
             if v not in (None, True, False):
                 raise KiwiError("%s: %s: %s is true or false%s" % (p, name, k, ", or a list of the VPN's groups" if k == "exit" else ""))
             spec[k] = bool(v)
         spec["seen_as"] = _seen_as(p, name, spec.get("seen_as"))
-        # My_Net and my-net give the same DNS label. An alias can also be another network's own domain.
-        domain = seen(spec)[1].lower().strip(".")
-        if domain:
-            owner = domains.get(domain)
-            if owner and any((x.get("seen_as") or {}).get("domain") for x in (out[owner], spec)):
-                raise KiwiError("%s: %s already has the name %s here. Give %s a different name." % (p, owner, domain, name))
-            domains[domain] = name
         if spec["exit"] and spec["internet"]:
             raise KiwiError("%s: %s is both this network's exit to the internet (exit) and let out through it (internet): "
                             "two networks cannot leave through each other" % (p, name))
@@ -569,8 +560,8 @@ def proposed(fleet_dir, partner, entry, our_name=None, flags=None):
     partner = linked_as(data, partner, entry) or partner
     old = data.get(partner) or {}
     if old and all(old.get(k) != entry.get(k) for k in ("mesh", "endpoint", "public_key")):
-        raise KiwiError("The linked network at %s already has the name %s. Give the other network a different name." %
-                        (old["endpoint"], partner))
+        raise KiwiError("%s is already the name of the linked network at %s. Give the other one a different name, or, when "
+                        "it is the same network set up anew, take the old link away first." % (partner, old.get("endpoint")))
     entry = dict(entry, share=old.get("share") or [], **{"from": old.get("from") or []})
     if not entry.get("ca"):                 # a card without one keeps the CA there
         entry.pop("ca", None)
@@ -588,7 +579,7 @@ def proposed(fleet_dir, partner, entry, our_name=None, flags=None):
         if k in old:
             entry[k] = old[k]
     for k, v in (flags or {}).items():
-        if v or isinstance(v, list):
+        if v:
             entry[k] = v
         else:
             entry.pop(k, None)
@@ -640,8 +631,6 @@ def set_flag(fleet_dir, partner, key, on):
     data = (yaml.safe_load(util.read_text(p)) or {}) if os.path.isfile(p) else {}
     if partner not in data:
         raise KiwiError("%s: no linked network called %s" % (p, partner))
-    if key == "exit" and isinstance(on, (list, tuple)) and not on:
-        raise KiwiError("%s: %s: name at least one VPN group for the exit" % (p, partner))
     if on:
         data[partner][key] = list(on) if isinstance(on, (list, tuple)) else True
     else:

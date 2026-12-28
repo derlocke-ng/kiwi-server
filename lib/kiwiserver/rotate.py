@@ -1161,7 +1161,9 @@ def overview(fleet, ms=None, unknown=()):
         if f.endswith(".json") and not f.startswith("."):
             m = f[:-len(".json")]
             e = (state.get("wireguard") or {}).get(m) or {}
-            masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m)})
+            waits = switch_waits(fleet, m, None, "", "") if e and not e.get("switched") else []
+            masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m),
+                            "cut_off": bool(e.get("put")), "switch_waits": [{"name": n, "why": why} for n, why in waits]})
     from . import machinekey
     return {"pending": pending(fleet, state), "last": last.get("ssh"), "seed_pending": seed_pending(fleet, state),
             "machine_pending": machinekey.pending(fleet, state), "machine_last": last.get("machine-key"),
@@ -1252,10 +1254,10 @@ def _stamp():
 def not_fetched(master, waits):
     """The refusal of a switch by hand while somebody has not fetched the master's new WireGuard key (switch_waits). `waits` stays on it:
     the page and the API name them."""
-    names = ", ".join(n for n, _why in waits)
+    from . import ui
+    who, page = waits_words(waits), ui.not_fetched_words([n for n, _why in waits])
     e = util.Worded("%s is not switched. Not fetched yet: %s. They are cut off from the VPN until they have its new WireGuard key: "
-                    "--anyway switches all the same" % (master, waits_words(waits)),
-                    "Not fetched yet: %s. They are cut off from the VPN until they have it." % names, name="switch-waits")
+                    "--anyway switches all the same" % (master, who), "%s" % page, name="switch-waits")
     e.waits = list(waits)
     return e
 
@@ -1623,6 +1625,99 @@ def agent_reports(fleet, reports_dir, seen=()):
         if text is not None or n in seen:
             desktops[n] = text
     return machines, desktops
+
+
+# ---- the control node's two lists of who has to hear of a new key: agents-seen.json, the machines and desktops whose agents reported
+# once ({name: null}), and kiwi-phones.json, the devices Kiwi carries (Control.note_phone). A list that is missing or cannot be read
+# names nobody and says nothing: everybody it may have named counts ({name: when it was lost}), for UNSURE_DAYS
+UNSURE_DAYS = 30        # and a phone not seen for longer no longer holds a switch back (Kiwi gone from it)
+
+
+def _said(path):
+    """The names a list has, or None when it is not known."""
+    try:
+        got = json.loads(util.read_text(path))
+    except (OSError, ValueError):
+        return None
+    return dict.fromkeys(map(str, got)) if isinstance(got, list) else got if isinstance(got, dict) else None
+
+
+def _desktops(fleet):
+    from . import clientagent
+    try:
+        return set(clientagent.names(fleet))
+    except KiwiError:
+        return set()
+
+
+def reported(path):
+    """The machines and desktops that agents-seen.json is sure about."""
+    return [n for n, since in (_said(path) or {}).items() if since is None]
+
+
+def seen_agents(path, fleet, now):
+    """What agents-seen.json says, as {name: None, or since when it is only a guess}."""
+    got = _said(path)
+    return got if got is not None and all(t is None or type(t) in (int, float) for t in got.values()) else dict.fromkeys(sorted(set(fleet.hosts) | _desktops(fleet)), now)
+
+
+def agents_seen(path, fleet, now):
+    """The machines and desktops that a rotation has to count, whether they report now or not."""
+    return [n for n, since in seen_agents(path, fleet, now).items() if since is None or now - since < UNSURE_DAYS * 86400]
+
+
+def phones_kept(path, fleet, now):
+    """What kiwi-phones.json says: {name: {seen, told, near, ...}}, {"unsure": when it was lost} for a device it may have named. `fleet`: or
+    what loads it, asked only then."""
+    got = _said(path)
+    good = {n: e for n, e in (got or {}).items() if isinstance(e, dict) and isinstance(e.get("told") or [], list)}
+    if got is not None and good == got:
+        return got
+    fleet = fleet() if callable(fleet) else fleet
+    p = fleet.resolve_path("secrets/devices")
+    names = {f[:-len(".conf")].split("@")[0] for f in (os.listdir(p) if os.path.isdir(p) else []) if f.endswith(".conf") and f[0] != "."}
+    return dict({n: {"unsure": now} for n in sorted(names - _desktops(fleet)) if not n.endswith("-join")}, **good)
+
+
+def kiwi_phones(kept, now):
+    """{name: [the new keys it was told]}: the devices of phones_kept that count now. One that only asked for the gateway nodes is
+    there too, and was told nothing."""
+    return {n: list(e.get("told") or []) for n, e in kept.items()
+            if now - max(e.get(k) or 0 for k in ("seen", "near", "unsure")) < UNSURE_DAYS * 86400}
+
+
+def phone_waits(fleet, kept, old, new, now):
+    """[(name, why)]: the Kiwi phones with a tunnel to the master whose key goes from `old` to `new` that have not been told the new
+    one: a switch now would cut them off (docs/design/phone-vpn.md)."""
+    out, p = [], fleet.resolve_path("secrets/devices")
+    confs = [f for f in (os.listdir(p) if os.path.isdir(p) else []) if f.endswith(".conf")]
+    for n, told in sorted(kiwi_phones(kept, now).items()):
+        keys = set()
+        for f in confs:
+            if f[:-len(".conf")].split("@")[0] == n:
+                keys.update(re.findall(r"(?m)^\s*PublicKey\s*=\s*(\S+)\s*$", util.read_text(os.path.join(p, f))))
+        if (old in keys or new in keys) and new not in told:
+            out.append((n, "it is not known whether Kiwi on it has the new WireGuard key" if "unsure" in kept[n] else
+                        "Kiwi on it has not fetched the new WireGuard key yet: it does when Kiwi is opened"))
+    return out
+
+
+def switch_waits(fleet, master, reports_dir, seen, phones, now=None):
+    """[(name, why)]: whom a switch of the master's WireGuard key now would cut off from the VPN, those nobody is sure about
+    included. The one place that says it, for the page, the API, the app and the command. `reports_dir`: the control node's reports,
+    `seen`, `phones`: its two lists; without a control node (None) everybody with a tunnel to the master."""
+    e = wireguard_under_way(fleet).get(master)
+    if not e:
+        return []
+    now = time.time() if now is None else now
+    if reports_dir is None:
+        names = {os.path.basename(p)[:-len(".conf")].split("@")[0] for p in _configs(fleet)
+                 if any(_peer_key(util.read_text(p), k, k) for k in (e["old"], e["new"]))}
+        hosts = {h.hostname: n for n, h in fleet.hosts.items()}
+        return [(n, "no control node tells it the new WireGuard key") for n in sorted(hosts.get(n, n) for n in names)]
+    machines, desktops = agent_reports(fleet, reports_dir, agents_seen(seen, fleet, now))
+    return wireguard_waits(fleet, master, machines, desktops, step="switch") + phone_waits(
+        fleet, phones_kept(phones, fleet, now), e["old"], e["new"], now)
 
 
 def _agent_why(t, desktop):

@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 import desktop_keys  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
 
-from kiwiserver import cli, clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, roles, wgconf  # noqa: E402
+from kiwiserver import cli, clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, roles, util, wgconf  # noqa: E402
 
 
 def read(path):
@@ -674,6 +674,7 @@ class TestPhoneAtHome(AtHome):
 
     def test_what_the_masters_were_told_of_it_stays(self):
         c = self.with_phone()
+        util.write_text(c._phones_path(), "{}")             # (known, not lost: nobody else counts)
         c.note_phone("pixel", [{"new": "K"}])
         self.asks(c)
         self.assertEqual(c.kiwi_phones(), {"pixel": ["K"]})

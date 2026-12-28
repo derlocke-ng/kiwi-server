@@ -11160,11 +11160,9 @@ def _rotation_waits(args, fleet, what, master=None):
     reports = os.environ.get("KIWI_AGENT_REPORTS")
     fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
     if reports is not None:
-        try:
-            seen = json.loads(util.read_text(os.environ.get("KIWI_AGENTS_SEEN") or ""))
-        except (OSError, ValueError):
-            seen = []
-        machines, desktops = rotate.agent_reports(fleet, reports, seen if isinstance(seen, list) else [])
+        seen = os.environ.get("KIWI_AGENTS_SEEN") or ""
+        machines, desktops = rotate.agent_reports(fleet, reports, rotate.reported(seen) if what == "ca" else
+                                                  rotate.agents_seen(seen, fleet, time.time()))
         # (the apps each machine's containers are of: the pieces' sums beside the reports, in the control node's memory)
         parts = {n: (piecesmod.read_sums(os.path.join(os.path.dirname(reports), "pieces"), n) or {}).get("parts") or {}
                  for n in machines}
@@ -11181,6 +11179,16 @@ def _rotation_waits(args, fleet, what, master=None):
     else:
         return []
     return [(n, why) for n, why in got if n not in skip]
+
+
+def _switch_waits(fleet, master):
+    """Who has not fetched the master's new WireGuard key (rotate.switch_waits), as the control node knows it."""
+    from . import rotate
+    reports = os.environ.get("KIWI_AGENT_REPORTS")
+    if reports is None and agentmod.control_host(fleet) is not None:
+        says = "only the control node knows who has fetched the new WireGuard key of %s" % master
+        raise util.Worded("%s: switch it on its control page, or --anyway" % says, "%s: switch it on its control page" % says)
+    return rotate.switch_waits(fleet, master, reports, os.environ.get("KIWI_AGENTS_SEEN") or "", os.environ.get("KIWI_PHONES") or "")
 
 
 def _rotation_tell(fleet, title, text):
@@ -11339,13 +11347,37 @@ def cmd_rotate(args):
             raise KiwiError("which master? kiwi-server rotate %s wireguard <master> (%s)" % (args.fleet, ", ".join(masters) or "none"))
         if sum(bool(x) for x in (args.switch, args.finish, args.back, args.cancel)) > 1:
             raise KiwiError("one of --switch, --finish, --back, --cancel")
-        if args.switch or args.back:
+        if (args.anyway or args.named) and not args.switch:
+            raise KiwiError("--anyway and --named go with --switch")
+        if args.waive and not (args.finish or args.cancel):
+            raise KiwiError("--skip goes with --finish and --cancel")
+        step = next((k for k in ("switch", "finish", "back", "cancel") if getattr(args, k)), "")
+        if not args.waive and forward_to_control(fleet, "rotate-wireguard", [], args.hosts[0], at="switch-anyway" if args.anyway else
+                                                 "switch-anyway:" + args.named if args.named else step):
+            return
+        if step:
             ssh_configure(fleet)
         waits = _rotation_waits(args, fleet, "wireguard", args.hosts[0]) if args.finish else []
         master = fleet.hosts.get(args.hosts[0])
         window = piecesmod.window_words(piecesmod.window_of(master.updates())) if master is not None else ""
-        devices = rotate.wireguard(fleet, args.hosts[0], switch=args.switch, finish=args.finish, back=args.back,
-                                   cancel=args.cancel, why=args.why or "", waits=waits, window=window)
+        st = store.Store.for_fleet(fleet.path)
+        kept = []
+
+        def keep():
+            shared_too(args.fleet, lambda: st.exists() and st.sync())()
+            kept.append(1)
+        try:
+            devices = rotate.wireguard(fleet, args.hosts[0], switch=args.switch, finish=args.finish, back=args.back, cancel=args.cancel,
+                                       why=args.why or "", waits=waits, window=window, keep=keep, skip=args.waive or (), anyway=args.anyway,
+                                       behind=lambda: _switch_waits(fleet, args.hosts[0]), named=(args.named or "").split(","))
+        except BaseException:
+            if kept:                    # (how it ended goes where its record went)
+                try:
+                    st.exists() and st.sync()
+                    spread(args.fleet)
+                except (KiwiError, OSError) as e:
+                    util.warn("how it ended is not kept yet: %s" % e)
+            raise
         if args.tell and (args.switch or args.finish):
             _rotation_tell(fleet, "%s %s" % (args.hosts[0], "has its new WireGuard key" if args.switch else
                                              "finished the rotation of its WireGuard key"),
@@ -16613,7 +16645,11 @@ def build_parser():
                    help="ca: the new CA's kind of key (default: tls.ca_key, else rsa4096). Browsers and Android take RSA and ECDSA only")
     s.add_argument("--finish", action="store_true", help="ca, wireguard: the rotation is done; the old CA or the announcement goes")
     s.add_argument("--undo", action="store_true", help="ca: back to the old CA while the rotation is under way")
-    s.add_argument("--switch", action="store_true", help="wireguard: the master takes its new WireGuard key now")
+    s.add_argument("--switch", action="store_true", help="wireguard: the master takes its new WireGuard key now; refused while "
+                   "somebody has not fetched it")
+    s.add_argument("--anyway", action="store_true", help="wireguard --switch: also while somebody has not fetched the new key; they are "
+                   "cut off from the VPN until they have it")
+    s.add_argument("--named", metavar="NAME,NAME", help="wireguard --switch: the same for these only")
     s.add_argument("--back", action="store_true", help="wireguard: after the switch, the old WireGuard key on the master again")
     s.add_argument("--cancel", action="store_true", help="wireguard: before the switch, the new WireGuard key forgotten")
     s.add_argument("--tell", action="store_true", help="ca, wireguard: say the step on the network's notification channels "

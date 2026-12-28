@@ -13580,8 +13580,9 @@ def _switch(args, held):
                 if w[:4] == ["kiwi-record", "taken", part, src.hostname] and not again and w[5:] != [(state.get(partstandby.LEFT) or {}).get(dst_name)]:
                     going = {"gone": True, "at": int(w[4]), "learned": True}
     if listed:                                          # the rest is applies
+        kept = getattr(ms.modules.get(part), "backup", None) or {}
         p = {"part": part, "from": src_name, "to": dst_name, "name": namesmod.name_of(fleet, dst, part, ms, namesmod.plan(fleet, ms)) or "",
-             "carry": bool(getattr(ms.modules.get(part), "backup", None)), "pins": [], "kept": [], "stops": [], "notes": [], "data": None}
+             "carry": bool(kept) and not kept.get("aside"), "pins": [], "kept": [], "stops": [], "notes": [], "data": None}
     else:
         p = partmove.plan(fleet, roles, ms, part, src_name, dst_name, applied=state.get("applied") or {},
                           render=lambda f, h: Renderer(f, roles, out_dir, None, ms).script(h), standby=True)

@@ -113,6 +113,9 @@ backup:                          # what the backup module keeps; a module withou
     - { each: shared_folders }
   volumes: []
   exclude: ["{{ data_path }}/thumbs", "appdata_*/preview"]   # absolute: a path on the host; else a restic pattern
+  # aside: true                  # only with before: and after_restore:, nothing else: the backup holds what before: exports from
+                                 # the running module, after_restore: puts it back, and nothing of it ever stops (dns).
+                                 # A machine that keeps nothing else needs no backup
 
 host_integration:
   sysctl: { net.ipv4.ip_forward: 1 }

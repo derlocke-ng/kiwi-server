@@ -477,6 +477,17 @@ class TestTheScriptOnTheMachine(unittest.TestCase):
         self.assertEqual(self.take(tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 2, []) + "\n").returncode, 0)
         self.assertEqual(util.read_text(os.path.join(self.s.db(), "machines", "may")), "")
 
+    def test_the_end_of_an_update_cannot_close_another_controllers_window(self):
+        def ask(minutes, cmd, *names):
+            got = self.s.h("rt", "kn-tang-infra", str(minutes), cmd, *names)
+            self.assertEqual(got.returncode, 0, got.stderr)
+        ask(15, "open:123", "papaya", "quince")
+        self.assertTrue(self.s.answers("papaya") and self.s.answers("quince"))
+        ask(60, "open", "quince", "quince.now")
+        ask(0, "close:123", "papaya", "quince")
+        self.assertFalse(self.s.answers("papaya"))
+        self.assertTrue(self.s.answers("quince") and self.s.answers("quince.now"))
+
     def test_minutes_end_by_a_timer_there(self):
         up = os.path.join(self.s.root, "uptime")
         with open(up, "w") as f:

@@ -4279,6 +4279,12 @@ def finish_image(args, fleet, h, role, well, ready=lambda: None, whole=True):
         if whole:
             try:
                 return renewal.through() or "over", renewal.why
+            except renewmod.Chosen:
+                if not getattr(args, "update", False) or os.environ.get("KIWI_CONTROL_OWN") == "1":
+                    raise
+                renewal.note(phase="clean")       # start afresh from the image the person chose
+                renewal.clean([], force=True)
+                return "over", ""
             except renewmod.NoWayBack as e:     # (its own update is what may mend it: its role, a newer image)
                 if not renewal.settle_for():
                     raise
@@ -6857,7 +6863,7 @@ def cmd_apply(args):
                     ended, why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []), lambda h=h: others_carry(h))
                 except renewmod.NotNow as e:
                     behind.append(h.name)
-                    util.warn("%s: skipped: %s" % (h.name, e))
+                    util.warn("%s: skipped: %s (OS image update postponed)" % (h.name, e))
                     if mine:
                         state[h.name] = "is not back"
                     continue
@@ -6957,7 +6963,7 @@ def cmd_apply(args):
                                             % (h.name, ", ".join(bad), left))
                 except renewmod.NotNow as e:
                     behind.append(h.name)
-                    util.warn("%s: %s" % (h.name, e))
+                    util.warn("%s: %s (OS image update postponed)" % (h.name, e))
                 except renewmod.Stuck as e:
                     raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, str(e).rstrip("."), left))
                 except KiwiError as e:
@@ -6966,34 +6972,43 @@ def cmd_apply(args):
                 # its system's update waits for a restart: now, and the next machine waits until it is back with
                 # its disk open, its rings answering and its sites and services well (careful.py)
                 try:
-                    needs, _boot = carefulmod.needs_restart(h, remote.reach(h))
+                    needs, boot = carefulmod.needs_restart(h, remote.reach(h))
                 except KiwiError as e:
                     raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
-                itself = needs and self_unlock_for_update(h)
-                opened = needs and planned_open(fleet, roles, ms, h)     # Planned restarts: its Tang servers answer for it first
-                why = carefulmod.kept_from_restart(h, remote.reach(h), opened=opened) if needs else ""
-                if needs and not why and h.name in images and unlock.images_left(h)[1]:
-                    why = "the boot system of the kernel it starts is not as set"
-                if why:
-                    postponed.append(h.name)
-                    if itself:
-                        self_unlock_over(h)
-                    if opened:
-                        planned_over(fleet, roles, ms, h)
-                    util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
-                             "be unlocked)" % (h.name, why))
-                elif needs:
-                    try:
-                        others_carry(h)         # the role and the disk checks may have taken minutes
-                        tgt = remote.reach(h)
-                        boot = carefulmod.needs_restart(h, tgt)[1]
-                    except KiwiError as e:
-                        if itself:
-                            self_unlock_over(h)
+                first = boot
+                while needs:
+                    checked, reboot = boot, False
+                    itself = self_unlock_for_update(h)
+                    with _window_lock(fleet, h.name):
+                        opened = planned_open(fleet, roles, ms, h)     # Planned restarts: its Tang servers answer for it first
                         if opened:
-                            planned_over(fleet, roles, ms, h)
+                            until = (fleet_state(fleet).get("unlock_windows") or {}).get(h.name)
+                    try:
+                        why = carefulmod.kept_from_restart(h, remote.reach(h), opened=opened)
+                        if not why and h.name in images and unlock.images_left(h)[1]:
+                            why = "the boot system of the kernel it starts is not as set"
+                        if not why:
+                            others_carry(h)         # the role and the disk checks may have taken minutes
+                            tgt = remote.reach(h)
+                            needs, boot = carefulmod.needs_restart(h, tgt)
+                            reboot = needs and boot == checked
+                            if reboot:
+                                break
+                    except KiwiError as e:
                         carefulmod.unclaim(h, remote.run, remote.reach)
                         raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
+                    finally:
+                        if not reboot:          # a reboot during the checks may have spent its one Self-unlock
+                            if itself:
+                                self_unlock_over(h)
+                            if opened:
+                                planned_over(fleet, roles, ms, h, until)
+                    if why:
+                        postponed.append(h.name)
+                        util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
+                                 "be unlocked)" % (h.name, why))
+                        needs = False
+                if needs:
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
                     try:
                         carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot, tgt=tgt)
@@ -7002,7 +7017,8 @@ def cmd_apply(args):
                             self_unlock_over(h)
                         raise
                     if opened:                  # it runs again: its planned minutes are over now
-                        planned_over(fleet, roles, ms, h)
+                        planned_over(fleet, roles, ms, h, until)
+                if needs or boot != first:
                     ports = carefulmod.ring_ports(h)
                     bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                     if bad:
@@ -14382,17 +14398,31 @@ def unlock_by_control(fleet, names, args):
     raise SystemExit(1)                 # (it ran there and did not unlock: its log said why)
 
 
-def planned_over(fleet, roles, ms, h):
+def _window_lock(fleet, name):
+    # Unlock disk must not come between taking back the planned minutes here and closing the keys on the Tang servers.
+    return util.dir_lock(fleet.resolve_path("output"), ".unlock-" + name)
+
+
+def planned_over(fleet, roles, ms, h, until=None):
     """After the restart of an update, once the machine runs again, or when it was not restarted after all: what planned_open put
     in is taken back at once (docs/design/unlock.md), so that a power cut in its minutes does not open it. One that cannot be
     told ends them by its timer."""
     from . import tangkeys
     # (and the control node no longer sends its LUKS password by itself: a restart after this one is no planned one)
-    change_state(fleet, lambda st: (st.get("unlock_windows") or {}).pop(h.name, None))
-    try:
-        failed = tangkeys.shut(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)), [h.name])
-    except KiwiError as e:
-        failed = {("", ""): str(e)}
+    def end(st):
+        windows = st.get("unlock_windows") or {}
+        if until is not None and windows.get(h.name) != until:
+            return False               # Unlock disk gave it its own minutes meanwhile
+        windows.pop(h.name, None)
+        return True
+    with _window_lock(fleet, h.name):
+        if not change_state(fleet, end):
+            return
+        try:
+            servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+            failed = tangkeys.shut(fleet, servers, [h.name], until=until) if until is not None else tangkeys.shut(fleet, servers, [h.name])
+        except KiwiError as e:
+            failed = {("", ""): str(e)}
     for (ring, _machine), why in sorted(dict(failed or {}).items()):
         util.warn("%s: its planned minutes on the Tang server %s end by its timer (%s)" % (h.name, ring or "?", why))
 
@@ -14446,17 +14476,19 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
         mins = max(1, min(int(minutes or h.cfg["unlock"].get("minutes") or 5), 1440))
         if planned or restart:
             mins = max(mins, PLANNED_MINUTES)
-        until = time.time() + mins * 60
-        change_state(fleet, lambda st: st.setdefault("unlock_windows", {}).__setitem__(name, until))
-        by = []
-        if unlock.wanted(h):
-            by = tangkeys.let(fleet, servers, [name], mins, person=person and not planned).get(name) or []
-        if planned:
-            if unlock.wanted(h) and not by:
-                failed.append(name)
-                change_state(fleet, lambda st: (st.get("unlock_windows") or {}).pop(name, None))     # (no restart: nothing opens)
-                util.warn("%s: none of its Tang servers could be told: it stays up until its next window" % name)
-            continue
+        with _window_lock(fleet, name):
+            until = time.time() + mins * 60
+            change_state(fleet, lambda st: st.setdefault("unlock_windows", {}).__setitem__(name, until))
+            by = []
+            if unlock.wanted(h):
+                by = (tangkeys.let(fleet, servers, [name], mins, person=False, until=until) if planned else
+                      tangkeys.let(fleet, servers, [name], mins, person=person)).get(name) or []
+            if planned:
+                if unlock.wanted(h) and not by:
+                    failed.append(name)
+                    change_state(fleet, lambda st: (st.get("unlock_windows") or {}).pop(name, None))     # (no restart: nothing opens)
+                    util.warn("%s: none of its Tang servers could be told: it stays up until its next window" % name)
+                continue
         place = unlock.waiting_place(h, tunnels=tunnels) if unlock.takes_password(h) and address is None else None
         if place is None and address is None and not unlock._forwarded_rings(h):
             if by or unlock.takes_password(h):

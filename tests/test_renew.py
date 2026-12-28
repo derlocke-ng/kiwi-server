@@ -40,6 +40,7 @@ class World:
         self.sick, self.away, self.undeletable, self.other_gone = [], False, set(), ""
         self.refused = set()                                    # images the provider does not attach
         self.state, self.kept = {}, []
+        self.containers = b""
         self.fleet = types.SimpleNamespace(path=os.path.join(tmp, "fleet.yaml"), resolve_path=lambda p: os.path.join(tmp, p))
         self.host = types.SimpleNamespace(name="trifle")
 
@@ -112,6 +113,8 @@ class World:
     def run(self, _tgt, script):
         if not self.power_on or self.now < self.up_at:
             raise KiwiError("no route to host")
+        if "ps --format" in script:
+            return self.containers
         if "systemctl reboot" in script:
             self.op("reboot")
             self.boot()
@@ -298,6 +301,32 @@ class TestTheChange(Base):
                 else:
                     self.settled(w, NEW)
 
+    def test_a_lost_power_off_reply_never_sends_a_second_request(self):
+        for phase in ("switch", "back"):
+            with self.subTest(phase=phase):
+                w = World(self.tmp)
+                r = w.begin()
+                if phase == "back":
+                    r.step()
+                    w.now += 60
+                    w.send()
+                    r.note(phase="back", started=True)
+                w.log = []
+                r.client.power = mock.Mock(side_effect=KiwiError("reply lost"))
+                self.assertRaises(KiwiError, r.step)
+                r.client.power.assert_called_once_with(7, False)
+                w.now += 60
+                w.send()
+                for _ in range(renew.TRIES + 1):
+                    with contextlib.suppress(KiwiError):
+                        w.renewal().step()         # another request would succeed at once
+                    w.now += 60
+                self.assertEqual(w.done(), ["reboot", "role"])
+                self.assertTrue(r.rec()["off"])
+                w.power(7, False)                 # only now does the first request take effect
+                self.assertEqual(w.renewal().through(), "done" if phase == "switch" else "back")
+                self.settled(w, NEW if phase == "switch" else OLD)
+
     def test_only_a_server_that_is_off_can_have_its_image_changed(self):
         w = self.w
         r = w.begin()
@@ -360,6 +389,25 @@ class TestTheChange(Base):
                 w.log = []
                 self.assertRaises(renew.NotNow, w.renewal().step)
                 self.assertEqual((w.done(), w.power_on, r.rec()["phase"]), ([], True, "back"))
+
+    def test_a_failed_role_can_leave_the_vpn_running(self):
+        w = self.w
+        w.begin().step()
+        w.now += 60
+
+        def fail():
+            w.containers = b"km-vpn-server\nkm-pihole\n"
+            raise KiwiError("missing container image")
+        r = w.renewal()
+        r.role = fail
+        for _ in range(renew.TRIES):
+            self.assertFalse(r.step())
+        w.other_gone, w.log = "gate is down", []
+        self.assertRaises(renew.NotNow, w.renewal().step)
+        self.assertEqual((r.rec()["phase"], w.done()), ("back", []))
+        w.other_gone = ""
+        self.assertEqual(w.renewal().through(), "back")
+        self.settled(w, OLD)
 
     def test_a_master_still_blank_after_its_last_try_can_go_back(self):
         w = self.w
@@ -1083,6 +1131,14 @@ class TestACutAnywhere(Base):
                     w.cut = None
                     w.now += 60
                     with self.subTest(starts=starts, step=n, when=when, log=w.log[-3:]):
+                        if w.power_on and w.renewal().rec().get("stopping"):
+                            # A cut just before sending looks exactly like a cut just after acceptance. Only seeing it off
+                            # can settle that. No second request even if it stays on for the whole wait.
+                            before = w.done()
+                            self.assertRaises(KiwiError, w.renewal().through)
+                            self.assertEqual(w.done(), before)
+                            self.assertTrue(w.renewal().rec()["off"])
+                            w.power(7, False)
                         for _ in range(200):            # the look every minute, a new process each time
                             if w.renewal().step():
                                 break
@@ -1513,14 +1569,29 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual(self.update("gate")[0], 0)
         self.assertEqual([f for f in os.listdir(folder) if f == "gate.iso"], ["gate.iso"])
 
+    def test_retry_names_the_master_still_waiting_for_its_os_image(self):
+        self.w["gate"].runs = ""
+        rc, out, err = self.update()
+        self.assertEqual(rc, 1, out + err)
+        hosts = ["gate", "gate-b"]
+        summary = jobsummary.summarize(hosts, (out + err).splitlines(), "failed")
+        self.assertEqual([s["state"] for s in summary["steps"]], ["failed", "ok"])
+        self.assertIn("release", summary["steps"][0]["error"])
+        retry = controlmod.Control.retry(dict(action="update", state="failed", hosts=hosts, summary=summary))
+        self.assertEqual(retry["hosts"], ["gate"])
+
     def test_without_its_providers_token_it_stays_and_the_update_goes_on(self):
         def none(fleet, h):
             raise KiwiError("no API token of its hosting provider is here")
         self.client = lambda: none(None, None)
-        rc, _out, err = self.update()
+        rc, out, err = self.update()
         self.assertEqual((rc, self.log), (1, ["gate: role", "gate-b: role"]))
         self.assertIn("gate: its OS image stays as it is: no API token of its hosting provider is here", err)
         self.assertIn("not on the newest OS image: gate, gate-b", err)
+        hosts = ["gate", "gate-b"]
+        summary = jobsummary.summarize(hosts, (out + err).splitlines(), "failed")
+        self.assertEqual([s["state"] for s in summary["steps"]], ["failed", "failed"])
+        self.assertEqual(controlmod.Control.retry(dict(action="update", state="failed", hosts=hosts, summary=summary))["hosts"], hosts)
 
     def broken_off(self):
         """The control node restarts while gate is off: what the network remembers of it."""
@@ -1530,6 +1601,42 @@ class TestUpdateNetwork(tk.Base):
         cli.change_state(self.f, lambda st: st.setdefault(renew.KEY, {}).update(gate={
             "phase": "switch", "server": 7, "new": "new-gate.iso", "uploaded": "new-gate.iso", "old": GATE, "attached": w.attached, "version": NEW, "had": OLD, "drop": [],
             "tries": 0, "since": int(self.now[0]), "at": int(self.now[0]), "by": renew.me(self.f)}))
+
+    def test_a_return_at_the_provider_stands_until_update(self):
+        w = self.w["gate"]
+        for cut in ("attach", "on", "boot"):
+            with self.subTest(cut=cut):
+                self.broken_off()
+                r = cli._renewal(self.f, self.f.hosts["gate"], self.client())
+                r.note(off=True, down=True)
+                if cut == "attach":
+                    attach = r.client.attach_iso
+
+                    def lost(sid, key):
+                        attach(sid, key)
+                        raise Cut()
+                    r.client.attach_iso = lost
+                if cut == "on":
+                    r.client.power = mock.Mock(side_effect=Cut)
+                if cut == "boot":
+                    r.step()
+                    w.power(7, False)
+                else:
+                    self.assertRaises(Cut, r.step)
+                self.assertEqual(w.attached, "new-gate.iso")
+                w.attach_iso(7, GATE)
+                w.power(7, True)
+                w.send()
+                self.now[0] += 120
+                self.log.clear()
+                self.look(2)
+                with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1"}):
+                    self.update("gate")
+                self.assertEqual((w.attached, w.runs, w.power_on, w.store.get(GATE)), (GATE, OLD, True, OLD))
+                self.assertNotIn("gate: off", self.log)
+                self.assertNotIn("gate: reboot", self.log)
+                rc, out, err = self.update("gate")
+                self.assertEqual((rc, w.runs), (0, NEW), out + err)
 
     def test_the_next_update_goes_on_first(self):
         self.broken_off()

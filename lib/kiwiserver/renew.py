@@ -13,6 +13,7 @@ minute, or the next update.
   back     it did not: it starts from the one before again
   return   ...and that is waited for
   power    somebody chose another image while it was off: only switch it back on
+  chosen   somebody put the previous image back: wait for a person to ask for Update
   clean    it is over; what `drop` names is still in the provider's storage
 
 Each image Kiwi makes carries the machine's SSH host key. So its previous image leaves the provider's storage as soon as the
@@ -47,6 +48,10 @@ class NotNow(KiwiError):
 
 class Taken(NotNow):
     """Another process or controller changes the image of this machine now: nothing of it is touched from here."""
+
+
+class Chosen(NotNow):
+    """Only a person's Update can end the wait after a change at the provider."""
 
 
 class Stuck(KiwiError):
@@ -332,6 +337,20 @@ class Renewal:
             self._power_back(sid, "%s has another OS image at its provider. It stays attached." % self.host.name)
         raise Stuck("%s has another OS image at its provider. It stays there" % self.host.name)
 
+    def _chosen(self, rec):
+        """The provider had the new image, and now has the previous one again. Leave it even past the next maintenance window."""
+        if rec["phase"] != "chosen":
+            self.note(phase="chosen", images_left=False, drop=[rec["new"]])
+        if rec.get("off"):
+            sid = rec["server"]
+            state = self.client.state(sid)
+            if not (state == "RUNNING" or state == "SHUTOFF" and self._power_on(sid)):
+                raise Stuck("The server has not switched back on yet.")
+            self.note(off=False)
+        if self.rec().get("drop"):
+            self.clean([])
+        raise Chosen("The previous OS image was put back at the hosting provider. Choose Update to change it.")
+
     def _switch_off(self, rec, attached):
         """Only for a server that is running. Nothing here may keep a server that is off from starting again."""
         sid = rec["server"]
@@ -344,6 +363,14 @@ class Renewal:
         # Losing SSH after even one answer says nothing about whether its VPN still works. One that never answered on
         # the new image may be the only way to bring the network back.
         empty = state == "blank" and (back or down and not rec.get("waiting"))
+        if empty:
+            # A role can fail after starting the VPN server. Only a successful look without it counts as empty.
+            from . import careful
+            try:
+                running = self.run(self.reach(self.host), careful.RUNTIME + '"$rt" ps --format \'{{.Names}}\'').splitlines()
+                empty = not any(name in running for name in (b"km-vpn-server", b"kn-vpn-server"))
+            except (KiwiError, OSError):
+                empty = False
         silent = back and state == "unreachable" and rec.get("answered") is False
         check = not (empty or silent)
         if check:
@@ -359,12 +386,12 @@ class Renewal:
         if check:
             self._ready()
         # The request can outlive its caller. Only a refusal of this first request rules out a later power-off.
-        self.note(off=True, starting=False, attached=attached)
+        self.note(off=True, stopping=True, starting=False, attached=attached)
         try:
             self.client.power(sid, False)
         except KiwiError as e:
             if not rec.get("off") and re.match(r"netcup PATCH /servers/%s: (?:4[0-9][0-9]|503) " % sid, str(e)):
-                self.note(off=False)
+                self.note(off=False, stopping=False)
             raise
         if self.client.state(sid) != "SHUTOFF":
             raise KiwiError("the provider has not switched the server off yet")
@@ -375,7 +402,13 @@ class Renewal:
         power = self.client.state(sid)
         if power not in ("RUNNING", "SHUTOFF"):
             raise KiwiError("the provider has not said whether the server is on")
+        # RUNNING cannot tell a lost request from a delayed one. A second power-off could arrive after the next start.
+        if rec.get("stopping") and power == "RUNNING":
+            raise KiwiError("the provider has not switched the server off yet")
         attached = self.client.attached_iso(sid)
+        # We only ask for attachment after seeing it off. Even if the reply was lost, running the old one again took a start.
+        if rec["phase"] == "switch" and rec.get("last") == key and attached == rec.get("old") and (rec.get("attached") == key or power == "RUNNING"):
+            self._chosen(rec)
         # After an interrupted attachment either the image we saw or the one we asked for can be there, even when
         # the next step already goes the other way. Anything else is a person's choice.
         if attached != key and attached not in (rec.get("attached", attached), rec.get("last", rec["new"])):
@@ -388,11 +421,14 @@ class Renewal:
                     raise NotNow("the provider has not switched the server off yet")
                 return True
             self._switch_off(rec, attached)
+        if self.rec().get("stopping"):
+            self.note(stopping=False)       # confirmed off, even if the attachment or the start loses its reply
         if attached != key:
             if self.client.attached_iso(sid) != attached:
                 self._changed(sid)
             self.note(attached=attached, last=key)
             self.client.attach_iso(sid, key)
+            self.note(attached=key)
         return self._power_on(sid)
 
     def _look(self, rec):
@@ -458,6 +494,9 @@ class Renewal:
                 if not re.match(r"netcup DELETE \S+: 404 ", str(e)):    # (not there any more: that is what was asked for)
                     left.append(key)
                     self.say("the OS image %s stays in the provider's storage for now: %s" % (key, str(e).splitlines()[-1][:120]))
+        if rec.get("phase") == "chosen":
+            self.note(drop=left, refused=int(self.clock()) if left else 0)
+            return not left
         if left:
             self.note(phase="clean", drop=left, refused=int(self.clock()))
             return False
@@ -518,6 +557,8 @@ class Renewal:
         phase, tries = rec.get("phase"), int(rec.get("tries") or 0)
         if not rec:
             return True
+        if phase == "chosen":
+            self._chosen(rec)
         if phase == "power" or rec.get("off") and phase not in ("switch", "back"):
             self._power_back(rec["server"], rec.get("why") or "The change of OS image stopped.")
         if phase in ("upload", "clean"):        # (a run that ended while it uploaded: the machine was never touched)
@@ -535,11 +576,13 @@ class Renewal:
             except NotNow:
                 # Once the window closes the next window needs a fresh upload, as before.
                 expired = rec.get("until") and int(rec["until"]) <= self.clock()
-                if phase == "switch" and (expired or not self.rec().get("waiting")):
+                if self.rec().get("phase") == "switch" and (expired or not self.rec().get("waiting")):
                     self.went_down = bool(self.rec().get("down"))       # (its record goes now)
                     self.clean([rec["new"]])
                 raise
             except KiwiError as e:
+                if self.rec().get("phase") == "chosen" or self.rec().get("stopping"):
+                    raise                       # waiting for power is no failed try at starting an image
                 self.note(tries=tries + 1)
                 if tries + 1 < TRIES:
                     raise
@@ -565,6 +608,8 @@ class Renewal:
                       **({"started": True, "answered": False, "images_left": rec.get("update", True)} if phase == "switch" else {}))
             return False
         version, state = self._look(rec)
+        if phase == "boot" and version and version == rec.get("had") and rec.get("old") and self.client.attached_iso(rec["server"]) == rec["old"]:
+            self._chosen(rec)
         if state == "busy":                     # its role is still running: neither finished nor safe to reboot
             if self.clock() - int(rec.get("since") or 0) >= BACK:
                 raise Stuck("%s is still applying its role after %d minutes" % (self.host.name, BACK // 60))

@@ -10026,18 +10026,16 @@ class Window(Adw.ApplicationWindow):
         bar = uimod.ticked_bar()
         self.m_bar_label = Gtk.Label(xalign=0, wrap=True, hexpand=True, width_chars=18)     # (wraps: its one line was the widest thing of the window)
         self.m_bar.append(self.m_bar_label)
-        # its buttons from kiwiserver.ui (ticked_bar), as the control page has them; they wrap in a narrow window
-        self.m_bar_buttons, self.m_desk_buttons = [], []        # for the ticked machines, for the ticked desktops
-        wraps = (Adw.WrapBox(child_spacing=8, line_spacing=6, valign=Gtk.Align.CENTER) if hasattr(Adw, "WrapBox") else      # (libadwaita 1.7)
-                 Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=6, max_children_per_line=12))
-        for mine, buttons in ((self.m_bar_buttons, bar["machines"]), (self.m_desk_buttons, bar["desktops"])):
-            for x in buttons:
-                b = Gtk.Button(label=x["label"], tooltip_text=x["tip"])
-                b.connect("clicked", lambda _b, x=x: self.ui_then(x["do"], x["label"], x.get("ask"))())
-                b.ks_do = x["do"]
-                wraps.append(b)
-                mine.append(b)
-        self.m_bar.append(wraps)
+        # its buttons from kiwiserver.ui (ticked_bar), as the control page has them: one in sight, what fits the ticked
+        # ones (ticked_first), the others in the ⋮ beside it (backlog 575)
+        self.m_rows, self.m_first_do = {}, "ticked:apply"
+        self.m_first = Gtk.Button(valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+        self.m_first.connect("clicked", lambda *_: self.ticked_then(self.m_first_do)())
+        self.m_more = menu_button(self.ticked_menu, bar["more"])
+        acts = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        acts.append(self.m_first)
+        acts.append(self.m_more)
+        self.m_bar.append(acts)
         self.m_actionbar = Gtk.ActionBar(revealed=False)
         self.m_actionbar.set_center_widget(Adw.Clamp(child=self.m_bar, maximum_size=1040, tightening_threshold=760, hexpand=True))
         self.m_body = Column()
@@ -10092,6 +10090,7 @@ class Window(Adw.ApplicationWindow):
             child.set_focusable(False)          # (the button in it takes the keyboard, not its cell)
             child.set_halign(Gtk.Align.START)
         cols = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for k, _h, _t in t["cols"] if k != "name"}
+        self.m_rows = {r["name"]: r for g in t["groups"] for r in g["rows"] if not r.get("desk")}      # (the bar's Power on)
         parts = [self.ui_site(g, t, cols) for g in t["groups"]]
         if t["empty"]:
             none = caption(t["empty"])
@@ -10174,9 +10173,19 @@ class Window(Adw.ApplicationWindow):
             first.append(caption(" · ".join(r["tags"])))
         who.append(first)
         who.append(caption(r["sub"]))
-        state = Gtk.Box(valign=Gtk.Align.CENTER)
+        state = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
         state.set_size_request(112, -1)
-        state.append(pill(r["state"][0], r["state"][1], r["state"][2] or None))
+        word = pill(r["state"][0], r["state"][1], r["state"][2] or None)
+        word.set_halign(Gtk.Align.START)
+        state.append(word)
+        why = r.get("why")                  # why Power on cannot wake it (where that is set: its question names it with the way there)
+        if why:
+            line = caption(why["line"])
+            line.set_css_classes(["caption", "warning"])
+            line.set_ellipsize(Pango.EllipsizeMode.NONE)
+            line.set_wrap(True)
+            line.set_max_width_chars(16)
+            state.append(line)
         if desk:
             system = caption(r["system"][0])
             system.set_max_width_chars(40)
@@ -10269,6 +10278,7 @@ class Window(Adw.ApplicationWindow):
         cols = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
                 for k in ("tick", "state", "parts", "use", "backup", "applied")}
         parts = [self.site_group(g, cols) for g in t["groups"]]
+        self.m_rows = {r["name"]: r for g in uimod.machines(self.ui_net())["parts"][0]["groups"] for r in g["rows"] if not r.get("desk")}
         if not ms:
             parts.append(caption("No machines yet. Add machine starts with a new one."))
         elif not t["shown"] and not t["desks"]:
@@ -10873,7 +10883,7 @@ class Window(Adw.ApplicationWindow):
         row = Gtk.ListBoxRow(activatable=False, selectable=False, css_classes=["ks-thead"])
         row.set_child(self.machine_cells([
             ("tick", every), ("name", th("MACHINE", hexpand=True)), ("state", th("STATE")), ("parts", th("APPS")),
-            ("use", th("LOAD", "CPU, memory and the fullest disk")), ("backup", th("BACKUP")),
+            ("use", th("CPU RAM SSD", "CPU load per core, RAM in use, the fullest disk")), ("backup", th("BACKUP")),
             ("applied", th("APPLIED", "Last apply"))], cols))
         return row
 
@@ -10926,7 +10936,7 @@ class Window(Adw.ApplicationWindow):
             bars.append(("RAM", 1 - f["memory"]["available"] / f["memory"]["total"]))
         disks = [d["used"] / d["size"] for d in f.get("disks") or [] if d.get("size")]
         if disks:
-            bars.append(("The fullest disk", max(disks)))
+            bars.append(("SSD", max(disks)))
         for label, used in bars:
             bar = meter(used, tooltip_text="%s %d %%" % (label, used * 100))
             bar.set_size_request(30, -1)
@@ -10961,17 +10971,86 @@ class Window(Adw.ApplicationWindow):
                             "%d desktop%s" % (d, "" if d == 1 else "s") if d else "") if x]
         self.m_bar_label.set_label(" and ".join(said) + " ticked:" if said else uimod.ticked_bar()["hint"])
         self.m_bar_label.set_css_classes(["heading"] if said else ["dim-label"])
-        for b in self.m_bar_buttons:
-            b.set_sensitive(bool(n))
-        pending = any(self.apply_pending(h) for h in self.ticked)
-        apply = next(b for b in self.m_bar_buttons if b.ks_do == "ticked:apply")
-        apply.set_label("Apply" if pending or not n else "Apply again")
-        apply.set_tooltip_text("Sets the ticked machines up the way the settings say now" if pending or not n else APPLY_AGAIN)
-        (apply.add_css_class if pending else apply.remove_css_class)("suggested-action")
-        for b in self.m_desk_buttons:
-            b.set_visible(bool(d))
+        wakes = self.ticked_wakes()[0]
+        self.m_first_do = uimod.ticked_first(n, sum(1 for h in self.ticked if (self.m_rows.get(h) or {}).get("away")), len(wakes))
+        x = self.ticked_button(self.m_first_do)
+        self.m_first.set_label("%s %d" % (x["label"], len(wakes)) if x["do"] == "ticked:wake" and len(wakes) > 1 else x["label"])
+        self.m_first.set_tooltip_text(x["tip"])
         if getattr(self, "m_actionbar", None) is not None:
             self.m_actionbar.set_revealed(bool(n or d))
+
+    def ticked_button(self, do):
+        """A button of the bar for the ticked ones, from kiwiserver.ui: Apply says Apply again where nothing waits for it."""
+        bar = uimod.ticked_bar()
+        x = next(b for b in bar["machines"] + bar["desktops"] if b["do"] == do)
+        if do == "ticked:apply" and self.ticked and not any(self.apply_pending(h) for h in self.ticked):
+            return dict(x, label="Apply again", tip=APPLY_AGAIN)
+        return x
+
+    def ticked_then(self, do):
+        x = self.ticked_button(do)
+        return self.ui_then(do, x["label"], x.get("ask"))
+
+    def ticked_wakes(self):
+        """The ticked machines Power on can wake, and the others with why not ([{name, line, go}])."""
+        wakes, no = [], []
+        for h in sorted(self.ticked):
+            r = self.m_rows.get(h) or {}
+            if r.get("wakes"):
+                wakes.append(h)
+            else:
+                no.append(dict(r.get("why") or {"line": uimod.POWER_ON_ALREADY, "go": ""}, name=h, away=bool(r.get("away"))))
+        return wakes, no
+
+    def ticked_menu(self):
+        """The bar's ⋮: every action for the ticked ones but the one in sight; Power on greyed where it can wake none."""
+        bar, out = uimod.ticked_bar(), []
+        for mine, buttons in ((self.ticked, bar["machines"]), (self.ticked_desks, bar["desktops"])):
+            if not mine:
+                continue
+            if out:
+                out.append(None)
+            for do in [b["do"] for b in buttons if b["do"] != self.m_first_do]:
+                line, then = "", self.ticked_then(do)
+                if do == "ticked:wake":
+                    wakes, no = self.ticked_wakes()
+                    if not wakes:
+                        line, then = no[0]["line"] if len(no) == 1 and no[0]["away"] else uimod.POWER_ON_NONE, None
+                out.append((None, self.ticked_button(do)["label"], line, then))
+        return out
+
+    def power_on_ticked(self):
+        """Power on for the ticked machines: who is woken, who is not and why, Unlock it too (ui.power_on_ask)."""
+        names = sorted(self.ticked)
+        wakes, no = self.ticked_wakes()
+        if not wakes or not self.ensure_saved():
+            return
+        q = uimod.power_on_ask(wakes, no)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.append(Gtk.Label(label=q["names"], xalign=0, wrap=True, css_classes=["heading"]))
+        dlg = Adw.AlertDialog(heading=q["heading"], body=q["body"], extra_child=box)
+        for x in q["not"]:
+            line = Gtk.Box(spacing=6)
+            line.append(Gtk.Label(label="%s: not woken" % x["name"], xalign=0, css_classes=["warning"]))
+            go = self.ui_action(x["go"]) if x["go"] else None
+            if go:                      # (it leads to where that is set)
+                b = Gtk.Button(label=x["line"], css_classes=["flat", "warning"], valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda _b, go=go: (dlg.close(), go()))
+            else:
+                b = Gtk.Label(label="· " + x["line"], xalign=0, wrap=True, css_classes=["warning"])
+            line.append(b)
+            box.append(line)
+        too = Adw.SwitchRow(title=q["switch"], active=True)
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], margin_top=6)
+        rows.append(too)
+        box.append(rows)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", q["verb"])
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            ["wake", self.doc.path] + names + ([] if too.get_active() else ["--no-unlock"]), "Powering on %s…" % ", ".join(wakes)))
+        dlg.present(self)
 
     def preview_ticked(self):
         names = sorted(self.ticked)
@@ -12055,7 +12134,7 @@ class Window(Adw.ApplicationWindow):
                                             "%s backs up to %s from now on…" % (host, rest.split(":")[0])),
             "prune": lambda: self.spawn(["prune", path, host], "Pruning %s…" % host),
             "ticked": lambda: {"status": self.poll, "plan": self.preview_ticked, "apply": self.apply_ticked,
-                               "update": self.update_ticked, "reboot": self.reboot_ticked,
+                               "update": self.update_ticked, "reboot": self.reboot_ticked, "wake": self.power_on_ticked,
                                "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
                                "desk-restart": lambda: self.desk_order(sorted(self.ticked_desks), "restart"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
@@ -12257,7 +12336,7 @@ class Window(Adw.ApplicationWindow):
 
     # (what asks by itself before it does anything: the model's question is that one)
     UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",
-                      "desk-remove", "controller-roles", "ticked:apply", "ticked:update", "ticked:reboot")         # (these three name the ticked machines)
+                      "desk-remove", "controller-roles", "ticked:apply", "ticked:update", "ticked:reboot", "ticked:wake")         # (these name the ticked machines)
 
     def area_do(self, key, then):
         """An area's own dialogs and commands (Devices' QR code, Module sources' update) for a `do` of its rows: the
@@ -15238,7 +15317,7 @@ class Window(Adw.ApplicationWindow):
         elif rc != 0 and args[:1] in (["build"], ["next"]) and told(said, said, "tools-missing", "kiwi-server toolchain build"):
             self.offer_tools(list(args))        # the tools for install media are missing: offered here, not in Help
         elif args[:1] == ["wake"] and len(args) > 2:
-            self.power_on_ended(args[2], rc, said)
+            self.power_on_ended([x for x in args[2:] if not x.startswith("-")], rc, said)
         else:
             if args[:1] == ["next"] and len(args) > 2:
                 getattr(self, "_setup_tries", {}).pop(args[2], None)
@@ -15264,13 +15343,18 @@ class Window(Adw.ApplicationWindow):
                 self.spawn(media, "Making install media…")
         return False
 
-    def power_on_ended(self, name, rc, said):
+    def power_on_ended(self, names, rc, said):
         """How Power on went, as the job page says it (ui.power_on_ended): it is on, it waits for unlock with Unlock disk
         on its word, or it did not come up and why (backlog 459: never "done" for a packet alone)."""
         try:
-            step = next(iter(jobsummary.summarize([name], str(said).splitlines(), "ok" if rc == 0 else "failed")["steps"]), None)
+            steps = jobsummary.summarize(names, str(said).splitlines(), "ok" if rc == 0 else "failed")["steps"]
         except Exception:  # noqa: BLE001  (the word says less; the job is over)
-            step = None
+            steps = []
+        if len(names) > 1:                  # (one that waits for unlock has Unlock disk on its row and its page)
+            line, rows = uimod.power_on_several(steps, rc == 0)
+            line = " ".join([line] + ["%s: %s." % (r["name"], r["line"]) for r in rows if r["state"] == "off"])
+            return self.toast(line, "bad" if rc != 0 else "warn" if any(r["button"] for r in rows) else "ok")
+        name, step = names[0], next(iter(steps), None)
         line, nxt = uimod.power_on_ended(name, step, rc == 0)
         level = "bad" if rc != 0 else "warn" if nxt else "ok"
         if not nxt:

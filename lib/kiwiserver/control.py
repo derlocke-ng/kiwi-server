@@ -111,7 +111,7 @@ ACTIONS = {
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
 ORDERED = {"card", "move", "move-gone", "switch", "switch-gone"}
-MANY = ("apply", "update", "status", "plan", "reboot")      # what several machines may be asked for in one job
+MANY = ("apply", "update", "status", "plan", "reboot", "wake")      # what several machines may be asked for in one job
 HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
 # What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
@@ -5614,11 +5614,11 @@ class Control:
                 raise KiwiError("which model? As the machine lists it: user/model or user/model:QUANT")
             return list(self.kiwi) + ["ai", "load", self.fleet_path, hosts[0], at, "--save"]
         if action == "wake":                # Wake-on-LAN, from a machine of its LAN. at: no-unlock, "Unlock it too" not ticked
-            if len(hosts) != 1:
+            if not hosts:
                 raise KiwiError("which machine?")
             if at not in (None, "", "no-unlock"):
                 raise KiwiError("wake: at is no-unlock or nothing")
-            return list(self.kiwi) + ["wake", self.fleet_path, hosts[0]] + (["--no-unlock"] if at == "no-unlock" else [])
+            return list(self.kiwi) + ["wake", self.fleet_path] + list(hosts) + (["--no-unlock"] if at == "no-unlock" else [])
         if action == "unlock":              # Unlock disk: machines that wait at boot now, or that restart within the minutes
             if not hosts:
                 raise KiwiError("which machine?")

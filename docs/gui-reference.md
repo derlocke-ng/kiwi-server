@@ -147,7 +147,7 @@ of their own on top; under them one group per site, each with a line that says
 how its machines are. A row shows the machine's name, what it does for the
 others (gateway node, control node, backup server) and what kind of machine it
 is, its state, its apps (what runs on it, such as Nextcloud or Pi-hole), how
-full it is (processor, memory and the fullest disk), its last backup and its
+full it is (CPU, RAM and SSD, the fullest disk), its last backup and its
 last apply. The apps are named by their modules there (git, cloud,
 reverse-proxy), as on the control page and in `part:`; pointing at them shows
 each one's title. A smaller window shows fewer columns. A click on a row opens
@@ -184,7 +184,8 @@ Above the table:
   machine* and *Make all media…* (install media for every machine). The **+** on top of the
   sidebar opens the menu of what to add from any place.
 
-Ticking machines shows *Check now*, *Preview*, *Apply*, *Update* and *Reboot* for the ticked ones.
+Ticking machines shows one button for the ticked ones, *Apply*, or *Power on* where all of them are away and one can be
+woken. The ⋮ beside it has the others: *Check now*, *Preview*, *Update*, *Reboot* and so on.
 *Reboot* restarts them one after the other, the control node last
 ([in which order](control-reference.md#the-machines-table)).
 

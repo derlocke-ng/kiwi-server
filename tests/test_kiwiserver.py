@@ -10243,6 +10243,27 @@ class TestWake(Base):
         self.assertEqual((rows["fig"]["wake"]["can"], rows["fig"]["wake"]["why"]), (False, "wifi"))
         self.assertEqual((rows["papaya"]["wake"]["can"], rows["papaya"]["wake"]["go"]), (False, "base:LAN"))
 
+    def test_power_on_for_several_goes_on_past_one_that_cannot(self):
+        """Backlog 459: at once; one that cannot be woken or did not come up stops no other, and Unlock it too goes one by one."""
+        from kiwiserver import wake
+        a, b, c = [mock.Mock() for _ in range(3)]
+        for h, n, wol in ((a, "fig", True), (b, "plum", True), (c, "sloe", False)):
+            h.name, h.cfg = n, {"network": {"wol": wol}}
+        unlocked, how = [], []
+
+        def one(fleet, host, via=None, before=None):
+            if host.name == "sloe":
+                raise util.KiwiError("sloe: not woken: Wake-on-LAN is off")
+            before()
+            if host.name == "plum":
+                raise util.KiwiError("plum: did not come up within 5 minutes: x")
+            return "on"
+        with mock.patch.object(wake, "known", lambda f: {}):
+            failed = wake.power_on_all(None, [a, b, c], before=lambda h: unlocked.append(h.name), one=one, said=lambda h, g: how.append((h.name, g)))
+            self.assertEqual((failed, sorted(unlocked), how), (["plum"], ["fig", "plum"], [("fig", "on")]))
+            with self.assertRaises(util.KiwiError):         # none can be woken: that is no "done"
+                wake.power_on_all(None, [c], one=one)
+
     def test_power_on_sends_nothing_into_nothing_and_waits_until_it_answers(self):
         """Backlog 459: no packet where it cannot wake; none to one that answers already; after the packet it waits for the
         machine and says is on, waits for unlock (after Unlock it too only once its time is over), or did not come up and why."""
@@ -30773,6 +30794,22 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/jobs/" + jid, cookie=cookie)[1]
         self.assertIn("%s did not come up within 5 minutes: Wake-on-LAN may be off in its firmware (BIOS/UEFI), or it has no power." % a, body)
         self.assertNotIn("Unlock disk</button>", body)
+
+    def test_power_on_for_several_has_a_row_each(self):
+        """Backlog 459: the ticked ones in one job; its page says of each that it is on, waits for unlock, or was not woken and why."""
+        cookie, csrf = self.made()
+        a, b = sorted(self.data()["hosts"])[:2]
+        said = ["%s: not woken: Wake-on-LAN is off" % a, "%s: packet sent from fig (sent)" % b, "%s: is on and waits for unlock: Unlock disk" % b]
+        self.c.kiwi = [sys.executable, "-c", "import sys; print('ran', sys.argv[1:]); print(%r)" % "\n".join(said)]
+        for extra, flag in (([], False), ([("no-unlock", "1")], True)):         # (Unlock it too is on unless its switch was turned off)
+            where = self.ask("/run-many", [("csrf", csrf), ("action", "wake"), ("host", a), ("host", b)] + extra, cookie=cookie)[1]
+            jid = re.search(r"/jobs/([\w-]+)", str(where)).group(1)
+            eventually(lambda: self.c.job(jid)["state"] not in ("waiting", "running"))
+            self.assertEqual("--no-unlock" in self.c.log(jid, 0)[0], flag)
+        body = self.ask("/jobs/" + jid, cookie=cookie)[1]
+        self.assertIn("%s is on and waits for unlock." % b, body)
+        self.assertIn('not woken · <a href="/hosts/%s/settings?section=base:LAN">Wake-on-LAN is off</a>' % a, body)
+        self.assertEqual(body.count("Unlock disk</button>"), 1)
 
     def test_a_job_whose_state_cannot_be_written_still_ends(self):
         """The review of 13 Dec 2026: on a full RAM disk the job's state file could not be written, the job's thread

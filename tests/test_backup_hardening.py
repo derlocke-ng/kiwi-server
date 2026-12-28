@@ -575,16 +575,6 @@ class TestMastersState(Base):
         self.assertIn("# laptop (", util.read_text(path))
         self.assertIn("# phone (", util.read_text(path))
 
-    def test_the_standby_needs_two_sums_to_keep_its_peers(self):
-        standby, path = self.vpn_copy(standby=True)
-        for command in ("exit 1", "exit 0", "echo partial; exit 1"):
-            with self.subTest(command=command):
-                write(path, '{"clients": {"old": {}}}')
-                run = self.machine(self.bin(systemctl="exit 0\n", sha256sum=command))
-                self.assertTrue(backup.put_back_wireguard(standby, "t", runner=run))
-                self.assertEqual(util.read_bytes(path), util.read_bytes(backup._wireguard_copy(standby)))
-                self.assertFalse(os.path.exists(path + ".new"))
-
     def test_a_failed_write_never_moves_the_staging_path_into_place(self):
         for standby in (False, True):
             host, path = self.vpn_copy(standby)

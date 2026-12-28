@@ -247,7 +247,9 @@ from the start. A disk that is not encrypted is a Warning on the control page's 
 (under *Problems*), on the machine's page and in `status`.
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
-when they answer at build time, else the TPM until the first apply. First-run setup picks the
+when they answer at build time, else the TPM until the first apply. A uCore machine whose Tang
+servers are forwarded to it (`unlock.via`) starts with the TPM too: it restarts twice before its
+first apply, which brings the Boot SSH they are forwarded through. First-run setup picks the
 Tang servers: the first machine on site with a static IP address runs the Tang server `home`,
 and the others are unlocked by it at boot; that first machine is unlocked with its LUKS
 password (a Tang server cannot unlock the machine it runs on). After a power cut someone types

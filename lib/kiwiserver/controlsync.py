@@ -2083,12 +2083,14 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
             return run_api(fleet_dir, fleet_name, action, hosts, key=key, write=write, wait=wait, again=False,
                            module=module, at=at)
         raise KiwiError("the control page restarted while job %s ran, and the job ended with it. Run it again." % jid)
-    if bare:
-        return state == "ok"
-    try:                                        # host keys it learned, what it wrote: here too
-        pull_api(fleet_dir, fleet_name, key=key)
-    except KiwiError as e:
-        util.warn("the job's changes did not come back here yet: %s (%s)" % (e, util.do("Sync now", "kiwi-server control pull")))
+    if not bare:
+        try:                                    # host keys it learned, what it wrote: here too
+            pull_api(fleet_dir, fleet_name, key=key)
+        except KiwiError as e:
+            util.warn("the job's changes did not come back here yet: %s (%s)" % (e, util.do("Sync now", "kiwi-server control pull")))
+    if state == 75:
+        from . import renew
+        raise renew.ImagesWaiting(jid)
     return state == "ok"
 
 
@@ -2191,7 +2193,7 @@ def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0, replaced=No
 
 def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
     """A job on the control node followed here: its log as it is written (`write`, stdout by default), through a
-    restart of the control page (waited for, PATIENCE). Its state at its end, "ok", "failed" or "stopped"; None when
+    restart of the control page (waited for, PATIENCE). Its state at its end, or 75 for an unfinished update; None when
     the page came back without it (its jobs live in memory), or says the restart ended it."""
     def say(text):
         sys.stdout.write(text)
@@ -2241,7 +2243,7 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
             write(out["text"])
         offset, state = out.get("offset", offset), out.get("state") or state
         if state in ("ok", "failed", "stopped") and not out.get("text"):
-            return state
+            return 75 if state == "stopped" and out.get("rc") == 75 else state
         if state == "restarted" and not out.get("text"):
             return None                         # the page's restart ended it (it keeps such a job since 13 Dec 2026)
         time.sleep(wait)

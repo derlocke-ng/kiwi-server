@@ -45,6 +45,8 @@ function state() { return {text: body.map((b) => b.children.map((c) => c.textCon
 class AskingTest(WebBase):
     def setUp(self):
         super().setUp()
+        # Signing in starts a look of its own; begun late, on a busy computer, it said "Checking your machines…" in the middle of a test.
+        self.enterContext(mock.patch.object(self.c, "refresh_status", lambda *a, **k: None))
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         self.names = sorted(config.Fleet.load(self.c.fleet_path).hosts)
         self.n = self.names[0]

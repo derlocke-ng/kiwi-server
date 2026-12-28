@@ -121,8 +121,17 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
                 fi
                 said=$(timeout 180 systemctl "$what" "$target.service" 2>&1); rc=$? ;;
             update)
-                said=$(systemd-run --quiet --collect --unit="kiwi-order-$id" /usr/local/bin/kiwi-stack update 2>&1); rc=$?
-                [ $rc = 0 ] && said="started (journalctl -u kiwi-order-$id)" ;;
+                # A backup and a pull can take longer than the time between reports. The unit leaves its
+                # answer for the next report, and keeps the whole log in its journal.
+                said=$(systemd-run --quiet --collect --property=SuccessExitStatus=75 --unit="kiwi-order-$id" bash -c '
+                    f=$1/update-$2
+                    "$3" update 2>&1 | tee "$f.log"
+                    rc=${PIPESTATUS[0]}
+                    echo "kiwi-done $2 $rc $(tail -n 1 "$f.log")" > "$f.new" && mv "$f.new" "$f.done"
+                    rm -f "$f.log"
+                    exit "$rc"
+                ' bash "$st" "$id" "$stack" 2>&1); rc=$?
+                [ $rc != 0 ] || continue ;;
             held)       # what waits for the update window restarts now: a person said so
                 said=$(timeout 600 "${KIWI_STACK_BIN:-/usr/local/bin/kiwi-stack}" held 2>&1); rc=$? ;;
             again)      # pieces that failed three times are tried once more: a person said so
@@ -233,17 +242,24 @@ before_take() { # DIR
     done
     return 1
 }
+apply_pieces() {     # Only the role and kiwi-stack apply give 76 this meaning, not the agent installer.
+    "$@" && return 0
+    local rc=$?
+    [ "$rc" = 76 ] || return "$rc"
+    logger -t kiwi-agent "Applied. Some apps still wait. The machine tries again."
+    return 0
+}
 run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is another, else its stack alone
     if whole "$1" "$2"; then
         echo "kiwi-agent: the whole role (the machine's own part is another than before, or this is its first)"
-        KS_HOLD_RESTARTS=$3 ${KIWI_ROLE_BASH:-bash} "$1/role.sh" --force || return $?
+        KS_HOLD_RESTARTS=$3 apply_pieces ${KIWI_ROLE_BASH:-bash} "$1/role.sh" --force || return $?
         # the agent itself, as this release has it: it takes this script's place, and the next run is the new one
         if [ -f "$1/role/agent.sh" ] && [ -f "$1/role/agent.key" ]; then
             ${KIWI_ROLE_BASH:-bash} "$1/role/agent.sh" < "$1/role/agent.key" || return $?
         fi
     else
         [ -x "$stack" ] || { echo "kiwi-stack is not on this machine, and these pieces bring no role"; return 1; }
-        KS_HOLD_RESTARTS=$3 "$stack" apply "$1" || return $?
+        KS_HOLD_RESTARTS=$3 apply_pieces "$stack" apply "$1" || return $?
         # its maintenance window, a step of its own beside the stack's (roles.window_lines; a window moved alone)
         if [ -f "$1/role.sh" ]; then ${KIWI_ROLE_BASH:-bash} "$1/role.sh" --window || true; fi
     fi
@@ -422,12 +438,12 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             # KS_WAY_BACK: that role takes no data disk out, it may be older than the disk (roles.mount_lines)
             if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then
                 if whole "$new.new" "$prev" && [ -f "$eng/$prev/role.sh" ]; then
-                    KS_WAY_BACK=1 KS_HOLD_RESTARTS=$hold ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    KS_WAY_BACK=1 KS_HOLD_RESTARTS=$hold apply_pieces ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                     if [ -s "${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}" ]; then
                         echo "$plain $secret $tries $engine_said; its data disks stayed as they were" > "$eng/failed"
                     fi
                 elif [ -x "$stack" ]; then
-                    KS_HOLD_RESTARTS=$hold "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    KS_HOLD_RESTARTS=$hold apply_pieces "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                 fi
             fi
             rm -rf "$new.new"
@@ -811,6 +827,9 @@ else
     (wg_next) || true               # (in a subshell: the stack's settings it reads stay there)
     timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
     # what the orders came to, since the last report the control node took
+    for f in "$st"/update-*.done; do
+        [ -s "$f" ] && cat "$f" >> "$st/told" && rm -f "$f"
+    done
     [ -s "$st/told" ] && cat "$st/told" >> "$body"
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
@@ -1028,7 +1047,8 @@ def done_lines(body):
         if line.startswith("kiwi-done "):
             parts = line.split(" ", 3)
             if len(parts) >= 3 and parts[2].lstrip("-").isdigit():
-                out.append((parts[1][:64], int(parts[2]), (parts[3] if len(parts) > 3 else "")[:200]))
+                said = parts[3] if len(parts) > 3 else ""
+                out.append((parts[1][:64], int(parts[2]), said if said.startswith("images: ") else said[:200]))
     return out
 
 

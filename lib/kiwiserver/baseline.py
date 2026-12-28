@@ -15,6 +15,7 @@ uCore (lib.sh ks_firewall_trust_stack, ks_firewall_trust_mesh)."""
 import re
 
 from . import modules as modmod
+from .tangkeys import PEER_PORT
 
 TARGETS = ("debian", "armbian", "coreos", "coreos-ram")
 SYSCTL_TARGETS = ("debian", "armbian", "coreos", "coreos-ram", "ucore")
@@ -35,6 +36,9 @@ SSH_GUARD = 20
 # whatever a container asks of the machine. The stack's own network is a podmanN bridge, or under docker the bridge
 # name its compose file gives (trusted_interfaces)
 CONTAINER_IFACES = ("podman*", "cni-podman*", "docker0")
+# the lists a Tang host holds for the other Tang hosts of its site (tangkeys.PEER_PORT; its socket answers them alone): open to
+# its LAN. Closed, one that started while the control node was away got no list from them and stayed silent
+LISTS = "tang (its lists for the site's other Tang servers)"
 _PORT = re.compile(r"^(\d{1,5})(?:-(\d{1,5}))?/(tcp|udp)$")
 
 
@@ -46,6 +50,13 @@ def applies(host):
 def firewall_on(host):
     """The machine's own firewall from the network: `firewall:` in its settings, on unless false."""
     return applies(host) and host.cfg.get("firewall", True) is not False
+
+
+def _lan(host):
+    """The network of its fixed LAN address, or None (unlock._lan): the other Tang hosts of its site are in it."""
+    from . import unlock
+    lan = unlock._lan(host)
+    return lan.network if lan else None
 
 
 def own_ports(host):
@@ -129,6 +140,8 @@ def open_ports(host, bundle):
             out.append(item)
     if "vip" in mods:
         out.append(("vrrp", "vip"))
+    if "tang" in mods and _lan(host):
+        out.append(("tcp %d" % PEER_PORT, LISTS))
     return extra()
 
 
@@ -202,6 +215,10 @@ def ruleset(host, bundle, ssh_ports=None):
     groups = {}
     for what, who in ports[1:]:
         proto, _sp, port = what.partition(" ")
+        if who == LISTS:
+            lan = _lan(host)
+            L.append("        %s saddr %s tcp dport %s accept comment %s" % ("ip6" if lan.version == 6 else "ip", lan, port, _q(who)))
+            continue
         groups.setdefault((who, proto), []).append(port)
     for (who, proto), plist in groups.items():
         if proto == "vrrp":

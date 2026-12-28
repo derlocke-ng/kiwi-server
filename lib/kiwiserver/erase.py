@@ -709,11 +709,12 @@ def where(machines, accounts, name, run=None, reach=None, ssh=None):
     return {"name": name, "parts": out, "backups": backups([m["host"] for m in machines], found_on)}
 
 
-def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, say=util.say):
+def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, say=util.say, tell=None):
     """The person erased: each part asked again, the chosen ones (`only`: their keys; None: those ticked
     by themselves) erased one after the other, then their account, when nothing failed.
     `cloud@papaya` without an id: what is theirs there. {erase, erased, kept, failed, by_hand}: the parts' keys, nothing of
-    the person."""
+    the person. `tell()`: the apps end the logins of deleted accounts; returned are the ones where one is left (`waits`, "Vaultwarden
+    on papaya"). The accounts' note of the id goes only after it: without the note no app is told any more."""
     run, reach = run or remote.run, reach or remote.reach
     for k in only or ():
         if not KEY.match(k):
@@ -724,12 +725,13 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
     who = meant(machines[0]) if machines else ""
     chosen = {r["key"] for r in found["parts"] if r.get("tick")} if only is None else set(only) | {
         r["key"] for r in found["parts"] if r.get("kind") == "theirs" and not r.get("orgs") and "%s@%s" % (r["part"], r["machine"]) in only}
-    done, kept, failed, by_hand = [], [], [], []
-    # nothing chosen but what other accounts left, deleted ones or not: whoever has the name now keeps their account
+    done, kept, failed, by_hand, waits = [], [], [], [], []
+    # nothing chosen but what other accounts left, deleted ones or not, or an app's own user of that name (whose, nobody can
+    # say): whoever has the name now keeps their account
     # (a chosen row that is not there any more: its key says whether it was theirs)
     listed = {r["key"]: r.get("kind") for r in found["parts"]}
     kinds = {listed.get(k) or _kind(k, who) for k in chosen} - {None}
-    others = bool(kinds) and kinds <= {"earlier", "other"}
+    others = bool(kinds) and kinds <= {"earlier", "other", "own"}
     account = None
     for r in found["parts"]:
         where_ = "%s on %s" % (r["label"], r["machine"])
@@ -768,7 +770,7 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
         pass                    # no accounts part asked: nothing to delete there
     elif others and account.get("found"):
         free = False
-        say("the account %s stays: only data of other accounts was chosen" % name)
+        say("the account %s stays: nothing that is sure to be theirs was chosen" % name)
     elif not account.get("found"):
         say("%s on %s: no account %s (deleted before)" % (label("accounts"), account["machine"], name))
     elif failed:
@@ -786,6 +788,15 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
             failed.append(account["key"])
             free = False
             say("%s on %s: not erased: %s" % (label("accounts"), account["machine"], e))
+    if account is not None and free and tell:
+        try:
+            waits = tell()
+        except KiwiError as e:
+            util.warn("the apps do not have it yet: %s" % e)
+            waits = [label("accounts")]
+        if waits:               # (it is told once it answers, from the note; the note goes with the next erase)
+            free = False
+            say("the name %s stays noted: its logins are not ended yet in %s. Erase again after that" % (name, ", ".join(waits)))
     if account is not None and free:
         try:
             run(reach(accounts["host"], ssh), _accounts_sh(accounts, name, "forget"), timeout=300)
@@ -794,4 +805,4 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
             say("%s on %s: the name %s stays noted: %s" % (label("accounts"), account["machine"], name, e))
     if not done and not failed and not kept and not by_hand:
         say("no app knows %s: nothing to erase" % name)
-    return {"erase": name, "erased": done, "kept": kept, "failed": failed, "by_hand": by_hand}
+    return {"erase": name, "erased": done, "kept": kept, "failed": failed, "by_hand": by_hand, "waits": waits}

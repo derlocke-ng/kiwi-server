@@ -19,6 +19,7 @@ import re
 import secrets
 import shlex
 import shutil
+import tempfile
 import time
 from urllib.parse import urlparse
 
@@ -313,12 +314,15 @@ fi
 mapfile -t disks < <(lsblk -dnbpo NAME,TYPE,RM,RO,SIZE,TRAN | awk -v live="$live" -v data="${KIWI_DATA:-}" \
     '$2=="disk" && $3==0 && $4==0 && $5>=8000000000 && $1!=live && $1!~/zram|loop/ && $6!="usb" && !index(data, " " $1 " ") {print $1}')
 if [ "${#disks[@]}" -ne 1 ]; then
-    {
+    message=$(
         echo
         echo "kiwi-server: the install stopped. disk: auto needs a machine with one disk (USB disks do not count); this one has ${#disks[@]}:"
         lsblk -d -o NAME,SIZE,MODEL,TRAN
         echo "Set the disk in the machine's settings (like /dev/nvme0n1) and make the install media again."
-    } > /dev/console
+    )
+    for t in /dev/console /dev/tty1 /dev/ttyS0; do
+        printf '%s\n' "$message" 2>/dev/null > "$t" || true
+    done
     exit 1
 fi
 mkdir -p /etc/coreos/installer.d
@@ -365,11 +369,11 @@ def live_butane(host):
                              "systemd": {"units": [{"name": "kiwi-live-disks.service", "enabled": True, "contents": unit}]}})
 
 
-def customize_args(host, ign_path, poweroff=True):
+def customize_args(tc, host, ign_path, work, poweroff=True):
     """The options of `coreos-installer iso customize` and `pxe customize` that make a machine's own
     installer: its disk, its Ignition, the guard and the mark, its console, the live system's login.
-    The same for install media and netboot (netboot.py): (options, this installer's id, the live
-    system's Butane file)."""
+    The same for install media and netboot (netboot.py): (options, this installer's id)."""
+    from .targets import coreos as coreos_t
     disk = host.cfg.get("disk")
     argv = ["--dest-ignition", ign_path]
     mid = media_id()
@@ -388,7 +392,7 @@ def customize_args(host, ign_path, poweroff=True):
         argv += ["--dest-device", disk]
     pre_text += OTHER_DISKS_SCRIPT.replace("@HOST@", host.name).replace(
         "@DISK@", '"${disks[0]}"' if disk == "auto" else shlex.quote(str(disk))).split("\n", 1)[1]
-    pre = os.path.join(util.parent(ign_path), host.name + ".pre-install.sh")
+    pre = os.path.join(work, host.name + ".pre-install.sh")
     util.write_text(pre, pre_text, mode=0o700)
     argv += ["--pre-install", pre]
     co = host.cfg["coreos"]
@@ -396,7 +400,7 @@ def customize_args(host, ign_path, poweroff=True):
         argv += ["--dest-console", str(co["console"])]
     for k in co.get("kernel_arguments") or []:
         argv += ["--dest-karg-append", str(k)]
-    post = os.path.join(util.parent(ign_path), host.name + ".post-install.sh")
+    post = os.path.join(work, host.name + ".post-install.sh")
     post_text = mark_script(host, mid)
     if poweroff:
         # the live system would reboot into the installed disk — with the stick
@@ -407,9 +411,12 @@ def customize_args(host, ign_path, poweroff=True):
         argv += ["--live-karg-append", "coreos.inst.skip_reboot"]
     util.write_text(post, post_text, mode=0o700)
     argv += ["--post-install", post]
-    live_bu = os.path.join(util.parent(ign_path), host.name + ".live.bu")
+    live_bu = os.path.join(work, host.name + ".live.bu")
     util.write_text(live_bu, live_butane(host), mode=0o600)
-    return argv, mid, live_bu
+    live_ign = os.path.join(work, host.name + ".live.ign")
+    util.write_text(live_ign, "", 0o600)     # Butane opens it for writing with the computer's default mode otherwise
+    coreos_t.to_ignition(tc, live_bu, live_ign)
+    return argv + ["--live-ignition", live_ign], mid
 
 
 def customized(tc, argv, base, out_iso, mounts):
@@ -428,12 +435,10 @@ def coreos_iso(tc, host, ign_path, out_iso, cache_dir):
     if not host.cfg.get("disk"):
         raise KiwiError("%s: disk: is required to build its install media" % host.name)
     base = fcos_base_iso(tc, host.cfg["coreos"]["stream"], cache_dir)
-    opts, mid, live_bu = customize_args(host, ign_path, (host.cfg.get("install") or {}).get("on_done", "poweroff") == "poweroff")
-    from .targets import coreos as coreos_t
-    live_ign = os.path.join(util.parent(ign_path), host.name + ".live.ign")
-    coreos_t.to_ignition(tc, live_bu, live_ign)
-    argv = ["coreos-installer", "iso", "customize"] + opts + ["--live-ignition", live_ign]
-    customized(tc, argv + ["-f"], base, out_iso, [util.parent(ign_path), util.parent(out_iso), cache_dir])
+    with tempfile.TemporaryDirectory(dir=util.parent(ign_path)) as work:
+        opts, mid = customize_args(tc, host, ign_path, work, (host.cfg.get("install") or {}).get("on_done", "poweroff") == "poweroff")
+        argv = ["coreos-installer", "iso", "customize"] + opts
+        customized(tc, argv + ["-f"], base, out_iso, [util.parent(ign_path), util.parent(out_iso), cache_dir])
     util.write_text(out_iso + ".id", mid + "\n", 0o644)     # which media these are (vps install: not the same twice)
     return out_iso
 

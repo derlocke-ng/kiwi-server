@@ -110,11 +110,13 @@ def rotations(all_data, seen, rot, disks, desks=()):
     return out
 
 
-def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept=(), added=None, desks=None):
+def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept=(), added=None, desks=None, others=(), offsite=()):
     """What only a person can change: [{key, title, why, do}]. `keys`: the names of the SSH keys somebody put into the
     settings (admin.ssh_keys): the rotation leaves them in, and one of them may be this person's own. `apps`, `kept`:
     the apps whose own admin password no rotation changes, and the other generated secrets none changes (rotate.kept),
-    for who held the network's data. `added`: {device: day}, the VPN devices they added that are still there."""
+    for who held the network's data. `added`: {device: day}, the VPN devices they added that are still there; `others`: the
+    ones somebody else added, one of which may be theirs. `offsite`: the backup servers with an offsite copy: its login is
+    the provider's, and was in the data they held."""
     out = []
     if keys:
         said = ", ".join(keys)
@@ -126,12 +128,20 @@ def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept
         out.append({"key": "recovery", "title": "Recovery key", "why": "They made it on %s" % seen["recovery"], "do": "/controllers"})
     for d, day in sorted((added or {}).items()):
         out.append({"key": "added:%s" % d, "title": d, "why": "VPN device they added on %s" % day, "do": "device-remove:%s" % d})
+    if others:
+        said = ", ".join(others)
+        out.append({"key": "devices", "title": "VPN devices", "why": "Is one theirs? %s" % said if len(said) < 34
+                    else "Is one of these %d theirs?" % len(others), "do": "/devices"})
     for d, day in sorted((desks or {}).items()):        # (a desktop they added and enrolled: its person may be them)
         out.append({"key": "desk:%s" % d, "title": d, "why": "Desktop they added on %s" % day, "do": "/desktops/%s" % d})
     for h, day in sorted(seen["logins"].items()):
         out.append({"key": "logins:%s" % h, "title": "Logins: %s" % h, "why": "Shown to them on %s" % day, "do": "logins:%s" % h})
     for a in apps if all_data else ():
         out.append({"key": "app:%s" % a, "title": "Admin login: %s" % a, "why": "Change its password in the app", "do": ""})
+    if all_data:            # (each machine makes its new one itself, machinekey.py: no step of its own until that ran on real machines)
+        out.append({"key": "machine-key", "title": "WireGuard keys", "why": "The machines' own. Rotate them on Controllers", "do": "/controllers/lost"})
+    for h in offsite if all_data else ():
+        out.append({"key": "offsite:%s" % h, "title": "Offsite login: %s" % h, "why": "They held it. Change it at its provider", "do": ""})
     if kept and all_data:
         out.append({"key": "kept", "title": "Other secrets (%d kinds)" % len(kept), "why": "No rotation changes them yet",
                     "do": "", "info": ", ".join(kept)})
@@ -243,7 +253,16 @@ class Offboarding:
                 "hand": by_hand(all_data, seen, bool(person.get("admin")), shared, bool(person.get("jabber")),
                                 os.path.isfile(os.path.join(self.c.fleet_dir, "secrets", "netcup.token")), self._keys(), apps, kept,
                                 {d: day for d, day in seen["devices"].items() if d in devices and d not in theirs},
-                                {d: day for d, day in seen["desktops"].items() if d in desktops})}
+                                {d: day for d, day in seen["desktops"].items() if d in desktops},
+                                [d for d in devices if d not in seen["devices"] and d not in have and d not in desktops and not d.endswith("-join")],
+                                self._offsite() if all_data else ())}
+
+    def _offsite(self):
+        """The backup servers with an offsite copy. With the apps worked out: a network's file alone does not say which are on."""
+        from . import backup
+        with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
+            return sorted(h.name for h in backup.offsite_hosts(self.c.with_apps()[0]))
+        return []
 
     def _keys(self):
         from . import config, rotate
@@ -496,7 +515,7 @@ class Offboarding:
                         self.c.withdraw_invites_of(what)
                         if what in dict(self.c.controllers()):
                             self.c.remove(what, rec["by"])
-                    elif what in self.c.devices():
+                    elif what in self.c.devices() or self.c.left_on(what):      # (still on a master that was away)
                         self.c.remove_device(what, rec["by"])
                 self._step(rec["name"], s["key"], state="ok", at=int(self.c.clock()), error="")
             except (KiwiError, OSError, ValueError) as e:
@@ -557,7 +576,7 @@ class Offboarding:
                         s["error"] = self._old_words(s["pins"], s["waits"])
             devices = self.c.devices() if any(h["key"].startswith("added:") and not h["done"] for h in rec["hand"]) else []
             for h in rec["hand"]:
-                if h["key"].startswith("added:") and not h["done"] and h["key"][6:] not in devices:
+                if h["key"].startswith("added:") and not h["done"] and h["key"][6:] not in devices and not self.c.left_on(h["key"][6:]):
                     h.update(done=True, at=int(self.c.clock()), by="removed")
             if json.dumps(rec, sort_keys=True) != before:
                 self._write(rec)

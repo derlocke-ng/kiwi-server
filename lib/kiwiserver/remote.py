@@ -630,34 +630,38 @@ START_UNIT = r"""set -e
 install -d -m 0700 %(dir)s; umask 077
 find %(dir)s -type f -mmin +1440 -delete 2>/dev/null || true
 : > %(dir)s/%(id)s.log
-systemd-run --quiet --collect --unit=%(id)s bash -c %(body)s
+systemd-run --quiet --collect %(status)s--unit=%(unit)s bash -c %(body)s
 """
 # from line N on, until the unit has ended; then its exit status, or "gone" where nothing of it is left (a restart). Its log is
 # there before it starts, and it counts as gone only once it runs no more: a follower that was faster than the log waited ten
 # seconds and called a running apply "restarted", which stopped the network's update (crumble-b, 16 December 2026)
 FOLLOW_UNIT = r"""f=%(dir)s/%(id)s
-pid=$(systemctl show -p MainPID --value %(id)s.service 2>/dev/null || echo 0)
-while [ "${pid:-0}" = 0 ] && [ ! -e $f.rc ] && systemctl is-active -q %(id)s.service; do
-    sleep .1; pid=$(systemctl show -p MainPID --value %(id)s.service 2>/dev/null || echo 0)
+pid=$(systemctl show -p MainPID --value %(unit)s.service 2>/dev/null || echo 0)
+while [ "${pid:-0}" = 0 ] && [ ! -e $f.rc ] && systemctl is-active -q %(unit)s.service; do
+    sleep .1; pid=$(systemctl show -p MainPID --value %(unit)s.service 2>/dev/null || echo 0)
 done
 if [ -e $f.log ]; then
     if [ "${pid:-0}" -gt 0 ]; then tail -n +%(line)d -f --pid=$pid $f.log; else tail -n +%(line)d $f.log; fi
 fi
-while [ ! -e $f.rc ] && systemctl is-active -q %(id)s.service; do sleep .2; done
+while [ ! -e $f.rc ] && systemctl is-active -q %(unit)s.service; do sleep .2; done
 printf '\n%(end)s %%s\n' "$(cat $f.rc 2>/dev/null || echo gone)"
 """
 LOOK_AGAIN = 900        # seconds a machine may stay away before whoever asked gives up (its VPN, its network, a slow line)
 
 
-def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, sleep=time.sleep):
+def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, sleep=time.sleep, images=None, unit=None):
     """`script` as root on the machine, as a unit of its own: (exit status, the target that answers now). Its output goes to
     the terminal as it comes, each line under `prefix`. When the connection goes away the unit goes on; the machine
     is looked for again, at `again()` (its addresses may have changed), and followed from where the output stopped."""
     uid = "kiwi-apply-%s" % os.urandom(4).hex()
-    names = {"dir": UNITS, "id": uid, "end": UNIT_END}
-    body = "{ %s\n} > %s/%s.log 2>&1 < /dev/null; echo $? > %s/%s.rc.new; mv %s/%s.rc.new %s/%s.rc" % ((script,) + (UNITS, uid) * 4)
-    # (a script that ends with exit would end the unit's shell before it says how it ended: it gets one of its own)
-    body = body.replace("{ %s\n}" % script, "( %s\n)" % script, 1)
+    names = {"dir": UNITS, "id": uid, "unit": unit or uid, "end": UNIT_END, "status": "--property=SuccessExitStatus=75 " if unit else ""}
+    # A script ending with exit gets a shell of its own. kiwi-self-apply still speaks to its journal,
+    # but only this run can write the answer we follow, even if another starts before we read it.
+    path = "%s/%s" % (UNITS, uid)
+    output = "2>&1 | tee %s.log; rc=${PIPESTATUS[0]}" if unit else "> %s.log 2>&1; rc=$?"
+    body = "( %s\n) < /dev/null %s; echo $rc > %s.rc.new; mv %s.rc.new %s.rc" % (script, output % path, path, path, path)
+    if unit:
+        body += "; exit $rc"
     run(tgt, START_UNIT % dict(names, body=shlex.quote(body)))
     seen, away, began = 0, None, time.time()
     while True:
@@ -679,7 +683,11 @@ def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, slee
                 seen += 1
             blank = line == "\n"
             if not blank:
-                _line(prefix, line.rstrip("\n"))
+                # Keep the machine's answer with this run, even when several machines speak at once.
+                if images is not None and line.startswith("images: "):
+                    images.append(line.strip())
+                else:
+                    _line(prefix, line.rstrip("\n"))
                 seen += 1
             away = None
         p.stdout.close()

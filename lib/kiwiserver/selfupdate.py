@@ -30,8 +30,7 @@ ASKED = "ghcr.io, api.github.com"       # whom, in words for people
 HANDED = "handed-over.json"     # in the control node's folder: outlives its restart
 VALID = 3600                    # seconds a hand-over waits for the restart that takes it
 FALLBACK = 1200                 # after the self-update's job ended without a restart: the update runs on this release
-# (the job ends when the node's detached apply has started, seconds in: the apply itself pulls the newer image and
-# restarts the control page minutes later, so the fallback gives it twenty)
+# The machine's own unit can outlive the connection that followed it. Give a late restart time to come.
 
 
 def version(s):

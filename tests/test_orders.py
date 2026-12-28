@@ -28,6 +28,7 @@ class TestAgentOrders(unittest.TestCase):
         w("agent/conf", "URL=https://control.test\nNAME=quince\n")
         w("agent/key", KEY, 0o600)
         w("agent/ca.pem", "")
+        w("no-kiwi-stack", "#!/bin/bash\nexit 0\n", 0o755)
         w("agent/facts.sh", "echo facts of quince\n")
         w("etc/stack.env", 'STACK_SERVICES="kn-nginx kn-vault"\n')
         stubs = {
@@ -35,7 +36,7 @@ class TestAgentOrders(unittest.TestCase):
             "curl": 'o=; b=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; --data-binary) b=${2#@}; shift ;; esac; shift; done\n'
                     'n=$(ls %(t)s/run | grep -c sent); cp "$b" %(t)s/run/sent.$n; cp %(t)s/answer "$o" 2>/dev/null || : > "$o"; printf 200\n',
             "systemctl": 'echo "systemctl $*" >> %(t)s/said\n',
-            "systemd-run": 'echo "systemd-run $*" >> %(t)s/said\n',
+            "systemd-run": 'echo "systemd-run $*" >> %(t)s/said\nwhile [[ $1 == -* ]]; do shift; done\n"$@"\nexit 0\n',
             "logger": 'echo "logger $*" >> %(t)s/logged\n',
             "flock": 'exit 0\n',
         }
@@ -93,6 +94,7 @@ class TestAgentOrders(unittest.TestCase):
         done = {oid: (rc, text) for oid, rc, text in agent.done_lines(self.sent(1))}
         self.assertEqual(sorted(done), ["o1", "o3", "o4", "o5", "o6"])
         self.assertEqual(done["o1"][0], 0)
+        self.assertEqual(done["o4"], (0, ""))
         self.assertEqual(done["o3"], (2, "no such service here: sshd"))
         self.assertEqual(done["o5"], (2, "too old"))
         self.assertEqual(done["o6"][0], 2)
@@ -104,6 +106,16 @@ class TestAgentOrders(unittest.TestCase):
         self.assertEqual([x for x in self.said() if x.startswith("systemctl")], [])
         self.assertEqual(agent.done_lines(self.sent(2)), [])
         self.assertFalse(os.path.exists(os.path.join(self.t, "run", "sent.3")))     # and no second report for nothing
+
+    def test_an_update_reports_its_result(self):
+        with open(os.path.join(self.t, "answer"), "w") as f:
+            f.write(self.order("o1", "update", "-"))
+        with open(os.path.join(self.t, "no-kiwi-stack"), "w") as f:
+            f.write('#!/bin/bash\necho logging; echo "images: a=new b=no-space"; exit 75\n')
+        os.chmod(os.path.join(self.t, "no-kiwi-stack"), 0o755)
+        self.run_agent()
+        self.run_agent()
+        self.assertEqual(agent.done_lines(self.sent(1)), [("o1", 75, "images: a=new b=no-space")])
 
     def test_an_order_and_a_report_cannot_pass_for_each_other(self):
         self.assertNotEqual(agent.order_signature(KEY, "quince", "1", "2", "3", "4"),

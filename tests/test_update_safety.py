@@ -90,6 +90,40 @@ class Update(unittest.TestCase):
         log.add(b"many lines\n" * 500 + b":: lime: update complete\n" + b"more lines\n" * 500)
         self.assertIn(b":: lime: update complete\n", log.text())
 
+    def test_a_replaced_hand_over_cannot_be_claimed_or_cleared(self):
+        c = self.node()
+        c.start = mock.Mock()
+        def request(first):
+            selfupdate.hand_over(c.dir, "anna", "2.1.0", "2.2.0", 100, self_job=first)
+        request("first")
+        with mock.patch.object(control, "VERSION", "2.2.0"):
+            c.job_id = lambda: request("other") or "job"
+            self.assertIsNone(c.handed_tick(now=101))
+            c.start.assert_not_called()
+            self.assertNotIn("job", selfupdate.read(c.dir))
+            c.job_id = lambda: "job"
+            def refused(*a, **k):
+                request("last")
+                selfupdate.started(c.dir, "another", "2.2.0")
+                raise util.KiwiError("closed")
+            c.start.side_effect = refused
+            with self.assertRaises(util.KiwiError):
+                c.handed_tick(now=101)
+            self.assertEqual(selfupdate.read(c.dir)["job"], "another")
+
+    def test_an_update_order_says_what_waits(self):
+        c = self.node()
+        c._agent_keys = lambda: {"lime": "key"}
+        c.audit = mock.Mock()
+        order = c.order("lime", "update")
+        c._orders_out("lime", ("kiwi-done %s 75 images: a=new repo/photo=no-space\n" % order["id"]).encode())
+        answer = c.orders()[0]
+        self.assertEqual(answer["state"], "waiting")
+        self.assertIn("repo/photo", answer["said"])
+        self.assertIn("six hours", answer["said"])
+        self.assertNotIn("no-space", answer["said"])
+        self.assertFalse(c._orders_out("lime", b""))
+
     def test_the_network_job_names_the_control_nodes_job_after_a_restart(self):
         def node():
             c = self.node()

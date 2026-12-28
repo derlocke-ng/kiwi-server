@@ -14,6 +14,17 @@ class Linked(server.Base):
     two_fleets = server.TestFederation.two_fleets
     run_cli = server.TestManage.run_cli
 
+    def test_a_linked_ca_cannot_drop_its_permitted_names(self):
+        ca = os.path.join(self.tmp, "ca")
+        _, pem = certs.ensure_ca(ca, key_type="ecdsa-p256", name_constraints=["home"])
+        held = util.read_text(pem)
+        with mock.patch.object(certs, "_permitted", return_value="excluded;DNS:elsewhere"):
+            certs.begin_rotation(ca, "ecdsa-p256", name_constraints=["home"])
+        new = certs.first_cert(util.read_text(pem))
+        self.assertEqual(certs.ca_permitted(new), [])
+        self.assertTrue(certs.signed_by(certs.chain(ca), held))
+        self.assertIsNone(linkinfo.next_ca(held, None, new, certs.chain(ca)))
+
     def test_two_link_files_cannot_give_two_networks_the_same_name_here(self):
         a, b, other = self.two_fleets()
         card = os.path.join(other, "card.yaml")

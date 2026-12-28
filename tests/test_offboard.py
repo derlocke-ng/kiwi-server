@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import control as controlmod, luks, offboard, remote, rotate, store as storemod, ui  # noqa: E402
+from kiwiserver import control as controlmod, luks, offboard, remote, rotate, store as storemod, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 ROT = {"rings": [{"name": "home"}], "ca": {"kind": "rsa4096"}, "wireguard": [{"name": "papaya"}]}
@@ -101,7 +101,7 @@ class WordsTest(unittest.TestCase):
         seen = offboard.knew("carla", [], [])
         hand = {h["key"]: h for h in offboard.by_hand(True, seen, False, [], False, False, others=["carlas-ipad"], offsite=["fig"])}
         self.assertEqual(sorted(hand), ["devices", "machine-key", "offsite:fig", "password"])
-        self.assertEqual((hand["machine-key"]["do"], hand["devices"]["do"]), ("/controllers", "/devices"))
+        self.assertEqual((hand["machine-key"]["do"], hand["devices"]["do"]), ("/controllers/lost", "/devices"))
         self.assertEqual(hand["devices"]["why"], "Is one theirs? carlas-ipad")
         # who held nothing of it: only the devices, and their number where the names are long
         less = offboard.by_hand(False, seen, False, [], False, False, others=["phone-%d" % i for i in range(9)], offsite=["fig"])
@@ -913,6 +913,58 @@ class OffboardTest(WebBase):
         o.tick()
         self.assertTrue(next(h for h in o.under_way("carla")["hand"] if h["key"] == "added:carlas-ipad")["done"])
 
+    def test_5_a_device_that_one_master_still_has_is_not_done(self):
+        """The second master was away when it was removed: Retry found no device of that name and said it was done, and its key
+        stayed on the VPN there. One she added herself was ticked off the same way."""
+        d = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(d, exist_ok=True)
+        self.c.audit("account:carla", "added the device carlas-ipad")
+        for name in ("carlas-pc", "carlas-pc@sorbet", "carlas-ipad", "carlas-ipad@sorbet"):
+            util.write_text(os.path.join(d, name + ".conf"), "[Interface]\n")
+        away, asked = [True], []
+
+        def remove(name, user="admin"):
+            asked.append(name)
+            for f in [f for f in os.listdir(d) if f[:-5].split("@")[0] == name and not (away[0] and "@" in f)]:
+                os.remove(os.path.join(d, f))
+            if away[0]:
+                raise util.NamedError("vpn-place-kept", "%s is still on sorbet: Remove again takes it off there" % name)
+        self.c.remove_device, self.c.device_cut = remove, lambda *a, **k: {}
+        self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
+        o = offboard.Offboarding(self.c)
+
+        def step():
+            return next(s for s in o.under_way("carla")["steps"] if s["key"] == "device:carlas-pc")["state"]
+        self.assertEqual((step(), asked), ("failed", ["carlas-pc"]))
+        os.remove(os.path.join(d, "carlas-ipad.conf"))      # Remove… on Devices, sorbet away
+        o.tick()
+        self.assertFalse(next(h for h in o.under_way("carla")["hand"] if h["key"] == "added:carlas-ipad")["done"])
+        away[0] = False
+        o._step("carla", "device:carlas-pc", state="waiting", error="")
+        o._access(o.under_way("carla"))
+        self.assertEqual((step(), asked, os.listdir(d)), ("ok", ["carlas-pc"] * 2, ["carlas-ipad@sorbet.conf"]))
+        os.remove(os.path.join(d, "carlas-ipad@sorbet.conf"))
+        o.tick()
+        self.assertTrue(next(h for h in o.under_way("carla")["hand"] if h["key"] == "added:carlas-ipad")["done"])
+
+    def test_the_offsite_login_and_the_other_devices_are_listed(self):
+        """Read from the network as it is: which apps a machine has, its file alone does not say."""
+        raw = yaml.safe_load(util.read_text(self.c.fleet_path))
+        name = next(iter(raw["hosts"]))
+        raw["hosts"][name]["role"] = "node"
+        node = raw["hosts"][name].setdefault("node", {})
+        node["modules"] = sorted(set(node.get("modules") or []) | {"backup-server"})
+        node["backup-server"] = {"offsite_url": "https://dav.example.org/kiwi", "offsite_user": "me"}
+        util.write_text(self.c.fleet_path, yaml.safe_dump(raw))
+        d = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(d, exist_ok=True)
+        for f in ("carlas-pc", "tablet", "tablet-join", "annas-pixel"):
+            util.write_text(os.path.join(d, f + ".conf"), "[Interface]\n")
+        hand = {h["key"]: h["why"] for h in offboard.Offboarding(self.c).view("carla")["hand"]}
+        self.assertIn("offsite:%s" % name, hand)
+        self.assertEqual(hand["devices"], "Is one theirs? tablet")
+        self.assertIn("machine-key", hand)
+
     def test_6_desktops_luks_passwords_never_without_the_service_secrets(self):
         """A desktop's LUKS password is made from the seed. Who held the network's data works a new one out while the
         seed is the old one: such a rotation would only look like one. So the service secrets go with it."""
@@ -1347,6 +1399,16 @@ class OffboardTest(WebBase):
             for _ in range(2):
                 self.assertEqual(cli.device_cut(fleet, "carlas-pc", run=run), {"papaya": True, "sorbet": False})
             away.clear()
+            # off papaya already, and still on sorbet, which was away: it stays cut there
+            ran()
+            mine = fleet.resolve_path("secrets/devices/carlas-pc.conf")
+            kept = util.read_text(mine)
+            os.remove(mine)
+            self.assertEqual(cli.device_cut(fleet, "carlas-pc", run=run), {"papaya": True, "sorbet": True})
+            self.assertEqual(ran(), ["exec km-vpn-server wg set wg0 peer %s remove" % keys["carlas-pc@sorbet"]])
+            with self.assertRaisesRegex(KiwiError, "no device called carlas"):
+                cli.device_cut(fleet, "carlas", run=run)
+            util.write_text(mine, kept, 0o600)
             self.assertEqual(cli.device_cut(fleet, "carlas-pixel", run=run), {"papaya": True, "sorbet": True})
             self.assertEqual(listed("papaya"), ["aa-1 " + keys["carlas-pc"], "aa-", "aa-2 " + keys["carlas-pixel"]])
             self.assertEqual(listed("sorbet"), ["aa-1 " + keys["carlas-pc@sorbet"], "aa-2 " + keys["carlas-pixel"]])

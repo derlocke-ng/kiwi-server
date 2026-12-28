@@ -7270,6 +7270,8 @@ def make_app(control: Control):
             say["ok"] = "%s is out of the network. %s. Erase that disk yourself." % (what, wipe.not_erased(j["kept"]))
         if j["action"] == "erase":
             say["ok"] = "Done. The lines below say what was erased and what was kept."
+            if j.get("waits"):
+                say["ok"] = "Erased, but a login is not ended yet: %s. App access under Accounts shows when it is." % ", ".join(j["waits"])
             say["failed"] = "Not erased everywhere, so the account stays. The lines below say where; erase again when it answers."
         archive = export_act(request, j)
         if j["action"] == "export":

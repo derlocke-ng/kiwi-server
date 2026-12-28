@@ -4269,7 +4269,10 @@ class EraseDialog(Adw.Dialog):
                 said = {}
             if rc == 0:
                 n, left = len(said.get("erased") or []), len(said.get("by_hand") or [])
-                self.win.toast("%s: erased in %d app%s%s" % (self.name, n, "" if n == 1 else "s", ", %d left to do by hand" % left if left else ""))
+                if said.get("waits"):       # (its next look ends it, or a person has to: App access under Accounts shows which)
+                    self.win.toast("%s: erased, but a login is not ended yet: %s" % (self.name, ", ".join(said["waits"])))
+                else:
+                    self.win.toast("%s: erased in %d app%s%s" % (self.name, n, "" if n == 1 else "s", ", %d left to do by hand" % left if left else ""))
             else:
                 why = ", ".join(said.get("failed") or []) or (err.strip().splitlines() or ["not done"])[-1].replace("error: ", "")
                 self.win.toast("Not erased everywhere: %s" % why)

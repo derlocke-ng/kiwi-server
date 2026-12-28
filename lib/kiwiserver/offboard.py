@@ -139,7 +139,7 @@ def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept
     for a in apps if all_data else ():
         out.append({"key": "app:%s" % a, "title": "Admin login: %s" % a, "why": "Change its password in the app", "do": ""})
     if all_data:            # (each machine makes its new one itself, machinekey.py: no step of its own until that ran on real machines)
-        out.append({"key": "machine-key", "title": "WireGuard keys", "why": "The machines' own. Rotate them on Controllers", "do": "/controllers"})
+        out.append({"key": "machine-key", "title": "WireGuard keys", "why": "The machines' own. Rotate them on Controllers", "do": "/controllers/lost"})
     for h in offsite if all_data else ():
         out.append({"key": "offsite:%s" % h, "title": "Offsite login: %s" % h, "why": "They held it. Change it at its provider", "do": ""})
     if kept and all_data:
@@ -254,12 +254,14 @@ class Offboarding:
                                 os.path.isfile(os.path.join(self.c.fleet_dir, "secrets", "netcup.token")), self._keys(), apps, kept,
                                 {d: day for d, day in seen["devices"].items() if d in devices and d not in theirs},
                                 {d: day for d, day in seen["desktops"].items() if d in desktops},
-                                [d for d in devices if d not in theirs and d not in seen["devices"] and d not in have], self._offsite())}
+                                [d for d in devices if d not in seen["devices"] and d not in have and d not in desktops and not d.endswith("-join")],
+                                self._offsite() if all_data else ())}
 
     def _offsite(self):
-        from . import backup, config
-        with contextlib.suppress(KiwiError, OSError, ValueError):
-            return sorted(h.name for h in backup.offsite_hosts(config.Fleet.load(self.c.fleet_path)))
+        """The backup servers with an offsite copy. With the apps worked out: a network's file alone does not say which are on."""
+        from . import backup
+        with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
+            return sorted(h.name for h in backup.offsite_hosts(self.c.with_apps()[0]))
         return []
 
     def _keys(self):
@@ -513,7 +515,7 @@ class Offboarding:
                         self.c.withdraw_invites_of(what)
                         if what in dict(self.c.controllers()):
                             self.c.remove(what, rec["by"])
-                    elif what in self.c.devices():
+                    elif what in self.c.devices() or self.c.left_on(what):      # (still on a master that was away)
                         self.c.remove_device(what, rec["by"])
                 self._step(rec["name"], s["key"], state="ok", at=int(self.c.clock()), error="")
             except (KiwiError, OSError, ValueError) as e:
@@ -574,7 +576,7 @@ class Offboarding:
                         s["error"] = self._old_words(s["pins"], s["waits"])
             devices = self.c.devices() if any(h["key"].startswith("added:") and not h["done"] for h in rec["hand"]) else []
             for h in rec["hand"]:
-                if h["key"].startswith("added:") and not h["done"] and h["key"][6:] not in devices:
+                if h["key"].startswith("added:") and not h["done"] and h["key"][6:] not in devices and not self.c.left_on(h["key"][6:]):
                     h.update(done=True, at=int(self.c.clock()), by="removed")
             if json.dumps(rec, sort_keys=True) != before:
                 self._write(rec)

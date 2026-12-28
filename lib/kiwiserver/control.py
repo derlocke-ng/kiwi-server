@@ -6349,7 +6349,8 @@ class Control:
 
     def _erase_said(self, meta):
         """What an erase did, from its last words (`accounts erase` prints them as JSON): the account's
-        name and the parts by name, erased, kept, failed and left to their admin page. {} without."""
+        name and the parts by name, erased, kept, failed, left to their admin page, and where a login is not ended yet
+        (`waits`). {} without."""
         try:
             with open(self._log_path(meta["id"])) as fh:
                 lines = fh.read()[-20000:].splitlines()
@@ -6362,7 +6363,7 @@ class Control:
                 except ValueError:
                     return {}
                 return {"name": str(said.get("erase") or ""), **{k: [str(x) for x in said.get(k) or []][:50]
-                                                                  for k in ("erased", "kept", "failed", "by_hand")}}
+                                                                  for k in ("erased", "kept", "failed", "by_hand", "waits")}}
         return {}
 
     def _export_said(self, meta):
@@ -12697,7 +12698,7 @@ class Control:
         """The masters a removed device is still on (secrets/devices/NAME@MASTER.conf without its own file): one did not answer
         when it was removed. It is no device any more, and Remove again takes it off there."""
         d = os.path.join(self.fleet_dir, "secrets", "devices")
-        if self.locked() or not HOST.match(name) or not os.path.isdir(d):
+        if self.locked() or not HOST.match(name or "") or not os.path.isdir(d) or os.path.isfile(os.path.join(d, name + ".conf")):
             return []
         return sorted(f[len(name) + 1:-5] for f in os.listdir(d) if f.startswith(name + "@") and f.endswith(".conf"))
 

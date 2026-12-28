@@ -8704,13 +8704,17 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
         raise KiwiError("nothing was erased: that cannot be undone, so it needs --yes")
 
     def tell():
+        """Where a login of theirs is left: an app that did not answer, or one that a person has to end by hand."""
         got = accounts_access(args, fleet, roles, acc)
-        return ([got["unknown"]] if got.get("unknown") else []) + ["%s on %s" % (w["title"], w["machine"]) for w in got["waiting"]]
+        if got.get("unknown"):
+            raise KiwiError(got["unknown"])
+        return list(dict.fromkeys("%s on %s" % (x["title"], x["machine"]) for x in got["waiting"] + [x for x in got["open"] if x["name"] == name]))
     done = erasemod.erase(machines, accounts, name, only=only, ssh=args.ssh, tell=tell)
-    try:
-        accounts_access(args, fleet, roles, acc, erased=name if not done["failed"] else None)
-    except KiwiError as e:
-        util.warn("the apps do not have it yet: %s" % e)
+    if not done["waits"]:       # (else the apps were asked just now, and what is left open there stays on the list)
+        try:
+            accounts_access(args, fleet, roles, acc, erased=name if not done["failed"] else None)
+        except KiwiError as e:
+            util.warn("the apps do not have it yet: %s" % e)
     print(json.dumps(done))
     if done["failed"]:
         raise KiwiError("not erased everywhere: %s" % ", ".join(done["failed"]))
@@ -15526,12 +15530,20 @@ def device_cut(fleet, name, run=None, undo=False):
 
     def one(m, of):
         try:
-            key = shlex.quote(device_public_key(fleet, name, of))
+            key = device_public_key(fleet, name, of)
+        except KiwiError:
+            return half         # (its place on this one is gone)
+        try:
+            key = shlex.quote(key)
             run(remote.reach(m), (UNCUT_SH if undo else CUT_SH).replace("@KEY@", key), timeout=30)
             return True
         except KiwiError:
             return False
-    device_public_key(fleet, name)              # (no such device: said before anybody is asked)
+    # (no such device: said before anybody is asked. One that is off a master already, and still on one that was away, is one)
+    own, d = fleet.resolve_path("secrets/devices/%s.conf" % name), fleet.resolve_path("secrets/devices")
+    half = not os.path.isfile(own) and any(f.startswith(name + "@") and f.endswith(".conf") for f in (os.listdir(d) if os.path.isdir(d) else []))
+    if not half:
+        device_public_key(fleet, name)
     masters = fleet.masters()
     asked = [(m, m) for m in masters] + [(b, m) for m in masters for b in fleet.standbys(m.name)]
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(asked))) as pool:     # (at once: one that is off takes its time)

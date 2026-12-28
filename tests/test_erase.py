@@ -473,7 +473,7 @@ class TestErase(unittest.TestCase):
     def test_the_apps_end_the_logins_before_the_note_of_the_id_goes(self):
         """The note went first, and nobody could tell Vaultwarden and Immich any more whose logins end."""
         deleted, forgotten = (os.path.join(self.tmp, n) for n in ("deleted", "forgotten"))
-        for waits in (["Vaultwarden on lychee"], KiwiError("the accounts app does not answer"), []):
+        for waits in (["Vaultwarden on lychee"], KiwiError("The accounts app does not answer"), []):
             seen, said = [], []
             for f in (deleted, forgotten):
                 if os.path.exists(f):
@@ -489,6 +489,7 @@ class TestErase(unittest.TestCase):
             got = erasemod.erase(ms, acc, "dora", only=["%s@lychee" % a for a in erasemod.IDS], run=self.run_here,
                                  reach=lambda h, o=None: h.name, say=said.append, tell=tell)
             self.assertEqual((seen, got["failed"]), ([(True, False)], []))
+            self.assertEqual(got["waits"], waits if isinstance(waits, list) else ["Accounts (Kanidm)"])
             self.assertEqual(os.path.exists(forgotten), not waits)
             self.assertEqual(any("the name dora stays noted" in x for x in said), bool(waits))
 

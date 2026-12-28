@@ -713,8 +713,8 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
     """The person erased: each part asked again, the chosen ones (`only`: their keys; None: those ticked
     by themselves) erased one after the other, then their account, when nothing failed.
     `cloud@papaya` without an id: what is theirs there. {erase, erased, kept, failed, by_hand}: the parts' keys, nothing of
-    the person. `tell()`: the apps end the logins of deleted accounts; returned are the ones that did not. The accounts' note
-    of the id goes only after it: without the note no app is told any more."""
+    the person. `tell()`: the apps end the logins of deleted accounts; returned are the ones where one is left (`waits`, "Vaultwarden
+    on papaya"). The accounts' note of the id goes only after it: without the note no app is told any more."""
     run, reach = run or remote.run, reach or remote.reach
     for k in only or ():
         if not KEY.match(k):
@@ -725,7 +725,7 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
     who = meant(machines[0]) if machines else ""
     chosen = {r["key"] for r in found["parts"] if r.get("tick")} if only is None else set(only) | {
         r["key"] for r in found["parts"] if r.get("kind") == "theirs" and not r.get("orgs") and "%s@%s" % (r["part"], r["machine"]) in only}
-    done, kept, failed, by_hand = [], [], [], []
+    done, kept, failed, by_hand, waits = [], [], [], [], []
     # nothing chosen but what other accounts left, deleted ones or not, or an app's own user of that name (whose, nobody can
     # say): whoever has the name now keeps their account
     # (a chosen row that is not there any more: its key says whether it was theirs)
@@ -792,7 +792,8 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
         try:
             waits = tell()
         except KiwiError as e:
-            waits = [str(e).splitlines()[0] if str(e) else "the accounts app"]
+            util.warn("the apps do not have it yet: %s" % e)
+            waits = [label("accounts")]
         if waits:               # (it is told once it answers, from the note; the note goes with the next erase)
             free = False
             say("the name %s stays noted: its logins are not ended yet in %s. Erase again after that" % (name, ", ".join(waits)))
@@ -804,4 +805,4 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
             say("%s on %s: the name %s stays noted: %s" % (label("accounts"), account["machine"], name, e))
     if not done and not failed and not kept and not by_hand:
         say("no app knows %s: nothing to erase" % name)
-    return {"erase": name, "erased": done, "kept": kept, "failed": failed, "by_hand": by_hand}
+    return {"erase": name, "erased": done, "kept": kept, "failed": failed, "by_hand": by_hand, "waits": waits}

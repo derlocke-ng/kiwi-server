@@ -16127,7 +16127,7 @@ class TestEraseCommand(Base):
             self.assertEqual(rc, 0, err)
             done = json.loads(out.strip().splitlines()[-1])
             self.assertEqual(done, {"erase": "dora", "erased": ["cloud:7c9e6679@lychee", "git:7c9e6679@lychee", "accounts@lychee"],
-                                    "kept": ["paperless:7c9e6679@lychee"], "failed": [], "by_hand": []})
+                                    "kept": ["paperless:7c9e6679@lychee"], "failed": [], "by_hand": [], "waits": []})
             erased = [s for _t, s in sent if "KIWI-PART" not in s]
             self.assertIn("occ user:delete 7c9e6679-7425-40de-944b-e07fc1f90ae7", erased[0])
             self.assertIn("forgejo admin user delete --id 5 --username dora --purge", erased[1])

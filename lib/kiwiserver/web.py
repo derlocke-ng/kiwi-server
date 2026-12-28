@@ -41,7 +41,8 @@ from .util import KiwiError
 COOKIE = "kiwi_session"
 COPY_MAX = 64 * 1024 * 1024         # a copy of a network is a few hundred KB; an upload larger than this is refused
 RESTORE_SEND_MAX = 180              # seconds it may take to arrive: COPY_MAX over a slow LAN (3 Mbit/s), with room
-DESKTOP_WAIT = 20                   # desktops in an office often all ask from one address
+DESKTOP_WAIT = 10                   # desktops in an office often all ask from one address (their curl gives up after 20)
+DESKTOP_QUEUE = 200                 # as many wait at once: more are told to come back
 HELLO_WAIT = 10                     # seconds a controller's hello waits for its turn before it is told to come back
 RESTORE_HELD_LONG = 5               # an upload that held the one place this long and then broke off locks its address out
 
@@ -3226,7 +3227,8 @@ def make_app(control: Control):
             independent = path in ("/scim/v2", "/scim/v2/{rest:path}") or (path == "/api/watch" and request.method == "GET")
             token = auth.startswith("Bearer ")
             if not independent and not (path in LAN_SIGNED and "x-kiwi-sign" in request.headers) and not bearer(request):
-                if token and path and path != "/recover" and not path.startswith(("/login", "/setup", "/api/setup")):
+                # (an open route answers an old token as it answers none: the login itself, controller/hello, is one)
+                if token and path and path not in LAN_OPEN and path != "/recover" and not path.startswith(("/login", "/setup", "/api/setup")):
                     return JSONResponse({"error": "who?"}, status_code=401)
                 if path not in LAN_OPEN and path not in LAN_SIGNED:
                     return JSONResponse({"error": "from this network, a controller's token only"}, status_code=403)
@@ -3245,8 +3247,11 @@ def make_app(control: Control):
             origin = (request.headers.get("origin") or "").lower()
             # Names only: behind nginx neither the scheme nor the port of this page is known here (Host $host). Another
             # port of the same name is `same-site` to the browser.
-            came = urllib.parse.urlsplit(origin).hostname if origin != "null" else None
-            here = urllib.parse.urlsplit("//" + (request.headers.get("host") or "")).hostname
+            try:
+                came = urllib.parse.urlsplit(origin).hostname if origin != "null" else None
+                here = urllib.parse.urlsplit("//" + (request.headers.get("host") or "")).hostname
+            except ValueError:              # "http://[" is no page of ours
+                return JSONResponse({"error": "from this page only"}, status_code=403)
             # Under no-referrer the browser may say "null". It can still name the page by Fetch Metadata, or
             # send the same mark as its forms. A different app can be on the very same machine at another port.
             marked = request.headers.get("x-kiwi-csrf") or ""
@@ -7348,16 +7353,21 @@ def make_app(control: Control):
         blob, sign = got
         return Response(content=blob, media_type="application/octet-stream", headers={"X-Kiwi-Sign": sign})
 
-    desktop_checks, desktop_turn = {}, asyncio.Condition()
+    desktop_checks, desktop_turn, desktop_waits = {}, asyncio.Condition(), [0]
 
     async def desktop_check(request: Request):
         # Wait on the loop, without a page thread. A free place at one site can go to it while another still waits.
         who = address(request)
+        if desktop_waits[0] >= DESKTOP_QUEUE:
+            raise HTTPException(429, "too many at once: try again", headers={"Retry-After": "2"})
         async with desktop_turn:
+            desktop_waits[0] += 1
             try:
                 await asyncio.wait_for(desktop_turn.wait_for(lambda: desktop_checks.get(who, 0) < 4 and sum(desktop_checks.values()) < 12), DESKTOP_WAIT)
             except asyncio.TimeoutError:
                 raise HTTPException(429, "too many at once: try again", headers={"Retry-After": "2"})
+            finally:
+                desktop_waits[0] -= 1
             desktop_checks[who] = desktop_checks.get(who, 0) + 1
         try:
             yield
@@ -10831,8 +10841,10 @@ def make_app(control: Control):
             if what == "password":
                 if new != again:
                     raise KiwiError("the two new passwords are not the same")
-                token = control.change_password(old, new, u)
-                if u != "admin":
+                # (a controller may be called admin: its token gets no login of the page)
+                page = u == "admin" and not any(c for _w, c in asking(request))
+                token = control.change_password(old, new, u, page=page)
+                if not page:
                     return controllers_page(request, changed=True)
                 # the logins made with the old password ended, this one too: a new one for who changed it, and the
                 # page anew (its forms carry the login's mark)

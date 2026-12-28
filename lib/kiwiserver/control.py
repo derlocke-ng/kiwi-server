@@ -2023,10 +2023,10 @@ class Control:
         except (KiwiError, OSError, ValueError) as e:
             util.warn("the key for fetching the network backup was not made: %s" % e)
 
-    def change_password(self, old, new, user="admin"):
+    def change_password(self, old, new, user="admin", page=False):
         """A new network password. The old one's key leaves the store: it opens nothing
         any more, not even an older copy of the disk's files made after this. The logins made with the old one
-        end, all of them: who changed it gets a new one (again_token)."""
+        end, all of them: who changed it on the `page` gets a new one (again_token)."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         identity = self._password_key(old)
@@ -2043,7 +2043,7 @@ class Control:
             self._for_the_keys_now()
             self._change_ends()
             self._end_logins("admin")             # whoever is logged in with the old one: no longer
-            token = self.again_token() if user == "admin" else None
+            token = self.again_token() if page else None
         self.audit(user, "changed the control password")
         self.cred_reset().proved(user)
         self.arm_auto()                     # the ring held the old password's key
@@ -3771,17 +3771,21 @@ class Control:
     def _changing_controllers(self):
         """A join or an Allow comes before the change or after the withdrawal. Take the join lock first, as join does.
         The first person can change every controller's role. At a shared one it is Admin here that counts, not the
-        account named by the request making this change."""
+        account named by the request making this change. Only one that was an admin and is none now loses its invites: a
+        shared one without Admin here has no role of its own, before or after, and an invite there is its person's."""
+        def admin(n, shared):
+            return n in shared or self.role_of(n, controller=True, kept=True) == "admin"
         with self.lock.turn(self._join_lock):
             makers = {j["by"] for j in (*self._joins.values(), *self._waiting.values())}
-            before = {n: k for n, k in self.controllers() if n in makers} if makers else {}
+            shared = self.admin_here() if makers else ()
+            before = {n: (k, admin(n, shared)) for n, k in self.controllers() if n in makers} if makers else {}
             try:
                 yield
             finally:
                 if before:
                     now, shared = dict(self.controllers()), self.admin_here()
-                    for n, key in before.items():
-                        if now.get(n) != key or (n not in shared and self.role_of(n, controller=True, kept=True) != "admin"):
+                    for n, (key, was) in before.items():
+                        if now.get(n) != key or (was and not admin(n, shared)):
                             self._withdraw_invites_of(n, "")
 
     def barred(self):

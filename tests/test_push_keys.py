@@ -152,6 +152,14 @@ class PushKeysTest(WebBase):
         self.assertFalse(self.c.roles_on())
         self.assertEqual(self.c.controller_persons()["lime"], "anna")
 
+    def test_an_open_store_without_its_key_takes_no_push(self):
+        self.c.set_roles(True)
+        before = self.c.revision()
+        with mock.patch.object(self.c, "_key", return_value=None):
+            status, out = self.push(lambda t: t)
+        self.assertEqual((status, self.c.CANNOT_OPEN in out["error"], self.c.revision()), (400, True, before), out)
+        self.assertEqual(self.push(lambda t: t)[0], 200)
+
     def test_bad_store_or_link_is_not_taken(self):
         rev, files = self.c.export()
         with tempfile.TemporaryDirectory(dir=self.c.store.runtime()) as tree:

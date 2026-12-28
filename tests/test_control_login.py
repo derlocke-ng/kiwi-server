@@ -128,8 +128,16 @@ class LoginTest(WebBase):
         from test_may import filled
         from kiwiserver import may
         headers = {"Authorization": "Bearer invalid", "X-Real-IP": "192.168.2.42"}
+        open_ones = ("/api/controller/hello", "/api/ca", "/healthz", "/api/charge", "/api/client/ca", "/api/client/join/{code}",
+                     "/api/desktops/enrol/{code}", "/api/client/code/{code_id}")
         for method, route in may.ROUTES:
             if route.startswith("/scim/"):         # this header is the directory's, even when it is wrong
+                continue
+            if route in open_ones:                 # an old token changes nothing there: the login itself is one of them
+                with self.subTest(method=method, route=route):
+                    asked = [self.send(filled(route), method=method, **h)[0] for h in (headers, {"X-Real-IP": "192.168.2.42"})]
+                    self.assertEqual(asked[0], asked[1])
+                    self.assertNotEqual(asked[0], 401)
                 continue
             with self.subTest(method=method, route=route):
                 status, out, _ = self.send(filled(route), method=method, **headers)
@@ -137,6 +145,18 @@ class LoginTest(WebBase):
                     self.assertEqual(status, 403)
                 else:
                     self.assertEqual((status, out), (401, {"error": "who?"}))
+
+    def test_a_controller_called_admin_gets_no_login_of_the_page(self):
+        self.c.store.add("admin", store.keygen(self.c.store.pq())[1])
+        form = {"old": self.PW, "new": "another long password", "again": "another long password"}
+        status, _, headers = self.send("/controllers/password", form=form, who="admin")
+        self.assertNotIn("Set-Cookie", headers)
+        self.assertLess(status, 400)
+        self.assertTrue(self.c.login("another long password"))
+
+    def test_an_origin_nobody_can_read(self):
+        for origin in ("http://[", "http://[::1", "https://a]b"):
+            self.assertEqual(self.send("/api/jobs/1/stop", {}, cookie=self.cookie, Origin=origin)[0], 403, origin)
 
     def test_only_the_phone_counts_on_the_lan(self):
         self.c.play_client = lambda: {"client": "game"}
@@ -541,7 +561,7 @@ class LoginTest(WebBase):
             return take(*a, **kw)
         def change(password):
             try:
-                return self.c.change_password(self.PW, password)
+                return self.c.change_password(self.PW, password, page=True)
             except util.KiwiError as e:
                 self.assertIn("current password", str(e))
                 return None
@@ -812,6 +832,29 @@ class LoginTest(WebBase):
                 let_go.set()
             self.assertEqual([f.result(5) for f in calls + waiting], [200] * 14)
         self.assertEqual(self.send("/api/client/profile")[0], 403)
+
+    def test_too_many_desktops_that_wait(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from kiwiserver import web
+        self.assertLess(web.DESKTOP_WAIT, 15)       # their curl gives up after 20 seconds and would try every other address
+        busy, go = threading.Barrier(5), threading.Event()
+        def first(*a):
+            if not go.is_set():
+                busy.wait(6)
+                go.wait(6)
+            return ""
+        with mock.patch.object(self.c, "client_report", first), mock.patch.object(web, "DESKTOP_QUEUE", 1), ThreadPoolExecutor(5) as pool:
+            four = [pool.submit(self.send, "/api/client/report", {}) for _ in range(4)]
+            busy.wait(6)
+            fifth = pool.submit(self.send, "/api/client/report", {})
+            time.sleep(0.5)
+            at = time.monotonic()
+            status, _, headers = self.send("/api/client/report", {})
+            self.assertEqual((status, headers["Retry-After"]), (429, "2"))
+            self.assertLess(time.monotonic() - at, 3)
+            go.set()
+            self.assertEqual([x.result(5)[0] for x in four + [fifth]], [200] * 5)
+        self.assertEqual(self.send("/api/client/report", {})[0], 403)       # its turn at once (and no signature): nobody waits
 
     def test_office_desktops_wait_their_turn(self):
         from concurrent.futures import ThreadPoolExecutor

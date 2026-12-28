@@ -1153,7 +1153,7 @@ def _received(got, whole=True):
         listed = got["secrets.recipients"].decode()
     except UnicodeError:
         raise KiwiError("Cannot read the list of controller keys in secrets.recipients")
-    storemod.Store.ways_checked(listed)
+    storemod.Store.ways_checked(listed, one_name=False)
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", storemod.list_id(listed)):
         raise KiwiError("Check the secret store's name in secrets.recipients")
     return listed

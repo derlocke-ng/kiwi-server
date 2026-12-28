@@ -2371,7 +2371,7 @@ class Control:
             self.store.recover_move()
             # No answer must never count as a cancellation. Read the list just once, including its kind.
             try:
-                listed = {k for _n, k in self.store.ways_checked(util.read_text(self.store.recipients))}
+                listed = {k for _n, k in self.store.ways_checked(util.read_text(self.store.recipients), one_name=False)}
             except (OSError, UnicodeError):
                 raise KiwiError("Cannot read the list of controller keys. Try again")
             if not self.store.exists():

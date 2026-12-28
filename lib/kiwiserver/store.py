@@ -816,14 +816,15 @@ class Store:
     ways_in = staticmethod(list_ways)
 
     @classmethod
-    def ways_checked(cls, text):
+    def ways_checked(cls, text, one_name=True):
         """ways_in of a list from elsewhere, as a store writes it: KiwiError when a line is something else (age would take
-        an SSH key there as well, which no list here shows), or a name or a key stands there twice."""
+        an SSH key there as well, which no list here shows), or a name or a key stands there twice. Not `one_name`: a sync,
+        where two controllers can each have let somebody in under the same name (merge.merge_ways keeps both)."""
         ways = cls.ways_in(text)
         lines = [x for x in text.splitlines() if x.strip() and not x.startswith("#")]
         if not ways or lines != [k for _n, k in ways] or not all(is_public(k) for _n, k in ways):
             raise KiwiError("the list of who opens the secret store (secrets.recipients) is not one a secret store writes")
-        for what, had in (("name", [n for n, _k in ways]), ("key", [k for _n, k in ways])):
+        for what, had in (("name", [n for n, _k in ways if one_name]), ("key", [k for _n, k in ways])):
             if len(set(had)) != len(had):
                 raise KiwiError("the list of who opens the secret store (secrets.recipients) has a %s twice" % what)
         return ways

@@ -1489,7 +1489,7 @@ def load(args, need_roles=True):
     ssh_configure(fleet)
     if st.exists() and st.is_open() and not getattr(args, "porcelain", False):
         store.touch(st, args.fleet)     # in use: it locks itself the idle time from now (the app's looks do not count)
-        store.keep_open(st, args.fleet)     # and stays open while this command runs (a long pull outlived 30m)
+        store.keep_open(st, args.fleet)     # and stays open while this command runs (a long pull outlives the idle time)
     roles = rolesmod.discover() if need_roles else None
     ms = modset(fleet) if need_roles else None
     if ms is not None:
@@ -16369,7 +16369,7 @@ def build_parser():
                    help="init: classic keys (X25519) only, for controllers with an older age")
     s.add_argument("--hybrid", action="store_true", help="rekey: to hybrid keys (the only kind it rekeys to)")
     s.add_argument("host", nargs="?", metavar="machine"); s.add_argument("setting", nargs="?", help="e.g. dns.pihole_password, or pihole_password")
-    s.add_argument("--for", default=None, metavar="TIME", help="open: close again after this long unused (default: autolock's idle, 30m; 0: stay open)")
+    s.add_argument("--for", default=None, metavar="TIME", help="open: close again after this long unused (default: autolock's idle, 5m; 0: stay open)")
     s.add_argument("--idle", metavar="TIME", help="autolock: close after this long unused, e.g. 15m, 1h; 0: never")
     s.add_argument("--screen", metavar="on|off", help="autolock: close with the screen lock")
     s.add_argument("--password-stdin", action="store_true", help="open, password: the password(s) on stdin, one per line")

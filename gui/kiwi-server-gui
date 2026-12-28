@@ -4285,13 +4285,13 @@ class EraseDialog(Adw.Dialog):
 class LockDialog(Adw.Dialog):
     """When this computer locks the network's secrets by itself, and whether its key wants a
     password too (`kiwi-server secrets autolock`, `secrets password`; docs/security.md)."""
-    IDLE = [("15m", "15 minutes"), ("30m", "30 minutes"), ("1h", "1 hour"), ("8h", "8 hours"), ("0", "Never")]
+    IDLE = [("5m", "5 minutes"), ("15m", "15 minutes"), ("30m", "30 minutes"), ("1h", "1 hour"), ("8h", "8 hours"), ("0", "Never")]
 
     def __init__(self, win):
         super().__init__(title="Secret store", content_width=520, content_height=680)
         self.win = win
         st = dict(win.store or {})
-        auto = st.get("autolock") or {"idle": "30m", "screen": True}
+        auto = st.get("autolock") or {"idle": "5m", "screen": True}
         page = Adw.PreferencesPage()
         tb = Adw.ToolbarView(content=page)
         tb.add_top_bar(Adw.HeaderBar())
@@ -4301,7 +4301,7 @@ class LockDialog(Adw.Dialog):
                                              "This controller's choice, for every network on it.")
         self.idle = Adw.ComboRow(title="Close after", model=Gtk.StringList.new([t for _v, t in self.IDLE]))
         values = [v for v, _t in self.IDLE]
-        self.idle.set_selected(values.index(str(auto.get("idle"))) if str(auto.get("idle")) in values else 1)
+        self.idle.set_selected(values.index(str(auto.get("idle"))) if str(auto.get("idle")) in values else 0)
         self.idle.connect("notify::selected", lambda *_: self.set_auto(["--idle", values[self.idle.get_selected()]]))
         g.add(self.idle)
         self.screen = Adw.SwitchRow(title="On screen lock", active=bool(auto.get("screen", True)))

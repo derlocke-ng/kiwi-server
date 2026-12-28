@@ -2327,7 +2327,7 @@ class Store:
 
 # ---- locking by itself (docs/security.md): after a while unused, and with the screen -------
 
-AUTOLOCK_DEFAULT = {"idle": "30m", "screen": True}
+AUTOLOCK_DEFAULT = {"idle": "5m", "screen": True}         # (5 minutes, as Kiwi on the phone: the owner, 28 Dec 2026; it was 30)
 
 
 def _autolock_file():
@@ -2366,10 +2366,10 @@ def touch(store, fleet_path):
 _KEEPER = []
 
 
-def keep_open(store, fleet_path, every=300):
+def keep_open(store, fleet_path, every=100):
     """While this process runs, the idle timer starts anew every few minutes: a command that
     runs longer than the idle time (an apply pulling a big image) is not left without its
-    secrets halfway. Once per process; the thread ends with it."""
+    secrets halfway. Once per process; the thread ends with it. `every`: well below the shortest idle time offered, 5 minutes."""
     if _KEEPER:
         return
     import threading

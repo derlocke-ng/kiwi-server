@@ -631,6 +631,13 @@ class TestKeysAndSnapshots(unittest.TestCase):
             write(store._autolock_file(), '{"other": false, "idle": "5m"}')
             self.assertEqual(store.autolock(), {"idle": "5m", "screen": True})
 
+    def test_a_command_that_runs_starts_the_timer_anew_well_before_it_ends(self):
+        """At 300 s it raced with an idle time of 5 minutes, and an apply lost its secrets halfway."""
+        import inspect
+        every = inspect.signature(store.keep_open).parameters["every"].default
+        self.assertEqual(store.AUTOLOCK_DEFAULT["idle"], "5m")
+        self.assertLessEqual(2 * every + 60, 300)           # (one round missed, and systemd's timers are up to a minute off)
+
     def test_keep_open_starts_only_one_timer_thread(self):
         with mock.patch.object(store, "_KEEPER", []), mock.patch.object(threading, "Thread") as thread:
             store.keep_open(None, "fleet.yaml")

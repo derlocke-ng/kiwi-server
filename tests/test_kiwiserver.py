@@ -14353,7 +14353,7 @@ class TestAutolock(StoreBase):
         self.assertEqual(list(store.screen_locked_lines(lines)), [True, True])   # GNOME's and KDE's, on only
 
     def test_this_computers_choice_and_its_defaults(self):
-        self.assertEqual(store.autolock(), {"idle": "30m", "screen": True})
+        self.assertEqual(store.autolock(), {"idle": "5m", "screen": True})
         rc, out, err = self.run_cli("secrets", "autolock", "-", "--idle", "15m")
         self.assertEqual(rc, 0, err)
         self.assertIn("after 15m unused, and with the screen", out)
@@ -14407,7 +14407,7 @@ class TestAutolock(StoreBase):
         store.Store.password_given = None
         self.assertEqual(store.keyring_key(sid), plain)                          # asked once per unlock: kept while open
         said = json.loads(self.run_cli("secrets", "status", self.f.path, "--porcelain")[1])
-        self.assertEqual((said["password"], said["autolock"]["idle"]), (True, "30m"))       # what the app's Locking shows
+        self.assertEqual((said["password"], said["autolock"]["idle"]), (True, "5m"))        # what the app's Locking shows
         rc, out, err = self.run_in("long enough 1\n", "secrets", "password", self.f.path, "--password-stdin", "--off")
         self.assertEqual(rc, 0, err)
         self.assertEqual(store.keyring_get(sid), plain)
@@ -14421,7 +14421,7 @@ class TestAutolock(StoreBase):
         with mock.patch.object(store, "schedule_lock", lambda st, fleet, after: moved.append(after) or True):
             self.run_cli("list", self.f.path)
             self.run_cli("list", self.f.path, "--porcelain")
-        self.assertEqual(moved, ["30m"])                                          # once: the person's, not the poll
+        self.assertEqual(moved, ["5m"])                                          # once: the person's, not the poll
 
 
 @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")

@@ -4567,7 +4567,7 @@ def make_app(control: Control):
 
     async def fetched(run, *args):
         if fetching[0] >= FETCHES:
-            raise util.NamedError("busy", "%d network backups are asked for at this moment. Try again in a minute" % FETCHES)
+            raise util.NamedError("setup-busy", "%d network backups are asked for at this moment. Try again in a minute" % FETCHES)
         fetching[0] += 1
         try:
             return await run_in_threadpool(run, *args)

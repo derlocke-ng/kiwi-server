@@ -212,9 +212,9 @@ class TestFirstRunApi(StoreBase):
             try:
                 self.assertTrue(all(inside.acquire(timeout=20) for _ in threads))
                 st, out, _h = self.call("POST", "/api/setup/fetch", body)
-                self.assertEqual((st, out["reason"]), (400, "busy"), out)
+                self.assertEqual((st, out["reason"]), (400, "setup-busy"), out)
                 st, out, _h = self.call("POST", "/api/setup/offsite", dict(body, url="https://dav.example.org/kiwi", user="me", again=PW))
-                self.assertEqual((st, out["reason"]), (400, "busy"), out)
+                self.assertEqual((st, out["reason"]), (400, "setup-busy"), out)
             finally:
                 go.set()
                 for t in threads:

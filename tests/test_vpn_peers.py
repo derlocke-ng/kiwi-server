@@ -555,7 +555,7 @@ exec /bin/mv "$@"
                     def removed(*args, **kw):
                         for ext in (".pub", ".conf"):
                             os.remove(path[:-4] + ext)
-                        return SimpleNamespace(returncode=0)
+                        return SimpleNamespace(returncode=0, stdout="", stderr="")
                     with mock.patch.object(subprocess, "run", removed):
                         control.Control.remove_device(page, "phone")
                 elif command[0] == "device":

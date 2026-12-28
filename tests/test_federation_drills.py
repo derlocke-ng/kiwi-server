@@ -117,6 +117,74 @@ class Drills(server.Base):
         self.assertEqual(util.read_text(self.path), self.original)
         self.assertEqual(self.applied[-2:], [("gate", self.original), ("papaya", self.original)])
 
+    def test_styles_do_not_apply_an_untouched_node_during_restore(self):
+        run = self.kiwi
+
+        def fail_first(*args, **kw):
+            result = run(*args, **kw)
+            if args[0] == "apply" and len(self.applied) == 1:
+                return 1, ["master failed"]
+            return result
+        self.kiwi = fail_first
+        self.assertIn("master failed", self.styles())
+        self.assertEqual([name for name, _ in self.applied], ["gate", "gate"])
+        self.assertEqual(self.applied[-1][1], self.original)
+
+    def test_styles_restore_the_node_after_the_master_fails_to_come_back(self):
+        self.failure = True
+        run = self.kiwi
+
+        def fail_restore(*args, **kw):
+            result = run(*args, **kw)
+            if args[0] == "apply" and self.applied[-1] == ("gate", self.original):
+                return 1, ["master still away"]
+            return result
+        self.kiwi = fail_restore
+        said = self.styles()
+        self.assertEqual(self.applied[-2:], [("gate", self.original), ("papaya", self.original)])
+        self.assertIn("master still away", said)
+        self.assertIn("apply failed", said)
+        self.assertIn(self.original, [util.read_text(os.path.join(self.tmp, f)) for f in os.listdir(self.tmp) if f.startswith(".federation-")])
+
+    def test_styles_try_the_next_machine_even_when_restore_raises(self):
+        run = self.kiwi
+
+        def broken(*args, **kw):
+            result = run(*args, **kw)
+            if args[0] == "apply" and self.applied[-1] == ("gate", self.original):
+                raise subprocess.CalledProcessError(1, args)
+            return result
+        self.kiwi = broken
+        self.assertIn("gate", self.styles())
+        self.assertEqual(self.applied[-1], ("papaya", self.original))
+
+    def test_a_machine_must_be_named_in_the_list(self):
+        server.write(os.path.join(self.other, "drills.yaml"), "allowed: gateway\n")
+        self.assertIn("gate", str(self.styles()))
+        self.assertEqual(self.commands, [])
+
+    def test_both_masters_standbys_need_permission_before_enrolment(self):
+        for path, standby in ((self.a, "east"), (self.b, "west")):
+            data = yaml.safe_load(util.read_text(path))
+            data["hosts"]["gate"]["standby"] = {standby: {}}
+            server.write(path, yaml.safe_dump(data))
+            self.assertIn(standby, str(self.styles()))
+            self.assertEqual(self.commands, [])
+            server.write(os.path.join(os.path.dirname(path), "drills.yaml"), "allowed: [gate, papaya, %s]\n" % standby)
+
+    def test_a_failed_container_start_does_not_remove_any_container(self):
+        run = self.external
+
+        def busy(args, **kw):
+            if args[:2] == ["podman", "run"]:
+                raise subprocess.CalledProcessError(1, args)
+            return run(args, **kw)
+        self.external = busy
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.styles()
+        self.assertEqual((self.containers, self.applied), ([], []))
+        self.assertEqual(util.read_text(self.path), self.original)
+
     def test_styles_keep_the_nginx_check_before_apply(self):
         run = self.external
 

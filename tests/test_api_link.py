@@ -235,6 +235,34 @@ class TestLinkApi(StoreBase):
         self.assertIn("needs exactly one master", out["error"])
 
     # ---- their link file ---------------------------------------------------------------------------------------
+    def test_a_taken_name_tells_the_controller_which_network_has_it(self):
+        self.network()
+        path, domain = "/api/federation/accept", self.fleet_file()["defaults"]["domain"]
+        self.assertEqual(self.call("POST", path, {"card": their_card("My_Net", domain=domain)})[0], 200)
+        third = their_card("my-net", domain=domain, mesh="10.78.0.0/16", endpoint="192.0.2.4", public_key=key(9))
+        st, out, _h = self.call("POST", path, {"card": third, "again": True})
+        self.assertEqual(st, 400, out)
+        self.assertIn("My_Net", out["wrong"]["card"])
+        self.assertIn("my-net." + domain, out["error"])
+        self.assertIn("different name", out["error"])
+        self.assertNotIn(self.dir, out["error"])
+        self.assertEqual(list(self.c.federation()), ["My_Net"])
+
+    def test_an_empty_list_cannot_turn_off_a_groups_exit(self):
+        self.network()
+        path = "/api/federation"
+        self.assertEqual(self.call("POST", path + "/accept", {"card": their_card()})[0], 200)
+        self.assertEqual(self.call("POST", path, {"kiwi2": {"exit": ["family"]}})[0], 200)
+        before = self.audit(20)
+        st, out, _h = self.call("POST", path, {"kiwi2": {"exit": [], "share": ["mango"]}})
+        self.assertEqual(st, 400, out)
+        self.assertIn("group", out["error"])
+        self.assertEqual(self.audit(20), before)
+        row = self.call("GET", path)[1]["kiwi2"]
+        self.assertEqual((row["exit"], row["share"]), (["family"], []))
+        self.assertEqual(self.call("POST", path, {"kiwi2": {"exit": False}})[0], 200)
+        self.assertIs(self.call("GET", path)[1]["kiwi2"]["exit"], False)
+
     def test_their_link_file_is_taken_as_the_page_takes_it(self):
         self.network()
         st, out, headers = self.call("POST", "/api/federation/accept", {"card": their_card()})

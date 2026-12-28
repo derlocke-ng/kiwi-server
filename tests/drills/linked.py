@@ -17,7 +17,7 @@ def allowed(fleet, hosts):
             sys.exit("drill: no machine %s in %s" % (name, fleet.path))
         # apply and enrolment also update a master's standbys
         for n in [name] + [s.name for s in fleet.standbys(name)]:
-            if n not in (names or []):
+            if not isinstance(names, list) or n not in names:
                 sys.exit("drill: %s is not in %s" % (n, path))
 
 

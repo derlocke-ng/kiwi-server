@@ -104,6 +104,7 @@ def apply(hosts):
                                env=dict(os.environ, KIWI_SERVER=os.path.join(here, "..", "..", "bin", "kiwi-server")))
             if r.returncode or "0 of" not in r.stdout:
                 raise SystemExit("drill: nginx-check refused %s: %s" % (h, r.stdout.strip().splitlines()[-2:]))
+        applied.add(h)          # an apply that fails can have changed its machine, a refused nginx check cannot
         rc, out = kiwi("apply", args.a, h, timeout=1200)
         if rc != 0:
             raise SystemExit("drill: apply %s: %s" % (h, " ".join(out[-3:])))
@@ -168,7 +169,6 @@ try:
         write_style(share, frm)
         # the master always; a node when what is shared of it changes (its nginx rules)
         nodes = {e.split(":")[0].split(".")[-1] for e in share}
-        applied |= {master_a} | nodes | nodes_now       # even an apply that failed can have changed its machine
         apply([master_a] + sorted((nodes | nodes_now) - {master_a}))
         nodes_now = nodes
         time.sleep(20)          # the link and the client's handshake after the master's restart
@@ -192,7 +192,6 @@ finally:
         unchanged()
         if current != original:
             util.write_bytes(fed_path, original, mode)
-        os.unlink(backup)
         if applied:
             restore = [master_a] + sorted(applied - {master_a})
             say("federation.yaml as before; applying %s again" % ", ".join(restore))
@@ -200,10 +199,13 @@ finally:
             for h in restore:         # one machine away must not leave the others with the drill's settings
                 try:
                     apply([h])
-                except (SystemExit, OSError, subprocess.TimeoutExpired) as e:
-                    failed.append(str(e))
+                except (SystemExit, Exception) as e:
+                    failed.append("Could not put %s back. %s" % (h, e))
             if failed:
+                if sys.exc_info()[1] is not None:
+                    failed.insert(0, str(sys.exc_info()[1]))
                 sys.exit("\n".join(failed))
+        os.unlink(backup)
 bad = [r for r in results if not r[1]]
 say("%d of %d checks passed" % (len(results) - len(bad), len(results)))
 sys.exit(1 if bad or not results else 0)

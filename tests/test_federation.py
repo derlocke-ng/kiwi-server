@@ -14,6 +14,117 @@ class Linked(server.Base):
     two_fleets = server.TestFederation.two_fleets
     run_cli = server.TestManage.run_cli
 
+    def test_two_link_files_cannot_give_two_networks_the_same_name_here(self):
+        a, b, other = self.two_fleets()
+        card = os.path.join(other, "card.yaml")
+        first = {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "domain": "kiwi", "mesh": "10.11.0.0/16"}
+        server.write(card, federation.card_text("My_Net", first))
+        self.assertEqual(self.run_cli("link", a, "--accept", card)[0], 0)
+        federation.set_share(self.tmp, "My_Net", ["gate"])
+        path = os.path.join(self.tmp, federation.FILE)
+        before = util.read_text(path)
+        second = dict(first, endpoint="elsewhere.example.org", public_key="B" * 43 + "=", mesh="10.12.0.0/16")
+        for name in ("my-net", "MY.NET", "My_Net"):
+            with self.subTest(name=name):
+                server.write(card, federation.card_text(name, second))
+                rc, _out, err = self.run_cli("link", a, "--accept", card)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("My_Net", err)
+                self.assertIn("different name", err)
+                self.assertEqual(util.read_text(path), before)
+        # Taking the first link file again is still possible.
+        server.write(card, federation.card_text("My_Net", first))
+        self.assertEqual(self.run_cli("link", a, "--accept", card)[0], 0)
+        self.assertEqual(federation.partners(self.tmp)["My_Net"]["share"], ["gate"])
+
+    def test_a_name_taken_on_the_second_side_leaves_both_files_alone(self):
+        a, b, other = self.two_fleets()
+        data = yaml.safe_load(util.read_text(b))
+        data["defaults"]["domain"] = "kiwi"
+        server.write(b, yaml.safe_dump(data))
+        alias = federation.alias_label(os.path.basename(self.tmp)) + ".kiwi"
+        federation.write(other, "first", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "mesh": "10.11.0.0/16",
+                                          "domain": "kiwi", "seen_as": {"domain": alias}})
+        path = os.path.join(other, federation.FILE)
+        before = util.read_text(path)
+        rc, _out, err = self.run_cli("link", a, b)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("first", err)
+        self.assertIn(alias, err)
+        self.assertEqual(util.read_text(path), before)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, federation.FILE)))
+
+    def test_a_name_in_the_settings_can_belong_to_only_one_link(self):
+        first = {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "domain": "kiwi", "mesh": "10.11.0.0/16",
+                 "seen_as": {"domain": "my-net.kiwi"}}
+        second = dict(first, endpoint="elsewhere.example.org", public_key="B" * 43 + "=", mesh="10.12.0.0/16",
+                      seen_as={"domain": "MY-NET.kiwi"})
+        path = os.path.join(self.tmp, federation.FILE)
+        server.write(path, federation.dump({"My_Net": first, "my-net": second}))
+        with self.assertRaisesRegex(util.KiwiError, "My_Net.*my-net.kiwi"):
+            federation.partners(self.tmp)
+
+    def test_a_new_link_cannot_take_another_networks_own_domain(self):
+        a, b, other = self.two_fleets()
+        self.assertEqual(self.run_cli("link", a, b)[0], 0)
+        path = os.path.join(self.tmp, federation.FILE)
+        before = util.read_text(path)
+        card = os.path.join(other, "card.yaml")
+        server.write(card, federation.card_text("third", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=",
+                                                         "domain": "Internal", "mesh": "10.11.0.0/16"}))
+        rc, _out, err = self.run_cli("link", a, "--accept", card)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("other", err)
+        self.assertIn("different domain", err)
+        self.assertEqual(util.read_text(path), before)
+
+    def test_a_split_tunnel_uses_the_linked_names_and_addresses_as_seen_here(self):
+        from kiwiserver import wgplain
+        f = server.TestManage.manage_fleet(self, **{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
+        federation.write(self.tmp, "My_Net", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "domain": "kiwi",
+                                              "mesh": "10.8.0.0/16", "seen_as": {"mesh": "10.209.0.0/16", "domain": "my-net.kiwi"}})
+        with mock.patch.object(wgplain, "push_all"):
+            rc, out, err = self.run_cli("enroll", f.path, "phone", "--split")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("~kiwi,~my-net.kiwi", out)
+        self.assertIn("AllowedIPs = 10.8.0.0/16, 10.209.0.0/16\n", util.read_text(os.path.join(self.tmp, "secrets", "devices", "phone.conf")))
+
+    def test_empty_exit_groups_do_not_send_everyone_through_the_link(self):
+        a, b, other = self.two_fleets()
+        self.assertEqual(self.run_cli("link", a, b, "--exit", "family")[0], 0)
+        paths = [os.path.join(d, federation.FILE) for d in (self.tmp, other)]
+        before = [util.read_text(p) for p in paths]
+        for empty in ("", " ", ", ,"):
+            with self.subTest(empty=empty):
+                rc, _out, err = self.run_cli("link", a, b, "--exit", empty)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("group", err)
+                self.assertEqual([util.read_text(p) for p in paths], before)
+
+    def test_empty_exit_groups_in_the_settings_are_refused(self):
+        entry = {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "mesh": "10.11.0.0/16"}
+        path = os.path.join(self.tmp, federation.FILE)
+        server.write(path, federation.dump({"other": dict(entry, exit=[])}))
+        with self.assertRaisesRegex(util.KiwiError, "group"):
+            federation.partners(self.tmp)
+
+    def test_writing_empty_exit_groups_leaves_the_settings_alone(self):
+        entry = {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "mesh": "10.11.0.0/16"}
+        federation.write(self.tmp, "other", dict(entry, exit=["family"]))
+        with self.assertRaisesRegex(util.KiwiError, "group"):
+            federation.set_flag(self.tmp, "other", "exit", [])
+        self.assertEqual(federation.partners(self.tmp)["other"]["exit"], ["family"])
+        with self.assertRaisesRegex(util.KiwiError, "group"):
+            federation.proposed(self.tmp, "other", entry, flags={"exit": []})
+
+    def test_both_networks_can_be_folders(self):
+        a, b, other = self.two_fleets()
+        for command in ("link", "federate"):
+            rc, _out, err = self.run_cli(command, self.tmp, other, "--exit", "family")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(federation.partners(self.tmp)["other"]["exit"], ["family"])
+            self.assertTrue(federation.partners(other)[os.path.basename(self.tmp)]["internet"])
+
     def test_a_new_link_file_keeps_our_address_and_ca_history(self):
         a, b, other = self.two_fleets()
         self.assertEqual(self.run_cli("link", a, b)[0], 0)
@@ -68,6 +179,40 @@ class Linked(server.Base):
         self.assertNotEqual(rc, 0)
         self.assertIn("cannot leave through each other", err)
         self.assertEqual([util.read_text(p) for p in paths], before)
+
+    def test_a_failed_second_write_puts_back_the_first_file(self):
+        a, b, other = self.two_fleets()
+        self.assertEqual(self.run_cli("link", a, b)[0], 0)
+        paths = [os.path.join(d, federation.FILE) for d in (self.tmp, other)]
+        server.write(paths[0], "# my settings\n" + util.read_text(paths[0]))
+        before = [util.read_bytes(p) for p in paths]
+        write = util.write_text
+
+        def full(path, *args, **kw):
+            if path == paths[1]:
+                raise OSError("disk full")
+            return write(path, *args, **kw)
+        with mock.patch.object(util, "write_text", full):
+            rc, _out, err = self.run_cli("link", a, b, "--exit")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("disk full", err)
+        self.assertEqual([util.read_bytes(p) for p in paths], before)
+
+    def test_a_failed_second_write_leaves_a_later_edit_alone(self):
+        a, b, other = self.two_fleets()
+        first = os.path.join(self.tmp, federation.FILE)
+        write = util.write_text
+
+        def full(path, *args, **kw):
+            if path == os.path.join(other, federation.FILE):
+                server.write(first, "# edited meanwhile\n")
+                raise OSError("disk full")
+            return write(path, *args, **kw)
+        with mock.patch.object(util, "write_text", full):
+            rc, _out, err = self.run_cli("link", a, b)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("disk full", err)
+        self.assertEqual(util.read_text(first), "# edited meanwhile\n")
 
     def test_a_shared_service_on_the_control_node_with_its_own_name(self):
         """The name in Access rules is paste.papaya. The browser asks for paste.home."""
@@ -142,6 +287,14 @@ class Linked(server.Base):
 
 @unittest.skipUnless(server.have("age") and server.have("age-keygen"), "age not installed")
 class BothStores(server.StoreBase):
+    def test_the_second_folder_is_saved_even_when_the_first_save_fails(self):
+        a, b, other = server.TestFederation.two_fleets(self)
+        with mock.patch.object(cli, "save_store", side_effect=[False, True]) as save:
+            rc, _out, err = self.run_cli("link", a, other)
+        self.assertEqual([call.args[0].fleet for call in save.call_args_list], [a, b])
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(os.path.isfile(os.path.join(other, federation.FILE)), err)
+
     def test_link_saves_the_second_networks_new_ca_too(self):
         a, b, other = server.TestFederation.two_fleets(self)
         second = store.Store.for_fleet(b)

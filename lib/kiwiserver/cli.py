@@ -11956,6 +11956,11 @@ def _seen_as(fleet, entry, them, theirs):
             raise KiwiError("%s would be seen here as %s.%s, which is the name of this network's machine %s: rename "
                             "one of them" % (them, label, entry["domain"], label))
         out["domain"] = "%s.%s" % (label, entry["domain"])
+    domain = str(out.get("domain") or theirs.get("domain") or "").lower().strip(".")
+    for n, x in others.items():
+        if domain and fedmod.seen(x)[1].lower().strip(".") == domain:
+            raise KiwiError("%s already has the name %s here. Give %s a different %s." %
+                            (n, domain, them, "name" if "domain" in out else "domain"))
     return out or None
 
 
@@ -12167,6 +12172,10 @@ def cmd_federate(args):
         return
     if not args.other:
         raise KiwiError("link NETWORK OTHER-NETWORK, or NETWORK --invite LINK-FILE / NETWORK --accept LINK-FILE")
+    args.other = frontmod._fleet_file(args.other)       # save_store needs the fleet file too
+    groups = [g.strip() for g in args.exit.split(",") if g.strip()] if isinstance(args.exit, str) else None
+    if groups == []:
+        raise KiwiError("Name at least one VPN group or use --exit on its own for every device.")
     sides = [_federation_side(args, path) for path in (args.fleet, args.other)]
     (fa, na, ea), (fb, nb, eb) = sides
     if na == nb:
@@ -12177,13 +12186,27 @@ def cmd_federate(args):
     flags_a, flags_b = {}, {}
     if args.exit or args.no_exit:
         on = bool(args.exit)
-        groups = [g.strip() for g in str(args.exit).split(",") if g.strip()] if isinstance(args.exit, str) else None
         flags_a, flags_b = {"exit": groups or on}, {"internet": on}
     # A refused exit, or a group missing from a new link file, must leave both networks as they were.
     (nb, text_a), (na, text_b) = (fedmod.proposed(fa.dir, nb, dict(eb, seen_as=seen_b), na, flags_a),
                                   fedmod.proposed(fb.dir, na, dict(ea, seen_as=seen_a), nb, flags_b))
-    util.write_text(os.path.join(fa.dir, fedmod.FILE), text_a, 0o644)
-    util.write_text(os.path.join(fb.dir, fedmod.FILE), text_b, 0o644)
+    # A full disk on the second side must not leave the first using an exit that cannot let it out.
+    run, first = util.Made(), os.path.join(fa.dir, fedmod.FILE)
+    try:
+        with run.file(first):
+            util.write_text(first, text_a, 0o644)
+        try:
+            util.write_text(os.path.join(fb.dir, fedmod.FILE), text_b, 0o644)
+        except BaseException:
+            # Made checks that it is still our file. An editor can also have changed it in place.
+            if util.read_bytes(first) == text_a.encode():
+                for path, why in run.undo():
+                    util.warn("%s: %s" % (path, why))
+            else:
+                util.warn("%s changed meanwhile. Check the link on both networks." % first)
+            raise
+    except OSError as e:
+        raise KiwiError("Could not save the link. %s" % e)
     _say_seen(nb, seen_b)
     _say_seen(na, seen_a)
     _alias_certs(fa, fb, seen_b, na)        # a translated partner's names, signed by the CA of the side that uses them

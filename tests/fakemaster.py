@@ -3,6 +3,7 @@ kiwiserver.wgplain run against it, in sh."""
 import os
 import re
 import subprocess
+from unittest import mock
 
 from kiwiserver import wgconf
 from kiwiserver.util import KiwiError
@@ -71,3 +72,23 @@ class FakeMaster:
         if r.returncode:
             raise KiwiError("%s: %s" % (tgt, r.stderr.decode().strip() or "it failed"))
         return r.stdout
+
+
+def there(test, fleet, *names):
+    """{name: its FakeMaster}: these masters run with what the network's data say; remote.run reaches them as root@NAME."""
+    from kiwiserver import remote, wgplain
+    out = {}
+    for n in names:
+        h = fleet.hosts[n]
+        h.role_settings = dict(h.role_settings or {}, docker_dir=os.path.join(os.path.dirname(fleet.path), "there-" + n))
+        wgplain.write_confs(fleet, h)
+        with open(wgplain.conf_path(fleet, n), "rb") as fh:
+            out[n] = FakeMaster(h.role_settings["docker_dir"], fh.read())
+    run = mock.patch.object(remote, "run", lambda tgt, script, data=None, runner=None, **kw: out[tgt.split("@")[-1]].run(tgt, script, data))
+    run.start()
+    test.addCleanup(run.stop)
+    return out
+
+
+def at(h):
+    return "root@" + h.name

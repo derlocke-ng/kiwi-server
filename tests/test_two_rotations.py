@@ -11,8 +11,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
-from kiwiserver import certs, config, machinekey, rotate, unlock, util, wgconf  # noqa: E402
+from kiwiserver import certs, config, machinekey, rotate, unlock, util, wgconf, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
+import fakemaster  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
 import test_rotate_ca_vpn as tr  # noqa: E402
 
@@ -52,8 +53,9 @@ class Case(tk.Base):
             tk.write(os.path.join(self.home(n), ".ssh", "authorized_keys.d", "ignition"), util.read_text(self.key + ".pub"))
         self.ring, self.bound = {"new": 1, "hidden": []}, {"a": 1, "b": 1}
         old = rotate.new_private_key()
-        self.vpn_state = {"server": {"privateKey": old, "publicKey": wgconf.public_key(old), "address": "10.9.0.1"}, "clients": {}}
-        tk.write(self.f.resolve_path("secrets/wg-easy/gate.json"), json.dumps(self.vpn_state))
+        vpn_state = {"server": {"privateKey": old, "publicKey": wgconf.public_key(old), "address": "10.9.0.1"}, "clients": {}}
+        tk.write(self.f.resolve_path("secrets/wg-easy/gate.json"), json.dumps(vpn_state))
+        self.gate = fakemaster.FakeMaster(self.f.resolve_path("there"), wgplain.server_conf(vpn_state, "gate").encode())
         tk.write(self.f.resolve_path("secrets/a.kiwi.conf"), "[Interface]\nPrivateKey = k\n[Peer]\nPublicKey = %s\n" % wgconf.public_key(old))
 
     # ---- the machines ----
@@ -66,16 +68,12 @@ class Case(tk.Base):
     def rebind(self, h):
         self.bound[h.name] = self.ring["new"]
 
-    def on_gate(self, _tgt, _script, data=None, **_kw):
-        key = wgconf.private_key(data.decode())
-        self.vpn_state["server"] = {"privateKey": key, "publicKey": wgconf.public_key(key)}
-        return b"put\nloaded\n"
-
     # ---- the rotations, each run to where it goes by itself ----
     def fresh(self):
         f = config.Fleet.load(self.f.path)
         for n, h in f.hosts.items():
             h.modules, h.module_settings = self.f.hosts[n].modules, self.f.hosts[n].module_settings
+            h.role_settings = dict(h.role_settings or {}, docker_dir=self.gate.dir)
         return f
 
     def ssh(self, reach=lambda h: None):
@@ -90,7 +88,7 @@ class Case(tk.Base):
         return rotate.ca(self.fresh(), say=quiet, **kw)
 
     def vpn(self, **kw):
-        with mock.patch("kiwiserver.remote.run", self.on_gate):
+        with mock.patch("kiwiserver.remote.run", self.gate.run):
             return rotate.wireguard(self.fresh(), "gate", reach=lambda h: "root@gate", say=quiet, **kw)
 
     def notes(self):
@@ -298,11 +296,11 @@ class TestCutOff(Case):
             return util.read_text(self.f.resolve_path("secrets/a.kiwi.conf")).split()[-1]
 
         def fits():
-            server = self.vpn_state["server"]
-            self.assertEqual(wgconf.public_key(server["privateKey"]), server["publicKey"])
+            running, saved = self.gate.keys()
+            self.assertEqual(running, saved)
             named = self.notes()["wireguard"].get("gate") or {}
-            if key() != server["publicKey"]:            # (the machine has both, and takes the one that answers)
-                self.assertEqual({key(), server["publicKey"]}, {named.get("old"), named.get("new")})
+            if key() != running:            # (the machine has both, and takes the one that answers)
+                self.assertEqual({key(), running}, {named.get("old"), named.get("new")})
 
         def back():
             """After a cut in the switch: switched, back to the old key, switched again and finished."""
@@ -311,10 +309,10 @@ class TestCutOff(Case):
             self.vpn(switch=True)
             self.vpn(back=True)
             fits()
-            self.assertEqual((self.vpn_state["server"]["publicKey"], key()), (old, old))
+            self.assertEqual((self.gate.keys()[0], key()), (old, old))
             self.vpn(switch=True)
             self.vpn(finish=True)
-            self.assertEqual(self.vpn_state["server"]["publicKey"], key())
+            self.assertEqual(self.gate.keys()[0], key())
             self.assertNotEqual(key(), old)
 
         def forward():

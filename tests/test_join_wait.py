@@ -10,8 +10,8 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-from kiwiserver import control as controlmod, store as storemod
 from test_kiwiserver import StoreBase, _have_web, have, serve_app
+from kiwiserver import control as controlmod, store as storemod
 
 AGE = have("age") and have("age-keygen")
 

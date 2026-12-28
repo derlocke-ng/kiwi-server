@@ -196,7 +196,7 @@ def starter_handshake(fleet_path, fleet_dir, address, code, preset, name, domain
                                              "mac": join_mac(code, "kiwi-join-1", nonce, domain, key)})
     keys, hostname = list(answer.get("host_keys") or []), str(answer.get("hostname") or "")
     # the answer counts only from the machine that knows the code, and only as keys, nothing else
-    if not hmac.compare_digest(str(answer.get("mac") or ""), join_mac(code, "kiwi-join-2", nonce, "\n".join(keys), hostname)):
+    if not util.same_mark(answer.get("mac"), join_mac(code, "kiwi-join-2", nonce, "\n".join(keys), hostname)):
         raise KiwiError("the answer at %s is not from the machine whose setup code you typed: nothing was kept" % address)
     if not keys or len(keys) > 4 or not all(isinstance(k, str) and HOST_KEY.match(k) for k in keys):
         raise KiwiError("the machine at %s sent something that is not its SSH host keys: nothing was kept" % address)
@@ -630,7 +630,7 @@ class Control:
         self._login_why = contextvars.ContextVar("login_why", default="")   # a refusal belongs to this request alone
         self._moves_lock = threading.RLock()  # a computer's move begun, asked about, given up: one at a time
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
-        self._logged_out = {}                 # a login's id -> the latest end of any of its cookies
+        self._logged_out = set()              # as long as this process can check the cookie, even after a clock correction
         self._logout_lock = threading.Lock()
         self._ident = None                    # the key the password made, while the store is open (_identity)
         self._key_lock = threading.RLock()    # it is set, or the store closes: one of them (after answers.steady, never before)
@@ -784,7 +784,7 @@ class Control:
         recent = self.failures.setdefault(address, [])
         if mac is not None:
             parts, proof = mac
-            if hmac.compare_digest(str(proof or ""), join_mac(self.setup_code(), *parts)):
+            if util.same_mark(proof, join_mac(self.setup_code(), *parts)):
                 return True
         elif hmac.compare_digest((code or "").strip().lower().encode(), self.setup_code().encode()):
             return True
@@ -2029,26 +2029,36 @@ class Control:
         end, all of them: who changed it gets a new one (again_token)."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        if storemod.public_of(self._password_key(old)) != self._control_key():
-            raise KiwiError("the current password is not right")
-        self._identity = self._password_key(old)
-        with self.lock:
+        identity = self._password_key(old)
+        with self.lock.anyway():
+            # The password may have changed while we waited. The right key can open a waiting push, so give it
+            # to the gate before it reads that push.
+            if self.locked() or storemod.public_of(identity) != self._control_key():
+                raise KiwiError("the current password is not right")
+            self._identity = identity
+            self._change_begins()
             util.write_text(self._keys_note, "", 0o600)
             self.set_password(new)
             self._identity = self._password_key(new)
             self._for_the_keys_now()
-        self._end_logins("admin")             # whoever is logged in with the old one: no longer
+            self._change_ends()
+            self._end_logins("admin")             # whoever is logged in with the old one: no longer
+            token = self.again_token() if user == "admin" else None
         self.audit(user, "changed the control password")
         self.cred_reset().proved(user)
         self.arm_auto()                     # the ring held the old password's key
+        return token
 
     def again_token(self):
         """A login by the network password for who just changed it, after the old logins ended."""
         return self._token("admin", int(self.clock()))
 
-    def reset_password(self, recovery, new, address="?", user="admin"):
+    def reset_password(self, recovery, new, address="?", user=None):
         """The recovery key in place of a forgotten password: it opens the store, and the page
-        gets a new password. A session token, or None when the key is not the store's."""
+        gets a new password. A session token for the page, True for a controller, None when the key is not the store's."""
+        page = user is None                  # a controller itself may be called admin
+        if page:
+            user = "admin"
         now = self.clock()
         recent = [t for t in self.failures.get(address, []) if now - t < 600]
         self.failures[address] = recent
@@ -2073,12 +2083,12 @@ class Control:
             self._for_the_keys_now()
             self._held_closed = False
             self._end_logins("admin")
+            # The recovery key proved this login already. The new password may be for emergencies only.
+            token = self.again_token() if page else None
         self.audit(user, "the recovery key set a new control password", address=address)
         self.cred_reset().proved(user)
         self.arm_auto()
-        # The recovery key proved this login already. The new password may be for emergencies only.
-        self.audit(user, "login", address=address)
-        return self.again_token()
+        return token if page else True
 
     def try_recovery(self, typed, user="admin", address="?"):
         """The recovery key typed in to see that the one kept is this network's (docs/design/ways-in.md): True and the day
@@ -3229,7 +3239,7 @@ class Control:
     def login_why(self):
         return self._login_why.get()
 
-    def login(self, password, address="?", who="admin"):
+    def login(self, password, address="?", who="admin", look=False):
         """A session token, or None. The password is right when the key it makes opens the
         store (locked) or is the store's control key (open). Five wrong ones from one address
         in ten minutes: it waits until the oldest is ten minutes old. `who`: whom the audit log
@@ -3242,16 +3252,20 @@ class Control:
             return None
         self.store.recover_move()           # a move cut off: finished or undone before the salt is read
         identity = self._password_key(password)
-        was_locked = self.locked()
+        opened = False
         try:
             if self.locked():
                 with self.lock.anyway():
-                    self._open(identity)
-                    if storemod.public_of(identity) != self._control_key():
-                        # a change of the password was cut off after its new key was listed and before the store was
-                        # encrypted for it: this password opened the store, so it stays the one
-                        self.store.replace("control", storemod.public_of(identity))
-                        self._for_the_keys_now()
+                    # Another login may have opened it while this one waited. Only the first starts a status check.
+                    if self.locked():
+                        self._open(identity)
+                        opened = True
+                        if storemod.public_of(identity) != self._control_key():
+                            # a change of the password was cut off after its new key was listed and before the store was
+                            # encrypted for it: this password opened the store, so it stays the one
+                            self.store.replace("control", storemod.public_of(identity))
+                            self._for_the_keys_now()
+            if opened:
                 self.audit(who, "opened the secret store", address=address)
             elif storemod.public_of(identity) != self._control_key():
                 raise KiwiError("wrong password")
@@ -3263,7 +3277,7 @@ class Control:
         brought = not self._key()
         self._identity = identity
         self.reload_if_pushed(wait=False)
-        if not was_locked and who == "admin" and self.password_emergency() and self.admin_accounts() and self.accounts_answer() \
+        if not opened and who == "admin" and self.password_emergency() and self.admin_accounts() and self.accounts_answer() \
                 and self._admin_now():
             # (backlog 184: admins log in with their account; the password while the store is closed, the accounts are
             # down, or no account is an admin: the last admin is never locked out)
@@ -3279,8 +3293,16 @@ class Control:
             return None
         self._note_copy_login(password)
         self.audit(who, "login", address=address)
+        if look and opened:
+            threading.Thread(target=self._look_after_login, daemon=True).start()
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
         return self._token("admin", int(now))
+
+    def _look_after_login(self):
+        try:
+            self.look()
+        except (KiwiError, OSError, RuntimeError) as e:
+            util.warn("control: the status check after opening the secret store could not start: %s" % e)
 
     def _admin_now(self):
         """Is an account an admin as the accounts say it this moment? The kept roles can be an hour old. An answer without any
@@ -3302,11 +3324,12 @@ class Control:
             except (KiwiError, OSError):
                 pass
             return True
-        return self.login(password, address, who=who) is not None
+        return self.login(password, address, who=who, look=True) is not None
 
     def _end_logins(self, who):
         """Two changes in one second must end the login made in between as well."""
-        self._ended[who] = max(int(self.clock()), self._ended.get(who, 0) + 1)
+        with self._logout_lock:
+            self._ended[who] = max(int(self.clock()), self._ended.get(who, 0) + 1)
 
     def _login_ends(self, user):
         """The ends this login came after. The other computer that wrote the account's end may have a fast clock:
@@ -3333,17 +3356,15 @@ class Control:
         except ValueError:
             return None
 
-    def end_login(self, login, until):
-        """Remember only the login that ended, until even its last refresh can no longer count."""
-        now = self.clock()
+    def end_login(self, login):
+        """A clock put ahead and then back must not bring a login back with it."""
         with self._logout_lock:
-            self._logged_out = {k: t for k, t in self._logged_out.items() if t >= now}
-            self._logged_out[login] = until
+            self._logged_out.add(login)
 
     def logout(self, token):
         got = self._parts(token)
         if got:
-            self.end_login(got[3], got[1] + SESSION_HOURS * 3600)
+            self.end_login(got[3])
 
     def session(self, token):
         """The user a token belongs to, or None. A locked store has no sessions: the password opens it."""
@@ -3364,7 +3385,9 @@ class Control:
     def _has_ended(self, got):
         ends = self._login_ends(got[0])
         # A local end counts even if the clock went back. An old end from another computer can age out of the file.
-        return got[3] in self._logged_out or got[4:6] != ends[:2] or (ends[2] != got[6] and ends[2] >= got[1])
+        if ends[2] and ends[2] != got[6]:
+            self.end_login(got[3])         # it stays ended if that line ages out or the file goes away
+        return got[3] in self._logged_out or got[4:6] != ends[:2]
 
     def ended_since(self, name, key="ended", raw=False):
         """When the rights of this account ended last, as the network's state has it (people.over): a computer's command
@@ -3373,11 +3396,12 @@ class Control:
         try:
             st = os.stat(path)
             mark = (st.st_mtime_ns, st.st_size, st.st_ino)
-        except OSError:
-            return 0
-        if self._people_kept[0] != mark:
-            from . import fleetstate
-            self._people_kept = (mark, fleetstate.read(self.fleet_dir).get("people") or {})
+            if self._people_kept[0] != mark:
+                state = json.loads(util.read_text(path))
+                if isinstance(state, dict):
+                    self._people_kept = (mark, state.get("people") or {})
+        except (OSError, ValueError):
+            pass                # keep the last answer and try again: the same file coming back ends no new login
         at = (self._people_kept[1].get(key) or {}).get(name)
         at = int(at) if isinstance(at, (int, float)) else 0
         return at if raw else min(at, int(self.clock()))
@@ -3588,10 +3612,10 @@ class Control:
         want = hashlib.sha256(str(tok).encode()).hexdigest()
         keys = dict(self.controllers())
         for name, w in self._watch_load().items():
-            if isinstance(w, dict) and pysecrets.compare_digest(str(w.get("sum") or ""), want):
+            if isinstance(w, dict) and util.same_mark(w.get("sum"), want):
                 k = keys.get(name)
                 if k is not None and name not in self.barred()[0] and \
-                        pysecrets.compare_digest(hashlib.sha256(str(k).encode()).hexdigest(), str(w.get("key") or "")):
+                        util.same_mark(hashlib.sha256(str(k).encode()).hexdigest(), w.get("key")):
                     return name
                 return None
         return None
@@ -3636,7 +3660,7 @@ class Control:
         got = self._scim_load()
         if not tok or not got:
             return None
-        return "scim" if pysecrets.compare_digest(str(got["sum"]), hashlib.sha256(str(tok).encode()).hexdigest()) else None
+        return "scim" if util.same_mark(got["sum"], hashlib.sha256(str(tok).encode()).hexdigest()) else None
 
     def waiting_since(self, names, now=None):
         """{name: since} of the machines that wait for their unlock now: since when this node has seen each wait
@@ -3713,7 +3737,7 @@ class Control:
     def withdraw_invite(self, invite_id, user="admin"):
         """An invite that is out, void now. A phone's one-time place on the VPN goes with it (sweep_phone_codes).
         KiwiError when there is no such invite."""
-        hit = next((h for h, j in self._joins.items() if hmac.compare_digest(str(j.get("id")), str(invite_id or ""))), None)
+        hit = next((h for h, j in self._joins.items() if util.same_mark(j.get("id"), invite_id)), None)
         if hit is None:
             raise util.NamedError("no-such-invite", "there is no controller invite %s out (it was used, ran out or was withdrawn)" % invite_id)
         j = self._joins.pop(hit)
@@ -4709,7 +4733,7 @@ class Control:
                 return None
             persons, roles, here = self.controller_persons(), self.roles_on(), self.admin_here()
             joined, gone = self._push_checked(files["secrets.recipients"])
-            self._push_persons(files["secrets.age"], name, persons, joined + gone)
+            self._push_persons(files, name, persons, joined, gone)
             with self.store.alone():        # (no other command here saves the open store over it)
                 notes = []
                 if files["secrets.recipients"] != util.read_bytes(self.store.recipients):
@@ -4745,17 +4769,22 @@ class Control:
                 self.audit(name, "%s: admin here %s" % (n, "off" if n in here else "on"))
         return new
 
-    def _push_persons(self, blob, name, persons, changed):
+    def _push_persons(self, files, name, persons, joined, gone):
         """Check before replacing even the first file. A sync may bring another controller and its person, but the
         sender cannot speak for itself or its person's other controllers (set_person), or switch the roles here."""
         who = self.person_of(name)
         mine = {name} | {n for n, p in persons.items() if who and p == who}
-        if mine.intersection(changed, dict(self.controllers())):
+        blob = files["secrets.age"]
+        rekey = mine.intersection(joined)
+        same = blob == util.read_bytes(self.store.file)
+        if mine.intersection(gone) or (rekey and same):
             raise KiwiError("Another admin changes your controller's key. Nothing was taken.")
-        if blob == util.read_bytes(self.store.file):
+        if same:
             return
         if self.locked():
-            raise KiwiError("Open the secret store first so the control node can check whose the controllers are.")
+            if self.roles_on():             # (the same kept answer as at login, also when the record cannot be read)
+                raise util.NamedError("push-closed", "Open the secret store on the control node, then send the changes again.")
+            return
         before = self._whose()
         try:
             with tempfile.TemporaryDirectory(dir=self.store.runtime()) as tree:
@@ -4768,9 +4797,17 @@ class Control:
             raise KiwiError("The control node could not read the secret store. Nothing was taken.") from e
         if before is None or after is None or before.get("roles") != after.get("roles"):
             raise KiwiError("Set Controller roles on the control page. Nothing was taken.")
+        ways = dict(storemod.list_ways(files["secrets.recipients"].decode())) if rekey else {}
         for n in mine:
             old, new = before["controllers"].get(n, {}), after["controllers"].get(n, {})
-            if any(old.get(k) != new.get(k) for k in ("person", "id", "keys", "key", "admin")):
+            keys = old.get("keys") == new.get("keys")
+            if n in rekey and old.get("keys"):
+                # The new key must still name the same person. A rekey can keep the old sum while both keys work.
+                was, now = self._key_sums()[n], self._key_sum(ways[n])
+                prior, sent = old["keys"], new.get("keys")
+                keys = isinstance(sent, list) and all(isinstance(k, str) for k in sent) and was in prior and \
+                    set(sent) in (set(prior) | {now}, (set(prior) - {was}) | {now})
+            if not keys or any(old.get(k) != new.get(k) for k in ("person", "id", "key", "admin")):
                 raise KiwiError("Another admin sets your controller's person and Admin here. Nothing was taken.")
 
     def _push_checked(self, recipients):
@@ -10708,7 +10745,7 @@ class Control:
                 held = json.loads(util.read_text(self._invites_path()))
             except (OSError, ValueError):
                 return None
-        got = next((v for v in held.values() if hmac.compare_digest(str(v.get("id") or ""), code_id)), None)
+        got = next((v for v in held.values() if util.same_mark(v.get("id"), code_id)), None)
         ca = self.client_ca(got) if got else None
         if not got or got.get("until", 0) < self.clock() or not ca or not got.get("mac"):
             return None

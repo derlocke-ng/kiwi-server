@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import types
 import unittest
 
@@ -763,21 +764,29 @@ class TestPeople(unittest.TestCase):
         """`accounts disable` on a computer or in a terminal here writes the state file: the next request sees it."""
         from kiwiserver import control as controlmod, fleetstate
         c = controlmod.Control.__new__(controlmod.Control)
-        c.fleet_dir, c._ended, c._people_kept, c.clock = self.net.tmp, {}, (None, {}), time.time
-        c._session_key, c._logged_out = b"k", {}
+        now = int(time.time())
+        c.fleet_dir, c._ended, c._people_kept, c.clock = self.net.tmp, {}, (None, {}), lambda: now
+        c._session_key, c._logged_out, c._logout_lock = b"k", set(), threading.Lock()
         def signed_in(user):
-            return c._parts(c._token(user, int(time.time())))
+            return c._parts(c._token(user, now))
         login = signed_in("account:anna")
         ben, admin = signed_in("account:ben"), signed_in("admin")
         self.assertFalse(c._has_ended(login))
-        fleetstate.change(self.net.tmp, lambda s: people.over(s.setdefault("people", {}), ["anna"], time.time()))
+        fleetstate.change(self.net.tmp, lambda s: people.over(s.setdefault("people", {}), ["anna"], now))
         self.assertTrue(c._has_ended(login))
         self.assertFalse(c._has_ended(ben))
         self.assertFalse(c._has_ended(admin))
         self.assertFalse(c._has_ended(signed_in("account:anna")))       # logged in again after Enable
+        path = fleetstate.path(self.net.tmp)
+        os.rename(path, path + ".away")
+        try:
+            while_away = signed_in("account:anna")
+            self.assertTrue(c._has_ended(login))
+        finally:
+            os.rename(path + ".away", path)
+        self.assertFalse(c._has_ended(while_away))      # the same file coming back is no new end
 
         # at the game page the same, and one that ended there alone (left its group; "*": the group is gone)
-        now = int(time.time())
         fleetstate.change(self.net.tmp, lambda s: people.over(s["people"], ["ben"], now - 30, "play_ended"))
         self.assertGreaterEqual(c.play_ended_since("anna"), now - 1)
         self.assertEqual([c.play_ended_since(x) for x in ("ben", "carla")], [now - 30, 0])

@@ -10,6 +10,8 @@ import hmac
 import json
 import os
 
+from . import util
+
 KEY_INFO = b"kiwi-server audit log"
 
 
@@ -108,7 +110,7 @@ def verify(path, keys=()):
             out["chained"] += 1
             if "mac" in e:
                 out["signed"] += 1
-                fits = [i for i, k in enumerate(keys) if i >= at and hmac.compare_digest(str(e["mac"]), _mac(k, e))]
+                fits = [i for i, k in enumerate(keys) if i >= at and util.same_mark(e["mac"], _mac(k, e))]
                 if fits:
                     at = fits[0]
                 elif keys:

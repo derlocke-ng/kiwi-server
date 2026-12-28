@@ -7,6 +7,8 @@ import json
 import os
 import re
 import sys
+import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -24,6 +26,7 @@ NEW = "the new node's password"
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class PushKeysTest(WebBase):
     def setUp(self):
+        self.enterContext(mock.patch.dict(storemod.SCRYPT, n=2 ** 10))
         super().setUp()
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         self.secret, mine = storemod.keygen(self.c.store.pq())
@@ -91,7 +94,8 @@ class PushKeysTest(WebBase):
     def test_a_push_leaves_its_own_person_and_the_roles_alone(self):
         self.c.store.add("phone", storemod.keygen(self.c.store.pq())[1])
         self.c.set_person("phone", "anna")
-        for change in ("lime", "phone", "roles", "missing"):
+        self.assertEqual(self.push(lambda t: t)[0], 200)
+        for change in ("lime", "phone", "roles", "missing", "id", "keys", "key"):
             def changed(tree):
                 path = os.path.join(tree, "controllers.json")
                 got = json.loads(util.read_text(path))
@@ -100,11 +104,15 @@ class PushKeysTest(WebBase):
                     return
                 if change == "roles":
                     got["roles"] = False
+                elif change in ("id", "keys", "key"):
+                    got["controllers"]["lime"][change] = "changed"
                 else:
                     got["controllers"][change]["person"] = "olga"
                 util.write_text(path, json.dumps(got))
             before = self.c.export()[0]
-            self.assertEqual(self.push(lambda t: t, changed)[0], 400, change)
+            status, out = self.push(lambda t: t, changed)
+            self.assertEqual(status, 400, change)
+            self.assertIn("Controller roles" if change in ("roles", "missing") else "Admin here", out["error"])
             self.assertEqual(self.c.export()[0], before)
             self.assertEqual(self.c.controller_persons(), {"lime": "anna", "phone": "anna"})
             self.assertTrue(self.c.roles_on())
@@ -126,10 +134,102 @@ class PushKeysTest(WebBase):
         rev, files = self.c.export()
         body = {"base": rev, "files": {n: base64.b64encode(b).decode() for n, b in files.items()}}
         self.assertEqual(self.call("PUT", "/api/fleet", body)[0], 200)
-        self.assertEqual(self.push(lambda t: t)[0], 400)       # encrypted anew: the node cannot read it yet
+        status, out = self.push(lambda t: t)       # encrypted anew: the node cannot read it yet
+        self.assertEqual((status, out.get("closed"), out.get("why")), (423, True, "store-closed"))
+        self.assertIn("send", out["error"])
         self.assertEqual(self.c.export()[0], rev)
         self.assertEqual(self.call("POST", "/api/store/open", {"password": self.PW})[0], 200)
         self.assertEqual(self.push(lambda t: t)[0], 200)
+
+    def test_the_kept_roles_switch_when_closed(self):
+        self.c.set_roles(False)
+        self.c.lock_store()
+        self.assertFalse(self.c.roles_on())
+        before = self.c.revision()
+        self.assertEqual(self.push(lambda t: t)[0], 200)
+        self.assertNotEqual(before, self.c.revision())
+        self.assertTrue(self.c.login(self.PW))
+        self.assertFalse(self.c.roles_on())
+        self.assertEqual(self.c.controller_persons()["lime"], "anna")
+
+    def test_bad_store_or_link_is_not_taken(self):
+        rev, files = self.c.export()
+        with tempfile.TemporaryDirectory(dir=self.c.store.runtime()) as tree:
+            util.write_text(os.path.join(tree, "copy"), util.read_text(self.c._whose_file()))
+            os.symlink("copy", os.path.join(tree, "controllers.json"))
+            for plain, why in ((storemod.snapshot(tree), "must be a file"), (b"no tar", "could not read")):
+                files["secrets.age"] = storemod.encrypt_bytes(self.c.store.recipients, plain)
+                body = {"base": rev, "files": {n: base64.b64encode(b).decode() for n, b in files.items()}}
+                status, out = self.call("PUT", "/api/fleet", body)
+                self.assertEqual(status, 400)
+                self.assertIn(why, out["error"])
+                self.assertEqual(self.c.revision(), rev)
+
+    def test_a_controller_key_changes_with_its_person_record(self):
+        self.c.store.add("phone", storemod.keygen(self.c.store.pq())[1])
+        self.c.set_person("phone", "anna")
+        for name in ("phone", "lime"):
+            old = dict(self.c.controllers())[name]
+            secret, public = storemod.keygen(self.c.store.pq())
+            before = self.c.revision()
+            def listed(text):
+                return text.replace(old, public)
+            def rekey(tree):
+                path = os.path.join(tree, "controllers.json")
+                got = json.loads(util.read_text(path))
+                got["controllers"][name]["keys"].append(self.c._key_sum(public))
+                util.write_text(path, json.dumps(got))
+            def other(tree):
+                rekey(tree)
+                path = os.path.join(tree, "controllers.json")
+                got = json.loads(util.read_text(path))
+                got["controllers"][name]["person"] = "olga"
+                util.write_text(path, json.dumps(got))
+            rev, files = self.c.export()
+            files["secrets.recipients"] = listed(files["secrets.recipients"].decode()).encode()
+            body = {"base": rev, "files": {n: base64.b64encode(b).decode() for n, b in files.items()}}
+            self.assertEqual(self.call("PUT", "/api/fleet", body)[0], 400)    # a different list alone is no rekey
+            self.assertEqual(self.c.revision(), before)
+            for change in (None, other):
+                self.assertEqual(self.push(listed, change)[0], 400)
+                self.assertEqual(self.c.revision(), before)
+            self.c.new_invite(self.url, name)
+            prior = self.c._controller_token(name)
+            status, out = self.push(listed, rekey)
+            self.assertEqual(status, 200, out)
+            self.assertIsNone(self.c.controller(prior))
+            self.assertEqual(self.c.invites_out(), [])
+            self.assertEqual(self.c.controller_persons()[name], "anna")
+            self.assertTrue(storemod.decrypt_file(secret, self.c.store.file))
+            api = controlsync.Api(self.url)
+            api.login(name, secret, self.tmp)
+            self.assertEqual(api.call("GET", "/api/me")[1]["role"], "admin")
+
+    def test_approval_and_sync(self):
+        self.c.join_approval = True
+        self.c.new_invite(self.url, "lime")
+        code = self.c.new_invite(self.url).partition("#join=")[2]
+        self.assertTrue(self.call("POST", "/api/join", {"name": "tablet", "code": code, "key": storemod.keygen(self.c.store.pq())[1]})[1]["waits"])
+        entered, go, replace, done = threading.Event(), threading.Event(), self.c._replace, []
+        def syncing(*args):
+            entered.set()
+            go.wait(5)
+            return replace(*args)
+        with mock.patch.object(self.c, "_replace", syncing):
+            push = threading.Thread(target=lambda: done.append(self.push(lambda t: t)[0]), daemon=True)
+            allow = threading.Thread(target=lambda: done.append(self.c.answer_join("tablet", True)), daemon=True)
+            push.start()
+            self.assertTrue(entered.wait(5))
+            allow.start()
+            allow.join(0.1)
+            self.assertTrue(allow.is_alive())
+            go.set()
+            for t in (push, allow):
+                t.join(10)
+                self.assertFalse(t.is_alive())
+        self.assertCountEqual(done, [200, "tablet"])
+        self.assertIn("tablet", dict(self.c.controllers()))
+        self.assertEqual([x["by"] for x in self.c.invites_out()], ["lime"])
 
     def test_a_push_can_change_another_person_and_takes_back_their_invite(self):
         self.c.store.add("phone", storemod.keygen(self.c.store.pq())[1])

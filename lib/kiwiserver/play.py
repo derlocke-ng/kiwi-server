@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .util import KiwiError
+from .util import KiwiError, same_mark
 
 COOKIE = "kiwi_play"
 STATE_COOKIE = "kiwi_play_state"
@@ -66,7 +66,7 @@ def who(session_key, tok, now=None, ended=None):
         alive = int(parts[1]) > (now if now is not None else time.time())
     except ValueError:
         return None
-    if not alive or not hmac.compare_digest(good.encode(), parts[3].encode()):
+    if not alive or not same_mark(good, parts[3]):
         return None
     return None if ended and int(parts[1]) - HOURS * 3600 <= ended(parts[0]) else parts[0]
 
@@ -99,7 +99,7 @@ def verifier_of(session_key, cookie, state):
         fresh = int(parts[2]) > time.time()
     except ValueError:
         return None
-    if fresh and hmac.compare_digest(good, parts[3]) and hmac.compare_digest(parts[0], state or ""):
+    if fresh and same_mark(good, parts[3]) and same_mark(parts[0], state):
         return parts[1]
     return None
 

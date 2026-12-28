@@ -8,7 +8,6 @@ import base64
 import contextlib
 import functools
 import hashlib
-import hmac
 import json
 import math
 import ipaddress
@@ -42,6 +41,7 @@ from .util import KiwiError
 COOKIE = "kiwi_session"
 COPY_MAX = 64 * 1024 * 1024         # a copy of a network is a few hundred KB; an upload larger than this is refused
 RESTORE_SEND_MAX = 180              # seconds it may take to arrive: COPY_MAX over a slow LAN (3 Mbit/s), with room
+DESKTOP_WAIT = 20                   # desktops in an office often all ask from one address
 HELLO_WAIT = 10                     # seconds a controller's hello waits for its turn before it is told to come back
 RESTORE_HELD_LONG = 5               # an upload that held the one place this long and then broke off locks its address out
 
@@ -3201,9 +3201,11 @@ def make_app(control: Control):
             LANS.append(ipaddress.ip_network(_n, strict=False))
         except ValueError:
             pass
-    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/machines/report", "/api/client-report",
-                "/api/desktops/report", "/api/agent/first-key", "/api/charge", "/api/device/near")
-    LAN_SIGNED = ("/api/pieces/", "/api/bundle/", "/api/client/", "/api/desktops/enrol/", "/api/netboot/")
+    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/charge", "/api/client/ca",
+                "/api/client/join/{code}", "/api/desktops/enrol/{code}", "/api/client/code/{code_id}")
+    LAN_SIGNED = ("/api/report", "/api/machines/report", "/api/client-report", "/api/client/report", "/api/desktops/report",
+                  "/api/agent/first-key", "/api/device/near", "/api/pieces/{kind}", "/api/bundle/{kind}", "/api/netboot/{mac}",
+                  "/api/client/first-key", "/api/client/agent", "/api/client/profile", "/api/client/near")
 
     def from_lan(request):
         """Does this request come from a controller LAN (not the VPN, not this node)?"""
@@ -3216,18 +3218,17 @@ def make_app(control: Control):
     @app.middleware("http")
     async def lan_token_only(request: Request, call_next):
         if LANS and from_lan(request):
-            path = request.url.path
-            path = "/api/" + path[8:] if path.startswith("/api/v1/") else path
             request.state.lan_only = True
-            if path not in LAN_OPEN and not path.startswith(LAN_SIGNED):
-                # The login and setup pages ask for no controller themselves. Check here, also for those pages.
-                auth = request.headers.get("authorization") or ""
-                if request.method == "GET" and path == "/api/watch":
-                    if not (auth.startswith("Bearer ") and control.watch_of(auth[7:])):
-                        return JSONResponse({"error": "who?"}, status_code=401)
-                elif not bearer(request):
-                    if auth.startswith("Bearer ") and maymod.route_rule(request.method, route_of(request.method, path)[0]) != maymod.OPEN:
-                        return JSONResponse({"error": "who?"}, status_code=401)
+            path, _ = route_of(request.method, request.url.path)
+            auth = request.headers.get("authorization") or ""
+            # These have a proof of their own. In particular /api/client/invite, unlike the desktop's own requests,
+            # needs a login. Leave the directory and the watch to their own token checks.
+            independent = path in ("/scim/v2", "/scim/v2/{rest:path}") or (path == "/api/watch" and request.method == "GET")
+            token = auth.startswith("Bearer ")
+            if not independent and not (path in LAN_SIGNED and "x-kiwi-sign" in request.headers) and not bearer(request):
+                if token and path and path != "/recover" and not path.startswith(("/login", "/setup", "/api/setup")):
+                    return JSONResponse({"error": "who?"}, status_code=401)
+                if path not in LAN_OPEN and path not in LAN_SIGNED:
                     return JSONResponse({"error": "from this network, a controller's token only"}, status_code=403)
         return await call_next(request)
 
@@ -3239,7 +3240,7 @@ def make_app(control: Control):
         """A change over /api with the page's login comes from the page itself. The cookie is SameSite=Strict, and for a
         browser another app under this machine's name is the same site: its page could have sent one along."""
         if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/") \
-                and COOKIE in request.cookies and not ("authorization" in request.headers and bearer(request)):
+                and COOKIE in request.cookies and not (LANS and from_lan(request)) and not ("authorization" in request.headers and bearer(request)):
             site = request.headers.get("sec-fetch-site")
             origin = (request.headers.get("origin") or "").lower()
             # Names only: behind nginx neither the scheme nor the port of this page is known here (Host $host). Another
@@ -3249,7 +3250,7 @@ def make_app(control: Control):
             # Under no-referrer the browser may say "null". It can still name the page by Fetch Metadata, or
             # send the same mark as its forms. A different app can be on the very same machine at another port.
             marked = request.headers.get("x-kiwi-csrf") or ""
-            own = site == "same-origin" or (marked and hmac.compare_digest(marked.encode(), control.csrf(request.cookies[COOKIE]).encode()))
+            own = site == "same-origin" or (marked and util.same_mark(marked, control.csrf(request.cookies[COOKIE])))
             unknown = origin in ("", "null")
             if site in ("cross-site", "same-site") or (came and here and came != here) \
                     or (unknown and not own and route_of(request.method, request.url.path)[0] in PAGE_WRITES):
@@ -3579,7 +3580,7 @@ def make_app(control: Control):
         if getattr(request.state, "lan_only", False):     # from a controller LAN: the token only (lan_token_only)
             return bearer(request) if "authorization" in request.headers else None
         u = control.session(request.cookies.get(COOKIE))
-        if u and hmac.compare_digest(control.csrf(request.cookies.get(COOKIE)), csrf or ""):
+        if u and util.same_mark(control.csrf(request.cookies.get(COOKIE)), csrf):
             return u
         # a controller by its token: no browser sends that header by itself, so no other site can make it post
         return bearer(request) if "authorization" in request.headers else None
@@ -3962,7 +3963,7 @@ def make_app(control: Control):
     def play_do(request: Request, machine: str = Form(""), container: str = Form(""), action: str = Form(""), csrf: str = Form("")):
         person = play_person(request)
         tok = request.cookies.get(playmod.COOKIE) or ""
-        if not person or not hmac.compare_digest(playmod.csrf(control._session_key, tok), csrf or ""):
+        if not person or not util.same_mark(playmod.csrf(control._session_key, tok), csrf):
             return RedirectResponse("./", status_code=303)
         try:
             jid = control.play_start(person, machine, container, action, PLAY_EXTRA)
@@ -3985,8 +3986,8 @@ def make_app(control: Control):
     def play_out(request: Request, csrf: str = Form("")):
         r = RedirectResponse("./", status_code=303)
         mark = playmod.csrf(control._session_key, request.cookies.get(playmod.COOKIE))
-        if play_person(request) and hmac.compare_digest(mark.encode(), csrf.encode()):
-            control.end_login(mark, control.clock() + playmod.HOURS * 3600)
+        if play_person(request) and util.same_mark(mark, csrf):
+            control.end_login(mark)
             r.delete_cookie(playmod.COOKIE)
         return r
 
@@ -4702,15 +4703,12 @@ def make_app(control: Control):
 
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
-        was_locked = control.locked()
-        token = control.login(password, address(request))    # needs the password itself: nothing to forge
+        token = control.login(password, address(request), look=True)    # needs the password itself: nothing to forge
         if not token:
             time.sleep(1)
             return page("login.html", locked=control.locked(), auto=control.auto_state(), emergency=control.password_emergency(),
                         account_login=bool(control.admin_client() and control.admin_back() and control.back_here()),
                         error=control.login_why or "Wrong password. After five tries, wait ten minutes.")
-        if was_locked:                          # just unlocked: look at the machines right away
-            control.look()
         r = RedirectResponse("/", status_code=303)
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
@@ -4785,6 +4783,7 @@ def make_app(control: Control):
         r = went(request, "/", "The new password is set: log in with it from now on.", who=(control.session(token), ""))
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
+        control.audit("admin", "login", address=address(request))
         return r
 
     @app.post("/logout")
@@ -4792,7 +4791,7 @@ def make_app(control: Control):
         r = login_page()
         if posted(request, csrf):
             token = request.cookies.get(COOKIE)
-            if token and not getattr(request.state, "lan_only", False) and hmac.compare_digest(control.csrf(token), csrf):
+            if token and not getattr(request.state, "lan_only", False) and util.same_mark(control.csrf(token), csrf):
                 control.logout(token)
             r.delete_cookie(COOKIE)
         return r
@@ -7349,20 +7348,25 @@ def make_app(control: Control):
         blob, sign = got
         return Response(content=blob, media_type="application/octet-stream", headers={"X-Kiwi-Sign": sign})
 
-    desktop_checks = {}
+    desktop_checks, desktop_turn = {}, asyncio.Condition()
 
     async def desktop_check(request: Request):
-        # A signature check runs openssl. Leave threads for the pages as for controller hellos.
+        # Wait on the loop, without a page thread. A free place at one site can go to it while another still waits.
         who = address(request)
-        if desktop_checks.get(who, 0) >= 4 or sum(desktop_checks.values()) >= 12:
-            raise HTTPException(429, "too many at once: try again", headers={"Retry-After": "2"})
-        desktop_checks[who] = desktop_checks.get(who, 0) + 1
+        async with desktop_turn:
+            try:
+                await asyncio.wait_for(desktop_turn.wait_for(lambda: desktop_checks.get(who, 0) < 4 and sum(desktop_checks.values()) < 12), DESKTOP_WAIT)
+            except asyncio.TimeoutError:
+                raise HTTPException(429, "too many at once: try again", headers={"Retry-After": "2"})
+            desktop_checks[who] = desktop_checks.get(who, 0) + 1
         try:
             yield
         finally:
-            desktop_checks[who] -= 1
-            if not desktop_checks[who]:
-                del desktop_checks[who]
+            async with desktop_turn:
+                desktop_checks[who] -= 1
+                if not desktop_checks[who]:
+                    del desktop_checks[who]
+                desktop_turn.notify_all()
 
     @app.post("/api/client/report", dependencies=[Depends(desktop_check)])
     @app.post("/api/desktops/report", dependencies=[Depends(desktop_check)])          # the word list of 8 Dec 2026; the old name stays
@@ -7687,12 +7691,9 @@ def make_app(control: Control):
         password = str((body or {}).get("password") or "")
         if not password:
             return JSONResponse({"error": "a JSON object: {password}"}, status_code=400)
-        was_locked = control.locked()
         if not await run_in_threadpool(control.open_store, password, who, address(request)):
             return JSONResponse({"error": "the password did not open it (or too many tries: wait ten minutes)"},
                                 status_code=403)
-        if was_locked:
-            await run_in_threadpool(control.look)
         return {"open": True}
 
     def restored_now():
@@ -10830,12 +10831,11 @@ def make_app(control: Control):
             if what == "password":
                 if new != again:
                     raise KiwiError("the two new passwords are not the same")
-                control.change_password(old, new, u)
+                token = control.change_password(old, new, u)
                 if u != "admin":
                     return controllers_page(request, changed=True)
                 # the logins made with the old password ended, this one too: a new one for who changed it, and the
                 # page anew (its forms carry the login's mark)
-                token = control.again_token()
                 r = went(request, "/controllers", "The password is changed.", who=(control.session(token), ""))
                 secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
                 r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
@@ -11067,10 +11067,10 @@ def make_app(control: Control):
         if len(new.strip()) < 12:           # (said before the key is tried: a short password costs no try)
             return JSONResponse({"error": "the password needs 12 characters at least"}, status_code=400)
         try:
-            token = await run_in_threadpool(control.reset_password, body.get("recovery") or "", new, address(request), who)
+            changed = await run_in_threadpool(control.reset_password, body.get("recovery") or "", new, address(request), who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        if not token:                       # (the login it gives is the page's: not handed on)
+        if not changed:
             await run_in_threadpool(time.sleep, 1)
             return JSONResponse({"error": "that is not this network's recovery key; after five wrong tries, wait ten minutes"}, status_code=400)
         await run_in_threadpool(control.look)
@@ -11321,7 +11321,13 @@ def make_app(control: Control):
 
     # ---- SCIM 2.0 (scim.py): Entra ID, Okta and HR tools change the accounts, through their agent inside the network --
     # (looked up at each call: the public pages' stand-in for the control node has neither)
-    scim_api = scimmod.Scim(lambda *argv: control.accounts(*argv, user="scim"), lambda *argv: control.accounts_read(*argv))
+    def before_scim_change():
+        # A reset can begin while the directory waits its turn or reads the account it is about to change.
+        if control.cred_reset().waits():
+            raise scimmod.ScimError(423, credreset.FROZEN)
+
+    scim_api = scimmod.Scim(lambda *argv: control.accounts(*argv, user="scim"), lambda *argv: control.accounts_read(*argv),
+                            before_change=before_scim_change)
 
     def scim_url(request):
         """The tenant URL Entra ID and Okta are given: https://control.<domain>/scim/v2, by the page's name on the network."""
@@ -11667,6 +11673,8 @@ def make_app(control: Control):
         except util.LockBusy as e:          # (another controller's push over SSH is not finished: this one took nothing)
             return JSONResponse({"error": str(e)}, status_code=503, headers={"Retry-After": "5", "Cache-Control": "no-store"})
         except (ValueError, KiwiError) as e:
+            if util.error_name(e) == "push-closed":
+                return JSONResponse({"error": str(e), "closed": True, "why": "store-closed"}, status_code=423)
             return JSONResponse({"error": str(e)}, status_code=400)
         if new is None:
             return JSONResponse({"error": "the fleet here is another than the one you built on"}, status_code=409)

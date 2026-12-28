@@ -838,7 +838,7 @@ class TestInstall(unittest.TestCase):
             util.write_text(iso, util.read_text(ign))
 
         lock = util.dir_lock
-        with mock.patch.object(util, "dir_lock", lambda d, name: lock(d, name, timeout=0)), \
+        with mock.patch.object(util, "dir_lock", lambda d, name, **kw: lock(d, name, **dict(kw, timeout=0))), \
                 mock.patch.object(cli.Renderer, "_render", render), mock.patch.object(cli.ram_t, "iso", make):
             o = first.build(h, self.f.dir)
             self.assertEqual(util.read_text(o.iso), "first")

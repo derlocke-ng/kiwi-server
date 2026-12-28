@@ -14,6 +14,7 @@ state before and after: two computers that change different machines' lines neve
 import copy
 import json
 import os
+import tempfile
 import time
 
 from . import util
@@ -36,12 +37,18 @@ def lock(fleet_dir):
     return util.dir_lock(os.path.join(fleet_dir, "output"))
 
 
-def read(fleet_dir):
+def read(fleet_dir, strict=False):
     try:
         state = json.loads(util.read_text(path(fleet_dir)))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        state = None
+    if isinstance(state, dict):
+        return state
+    if strict:          # an unreadable record is no reason to install a server a second time
+        raise util.KiwiError("Cannot read the network's state in %s." % path(fleet_dir))
+    return {}
 
 
 def _write(fleet_dir, state):
@@ -163,24 +170,35 @@ def _set_times(fleet_dir, stamps, now):
     util.write_text(os.path.join(fleet_dir, TIMES), json.dumps(stamps, sort_keys=True) + "\n", 0o644)
 
 
-def change(fleet_dir, mutate):
+def change(fleet_dir, mutate, strict=False, check_only=False):
     """Change what is remembered: `mutate(state)` changes the map it is given (and may return
     something, which is returned). Written here at once; on a computer with a control node the
     steps also wait in the outbox for the next sync, which sends them, each with its time."""
     with lock(fleet_dir):
-        before = read(fleet_dir)
+        before = read(fleet_dir, strict=strict)
         after = copy.deepcopy(before)
         result = mutate(after)
         steps = diff(before, after)
         if steps:
+            if check_only:
+                # Check that the record fits on this disk before switching off a server. It belongs in the
+                # network's state only when the installer can start, after another look under this lock.
+                with tempfile.TemporaryDirectory(dir=fleet_dir) as d:
+                    _write(d, after)
+                return result
             _write(fleet_dir, after)
-            now = int(time.time())
-            if kept_elsewhere(fleet_dir):
-                _set_outbox(fleet_dir, outbox(fleet_dir) + _timed(steps, now))
-            else:                           # the keeper's own change: its lines are this new
-                stamps = _times(fleet_dir)
-                stamps.update({_line(s): now for s in steps})
-                _set_times(fleet_dir, stamps, now)
+            try:
+                now = int(time.time())
+                if kept_elsewhere(fleet_dir):
+                    _set_outbox(fleet_dir, outbox(fleet_dir) + _timed(steps, now))
+                else:                           # the keeper's own change: its lines are this new
+                    stamps = _times(fleet_dir)
+                    stamps.update({_line(s): now for s in steps})
+                    _set_times(fleet_dir, stamps, now)
+            except OSError:
+                if strict:          # a failed change stops the install before it starts
+                    _write(fleet_dir, before)
+                raise
     return result
 
 

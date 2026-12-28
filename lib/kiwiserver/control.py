@@ -147,6 +147,8 @@ def not_taken(action, hosts, at="", module="", only=False, again=False):
     address. It erases a server, so it is the value as it came, and True alone means it: "false", "0" and 1 are refused, not guessed."""
     if again is not True and again is not False:
         return "\"again\" is true or false: true installs a server again, which erases it"
+    if only is not True and only is not False:
+        return "\"only\" is true or false. With true, Set up installs nothing."
     if len(hosts) > HOSTS_MOST:
         return "more than %d machines in one job" % HOSTS_MOST
     if hosts and action in WHOLE:
@@ -579,6 +581,7 @@ class Control:
         self._unwritten = {}                  # a job's id -> its state, when its file could not be written (RAM full)
         self._queue = []                      # the jobs that wait for their turn, in their order (docs/design/jobs.md)
         self._going = {}                      # a job past the queue, until its end: its id -> its machines, or EVERY
+        self._installs = {}                   # machine -> the last job that can install it
         self._turns = threading.Condition()   # for both: the queue moves when a job ends, is stopped or is asked for
         self.look_lock = threading.Lock()     # one look at a time; it does not wait for a job (refresh_status)
         self._busy = None                     # the machines the running job works on; EVERY: all of them
@@ -5492,6 +5495,15 @@ class Control:
                         raise KiwiError("%s: Self-unlock is being turned on already" % h)
                 self._write(meta)
                 self._self_on.update({h: jid for h in hosts})
+        elif action == "setup" and not only and not at.strip():
+            # A second click must not wait in the queue until the first command has let go of the server lock.
+            # A plain next from the API can be the first install too. Only --install-again could erase it twice.
+            with self._turns:
+                first = self._installs.get(hosts[0])
+                if again and first and first["state"] in ("waiting", "running"):
+                    raise KiwiError("The install of %s is already in job %s." % (hosts[0], first["id"]))
+                self._write(meta)
+                self._installs[hosts[0]] = meta
         else:
             self._write(meta)
         if action in CHANGES:
@@ -5539,6 +5551,8 @@ class Control:
             with self._turns:
                 if me in self._queue:
                     self._queue.remove(me)
+                if hosts and self._installs.get(hosts[0]) is meta:
+                    self._installs.pop(hosts[0], None)
             raise
         if wait:
             t.join()
@@ -12725,6 +12739,11 @@ class Control:
                 continue            # (Set up makes its media only while it has none: `next`; installed again, it does where it has none unused)
             if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
                 continue            # made already: its media carry that one
+            if action == "setup" and again and h.get("phase") != "build":
+                from . import cli
+                iso = os.path.join(self.media_dir(), name, name + ".iso")
+                if thin.find(iso) and not cli.media_used(self.fleet_dir, name, iso):
+                    continue        # next uses these media as they are: no new one-time VPN key
             group = self._join_group_of(info)
             if group == accessmod.JOIN_GROUP:
                 self.join_group(user, media=name)

@@ -183,7 +183,7 @@ def rebuild_commands(h, fleet_arg):
     """What installs a machine anew from a terminal: one command per line. A machine its
     router gives an address is set up at the address it has right now."""
     f = fleet_arg
-    if (h.cfg.get("vps") or {}).get("provider") in providers.PROVIDERS:
+    if providers.installs(h.provider()):
         return "kiwi-server next %s %s --yes --install-again" % (f, h.name)     # makes the media and installs it there
     if _lan_ip(h) or h.role == "master":
         last = "kiwi-server next %s %s --yes" % (f, h.name)
@@ -816,7 +816,7 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
                                         if known else " It cannot reboot it without a login at its hosting provider."),
                               "" if known else "Log in once, in the master's settings.",
                               () if known else (("Its settings", _settings(n, "base:Machine")),)))
-        where = (h.cfg.get("vps") or {}).get("provider")
+        where = h.provider()
         if where in providers.PROVIDERS:
             out.append(_check("master-install:" + n, True, ("Reinstall of %s" % n, "From here, at %s" % providers.get(where).name), "%s can be installed again at %s from here, with one button."
                               % (n, providers.get(where).name)))
@@ -1054,12 +1054,15 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     ram = [h.name for h in masters if h.target == "coreos-ram"]
     kept_vpn = [h.name for h in masters if h.name in hosts and backupmod.carries_wireguard(hosts[h.name])
                 and os.path.isfile(backupmod._wireguard_copy(hosts[h.name]))]
-    at = [(h, (h.cfg.get("vps") or {}).get("provider")) for h in masters]
-    by_provider = [h.name for h, p in at if p in providers.PROVIDERS]
+    at = [(h, h.provider()) for h in masters]
+    by_provider = [h.name for h, p in at if p in providers.PROVIDERS and h.name not in ram]
     you = []
     if by_provider:
         you.append("%s: install it again at its hosting provider, with one button. Everything on that server is erased; then it "
                    "is set up as the first time." % names(by_provider))
+    for h, p in at:
+        if h.name in ram and p in providers.PROVIDERS:
+            you.append("Choose Install at %s for %s. %s" % (providers.get(p).name, h.name, providers.ram_boot(ram_t.settings(h)["scratch_disk"])))
     if [h for h, p in at if p not in providers.PROVIDERS]:
         you.append("Make its install media, start the server from them (at a hosting provider: upload them as an ISO), then Set up.")
     you.append("A new server with another public IP address: change the master's address in its settings first. Your "
@@ -1078,7 +1081,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              info="Devices find the master again only by a name that points to the new server.")]
                 + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
                         "At %s, with one button" % providers.get(p).name if p in providers.PROVIDERS else "From its install media",
-                        "Everything on that server is erased.") for h, p in at]})
+                        providers.ram_boot(ram_t.settings(h)["scratch_disk"]) if h.name in ram else "Everything on that server is erased.") for h, p in at]})
 
     # the control node: its spare takes over when a person says so, else the network comes back from a network backup
     from . import spare as sparemod

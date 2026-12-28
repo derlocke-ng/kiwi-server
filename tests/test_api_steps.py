@@ -373,6 +373,35 @@ class TestSteps(WebBase):
             self.assertIn('name="again" value="1"', form)
             self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", form)
 
+    def test_start_from_ram_at_the_provider(self):
+        self.login()
+        for phase in ("build", "install", "applied"):
+            for scratch in ("", "/dev/vda"):
+                name = "sorbet"
+                info = {"hosts": [row(name, "master", phase, provider="netcup", target="coreos-ram", scratch_disk=scratch)]}
+                steps, _order, home = self.steps(info, "/api/steps?machine=" + name)
+                if phase == "applied":
+                    with patched(self.network(info)):
+                        card = self.ask("/hosts/sorbet")[1].split('<details id="rebuild"', 1)[1].split("</details>", 1)[0]
+                else:
+                    card = cards(home)[name]
+                action = page_actions(name, card)["Install at netcup"]
+                self.assertEqual(action, steps[name]["actions"][-1])
+                self.assertIn("RAM", action["confirm"])
+                self.assertIn(scratch or "disk stays as it is", action["confirm"])
+                self.assertEqual("erased" in action["confirm"].lower(), bool(scratch))
+                for text in (card, steps[name]["text"]):
+                    self.assertNotIn("everything on that server", text.lower())
+                    self.assertNotIn("erases its disk", text)
+
+    def test_installed_server_without_media(self):
+        self.login()
+        steps, _order, home = self.steps({"hosts": [row("gate", "master", "install", provider="netcup", installed=True)]})
+        self.same_as_the_page(steps, home)
+        self.assertIn("installation at netcup was started", steps["gate"]["title"])
+        self.assertEqual([a["label"] for a in steps["gate"]["actions"]], ["Set up", "Make install media", "Install at netcup"])
+        self.assertTrue(steps["gate"]["actions"][0]["job"]["only"])
+
     def test_a_name_with_a_quote_stays_text_in_the_question(self):
         """The question of Install at … was HTML escaped alone: a browser undoes that before it reads the JavaScript."""
         self.login()

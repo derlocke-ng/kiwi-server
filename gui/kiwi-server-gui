@@ -2365,25 +2365,26 @@ class RebuildDialog(Adw.Dialog):
             host, st.get("modules") or [], role), self.follow))
         g = Adw.PreferencesGroup()
         self.address = None
+        self.ram = providersmod.ram_boot(st.get("scratch_disk")) if st.get("target") == "coreos-ram" else ""
+        if "backup" in (st.get("modules") or []):
+            row = long_row("First: back up its data", "If the machine still answers. Installed anew, it gets back what "
+                                                    "its last backup holds; what changed since would be gone.")
+            row.add_suffix(self.button("Back up now", lambda: (self.close(), win.spawn(
+                ["backups", win.doc.path, host, "--now"], "Backing up %s…" % host))))
+            g.add(row)
         if provider:
-            row = long_row("Install at %s" % provider, "The Kiwi Server app makes its install media, installs it there and "
-                                                          "starts it. Everything on that server is erased.")
+            row = long_row("Install at %s" % provider, self.ram or "The Kiwi Server app makes its install media, installs it there and "
+                                                                   "starts it. Everything on that server is erased.")
             row.add_suffix(self.button("Install…", self.install, provider))
             g.add(row)
         else:
-            if "backup" in (st.get("modules") or []):
-                row = long_row("First: back up its data", "If the machine still answers. Installed anew, it gets back what "
-                                                        "its last backup holds; what changed since would be gone.")
-                row.add_suffix(self.button("Back up now", lambda: (self.close(), win.spawn(
-                    ["backups", win.doc.path, host, "--now"], "Backing up %s…" % host))))
-                g.add(row)
             row = long_row("1. Make install media", "One file of about 1 GB.")
             row.add_suffix(self.button("Make…", lambda: (self.close(), win.confirm_build(host))))
             g.add(row)
             on_done = (win.doc.get(host, ("install", "on_done")) or win.doc.get("defaults", ("install", "on_done"))
                        or "poweroff")
             g.add(said_row(["2. Upload them as an ISO at your hosting provider, or write them to a USB stick. "] +
-                           uimod.install_done_words(host, on_done, "them"), self.follow))
+                           ([self.ram] if self.ram else uimod.install_done_words(host, on_done, "them")), self.follow))
             if st.get("address") == "dhcp" and role != "master":
                 self.address = Adw.EntryRow(title="IP address")
                 g.add(self.address)
@@ -2408,7 +2409,7 @@ class RebuildDialog(Adw.Dialog):
 
     def install(self, provider):
         dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (self.host, provider),
-                              body="Everything on that server is erased. It is installed anew and set up.")
+                              body=self.ram or "Everything on that server is erased. It is installed anew and set up.")
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Install")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -9671,9 +9672,10 @@ class Window(Adw.ApplicationWindow):
         if phase in ("build", "install") and provider:
             # a hoster kiwi-server installs at by itself: `next` makes the media, installs the server and
             # starts it. (The guide spoke of a USB stick for every machine: the review of 1 Dec 2026.)
-            return ("The Kiwi Server app installs it at %s for you: it makes the install media, installs the server from them "
-                    "and starts it. Everything on that server is erased." % provider,
-                    "Install at %s…" % provider, lambda: self.install_at(h, provider))
+            words = (providersmod.ram_boot(st.get("scratch_disk")) if st.get("target") == "coreos-ram" else
+                     "The Kiwi Server app installs it at %s for you: it makes the install media, installs the server from them "
+                     "and starts it. Everything on that server is erased." % provider)
+            return words, "Install at %s…" % provider, lambda: self.install_at(h, provider)
         if phase == "build":
             return ("Make its install media: one file. " + (
                 "Your hosting provider starts the server from it (uploaded as an ISO), and it installs itself." if master else
@@ -14935,10 +14937,11 @@ class Window(Adw.ApplicationWindow):
         """A server at a hoster kiwi-server can drive: installed there in one go (`kiwi-server next`), asked first."""
         if not self.ensure_saved():
             return
+        st = self.status.get(host) or {}
+        words = (providersmod.ram_boot(st.get("scratch_disk")) if st.get("target") == "coreos-ram" else
+                 "Everything on that server is erased. The Kiwi Server app makes its install media, installs the server from them and starts it.")
         dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (host, provider),
-                              body="Everything on that server is erased. The Kiwi Server app makes its install media, installs "
-                                   "the server from them and starts it. If you are not logged in at %s yet, its login "
-                                   "page opens in your browser first." % provider)
+                              body=words + " If you are not logged in at %s yet, its login page opens in your browser first." % provider)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Install")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)

@@ -144,8 +144,9 @@ master's VPN state: a master that is set up again knows every device and
 machine, so nobody needs a new WireGuard config.
 
 **What you do.** A master at a hosting provider that kiwi-server installs at
-(netcup) is installed again with one button. Everything on that server is
-erased.
+(netcup) is installed again with one button. An install on disk erases everything
+on that server. A master in RAM starts from its OS image and only erases a configured
+scratch disk (`ram.scratch_disk`).
 
 - In Kiwi Server: the master's menu, **Rebuild…**, **Install…**
 - On the control page: the master's page, **Rebuild…**,

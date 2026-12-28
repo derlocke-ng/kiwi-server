@@ -120,11 +120,16 @@ anew. A machine on site that gets its IP address from the router (by DHCP)
 answers where only you can look it up (the router's page lists it):
 `next fleet.yaml papaya --at 192.168.1.50`. With `--set-up` it only gives the
 machine its LUKS password and sets it up, and never makes install media or
-installs anything. A rented server that was installed at its hosting provider
-or set up once is never installed again by `next`, with `--yes` or without: it is set up,
-or `next` says it does not answer yet. `--install-again` installs it again and
-erases it. A machine installed
-encrypted waits at its first start for the one-time LUKS password of its
+installs anything. If you uploaded the ISO yourself, use `--set-up` until the
+first set-up succeeds. Until then `next --yes` can take a server that does
+not answer for a new one and erase it.
+
+For an install on disk, once kiwi-server has started the installer at the hosting
+provider or set the machine up, `next` only sets it up or says it does not answer
+yet. `--install-again` erases the disk and installs it again. A master in RAM
+starts from its OS image. Only a configured scratch disk is erased.
+
+A machine installed encrypted waits at its first start for the one-time LUKS password of its
 install media; `next` gives it that password first, and its next run sets the
 machine up. Kiwi Server's *Setup steps* do the same steps, and follow up
 automatically a minute after the LUKS password. By hand, the steps are:
@@ -289,7 +294,8 @@ store and delete it once the machine is installed.
 ## A server at netcup
 
 No trip to the web panel: `kiwi-server vps` drives netcup's API.
-`vps install` wipes the server, so it asks first (`--yes` for a script):
+`vps install` asks first (`--yes` for a script). An install on disk erases everything on that server.
+A master in RAM starts from its OS image and only erases a configured scratch disk.
 
 ```bash
 kiwi-server vps login fleet.yaml             # prints a page to sign in on; once
@@ -305,6 +311,9 @@ secrets, and one built for a different `disk:` than the server really has. It
 removes the ISO from netcup's store when it is done, and forgets the
 machine's old SSH host keys. It does not send an ISO that installed the
 server once (that ISO's guard would install nothing): build it again first.
+From the upload until the server starts, a second install of that server on
+the same computer stops and says which process is installing it. A different
+controller sees the record of the install when the network data syncs.
 
 Server snapshots are netcup's images of the server's disk, kept with the
 server (not a backup: they go when the server goes). One is taken while the

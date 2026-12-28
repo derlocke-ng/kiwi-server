@@ -30,7 +30,7 @@ Do you need one of its apps right now? Another machine can take it from the back
 
 The machines at your sites keep running and keep their data, but nothing reaches them from outside until the master is back.
 
-- **At netcup**: open the master's page, **Rebuild…**, **Install at netcup**. Everything on that server is erased.
+- **At netcup**: open the master's page, **Rebuild…**, **Install at netcup**. An install on disk erases everything on that server. A master in RAM starts from its OS image and only erases a configured scratch disk.
 - **Anywhere else**: choose **Rebuild…** and start the server from the install media it makes.
 
 The network remembers the master's VPN, so your devices and machines connect again without new codes. That works automatically if the master's address

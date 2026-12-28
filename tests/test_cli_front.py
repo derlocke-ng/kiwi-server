@@ -464,7 +464,7 @@ class TestTheDefaultIsNeverSilent(Home):
         net = self.network()
         for words in (["remove", "papaya"], ["data", "restore", "papaya", "nextcloud"], ["update"], ["rotate", "ssh"],
                       ["secrets", "forget", "papaya", "wg_password"], ["prune"], ["wake", "papaya"],
-                      ["vps", "revert", "sorbet", "--name", "x"], ["control", "run", "remove", "papaya"]):
+                      ["vps", "revert", "sorbet", "--name", "x"], ["next", "sorbet", "--install-again"], ["control", "run", "remove", "papaya"]):
             with self.subTest(words):
                 got, err = self.said(*words)                                    # nobody at a terminal
                 self.assertIsInstance(got, KiwiError)

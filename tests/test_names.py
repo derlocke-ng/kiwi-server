@@ -639,7 +639,44 @@ class TestNames(unittest.TestCase):
         ran = self.rented("{server: 7}", {"applied": {"gate": 1}})
         rc, said, calls = ran("gate", "--yes", "--install-again")
         self.assertEqual((rc, calls), (0, ["vps login", "build", "vps install"]), said)
-        self.assertEqual(ran("gate", "--yes")[2], [])
+        rc, said, calls = ran("gate", "--yes")
+        self.assertEqual((rc, calls), (1, []), said)
+        self.assertIn("gate --install-again", said)
+        self.assertNotIn("Start it from its install media", said)
+        ran = self.rented("{server: 7}", {"applied": {}})
+        self.assertEqual(ran("gate", "--yes")[2], ["build"])       # a new one still gets its media alone
+
+    def test_first_install_dry_run(self):
+        ran = self.rented("{provider: netcup}", {})
+        for made in (False, True):
+            if made:
+                util.write_text(os.path.join(self.tmp, "output", "gate", "gate.iso"), "iso")
+            rc, said, calls = ran("gate", "--dry-run", "--yes")
+            self.assertEqual((rc, calls), (0, []), said)
+            self.assertEqual("make its install media" in said, not made)
+            self.assertIn("install it at netcup", said)
+            self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", said)
+            self.assertIn("answers", said)
+            self.assertNotIn("ERASED", ran("gate", "--set-up", "--dry-run")[1])
+        ran = self.rented("{server: 7}", {})
+        self.assertNotIn("install it at netcup", ran("gate", "--dry-run")[1])
+
+    def test_install_in_ram_asks_about_the_right_disk(self):
+        for scratch in ("", "/dev/vda"):
+            self.rented("{provider: netcup}\n    target: coreos-ram\n    ram: {scratch_disk: '%s'}" % scratch, {})
+            util.write_text(os.path.join(self.tmp, "output", "gate", "gate.iso"), "iso")
+            util.write_text(os.path.join(self.tmp, "secrets", "netcup.token"), "{}")
+            with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="n") as ask:
+                rc, out, err = self.run_cli("next", self.path, "gate", "--install-again")
+            self.assertEqual(rc, 0, out + err)
+            question = ask.call_args.args[0]
+            self.assertIn("netcup", question)
+            self.assertIn("RAM", question)
+            self.assertNotIn("EVERYTHING ON THAT SERVER", question)
+            self.assertIn("/dev/vda" if scratch else "disk stays as it is", question)
+            self.assertEqual("erased" in question.lower(), bool(scratch))
+            listed = json.loads(self.run_cli("list", self.path, "--porcelain")[1])["hosts"]
+            self.assertEqual(next(h for h in listed if h["name"] == "gate").get("scratch_disk", ""), scratch)
 
     def test_installed_by_another_command_meanwhile(self):
         """Two `next` at once on a new server: the second one found the install the first had recorded, and made its media again

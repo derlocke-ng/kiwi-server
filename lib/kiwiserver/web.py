@@ -520,9 +520,9 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Connect to VPN</button></form>
 {% elif m.phase == "build" and m.installs_at %}<p>It is a rented server at {{ m.installs_at }}: the control node makes its install media
-and installs it there by itself. <strong>Everything on that server is erased.</strong>
+and installs it there by itself. <strong>{{ m.ram_boot or "Everything on that server is erased." }}</strong>
 <span class="muted">The first time, the job shows a page of {{ m.installs_at }} to log in at.</span></p>
-<form method="post" action="/run" onsubmit="return confirm({{ (install_ask % (m.name, m.installs_at)) | tojson | forceescape }})">{{ tok }}
+<form method="post" action="/run" onsubmit="return confirm({{ install_ask(m.name, m.installs_at, m.ram_boot) | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button class="primary">Install at {{ m.installs_at }}</button></form>
 {% elif m.phase == "build" and m.target == "armbian" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
@@ -558,9 +558,8 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 from your computer afterwards.</span></p>
 <div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch install media</a>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove install media</button></form></div>
-<p><strong>2.</strong> {{ sentence(uimod.install_done_words(m.name, m.on_done, "them" if m.role == "master" else "the USB stick")) }}</p>
-<p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>{% if m.media_old %}{{ media_old_words }}{% else %}Its install media are not here any more (they are kept in memory
-only).{% endif %} When the machine is installed and on:</p>{% endif %}
+<p><strong>2.</strong> {{ m.ram_boot or sentence(uimod.install_done_words(m.name, m.on_done, "them" if m.role == "master" else "the USB stick")) }}</p>
+<p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>{{ without_media(m) }} When the machine is installed and on:</p>{% endif %}
 <div class="actions">{% if m.media and m.over_vpn and m.luks_kept %}<a class="btn" href="/hosts/{{ m.name }}">Show LUKS password</a> {% endif %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
@@ -568,7 +567,7 @@ router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }
 <button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set up</button></form>
 {% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ board_words.build if m.target == "armbian" else "Make install media" }}</button></form>{% endif %}
 {#- a rented server whose installation failed, or is wanted again: Retry and Set up never install it -#}
-{% if m.installs_at and m.target != "armbian" %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ (install_ask % (m.name, m.installs_at)) | tojson | forceescape }})">{{ tok }}
+{% if m.installs_at and m.target != "armbian" %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ install_ask(m.name, m.installs_at, m.ram_boot) | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button>Install at {{ m.installs_at }}</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
@@ -2366,7 +2365,7 @@ TEMPLATES["logins.html"] = """{% if logins %}<h2 id="logins" style="scroll-margi
 TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" import step with context %}
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
-<p>{{ m.name }} installed anew, same name.{% if m.installs_at %} Erased and installed at {{ m.installs_at }}.{% else %} Its install media erase the disk.{% endif %}</p>
+<p>{{ m.name }} installed anew, same name.{% if m.ram_boot %} {{ m.ram_boot }}{% elif m.installs_at %} Erased and installed at {{ m.installs_at }}.{% else %} Its install media erase the disk.{% endif %}</p>
 <p class="muted">{{ sentence(uimod.rebuild_data_words(m.name, m.modules, m.role)) }}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
 It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
@@ -3611,6 +3610,8 @@ def make_app(control: Control):
                         "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "installs_at": providersmod.installs(h.get("provider") or ""), "address": h.get("address") or "",
                         "target": h.get("target") or "",       # (a board's steps are its own: an image for its SD card)
+                        "ram_boot": providersmod.ram_boot(h.get("scratch_disk")) if h.get("target") == "coreos-ram" else "",
+                        "installed": bool(h.get("installed")),
                         "builder": h.get("builder") or "",
                         "kernel_build": bool(h.get("kernel_build")),
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
@@ -7180,7 +7181,8 @@ def make_app(control: Control):
             route = "/api/routers" if action == "router" else "/api/machines/adopt"
             return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
         again = body.get("again", False)        # {"again": true}: Install at …, of one installed before too; false is no
-        why_not = not_taken(action, hosts, at, module, bool(body.get("only")), again)
+        only = body.get("only", False)          # {"only": true}: set up, never install
+        why_not = not_taken(action, hosts, at, module, only, again)
         if why_not:
             return JSONResponse({"error": why_not}, status_code=400)
         try:
@@ -7192,8 +7194,7 @@ def make_app(control: Control):
                     raise KiwiError("which desktop?")
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = await run_in_threadpool(control.start, action, hosts, user=who, at=at, module=module,
-                                          only=bool(body.get("only")),      # {"only": true}: set up, never install
-                                          again=again)
+                                          only=only, again=again)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"job": jid}
@@ -7675,9 +7676,15 @@ def make_app(control: Control):
     OVER_VPN_KEY = ("3. At its first start its disk asks for a LUKS password: somebody types it at the machine. Then it comes onto the VPN by "
                     "itself. A few minutes later:")
     NOT_TAKEN_IN, AGAIN_WORDS = "It is not adopted yet: the last try failed.", "Leave it running as it is. Activity says what went wrong."
-    INSTALL_ASK = "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED."
     REACH_ASK = ("Nothing on your VPN could open the control page then: it moves to %s, and nobody can log in from the local network "
                  "any more. Set it up anyway?")
+
+    def without_media(m):
+        if m.get("media_old"):
+            return MEDIA_OLD
+        if m.get("installed") and m["installs_at"]:
+            return "Its installation at %s was started before. Set up connects to it and erases nothing." % m["installs_at"]
+        return "Its install media are not here any more (they are kept in memory only)."
 
     def reach_words(reach, to):
         """Why the first machine's set-up waits (Control.page_reach), as its card says it."""
@@ -7700,7 +7707,7 @@ def make_app(control: Control):
 
     env.globals.update(board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
                        board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
-    env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=INSTALL_ASK, moving_words=moving_words,
+    env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=providersmod.install_ask, without_media=without_media, moving_words=moving_words,
                        media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
@@ -7719,7 +7726,7 @@ def make_app(control: Control):
         setup = {"label": "Set up", "job": job("setup", only=True)}
         # (Install at …: the one job that installs a rented server again; Set up and a job's Retry never do)
         install = [{"label": "Install at %s" % p, "job": job("setup", again=True),
-                    "confirm": INSTALL_ASK % (name, p)}] if p else []
+                    "confirm": providersmod.install_ask(name, p, m["ram_boot"])}] if p else []
         if m["address"] == "dhcp" and m["role"] != "master" and not m.get("over_vpn"):       # the card's field "IP address" (its DHCP lease)
             setup.update(needs=["at"], ask={"at": {"label": "IP address", "help": "The router's page lists it under the "
                                                    "name %s." % name}})
@@ -7749,7 +7756,7 @@ def make_app(control: Control):
             acts = [{"label": "Connect to VPN", "job": job("setup", only=True)}]
         elif ph == "build" and p:
             title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
-            text = "Everything on that server is erased. The first time, the job shows a page of %s to log in at." % p
+            text = (m["ram_boot"] or "Everything on that server is erased.") + " The first time, the job shows a page of %s to log in at." % p
             acts = install
         elif ph == "build" and m.get("target") == "armbian":
             title, text, info = addflow.board_build(m.get("builder"), m.get("kernel_build"))
@@ -7798,7 +7805,7 @@ def make_app(control: Control):
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
-            done = uimod.install_done_words(name, m["on_done"], "them" if master else "the USB stick")
+            done = [m["ram_boot"]] if m["ram_boot"] else uimod.install_done_words(name, m["on_done"], "them" if master else "the USB stick")
             more["links"] = uimod.said_links(done)
             title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
                                                               "site: write them to a USB stick)." if master
@@ -7813,7 +7820,7 @@ def make_app(control: Control):
                     {"label": "Remove install media", "href": "/hosts/%s" % name}] + (
                 [{"label": "Show LUKS password", "href": "/hosts/%s" % name}] if m.get("over_vpn") and m.get("luks_kept") else []) + [setup] + install
         elif ph == "install":
-            title = MEDIA_OLD if m.get("media_old") else "Its install media are not here any more (they are kept in memory only)."
+            title = without_media(m)
             text = "When the machine is installed and on:"
             acts = [setup, {"label": addflow.BUILD_IMAGE if m.get("target") == "armbian" else "Make install media",
                             "job": job("build")}]     # /hosts/NAME/media/make: a build

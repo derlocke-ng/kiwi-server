@@ -9,11 +9,12 @@ import tempfile
 import unittest
 from unittest import mock
 
-from kiwiserver import cli, luks, netboot, opener, remote, roles as rolesmod, tangkeys, unlock, util
+from kiwiserver import cli, luks, netboot, opener, remote, roles as rolesmod, selfunlock, tangkeys, unitsh, unlock, util
 from kiwiserver.targets import debian
 from kiwiserver.toolchain import Toolchain
 from kiwiserver.util import KiwiError
 from test_kiwiserver import Base, VERSION, write
+from test_unlock_hardening import Machine, image
 
 
 class TestTheInstallersFiles(Base):
@@ -144,6 +145,25 @@ class TestTheFirstBoot(Base):
                 luks_of = cli.coreos_t.build_butane(f.hosts["fig"], "echo role\n")["boot_device"]["luks"]
                 self.assertEqual(sorted(k for k in luks_of if k in ("tang", "tpm2")), [want])
 
+    def test_debians_boot_system_takes_the_interface_the_settings_name(self):
+        """Its media took the default route's: with several cards, or none with a route yet, its Boot SSH came up on another one."""
+        for named, route, want in (("enp2s0", "default via 192.168.1.1 dev enp1s0 proto dhcp", "enp2s0"), ("enp2s0", "", "enp2s0"),
+                                   (None, "default via 192.168.1.1 dev enp1s0 proto dhcp", "enp1s0")):
+            with self.subTest(named=named, route=route):
+                f = self.fleet({"defaults": self.base_defaults(target="debian"), "hosts": {"d": {
+                    "debian": {"encrypt": True}, "unlock": {"ssh": True},
+                    "network": dict({"dhcp": False, "address": "192.168.1.9/24", "gateway": "192.168.1.1"}, **({"interface": named} if named else {}))}}})
+                h = f.hosts["d"]
+                self.assertEqual(h.validate(self.roles), [])
+                late = debian.late_script(h).splitlines()
+                part = "\n".join(late[next(i for i, ln in enumerate(late) if ln.startswith("dev=")):next(i for i, ln in enumerate(late) if "s/IFACE/" in ln) + 1])
+                write(os.path.join(self.tmp, "S", "kiwi-unlock-ip"), debian.iso_files(h, "#!/bin/sh\n")["kiwi-unlock-ip"][0])
+                os.makedirs(os.path.join(self.tmp, "T/etc/initramfs-tools/conf.d"), exist_ok=True)
+                r = subprocess.run(["sh", "-euc", "ip() { echo '%s'; }\nS=%s/S T=%s/T\n%s" % (route, self.tmp, self.tmp, part)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(util.read_text(os.path.join(self.tmp, "T/etc/initramfs-tools/conf.d/kiwi-unlock")),
+                                 "IP=192.168.1.9::192.168.1.1:255.255.255.0::%s:off\n" % want)
+
 
 class TestTheOpener(unittest.TestCase):
     """The machine on site that opens the way for one that waits at boot for its Tang server (opener.SCRIPT), against OpenSSH's own
@@ -184,6 +204,29 @@ class TestTheOpener(unittest.TestCase):
         for known in ("AAAAboot", ""):
             self.assertEqual(self.look(22, "AAAArunning", known), ("", ""))                # (its running system has port 22 too, with another key)
         self.assertEqual(self.look(2222, "AAAAother")[0], "refused 192.0.2.7\n")           # Debian's boot port with a key that is not on record
+
+
+class TestSelfUnlockOnEveryKernel(Machine, unittest.TestCase):
+    def test_each_kernels_boot_system_can_ask_the_tpm(self):
+        """Self-unlock made the newest kernel's boot system only: a machine that starts another one (an Armbian board, a kernel
+        chosen in its menu) waited for its LUKS password though Self-unlock was said to be on."""
+        m = self.debian()
+        for kernel in ("6.1", "6.12"):
+            write(m.path("boot", "initrd.img-" + kernel), "etc\n")
+        script = "set -eu\n" + unitsh.PRELUDE + selfunlock.install_text(mock.Mock(target="debian")).split(unitsh.PRELUDE, 1)[1].split("install -d /usr/local/sbin", 1)[0]
+        self.assertNotIn(b"no ", m.run(script))
+        self.assertNotEqual(image(m, "6.1"), ["etc"])                                       # (made anew, the older one's too)
+        now = [f for f in image(m, "6.12") if f.startswith("etc/kiwi-boot/")]
+        self.assertTrue(now)
+        self.assertEqual([f for f in image(m, "6.1") if f.startswith("etc/kiwi-boot/")], now)
+        built = util.read_text(m.path("state", "built"))
+        self.assertNotIn(b"no ", m.run(script))                                             # asked again: nothing made
+        self.assertEqual(util.read_text(m.path("state", "built")), built)
+        # an older kernel's that cannot be made is no reason against it; the one it starts by default is
+        for kernel, want in (("6.1", False), ("6.12", True)):
+            m = self.debian()
+            write(m.path("state", "full-" + kernel), "")
+            self.assertEqual(b"no initramfs\n" in m.run(script), want, kernel)
 
 
 if __name__ == "__main__":

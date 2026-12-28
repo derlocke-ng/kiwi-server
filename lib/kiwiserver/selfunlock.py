@@ -286,27 +286,25 @@ RestartSec=60
 WantedBy=sysinit.target
 """ % PATH
 
-# Debian's and Armbian's boot system asks the TPM only with clevis-tpm2 in it: at the first use, once. The mark stays until the
-# boot system is made (a full /boot, a power cut), as for its Boot SSH (unlock.PREPARE_DROPBEAR)
+# Debian's and Armbian's boot system asks the TPM only with clevis-tpm2 in it: every kernel's is looked at and made where it lacks
+# that (unlock.BOOT_IMAGES), and the one it starts by default must have it, or Self-unlock is not turned on
 PREPARE_DEBIAN = r'''
+boot_lock || { echo "no initramfs"; exit 0; }
+dpkg_left
 need=""
 for p in clevis clevis-luks clevis-initramfs clevis-tpm2; do dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"; done
-due=/var/lib/kiwi-server/self-unlock.due
-mkdir -p /var/lib/kiwi-server
 w=/etc/initramfs-tools/hooks/kiwi-clevis-word
 if [ -n "$need" ]; then
-    : > $due
     get() { DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=120 "$@" >/dev/null </dev/null; }     # (its updates may run)
     # shellcheck disable=SC2086
     get install -y $need 2>/dev/null || { get update && get install -y $need; } || { echo "no packages"; exit 0; }
 fi
 cat > "$w.new" <<'KIWI_EOF'
 CLEVIS_HOOK_HEREKIWI_EOF
-if [ "$(cat "$w.new")" = "$(cat "$w" 2>/dev/null)" ]; then rm -f "$w.new"; else : > $due; chmod 0755 "$w.new"; mv -f "$w.new" "$w"; fi
-if [ -e $due ]; then
-    update-initramfs -u >/dev/null 2>&1 </dev/null || { echo "no initramfs"; exit 0; }
-    rm -f $due; echo updated
-fi
+if [ "$(cat "$w.new")" = "$(cat "$w" 2>/dev/null)" ]; then rm -f "$w.new"; else chmod 0755 "$w.new"; mv -f "$w.new" "$w"; fi
+said=$(boot_images 2>/dev/null) || true
+boots=$(printf '%s\n' "$said" | sed -n 's/^image-boots //p')
+printf '%s\n' "$said" | grep -qxF -e "image $boots ok" -e "image $boots made" || { echo "no initramfs"; exit 0; }
 '''.replace("CLEVIS_HOOK_HERE", bootopen.CLEVIS_HOOK)
 WHY_NOT["packages"] = "Its packages for the TPM did not install."
 WHY_NOT["initramfs"] = "Its boot system was not made anew. Is /boot full?"
@@ -327,7 +325,8 @@ echo installed
 
 def install_text(host):
     """What puts Self-unlock's script and unit on a machine (and what Debian's boot system lacks for it)."""
-    return INSTALL.replace("PREPARE_HERE", PREPARE_DEBIAN if host.target in ("debian", "armbian") else "")
+    from . import unlock
+    return INSTALL.replace("PREPARE_HERE", unlock.BOOT_IMAGES + PREPARE_DEBIAN if host.target in ("debian", "armbian") else "")
 
 
 def updates(host):

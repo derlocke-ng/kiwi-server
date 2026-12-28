@@ -224,7 +224,9 @@ def late_script(host):
                 "cp $S/dropbear.conf $D/dropbear.conf",
                 "cp $S/kiwi-loopback $T%s" % unlock.LOOPBACK_PATH,
                 "chmod 0755 $T%s" % unlock.LOOPBACK_PATH,
-                "dev=$(ip -4 route show default | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | head -1)",
+                # (network.interface, as unlock.PREPARE_DEBIAN takes it: with several cards the default route can be another one's)
+                "dev=%s" % shlex.quote(str(host.cfg["network"].get("interface") or "")),
+                "[ -n \"$dev\" ] || dev=$(ip -4 route show default | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | head -1)",
                 "sed \"s/IFACE/$dev/\" $S/kiwi-unlock-ip > $T/etc/initramfs-tools/conf.d/kiwi-unlock",
             ]
         L.append("in-target update-initramfs -u")

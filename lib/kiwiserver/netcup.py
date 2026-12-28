@@ -231,7 +231,7 @@ class Netcup:
         size = thin.size(path)
         with thin.open_media(path) as f:
             status, payload = self._http("PUT", d["presignedUrl"], _Told(f, size, say),
-                                         {"Content-Length": str(size), "Content-Type": "application/octet-stream"})
+                                         {"Content-Length": str(size), "Content-Type": "application/octet-stream", "If-None-Match": "*"})
         if status >= 300:
             raise KiwiError("netcup's storage refused the ISO: %d %s" % (status, payload.decode(errors="replace")[:200]))
 

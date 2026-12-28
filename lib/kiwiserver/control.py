@@ -322,9 +322,10 @@ def update_hosts(listed, hosts=(), last=()):
     return [n for n in names if n not in last] + [n for n in names if n in last]
 
 
-def update_command(path, names, network):
+def update_command(path, names, network, check_masters=False):
     """Only one machine may be set up. The names to apply then say nothing about which ones the person named."""
-    return ["apply", path] + (["--network-update"] if network else []) + ["--update", "--careful", "--reboot"] + names
+    flags = ["--network-update"] if network else ["--check-masters"] if check_masters and len(names) == 1 else []
+    return ["apply", path] + flags + ["--update", "--careful", "--reboot"] + names
 
 
 class Gate:
@@ -5052,7 +5053,7 @@ class Control:
         return out
 
     # ---- jobs -----------------------------------------------------------------------
-    def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False, network_update=False):
+    def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False, network_update=False, check_masters=False):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
         if again is not False:              # (it erases a server: never dropped, and never taken for something else)
@@ -5065,7 +5066,7 @@ class Control:
             # in steps (the owner, 7 Dec 2026): the least important first, each one's sites and services asked,
             # restarted where its system waits for it and back with its disk open and its rings answering before
             # the next; the first that is not well stops it (careful.py)
-            return list(self.kiwi) + update_command(self.fleet_path, names, network_update or not hosts)
+            return list(self.kiwi) + update_command(self.fleet_path, names, network_update or not hosts, check_masters or len(hosts) != 1)
         if action in ("vps-restart", "vps-snapshot"):
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -5437,7 +5438,7 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None, step=False, until=0, again=False, self_job=None, network_update=False):
+              self_first=True, job=None, step=False, until=0, again=False, self_job=None, network_update=False, check_masters=False):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
@@ -5474,7 +5475,10 @@ class Control:
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
         join_wait = self.media_join_group(action, hosts, user, only, again)
         jid = job or self.job_id()
-        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again, network_update=network_update)
+        # Skip can leave one master, and a person can retry the control node's own job. Neither asked for that master by itself.
+        named_one = len(hosts) == 1 and user not in self.AUTOMATIC and not network_update and not check_masters
+        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again, network_update=network_update,
+                         check_masters=not named_one)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
             network_update = network_update or not hosts     # Retry names the ones left even when nobody named one
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
@@ -5486,6 +5490,7 @@ class Control:
                                                   ("again", again)) if v}}      # (`again`: for Retry's question, never run by it)
         if action == "update":
             meta["network_update"] = network_update
+            meta["named_one"] = named_one
         if self_job:
             meta["self_job"] = self_job
         if step:
@@ -8966,7 +8971,8 @@ class Control:
         ask = self.asked_again(job)
         return self.start(job["action"], what["skip"] if skip else what["hosts"], user=user, at=ask.get("at") or "",
                           module=ask.get("module") or "", only=bool(ask.get("only")) or job["action"] == "setup",
-                          **({"network_update": True} if job.get("network_update") else {}))
+                          **({"network_update": bool(job.get("network_update")), "check_masters": job.get("named_one") is not True}
+                             if job["action"] == "update" else {}))
 
     def stop(self, jid, user="admin", why=""):
         """Stop a running job (the research of 13 Dec 2026: a hung job held every other one, the look and the RAM masters'

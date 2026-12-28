@@ -107,11 +107,12 @@ class Media(unittest.TestCase):
                 return "1"
 
             def _http(self, method, url, data=None, headers=None):
-                sent.update(body=data.read(), length=headers["Content-Length"])
+                sent.update(body=data.read(), length=headers["Content-Length"], only_new=headers.get("If-None-Match"))
                 return 200, b""
         upload = next(v for k, v in vars(netcup).items() if isinstance(v, type) and hasattr(v, "upload_iso")).upload_iso
         upload(Client(), "key", path)
         self.assertEqual((sent["length"], sent["body"]), (str(len(self.whole)), self.whole))
+        self.assertEqual(sent["only_new"], "*")        # somebody else could have uploaded that name since the listing
 
     def test_it_reads_like_a_file(self):
         with thin.open_media(self.make()) as f:

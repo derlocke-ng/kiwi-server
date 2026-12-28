@@ -2,6 +2,7 @@
 has its turn only when the first is back (its VPN server, its Pi-hole, its peers, its report), and a master is left alone
 while the other is away or not well. Never both away at once."""
 import contextlib
+import functools
 import io
 import json
 import os
@@ -276,6 +277,41 @@ class TestUpdateTakesThemInTurn(Base):
                         rc, out, err = self.run_cli(*args)
                         self.assertEqual((rc, self.events), (0, ["role gate", "update gate", "back gate"]) if names else (1, ["look gate-b"]), out + err)
                         self.assertIn("Updating gate" if names else "Updating the network", out)
+
+    def test_skip_and_retry_keep_the_first_updates_choice_of_machines(self):
+        c = controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram"))
+        c.locked, c.controllers, c.audit = lambda: False, lambda: [], mock.Mock()
+        c.fleet_info = lambda: {"hosts": [{"name": h, "phase": "applied"} for h in ("gate", "gate-b")]}
+        commands = {}
+        c._run = lambda meta, argv, secret: commands.update({meta["id"]: argv[len(c.kiwi):]})
+        c.start = functools.partial(c.start, wait=True)
+        self.back["gate"] = ["its VPN server is not up"]
+        with mock.patch.object(careful, "needs_restart", return_value=(False, BOOT)):
+            first = c.start("update", ["gate", "gate-b"])
+            rc, out, err = self.run_cli(*commands[first])
+        steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")
+        self.assertEqual((rc, steps["left"]), (1, ["gate-b"]), out + err)
+        c._write(dict(c.job(first), state="failed", ended=1, summary=steps))
+        skipped = c.again(first, skip=True)
+        for how in ("skip", "retry", "automatic", "missing", "named"):
+            with self.subTest(how=how):
+                job = skipped
+                if how in ("automatic", "missing", "named"):
+                    job = c.start("update", ["gate-b"], user="control" if how == "automatic" else "admin")
+                if how != "skip":
+                    meta = c.job(job)
+                    if how == "missing":
+                        meta = {k: meta[k] for k in ("id", "hosts", "action", "ask", "user")}
+                    c._write(dict(meta, state="failed", ended=1, summary={"steps": [{"name": "gate-b", "state": "failed"}]}))
+                    job = c.again(job)
+                self.events = []
+                with mock.patch.object(careful, "needs_restart", return_value=(True, BOOT)), \
+                        mock.patch.object(careful, "kept_from_restart", return_value=""), mock.patch.object(careful, "restart_and_wait") as restart, \
+                        mock.patch.object(careful, "unwell", return_value=[]):
+                    rc, out, err = self.run_cli(*commands[job])
+                self.assertEqual((rc, restart.call_count), (0, 1) if how == "named" else (1, 0), out + err)
+                if how != "named":
+                    self.assertEqual(self.events, ["look gate"])
 
     def test_the_other_master_goes_away_during_the_role(self):
         self.agent = lambda name: self.back.update({"gate-b": ["its VPN server is not up"]})

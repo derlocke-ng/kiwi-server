@@ -27109,13 +27109,13 @@ class TestFirstRunPage(StoreBase):
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up", "--at", "192.168.1.77"])
         self.assertEqual(self.c.argv("setup", ["fig"], only=True)[-5:],
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up"])
-        # the forms that say "Set up" ask for that; "Install at …" and "Give it its place on the VPN" do not
+        # every form of a step asks for that, Connect to VPN too (the next step may be an install by the time it runs); "Install at …" alone does not
         from kiwiserver import web as webmod
-        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 3)
+        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 4)
         for form in webmod.STEP.split("<form ")[1:]:
             form = form.split("</form>")[0]
             if 'value="setup"' in form:
-                self.assertEqual('name="only"' in form, ">Set up</button>" in form or ">Set up anyway</button>" in form, form[:160])
+                self.assertEqual('name="only"' in form, ">Install at " not in form, form[:160])
         with self.assertRaises(KiwiError):
             self.c.argv("setup", ["fig"], "not an address; rm -rf")
 

@@ -44,7 +44,7 @@ NOUNS = {
         ("remove", "<machine>", "it leaves the network for good", "remove"),
         ("restart", "<machine>...", "reboot it, or several one after the other", "power … restart"),
         ("off", "<machine>", "power it off", "power … off"),
-        ("wake", "<machine>", "Wake-on-LAN", "wake"),
+        ("wake", "<machine>...", "Wake-on-LAN", "wake"),
         ("history", "<machine>", "what it remembers: applies, updates, backups", "history"),
     ),
     "data": (

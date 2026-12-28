@@ -104,8 +104,8 @@ class TestTheStore(StoreBase):
         st.lock()
         real, newer = st._decrypt, []
 
-        def decrypt(identity):
-            data = real(identity)
+        def decrypt(identity, blob):
+            data = real(identity, blob)
             tree = tempfile.mkdtemp(dir=self.tmp)
             store.extract(data, tree)
             write(os.path.join(tree, "seed"), "N" * 32)
@@ -419,9 +419,9 @@ class TestChangingWhoCanOpen(StoreBase):
         decrypt = self.st._decrypt
         opened = []
 
-        def read_back(key):
+        def read_back(key, blob):
             opened.append(key)
-            data = decrypt(key)
+            data = decrypt(key, blob)
             return data if len(opened) == 1 else data[:-1]
 
         with mock.patch.object(self.st, "_decrypt", read_back), self.assertRaisesRegex(KiwiError, "nothing was removed"):

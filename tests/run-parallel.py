@@ -25,6 +25,8 @@ import tempfile
 import time
 import unittest
 
+import kiwi_test
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DOCS = os.path.join(ROOT, "docs")
@@ -122,6 +124,7 @@ def shard(report, argv):
         resultclass = Result
 
     keep_scrypt()
+    kiwi_test.own_server_locks(os.getpid())
     sys.addaudithook(seen)
     sys.argv[:] = ["python3 -m unittest"] + argv
     try:

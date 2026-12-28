@@ -1483,6 +1483,11 @@ def password_over_ssh(host):
     return takes_password(host) and bool(luks.current_key(host))
 
 
+def minutes_until(state, name):
+    """Until when this machine may unlock, by the fleet's state: a person's Unlock disk or a planned restart, whichever ends later. 0: neither."""
+    return max((state.get(k) or {}).get(name) or 0 for k in ("unlock_windows", "unlock_planned"))
+
+
 def takes_password(host):
     """Its boot system has SSH, and the command that takes the password: every system with a disk of its own."""
     return bool(host.cfg["unlock"].get("ssh")) and host.target in ("debian", "armbian", "coreos", "ucore")

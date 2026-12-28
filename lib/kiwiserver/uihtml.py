@@ -412,6 +412,17 @@ def _menu_entries(entries, ctx):
     return [e for e in entries if ctx.act(e["do"], e["label"]) is not None]
 
 
+def _ticked(b, css, more=""):
+    """A button for the ticked machines, in sight or in the bar's ⋮: it sends the table's form. What Reboot and Power on
+    ask names the ticked machines: TABLE_JS writes it from these words (power.several, ui.power_on_ask)."""
+    words = {"ticked:reboot": [power.ONE, power.EACH, power.WAITS, power.CONTROL],
+             "ticked:wake": [ui.POWER_ON_BODY, ui.UNLOCK_TOO, ui.POWER_ON_NONE, ui.POWER_ON_ALREADY]}.get(b["do"])
+    inner = esc(b["label"]) if css != "mi" else '<span><b>%s</b><small hidden></small></span>' % esc(b["label"])
+    return '<button class="%s" form="mt" name="action" value="%s" title="%s"%s%s%s>%s</button>' % (
+        css, esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), more, asks(b.get("ask")),
+        ' data-several="%s"' % esc(_js(words)) if words else "", inner)
+
+
 def table(p, ctx):
     """The Machines table (kiwiserver.ui.machines) as Kiwi Server's: the counts as toggle buttons, the filter with
     the buttons for every machine and their ⋮, the bar for the ticked ones, then a fold per site with its boxed list,
@@ -431,14 +442,15 @@ def table(p, ctx):
     bar = p["bar"]
     many, desks = ([b for b in (bar or {}).get(k) or [] if not (ctx.act(b["do"], b["label"]) is None and refused(ctx, b["do"]))] for k in ("machines", "desktops"))
     # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar comes up at the foot when something is ticked)
-    bar_html = ('<div class="adw-mbar" hidden><span id="mn" class="dim" data-hint="%s">%s</span><span id="mbm">%s</span><span id="mbd" hidden>%s</span></div>' % (
-        esc(bar["hint"]), esc(bar["hint"]),
-        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s" disabled%s%s>%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")),
-            ' data-several="%s"' % esc(_js([power.ONE, power.EACH, power.WAITS, power.CONTROL])) if b["do"] == "ticked:reboot" else "",
-            esc(b["label"])) for b in many),
-        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s"%s>%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")), esc(b["label"])) for b in desks))) if many or desks else ""
+    # one button in sight, the others in the ⋮ beside it (backlog 575); which one: ui.ticked_first, TABLE_JS alike
+    bar_html = ('<div class="adw-mbar" hidden><span id="mn" class="dim" data-hint="%s">%s</span><span id="mbf">%s</span>'
+                '<details class="pm adw-menu" id="mbx"><summary class="adw-btn flat circular" title="%s" aria-label="%s">%s</summary>'
+                '<div class="pop" role="menu"><span id="mbm">%s</span><hr hidden><span id="mbd" hidden>%s</span></div></details></div>' % (
+                    esc(bar["hint"]), esc(bar["hint"]),
+                    "".join(_ticked(b, "adw-btn suggested", " hidden") for b in many + desks if b["do"] in ("ticked:wake", "ticked:apply", "ticked:desk-update")),
+                    esc(bar["more"]), esc(bar["more"]), icon("view-more-symbolic"),
+                    "".join(_ticked(b, "mi", ' role="menuitem"') for b in many),
+                    "".join(_ticked(b, "mi", ' role="menuitem"') for b in desks))) if many or desks else ""
     hide = " ".join("hide-%s-%s" % (w, k) for w, keys in p["hide"].items() for k in keys)
     sites = []
     for g in p["groups"]:
@@ -458,13 +470,16 @@ def table(p, ctx):
             a = ctx.act(r["go"], r["name"]) or {}
             tick = ('<input type="checkbox" name="%s" value="%s" aria-label="Tick %s" onclick="mtn()"%s%s%s>' % (
                 "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), " data-waits" if r.get("waits") else "",
-                " data-control" if r.get("control") else "", "" if r["tick"] and (desks if r.get("desk") else many) else " disabled"))
+                (" data-control" if r.get("control") else "") + (" data-away" if r.get("away") else "") + (" data-wakes" if r.get("wakes") else "")
+                + (' data-why="%s"' % esc(_js(dict(r["why"], go=(ctx.act(r["why"]["go"], "") or {}).get("href") or "" if r["why"]["go"] else ""))) if r.get("why") else ""),
+                "" if r["tick"] and (desks if r.get("desk") else many) else " disabled"))
             who = '<span class="c-name"><span class="n1"><a class="heading" href="%s">%s</a>%s</span><span class="caption dim">%s</span></span>' % (
                 esc(a.get("href") or "#"), esc(r["name"]), ('<span class="caption dim">%s</span>' % esc(" · ".join(r["tags"]))) if r["tags"] else "",
                 esc(r["sub"]))
             words, level, tip = r["state"]
             cells = ['<label class="c-tick">%s</label>' % tick, who,
-                     '<span class="c-state"><span class="ks-pill %s"%s>%s</span></span>' % (esc(level), (' title="%s"' % esc(tip)) if tip else "", esc(words))]
+                     '<span class="c-state"><span class="ks-pill %s"%s>%s</span>%s</span>' % (
+                         esc(level), (' title="%s"' % esc(tip)) if tip else "", esc(words), _why(r.get("why"), ctx))]
             if r.get("desk"):
                 cells += ['<span class="c-parts caption"%s>%s</span>' % ((' title="%s"' % esc(r["system"][1])) if r["system"][1] else "", esc(r["system"][0])),
                           '<span class="c-use"></span>', '<span class="c-backup"></span>', '<span class="c-applied"></span>']
@@ -497,6 +512,15 @@ def table(p, ctx):
     return ('<div class="adw-mtop"><div class="adw-counts">%s</div>%s</div>'
             '<form id="mt" class="adw-col adw-mt %s" method="post" action="/run-many">%s%s%s</form>%s%s' % (
                 counts, line, hide, ctx.tok, "".join(sites), bar_html, empty, TABLE_JS))
+
+
+def _why(why, ctx):
+    """Why Power on cannot wake a machine that is away, under its state; it leads to where that is set."""
+    if not why:
+        return ""
+    to = (ctx.act(why["go"], why["line"]) or {}).get("href") if why["go"] else ""
+    return ('<a class="said caption warn-t" href="%s" title="%s">%s</a>' % (esc(to), esc(why["line"]), esc(why["line"])) if to else
+            '<span class="caption warn-t" title="%s">%s</span>' % (esc(why["line"]), esc(why["line"])))
 
 
 def grid(p, ctx):
@@ -873,12 +897,19 @@ def sheet(p, ctx):
 TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)return;var m=t.querySelectorAll('input[name=host]:checked').length,
 d=t.querySelectorAll('input[name=desk]:checked').length,n=document.getElementById('mn'),said=[m?m+(m==1?' machine':' machines'):'',d?d+(d==1?' desktop':' desktops'):''].filter(Boolean);
 n.textContent=said.length?said.join(' and ')+' ticked:':n.dataset.hint;n.className=said.length?'heading':'dim';
-document.querySelectorAll('#mbm button').forEach(function(b){b.disabled=!m});document.getElementById('mbd').hidden=!d;
-var bar=document.querySelector('.adw-mbar');if(bar)bar.hidden=!(m||d);
-var r=document.querySelector('[data-several]');if(!r||!m)return;
-var w=JSON.parse(r.dataset.several),of=function(q){return Array.prototype.map.call(t.querySelectorAll('input[name=host]'+q+':checked'),function(x){return x.value})},
-a=of(''),p=of('[data-waits]'),b=[w[a.length>1?1:0].replace('%s',a.join(', '))];if(p.length)b.push(w[2].replace('%s',p.join(', ')));
-if(of('[data-control]').length)b.push(w[3]);r.dataset.ask=JSON.stringify([a.length>1?'Reboot '+a.length+' machines?':'Reboot '+a[0]+'?',b.join(' '),'Reboot',true])}
+var bar=document.querySelector('.adw-mbar');if(!bar)return;bar.hidden=!(m||d);
+var of=function(q){return Array.prototype.filter.call(t.querySelectorAll('input[name=host]:checked'),function(x){return !q||x.hasAttribute(q)})},
+names=function(l){return l.map(function(x){return x.value})},all=names(of('')),away=of('data-away').length,wakes=names(of('data-wakes')),
+first=!m?'desk-update':away==m&&wakes.length?'wake':'apply';
+bar.querySelectorAll('#mbf button').forEach(function(b){b.hidden=b.value!=first;if(b.value=='wake')b.textContent='Power on'+(wakes.length>1?' '+wakes.length:'')});
+document.getElementById('mbm').hidden=!m;document.getElementById('mbd').hidden=!d;bar.querySelector('.pop hr').hidden=!(m&&d);
+bar.querySelectorAll('.pop button').forEach(function(b){b.hidden=b.value==first});if(!m)return;
+bar.querySelectorAll('[data-several]').forEach(function(r){var w=JSON.parse(r.dataset.several);
+if(r.value=='reboot'){var p=names(of('data-waits')),b=[w[m>1?1:0].replace('%s',all.join(', '))];if(p.length)b.push(w[2].replace('%s',p.join(', ')));
+if(of('data-control').length)b.push(w[3]);r.dataset.ask=JSON.stringify([m>1?'Reboot '+m+' machines?':'Reboot '+all[0]+'?',b.join(' '),'Reboot',true]);return}
+var not=of('').filter(function(x){return !x.hasAttribute('data-wakes')}).map(function(x){var y=x.dataset.why?JSON.parse(x.dataset.why):{line:w[3],go:''};y.name=x.value;return y}),s=r.querySelector('small');
+r.disabled=!wakes.length;if(s){s.hidden=!r.disabled;s.textContent=away&&not.length==1?not[0].line:w[2]}
+r.dataset.ask=JSON.stringify([wakes.length>1?'Power on '+wakes.length+' machines?':'Power on '+wakes[0]+'?',w[0],'Power on',false,{name:'no-unlock',label:w[1],off:true},{names:wakes.join(', '),not:not}])})}
 function mtall(b){b.closest('.adw-table').querySelectorAll('input[name=host]:not([disabled]),input[name=desk]').forEach(function(x){x.checked=b.checked});mtn()}
 mtn()</script>"""
 
@@ -1068,14 +1099,15 @@ a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor
 .adw-mbar{display:flex;align-items:center;gap:8px;min-height:34px;position:sticky;bottom:0;z-index:3;padding:8px 12px;margin:0 -12px;
 background:var(--adw-bg);border-top:1px solid var(--adw-shade)}
 .adw-mbar[hidden]{display:none}.adw-mbar #mn{flex:1}.adw-mbar>span{display:inline-flex;gap:8px}.adw-mbar>span[hidden]{display:none}
-.adw-mbar button:disabled{opacity:.5;cursor:default}
+.adw-mbar button:disabled{opacity:.5;cursor:default}.adw-mbar [hidden]{display:none!important}.adw-mbar .pop>span{display:block}
+.adw-alert-l{text-align:left;margin:10px 0 0;overflow-wrap:anywhere;max-height:30vh;overflow:auto}.adw-alert-l[hidden]{display:none}.adw-alert-l>div{padding:3px 0}.adw-alert-l a{color:inherit}
 .adw-mt{gap:24px;margin:-14px 0 0}.adw-site>summary{gap:8px}.adw-site>.boxed-list{margin-top:8px}
-.adw-tr{display:grid;grid-template-columns:28px minmax(0,1fr) 112px 274px 96px 72px 72px;column-gap:14px;align-items:center;padding:7px 12px;min-height:41px}
+.adw-tr{display:grid;grid-template-columns:28px minmax(0,1fr) 122px 274px 96px 72px 72px;column-gap:14px;align-items:center;padding:7px 12px;min-height:41px}
 .adw-tr.adw-thead{min-height:30px}
 .adw-tr[data-go]{cursor:pointer}.adw-tr[data-go]:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
 .boxed-list>.adw-tr+.adw-tr{border-top:1px solid var(--adw-shade)}
 .adw-thead>span{font-size:.7em;font-weight:700;opacity:.55;letter-spacing:.04em}.adw-thead>.c-tick{opacity:1}
-.c-name{display:flex;flex-direction:column;gap:1px;min-width:0}.c-name .n1{display:flex;align-items:baseline;gap:8px;min-width:0}
+.c-name{display:flex;flex-direction:column;gap:1px;min-width:0}.c-state{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.c-name .n1{display:flex;align-items:baseline;gap:8px;min-width:0}
 .c-name a.heading{color:inherit;text-decoration:none}.c-name .caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .c-parts{display:flex;gap:4px;overflow:hidden;white-space:nowrap}a.c-parts{color:inherit;text-decoration:none;border-radius:6px}a.c-parts:hover .ks-part{background:color-mix(in srgb,var(--adw-fg) 14%,transparent)}
 .ks-mh{display:inline-block;width:30px;text-align:center;letter-spacing:0}.c-load{display:none}.c-parts>.ks-part:not(.more){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:clip}.c-use{display:flex;gap:3px}
@@ -1084,8 +1116,8 @@ background:var(--adw-bg);border-top:1px solid var(--adw-shade)}
 .ks-meter{display:inline-block;width:30px;height:8px;border-radius:99px;background:color-mix(in srgb,currentColor 15%,transparent);overflow:hidden}
 .ks-meter>span{display:block;height:100%;border-radius:99px;background:var(--adw-accent-bg)}.ks-meter>.warn{background:var(--adw-warning-bg)}.ks-meter>.bad{background:var(--adw-error-bg)}
 .c-tick input{margin:0 0 0 6px;width:18px;height:18px}details.adw-fold{margin:0}.ok-t{color:var(--adw-success)}.warn-t,.caption.warning{color:var(--adw-warning)}.bad-t,.caption.error{color:var(--adw-error)}
-@media (max-width:1150px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 96px 72px}.hide-medium-parts .c-parts,.hide-medium-applied .c-applied{display:none}}
-@media (max-width:760px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 72px}.hide-narrow-use .c-use{display:none}}
+@media (max-width:1150px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 122px 96px 72px}.hide-medium-parts .c-parts,.hide-medium-applied .c-applied{display:none}}
+@media (max-width:760px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 122px 72px}.hide-narrow-use .c-use{display:none}}
 .adw-grid .adw-mline{gap:8px}.adw-fill{flex:1}.adw-grid .adw-tr{min-height:41px}.c-menu{display:flex;justify-content:flex-end}
 .adw-tr .mono{font-family:monospace;font-size:.82em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .adw-grid .adw-tr>span:not(.c-name){min-width:0}.adw-grid .adw-tr>.caption{overflow:hidden;text-overflow:ellipsis}
@@ -1296,14 +1328,18 @@ var wide=matchMedia('(min-width:761px)');(wide.addEventListener?wide.addEventLis
 # The page's alert dialog, as Kiwi Server's AdwAlertDialog (the UX review of 8 Dec 2026: the page asked with the
 # browser's OK/Cancel): a form or a button with data-ask shows it first, its heading, its body, Cancel and the verb
 # (red where it removes or restarts something); Escape is Cancel. Without JavaScript a form is sent as it is.
-ALERT = """<dialog id="adw-alert" class="adw-alert" aria-labelledby="adw-alert-h"><h2 id="adw-alert-h" class="heading"></h2><p></p>
+ALERT = """<dialog id="adw-alert" class="adw-alert" aria-labelledby="adw-alert-h"><h2 id="adw-alert-h" class="heading"></h2><p></p><div class="adw-alert-l" hidden></div>
 <label class="adw-alert-sw" hidden><span></span><input class="adw-sw" type="checkbox" role="switch"></label>
 <div class="adw-alert-b"><button type="button" class="adw-btn cancel">Cancel</button><button type="button" class="adw-btn verb"></button></div></dialog>
-<script>(function(){var d=document.getElementById('adw-alert');if(!d||!d.showModal)return;var go=null,v=d.querySelector('.verb'),sw=d.querySelector('.adw-alert-sw'),on=sw.querySelector('input'),sn='';
+<script>(function(){var d=document.getElementById('adw-alert');if(!d||!d.showModal)return;var go=null,v=d.querySelector('.verb'),sw=d.querySelector('.adw-alert-sw'),on=sw.querySelector('input'),l=d.querySelector('.adw-alert-l'),sn='',so=false;
 function ask(a,then){d.querySelector('h2').textContent=a[0];var p=d.querySelector('p');p.textContent=a[1]||'';p.hidden=!a[1];
-sn=a[4]&&a[4].name||'';sw.hidden=!sn;sw.querySelector('span').textContent=sn?a[4].label:'';on.checked=false;
+sn=a[4]&&a[4].name||'';sw.hidden=!sn;sw.querySelector('span').textContent=sn?a[4].label:'';so=!!(sn&&a[4].off);on.checked=so;who(a[5]);
 v.textContent=a[2]||'OK';v.className='adw-btn verb '+(a[3]?'destructive-t':'suggested-t');go=then;d.showModal();v.focus()}
-function put(f){if(sn&&on.checked&&f){var h=document.createElement('input');h.type='hidden';h.name=sn;h.value='1';f.appendChild(h)}}
+/* whom it is for, and whom not and why (Power on for several) */
+function who(w){l.textContent='';l.hidden=!w;if(!w)return;var add=function(p,tag,text){var e=document.createElement(tag);e.textContent=text;p.appendChild(e);return e};
+add(add(l,'div',''),'b',w.names);w.not.forEach(function(x){var r=add(l,'div','');r.className='warn-t';add(r,'b',x.name);r.appendChild(document.createTextNode(': not woken · '));
+if(x.go)add(r,'a',x.line).href=x.go;else r.appendChild(document.createTextNode(x.line))})}
+function put(f){if(sn&&(so?!on.checked:on.checked)&&f){var h=document.createElement('input');h.type='hidden';h.name=sn;h.value='1';f.appendChild(h)}}
 d.querySelector('.cancel').onclick=function(){d.close()};v.onclick=function(){var g=go;d.close();if(g)g()};
 d.addEventListener('close',function(){go=null});window.adwAsk=ask;
 document.addEventListener('submit',function(e){var f=e.target;if(!f.dataset||!f.dataset.ask)return;e.preventDefault();var s=e.submitter;

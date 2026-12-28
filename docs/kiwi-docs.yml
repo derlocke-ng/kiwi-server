@@ -95,6 +95,7 @@ pages:
   - design/scale.md: "Design: many machines, and apps that move"
   - design/jobs.md: "Design: jobs on the control node, a queue"
   - design/authority.md: "Design: one truth, permissions and policy"
+  - design/open-a-backup.md: "Design: open a backup without its server (a proposal)"
   - design/restore-from-a-machine.md: "Design: the network back from a copy a machine keeps"
   - design/runbook.md: "Design: a runbook, what happens in which case"
   - design/basics-twice.md: "Design: the network's basics twice"

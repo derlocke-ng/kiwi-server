@@ -75,7 +75,7 @@ class InATerminal(unittest.TestCase):
         for makes, says in (((KEY, True), "the secret store is made, and a step after it failed: "), (None, "no secret store was made: ")):
             out, err = io.StringIO(), io.StringIO()
             with tempfile.TemporaryDirectory() as d, mock.patch.object(cli.store.Store, "for_fleet", lambda *a: Store()), \
-                    mock.patch.object(cli, "save_store", lambda args: True), \
+                    mock.patch.object(cli, "save_store", lambda args, busy=None: True), \
                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 with open(os.path.join(d, "fleet.yaml"), "w") as f:
                     f.write("hosts: {}\n")

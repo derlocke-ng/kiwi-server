@@ -1287,7 +1287,8 @@ def rented(fleet, host, client):
 def at_provider_now(client, server):
     """The server with what the provider has of it now: "disks" and "snapshots", each {"name", "id", ...}. A KiwiError where it names no disk:
     nothing of it is deleted then, its snapshots neither."""
-    disks = [{"name": str(d["name"]), "size": d.get("capacityInMiB")} for d in client.disks(server["id"])]
+    disks = [{"name": str(d["name"]), "size": d.get("capacityInMiB"), "id": d.get("id"), "uuid": d.get("uuid")}
+             for d in client.disks(server["id"])]
     snaps = [{"name": str(s["name"]), "id": str(s.get("uuid") or ""), "at": str(s.get("creationTime") or "")} for s in client.snapshots(server["id"])]
     if not disks:
         raise KiwiError("the provider names no disk of the server %s" % (server.get("nickname") or server.get("name") or server["id"]))
@@ -1296,7 +1297,7 @@ def at_provider_now(client, server):
 
 def _inventory(server):
     """The ids of what is at the provider: its server, that one's disks and snapshots."""
-    return [str(server["id"]), [d["name"] for d in server["disks"]], [[s["name"], s["id"], s["at"]] for s in server["snapshots"]]]
+    return [str(server["id"]), server["disks"], [[s["name"], s["id"], s["at"]] for s in server["snapshots"]]]
 
 
 def at_provider(host, client, server, say=util.say, wait=True):
@@ -1313,9 +1314,22 @@ def at_provider(host, client, server, say=util.say, wait=True):
     for s in server["snapshots"]:
         client.delete_snapshot(sid, s["name"])
         say("%s: server snapshot %s deleted" % (host.name, s["name"]))
-    done = []
+    done, names = [], [d["name"] for d in server["disks"]]
+
+    def another():
+        """Deleting the snapshots or formatting a disk takes minutes: the disks it has now, and an error when one came meanwhile."""
+        now = at_provider_now(client, server)["disks"]
+        came = sorted({d["name"] for d in now} - set(names))
+        if came:
+            raise KiwiError("%s: it has a disk at the provider now that was not shown (%s): it was not formatted (formatted before: %s)" % (
+                host.name, ", ".join(came), ", ".join(done) or "none"))
+        return now
     for d in server["disks"]:
+        if d not in another():
+            raise KiwiError("%s: the disk %s at the provider is another one now than was shown: it was not formatted (formatted before: %s)" % (
+                host.name, d["name"], ", ".join(done) or "none"))
         client.format_disk(sid, d["name"])
         done.append(d["name"])
         say("%s: disk %s formatted at the provider" % (host.name, d["name"]))
+    another()
     return done

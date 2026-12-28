@@ -306,16 +306,18 @@ class TestPruneFindsItsClients(Base):
                 self.assertRaisesRegex(KiwiError, "timer did not start: no user bus"):
             backup.prune_timer(os.path.join(self.tmp, "fleet.yaml"), "week", systemctl=systemctl)
 
-    def prune(self, backup_settings):
+    def prune(self, backup_settings, fewer=None):
         """`prune` of a backup server whose fleet file lists no client: whose repositories it looked at."""
         looked = []
 
         def prune_repository(tgt, runtime, repo, *a, **k):
             looked.append(repo.rsplit("/", 1)[-1])
+            if fewer is not None:
+                fewer.append(k["fewer"])
             return {"kept": 1, "removed": 0, "freed": ""}
         n = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
-            "store": {"role": "node", "node": dict(n, modules=["vpn-client", "reverse-proxy", "backup-server"])},
+            "store": {"role": "node", "node": dict(n, docker_dir=self.tmp, modules=["vpn-client", "reverse-proxy", "backup-server"])},
             "quince": {"role": "node", "node": dict(n, vpn_ip="10.8.0.10", modules=["vpn-client", "reverse-proxy", "backup"],
                                                     backup=backup_settings)}}})
         with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@" + h.name), \
@@ -323,6 +325,19 @@ class TestPruneFindsItsClients(Base):
             rc, out, err = tk.TestManage.run_cli(self, "prune", f.path)
         self.assertEqual(rc, 0, out + err)
         return looked
+
+    def test_a_prune_without_an_offsite_address(self):
+        fewer = []
+        self.prune({"servers": ["https://backup.store.kiwi"]}, fewer)
+        script, = fewer
+        self.assertEqual(subprocess.run(["sh", "-c", script]).returncode, 0)
+        word = os.path.join(self.tmp, "kiwi", "backup-offsite.sh")
+        write(word, '#!/bin/sh\necho "$@"\nexit 1\n')
+        os.chmod(word, 0o755)
+        r = subprocess.run(["sh", "-c", script], capture_output=True)
+        self.assertEqual(r.stdout, b"fewer quince.kiwi\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"offsite copy", r.stderr)
 
     def test_a_machine_that_names_the_server_is_pruned(self):
         """The setup names the server at the machine only: the render found it, the prune did not, and said it was done."""
@@ -354,9 +369,12 @@ class TestRestoreSaysWhatIsNotBack(Base):
 
     def ran(self, *argv, lines=()):
         f, ran, out, err = self.network(), [], io.StringIO(), io.StringIO()
-        listing = "".join(lines).encode()
+        def listing():
+            if isinstance(lines, Exception):
+                raise lines
+            return "".join(lines).encode()
         with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), \
-                mock.patch.object(remote, "run", lambda tgt, script, data=None, **k: listing if "snapshots" in script else b""), \
+                mock.patch.object(remote, "run", lambda tgt, script, data=None, **k: listing() if "snapshots" in script else b""), \
                 mock.patch.object(remote, "run_stream", lambda tgt, script, **k: ran.append(script) or 0), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = cli.main(["backups", f.path, "papaya"] + list(argv) + ["--restore"])
@@ -383,8 +401,8 @@ class TestRestoreSaysWhatIsNotBack(Base):
         # not seen at all
         rc, ran, _said = self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [("reverse-proxy", old[1])])])
         self.assertEqual((rc, ran), (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
-        # (all seen, all from before: the newest, as before)
-        self.assertEqual(self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["kiwi-stack restore vault"]))
+        # A newer backup can arrive after this list was read. The machine needs the time even then.
+        self.assertEqual(self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
 
     def test_an_app_that_moved_here_is_restored_from_before_too(self):
         asked = []
@@ -404,6 +422,54 @@ class TestRestoreSaysWhatIsNotBack(Base):
                     mock.patch.object(cli, "restore_from", lambda *a, **k: asked.append((a[5], k.get("every"))) or ""):
                 rc, ran, said = self.ran(*argv, lines=lines)
             self.assertEqual((rc, ran, asked), (0, others, [(["vault"], every)]), said)
+
+    def test_restore_even_when_the_destination_cannot_list_its_backups(self):
+        with mock.patch.object(cli, "broke_off_from", return_value={"vault": "quince.kiwi"}), mock.patch.object(cli, "restore_from", return_value="") as restore:
+            rc, ran, said = self.ran(lines=KiwiError("cannot list"))
+        self.assertEqual(restore.call_count, 1)
+        self.assertEqual((rc, ran), (1, []))             # nothing known about the other apps
+        for word in ("vault", "quince", "cannot list"):
+            self.assertIn(word, said)
+
+    def test_before_with_only_later_backups_in_sight(self):
+        at = "2026-12-20T06:00:00Z"
+        rc, ran, said = self.ran("vault", "--before", at, lines=[self.server("one", [("vault", "2026-12-21T06:00:00Z")]), self.server("two")])
+        self.assertEqual((rc, ran), (0, ["kiwi-stack restore --at %s vault" % at]), said)
+
+    def test_restore_all_finds_an_app_with_only_the_previous_machines_backups(self):
+        def marked(h, parts, tgt):
+            return {"vault": "quince.kiwi"} if "vault" in parts else {}
+        for own in ([], [("reverse-proxy", "2026-12-20T03:00:00Z")]):
+            with mock.patch.object(cli, "broke_off_from", marked), mock.patch.object(cli, "restore_from", return_value="") as restore:
+                rc, ran, said = self.ran(lines=[self.server("backup.lychee.kiwi", own)])
+            self.assertEqual(rc, 0, said)
+            self.assertEqual(ran, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"] if own else [])
+            self.assertEqual(restore.call_args.args[4].name, "quince")
+            self.assertEqual(restore.call_args.args[5], ["vault"])
+            self.assertTrue(restore.call_args.kwargs["every"])
+
+    def test_a_failed_source_does_not_stop_the_other_restores(self):
+        def take(fleet, roles, ms, h, src, parts, **kw):
+            if src.name == "lychee":
+                raise KiwiError("lychee did not answer")
+            return "back from %s" % src.name
+        moved = {"vault": "lychee.kiwi", "cloud": "quince.kiwi"}
+        with mock.patch.object(cli, "restorable", return_value={"vault", "cloud", "reverse-proxy"}), \
+                mock.patch.object(cli, "broke_off_from", return_value=moved), mock.patch.object(cli, "restore_from", take):
+            rc, ran, said = self.ran(lines=[self.server("backup.lychee.kiwi", [(m, "2026-12-20T03:00:00Z") for m in
+                                                                               ("vault", "cloud", "reverse-proxy")])])
+        self.assertIn("lychee did not answer", said)
+        self.assertIn("back from quince", said)
+        self.assertEqual((rc, ran), (1, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"]))
+
+    def test_the_time_of_a_move_goes_to_the_previous_machine(self):
+        at = "2026-12-19T06:00:00Z"
+        for flag in ("--before", "--time"):
+            with self.subTest(flag), mock.patch.object(cli, "broke_off_from", return_value={"vault": "quince.kiwi"}), \
+                    mock.patch.object(cli, "restore_from", return_value="") as restore:
+                rc, ran, said = self.ran("vault", flag, at, lines=[self.server("backup.lychee.kiwi", [("vault", "2026-12-20T03:00:00Z")])])
+                self.assertEqual((rc, ran), (0, []), said)
+                self.assertEqual((restore.call_args.args[4].name, restore.call_args.kwargs["at"]), ("quince", at))
 
 
 class TestStandbyOfTwo(unittest.TestCase):
@@ -508,6 +574,16 @@ class TestMastersState(Base):
         self.assertTrue(wgplain.push(standby, "t", runner=run))
         self.assertIn("# laptop (", util.read_text(path))
         self.assertIn("# phone (", util.read_text(path))
+
+    def test_the_standby_needs_two_sums_to_keep_its_peers(self):
+        standby, path = self.vpn_copy(standby=True)
+        for command in ("exit 1", "exit 0", "echo partial; exit 1"):
+            with self.subTest(command=command):
+                write(path, '{"clients": {"old": {}}}')
+                run = self.machine(self.bin(systemctl="exit 0\n", sha256sum=command))
+                self.assertTrue(backup.put_back_wireguard(standby, "t", runner=run))
+                self.assertEqual(util.read_bytes(path), util.read_bytes(backup._wireguard_copy(standby)))
+                self.assertFalse(os.path.exists(path + ".new"))
 
     def test_a_failed_write_never_moves_the_staging_path_into_place(self):
         for standby in (False, True):

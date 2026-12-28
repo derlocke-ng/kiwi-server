@@ -192,7 +192,7 @@ class PushKeysTest(WebBase):
         with tempfile.TemporaryDirectory(dir=self.c.store.runtime()) as tree:
             util.write_text(os.path.join(tree, "copy"), util.read_text(self.c._whose_file()))
             os.symlink("copy", os.path.join(tree, "controllers.json"))
-            for plain, why in ((storemod.snapshot(tree), "must be a file"), (b"no tar", "could not read")):
+            for plain, why in ((storemod.snapshot(tree), "must be a file"), (b"no tar", "Cannot read the files")):
                 files["secrets.age"] = storemod.encrypt_bytes(self.c.store.recipients, plain)
                 body = {"base": rev, "files": {n: base64.b64encode(b).decode() for n, b in files.items()}}
                 status, out = self.call("PUT", "/api/fleet", body)

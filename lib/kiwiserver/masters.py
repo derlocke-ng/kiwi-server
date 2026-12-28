@@ -514,6 +514,28 @@ def settle(fleet, name):
         wgplain.write_confs(fleet, first)
 
 
+def files_of(fleet, name):
+    """What the network's data has of a master that leaves the network: left_behind, and the wg0.conf made for it."""
+    conf = wgplain.conf_path(fleet, name)
+    return left_behind(fleet, name) + ([conf] if os.path.isfile(conf) else [])
+
+
+def taken_out(fleet, files):
+    """The network's data after a second or standby master is out of the fleet file (`fleet`: without it): its key and every device's place
+    there (`files`, files_of) are gone. A new master of its name would take that key, which the removed machine still has. With one
+    master left the devices' configs are without its peer, as after its way back to standby (settle)."""
+    from . import wgconf
+    if len(fleet.masters()) == 1:
+        for _n, path in device_files(fleet):
+            text = util.read_text(path)
+            alone = wgconf.first_alone(text)
+            if alone != text:
+                util.write_text(path, alone, 0o600)
+    for path in files:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path)
+
+
 def changing(fleet):
     """The standby masters that were masters in use and still run with the keys of that time, as far as is known: the network's
     data keeps them until their next apply (left_behind)."""

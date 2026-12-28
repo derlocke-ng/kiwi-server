@@ -22,6 +22,7 @@ self_rename), its own page lets nobody change either.
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import os
 import re
@@ -45,6 +46,7 @@ PENDING_MAX = 100       # requests waiting at once: more are refused until some 
 OPEN_EVERY = 600        # the open way: one new address per Internet address in ten minutes
 PICTURE_SECONDS = 600   # a picture test is good for ten minutes, once
 PICTURES_MAX = 2000     # picture tests kept at once (in memory)
+PICTURES_EACH = 200     # of them for one address (everyone who comes over Tor has the same one): its oldest one goes then
 NAME_COOKIE = "kiwi_name"
 NAME_STATE = "kiwi_name_state"
 PICTURE_LETTERS = "abcdefghjkmnpqrstuvwxyz23456789"     # no 0/o, 1/l/i
@@ -57,6 +59,16 @@ def _now():
 def _code(prefix, n=3):
     """kiwi-7f3a-9c21-b0d4: easy to read out, hard to guess."""
     return "-".join([prefix] + [secrets.token_hex(2) for _ in range(n)])
+
+
+def near(address):
+    """What counts as one address: an IPv6 one's /64, which one connection has whole."""
+    try:
+        a = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    a = getattr(a, "ipv4_mapped", None) or a
+    return str(a) if a.version == 4 else str(ipaddress.ip_network((a, 64), strict=False))
 
 
 def _digest(code):
@@ -207,13 +219,21 @@ class Signup:
         return play.finish(self.name_conf(), self.name_client, "", code, verifier, self.name_back(), None, None, opener=opener or ask)
 
     def display_name(self, name):
-        entry = self.kanidm("GET", "/v1/person/" + name) or {}
-        return ((entry.get("attrs") or {}).get("displayname") or [name])[0]
+        return (self._may_log_in(name).get("displayname") or [name])[0]
+
+    def _may_log_in(self, name):
+        """The account's entry. KiwiError when it was disabled since this page's sign-in (its cookie counts an hour)."""
+        from . import scim
+        attrs = (self.kanidm("GET", "/v1/person/" + name) or {}).get("attrs") or {}
+        if not attrs or not scim.active(attrs, self.clock()):
+            raise KiwiError("This account is disabled.")
+        return attrs
 
     def set_display_name(self, name, new):
         new = " ".join((new or "").split())
         if not 1 <= len(new) <= 64 or not new.isprintable():
             raise KiwiError("A display name is 1 to 64 letters, digits, spaces and signs.")
+        self._may_log_in(name)
         self.kanidm("PUT", "/v1/person/%s/_attr/displayname" % name, [new])
         return new
 
@@ -223,7 +243,7 @@ class Signup:
         name = (name or "").strip().lower()
         if not NAME.match(name):
             raise KiwiError("A name is 2 to 32 lowercase letters, digits, - and _, starting with a letter.")
-        if name in RESERVED or name.startswith("idm_"):
+        if name in RESERVED or re.match(r"(idm|system|domain)_|kiwi_not_admin$", name):
             raise KiwiError("That name is kept for the network itself. Choose another one.")
         return name
 
@@ -267,15 +287,18 @@ class Signup:
         return made
 
     # ---- the open way: a picture test ------------------------------------------------------
-    def picture_test(self):
+    def picture_test(self, address=""):
         """A new picture test: (its id, the letters it shows), kept in memory for ten minutes."""
         text = "".join(secrets.choice(PICTURE_LETTERS) for _ in range(6))
-        pid, now = secrets.token_urlsafe(16), self.clock()
+        pid, now, address = secrets.token_urlsafe(16), self.clock(), near(address)
         with self.lock:
             self.pictures = {k: v for k, v in self.pictures.items() if v[2] > now}
+            mine = [k for k, v in self.pictures.items() if v[3] == address]
+            for k in mine[:max(0, len(mine) - PICTURES_EACH + 1)]:
+                del self.pictures[k]
             if len(self.pictures) >= PICTURES_MAX:
                 raise KiwiError("Too many people at once. Try again in a few minutes.")
-            self.pictures[pid] = [text, _digest(text), now + PICTURE_SECONDS]
+            self.pictures[pid] = [text, _digest(text), now + PICTURE_SECONDS, address]
         return pid, text
 
     def picture_text(self, pid):
@@ -299,10 +322,10 @@ class Signup:
         with self.lock:
             st = self.load()
             opened = {k: v for k, v in st.get("opened", {}).items() if v > now - OPEN_EVERY}
-            if _digest(address) in opened:
+            if _digest(near(address)) in opened:
                 raise KiwiError("One new address per Internet address in ten minutes. Try again later.")
             made = self.make_account(name, name, page, password)
-            opened[_digest(address)] = now
+            opened[_digest(near(address))] = now
             st["opened"] = opened
             self.save(st)
         return made
@@ -317,7 +340,7 @@ class Signup:
         now = self.clock()
         with self.lock:
             st = self.load()
-            hour = [t for t in st["asked"].get(_digest(address), []) if t > now - 3600]
+            hour = [t for t in st["asked"].get(_digest(near(address)), []) if t > now - 3600]
             if len(hour) >= ASK_PER_HOUR:
                 raise KiwiError("Too many requests from here. Try again in an hour.")
             pending = [r for r in st["requests"] if r["state"] == "waiting"]
@@ -328,7 +351,7 @@ class Signup:
             code = _code("ask")
             st["requests"].append({"digest": _digest(code), "hint": code[-4:], "name": name, "why": why, "at": now,
                                    "state": "waiting", "link": "", "link_until": 0, "page": page})
-            st["asked"][_digest(address)] = hour + [now]
+            st["asked"][_digest(near(address))] = hour + [now]
             st["asked"] = {k: v for k, v in st["asked"].items() if v and max(v) > now - 3600}
             self.save(st)
         return code
@@ -497,7 +520,7 @@ def make_app(signup: Signup, brand="", terms=""):
         picture = ""
         if signup.ways["captcha"] and signup.ejabberd and not (kw.get("made") or kw.get("asked") or kw.get("state")):
             try:
-                picture = signup.picture_test()[0]
+                picture = signup.picture_test(address(request) if request is not None else "")[0]
             except KiwiError as e:
                 kw.setdefault("error", str(e))
         where = signup.ejabberd.get(host) or (next(iter(signup.ejabberd.values())) if signup.ejabberd else {})

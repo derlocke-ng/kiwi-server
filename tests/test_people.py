@@ -442,6 +442,11 @@ class TestPeople(unittest.TestCase):
         was = [True]
         with mock.patch.object(cli, "accounts_role", lambda h, ssh, rest: {"name": rest[0], "role": rest[1], "groups": ["operators"], "was_admin": was[0]}):
             fleetstate.change(n.tmp, lambda s: s["people"].pop("ended"))
+            half = {"name": "ben", "role": "operator", "groups": ["operators"], "was_admin": True, "error": "ben is in operators, viewers now"}
+            with mock.patch.object(cli, "accounts_role", lambda h, ssh, rest: half), self.assertRaisesRegex(AssertionError, "viewers now"):
+                kiwi("role", "ben", "operator", "--later")          # one group did not take it: said, and the apps hear of the rest
+            self.assertEqual(sorted(fleetstate.read(n.tmp)["people"]["asked"]["noadmin"]), ["ben"])
+            fleetstate.change(n.tmp, lambda s: s["people"].pop("asked"))
             kiwi("role", "ben", "operator", "--later")              # from the control page: the login there goes on as an operator's
             self.assertNotIn("ben", fleetstate.read(n.tmp)["people"].get("ended") or {})
             kiwi("access")                                          # (and the look that follows leaves it alone)

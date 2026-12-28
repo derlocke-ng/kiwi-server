@@ -20,6 +20,15 @@ class Health(unittest.TestCase):
         bad = careful.answers(reboot.host("lime"), "lime", [], wait=0, run=lambda *_: b"busy\n")
         self.assertEqual(bad, ["?"])
 
+    def test_only_a_complete_busy_line_clears_the_machine(self):
+        h = reboot.host("lime")
+        for reply in (b"bad\n", b"bad\nbusy\n", b"bad\nbusy \n"):
+            with self.subTest(reply=reply):
+                self.assertEqual(careful.answers(h, "lime", [], wait=0, run=lambda *_: reply), ["?"])
+        idle = self.probe(careful.VERIFY_SCRIPT.replace("/run/kiwi-stack/restoring", "/dev/null"))
+        self.assertEqual(careful.answers(h, "lime", [], wait=0, run=lambda *_: idle), [])
+        self.assertEqual(careful.answers(h, "lime", [], wait=0, run=lambda *_: b"bad\n", script=careful.MESH_SCRIPT), [])
+
     def probe(self, script, runtime="", stack=""):
         with tempfile.TemporaryDirectory() as tmp:
             for name, body in (("podman", runtime), ("systemctl", stack)):

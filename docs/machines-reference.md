@@ -1425,7 +1425,7 @@ control page's "Remove this machine" do the same.
 
 The command first names who still counts on the machine: a backup server that lists
 it, a machine that sends its backups to it, a disk it helps unlock. Those settings are
-yours to change. Its own line in `backup.hosts` goes with it, and its Tang servers go out of the
+yours to change. Its own line in `backup.hosts` and its name in the others' `unlock.openers` go with it, and its Tang servers go out of the
 `unlock` blocks of the others. It refuses the last master in use while there are other machines, and
 the last machine of a network. A standby master does not count as a master in use: make it a second
 master first. Removing a standby master leaves its master as it is; a master with a standby master of
@@ -1469,7 +1469,8 @@ nothing.
   first. When it is another machine, or has other disks, than the ones that were shown when the name was typed, nothing is
   erased and it is asked again.
 - **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted and
-  its disks are formatted. This works for a server that does not answer, too: what is on it then is not known, so that is
+  its disks are formatted. The ISO that Kiwi put there for it goes too: a RAM master starts from it every time. An ISO that is
+  not in the network's record of that install stays. This works for a server that does not answer, too: what is on it then is not known, so that is
   one more thing to give up (`--lose server`), with the time of its last report. The disks and server snapshots that the
   provider has are listed before the name is typed. When it has others by the time it is their turn, none is touched. It is
   done only when `vps.server` in its settings is the id of the server at the provider, and its public address there is the
@@ -1488,8 +1489,8 @@ The boot partition stays readable: it has the kernel, and with *Disk unlock* the
 its unlock tunnel. That key opens no disk. When a machine is removed, erased or not, the masters stop accepting it. The network
 backup there (`/boot/kiwi-network-backup/`) is deleted before the first key slot goes: its own files alone, by their names, and
 only where `/boot` is a boot partition of its own; anything else in that folder, a link in its place or a file system mounted
-there is left as it is. One that could not be deleted is named, and so is one that is on record while its boot partition was
-not mounted. `remove` alone leaves it there, and names it.
+there is left as it is. A `/boot` mounted `ro` is made writable for the deletion and read-only again after it, as for the write.
+One that could not be deleted is named, and so is one that is on record while its boot partition was not mounted. `remove` alone leaves it there, and names it.
 
 The machine's LUKS passwords are deleted with it. While a LUKS disk on it was not erased, or a data disk it has or had was not
 attached, they are set aside in the secret store instead (`secrets/luks/removed/<day>/`): that disk may still open with them.

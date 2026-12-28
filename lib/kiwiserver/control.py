@@ -601,6 +601,7 @@ class Control:
         self._busy = None                     # the machines the running job works on; EVERY: all of them
         self._retrying = set()                # machines whose waiting apply this node started and that has not ended
         self._book = threading.Lock()         # for _retrying
+        self._password_lock = threading.Lock()        # password.json: a login writes it, and the switch on Controllers
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots = {}                      # machine -> the boot its last report came from
         self._restart_news = {}               # machine -> {boot, at, since}: back from a restart nobody planned, not told yet
@@ -3389,10 +3390,11 @@ class Control:
             finally:
                 self.lock.release()
         self.reload_if_pushed(wait=False)
-        if not opened and who == "admin" and self.password_emergency() and self.admin_accounts() and self.accounts_answer() \
-                and self._admin_now():
+        if not opened and who == "admin" and self.password_emergency() and self.accounts_answer() \
+                and self._admin_now() and set(self.admin_accounts()) & self.accounts_been():
             # (backlog 184: admins log in with their account; the password while the store is closed, the accounts are
-            # down, or no account is an admin: the last admin is never locked out)
+            # down, or no account is an admin: the last admin is never locked out. An admin who never logged in with the
+            # account may not have a password for it yet)
             self.audit(who, "login refused: network password is for emergencies", address=address)
             self._login_why.set("Key taken. Log in with your account." if brought else "Emergency only: log in with your account.")
             return None
@@ -4508,6 +4510,8 @@ class Control:
         self._over_ids.update(ids)
         for n in names:
             self._ids.pop(n, None)
+        if self.accounts_been() & set(names):           # (the next person of that name has not logged in)
+            self._password_put(lambda kept, been: kept.update(been=been - set(names)))
         return self._nobodys_put()
 
     def _nobodys(self, controllers):
@@ -6326,6 +6330,8 @@ class Control:
                         got = (fleetstate.read(self.fleet_dir).get(wipe.KEPT) or {}).get(meta["hosts"][0])
                         if isinstance(got, dict) and got.get("disks"):
                             meta["kept"] = list(got["disks"])
+                        if isinstance(got, dict):       # (its network backup on /boot, and its ISOs that its provider still has: wipe.besides)
+                            meta["left"] = {k: got[k] for k in ("copy", "isos") if got.get(k)}
                 if meta["action"] in ("apply", "update") or meta["action"] == "self-update" and rc == 75:
                     try:
                         if self._note_applied(meta) and rc == 0:
@@ -6344,6 +6350,7 @@ class Control:
                         if any(re.split("[:@]", k)[0] == "accounts" for k in said.get("erased") or []):     # (deleted with it)
                             self._nobodys(c for c, (p, _e) in self._persons_kept().items() if p == said["name"])
                             erased = said["name"]
+                            self._ids.pop(erased, None)
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
@@ -6418,6 +6425,7 @@ class Control:
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
                            **(self._export_said(meta) if meta["action"] == "export" else {}),
                            **({"kept": meta["kept"]} if meta.get("kept") else {}),
+                           **({"left": meta["left"]} if meta.get("left") else {}),
                            **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}),
                            **({"part": meta["module"]} if meta["action"] == "old-data" and meta.get("module") else {}))
         try:
@@ -7442,10 +7450,16 @@ class Control:
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
                                timeout=900 if words[:1] == ["import"] else 300 if words[:1] == ["where"] else 180)
         except subprocess.TimeoutExpired:
+            if words[:1] == ["role"]:           # (nobody knows how far it came: the next tick looks)
+                self._roles_looked, self._accounts_kept = 0, {}
+                self.people_soon()
             raise KiwiError("the machines did not answer in time")
         if r.returncode:
             if words[:1] == ["role"]:           # (three groups one after the other: some of it may be done)
                 self._roles_looked, self._accounts_kept = 0, {}
+                self.people_soon()
+                with contextlib.suppress(KiwiError, OSError):       # (out of admins, and not into the next group: no admin from now on)
+                    self.roles_read()
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
@@ -7457,6 +7471,20 @@ class Control:
         except (ValueError, IndexError):
             said = {}
         said = said if isinstance(said, dict) else {}
+
+        def note(name, group, on):
+            # Into a group: as the accounts list says it. A disabled account stays in its groups and has no role by them
+            # (roles_read), and what is noted here opens the secret store to its controllers. No answer: a role that is no higher
+            # than the one it has counts at once (its login does not end in between), any other comes with the next tick's look.
+            if on and not looked:
+                try:
+                    looked.append(self.roles_read())
+                except (KiwiError, OSError):
+                    looked.append(False)
+            has = self.account_role(name)
+            if not on or not looked[0] and has and may.ROLES.index(may.GROUPS[group]) <= may.ROLES.index(has):
+                self.role_note(name, group, on)
+        looked = []
         if "--public" in argv:                  # (a public account's: it gives no way in here, whatever its name)
             pass
         elif words[:1] in (["delete"], ["disable"]) and len(words) > 1:
@@ -7467,14 +7495,14 @@ class Control:
             self.persons_over([words[1]])
         elif words[:1] == ["member"] and len(words) > 2 and words[1] in may.GROUPS:
             # (as the accounts say it is now; an answer without that: as it was asked)
-            self.role_note(words[2], words[1], (said.get("member") or (words[3] if len(words) > 3 else "on")) == "on")
+            note(words[2], words[1], (said.get("member") or (words[3] if len(words) > 3 else "on")) == "on")
         elif words[:1] == ["role"] and len(words) > 1:
             now = said.get("groups") or []          # (the one it has first: its login does not end in between)
             for g in sorted(may.GROUPS, key=lambda g: g not in now):
-                self.role_note(words[1], g, g in now)
+                note(words[1], g, g in now)
         elif words[:1] == ["group"] and len(words) > 3 and words[1] in may.GROUPS and words[2] in ("add", "remove"):
             for name in words[3:]:
-                self.role_note(name, words[1], words[2] == "add" if "members" not in said else name in said["members"])
+                note(name, words[1], words[2] == "add" if "members" not in said else name in said["members"])
         if "--public" not in argv and words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["role"], ["delete"], ["disable"]):
             self._roles_looked = 0      # (the next tick looks: what a read under way just then kept is set right)
         if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member", "role",
@@ -7500,7 +7528,9 @@ class Control:
             people = (self.accounts("import", path, user=user) or {}).get("people") or []
         finally:
             shutil.rmtree(d, ignore_errors=True)
-        made = [p["name"] for p in people if p.get("link")]
+        self.persons_over([p["name"] for p in people if not p.get("exists") and p.get("error") != "not made"])      # (as after `create`)
+        self.people_soon()
+        made = [p["name"] for p in people if p.get("link") or str(p.get("error") or "").startswith("made ")]     # (also one without a link)
         self.audit(user, "accounts: import", name="%d made, %d there already" % (len(made), sum(1 for p in people if p.get("exists"))))
         return people
 
@@ -8124,15 +8154,33 @@ class Control:
     def set_password_emergency(self, on, user="admin"):
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        util.write_text(os.path.join(self.dir, "password.json"), json.dumps({"emergency_only": bool(on)}) + "\n", 0o600)
+        self._password_put(lambda kept, been: kept.update(emergency_only=bool(on)))
         self.audit(user, "network password: %s" % ("emergency only" if on else "daily login"))
+
+    def _password_kept(self):
+        try:
+            got = json.loads(util.read_text(os.path.join(self.dir, "password.json")))
+        except (OSError, ValueError):
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def _password_put(self, change):
+        """`change(what is kept, who logged in here once)`: one change at a time."""
+        with self._password_lock:
+            kept = dict(self._password_kept())
+            kept["been"] = self.accounts_been()
+            change(kept, kept["been"])
+            util.write_text(os.path.join(self.dir, "password.json"), json.dumps(dict(kept, been=sorted(kept["been"]))) + "\n", 0o600)
 
     def password_emergency(self):
         """Whether the network password logs in only while the store is closed or the accounts are down."""
-        try:
-            return bool(json.loads(util.read_text(os.path.join(self.dir, "password.json"))).get("emergency_only"))
-        except (OSError, ValueError, AttributeError):
-            return False
+        return bool(self._password_kept().get("emergency_only"))
+
+    def accounts_been(self):
+        """The accounts that logged in here once: kept, since the audit log's old lines go (privacy.audit_days) and a deleted
+        account's name can be given again. As the audit log says it until something is kept."""
+        been = self._password_kept().get("been")
+        return {str(n) for n in been} if isinstance(been, list) else set(self.last_logins(sys.maxsize))
 
     def login_person(self, person, address="?", groups=()):
         """A session for a person who signed in with their account: the audit log names them, account:<name>. `groups`:
@@ -8152,6 +8200,8 @@ class Control:
             self._roles_put(dict(self.role_groups(), **{person: mine}), said=person)
         who = "account:" + person
         self.audit(who, "login", address=address)
+        if person not in (self._password_kept().get("been") or []):
+            self._password_put(lambda kept, been: been.add(person))
         first = self.first_admin()
         if first and first["name"] == person:           # its password is set: the link goes
             os.remove(os.path.join(self.dir, "first-admin.json"))
@@ -8952,9 +9002,12 @@ class Control:
             raise KiwiError("%s has no such disk free" % name)
         if line.split()[0] in [str(m[0]) for m in got.get("mounts") or []]:
             return []
-        from . import form
-        now = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path))).get(name, ("mounts",)) or []
-        return self.save_settings(name, {("mounts",): list(now) + [line]}, user=user)
+        return self._add_mount(name, line, user)
+
+    def _add_mount(self, name, line, user):
+        """One more line in a machine's Data disks, as they are when it is written: a change waits for the jobs that run, and another
+        one can go before it."""
+        return self.save_settings(name, lambda doc: {("mounts",): list(doc.get(name, ("mounts",)) or []) + [line]}, user=user)
 
     def use_disk(self, name, disk, how, typed="", fmt="xfs", user="admin", mark=""):
         """Use for data… (datadisk.py, docs/design/disks.md): a disk the machine has becomes a data disk. `disk`: its
@@ -8963,7 +9016,7 @@ class Control:
         on it). The machine is asked now: an erase is refused when it holds something else than that mark, and done at
         once, on the machine, when it holds the same (`disks … --only-erase`). Returns the line written into its Data
         disks; Apply does the rest."""
-        from . import datadisk, form
+        from . import datadisk
         # one at a time for a machine, from the look at its disks to its new line: a second click while the first one
         # runs would find the same free disk and the same free place, and write a second line for it
         with self._book:
@@ -8981,24 +9034,30 @@ class Control:
                 datadisk.confirm(drive, typed, mark)
                 self._can_change()              # (an erase whose line could not be saved after it: refused before it, "Nothing was changed")
                 try:
-                    r = subprocess.run(list(self.kiwi) + ["disks", self.fleet_path, name, datadisk.name_of(drive), "--use", "--erase", typed,
-                                                          "--mark", mark, "--only-erase", "--format", fmt, "--quiet"],
-                                       capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
+                    with self.lock.machines({name}):        # (as a job on it: it takes the disk's LUKS password out of the secret store)
+                        if self._pushed():                  # (came in while this waited for a job)
+                            raise util.Unsaved("sync-running", self.SYNC_RUNS + ": nothing was changed. Try again in a moment")
+                        r = subprocess.run(list(self.kiwi) + ["disks", self.fleet_path, name, datadisk.name_of(drive), "--use", "--erase", typed,
+                                                              "--mark", mark, "--only-erase", "--format", fmt, "--quiet"],
+                                           capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
+                        with self._ending, contextlib.suppress(KiwiError, OSError):     # (noted, and saved again by the loop)
+                            if self.store.is_open():
+                                self._save()
                 except subprocess.TimeoutExpired:       # (the machine may go on with it: what is on the disk then is shown)
                     self.audit(user, "disk erased for data: %s" % datadisk.name_of(drive), hosts=[name])
                     raise KiwiError("%s was told to erase %s and has not said that it is done. Look at its disks again" % (name, datadisk.title(drive)))
                 if r.returncode != 0:
                     raise util.failed(r.stderr, "%s was not erased" % datadisk.title(drive))
                 self.audit(user, "disk erased for data: %s" % datadisk.name_of(drive), hosts=[name])
-            now = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path))).get(name, ("mounts",)) or []
-            self.save_settings(name, {("mounts",): list(now) + [line]}, user=user)
+            self._add_mount(name, line, user)
             return line
         finally:
             lock.release()
 
     def save_settings(self, host, changes, user="admin"):
         """Changed settings of a machine, or of the defaults (host None), into the fleet file:
-        {path: value}, None takes an override away. `validate` has the last word: when the
+        {path: value}, None takes an override away; or what gives them for the file as it is then
+        (a function of its Doc). `validate` has the last word: when the
         change brings a mistake, the file stays as it was and KiwiError says the first one.
         What was wrong before is not held against the change, or two machines with a mistake
         each could never be put right. Returns the paths that changed."""
@@ -9009,6 +9068,7 @@ class Control:
             path = os.path.realpath(self.fleet_path)        # in RAM on a control node: nothing beside the link
             before = util.read_text(path)
             doc = form.Doc.parse(before)
+            changes = changes(doc) if callable(changes) else changes
             # a password taken away that lives in the secret store, not in the file (`secrets keep`)
             kept = self._kept(host)
             forget = {self._pin_key(host, p, kept): (p if isinstance(p, str) else ".".join(p))
@@ -11011,7 +11071,8 @@ class Control:
 
     def remove_computer(self, name, user="admin"):
         """A person's computer out of the network (`kiwi-server client remove`): its reports are refused
-        from now on, and its place on the VPN goes."""
+        from now on, and its place on the VPN goes. Returns where that one stays, in a sentence, or "": a master did not
+        answer, and Remove again (remove_device) takes it off there."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if name not in self._client_keys():
@@ -11019,7 +11080,7 @@ class Control:
         with self.lock:
             self._codes_gone(name)      # (a stick in a drawer would enrol the next desktop of its name)
             r = subprocess.run(list(self.kiwi) + ["client", "remove", self.fleet_path, name], capture_output=True, text=True,
-                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env(names=True))
             self.save_fleet()
         if r.returncode != 0:
             raise util.failed(r.stderr or r.stdout, "the desktop was not removed")
@@ -11029,6 +11090,10 @@ class Control:
         except OSError as e:
             util.warn("control: the install media of the removed desktop %s stay until the control node restarts: %s" % (name, e))
         self.audit(user, "removed the desktop %s" % name)
+        if "vpn-place-kept" not in util.said(r.stderr).names:
+            return ""
+        on = self.left_on(name)
+        return "Removed, but %s is still on the VPN%s. Remove again takes it off there" % (name, " of " + " and ".join(on) if on else "")
 
     def set_computer_kind(self, name, managed, user="admin"):
         """A person's computer as a managed desktop (a company's: its people log in with the network's
@@ -12659,7 +12724,9 @@ class Control:
         from . import health as healthmod
         try:
             self._put(os.path.join(folder, "health.json"), json.dumps(healthmod.for_strangers(self.health())))
-            self._put(os.path.join(folder, "info.json"), json.dumps({"domain": (self.fleet_info() or {}).get("domain") or ""}))
+            info, path = self.fleet_info(), os.path.join(folder, "info.json")
+            if info or not os.path.isfile(path):        # (the store is closed: what it said last stays, web.public_join asks for it)
+                self._put(path, json.dumps({"domain": (info or {}).get("domain") or ""}))
             pem = self.ca_pem() or ""
             if pem.startswith("-----BEGIN CERTIFICATE-----") and "PRIVATE" not in pem:
                 self._put(os.path.join(folder, "ca.pem"), pem)

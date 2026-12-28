@@ -1044,7 +1044,7 @@ case "$1" in @FS@) ;; *) echo none; exit 0 ;; esac
 cat > "$w/put.sh" <<'KIWI_EOF' || { echo failed; exit 0; }
 @PUT@KIWI_EOF
 case ",${2:-}," in
-    *,ro,*) findmnt -n -r -o MAJ:MIN,VFS-OPTIONS | awk -v d="${5:-}" '$1 == d && ("," $2 ",") !~ /,ro,/ { x = 1 } END { exit x }' \
+    *,ro,*) findmnt -n -r -o MAJ:MIN,VFS-OPTIONS | awk -v d="${5:-}" '$1 == d { n = 1; if (("," $2 ",") !~ /,ro,/) x = 1 } END { exit x || !n }' \
                 || { echo read-only; exit 0; }
             case ",${3:-}," in
                 *,ro,*) case "${5:-}" in *[!0-9:]*|'') echo failed; exit 0 ;; esac

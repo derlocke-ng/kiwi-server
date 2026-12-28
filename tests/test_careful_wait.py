@@ -25,19 +25,19 @@ class TestWaiting(unittest.TestCase):
         return bad, now[0], said
 
     def test_well_at_once_and_a_site_that_never_answers(self):
-        self.assertEqual(self.ask(lambda t: "bad\nbusy \n"), ([], 0, []))
-        bad, took, _said = self.ask(lambda t: "bad vault.papaya.home:502\nbusy \n")
+        self.assertEqual(self.ask(lambda t: "bad\nbusy -\n"), ([], 0, []))
+        bad, took, _said = self.ask(lambda t: "bad vault.papaya.home:502\nbusy -\n")
         self.assertEqual((bad, took), (["vault.papaya.home:502"], careful.WAIT))
 
     def test_an_app_that_may_start_for_ten_minutes_gets_them(self):
         bad, took, said = self.ask(lambda t: "bad cloud.papaya.home:502\nbusy nextcloud \n" if t < 600 else
-                                   "bad cloud.papaya.home:502\nbusy \n" if t < 615 else "bad\nbusy \n")
+                                   "bad cloud.papaya.home:502\nbusy -\n" if t < 615 else "bad\nbusy -\n")
         self.assertEqual((bad, took), ([], 615))
         self.assertEqual(said, ["papaya: waiting for nextcloud to start, 30 minutes at most"])
 
     def test_one_without_a_site_and_a_restore_are_waited_for(self):
-        self.assertEqual(self.ask(lambda t: "bad\nbusy kn-worker \n" if t < 60 else "bad\nbusy \n"), ([], 60, []))
-        bad, took, said = self.ask(lambda t: "bad\nbusy restore \n" if t < 400 else "bad\nbusy \n")
+        self.assertEqual(self.ask(lambda t: "bad\nbusy kn-worker \n" if t < 60 else "bad\nbusy -\n"), ([], 60, []))
+        bad, took, said = self.ask(lambda t: "bad\nbusy restore \n" if t < 400 else "bad\nbusy -\n")
         self.assertEqual((bad, took), ([], 400))
         self.assertIn("a restore to end", said[0])
 
@@ -46,9 +46,9 @@ class TestWaiting(unittest.TestCase):
         self.assertEqual(bad, ["cloud.papaya.home:502", "nextcloud:starting"])
         self.assertTrue(careful.BUSY <= took <= careful.BUSY + 60)
 
-    def test_one_look_waits_for_nothing_and_an_older_answer_is_read(self):
+    def test_one_look_waits_for_nothing_but_needs_a_whole_answer(self):
         self.assertEqual(self.ask(lambda t: "bad\nbusy nextcloud \n", wait=0), ([], 0, []))
-        self.assertEqual(self.ask(lambda t: "bad\n"), ([], 0, []))
+        self.assertEqual(self.ask(lambda t: "bad\n"), (["?"], careful.WAIT, []))
 
     def test_the_machine_says_what_starts_and_whether_a_restore_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -83,9 +83,9 @@ class TestWaiting(unittest.TestCase):
                                       capture_output=True, text=True).stdout.splitlines()
             self.assertEqual(say("ActiveState=inactive Job=7938"), ["bad", "busy kiwi-stack "])
             self.assertEqual(say("ActiveState=activating Job=7938"), ["bad", "busy kiwi-stack "])
-            self.assertEqual(say("ActiveState=active Job="), ["bad", "busy "])
-            self.assertEqual(say("ActiveState=inactive Job="), ["bad", "busy "])            # (a machine without a stack)
-            self.assertEqual(say("ActiveState=failed Job="), ["bad kiwi-stack:failed", "busy "])
+            self.assertEqual(say("ActiveState=active Job="), ["bad", "busy -"])
+            self.assertEqual(say("ActiveState=inactive Job="), ["bad", "busy -"])            # (a machine without a stack)
+            self.assertEqual(say("ActiveState=failed Job="), ["bad kiwi-stack:failed", "busy -"])
 
 
 if __name__ == "__main__":

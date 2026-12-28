@@ -16,6 +16,7 @@ changes until `kiwi-server sources FLEET update NAME` moves the pin. Its modules
 each, in `modules/` or at the top. They render like built-in ones, and their templates and
 scripts run as root on your machines: add only sources you trust.
 """
+import errno
 import hashlib
 import os
 import re
@@ -134,7 +135,12 @@ def checkout(name, url, commit, cache=None):
             if got != src["commit"]:
                 raise KiwiError("module source %s: %s gave commit %s, not %s" % (src["name"], src["url"], got, src["commit"]))
             shutil.rmtree(os.path.join(work, ".git"))
-            os.rename(work, dest)
+            try:
+                os.rename(work, dest)
+            except OSError as e:
+                # Another fetch of this pin put its whole folder here while we were fetching.
+                if e.errno not in (errno.EEXIST, errno.ENOTEMPTY) or not os.path.isdir(dest):
+                    raise
         finally:
             if os.path.isdir(work):
                 shutil.rmtree(work, ignore_errors=True)

@@ -57,7 +57,30 @@ class TestAMasterIsBack(unittest.TestCase):
         self.assertIn("wg show all latest-handshakes", run.sent[0])
         self.assertEqual(careful.heard(self.m, "t", run=answers("started -\nheard\n")), ("-", []))
         self.assertEqual(careful.heard(self.m, "t", run=answers("heard $(rm -rf /) %s\n" % A))[1], [A])        # keys only
-        self.assertEqual(careful.heard(self.m, "t", run=answers(KiwiError("gate: no route to host"))), ("", []))
+        self.assertEqual(careful.heard(self.m, "t", run=answers(KiwiError("gate: no route to host"))), ("", None))
+
+    def test_a_failed_first_look_waits_for_one_peer(self):
+        m, node = host("gate", role="master"), host("lime")
+        m.fleet = mock.Mock(hosts={m.name: m, node.name: node})
+        podman = 'case "$1" in ps) echo km-vpn-server ;; inspect) echo old ;; exec) exit 1 ;; esac\n'
+        before = careful.heard(m, "t", run=answers("\n".join(self.run_script(podman, script=careful.HEARD_SCRIPT))))
+        nobody = "bad\nstarted new\nshook 0\n"
+        c = Clock()
+        self.assertEqual(careful.master_back(m, "t", before, run=answers(nobody), **c.kw()), ["nobody shook hands with its VPN server again"])
+        self.assertEqual(sum(c.slept), careful.GRACE)
+        c = Clock()
+        podman = ('case "$*" in ps*) echo km-vpn-server ;; inspect*) echo new ;; *interfaces) echo wg0 ;; '
+                  '*latest-handshakes) echo "wg0 %s $(date +%%s)" ;; esac\n' % A)
+        m.modules = ["vpn-server"]
+
+        def run(tgt, script):
+            return "\n".join(self.run_script(podman, script=script)).encode() if c.slept else nobody.encode()
+        self.assertEqual(careful.master_back(m, "t", before, run=run, **c.kw()), [])
+        self.assertEqual(c.slept, [5])
+        podman = podman.replace('"wg0 ', '"wg1 ')       # (the link to the other master shook hands, and no machine did)
+        self.assertEqual(careful.master_back(m, "t", before, run=run, **Clock().kw()), ["nobody shook hands with its VPN server again"])
+        node.role_settings_raw["vpn"] = False
+        self.assertEqual(careful.master_back(m, "t", before, run=answers(nobody), wait=0), [])
 
     def test_a_vpn_server_that_was_not_started_anew_keeps_its_peers(self):
         c, run = Clock(), answers("bad\nstarted one\nshook 0\n")

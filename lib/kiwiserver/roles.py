@@ -1137,6 +1137,10 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     body = util.read_text(role.apply_path)
     if "ks_role_apply()" not in body and "ks_role_apply ()" not in body:
         raise KiwiError("%s/apply.sh must define ks_role_apply()" % role.name)
+    from . import windows
+    errors = windows.problems(host.cfg["updates"])
+    if errors:
+        raise KiwiError("%s: %s" % (host.name, ", ".join(errors)))
     u = host.updates()
     lines = [
         "#!/usr/bin/env bash",

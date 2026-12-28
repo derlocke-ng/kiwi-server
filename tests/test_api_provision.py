@@ -435,7 +435,7 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(self.audit(1)[0]["user"], "phone")
         # its next step is the page's: installed there by a job, after the question that it erases the server
         install = next(a for a in made["next"]["actions"] if a.get("job"))
-        self.assertEqual(install["job"], {"action": "setup", "hosts": ["trifle"]})
+        self.assertEqual(install["job"], {"action": "setup", "hosts": ["trifle"], "again": True})     # (Install at …: by name)
         self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", install["confirm"])
         got = self.call("GET", "/api/machines/add")[1]
         self.assertEqual(got["providers"], [{"provider": "netcup", "name": "netcup", "login_kept": True}])
@@ -468,6 +468,55 @@ class TestProvisionApi(StoreBase):
             self.assertEqual((st, list(out["wrong"])), (400, [key]), out)
         saved = fields("loquat")
         self.assertEqual({k: saved[k]["value"] for k in values}, values)
+
+    def test_an_object_setting_comes_as_the_text_post_takes(self):
+        """GET /api/settings gives a setting of the kind object also as the YAML the page's form shows (`text`,
+        `inherited_text`), and POST takes that text back: Kiwi could show such a setting and not change it (backlog 596)."""
+        from kiwiserver import form as formmod
+        self.network(NO_MASTER)
+
+        def objects(host):
+            groups = self.call("GET", "/api/settings?host=" + host)[1]["groups"]
+            return {f["name"]: f for g in groups for f in g["fields"] if f["type"] == "object"}
+
+        got = objects("mango")
+        self.assertIn("network.vlans", got, list(got))
+        for name, f in got.items():                 # each one the machine's form has: the text is the value, read back by the form
+            self.assertEqual(f["text"], formmod.to_text("object", f["value"]), name)
+            self.assertEqual(f["inherited_text"], formmod.to_text("object", f["inherited"]), name)
+            self.assertEqual(formmod.from_text("object", f["text"]), f["value"] or None, name)
+        text = "- id: 20\n  address: 192.168.20.5/24\n  name: iot"
+        st, out, _h = self.call("POST", "/api/settings", {"host": "mango", "values": {"network.vlans": text}})
+        self.assertEqual(st, 200, out)
+        saved = objects("mango")["network.vlans"]
+        self.assertEqual(saved["value"], [{"id": 20, "address": "192.168.20.5/24", "name": "iot"}])
+        self.assertEqual(saved["text"], text)
+        st, out, _h = self.call("POST", "/api/settings", {"host": "mango", "values": {"network.vlans": saved["text"]}})
+        self.assertEqual((st, bool(out["saved"])), (200, False), out)          # sent back as it came: nothing changed
+        self.assertEqual(self.hosts()["mango"]["network"]["vlans"], saved["value"])
+        secret = [f["name"] for g in self.call("GET", "/api/settings?host=mango")[1]["groups"] for f in g["fields"]
+                  if f.get("secret") and ("text" in f or "inherited_text" in f)]
+        self.assertEqual(secret, [])                # a secret never as text either
+
+    def test_every_object_setting_reads_back_from_its_text(self):
+        """Every setting of the kind object, the form's own and each module's: its default and the examples below, as
+        the text GET /api/settings gives (form.to_text), read by what POST uses (form.from_text), is the value again."""
+        import glob
+        import yaml
+        from kiwiserver import form as formmod
+        found = [(".".join(f["path"]), f.get("default")) for _title, fields in formmod.BASE_GROUPS for f in fields
+                 if f.get("type") == "object"]
+        for path in sorted(glob.glob(os.path.join(ROOT, "modules", "*", "module.yaml"))):
+            mod = yaml.safe_load(util.read_text(path)) or {}
+            found += [("%s.%s" % (os.path.basename(os.path.dirname(path)), s["key"]), s.get("default"))
+                      for s in mod.get("settings") or [] if isinstance(s, dict) and s.get("type") == "object"]
+        self.assertGreaterEqual(len(found), 15, found)          # Tagged VLANs and the modules' (15 when this was written)
+        more = [[{"id": 20, "address": "192.168.20.5/24", "name": "iot"}], {"vault": "medlar"},
+                {"names": {"cloud.example.org": {"allow": ["10.9.0.0/24"], "deny": []}}, "shut": ["other"]},
+                {"mc": {"game": "minecraft", "port": 25565, "public": True, "env": {"MOTD": "a: b # c"}, "args": ["--x", "1"]}}]
+        for name, value in found + [("example", v) for v in more]:
+            text = formmod.to_text("object", value)
+            self.assertEqual(formmod.from_text("object", text), value or None, name)
 
     def test_a_boards_flow_ends_in_its_image_ready_with_a_download(self):
         """Add machine > Board to its end (backlog 539; the owner, 26 Dec 2026: "just build the image so that we can write it ...

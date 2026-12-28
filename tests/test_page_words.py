@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dri
 import test_api_link as link  # noqa: E402
 import test_ui  # noqa: E402
 from test_kiwiserver import StoreBase, _have_web, have, serve_app  # noqa: E402
+from kiwiserver import cli, controlsync, fleettext  # noqa: E402
 from kiwiserver import control as controlmod  # noqa: E402
 from kiwiserver import federation as fedmod  # noqa: E402
 from kiwiserver import jobsummary, ui, uihtml, util  # noqa: E402
@@ -677,6 +678,32 @@ class RemoveAgainTest(StoreBase):
         st, out, _h = self.call("DELETE", "/api/devices/lost-phone")
         self.assertEqual((st, out), (400, {"error": words}))
 
+
+    def test_a_removed_desktop_that_one_master_still_has_is_said_with_remove_again(self):
+        """Backlog 646: only the command's own log said it. The page said "removed", the app nothing."""
+        self.network()
+        d = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(d, exist_ok=True)
+        util.write_text(os.path.join(d, "annas-laptop@sorbet-b.conf"), "[Interface]\n", 0o600)
+        self.enterContext(mock.patch.dict(os.environ, {"STANDIN_CLI": "", "STANDIN_PAGE": "", "STANDIN_NAME": "vpn-place-kept"}))
+        self.enterContext(mock.patch.object(self.c, "kiwi", [sys.executable, "-c", STANDIN.replace("sys.exit(1)", "sys.exit(0 if 'client' in sys.argv else 1)")]))
+        self.enterContext(mock.patch.object(self.c, "_client_keys", lambda: {"annas-laptop": {"public": "x"}}))
+        self.enterContext(mock.patch.object(self.c, "save_fleet", lambda *a, **k: None))
+        words = "Removed, but annas-laptop is still on the VPN of sorbet-b. Remove again takes it off there"
+        self.assertEqual(self.c.remove_computer("annas-laptop"), words)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', self.page("/devices")[1]).group(1)
+        body = self.page("/desktops/annas-laptop/remove", {"csrf": csrf})[1]
+        self.assertIn('<p class="banner bad" role="alert">%s</p>' % htmlmod.escape(words), body)
+        self.assertRegex(body, r'name="name" value="annas-laptop"><button class="primary">Remove again</button>')
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"annas-laptop": {}}), 0o600)
+        with mock.patch.object(controlsync, "desktop_remove_api", lambda *_a, **_k: {"removed": "annas-laptop", "desktops": [], "still": words}), \
+                mock.patch.object(controlsync, "on_node", lambda _d, _f, call, said: said(call())), \
+                mock.patch.object(cli, "to_control_node", lambda _d: True), mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(["desktop", "remove", path, "annas-laptop"]), 0, err.getvalue())
+        self.assertIn("warning: %s: kiwi-server device remove " % words, err.getvalue())
+        self.assertIn("kiwi-note: vpn-place-kept", err.getvalue())
 
     def test_remove_again_after_the_other_master_is_back(self):
         """The first master's file was gone, so Remove again said there was no such device, and its key stayed on the second one."""

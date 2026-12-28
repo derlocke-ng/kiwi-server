@@ -6302,6 +6302,8 @@ class Control:
                         got = (fleetstate.read(self.fleet_dir).get(wipe.KEPT) or {}).get(meta["hosts"][0])
                         if isinstance(got, dict) and got.get("disks"):
                             meta["kept"] = list(got["disks"])
+                        if isinstance(got, dict):       # (its network backup on /boot, and its ISOs that its provider still has: wipe.besides)
+                            meta["left"] = {k: got[k] for k in ("copy", "isos") if got.get(k)}
                 if meta["action"] in ("apply", "update") or meta["action"] == "self-update" and rc == 75:
                     try:
                         if self._note_applied(meta) and rc == 0:
@@ -6395,6 +6397,7 @@ class Control:
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
                            **(self._export_said(meta) if meta["action"] == "export" else {}),
                            **({"kept": meta["kept"]} if meta.get("kept") else {}),
+                           **({"left": meta["left"]} if meta.get("left") else {}),
                            **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}),
                            **({"part": meta["module"]} if meta["action"] == "old-data" and meta.get("module") else {}))
         try:
@@ -8971,9 +8974,12 @@ class Control:
             raise KiwiError("%s has no such disk free" % name)
         if line.split()[0] in [str(m[0]) for m in got.get("mounts") or []]:
             return []
-        from . import form
-        now = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path))).get(name, ("mounts",)) or []
-        return self.save_settings(name, {("mounts",): list(now) + [line]}, user=user)
+        return self._add_mount(name, line, user)
+
+    def _add_mount(self, name, line, user):
+        """One more line in a machine's Data disks, as they are when it is written: a change waits for the jobs that run, and another
+        one can go before it."""
+        return self.save_settings(name, lambda doc: {("mounts",): list(doc.get(name, ("mounts",)) or []) + [line]}, user=user)
 
     def use_disk(self, name, disk, how, typed="", fmt="xfs", user="admin", mark=""):
         """Use for data… (datadisk.py, docs/design/disks.md): a disk the machine has becomes a data disk. `disk`: its
@@ -8982,7 +8988,7 @@ class Control:
         on it). The machine is asked now: an erase is refused when it holds something else than that mark, and done at
         once, on the machine, when it holds the same (`disks … --only-erase`). Returns the line written into its Data
         disks; Apply does the rest."""
-        from . import datadisk, form
+        from . import datadisk
         # one at a time for a machine, from the look at its disks to its new line: a second click while the first one
         # runs would find the same free disk and the same free place, and write a second line for it
         with self._book:
@@ -9000,24 +9006,30 @@ class Control:
                 datadisk.confirm(drive, typed, mark)
                 self._can_change()              # (an erase whose line could not be saved after it: refused before it, "Nothing was changed")
                 try:
-                    r = subprocess.run(list(self.kiwi) + ["disks", self.fleet_path, name, datadisk.name_of(drive), "--use", "--erase", typed,
-                                                          "--mark", mark, "--only-erase", "--format", fmt, "--quiet"],
-                                       capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
+                    with self.lock.machines({name}):        # (as a job on it: it takes the disk's LUKS password out of the secret store)
+                        if self._pushed():                  # (came in while this waited for a job)
+                            raise util.Unsaved("sync-running", self.SYNC_RUNS + ": nothing was changed. Try again in a moment")
+                        r = subprocess.run(list(self.kiwi) + ["disks", self.fleet_path, name, datadisk.name_of(drive), "--use", "--erase", typed,
+                                                              "--mark", mark, "--only-erase", "--format", fmt, "--quiet"],
+                                           capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
+                        with self._ending, contextlib.suppress(KiwiError, OSError):     # (noted, and saved again by the loop)
+                            if self.store.is_open():
+                                self._save()
                 except subprocess.TimeoutExpired:       # (the machine may go on with it: what is on the disk then is shown)
                     self.audit(user, "disk erased for data: %s" % datadisk.name_of(drive), hosts=[name])
                     raise KiwiError("%s was told to erase %s and has not said that it is done. Look at its disks again" % (name, datadisk.title(drive)))
                 if r.returncode != 0:
                     raise util.failed(r.stderr, "%s was not erased" % datadisk.title(drive))
                 self.audit(user, "disk erased for data: %s" % datadisk.name_of(drive), hosts=[name])
-            now = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path))).get(name, ("mounts",)) or []
-            self.save_settings(name, {("mounts",): list(now) + [line]}, user=user)
+            self._add_mount(name, line, user)
             return line
         finally:
             lock.release()
 
     def save_settings(self, host, changes, user="admin"):
         """Changed settings of a machine, or of the defaults (host None), into the fleet file:
-        {path: value}, None takes an override away. `validate` has the last word: when the
+        {path: value}, None takes an override away; or what gives them for the file as it is then
+        (a function of its Doc). `validate` has the last word: when the
         change brings a mistake, the file stays as it was and KiwiError says the first one.
         What was wrong before is not held against the change, or two machines with a mistake
         each could never be put right. Returns the paths that changed."""
@@ -9028,6 +9040,7 @@ class Control:
             path = os.path.realpath(self.fleet_path)        # in RAM on a control node: nothing beside the link
             before = util.read_text(path)
             doc = form.Doc.parse(before)
+            changes = changes(doc) if callable(changes) else changes
             # a password taken away that lives in the secret store, not in the file (`secrets keep`)
             kept = self._kept(host)
             forget = {self._pin_key(host, p, kept): (p if isinstance(p, str) else ".".join(p))
@@ -11030,7 +11043,8 @@ class Control:
 
     def remove_computer(self, name, user="admin"):
         """A person's computer out of the network (`kiwi-server client remove`): its reports are refused
-        from now on, and its place on the VPN goes."""
+        from now on, and its place on the VPN goes. Returns where that one stays, in a sentence, or "": a master did not
+        answer, and Remove again (remove_device) takes it off there."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if name not in self._client_keys():
@@ -11038,7 +11052,7 @@ class Control:
         with self.lock:
             self._codes_gone(name)      # (a stick in a drawer would enrol the next desktop of its name)
             r = subprocess.run(list(self.kiwi) + ["client", "remove", self.fleet_path, name], capture_output=True, text=True,
-                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env(names=True))
             self.save_fleet()
         if r.returncode != 0:
             raise util.failed(r.stderr or r.stdout, "the desktop was not removed")
@@ -11048,6 +11062,10 @@ class Control:
         except OSError as e:
             util.warn("control: the install media of the removed desktop %s stay until the control node restarts: %s" % (name, e))
         self.audit(user, "removed the desktop %s" % name)
+        if "vpn-place-kept" not in util.said(r.stderr).names:
+            return ""
+        on = self.left_on(name)
+        return "Removed, but %s is still on the VPN%s. Remove again takes it off there" % (name, " of " + " and ".join(on) if on else "")
 
     def set_computer_kind(self, name, managed, user="admin"):
         """A person's computer as a managed desktop (a company's: its people log in with the network's

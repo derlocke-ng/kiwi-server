@@ -11063,7 +11063,10 @@ def make_app(control: Control):
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request) or {}
-        got = await run_in_threadpool(control.keys_move_state, move_id, str(body.get("key") or ""), who)
+        try:
+            got = await run_in_threadpool(control.keys_move_state, move_id, str(body.get("key") or ""), who)
+        except KiwiError as e:                  # (not known now: the computer asks again)
+            return JSONResponse({"error": str(e)}, status_code=503)
         if got is None:
             return JSONResponse({"error": "unknown"}, status_code=404)
         return got

@@ -56,7 +56,7 @@ class TestTheSameWordEverywhere(unittest.TestCase):
             seen = []
             fn = SUBS[name].get_default("fn")
             with self.subTest(name), mock.patch.object(sys.modules[fn.__module__], fn.__name__, seen.append), \
-                    mock.patch.object(cli, "save_store", lambda args: None):
+                    mock.patch.object(cli, "save_store", lambda args, busy=None: None):
                 self.assertEqual(cli.main(words + ["--yes", "--dry-run"]), 0)
                 self.assertEqual((seen[0].yes, seen[0].dry_run), (False, True))
                 self.assertEqual(cli.main(words + ["--yes"]), 0)                # alone: as before

@@ -602,9 +602,22 @@ with controlsync.one_sync(st.dir):
             self.assertFalse(os.path.exists(os.path.join(node, "secrets.age")))
             self.assertTrue(controlsync.push(self.f, host, "local"))
 
-    def test_the_control_gate_stops_waiting(self):
+    def test_a_change_waits_for_a_job_however_long_it_takes(self):
+        """LOCK_WAIT is for the locks between processes. A job can take half an hour: what waits behind it goes on after it."""
         from kiwiserver import control
-        gate = control.Gate()
-        with gate.machines(["apple"]), mock.patch.object(util, "LOCK_WAIT", 0.02), self.assertRaisesRegex(util.LockBusy, "apple"):
-            with gate:
-                self.fail("entered while the job was running")
+        gate, done, began = control.Gate(), [], threading.Event()
+
+        def job():
+            with gate.machines(["apple"]):
+                began.set()
+                time.sleep(0.4)
+                done.append("job")
+        with mock.patch.object(util, "LOCK_WAIT", 0.02):
+            first = threading.Thread(target=job)
+            first.start()
+            began.wait(5)
+            behind = threading.Thread(target=lambda: [gate.machines(["apple"]).__enter__(), done.append("the next job")])
+            behind.start()
+            behind.join(5)
+            first.join(5)
+        self.assertEqual(done, ["job", "the next job"])

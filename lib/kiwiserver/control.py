@@ -344,7 +344,6 @@ class Gate:
         self._begins, self._ends = begins, ends
         self._c = threading.Condition()
         self._alone = False         # held alone
-        self._owner = None
         self._asking = 0            # waiting to hold it alone: no new job starts, so they get their turn
         self._at_work = {}          # a job's token -> its machines
         self._asks = 0              # the page's requests that wait now (ASKS): for it, or in turn() behind one that does
@@ -358,11 +357,6 @@ class Gate:
         self._asks += 1
         return True
 
-    def _timeout(self):
-        jobs = sorted(set().union(*self._at_work.values()))
-        who = "a job on " + ", ".join(jobs) if jobs else "the control node's thread %s" % self._owner
-        return util.LockBusy("After %g seconds %s still holds the lock. Try again" % (util.LOCK_WAIT, who))
-
     def acquire(self, blocking=True, timeout=None):
         """Alone; False when not `blocking` and taken, or still taken after `timeout` seconds."""
         with self._c:
@@ -370,9 +364,8 @@ class Gate:
                 return False
             if not (self._alone or self._at_work):
                 self._alone = True
-                self._owner = threading.get_native_id()
                 return True
-            end = time.monotonic() + (util.LOCK_WAIT if timeout is None else min(timeout, util.LOCK_WAIT))
+            end = None if timeout is None else time.monotonic() + timeout
             try:
                 lined = self._in_line()
             except util.Busy:
@@ -382,10 +375,8 @@ class Gate:
             self._asking += 1
             try:
                 while self._alone or self._at_work:
-                    left = end - time.monotonic()
-                    if left <= 0:
-                        if timeout is None or timeout > util.LOCK_WAIT:
-                            raise self._timeout()
+                    left = None if end is None else end - time.monotonic()
+                    if left is not None and left <= 0:
                         return False
                     self._c.wait(left)
             finally:
@@ -393,7 +384,6 @@ class Gate:
                 self._asks -= lined
                 self._c.notify_all()        # (a job that waited for this one to stop asking)
             self._alone = True
-            self._owner = threading.get_native_id()
             return True
 
     @contextlib.contextmanager
@@ -404,8 +394,7 @@ class Gate:
             with self._c:
                 lined = self._in_line()
             try:
-                if not lock.acquire(timeout=util.LOCK_WAIT):
-                    raise util.LockBusy("After %g seconds another controller is still joining. Try again" % util.LOCK_WAIT)
+                lock.acquire()
             finally:
                 with self._c:
                     self._asks -= lined
@@ -454,12 +443,8 @@ class Gate:
             if self._alone or self._asking or any(names & w for w in self._at_work.values()):
                 lined = self._in_line()
                 try:
-                    end = time.monotonic() + util.LOCK_WAIT
                     while self._alone or self._asking or any(names & w for w in self._at_work.values()):
-                        left = end - time.monotonic()
-                        if left <= 0:
-                            raise self._timeout()
-                        self._c.wait(left)
+                        self._c.wait()
                 finally:
                     self._asks -= lined
             self._at_work[token] = names

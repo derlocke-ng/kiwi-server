@@ -9905,7 +9905,10 @@ def _enroll_one(args):
             if os.path.isdir(os.path.dirname(dest)) else []
         if not left:       # off every master: its end goes too
             from . import control
-            control.Control.device_removed(fleet, name)
+            try:
+                control.Control.device_removed(fleet, name)
+            except KiwiError as e:      # (the device is off already: a second try would not find it any more)
+                util.warn("%s: its invitation could not be ended. %s" % (name, e))
             if os.path.isfile(ends):
                 os.remove(ends)
         if name.endswith("-join"):      # a one-time place: the master's own timer for it goes too
@@ -15560,7 +15563,7 @@ def _remove_peer(master, key, audit):
         raise KiwiError("Choose one VPN peer on a master in use.")
     setup = _VPN_SERVER_SH.replace("@KEY@", shlex.quote(key))
     hosts = [master] + [h for h in fleet.hosts.values() if h.role == "master" and h.name != name]
-    copies, changes, late = {}, [], []
+    copies, changes, late, done, used = {}, [], [], [], [m.name for m in fleet.masters()]
     try:
         # A standby has its own conf and may still have the state of its time as a master in use.
         # Edit each copy in place: rendering from another one would lose additions by hand.
@@ -15583,6 +15586,8 @@ def _remove_peer(master, key, audit):
             except KiwiError as e:
                 if h is master:
                     raise
+                if h.name in used:      # (its own list may be the only one that says whose key this is)
+                    raise KiwiError("%s does not answer. No VPN peer was removed. Try again when it does." % h.name)
                 late.append((h.name, e))
                 continue
             if h is not master:
@@ -15610,12 +15615,15 @@ def _remove_peer(master, key, audit):
                 with made.file(path):
                     util.write_bytes(path, now, 0o600)
             chosen, remove = ready[0]
-            remove()
+            try:
+                remove()
+                done.append(chosen)
+            except wgplain.Unsure as e:     # (the network data stays without it: put back, the next push would let it in again)
+                late.append((chosen, e))
         except BaseException:
             for path, why in made.undo():
                 util.warn("%s: %s" % (path, why))
             raise
-        done = [chosen]
         for other, change in ready[1:]:
             try:
                 change()
@@ -15624,8 +15632,9 @@ def _remove_peer(master, key, audit):
                 late.append((other, e))
         for other, why in late:
             util.warn("%s: removing VPN peer %s is still to do. Check the VPN server. %s" % (other, key[:8], why))
-        util.say("%s: removed VPN peer %s" % (", ".join(done), key[:8]))
-        if audit:       # no control node: its job would have written this line
+        if done:
+            util.say("%s: removed VPN peer %s" % (", ".join(done), key[:8]))
+        if audit and done:       # no control node: its job would have written this line
             directory = os.path.join(fleet.dir, "control")
             with util.dir_lock(directory):
                 auditchain.append(os.path.join(directory, "audit.jsonl"), {
@@ -15633,10 +15642,10 @@ def _remove_peer(master, key, audit):
                     "hosts": done, "key": key, "part": key[:8]}, auditchain.key_from_seed(fleet.dir))
         # Its question said "from every master". A master in use still answers that peer: not done, whatever is done. (A standby
         # master answers nobody; its file here is without the peer, and goes there with its next apply.)
-        left = [n for n, _why in late if n in [m.name for m in fleet.masters()]]
+        left = [n for n, _why in late if n in used]
         if left:
-            raise KiwiError("VPN peer %s is off %s, and not off %s yet. Remove it there when it answers." % (
-                key[:8], ", ".join(done), ", ".join(left)))
+            raise KiwiError("VPN peer %s: %snot confirmed on %s. Check the VPN peers there again." % (
+                key[:8], "removed from %s, " % ", ".join(done) if done else "", ", ".join(left)))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise KiwiError("%s: could not read or save the VPN peers. Check again." % name)
 

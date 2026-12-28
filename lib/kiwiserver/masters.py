@@ -586,7 +586,8 @@ def _device_places(fleet):
             for controller in json.loads(util.read_text(fleet.resolve_path(path)))["controllers"].values():
                 if "device" in controller:
                     device = controller["device"]
-                    if device.get("until", 0) > now or "key" in device and "until" not in device:
+                    # (`until` is for making its place; one that has a key keeps it until it is removed, which sets 0)
+                    if device.get("until", 0) > now or "key" in device and device.get("until") != 0:
                         phones.append(device)
             break
     return files, {s for s in stems if not s.partition("@")[0].endswith(addone.JOIN_SUFFIX) or s.partition("@")[0] in joins}, joins, phones
@@ -603,8 +604,8 @@ def unknown_peers(fleet, name):
             names = [c["name"] for c in json.loads(util.read_text(path))["clients"].values()]
             _files, devices, joins, phones = _device_places(fleet)
         peers = {n for n in names if n.strip()}
-        known = _owners(fleet) | _link_names(fleet) | {s.partition("@")[0] for s in devices} | {d["name"] for d in phones}
-        known = {n for n in known if not n.endswith(addone.JOIN_SUFFIX)} | joins
+        known = {s.partition("@")[0] for s in devices} | {d["name"] for d in phones}
+        known = {n for n in known if not n.endswith(addone.JOIN_SUFFIX)} | joins | _owners(fleet) | _link_names(fleet)
     except (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError):
         raise KiwiError("VPN peer check failed. Could not read the peer names or their owners.") from None
     return sorted(peers - known)
@@ -634,25 +635,28 @@ def _known_keys(fleet, name, remote=None):
     devices = {}
 
     def belongs(owner, pair):
-        if owner.endswith(addone.JOIN_SUFFIX) and owner not in joins:
+        if owner in names:              # (a machine may be called paper-join)
+            return True
+        if owner.endswith(addone.JOIN_SUFFIX):
             return False
         # A name can be issued again. A device with a key owns that key and its rotation pair,
         # not another peer of the same name left on a master that did not answer.
-        return owner in names or bool(devices.get(owner, set()).intersection(pair))
+        return bool(devices.get(owner, set()).intersection(pair))
 
     def config_keys(text, side=None, listed=None):
         # WireGuard ignores case and comments. A damaged header must not make a whole peer disappear.
         own = [] if side is None else [public(side)]
         section = ""
         peer = private = False
-        named = None
+        named = []
         for line in text.splitlines():
             if listed is not None:
                 # A plain master has only wg0.conf. Its generated comments name the client and the second
                 # key of a rotation. Unnamed additions by hand still go through the same ownership check.
-                label = re.fullmatch(r"# (?:Client: )?(.+) \(([-A-Za-z0-9]+)\)", line)
+                # (the id as run.sh reads it; a comment by hand below the label does not hide who it is)
+                label = re.fullmatch(r"# (?:Client: )?(.+) \(([0-9A-Za-z._-]+)\)", line)
                 if label:
-                    named = label.groups()
+                    named.append(label.groups())
                 if line.startswith("# Next = "):
                     old, new, address = line[9:].split()
                     public(new)
@@ -690,13 +694,13 @@ def _known_keys(fleet, name, remote=None):
                 public(value)
                 if listed is None:
                     keys.add(value)
-                elif named:
-                    owner, cid = named
-                    if cid in listed and (listed[cid][0] != owner or listed[cid][1][0] != value):
-                        raise Disagreement("The VPN peer records in %s and in the network data disagree" % source)
-                    if belongs(owner, [value]):
-                        keys.add(value)
-                    named = None
+                else:
+                    for owner, cid in named:
+                        if cid in listed and (listed[cid][0] != owner or listed[cid][1][0] != value):
+                            raise Disagreement("The VPN peer records in %s and in the network data disagree" % source)
+                        if belongs(owner, [value]):
+                            keys.add(value)
+                    named = []
         if not private or not own or section == "peer" and not peer:
             raise ValueError
         agree(own)

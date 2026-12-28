@@ -70,7 +70,8 @@ class Health(unittest.TestCase):
 
     def test_only_complete_health_records_can_clear_a_master(self):
         host = reboot.host("gate", "master")
-        for reply in (b"not bad", b"bad", b"bad\nstarted new\nshook ?\n", b"bad\nbad dns:down\nstarted new\nshook 0"):
+        for reply in (b"not bad", b"bad", b"bad\nstarted new\nshook ?\n", b"bad\nbad dns:down\nstarted new\nshook 0",
+                      b"bad\nstarted new\nshook ?\nshook 1", b"bad\nstarted new\nstarted\nshook 1"):
             with self.subTest(reply=reply):
                 self.assertTrue(careful.master_back(host, "gate", ("", []), wait=0, run=lambda *_: reply))
         self.assertTrue(careful.answers(host, "gate", [], wait=0, run=lambda *_: b"bad\nbad vault:down\n"))

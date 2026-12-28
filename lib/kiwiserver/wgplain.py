@@ -357,6 +357,10 @@ echo
     return public.decode(), conf, live
 
 
+class Unsure(KiwiError):
+    """The change may be there or not: nothing of it is put back here, and nobody is told that it is done."""
+
+
 def conf_key(conf):
     """The public key of the server whose wg0.conf this is; "" when it says none that can be read."""
     try:
@@ -424,16 +428,24 @@ fi
 """.replace("@PUBLIC@", shlex.quote(public)).replace("@BEFORE@", peer_sum(live)).replace("@AFTER@", peer_sum(live - {key})).replace("@PUT@", put)
     for attempt in range(2):
         try:
-            if b"recheck" in remote.run(tgt, script, data, timeout=30, strict=True).splitlines():
-                util.warn("%s: WireGuard removed the VPN peer. Could not confirm the other peers. Check them again." % tgt)
-            return
+            sure = b"recheck" not in remote.run(tgt, script, data, timeout=30, strict=True).splitlines()
         except KiwiError:
-            # A reply can be lost. Try once more only after a complete rollback. Another master may already be done.
-            seen = read_peers(tgt, setup)
-            if seen == (public, new, live - {key}):
+            # A reply can be lost. What the master has now says whether it is done; another master may already be.
+            try:
+                seen = read_peers(tgt, setup)
+                now = without_peer(seen[1], b"", key)[0] != seen[1], key in seen[2]
+            except (KiwiError, ValueError):
+                now = None
+            if now == (False, False):
                 return
-            if attempt or seen != (public, old, live):
+            if now != (old != new, key in live):
+                raise Unsure("%s did not say whether the VPN peer is gone. Check its VPN peers again." % tgt) from None
+            if attempt or seen != (public, old, live):      # (as before the change: nothing of it is left there)
                 raise
+        else:
+            if not sure:
+                raise Unsure("%s: WireGuard removed the VPN peer, and its peers could not be read after that. Check them again." % tgt)
+            return
 
 
 # after a push: the master's run.sh is told to load the conf now (USR1) and says what it has loaded (/run/kiwi-wg0.loaded, the

@@ -733,12 +733,73 @@ exec /bin/mv "$@"
         self.server()
         other = self.another()
         del self.servers["core@crumble-b"]
-        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaisesRegex(util.KiwiError, "off crumble, and not off crumble-b yet"):
-            self.remove(A)          # (a master in use still answers it: the job is not "done")
-        self.assertIn("crumble-b", err.getvalue())
+        paths = other[-2:] + (self.live, self.conf, self.peers.path)
+        was = [util.read_bytes(p) for p in paths]
+        with self.assertRaisesRegex(util.KiwiError, "crumble-b does not answer. No VPN peer was removed"):
+            self.remove(A)          # (its own list may be the only one that says whose key it is)
+        self.assertEqual([util.read_bytes(p) for p in paths], was)
+
+    def test_a_master_that_did_not_take_it_off_makes_the_job_fail(self):
+        run = self.server()
+        other, real = self.another(), run.side_effect
+
+        def stuck(tgt, script, data=None, **kw):
+            if tgt == "core@crumble-b" and " remove" in script:
+                raise util.KiwiError("away")
+            return real(tgt, script, data, **kw)
+        run.side_effect = stuck
+        with contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaisesRegex(util.KiwiError, "removed from crumble, not confirmed on crumble-b"):
+            self.remove(A)
+        self.assertIn("still to do", err.getvalue())
+        self.assertIn(A, util.read_text(other[0]))
         for path in other[-2:] + (self.live, self.conf, self.peers.path):
             self.assertNotIn(A, util.read_text(path))
-            self.assertIn(B, util.read_text(path))
+
+    def test_nothing_is_put_back_while_nobody_knows_whether_it_is_gone(self):
+        """The master did it, its reply was lost and it cannot be asked: with the key back in the network's data the next push let
+        the peer in again."""
+        run = self.server()
+        real, lost = run.side_effect, []
+
+        def away(tgt, script, data=None, **kw):
+            if lost:
+                raise util.KiwiError("away")
+            got = real(tgt, script, data, **kw)
+            if " remove" in script:
+                lost.append(tgt)
+                raise util.KiwiError("the reply is lost")
+            return got
+        run.side_effect = away
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()) as out, \
+                self.assertRaisesRegex(util.KiwiError, "not confirmed on crumble"):
+            self.remove(A)
+        self.assertNotIn("removed VPN peer", out.getvalue())
+        for path in (self.live, self.conf, self.peers.path, wgplain.conf_path(self.f, "crumble")):
+            self.assertNotIn(A, util.read_text(path))
+
+    def known(self, conf=None):
+        return not masters.unknown_running(self.f, "crumble", [{"key": A}], *([conf] if conf else []))
+
+    def test_who_a_peer_is_by_the_masters_own_comments(self):
+        self.server()
+        text = util.read_text(self.conf)
+        name = self.f.hosts["crumble-b"].hostname
+        for labels, known in (("# %s (legacy_1)\n" % name, True), ("# %s (old.2)\n" % name, True), ("# %s (12)\n# by hand (May)\n" % name, True),
+                              ("# somebody (legacy_1)\n", False)):
+            with self.subTest(labels=labels):
+                self.assertEqual(self.known(text.replace("# by hand\n", labels).encode()), known)
+        conf = text.replace("# by hand\n", "# paper-join (12)\n").encode()
+        self.assertFalse(self.known(conf))
+        with mock.patch.object(masters, "_owners", lambda fleet: {"paper-join"}):       # (a machine of that name, not a phone's one-time place)
+            self.assertTrue(self.known(conf))
+
+    def test_a_phone_keeps_its_key_after_the_hour_for_making_its_place(self):
+        for until, known in ((time.time() + 60, True), (1, True), (0, False)):         # (0: it was removed)
+            write(self.f.resolve_path("secrets/controllers.json"),
+                  json.dumps({"controllers": {"kiwi": {"device": {"name": "phone", "key": A, "until": until}}}}))
+            with self.subTest(until=until):
+                self.assertEqual(self.known(), known)
 
     def test_a_stopped_standby_that_still_has_its_own_key_does_not_block_a_removal(self):
         """It was a master in use before: its wg0.conf has its own server key, and a stopped server says none."""
@@ -806,18 +867,21 @@ exec /bin/mv "$@"
                     os.remove(self.live + ".failed")
                 was = util.read_bytes(log) if os.path.exists(log) else b""
                 with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(util, "QUIET", False):
+                    unsure = False
                     try:
-                        cli.remove_peer(self.master, A, audit=True)
-                    except util.KiwiError:
-                        removed = False
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            cli.remove_peer(self.master, A, audit=True)
+                    except util.KiwiError as e:
+                        removed, unsure = False, "not confirmed on crumble" in str(e)
                     else:
                         removed = True
+                self.assertEqual(unsure, step == "unreadable")
                 self.assertTrue(os.path.exists(self.live + ".failed"))
                 self.assertEqual(os.listdir(os.path.dirname(self.conf)), ["wg0.conf"])
                 self.assertEqual(removed, "removed VPN peer " + A[:8] in out.getvalue())
                 self.assertEqual(removed, b"peer-remove" in (util.read_bytes(log)[len(was):] if os.path.exists(log) else b""))
                 for path in paths:
-                    if removed:
+                    if removed or unsure:       # (not known: the network's data stays without it)
                         self.assertNotIn(A, util.read_text(path))
                         self.assertIn(B, util.read_text(path))
                     else:

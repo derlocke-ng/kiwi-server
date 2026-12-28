@@ -222,7 +222,8 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
                    if not (b.startswith("dns:") and getattr(host, "modules", None) and "dns" not in host.modules)]     # (one without a Pi-hole)
             starts = re.findall(r"^started[ \t]+(\S+)[ \t]*$", out, re.M)
             counts = re.findall(r"^shook[ \t]+([0-9]{1,10})[ \t]*$", out, re.M)
-            if not bad and (len(starts) != 1 or len(counts) != 1 or starts == ["-"]):
+            said = [line.split()[0] for line in out.splitlines() if line.split()]
+            if not bad and (said.count("started") != 1 or said.count("shook") != 1 or len(starts) != 1 or len(counts) != 1 or starts == ["-"]):
                 bad = ["?"]
             shook = int(counts[0]) if counts else 0
             # its VPN server was not started anew: every session is the one from before

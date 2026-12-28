@@ -958,11 +958,86 @@ def draw(parts, ctx):
                 " open" if ctx.open_details else "", theme_icon("pan-end-symbolic", "ico sym arrow"), esc(p["title"]), inner))
         elif p["kind"] == "slot":
             out.append(str(ctx.slot(p["name"], p) or ""))
+        elif p["kind"] == "files":           # a folder of a backup (Open files…)
+            out.append(files(p, ctx))
         elif p["kind"] == "code":            # a file as it is, in a monospace block (Inspect: a role script, a Compose file)
             head = ('<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2>%s</div></div>' % (
                 esc(p["title"]), ('<p class="adw-desc dim">%s</p>' % esc(p["desc"])) if p.get("desc") else "")) if p.get("title") else ""
             out.append('<section class="adw-group">%s<pre class="adw-code">%s</pre></section>' % (head, esc(p["code"])))
     return markupsafe.Markup("".join(out))
+
+
+_LINE = 'viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"'
+FILE_ICONS = {k: "<svg %s>%s</svg>" % (_LINE, v) for k, v in {
+    "folder": '<path d="M3 6.5h6l2 2.2h10v10H3z"/>',
+    "image": '<rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><circle cx="8.6" cy="9.4" r="1.5"/><path d="M4 17l5-4.6 3.4 3 3.2-3.6 5 5"/>',
+    "video": '<rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M10 9.3v5.4l4.6-2.7z"/>',
+    "doc": '<path d="M6 3.5h8l4 4v13H6zM14 3.5v4h4M9 12h6M9 15.5h6"/>', "link": '<path d="M9 15l6-6M8 11l-2 2a3.5 3.5 0 005 5l2-2M16 13l2-2a3.5 3.5 0 00-5-5l-2 2"/>',
+    "clock": '<circle cx="12" cy="12" r="8.2"/><path d="M12 7.3V12l3.2 2"/>', "chev": '<path d="M7 10l5 5 5-5"/>'}.items()}
+
+
+def files(p, ctx):
+    """A folder of a backup: the pick of the backup, the crumbs, the years, its rows. One form for all of it: each way on is a
+    button that carries what it asks for (`q`), so no name of a file stands in an address. A name is text here, whatever it
+    says: escaped, and with a writing direction of its own."""
+    a = ctx.act(p["do"], "")
+    if a is None or "post" not in a:
+        return ""
+
+    def way(q, inner, cls="", more=""):
+        return '<button class="%s" name="q" value="%s"%s>%s</button>' % (cls, esc(_js(q)), more, inner) if q else '<span class="%s">%s</span>' % (cls, inner)
+    name = lambda text: "<bdi>%s</bdi>" % esc(text)     # noqa: E731
+    days = "".join(way(None if d["on"] else d["q"], "<span><b>%s</b>%s</span>" % (esc(d["label"]), "<small>%s</small>" % esc(d["sub"]) if d["sub"] else ""),
+                       "mi on" if d["on"] else "mi", ' role="menuitem"') for d in p["days"])
+    out = ['<div class="fb-bar"><details class="pm fb-pick" data-menu="backup"><summary class="adw-btn">%s%s%s</summary><div class="pop" role="menu">%s</div></details></div>' % (
+        FILE_ICONS["clock"], esc(p["day"]), FILE_ICONS["chev"], days)]
+    out.append('<nav class="fb-crumb" aria-label="Folder">%s%s</nav>' % ('<i aria-hidden="true">›</i>'.join(way(c["q"], name(c["label"])) for c in p["crumbs"]),
+                                                                       '<span class="n">%s</span>' % esc(p["count"]) if p["count"] else ""))
+    if p["jump"]:
+        out.append('<div class="fb-jump">%s</div>' % "".join(way(j["q"], esc(j["label"]), "on" if j["on"] else "", ' aria-current="true"' if j["on"] else "")
+                                                             for j in p["jump"]))
+    if p["rows"]:
+        head = lambda k, words: way(p["sorts"][k] if p["sort"] != k else None, words + (" ↓" if p["sort"] == k == "changed" else " ↑" if p["sort"] == k else ""))    # noqa: E731
+        rows = ['<tr><th scope="col" colspan="2">%s</th><th scope="col" class="hid">%s</th><th scope="col" class="r">Size</th></tr>' % (
+            head("name", "Name"), head("changed", "Changed"))]
+        for r in p["rows"]:
+            rows.append('<tr class="mon"><td colspan="4">%s</td></tr>' % esc(r["month"]) if "month" in r else
+                        '<tr><td class="c %s">%s</td><td>%s</td><td class="w hid">%s</td><td class="w r">%s</td></tr>' % (
+                            esc(r["icon"]), FILE_ICONS[r["icon"]], way(r["q"], name(r["name"]), "nm"), esc(r["changed"]), esc(r["size"])))
+        out.append('<div class="boxed-list"><table>%s</table></div>' % "".join(rows))
+    else:
+        out.append('<div class="adw-status"><h2 class="title-1">Empty folder</h2><p class="dim">Nothing in it in this backup.</p></div>')
+    if p["before"] or p["next"]:
+        out.append('<div class="fb-pages">%s%s</div>' % (way(p["before"], "Previous", "adw-btn") if p["before"] else "",
+                                                         way(p["next"], "Next", "adw-btn") if p["next"] else ""))
+    return '<form class="fb" method="post" action="%s">%s%s</form>' % (esc(a["post"]), ctx.tok, "".join(out))
+
+
+def files_js(url, q):
+    """The places of a backup without a new page for each folder: the browser's Back goes a folder up again instead of asking
+    whether to send a form twice, and while the backup server reads it says so, with Cancel. Without it the forms work as they are."""
+    return '<script data-url="%s" data-q="%s">%s</script>' % (esc(url), esc(q), FILES_JS)
+
+
+FILES_JS = r"""(function(){var s=document.currentScript.dataset,on=null;if(!window.fetch||!window.DOMParser||!window.FormData)return;
+function own(u){return /^\/api\/machines\/[a-z0-9-]+\/backups\/(open|ls)$/.test(u)}
+function go(u,q,push){var c=new AbortController(),t=Date.now(),b=new FormData(),k=document.querySelector('input[name=csrf]'),w=document.createElement('div');
+if(on)on.abort();on=c;b.append('csrf',k?k.value:'');b.append('q',q);
+document.querySelectorAll('.fb-wait').forEach(function(x){x.remove()});
+w.className='fb-wait';w.setAttribute('role','status');w.innerHTML='<b>Opening the backup…</b><span></span><button type="button">Cancel</button>';
+w.querySelector('button').onclick=function(){c.abort()};document.querySelector('main').appendChild(w);
+var n=setInterval(function(){w.querySelector('span').textContent=Math.round((Date.now()-t)/1000)+' s'},1000);
+fetch(u,{method:'POST',body:b,signal:c.signal,credentials:'same-origin'}).then(function(r){
+if(r.redirected){location.href=r.url;throw 0}return r.text()}).then(function(x){
+var d=new DOMParser().parseFromString(x,'text/html'),m=d.querySelector('main'),o=document.querySelector('main');if(!m)throw 0;
+[['main'],['header.hb']].forEach(function(p){var a=d.querySelector(p[0]),z=document.querySelector(p[0]);if(a&&z)z.innerHTML=a.innerHTML});
+document.title=d.title;if(push)history.pushState({kiwi:[u,q]},'');o.scrollTop=0;scrollTo(0,0)}).catch(function(e){
+if(e&&e.name!='AbortError'){var x=w.querySelector('b');if(x&&w.isConnected){x.textContent='The control node does not answer.';w.querySelector('span').textContent='';w.querySelector('button').textContent='Close';w.querySelector('button').onclick=function(){w.remove()};clearInterval(n);w=null}}
+}).then(function(){clearInterval(n);if(w)w.remove();if(on===c)on=null})}
+history.replaceState({kiwi:[s.url,s.q]},'');
+document.addEventListener('submit',function(e){var f=e.target,u=f.getAttribute('action')||'',b=e.submitter,q=b&&b.name=='q'?b.value:f.elements.q&&f.elements.q.value;
+if(!own(u)||!q||e.defaultPrevented)return;e.preventDefault();go(u,q,true)});
+addEventListener('popstate',function(e){var k=e.state&&e.state.kiwi;if(k)go(k[0],k[1],false)})})()"""
 
 
 def hero(h):
@@ -1292,6 +1367,22 @@ box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb
 .adw-settings:not(.adw-in):not(.adw-dirty)>.adw-sbar{display:none}
 .adw-dirty>.adw-sbar{position:sticky;bottom:calc(60px + env(safe-area-inset-bottom,0px));padding:8px 0;border-top:1px solid var(--adw-shade);background:var(--adw-bg)}
 .adw-toast{bottom:calc(76px + env(safe-area-inset-bottom,0px))}}
+/* a folder of a backup (the drafts of 28 Dec 2026) */
+.fb svg{width:19px;height:19px;flex:none;display:block}.fb button:where(:not(.mi,.adw-btn)){min-height:0;padding:0;background:none;border:0;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.fb-bar{display:flex;gap:8px;margin:0 0 10px}.fb details.fb-pick>summary{display:inline-flex;align-items:center;gap:8px;width:auto;padding:7px 12px;background:color-mix(in srgb,currentColor 10%,transparent)}.fb details.fb-pick>.pop{left:0;right:auto;max-height:60vh;overflow:auto}
+.fb-pick .mi.on{font-weight:700;background:color-mix(in srgb,var(--adw-accent-bg) 12%,transparent)}
+.fb-crumb{display:flex;align-items:center;gap:6px;margin:4px 2px 10px;font-weight:700;flex-wrap:wrap;overflow-wrap:anywhere}.fb .fb-crumb button{color:var(--adw-accent);font-weight:600}
+.fb-crumb button:hover,.fb .nm:is(button):hover{text-decoration:underline}.fb-crumb i{font-style:normal;opacity:.4}.fb-crumb .n{margin-left:auto;font-weight:400;font-size:.9em;opacity:.6;white-space:nowrap}
+.fb-jump{display:flex;gap:6px;margin:0 0 10px;flex-wrap:wrap}.fb .fb-jump button{padding:3px 11px;border-radius:99px;background:color-mix(in srgb,currentColor 8%,transparent);font-size:.88em;font-weight:600}
+.fb .fb-jump button.on{background:var(--adw-accent-bg);color:#fff}
+.fb .boxed-list{overflow:hidden}.fb table{width:100%;border-collapse:collapse;table-layout:auto}.fb th{font-size:.82em;text-align:left;font-weight:700;padding:9px 10px;color:color-mix(in srgb,currentColor 65%,transparent)}
+.fb th[colspan]{padding-left:40px}.fb th button{font-weight:700}.fb td{padding:0 10px;height:41px;border-top:1px solid var(--adw-shade)}.fb td.r,.fb th.r{text-align:right;white-space:nowrap}
+.fb td.w{opacity:.65;white-space:nowrap;font-size:.93em}.fb td.c{width:30px;padding-right:0}.fb td.c.folder{color:var(--adw-accent-bg)}.fb .nm{overflow-wrap:anywhere}.fb button.nm{display:block;width:100%;padding:10px 0}
+.fb tr.mon td{height:30px;background:color-mix(in srgb,currentColor 4%,transparent);font-weight:700;font-size:.86em}
+.fb-pages{display:flex;gap:8px;justify-content:center;margin:14px 0 0}
+.fb-wait{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:14px;background:#303035;color:#fff;border-radius:13px;padding:10px 12px 10px 18px;box-shadow:0 6px 22px rgb(0 0 0/28%);white-space:nowrap}
+.fb-wait b{font-weight:600}.fb-wait span{opacity:.75;min-width:2.5em}.fb-wait button{min-height:0;background:none;border:0;color:#fff;font:inherit;font-weight:600;padding:6px 8px;cursor:pointer}
+@media(max-width:700px){.fb .hid{display:none}.fb td{height:52px;padding:0 6px}.fb-crumb .n{margin-left:0;flex-basis:100%}}
 """
 
 # Find (Ctrl+K) in the sidebar as Kiwi Server's: what is typed is asked of /find (kiwiserver.ui.find, the same code

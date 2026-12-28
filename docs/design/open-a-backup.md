@@ -7,6 +7,14 @@ Open **Files → alex → files → Photos**. **Download** gives one picture or 
 If pear is gone too, choose **Offsite copy of pear**. Check the date there. It may be older.
 Nothing contacts lime, stops an app or restores data onto a machine. Files encrypted inside Nextcloud may still need decryption.
 
+**Built so far (28 December 2026): steps 1 to 5 of the table at the end, for Nextcloud, on the control page.** Where the code differs from the text below:
+
+* restic tags a backup that the backup app has renamed (`rewrite`) with `rewrite`. The check takes the app, the part and that tag, and no other.
+* SSH runs the module's script by its path (`<docker_dir>/kiwi/backup-open.sh MODE`), as the prune runs `backup-offsite.sh`. `kiwi-stack` needs no new word.
+* restic's record of the folder itself, of the type folder, shows that every step to it is a folder and none a link. No parent is listed for that.
+* One look at a time and one download at a time on a backup server: a lock there, and 429 after 20 seconds.
+* A folder has no count of its files: that would read everything below it.
+
 ## What works today
 
 Python files are under `lib/kiwiserver/` unless stated.

@@ -33,7 +33,7 @@ from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
 from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
-from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
+from . import facts, may as maymod, openbackup, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -3447,8 +3447,8 @@ def make_app(control: Control):
         def way(do):
             if not act:             # (the page's net once, and only for a place with buttons)
                 act.append(page_act(page_net()[0], where, role(request)))
-            if do not in known:
-                known[do] = act[0](do)
+            if do not in known:         # (what a backup holds: a part only the browser draws so far, backlog 604)
+                known[do] = act[0](do) if not do.startswith(("backup-open:", "backup-files:", "backup-ls:")) else None
             return known[do]
 
         def offered(x):
@@ -6355,6 +6355,91 @@ def make_app(control: Control):
         except (KiwiError, OSError) as e:
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine") else 400)
         return JSONResponse({"host": name, "parts": got["parts"], "missed": got["missed"]}, headers={"Cache-Control": "no-store"})
+
+    # ---- open a backup: what it holds, without the machine it is of (openbackup.py) ---------------------
+    @app.post("/api/machines/{name}/backups/open")
+    async def api_backups_open(request: Request, name: str):
+        """What the backup servers keep of a machine: {backups: [{source, app, time, kind, id, roots}], apps, missed, next, place},
+        newest first, 200 at a time (`cursor`: the last answer's next). A program sends JSON; the page a form, `csrf` and the
+        JSON in `q`, and gets the page. Each one is a line in Activity before anything is read."""
+        return await look_into(request, name, "open")
+
+    @app.post("/api/machines/{name}/backups/ls")
+    async def api_backups_ls(request: Request, name: str):
+        """A folder of a backup: {entries: [{name, type, size, mtime, download}], next, place, …} for {source, app, id, root, path,
+        sort, cursor}; `app` alone: the newest backup of it. The names in it go nowhere but into the answer: not into an
+        address, a log or Activity."""
+        return await look_into(request, name, "ls")
+
+    async def look_into(request, name, what):
+        program = "application/json" in (request.headers.get("content-type") or "")
+        if program:
+            raw, csrf = await request.body(), request.headers.get("x-kiwi-csrf") or ""
+        else:
+            form = await request.form()
+            raw, csrf = str(form.get("q") or "{}").encode("utf-8", "replace"), str(form.get("csrf") or "")
+        gone = threading.Event()
+
+        def answer():
+            """In one of the page's threads (and one context: who a shared controller names counts for the audit too)."""
+            u = posted(request, csrf)
+            if not u:
+                return JSONResponse({"error": "log in"}, status_code=401) if program else login_page()
+            got, error, status, asked = None, "", 200, {}
+            try:
+                if len(raw) > openbackup.ASKED_MOST or not HOST.fullmatch(name):
+                    raise openbackup.Refused(400, "The question is too long." if HOST.fullmatch(name) else "Not a machine's name.")
+                try:
+                    asked = json.loads(raw)
+                except (ValueError, RecursionError):
+                    raise openbackup.Refused(400, "The question is no JSON.") from None
+                if not isinstance(asked, dict):
+                    raise openbackup.Refused(400, "The question is no JSON.")
+                asked = openbackup.question(json.dumps(dict(asked, what=what)).encode())
+                # which backup, by its server and ID: never a path or a name in it
+                rid = pysecrets.token_hex(4)
+                where = {"hosts": [name], "address": address(request), "request": rid}
+                try:
+                    if what == "open":
+                        control.audit(u, "list of backups opened", **where)
+                    else:
+                        control.audit(u, "folder of a backup opened: %s%s" % (asked["app"], " on " + asked["source"] if asked["source"] else ""),
+                                      backup=asked["id"] or "newest", **where)
+                except OSError:
+                    raise openbackup.Refused(507, "Activity cannot be written, so nothing is opened. Is the disk full?") from None
+                try:
+                    got = control.open_backup(name, asked, stop=gone)
+                except (openbackup.Refused, KiwiError, OSError) as e:
+                    with contextlib.suppress(OSError):
+                        control.audit(u, "backup not opened", status=getattr(e, "status", 503), **where)
+                    raise
+            except openbackup.Refused as e:
+                error, status = str(e), e.status
+            except (KiwiError, OSError):
+                error, status = "The backups of %s could not be opened." % name, 503
+            head = {"Cache-Control": "no-store"}
+            if program and error:
+                return JSONResponse({"error": error}, status_code=status, headers=head)
+            titles = module_titles()
+            place = (uimod.backup_apps_place if what == "open" else uimod.backup_files_place)(name, got, titles, error)
+            if program:
+                return JSONResponse(dict(got, place=place), headers=head)
+            r = shared_place(request, "/backups", place, error=error or None,
+                             said=markupsafe.Markup(uihtml.files_js(request.url.path, raw.decode("utf-8", "replace"))))
+            r.status_code = status
+            r.headers.update(head)
+            return r
+        # Cancel, or a closed tab: restic on the backup server ends too. (The body is read, so the next message is the end of the
+        # connection. request.is_disconnected() never sees it here: the middlewares between lose the message it peeks for)
+        look, left = asyncio.ensure_future(run_in_threadpool(answer)), asyncio.ensure_future(request.receive())
+        try:
+            await asyncio.wait({look, left}, return_when=asyncio.FIRST_COMPLETED)
+            if not look.done():
+                gone.set()
+            return await look
+        finally:
+            gone.set()
+            left.cancel()
 
     # ---- the Services tab's move and keep-ready, for the Android app ------------------------------------
     STANDBY_SHOWN = ("part", "ready_on", "age")
@@ -10236,6 +10321,12 @@ def make_app(control: Control):
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
             if verb == "run":
                 return run(rest.split(":")[0])
+            if verb in ("backup-open", "backup-files", "backup-ls"):     # (openbackup.py: what is asked goes in the form, never in an address)
+                machine, _c, q = rest.partition(":")
+                if verb == "backup-files":          # backup-files:APP:MACHINE, the app's files as its newest backup has them
+                    machine, q = q, json.dumps({"app": machine})
+                return {"post": "/api/machines/%s/backups/%s" % (machine, "open" if verb == "backup-open" else "ls"),
+                        "fields": {"q": q or "{}"} if q or verb == "backup-open" else {}}
             if verb == "rotate":            # Rotate keys' steps (kiwiserver.ui.rotate_job): /run as the page's buttons
                 j = uimod.rotate_job(rest)
                 return {"post": "/run", "fields": j["fields"]} if j else None

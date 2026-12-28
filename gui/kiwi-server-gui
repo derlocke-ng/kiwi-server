@@ -12056,6 +12056,7 @@ class Window(Adw.ApplicationWindow):
             "delete-old-store": lambda: LockDialog(self).present(self), "kept-on": self.kept_on_dialog, "lost": self.rotate_dialog if CLASSIC_UI else (lambda: RotateDialog(self).present(self)),
             "logins": lambda: LoginsDialog(self, host).present(self), "move": lambda: MoveDialog(self, host).present(self),
             "snapshots": lambda: SnapshotsDialog(self, host).present(self),
+            "backup-open": lambda: self.control_page("/backups"),       # (its files: on the control page so far, backlog 604)
             "render-all": lambda: self.render(None), "build-all": lambda: self.confirm_build(None),
             "copy": lambda: (self.get_clipboard().set(rest), self.toast("Address copied")),
             "restore": lambda: CopyDialog(self, restore=True).present(self),

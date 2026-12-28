@@ -10804,6 +10804,9 @@ def cmd_backups(args):
         if rc:
             raise SystemExit(rc)
         return
+    if args.open:               # (the control page's Open files…: the question on standard input, the answer as JSON)
+        from . import openbackup
+        return openbackup.command(fleet, roles, ms, h, sys.stdin.buffer.read(openbackup.ASKED_MOST + 1), sys.stdout)
     rolesmod.resolve_settings(roles[h.role], h, ms)
     if args.from_offsite is not None:
         # a backup store installed anew: what its copy at the other place holds comes back (kiwi-modules 0.118)
@@ -14713,13 +14716,6 @@ def cmd_prune(args):
     stores = [h for h in fleet.hosts.values() if h.hostname in by_hostname and "backup-server" in h.modules]
     state, asked = fleet_state(fleet), {}
 
-    def repo_of(server, client):
-        """(the backup server's container runtime, a machine's repository there, its image, its password)"""
-        data = server.module_settings["backup-server"].get("data_dir") or "%s/kn-backup-server/data" % (
-            server.role_settings.get("docker_dir") or "/home/user/docker")
-        b = client.module_settings["backup"]
-        return server.role_settings.get("runtime") or "podman", "%s/%s" % (data, client.hostname), b["image"], b["repo_password"]
-
     def later_of(server, part, since):
         """An app's snapshots since it left a machine: from the repositories of the machines it moved to, on the same backup server
         or else on another of theirs. One that cannot be read: said, and the old ones stay."""
@@ -14729,13 +14725,13 @@ def cmd_prune(args):
             if m is None or m.hostname not in by_hostname or "backup" not in m.modules:
                 continue
             places = [s for s in sorted(stores, key=lambda s: s.name != server.name)
-                      if m.hostname in (s.module_settings["backup-server"].get("clients") or [])]
+                      if backupmod.takes(s, m)]
             why = "no backup server holds them"
             for s in places:
                 if (s.name, name, part) not in asked:
                     try:
                         asked[s.name, name, part] = backupmod.snapshots_in(
-                            remote.reach(s, args.ssh if s is server else None), *repo_of(s, m), m.hostname, part)
+                            remote.reach(s, args.ssh if s is server else None), *backupmod.repository(s, m), m.hostname, part)
                     except KiwiError as e:
                         asked[s.name, name, part] = str(e).splitlines()[-1][:160]
                 got = asked[s.name, name, part]
@@ -14766,7 +14762,7 @@ def cmd_prune(args):
             if not cfg.get("offsite_url"):
                 fewer = "[ ! -x %s ] || " % shlex.quote(offsite) + fewer
             try:
-                r = backupmod.prune_repository(tgt, *repo_of(h, client), keep, args.dry_run, moved=moved, fewer=fewer,
+                r = backupmod.prune_repository(tgt, *backupmod.repository(h, client), keep, args.dry_run, moved=moved, fewer=fewer,
                                                lock=lock if cfg.get("offsite_url") else "")
             except KiwiError as e:
                 if util.named(e, "offsite-busy"):           # (no failure: its record stays as it was, the next try prunes)
@@ -16323,6 +16319,7 @@ def build_parser():
                         "--from is its old name")
     s.add_argument("--from-offsite", nargs="*", metavar="NAME",
                    help="MACHINE is a reinstalled backup server: restore every repository it lacks (or the hostnames named) from the offsite copy")
+    s.add_argument("--open", action="store_true", help=argparse.SUPPRESS)        # what its backups hold, for the control page (openbackup.py)
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("recovery", recoverymod.cmd); s.add_argument("fleet", metavar="network")
     s.add_argument("--status", metavar="FILE", help="what status --porcelain said last: then it also says how old each machine's last backup is")

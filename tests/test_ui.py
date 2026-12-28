@@ -978,7 +978,8 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(groups, ["Network backup", "Machines", "Backup servers"])
         rows = next(p for p in place["parts"] if p.get("title") == "Machines")["rows"]
         quince = next(r for r in rows if r["title"] == "quince")
-        self.assertEqual([(b["label"], b["do"]) for b in quince["buttons"]], [("Back up now", "backup-now:quince"), ("Restore…", "snapshots:quince")])
+        self.assertEqual([(b["label"], b["do"]) for b in quince["buttons"]], [("Back up now", "backup-now:quince"), ("Open…", "backup-open:quince"),
+                                                                                  ("Restore…", "snapshots:quince")])
         # then where else it could back up to (backlog 114), each with its question; four at most
         more = quince["menu"]
         self.assertTrue(1 <= len(more) <= 4, more)
@@ -1651,7 +1652,8 @@ class PlacesTest(unittest.TestCase):
         # Restore… where there is something to restore; no ⋮ where nothing is in it, and its place stays empty
         never = dict(m, facts=dict(m["facts"], backup={"last": None, "age": None, "copies": [], "held": ""}))
         rebuilt = dict(m, facts=dict(m["facts"], backup={"last": None, "age": None, "copies": [], "held": "papaya was rebuilt"}))
-        for machine, has in ((m, ["Back up now", "Restore…"]), (never, ["Back up now"]), (rebuilt, ["Back up now", "Restore…"])):
+        for machine, has in ((m, ["Back up now", "Open…", "Restore…"]), (never, ["Back up now"]),
+                             (rebuilt, ["Back up now", "Open…", "Restore…"])):
             r = ui.backup_rows(machine, listed=True)[0]
             self.assertEqual(([b["label"] for b in r["buttons"]], r["menu"], r["gap"]), (has, [], True))
         # a late one says so in words, not only with its red dot; none yet is no "Backup never"

@@ -2,9 +2,11 @@
 other side. Everything that reaches a node goes through here — the fleet
 backup, `apply`, `status` — so one place knows how a host is addressed and how a failure reads.
 """
+import contextlib
 import hashlib
 import os
 import re
+import select
 import shlex
 import socket
 import subprocess
@@ -591,6 +593,92 @@ def run_into(tgt, script, out, chunk=1 << 20, popen=subprocess.Popen):
         lines = (said[0] if said else b"").decode(errors="replace").strip().splitlines()
         raise KiwiError("%s: %s" % (tgt, lines[-1] if lines else "it ended with %d" % rc))
     return n
+
+
+PIECE = 1 << 16         # bytes of an answer in memory here at a time (Pieces)
+SAID = 1 << 14          # ...and of what it said on stderr: the rest is read and dropped
+
+
+class Silent(KiwiError):
+    """No answer in the time it had."""
+
+
+class Pieces:
+    """What a script as root on the machine writes, as it comes: at most PIECE bytes at a time, never the whole of it here.
+
+        with Pieces(tgt, script, data) as out:
+            for piece in out: ...
+
+    `data`: its standard input, which ends after it. `first`: seconds until the first byte, `quiet`: between two pieces,
+    `total`: for all of it; then Silent. Its exit status counts once its output ended: a KiwiError after the last piece (its
+    `status` the script's), so that who passes the pieces on can hold the last one back. However the block is left, ssh ends
+    and is waited for: no process of it stays. A connection of its own, to a machine whose host key is on record (`strict` of
+    run): one that other commands share would go on when this one ends."""
+
+    def __init__(self, tgt, script, data=b"", first=180, quiet=60, total=20 * 3600, popen=subprocess.Popen):
+        self.tgt, self.quiet, self.said, self.ended = tgt, quiet, b"", False
+        argv = ["ssh"] + _strict(["-o", "ConnectTimeout=10"] + ssh_opts()) + [tgt, "sudo sh -c " + shlex.quote(script)]
+        now = time.monotonic()
+        self.until, self.end = now + first, now + total
+        try:
+            self.p = popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        except FileNotFoundError:
+            raise KiwiError("ssh is not installed")
+        self.errors = threading.Thread(target=self._errors, daemon=True)        # (a full stderr pipe would stall the script)
+        self.errors.start()
+        self.writes = threading.Thread(target=self._write, args=(data,), daemon=True)      # (and one that never reads its input)
+        self.writes.start()
+
+    def _errors(self):
+        with contextlib.suppress(OSError, ValueError):
+            while True:
+                got = self.p.stderr.read(4096)
+                if not got:
+                    return
+                self.said = (self.said + got)[:SAID]
+
+    def _write(self, data):
+        with contextlib.suppress(OSError, ValueError):      # (it ended before it read all: its status says why)
+            left = memoryview(data)
+            while left:
+                left = left[self.p.stdin.write(left):]
+        with contextlib.suppress(OSError, ValueError):
+            self.p.stdin.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+    def __iter__(self):
+        while True:
+            left = min(self.until, self.end) - time.monotonic()
+            if left <= 0 or not select.select([self.p.stdout], [], [], left)[0]:
+                raise Silent("%s did not answer in time" % self.tgt)
+            got = os.read(self.p.stdout.fileno(), PIECE)
+            if not got:
+                break
+            yield got
+            self.until = time.monotonic() + self.quiet      # (from here on: who takes the pieces slowly is not the machine's silence)
+        try:
+            rc = self.p.wait(max(1, min(self.quiet, self.end - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            raise Silent("%s did not end in time" % self.tgt) from None
+        self.ended = True
+        self.errors.join(10)
+        if rc != 0:
+            _fail(self.tgt, subprocess.CompletedProcess(self.p.args, rc, b"", self.said))
+
+    def close(self):
+        if self.p.poll() is None:
+            self.p.kill()
+        self.p.wait()
+        for t in (self.errors, self.writes):
+            t.join(10)
+        for f in (self.p.stdin, self.p.stdout, self.p.stderr):
+            with contextlib.suppress(OSError, ValueError):
+                f.close()
 
 
 def run_stream(tgt, script, runner=subprocess.run, prefix=""):

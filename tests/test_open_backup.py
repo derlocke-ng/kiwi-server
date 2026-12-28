@@ -1,0 +1,661 @@
+"""Open a backup (openbackup.py, backlog 604): what a machine's backups hold, read on the backup server, with restic's answers
+made up here as restic 0.20.0 gives them. The real restic: kiwi-modules' tests/apps/backup-open.sh."""
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import unittest.mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(HERE, "..", "lib"), HERE]
+
+from test_kiwiserver import WebBase  # noqa: E402
+from kiwiserver import backup, cli, openbackup, remote, store as storemod, ui, util  # noqa: E402
+from kiwiserver.openbackup import Refused  # noqa: E402
+
+FLEET = """fleet: kiwi
+defaults:
+  domain: home
+  timezone: Europe/Berlin
+  admin: {user: core}
+hosts:
+  papaya:
+    role: master
+    master: {vpn-server: {wg_host: vpn.example.org}}
+  lime:
+    role: node
+    node:
+      docker_dir: /srv/docker
+      modules: [vpn-client, reverse-proxy, cloud, vault, backup]
+      cloud: {nextcloud_datadir: /mnt/data/nextcloud, shared_folders: {Family: /mnt/data/family, Everything: /mnt/data, Docker: /srv}}
+      backup: {servers: [https://backup.pear.home, https://store.home]}
+  pear:
+    role: node
+    node: {modules: [vpn-client, reverse-proxy, backup-server], backup-server: {clients: [lime.home, old.home]}}
+  plum:
+    role: node
+    node: {modules: [vpn-client, reverse-proxy, backup-server], docker_dir: /opt/docker, backup-server: {backup_domain: store.home, data_dir: /mnt/store}}
+  fig:
+    role: node
+    node: {modules: [vpn-client, reverse-proxy, backup-server], backup-server: {clients: [other.home]}}
+  kiwano:
+    role: node
+    node: {modules: [vpn-client, reverse-proxy]}
+"""
+DATA = "/source/mnt/data/nextcloud"
+A, B, C, V = ("a" * 64, "b" * 64, "c" * 64, "d" * 64)
+PW = "derived-secret"
+
+
+def snap(ident, at, tags, paths, host="lime.home", size=1000):
+    return {"time": at, "tree": "0" * 64, "paths": paths, "hostname": host, "username": "root", "tags": tags, "original": "e" * 64,
+            "program_version": "restic 0.20.0", "summary": {"total_files_processed": 3, "total_bytes_processed": size}, "id": ident, "short_id": ident[:8]}
+
+
+ROOTS = ["/source/mnt/data", DATA, "/source/mnt/data/family", "/volume/nextcloud_aio_nextcloud"]
+SNAPS = [snap(A, "2026-12-26T02:14:00.123456789Z", ["cloud", "bulk", "rewrite"], ROOTS, size=212 * 10**9),
+         snap("f" * 64, "2026-12-26T02:14:00.123456789Z", ["cloud", "frozen", "rewrite"], ["/volume/nextcloud_aio_database"], size=10**9),
+         snap(B, "2026-12-25T02:14:00Z", ["cloud", "bulk"], ROOTS),
+         snap(V, "2026-12-26T02:15:00Z", ["vault", "bulk", "rewrite"], ["/source/srv/docker/vault"])]
+
+
+def node(path, kind="file", size=5, at="2026-12-25T18:42:11.5Z", **more):
+    r = {"name": path.rsplit("/", 1)[1], "type": kind, "path": path, "uid": 33, "gid": 33, "mode": 420, "permissions": "-rw-r--r--", "mtime": at,
+         "atime": at, "ctime": at, "inode": 7, "message_type": "node", "struct_type": "node"}
+    return dict(r, **dict({"size": size} if kind == "file" else {}, **more))
+
+
+class Net(unittest.TestCase):
+    """A network of its own on a disk, whose backup servers are a script here: `ssh` answers what self.says has."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.path = os.path.join(self.tmp, "fleet.yaml")
+        os.mkdir(os.path.join(self.tmp, "secrets"))
+        with open(os.path.join(self.tmp, "secrets", "seed"), "wb") as f:
+            f.write(b"\x07" * 32)
+        with open(self.path, "w") as f:
+            f.write(FLEET)
+        self.asked, self.snaps, self.tree, self.rc = [], {"pear": SNAPS, "plum": SNAPS[:1]}, {}, {}
+        for what, new in (("reach", lambda h, o=None: "core@" + h.name), ("Pieces", self.pieces)):
+            p = unittest.mock.patch.object(remote, what, new)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(util.network_zone, None)
+        util.network_zone(self.path)
+
+    def pieces(self, tgt, script, data=b"", **_kw):
+        host, ident, path, rest = data.split(b"\0")
+        name, mode = tgt.split("@")[1], script.split()[-1]
+        self.asked.append({"at": name, "script": script, "host": host.decode(), "id": ident.decode(), "path": path.decode(), "rest": rest.decode()})
+        if mode == "snapshots":
+            out = json.dumps(self.snaps.get(name, [])).encode()
+        else:
+            top, all_of = path.decode(), next(s for s in self.snaps[name] if s["id"] == ident.decode())
+            rows = [dict(all_of, message_type="snapshot")] + [n for n in self.tree.get(top, [])]
+            out = "".join(json.dumps(r) + "\n" for r in rows).encode()
+        rc = self.rc.get((name, mode), 0)
+
+        class Out:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_e):
+                pass
+
+            def __iter__(self):
+                for i in range(0, len(out), 700):
+                    yield out[i:i + 700]
+                if rc:
+                    e = util.KiwiError("%s: Fatal: /source/mnt/data/nextcloud/anna said no" % tgt)
+                    e.status = rc
+                    raise e
+        return Out()
+
+    def folder(self, path, *nodes):
+        self.tree[path] = [node(path, "dir")] + list(nodes)
+
+    def ask(self, name="lime", **q):
+        fleet, roles, ms = cli.load(unittest.mock.Mock(fleet=self.path, porcelain=True))
+        out = io.StringIO()
+        rc = openbackup.command(fleet, roles, ms, fleet.hosts[name], json.dumps(q).encode(), out)
+        said = json.loads(out.getvalue())
+        self.assertEqual(rc, 0 if "answer" in said else 1)
+        return said.get("answer") or said
+
+    def refused(self, status, name="lime", **q):
+        said = self.ask(name, **q)
+        self.assertEqual(said.get("status"), status, said)
+        self.assertNotIn("anna", said["error"])
+        return said["error"]
+
+
+class TestWhoKeepsThem(Net):
+    def test_the_servers_that_take_its_backups_and_no_other(self):
+        """By their clients and by the machine's own list, a name of its own and a data directory of its own too; the machine
+        itself is not asked."""
+        got = self.ask(what="open")
+        self.assertEqual({x["at"] for x in self.asked}, {"pear", "plum"})
+        self.assertEqual({x["script"] for x in self.asked}, {"exec bash /home/user/docker/kiwi/backup-open.sh snapshots",
+                                                             "exec bash /opt/docker/kiwi/backup-open.sh snapshots"})
+        self.assertEqual({(x["host"], x["id"], x["path"]) for x in self.asked}, {("lime.home", "", "")})
+        self.assertEqual(got["missed"], [])
+        self.assertEqual([(b["source"], b["app"], b["kind"], b["id"][:1]) for b in got["backups"]],
+                         [("pear", "vault", "bulk", "d"), ("pear", "cloud", "bulk", "a"), ("pear", "cloud", "frozen", "f"), ("plum", "cloud", "bulk", "a"),
+                          ("pear", "cloud", "bulk", "b")])
+        self.assertEqual({a["app"]: (a["backups"], a["sources"], a["size"], a["opens"]) for a in got["apps"]},
+                         {"cloud": (2, ["pear", "plum"], 213 * 10**9, True), "vault": (1, ["pear"], 1000, False)})
+
+    def test_the_password_is_the_one_a_prune_uses_and_goes_on_standard_input(self):
+        fleet, roles, ms = cli.load(unittest.mock.Mock(fleet=self.path, porcelain=True))
+        lime, plum = fleet.hosts["lime"], fleet.hosts["plum"]
+        for h in (lime, plum):
+            cli.rolesmod.resolve_settings(roles[h.role], h, ms)
+        rt, repo, image, pw = backup.repository(plum, lime)
+        self.assertEqual((rt, repo), ("podman", "/mnt/store/lime.home"))
+        self.assertEqual(pw, lime.secrets.derive_secret("lime.home", "backup", "repo_password"))
+        self.assertIn("restic/restic:", image)
+        self.ask(what="open")
+        self.assertEqual({x["rest"] for x in self.asked}, {pw + "\n"})
+        self.assertNotIn(pw, json.dumps([x["script"] for x in self.asked]))
+
+    def test_a_password_written_in_the_file_counts(self):
+        with open(self.path, "w") as f:
+            f.write(FLEET.replace("backup: {servers:", "backup: {repo_password: my-own-one, servers:"))
+        self.ask(what="open")
+        self.assertEqual({x["rest"] for x in self.asked}, {"my-own-one\n"})
+
+    def test_without_a_seed_none_is_made(self):
+        os.remove(os.path.join(self.tmp, "secrets", "seed"))
+        self.refused(503, what="open")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "secrets", "seed")))
+        self.assertEqual(self.asked, [])
+
+    def test_a_machine_without_backups_and_a_server_that_is_not_its(self):
+        self.refused(404, "kiwano", what="open")
+        self.refused(404, what="ls", app="cloud", source="fig", id=A)
+        self.assertEqual(self.asked, [])
+
+    def test_one_server_that_does_not_answer_is_said_beside_the_others(self):
+        self.rc["pear", "snapshots"] = 66
+        got = self.ask(what="open")
+        self.assertEqual(got["missed"], [{"source": "pear", "error": "The backup disk of pear is not mounted."}])
+        self.assertEqual([b["source"] for b in got["backups"]], ["plum"])
+        self.folder(DATA)
+        self.assertEqual(self.ask(what="ls", app="cloud")["backup"]["source"], "plum")
+        self.rc["plum", "snapshots"] = 12
+        self.refused(503, what="ls", app="cloud")
+
+    def test_each_failure_in_words_and_never_what_restic_said(self):
+        for rc, status in ((1, 502), (10, 404), (11, 409), (12, 502), (66, 503), (67, 503), (75, 429), (124, 504), (127, 503)):
+            self.rc["pear", "snapshots"] = rc
+            self.assertNotIn("Fatal", self.refused(status, what="ls", app="cloud", source="pear", id=A))
+
+    def test_what_is_not_as_the_backup_app_writes_it_is_no_backup(self):
+        self.snaps["plum"] = []
+        self.snaps["pear"] = [snap(A, "2026-12-26T02:14:00Z", *x) for x in (
+            (["cloud", "bulk"], ROOTS, "pear.home"), (["cloud", "bulk"], ROOTS, "lime.home.pending"), (["cloud"], ROOTS), (["bulk"], ROOTS),
+            (["cloud", "bulk", "other"], ROOTS), (["cloud", "bulk", "frozen"], ROOTS), (None, ROOTS))] + [
+            snap("latest", "2026-12-26T02:14:00Z", ["cloud", "bulk"], ROOTS), snap(A, "yesterday", ["cloud", "bulk"], ROOTS), "text"]
+        self.assertEqual(self.ask(what="open")["backups"], [])
+        self.refused(404, what="ls", app="cloud", source="pear", id=A)
+
+    def test_two_runs_in_one_minute_stay_two(self):
+        self.snaps = {"pear": [snap(A, "2026-12-26T02:14:01Z", ["cloud", "bulk"], ROOTS), snap(B, "2026-12-26T02:14:40Z", ["cloud", "bulk"], ROOTS)]}
+        got = self.ask(what="open")
+        self.assertEqual([b["id"] for b in got["backups"]], [B, A])
+        self.assertEqual(got["apps"][0]["backups"], 2)
+
+    def test_many_backups_come_a_page_at_a_time(self):
+        self.snaps = {"pear": [snap("%064x" % i, "2026-01-01T00:%02d:%02dZ" % (i // 60, i % 60), ["cloud", "bulk"], ROOTS) for i in range(450)]}
+        got, seen = self.ask(what="open"), []
+        while True:
+            seen += [b["id"] for b in got["backups"]]
+            if not got["next"]:
+                break
+            got = self.ask(what="open", cursor=got["next"])
+        self.assertEqual((len(seen), len(set(seen)), got["apps"][0]["backups"]), (450, 450, 450))
+
+
+class TestWhichFolders(Net):
+    def setUp(self):
+        super().setUp()
+        self.folder(DATA, *[node(DATA + "/" + n, "dir") for n in ("anna", "ben k.", "appdata_oc1x", "updater-oc1x", "files_external", "__groupfolders", ".hidden")],
+                    node(DATA + "/nextcloud.log"), node(DATA + "/odd", "symlink"))
+        self.folder(DATA + "/anna", *[node(DATA + "/anna/" + n, "dir") for n in ("files", "files_versions", "files_trashbin", "files_encryption", "uploads", "cache")])
+        self.folder(DATA + "/anna/files", node(DATA + "/anna/files/Photos", "dir"), node(DATA + "/anna/files/notes.txt"))
+
+    def ls(self, *path, root=1, **q):
+        return self.ask(**dict({"what": "ls", "app": "cloud", "source": "pear", "id": A, "root": root, "path": list(path)}, **q))
+
+    def names(self, got):
+        return [e["name"] for e in got["entries"]]
+
+    def test_the_people_first_and_nextclouds_own_files_never(self):
+        got = self.ask(what="ls", app="cloud")
+        self.assertEqual((got["backup"]["id"], got["backup"]["source"], got["root"], got["path"]), (A, "pear", 1, []))
+        self.assertEqual(self.names(got), ["anna", "ben k."])
+        self.assertEqual(self.names(self.ls("anna")), ["files", "files_trashbin", "files_versions"])
+        self.assertEqual(self.names(self.ls("anna", "files")), ["Photos", "notes.txt"])
+
+    def test_the_roots_a_person_may_open(self):
+        """The data directory and the shared folder; not one that holds the data directory or the apps' folders, nor a volume."""
+        got = self.ask(what="ls", app="cloud")
+        self.assertEqual(got["backup"]["roots"], [{"root": 1, "label": ""}, {"root": 2, "label": "Family"}])
+        self.folder("/source/mnt/data/family", node("/source/mnt/data/family/.hidden"), node("/source/mnt/data/family/Trip", "dir"))
+        self.assertEqual(self.names(self.ls(root=2)), ["Trip", ".hidden"])
+        for root in (3, 4, 999):
+            self.assertEqual(self.ls("x", root=root)["status"], 403, root)
+        self.assertEqual(self.ls("x", root=0)["status"], 403)
+
+    def test_folders_that_hold_keys_or_settings_are_refused_whoever_asks(self):
+        before = len(self.asked)
+        for path in (["appdata_oc1x"], ["anna", "files_encryption"], ["anna", "uploads", "x"], ["updater-oc1x"], [".hidden"], ["__groupfolders", "1"],
+                     ["files_external"], ["anna", "files_trashbin", "keys"]):
+            self.assertEqual(self.ls(*path)["status"], 403, path)
+        self.assertEqual({x["script"].split()[-1] for x in self.asked[before:]}, {"snapshots"})     # (restic was asked for no folder)
+
+    def test_a_path_is_steps_and_nothing_else(self):
+        for path in ([".."], ["anna", "files", "."], ["anna", "files", ""], ["anna/files"], ["anna", "files", "a\\b"], ["anna", "files", "C:"],
+                     ["anna", "files", "a\0b"], ["anna", "files", "a\nb"], ["anna", "files", "a\x7f"], ["anna", "files", "a\x85"], ["anna", "files", "a\ufffdb"],
+                     ["anna", "files", "\udc80"], ["anna", "files", 1], ["anna", "files", None], "anna", {"0": "anna"}, ["anna", "files", "a" * 4097]):
+            self.assertEqual(self.refused_ls(path), 400, path)
+        self.assertEqual(self.asked, [])
+
+    def refused_ls(self, path):
+        return self.ask(what="ls", app="cloud", source="pear", id=A, root=1, path=path).get("status")
+
+    def test_the_question_has_its_fields_and_no_other(self):
+        whole = {"what": "ls", "app": "cloud", "source": "pear", "id": A, "root": 1, "path": []}
+        for change in ({"id": "latest"}, {"id": A[:8]}, {"id": A.upper()}, {"id": A + "\n"}, {"source": "pear; id"}, {"source": "/mnt"}, {"source": ""}, {"app": "vault"},
+                       {"app": ""}, {"app": "../cloud"}, {"root": -1}, {"root": True}, {"root": "1"}, {"root": 1.0}, {"sort": "size"}, {"cursor": 5}, {"repo": "/mnt/x"},
+                       {"mount": "/"}, {"what": "dump"}, {"cursor": "200.0000000000000000"}, {"cursor": "x"}, {"cursor": "-1." + "0" * 16}):
+            self.assertEqual(self.ask(**dict(whole, **change)).get("status"), 400, change)
+        for raw in (b"", b"[]", b"{", b"\xff", b"[" * 100000, b" " * 70000 + b"{}"):
+            with self.assertRaises(Refused) as e:
+                openbackup.question(raw)
+            self.assertEqual(e.exception.status, 400)
+        self.assertEqual(self.ask(what="ls", app="cloud", path=["anna"])["status"], 400)     # (a folder is named with its backup)
+
+    def test_names_as_they_are_go_to_restic_whole(self):
+        odd = ["-rf", "it's \"$(id)\" `x`", "Über uns 🌲", " space "]
+        top = "/".join([DATA, "anna", "files"] + odd)
+        self.folder(top, node(top + "/<b>.txt"))
+        self.assertEqual(self.names(self.ls("anna", "files", *odd)), ["<b>.txt"])
+        self.assertEqual(self.asked[-1]["path"], top)
+        self.assertEqual(self.asked[-1]["script"], "exec bash /home/user/docker/kiwi/backup-open.sh ls")
+
+    def test_a_folder_that_is_none(self):
+        """Not there, a file, a link: restic lists nothing, or the file alone."""
+        self.assertEqual(self.ls("anna", "files", "Gone")["status"], 404)
+        top = DATA + "/anna/files/notes.txt"
+        self.tree[top] = [node(top)]
+        self.assertEqual(self.ls("anna", "files", "notes.txt")["status"], 404)
+
+    def test_what_restic_did_not_say_of_this_folder_is_not_shown(self):
+        """A record of another folder, or one whose name is not the end of its path (a repository made to mislead)."""
+        top = DATA + "/anna/files"
+        self.folder(top, node(top + "/a"), node(top + "/deep/b"), node(DATA + "/ben k./files/c"), node(top + "/d", name="e"), node(top + "/x", name="../x"))
+        self.assertEqual(self.names(self.ls("anna", "files")), ["a"])
+
+    def test_names_that_cannot_be_a_step_are_shown_and_do_not_open(self):
+        top = DATA + "/anna/files"
+        self.folder(top, node(top + "/12:30", "dir"), node(top + "/bad\ufffdname", "dir"), node(top + "/fine", "dir"), node(top + "/pipe", "fifo"), node(top + "/ln", "symlink"))
+        self.assertEqual([(e["name"], e["type"], e["opens"]) for e in self.ls("anna", "files")["entries"]],
+                         [("12:30", "dir", False), ("bad\ufffdname", "dir", False), ("fine", "dir", True), ("ln", "link", False), ("pipe", "other", False)])
+
+
+class TestPages(Net):
+    TOP = DATA + "/anna/files/Photos"
+
+    def setUp(self):
+        super().setUp()
+        days = [(2026, 12, 300), (2026, 11, 40), (2024, 1, 60), (2019, 7, 10)]
+        self.files = [node("%s/IMG_%d%02d_%03d.jpg" % (self.TOP, y, m, i), at="%d-%02d-10T10:%02d:%02d.25Z" % (y, m, i // 60, i % 60), size=1000)
+                      for y, m, n in days for i in range(n)]
+        self.folder(self.TOP, *(self.files + [node(self.TOP + "/Scans", "dir"), node(self.TOP + "/albums", "dir")]))
+
+    def ls(self, **q):
+        return self.ask(**dict({"what": "ls", "app": "cloud", "source": "pear", "id": A, "root": 1, "path": ["anna", "files", "Photos"]}, **q))
+
+    def test_newest_first_by_month_and_page_by_page(self):
+        got = self.ls()
+        self.assertEqual([e["name"] for e in got["entries"][:3]], ["albums", "Scans", "IMG_202612_299.jpg"])
+        self.assertEqual((len(got["entries"]), got["count"], got["before"]), (200, {"folders": 2, "files": 410, "size": 410000}, None))
+        self.assertEqual(got["months"], {"2026-12": 300, "2026-11": 40, "2024-01": 60, "2019-07": 10})
+        seen, page = [e["name"] for e in got["entries"]], got
+        while page["next"]:
+            page = self.ls(cursor=page["next"])
+            seen += [e["name"] for e in page["entries"]]
+        self.assertEqual((len(seen), len(set(seen))), (412, 412))
+        self.assertEqual(self.ls(cursor=page["before"])["begin"], 200)
+
+    def test_a_year_is_a_jump_in_the_list(self):
+        years = dict(self.ls()["years"])
+        self.assertEqual(list(years), ["2026", "2024", "2019"])
+        got = self.ls(cursor=years["2024"])
+        self.assertEqual((got["entries"][0]["month"], len(got["entries"]), got["next"]), ("2024-01", 70, None))
+
+    def test_a_page_belongs_to_its_folder_and_its_order(self):
+        nxt = self.ls()["next"]
+        for change in ({"sort": "name"}, {"id": B}, {"path": ["anna", "files"]}):
+            self.folder(DATA + "/anna/files")
+            self.assertEqual(self.ls(cursor=nxt, **change)["status"], 400, change)
+
+    def test_by_name(self):
+        got = self.ls(sort="name")
+        self.assertEqual([e["name"] for e in got["entries"][:3]], ["albums", "Scans", "IMG_201907_000.jpg"])
+        self.assertEqual(got["years"], [])
+
+    def test_the_month_is_the_networks(self):
+        self.folder(self.TOP, node(self.TOP + "/a", at="2026-12-31T23:30:00Z"), node(self.TOP + "/b", at="no time"))
+        self.assertEqual([(e["name"], e["month"], e["mtime"]) for e in self.ls()["entries"]], [("a", "2027-01", "2026-12-31T23:30:00Z"), ("b", None, None)])
+
+    def test_a_folder_too_large_is_refused_and_not_read_on(self):
+        with unittest.mock.patch.object(openbackup, "ENTRIES", 100):
+            self.assertIn("more than 100", self.refused(413, what="ls", app="cloud", source="pear", id=A, root=1, path=["anna", "files", "Photos"]))
+
+    def test_the_place(self):
+        """The drafts of 28 Dec 2026: the crumbs without the word files, the months with their counts, the years, the ⋮."""
+        got = self.ls()
+        p = ui.backup_files_place("lime", got, {"cloud": "Files (Nextcloud)"})
+        self.assertEqual((p["title"], p["sub"], [m["label"] for m in p["menu"]]), ("Files (Nextcloud)", "Backup of lime, on pear", ["Deleted files", "Older versions"]))
+        f = p["parts"][0]
+        self.assertEqual([(c["label"], (c["q"] or {}).get("path")) for c in f["crumbs"]], [("All", []), ("anna", ["anna", "files"]), ("Photos", None)])
+        self.assertEqual((f["count"], f["day"]), ("410 files · 410 kB", "26 Dec 2026, 03:14"))
+        self.assertEqual([(j["label"], j["on"]) for j in f["jump"]], [("2026", True), ("2024", False), ("2019", False)])
+        self.assertEqual([r.get("month") or r["name"] for r in f["rows"][:4]], ["albums", "Scans", "December 2026 · 300 files", "IMG_202612_299.jpg"])
+        self.assertEqual((f["rows"][3]["icon"], f["rows"][3]["changed"], f["rows"][3]["size"], f["rows"][3]["q"]), ("image", "10 Dec 2026, 11:04", "1 kB", None))
+        self.assertEqual([(d["label"], d["sub"], d["on"]) for d in f["days"]],
+                         [("26 Dec 2026, 03:14", "", True), ("25 Dec 2026, 03:14", "", False)])
+
+    def test_the_place_of_the_people_leads_into_their_files(self):
+        self.folder(DATA, node(DATA + "/anna", "dir"))
+        f = ui.backup_files_place("lime", self.ask(what="ls", app="cloud"))["parts"][0]
+        self.assertEqual([(r["name"], r["q"]["root"], r["q"]["path"], r["size"]) for r in f["rows"]],
+                         [("anna", 1, ["anna", "files"], ""), ("Family", 2, [], "Shared folder")])
+        self.assertEqual({d["sub"] for d in f["days"]}, {"On pear", "On plum"})
+
+
+SSH = r"""#!/usr/bin/env python3
+import os, sys, time
+open(os.environ["SSH_LOG"], "a").write(repr(sys.argv[1:]) + "\n")
+exec(os.environ["SSH_DOES"])
+"""
+
+
+class TestPieces(unittest.TestCase):
+    """remote.Pieces with an ssh of our own: bounded, and nothing of it stays."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        with open(os.path.join(self.tmp, "ssh"), "w") as f:
+            f.write(SSH)
+        os.chmod(os.path.join(self.tmp, "ssh"), 0o755)
+        self.log = os.path.join(self.tmp, "log")
+
+    def pieces(self, does, data=b"", **kw):
+        def popen(argv, **more):
+            env = dict(os.environ, SSH_LOG=self.log, SSH_DOES=does)
+            return subprocess.Popen([sys.executable, os.path.join(self.tmp, "ssh")] + argv[1:], env=env, **more)
+        out = remote.Pieces("core@pear", "exec bash x ls", data, popen=popen, **kw)
+        self.addCleanup(lambda: self.assertIsNotNone(out.p.poll()))
+        return out
+
+    def test_all_of_it_in_small_pieces_and_its_input_whole(self):
+        with self.pieces("d = sys.stdin.buffer.read(); sys.stdout.buffer.write(d * 3)", b"\0x\n" * 200000) as out:
+            got = list(out)
+        self.assertEqual((sum(map(len, got)), max(map(len, got)) <= remote.PIECE), (1800000, True))
+        with open(self.log) as f:
+            said = f.read()
+        self.assertIn("StrictHostKeyChecking=yes", said)
+        self.assertIn("ControlPath=none", said)
+        self.assertNotIn("ControlPersist", said)
+
+    def test_a_reader_that_is_slow_keeps_it_waiting_not_in_memory(self):
+        with self.pieces("[sys.stdout.buffer.write(b'x' * 65536) for _ in range(40)]", quiet=1) as out:
+            n = 0
+            for i, piece in enumerate(out):
+                n += len(piece)
+                if i == 1:
+                    time.sleep(1.5)             # (longer than `quiet`: the machine is not silent, we are)
+        self.assertEqual(n, 40 * 65536)
+
+    def test_noisy_errors_neither_stall_it_nor_are_kept(self):
+        with self.assertRaises(util.KiwiError) as e:
+            with self.pieces("sys.stderr.write('noise\\n' * 200000); print('one'); sys.stdout.flush(); sys.exit(12)") as out:
+                list(self.until_it_fails(out))
+        self.assertEqual(e.exception.status, 12)
+        self.assertEqual(self.seen, [b"one\n"])
+        self.assertLessEqual(len(out.said), remote.SAID)
+
+    def until_it_fails(self, out):
+        self.seen = []
+        for piece in out:
+            self.seen.append(piece)
+            yield piece
+
+    def test_silence_ends_it_before_the_first_byte_and_after(self):
+        for does, kw in (("time.sleep(60)", {"first": 0.5}), ("print('a'); sys.stdout.flush(); time.sleep(60)", {"quiet": 0.5}),
+                         ("[(print('a', flush=True), time.sleep(.1)) for _ in range(600)]", {"total": 1})):
+            began = time.monotonic()
+            with self.assertRaises(remote.Silent):
+                with self.pieces(does, **kw) as out:
+                    list(out)
+            self.assertLess(time.monotonic() - began, 20)
+            self.assertIsNotNone(out.p.poll())
+
+    def test_whoever_stops_reading_ends_it(self):
+        with self.pieces("[print('a' * 1000) for _ in range(100000)]") as out:
+            next(iter(out))
+        self.assertIsNotNone(out.p.poll())
+        self.assertFalse(out.errors.is_alive() or out.writes.is_alive())
+
+
+STAND_IN = r"""import json, os, sys, time
+sys.path.insert(0, %(lib)r); sys.path.insert(0, %(drills)r)
+if "--open" not in sys.argv: print("{}"); sys.exit()
+asked = json.loads(sys.stdin.read())
+open(%(log)r, "a").write(json.dumps([sys.argv[1:], asked, os.getpid()]) + "\n")
+if os.path.exists(%(log)r + ".hang"): time.sleep(60)
+if os.path.exists(%(log)r + ".bad"): print(open(%(log)r + ".bad").read()); sys.exit(1)
+import madeup
+print(json.dumps(madeup.open_backup(sys.argv[3], asked)))
+"""
+
+
+class TestRoutes(WebBase):
+    """Open and the folders over HTTP: who may, what is written in Activity before anything is read, and the page."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.csrf = self.c.csrf(self.cookie.split("=", 1)[1])
+        self.c.store.add("pixel", storemod.keygen(self.c.store.pq())[1])
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [
+            {"name": n, "hostname": n + ".home", "role": "node", "phase": "applied", "modules": ["cloud", "backup"], "sites": []} for n in ("papaya", "lime")]}))
+        self.log = os.path.join(self.tmp, "asked")
+        script = os.path.join(self.tmp, "stand-in.py")
+        with open(script, "w") as f:
+            f.write(STAND_IN % {"lib": os.path.join(HERE, "..", "lib"), "drills": os.path.join(HERE, "drills"), "log": self.log})
+        self.c.kiwi = [sys.executable, script]
+        for p in (unittest.mock.patch.dict(os.environ, {"KIWI_UI": "shared"}), unittest.mock.patch.object(self.c, "fleet_info", lambda *_a, **_k: {
+                "hosts": [{"name": n, "hostname": n + ".home", "role": "node", "phase": "applied", "modules": ["cloud", "backup"], "sites": []}
+                          for n in ("papaya", "lime")]})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def send(self, what, body, headers=None, name="papaya", form=False):
+        """(status, the answer, its headers) of a program's question: with a controller's token, or the page's cookie."""
+        import urllib.error
+        import urllib.request
+        head = {"Content-Type": "application/x-www-form-urlencoded" if form else "application/json"}
+        head.update({"Authorization": "Bearer " + self.c._controller_token("pixel")} if headers is None else headers)
+        req = urllib.request.Request("%s/api/machines/%s/backups/%s" % (self.url, name, what), data=body if isinstance(body, bytes) else json.dumps(body).encode(),
+                                     headers={k: v for k, v in head.items() if v}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                code, raw, got = r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            with e:
+                code, raw, got = e.code, e.read(), e.headers
+        return code, json.loads(raw) if raw[:1] == b"{" else raw.decode(), got
+
+    def activity(self):
+        with open(os.path.join(self.c.dir, "audit.jsonl")) as f:
+            return [x for x in map(json.loads, f) if "backup" in x["what"]]
+
+    def ran(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(x) for x in f]
+
+    def test_a_controller_opens_it_and_looks_into_a_folder(self):
+        code, got, head = self.send("open", {})
+        self.assertEqual((code, head["Cache-Control"], len(got["backups"]), got["missed"]), (200, "no-store", 155, []))
+        self.assertEqual(got["place"]["title"], "papaya")
+        newest = next(b for b in got["backups"] if b["app"] == "cloud")
+        q = {"app": "cloud", "source": newest["source"], "id": newest["id"], "root": 0, "path": ["anna", "files", "Photos"]}
+        code, got, head = self.send("ls", q)
+        self.assertEqual((code, head["Cache-Control"], len(got["entries"]), got["entries"][0]["name"]), (200, "no-store", 200, "Holiday Norway"))
+        self.assertEqual([x["download"] for x in got["entries"] if x["download"]], [])
+        self.assertEqual(self.send("ls", dict(q, cursor=got["next"]))[1]["begin"], 200)
+        # (what is asked goes on standard input: nothing of it is in the command, which every process list shows)
+        self.assertEqual({tuple(x[0][:1] + x[0][2:]) for x in self.ran()}, {("backups", "papaya", "--open", "--porcelain")})
+
+    def test_each_look_is_a_line_in_activity_and_names_no_file(self):
+        self.send("open", {})
+        ident = next(b["id"] for b in self.send("open", {})[1]["backups"] if b["app"] == "cloud")
+        q = {"app": "cloud", "source": "lychee", "id": ident, "root": 0, "path": ["anna", "files", "Photos"]}
+        self.send("ls", q)
+        self.send("ls", q)
+        self.send("ls", dict(q, path=["anna", "files", "Gone"]))
+        lines = self.activity()
+        self.assertEqual([x["what"] for x in lines], ["list of backups opened"] * 2 + ["folder of a backup opened: cloud on lychee"] * 3 + ["backup not opened"])
+        self.assertEqual({(x["user"], tuple(x["hosts"])) for x in lines}, {("pixel", ("papaya",))})
+        self.assertEqual((lines[2]["backup"], lines[-1]["status"], lines[-1]["request"]), (ident, 404, lines[-2]["request"]))
+        self.assertEqual(len({x["request"] for x in lines}), 5)
+        for word in ("anna", "Photos", "Gone"):
+            self.assertNotIn(word, json.dumps(lines))
+
+    def test_nothing_is_read_when_activity_cannot_be_written(self):
+        with unittest.mock.patch.object(self.c, "audit", side_effect=OSError(28, "No space left on device")):
+            for what, q in (("open", {}), ("ls", {"app": "cloud"})):
+                code, got, _h = self.send(what, q)
+                self.assertEqual((code, "Activity" in got["error"]), (507, True))
+        self.assertEqual(self.ran(), [])
+
+    def test_who_may(self):
+        """An admin; not an operator or a viewer, nobody without a login, no form of another site."""
+        for role, want in (("admin", 200), ("operator", 403), ("viewer", 403)):
+            with unittest.mock.patch.object(self.c, "role_of", lambda who, role=role, **_k: role):
+                code, got, _h = self.send("ls", {"app": "cloud"})
+                self.assertEqual(code, want, role)
+                if want == 403:
+                    self.assertEqual(got, {"error": "role", "needs": "admin"})
+                    self.assertEqual(self.send("open", {}, {"Cookie": self.cookie, "X-Kiwi-Csrf": self.csrf})[0], 403)
+                self.assertEqual("/api/machines/papaya/backups/open" in self.ask("/backups")[1], want == 200, role)     # (no button that says no)
+        ran = len(self.ran())
+        self.assertEqual(self.send("open", {}, {})[0], 401)
+        self.assertEqual(self.send("open", {}, {"Authorization": "Bearer made-up"})[0], 401)
+        self.assertEqual(self.send("open", {}, {"Cookie": self.cookie})[0], 401)
+        self.assertEqual(self.send("ls", {"app": "cloud"}, {"Cookie": self.cookie, "X-Kiwi-Csrf": "x"})[0], 401)
+        self.assertEqual(len(self.ran()), ran)
+        self.assertEqual(self.send("open", {}, {"Cookie": self.cookie, "X-Kiwi-Csrf": self.csrf})[0], 200)
+
+    def test_a_question_that_is_none_reaches_nothing(self):
+        for body in (b"", b"[]", b"{", b"\xff\xfe", b'{"app": "vault"}', b'{"app": "cloud", "path": [".."]}', b'{"app": "cloud", "repo": "/mnt"}', b" " * 70000 + b"{}"):
+            self.assertEqual(self.send("ls", body)[0], 400, body[:40])
+        self.assertEqual(self.send("open", {}, name="nobody")[0], 404)
+        self.assertEqual(self.ran(), [])
+
+    def test_a_closed_store(self):
+        with unittest.mock.patch.object(self.c, "locked", return_value=True):
+            self.assertIn(self.send("open", {})[0], (423, 503))
+        self.assertEqual(self.ran(), [])
+
+    def test_the_server_says_no_in_its_words(self):
+        with open(self.log + ".bad", "w") as f:
+            f.write(json.dumps({"error": "The backup disk of lychee is not mounted.", "status": 503}))
+        self.assertEqual(self.send("ls", {"app": "cloud"})[:2], (503, {"error": "The backup disk of lychee is not mounted."}))
+        page = self.ask("/api/machines/papaya/backups/ls", {"q": json.dumps({"app": "cloud"}), "csrf": self.csrf})
+        self.assertEqual((page[0], "The backup disk of lychee is not mounted." in page[1]), (503, True))
+        with open(self.log + ".bad", "w") as f:
+            f.write("Traceback")
+        self.assertEqual(self.send("ls", {"app": "cloud"})[0], 502)
+
+    def test_who_asked_is_gone_so_is_the_look(self):
+        """Cancel, or a closed tab: the command ends, and with it what it started, not only after its time."""
+        import http.client
+        import urllib.parse
+        with open(self.log + ".hang", "w"):
+            pass
+        at = urllib.parse.urlsplit(self.url)
+        c = http.client.HTTPConnection(at.hostname, at.port, timeout=30)
+        c.request("POST", "/api/machines/papaya/backups/open", body="{}", headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.c._controller_token("pixel")})
+        for _ in range(100):
+            if self.ran():
+                break
+            time.sleep(0.1)
+        self.assertEqual(len(self.ran()), 1)
+        c.close()
+        for _ in range(100):
+            if self.activity()[-1]["what"] == "backup not opened":
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.activity()[-1]["what"], "backup not opened")
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.ran()[0][2], 0)
+
+    def test_the_page(self):
+        """Backups > Open… > Open files… > a folder, each a form with its question in it; no name in an address, all of it escaped."""
+        self.assertEqual(self.ask("/backups")[0], 200)
+        code, body = self.ask("/api/machines/papaya/backups/open", {"q": "{}", "csrf": self.csrf})
+        self.assertEqual((code, "Open files…" in body, "31 backups since" in body), (200, True, True))
+        self.assertEqual(body.count(">Open files…<"), 1)              # (the other apps' files hold passwords or keys: Restore… alone)
+        self.assertIn('action="/api/machines/papaya/backups/ls"', body)
+        sys.path.insert(0, os.path.join(HERE, "drills"))
+        import madeup
+        code, body = self.ask("/api/machines/papaya/backups/ls", {"q": madeup.in_backup("anna/files/Photos"), "csrf": self.csrf})
+        self.assertEqual(code, 200)
+        for said in ("Holiday Norway", "IMG_2071.jpg", "June 2026 ·", "460 files", "Backup of papaya, on lychee", "Deleted files", "Older versions"):
+            self.assertIn(said, body)
+        self.assertNotIn("Download", re.sub(r"<script.*?</script>", "", body, flags=re.S))       # (part 2: nothing is shown that does nothing)
+        self.assertEqual(self.ask("/api/machines/papaya/backups/ls", {"q": json.dumps({"app": "cloud"}), "csrf": "x"})[:2], (303, "/login"))
+
+    def test_backups_says_open_in_a_browser_and_not_in_kiwi_yet(self):
+        """Kiwi draws the page's places in its own widgets and knows none of a backup's files: no button there that leads nowhere."""
+        self.assertIn('action="/api/machines/papaya/backups/open"', self.ask("/backups")[1])
+        import urllib.request
+        req = urllib.request.Request(self.url + "/backups", headers={"Accept": "application/json", "Authorization": "Bearer " + self.c._controller_token("pixel")})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            said = r.read().decode()
+        self.assertIn("papaya", said)
+        self.assertNotIn("backup-open", said)
+
+    def test_a_name_is_text_on_the_page_whatever_it_says(self):
+        from kiwiserver import uihtml
+        evil = '"><script>alert(1)</script>\u202egpj.exe'
+        got = {"backup": {"source": "lychee", "app": "cloud", "time": "2026-12-26T02:14:00Z", "kind": "bulk", "id": A, "roots": [{"root": 0, "label": ""}]},
+               "root": 0, "path": ["anna", "files", evil], "sort": "changed", "whose": "people", "begin": 0, "count": {"folders": 1, "files": 1, "size": 5},
+               "entries": [{"name": evil, "type": t, "size": 5, "mtime": "2026-12-25T18:42:11Z", "month": "2026-12", "opens": t == "dir", "download": None}
+                           for t in ("dir", "file")], "months": {"2026-12": 1}, "years": [["2026", ""]], "before": None, "next": None, "backups": [], "missed": []}
+        place = ui.backup_files_place("papaya", got)
+        ctx = unittest.mock.Mock(tok="", act=lambda do, label="": {"post": "/x", "fields": {}})
+        html = str(uihtml.draw(place["parts"], ctx))
+        self.assertNotIn("<script", html)
+        self.assertEqual(html.count("<bdi>&quot;&gt;&lt;script&gt;alert(1)"), 3)
+        self.assertNotIn("</script>alert", uihtml.files_js("/x", json.dumps({"path": [evil]})).replace(uihtml.FILES_JS, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

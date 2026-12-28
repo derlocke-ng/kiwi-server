@@ -1192,6 +1192,23 @@ def _answer(lines, tgt, repo):
         raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
 
 
+def repository(server, client):
+    """(a backup server's container runtime, a machine's repository there, restic's image, the repository's password). Both
+    machines with their settings resolved (roles.resolve_settings)."""
+    data = server.module_settings["backup-server"].get("data_dir") or "%s/kn-backup-server/data" % docker_dir(server)
+    b = client.module_settings["backup"]
+    return server.role_settings.get("runtime") or "podman", "%s/%s" % (data, client.hostname), b["image"], b["repo_password"]
+
+
+def docker_dir(host):
+    return host.role_settings.get("docker_dir") or "/home/user/docker"
+
+
+def takes(server, client):
+    """Does this backup server take that machine's backups (its clients as cli.fill_backup_clients has them)?"""
+    return client.hostname in (server.module_settings["backup-server"].get("clients") or [])
+
+
 def snapshots_in(tgt, runtime, repo, image, password, host, part, runner=subprocess.run):
     """The snapshots of one app of one machine in its repository on a backup server: [{id, time, tags}]."""
     script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s --no-lock snapshots --json --host %s" % (

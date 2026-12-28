@@ -23,6 +23,8 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_PREVIEW_CARDS=1: papaya reports an SD card in its card reader, a USB stick and a mounted backup disk (Write card…, backlog 542),
    and KIWI_PREVIEW_BOARD, when it is a file there (an .img.xz), is loquat's image;
 -e KIWI_SHOTS_CARD=done|failed: loquat's image written onto it, ended so (its job page).
+post:/api/machines/papaya/backups/open and post:/api/machines/papaya/backups/ls?q={"app":"cloud"}: Open… of its backups, and a folder
+   (or ls?in=anna/files/Photos: that folder of the newest one, madeup.in_backup).
 post:/refresh?back=/machines: the form sent as the page's button sends it, and the page it leads to, with its answer on top.
 """
 import json
@@ -46,6 +48,9 @@ if what == "access" and "--porcelain" in sys.argv:
 elif what == "recovery":
     sys.path.insert(0, %(lib)r)
     print(json.dumps(madeup.recovery(sys.argv[sys.argv.index("--status") + 1])))
+elif what == "backups" and "--open" in sys.argv:            # what a backup holds: the real answers over a made-up repository
+    sys.path.insert(0, %(lib)r)
+    print(json.dumps(madeup.open_backup(sys.argv[3], json.loads(sys.stdin.read()))))
 elif what == "backups" and "--porcelain" in sys.argv:
     print(json.dumps(madeup.snapshots(sys.argv[3])))
 elif what == "unlock" and "--porcelain" in sys.argv:
@@ -191,6 +196,8 @@ def main():
     for n, path in enumerate(paths, 1):
         if path.startswith("post:"):
             to, fields = form_of(path)
+            if "in" in fields:
+                fields = {"q": madeup.in_backup(fields["in"])}
             where = case.ask(to, dict(fields, csrf=csrf))[1]
             code, body = case.ask(where) if where.startswith("/") else (0, where)
         else:

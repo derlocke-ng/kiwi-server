@@ -1099,7 +1099,7 @@ class Control:
         if not self.fresh():
             raise KiwiError("this machine has a network already")
         if not self.setup_code_ok(code, address):
-            raise KiwiError("that is not the setup code")
+            raise util.NamedError("code", "that is not the setup code")
         try:
             archive = copylogin.fetch(machine, key, password)
         except KiwiError as e:
@@ -1116,7 +1116,7 @@ class Control:
         if not self.fresh():
             raise KiwiError("this machine has a network already")
         if not self.setup_code_ok(code, address):
-            raise KiwiError("that is not the setup code")
+            raise util.NamedError("code", "that is not the setup code")
         return [fp for _line, fp in offsite.host_keys(url)]
 
     def restore_offsite(self, code, password, url, user, offsite_password, key, address="?", fingerprint="", controller=None):
@@ -1128,7 +1128,7 @@ class Control:
         if not self.fresh():
             raise KiwiError("this machine has a network already")
         if not self.setup_code_ok(code, address):
-            raise KiwiError("that is not the setup code")
+            raise util.NamedError("code", "that is not the setup code")
         line = None
         if offsite.where(url)[0] == "sftp":
             line = next((ln for ln, fp in offsite.host_keys(url) if fingerprint and fp.split()[0] == fingerprint.split()[0]), None)
@@ -1154,7 +1154,7 @@ class Control:
                         util.write_text(path, text, 0o600)
                         self.save_fleet()
             self.audit("admin", "the network backup came from the offsite host", address=address)
-        except (KiwiError, OSError) as e:
+        except Exception as e:      # noqa: BLE001
             util.warn("restore: the network is back, but the offsite host's key or the audit log's line was not written: %s" % e)
         return recovery_new, session
 

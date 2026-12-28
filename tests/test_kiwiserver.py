@@ -28714,6 +28714,9 @@ class TestFirstRunPage(StoreBase):
                 "controller_name": "phone", "controller_key": key}
         secrets = [recovery, recovery.lower(), self.PW, "a wrong password", c2.setup_code()]
         real, err = copylogin.fetch, io.StringIO()
+        with mock.patch.object(copylogin, "fetch", side_effect=ValueError(recovery)), contextlib.redirect_stderr(err):
+            status, said, text, _c = self.phone("/api/setup/fetch", form)       # (no word of an offsite host: none was asked)
+            self.assertEqual((status, said), (400, {"error": "No network backup was fetched (ValueError).", "reason": ""}), text)
         with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)), contextlib.redirect_stderr(err):
             self.refused_to_the_phone(c2, folder, "/api/setup/fetch", [
                 (dict(form, code="0000-0000"), "code"), ({"machine": "203.0.113.7"}, "code"),

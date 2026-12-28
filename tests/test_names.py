@@ -189,6 +189,15 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(sys.stdin, "isatty", lambda: False), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.raised(cli.offsite_host_key, "sftp://sftp.example.org:23/kiwi", None, Sftp({})), "offsite-host-key")
 
+    def test_code(self):
+        """The setup code is asked for again when the restore begins: the fifth wrong try can have come meanwhile."""
+        from kiwiserver import control
+        c = control.Control.__new__(control.Control)
+        with mock.patch.multiple(c, create=True, fresh=lambda: True, setup_code_ok=lambda *a: False):
+            self.assertEqual(self.raised(c.restore_from, "0000-0000", "a long password", "203.0.113.7", "key"), "code")
+            self.assertEqual(self.raised(c.offsite_host_keys, "0000-0000", "sftp://sftp.example.org/kiwi"), "code")
+            self.assertEqual(self.raised(c.restore_offsite, "0000-0000", "a long password", "https://dav.example.org/kiwi", "me", "pw", "key"), "code")
+
     def test_offsite_address(self):
         """The Kiwi app's restore from an offsite host gives this name too where urllib refuses the address (web.py, tried)."""
         from kiwiserver import offsite

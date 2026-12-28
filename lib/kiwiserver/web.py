@@ -4578,16 +4578,16 @@ def make_app(control: Control):
     # what the offsite host's address or answer can do to urllib, ssh-keyscan and sftp
     NOT_FETCHED = (KiwiError, OSError, ValueError, subprocess.TimeoutExpired, http.client.HTTPException)
 
-    def not_fetched(e):
+    def not_fetched(e, offsite=True):
         """(why no network backup was fetched, its fixed word). Only a refusal of our own is repeated: another's text may hold what
-        was typed."""
+        was typed. `offsite`: it was asked of an offsite host, not of a machine."""
         if isinstance(e, KiwiError):
             return str(e), getattr(e, "name", "")
         kind = type(e).__name__
         util.warn("restore: no network backup was fetched (%s)" % kind)
-        if isinstance(e, (ValueError, http.client.InvalidURL)):
+        if offsite and isinstance(e, (ValueError, http.client.InvalidURL)):
             return "that is no offsite address: a port that is no number, or a character it cannot hold", "offsite-address"
-        if isinstance(e, (subprocess.TimeoutExpired, TimeoutError, ConnectionError, http.client.HTTPException)):
+        if offsite and isinstance(e, (subprocess.TimeoutExpired, TimeoutError, ConnectionError, http.client.HTTPException)):
             return "the offsite host does not answer (%s)" % kind, "offsite-unreachable"
         return "no network backup was fetched (%s)" % kind, ""
 
@@ -4664,6 +4664,8 @@ def make_app(control: Control):
             except Exception as e:      # noqa: BLE001
                 util.warn("restore: the network is back, but not all of the answer for the phone: %s" % e)
                 got["error"] = "The network is back. Log in on the control page with the password."
+        if got["token"] is None:
+            got["error"] = "The network is back. Log in on the control page with the password."
         if got["controller"]:
             try:
                 control.note_kind(got["controller"], "phone")
@@ -4699,7 +4701,7 @@ def make_app(control: Control):
             return None, not_back(request, wrong_code, "code")
         return sent, None
 
-    async def tried(request, run, *args):
+    async def tried(request, run, *args, offsite=True):
         """(what `run` gives, None), or (None, the refusal)."""
         try:
             return await run_in_threadpool(run, *args), None
@@ -4708,12 +4710,12 @@ def make_app(control: Control):
             if closed:
                 return None, closed
             await asyncio.sleep(1)
-            return None, not_back(request, *not_fetched(e))
+            return None, not_back(request, *not_fetched(e, offsite))
 
-    async def brought_back(request, sent, run, *args):
+    async def brought_back(request, sent, run, *args, offsite=True):
         """`run` (Control.restore_from or restore_offsite) for the phone that asks, and the answer to it."""
         who = tuple(sent.get(k, "").strip() for k in ("controller_name", "controller_key"))
-        got, no = await tried(request, functools.partial(run, *args, controller=who))
+        got, no = await tried(request, functools.partial(run, *args, controller=who), offsite=offsite)
         return no or await back_on_phone(got[0], who[1])
 
     @app.post("/api/setup/fetch")
@@ -4731,7 +4733,7 @@ def make_app(control: Control):
         if len(sent.get("password", "").strip()) < MIN_PASSWORD:        # (the network had none so short: nobody is asked)
             return not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
         return await brought_back(request, sent, control.restore_from, sent["code"].strip(), sent["password"],
-                                  sent.get("machine", "").strip(), sent.get("recovery", ""), address(request))
+                                  sent.get("machine", "").strip(), sent.get("recovery", ""), address(request), offsite=False)
 
     @app.post("/api/setup/offsite")
     async def api_setup_offsite(request: Request):

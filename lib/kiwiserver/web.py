@@ -8579,6 +8579,8 @@ def make_app(control: Control):
             return {}
         if what in ("create", "link"):
             answer = control.accounts(what, name.strip().lower(), *pub, user=u)
+            if not answer["link"]:
+                raise KiwiError("The account %s is made, but there is no reset link yet. Choose Reset link." % answer["name"])
             return {"title": ("The public account %s" if public else "The account %s") % answer["name"] if what == "create"
                     else "A reset link for %s" % answer["name"],
                     "value": answer["link"], "text": "Hand this reset link to its person: it sets the password or a passkey.",

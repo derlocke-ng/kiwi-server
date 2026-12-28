@@ -1297,6 +1297,7 @@ class WhoHasWhichRoleTest(WebBase):
         self.c.set_password_emergency(True)
         self.c.admin_client = lambda: {"client": "x", "secret": "y", "issuer": "z"}
         self.c.admin_back = lambda: "https://control.papaya.example/login/back"
+        self.c.audit("account:anna", "login", address="10.9.2.14")
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
             with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], olga=["operators"])):
                 self.assertIsNone(self.c.login(self.PW, "10.0.0.7"))             # anna logs in with her account
@@ -1313,6 +1314,7 @@ class WhoHasWhichRoleTest(WebBase):
         """Emergency only: the kept roles can be an hour old, so the accounts are asked before the password is refused."""
         self.read(people(anna=["admins"]))
         self.c.set_password_emergency(True)
+        self.c.audit("account:anna", "login", address="10.9.2.14")
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
             for listed, way_in in ((people(anna=["admins"]), False), (people(anna=["operators"]), True), ([], True)):
                 self.read(people(anna=["admins"]))

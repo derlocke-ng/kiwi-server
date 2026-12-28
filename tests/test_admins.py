@@ -1,8 +1,10 @@
 """Admins (backlog 184, step 1; the owner approved the pictures on 17 Dec 2026): the people who manage the network, each
 with their own account (the accounts' group admins) and its second factor, on Controllers; the login with the account
 first and the network password for emergencies; the audit log naming people."""
+import json
 import os
 import re
+import shlex
 import sys
 import unittest
 from unittest import mock
@@ -98,6 +100,8 @@ class AdminsPageTest(WebBase):
             self.c.role_note("olga", "operators", True)
             self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
             self.c.role_note("anna", "admins", True)
+            self.assertTrue(self.c.login(self.PW, "10.0.0.1"))        # (never logged in: anna may not have set a password yet)
+            self.c.audit("account:anna", "login", address="10.9.2.14")
             self.assertIsNone(self.c.login(self.PW, "10.0.0.1"))
             self.assertIn("log in with your account", self.c.login_why)
         self.assertIn("login refused: network password is for emergencies", [e.get("what") for e in self.c.audit_tail(5)])
@@ -106,6 +110,39 @@ class AdminsPageTest(WebBase):
         self.c.set_password_emergency(False)
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
             self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+
+    def answers(self, **said):
+        """`kiwi-server accounts` on the control node: what each word of it prints."""
+        self.c.has_accounts = lambda: True
+        self.c.people_soon = lambda: None
+        self.c.kiwi = ["sh", "-c", "case $3 in %s *) echo '{}' ;; esac" % " ".join(
+            "%s) echo %s ;;" % (k, shlex.quote(json.dumps(v))) for k, v in said.items()), "kiwi-server"]
+
+    def test_a_disabled_account_gets_no_role_by_being_put_into_a_group(self):
+        """A directory syncs groups of people who left as well. Its answer alone made that account an admin until the next look at
+        the accounts, and the secret store was opened to its controllers."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        for off in (True, False):
+            dora = dict({"name": ["dora"], "memberof": ["admins@id.papaya.example"]}, **({"account_expire": ["1970-01-01T00:00:00Z"]} if off else {}))
+            for words, said in ((("member", "admins", "dora", "on"), {"member": "on"}), (("group", "admins", "add", "dora"), {"members": ["anna", "dora"]}),
+                                (("role", "dora", "admin"), {"groups": ["admins"]})):
+                self.c._roles_put({})
+                self.answers(**{"list": PEOPLE + [dora], words[0]: said})
+                self.c.accounts(*words)
+                with self.subTest(words=words, off=off):
+                    self.assertEqual(self.c.account_role("dora"), "" if off else "admin")
+        self.answers(list=PEOPLE, member={"member": "off"})
+        self.c.accounts("member", "admins", "anna", "off")            # (out of it: at once, by the answer itself)
+        self.assertEqual(self.c.account_role("anna"), "")
+
+    def test_an_imported_name_brings_no_controllers_with_it(self):
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        over = []
+        self.c.persons_over = lambda names, ids=(): over.extend(names)
+        self.answers(**{"import": {"people": [{"name": "dora", "link": "https://x"}, {"name": "emil", "error": "made without a link: Reset link makes one"},
+                                              {"name": "anna", "exists": True}, {"name": "fritz", "error": "not made"}]}})
+        self.c.accounts_import("name\ndora\n")
+        self.assertEqual(over, ["dora", "emil"])
 
     def test_right_after_a_takeover_the_password_is_the_way_in(self):
         """Review of 25 Dec 2026: this control node took over, the password is for emergencies only and the accounts answer.
@@ -116,6 +153,7 @@ class AdminsPageTest(WebBase):
         self.c.set_password_emergency(True)
         self.accounts_on()
         self.c.role_note("anna", "admins", True)
+        self.c.audit("account:anna", "login", address="10.9.2.14")
         charge.write(self.c.fleet_dir, charge.ACTING, 7, "quince", before="papaya", free=True)
         self.c.charge.me = "quince"
         there = {"role": charge.SPARE, "number": 7, "name": "quince", "acts": False, "unsent": [], "url": ""}

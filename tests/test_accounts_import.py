@@ -31,6 +31,8 @@ class ImportRowsTest(unittest.TestCase):
     def test_one_wrong_line_and_nothing_is_made(self):
         for text, said in (("name\nanna\nanna\n", "anna twice"), ("name\nA b\n", "line 2: name"),
                            ("name,groups\nanna,idm_admins\n", "group idm_admins"), ("name,groups\nanna,system_admins\n", "system_admins"),
+                           ("name,groups\nanna,kiwi_not_admin\n", "kiwi_not_admin"), ("name\nsystem_bot\n", "system_bot (Kanidm's own)"),
+                           ("name,display name\nanna,-Anna\n", "line 2: display name"),
                            ("login,groups\nx\n", "line 2: name"), ("mail\nanna@x\n", "names the columns"), ("name\n\n", "no rows")):
             with self.assertRaises(KiwiError) as e:
                 cli.import_rows(text)
@@ -59,7 +61,23 @@ class ImportScriptTest(unittest.TestCase):
         self.assertEqual(got, [{"name": "anna", "groups": ["computers"], "link": "https://id/reset?t=anna", "failed": ["tech"]},
                                {"name": "ben", "groups": ["admins"], "exists": True}])
         json.dumps(got)
+        self.assertEqual(cli.import_answer(people[:1], '{"name": "anna", "link": "", "used": ""}\n')[0]["error"],
+                         "made without a link: Reset link makes one")
 
+
+class RoleTest(unittest.TestCase):
+    def test_a_group_that_does_not_take_it_does_not_hide_the_others(self):
+        from kiwiserver import may
+        answers = {"members": '{"group": "admins", "members": ["ben"]}', "admins": '{"group": "admins", "member": "off"}',
+                   "operators": '{"group": "operators", "member": "on"}', "viewers": '{"group": "viewers", "member": "off"}'}
+        self.assertEqual(sorted(may.GROUPS), ["admins", "operators", "viewers"])
+        with mock.patch.object(cli.remote, "reach", lambda h, ssh: "t"):
+            for lost in ("", "viewers", "admins"):
+                with mock.patch.object(cli.remote, "run", lambda t, s: "\n".join(v for k, v in answers.items() if k != lost).encode()):
+                    got = cli.accounts_role(None, None, ["ben", "operator"])
+                self.assertEqual((got["groups"], got["was_admin"], got.get("error")), (
+                    ["operators"], lost != "admins", "ben is in operators, %s now: the accounts did not take the change" % lost if lost == "viewers"
+                    else "ben is in admins, operators now: the accounts did not take the change" if lost else None))
 
 
 class ImportPlacesTest(unittest.TestCase):

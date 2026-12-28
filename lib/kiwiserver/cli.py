@@ -8512,8 +8512,8 @@ def cmd_accounts(args):
     elif what in ACCOUNT_OPS:
         name = {"link": "reset"}.get(what, what)
         words = [name] + (rest if what == "group" else rest[:3])
-        if what == "create" and args.no_link:
-            words += [""] * (4 - len(words)) + ["--no-link"]
+        if what == "create" and (args.no_link or args.disabled):
+            words += [""] * (4 - len(words)) + ["--no-link"] + ["--disabled"] * args.disabled
         cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in words)
     else:
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access")))
@@ -8557,22 +8557,26 @@ def cmd_accounts(args):
         if made["used"]:
             util.say("%s: %s" % (made["name"], ui.used_text(made["used"])))
         out = json.dumps(made)
+    if got.get("error"):
+        raise KiwiError(got["error"])
     print(out)
 
 
 def accounts_role(h, ssh, rest):
     """`accounts NETWORK role NAME admin|operator|viewer|none`: the account into that role's group (may.GROUPS), then out
     of the others. In this order: cut off in the middle it has the higher role still, and the same again ends it.
-    `was_admin`: it was in `admins` before."""
+    `was_admin`: it was in `admins` before. `error`: a group that did not take it. What is done by then is for the apps all
+    the same: the same again finds no admin any more, and the apps would never be told."""
     want = rest[1] if len(rest) == 2 else ""
     if want not in may.ROLES + ("none",):
         raise KiwiError("accounts NETWORK role NAME admin|operator|viewer|none")
     groups = sorted(may.GROUPS, key=lambda g: (may.GROUPS[g] != want, g))
     script = ["S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)"]
     script += ['sudo sh "$S" members admins || exit 1']
-    script += ['sudo sh "$S" member %s %s %s || exit 1' % (g, shlex.quote(rest[0]), "on" if may.GROUPS[g] == want else "off") for g in groups]
+    script += ['sudo sh "$S" member %s %s %s%s' % (g, shlex.quote(rest[0]), *(("on", " || exit 1") if may.GROUPS[g] == want else ("off", " || true")))
+               for g in groups]
     out = remote.run(remote.reach(h, ssh), "\n".join(script)).decode(errors="replace")
-    has, was_admin = set(), False
+    has, off, was_admin = set(), set(), False
     for line in out.splitlines():
         try:
             got = json.loads(line)
@@ -8580,11 +8584,17 @@ def accounts_role(h, ssh, rest):
             continue
         if isinstance(got, dict) and got.get("member") == "on":
             has.add(got.get("group"))
+        if isinstance(got, dict) and got.get("member") == "off":
+            off.add(got.get("group"))
         if isinstance(got, dict) and got.get("group") == "admins" and rest[0] in (got.get("members") or []):
             was_admin = True
-    if has != {g for g in groups if may.GROUPS[g] == want}:
+    if want != "none" and groups[0] not in has:
         raise KiwiError("%s is in %s now: the accounts did not take the change" % (rest[0], ", ".join(sorted(has)) or "none of the groups"))
-    return {"name": rest[0], "role": want, "groups": sorted(has), "was_admin": was_admin}
+    said = {"name": rest[0], "role": want, "groups": sorted(has), "was_admin": was_admin and (want == "admin" or "admins" in off)}
+    if has | off != set(groups) or len(has) > (want != "none"):
+        still = sorted(set(groups) - off)
+        said["error"] = "%s is in %s now: the accounts did not take the change" % (rest[0], ", ".join(still) or "none of the groups")
+    return said
 
 
 def used_before(fleet, made):
@@ -8596,7 +8606,7 @@ IMPORT_MOST = 150             # (one run of about 5 s each: within the control n
 IMPORT_COLUMNS = {"name": ("name", "username", "user", "login", "account"),
                   "display": ("display name", "display_name", "displayname", "full name", "fullname"),
                   "groups": ("groups", "group")}
-IMPORT_OWN = re.compile(r"(idm|system|domain)_")          # Kanidm's own groups: never through a file
+IMPORT_OWN = re.compile(r"(idm|system|domain)_|kiwi_not_admin$")          # Kanidm's own groups and names: never through a file
 
 
 def import_rows(text):
@@ -8623,9 +8633,11 @@ def import_rows(text):
         groups = [g for g in re.split(r"[;,\s]+", cell("groups").lower()) if g]
         if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", name):
             bad.append("line %d: name %r (2-32 lowercase letters, digits, - and _)" % (n, name))
+        elif IMPORT_OWN.match(name):
+            bad.append("line %d: name %s (Kanidm's own)" % (n, name))
         elif name in seen:
             bad.append("line %d: %s twice" % (n, name))
-        elif len(display) > 100 or any(ord(c) < 32 for c in display):
+        elif len(display) > 100 or display.startswith("-") or any(ord(c) < 32 for c in display):
             bad.append("line %d: display name" % n)
         else:
             wrong = [g + (" (Kanidm's own)" if IMPORT_OWN.match(g) else "") for g in groups
@@ -8674,6 +8686,8 @@ def import_answer(people, out):
             who["link"] = x["link"]
             if x.get("used"):
                 who["used"] = x["used"]
+        elif "link" in x:           # (made, and Kanidm gave no link)
+            who["error"] = "made without a link: Reset link makes one"
         elif x.get("exists"):
             who["exists"] = True
         elif x.get("error"):
@@ -16194,6 +16208,7 @@ def build_parser():
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
     s.add_argument("--later", action="store_true", help=argparse.SUPPRESS)      # the control node tells the apps itself, after its answer
     s.add_argument("--no-link", action="store_true", help=argparse.SUPPRESS)    # create: no reset link, which nobody would read (SCIM)
+    s.add_argument("--disabled", action="store_true", help=argparse.SUPPRESS)   # create --no-link: it may not log in until it is enabled (SCIM)
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--out", metavar="FILE", help="export: the AES-256 zip to write (on the control node: into control/exports/)")
     s.add_argument("--password-stdin", action="store_true",

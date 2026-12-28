@@ -743,6 +743,8 @@ class LoginTest(WebBase):
         self.accounts()
         self.c.accounts_answer = self.c._admin_now = lambda: True
         self.c.set_password_emergency(True)
+        for name in self.c.admin_accounts():
+            self.c.audit("account:" + name, "login")
         secret, public = store.keygen(self.c.store.pq())
         with self.c.lock:
             self.c.store.take_recovery(public, store.copy_key_from(secret))

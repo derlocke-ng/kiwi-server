@@ -15767,7 +15767,7 @@ def build_parser():
     s.add_argument("--write", action="store_true", help="a node's result: write wg_mtu into the fleet file")
     s = sub("vps", cmd_vps); s.add_argument("action", choices=["login", "list", "probe", "install", "detach", "restart", "snapshot", "snapshots", "revert", "rescue"])
     s.add_argument("fleet", metavar="network")
-    s.add_argument("--name", metavar="NAME", help="snapshot: the server snapshot's name (default kiwi-YYYYmmdd-HHMM); revert: the server snapshot to go back to; rescue: on or off; detach: the attached installer's ISO name")
+    s.add_argument("--name", metavar="NAME", help="snapshot: its name (default kiwi-YYYYmmdd-HHMM); revert: the snapshot to go back to; rescue: on or off; detach: the ISO's name")
     s.add_argument("--delete", metavar="NAME", help="snapshots: remove this server snapshot")
     s.add_argument("target", nargs="?", help="a machine of the network, or a server's id, address, name or nickname")
     s.add_argument("--server", help="the netcup server, when the machine does not say (vps.server in the fleet file)")

@@ -61,3 +61,4 @@ today is in the [documentation](../README.md).
 | [One look](look.md) | one look for Kiwi Server, the control page and Kiwi. Decided, brought to it place by place |
 | [The security baseline of a server](debian-baseline.md) | kernel settings on every server, and the firewall and SSH guard on Debian, Armbian and Fedora CoreOS |
 | [IPv6 in the network](ipv6.md) | one ULA prefix per network, an IPv4 and an IPv6 address per machine, masters reached over both, IPv6 to the Internet through the master. Proposal, not built |
+| [Moving to another PC](handover.md) | one mechanism per kind of data, and a handover the control node knows of: leaving waits until everything is sent, arriving says who has not finished (proposal, not built) |

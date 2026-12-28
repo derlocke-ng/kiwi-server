@@ -784,8 +784,8 @@ certificate of the network's CA.
 | `GET /api/timeline?show=KEY` | the *Activity* page (the audit log) as it shows it: `show` (the filter used), `filters` (`[key, label]` pairs: all, changes, backups, problems; another key shows all), and `days`, newest first, each with `day` (Today, Yesterday, then the weekday and the date) and `items`, at most 150 a day. An item has `what`, `detail`, `job` (the job's id, or empty), `state` (ok, failed, running, waiting, or empty), `badge` (the page's word for how it ended, empty when it went well), `clock` (HH:MM on the control node), `who`, `hosts` and `time` |
 | `GET /api/machines/{name}/history?show=KEY` | a machine's *History* tab: the same as `/api/timeline`, for that machine, with what the machine remembers itself of the last 30 days, and `own_answered`: `false` when the machine did not answer and that part is missing (the page says so). It asks the machine, so it takes a moment; 409 while the secret store is closed. `/api/hosts/{name}/history` is the same |
 | `GET /api/v1/events` | changes as they happen (server-sent events): `change` with `{"mark": …}` at once and whenever the last status check, a job, the audit log, the network data or a waiting apply changed; then ask for what you show. `applying` with `{"bar": …}`: the bar of a job on the control node as `GET /api/applying` gives it, or `null`, whenever it changed. A comment every 20 seconds keeps the stream open through proxies; `gone` when the login ended |
-| `POST /api/jobs` | starts an action as a job, as the page's buttons do: `{action, hosts}` (apply, update, status, plan, check, backup …) gives `{job}`; the audit log names the controller. `reboot` with several `hosts` reboots them one after the other, in the order of [the table's *Reboot*](#the-machines-table), with a `summary` as an update has it. `desk-build` is made as the desktop's page makes it, with its enrolment code. `adopt-debian` and `router` need a password: they answer 400 and name the route that takes one. A job starts as it was asked for or not at all: more than 1000 `hosts`, or a machine, `at` or `module` that the action does not take, is answered with 400 and the reason |
-| `POST /api/jobs/{job}/again` | *Retry* of a job that did not end well: `{}` gives `{job}`, the new job. It asks for the same: the app, the backup's time, *set up* without an installation; on the machines that failed or were not reached, or with `{"skip": true}` only on the ones not reached. `retry` of `GET /api/jobs/{job}` says beforehand what it would do: `{hosts, skip, ask}`, with the question to ask first in `ask`; null where a job cannot be run again. A restore to the newest backup means the newest one there was when it was asked for |
+| `POST /api/jobs` | starts an action as a job, as the page's buttons do: `{action, hosts}` (apply, update, status, plan, check, backup …) gives `{job}`; the audit log names the controller. `reboot` with several `hosts` reboots them one after the other, in the order of [the table's *Reboot*](#the-machines-table), with a `summary` as an update has it. `desk-build` is made as the desktop's page makes it, with its enrolment code. `adopt-debian` and `router` need a password: they answer 400 and name the route that takes one. `setup` takes `only` (set up, never install) or `again`: a rented server is installed again although it was installed before, as *Install at …* asks for it; without `again` it is never installed a second time. `again` is `true` or `false`; `false` is the same as left out, any value that is no boolean is answered with 400. `true` goes with neither `only` nor `at`. A job starts as it was asked for or not at all: more than 1000 `hosts`, or a machine, `at` or `module` that the action does not take, is answered with 400 and the reason |
+| `POST /api/jobs/{job}/again` | *Retry* of a job that did not end well: `{}` gives `{job}`, the new job. It asks for the same: the app, the backup's time. A retry never installs a server: of a `setup` it only sets the machine up, also after *Install at …*, and `ask` says so where the first job could install; on the machines that failed or were not reached, or with `{"skip": true}` only on the ones not reached. `retry` of `GET /api/jobs/{job}` says beforehand what it would do: `{hosts, skip, ask}`, with the question to ask first in `ask`; null where a job cannot be run again. A restore to the newest backup means the newest one there was when it was asked for |
 | `GET /api/applying?job=ID` | the bar of a running job as the page draws it: `bar` (`level` run or bad, `title`, `count`, `failed`, `fraction`, `go`, `button`, `job`) or `null`, `html`, and `toast`: what to say once the job `ID` ended well (or, without `ID`, once every machine took a saved change) |
 | `GET /api/jobs/{job}/log?offset=N` | the job's log from `offset` on: `text`, `offset`, `state` (waiting, running, ok, failed), and `waits` while it waits ("2 jobs before it") |
 | `GET /api/jobs` | the newest jobs, and `queue`: the jobs that wait, in their order, each with `id`, `action`, `hosts`, `user`, `person`, `priority` (person or control), `asked`, `position` and `waits`. A person's job goes before the control node's own; a job passes jobs on other machines. `POST /api/jobs/{job}/stop` takes a waiting job out |
@@ -1638,6 +1638,8 @@ defaults:
     node:   { after: 60, do: tell }
 ```
 
+`reinstall` is taken there too and does what `restart` does: installing a machine anew without a person is not built.
+
 On the page this is *Network settings*, *Runbook* (the rules, set beforehand, for a
 machine that is unreachable).
 
@@ -1742,10 +1744,18 @@ would wait for that password after the reboot. Debian and Armbian keep no OS ima
 
 Three cases act on the control node. `machine-gone` with `do: restart, after: 15` takes the place
 of `recovery:` for the machines it fits (the diagnosis comes first, as always); `recovery:` is what
-is left for the others. `backup-overdue` with `do: backup-now` starts a backup of a machine whose
-last one is older than its `after` minutes (36 hours if not set). `certificate-due` with `do: tell`
-leaves a certificate of the network's own CA to a person instead of the apply that renews it.
-Every other case: you get a notification, and nothing is done.
+is left for the others. Only a machine at a hosting provider that the control node is logged in to is rebooted, never one marked
+as standing at home; where a restart is set and cannot be done, the machine's page says why. `backup-overdue` with `do: backup-now` starts a backup of a machine whose
+last one is older than its `after` minutes: 36 hours if not set, and 6 hours at least (`after: 0` too), because the control
+node checks every six hours. It starts one at every check until one works; with `tries`, at most that many in a week. After a
+backup that worked the count starts anew. You are told when the last backup is older than 36 hours, or none has worked yet,
+whatever the line says. For a machine without a backup that worked, `after` counts from when the control node first saw that. A
+machine that is unreachable, whose backups are held, or that does not say when its last one was, gets none. A certificate of the
+network's own CA is renewed by an apply when 30 days are left, without a line; `certificate-due` with `do: tell`
+leaves it to a person.
+
+`cut-off` is taken and nothing acts on it yet: a machine that is cut off from the network keeps its apps running, with
+`do: stop` too. Every other case: you get a notification, and nothing is done.
 
 ```yaml
 defaults:
@@ -1900,6 +1910,9 @@ defaults:
   notify:
     team: { mail: [oncall@example.org], ntfy: https://ntfy.sh/our-team-topic }
 ```
+
+The notification about an unreachable machine that the network needs, the team's too, links to the machine's page on the control page; one about
+several machines links to the first.
 
 ## A website for strangers
 

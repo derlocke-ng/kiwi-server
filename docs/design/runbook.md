@@ -3,14 +3,19 @@
 The owner, 22 November: admins should decide "what happens in what case with what machine", and
 "every node can handle autonomous if necessary on patterns and permission which are set before".
 This page is the plan for that. Built: step 1 (the lines checked and shown), `part-down`, `disk-full` and `update-failed` of step 2, and step 3
-(machine-gone, backup-overdue and certificate-due through the table on the control node).
+(machine-gone, backup-overdue and certificate-due through the table on the control node). `cut-off` is taken, and
+nothing acts on it yet: its words say that the apps keep running.
 
 ## What it is
 
 A runbook is a short table in the fleet file. Each line names a case, the machines or apps it is
 for, and what happens. The cases and the actions are fixed lists (authority.md §4: no rule
 language); the admins choose among them. What no line covers sends a notification, and nothing is
-done.
+done, with two exceptions: a certificate of the network's own CA is renewed by an apply, and `recovery:` is
+what is left for a machine that is gone. The pages say so (`runbook.acting`), and where a line's action
+cannot be done, its row says what happens instead and why: a restart where the control node cannot reboot the machine
+(`watchdog.rebootable`, which the restart itself asks too), a backup of a machine without the backup app, and, without a
+control node, every case that needs one: nobody is told then.
 
 ```yaml
 defaults:
@@ -21,6 +26,18 @@ defaults:
     - { case: machine-gone, for: sorbet,      do: restart, after: 15 }
     - { case: machine-gone, for: "part:git",  do: tell }
 ```
+
+An overdue backup: the control node checks every six hours, so `after` counts as six hours at least, `after: 0` too: a backup
+less than six hours old is never overdue. Without `tries` it starts one at every check until one works. With `tries`, it
+starts at most that many in a week. The count is kept per machine in the network's state (`saves`) and belongs to one last
+backup, by the time the machine gives for it. When the machine gives another time, later or earlier (its clock was corrected, it
+was restored), the count starts anew; a restart of the control node or a job that left the history changes nothing. The week
+keeps a spent count from holding the backups off for good.
+
+A machine that says that no backup has worked yet, or gives a time in the future for the last one, is overdue `after` minutes after
+the control node first saw that. One that does not say is left alone. A try counts once its job is accepted. A control node that
+stops before it has counted ends that job too, so a try is never lost. One that is refused does not count, and the other machines
+get theirs.
 
 `for`: `all`, a machine's name, `role:…`, `site:…`, `part:…`, as the control page's filters.
 The first line that fits wins. `after` in minutes, `tries` before a person gets a notification

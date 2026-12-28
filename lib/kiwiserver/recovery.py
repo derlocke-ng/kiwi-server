@@ -20,6 +20,7 @@ Two parts:
 import getpass
 import hashlib
 import json
+import math
 import os
 import sys
 import textwrap
@@ -183,7 +184,7 @@ def rebuild_commands(h, fleet_arg):
     router gives an address is set up at the address it has right now."""
     f = fleet_arg
     if (h.cfg.get("vps") or {}).get("provider") in providers.PROVIDERS:
-        return "kiwi-server next %s %s --yes" % (f, h.name)        # makes the media and installs it there
+        return "kiwi-server next %s %s --yes --install-again" % (f, h.name)     # makes the media and installs it there
     if _lan_ip(h) or h.role == "master":
         last = "kiwi-server next %s %s --yes" % (f, h.name)
     else:
@@ -784,21 +785,27 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
         # a master that stops answering: told about, or restarted at its provider (watchdog.py)
         from . import watchdog
         try:
-            after, do = watchdog.policy(fleet, "master")
+            after, do = watchdog.policy(fleet, watchdog.kind(h, roles), h)       # its own runbook line first, as the control node reads it
+            after = math.ceil(after)        # (whole minutes, as the look counts them and the runbook's row says)
         except KiwiError:
             after, do = 15, "tell"
         if n in applied and not control:
             out.append(_check("master-gone:" + n, False, ("Outage of %s" % n, "Nobody is told: no control node"), "Nothing checks whether %s is reachable: this network has no "
                               "control node." % n, "A control node runs a status check every ten minutes and "
                               "says so on its page.", (("Set up control node…", "control-setup"),)))
+        elif n in applied and not watchdog.at_provider(h):
+            out.append(_check("master-gone:" + n, None, ("Outage of %s" % n, "Reported after %d minutes, not rebooted" % after),
+                              "When %s is unreachable, the control node says so on its page after %d minutes. It cannot reboot it: "
+                              "kiwi-server knows no hosting provider that it can log in to for %s." % (n, after, n),
+                              "Reboot it yourself: where it stands, or in its hosting provider's panel."))
         elif n in applied and do == "tell":
             out.append(_check("master-gone:" + n, None, ("Outage of %s" % n, "Reported after %d minutes, not rebooted" % after), "When %s is unreachable, the control node says so on its page "
-                              "after %d minutes. It does nothing else automatically." % (n, after),
+                              "after %d minutes. It does not reboot it." % (n, after),
                               "It can reboot the server at its hosting provider: the runbook's unreachable master, restart. "
                               "It has to be logged in there, in the master's settings.",
                               (("Runbook", "/settings?section=base:Runbook"), ("Its settings", _settings(n, "base:Machine")))))
         elif n in applied:
-            known = os.path.isfile(fleet.resolve_path("secrets/netcup.token"))
+            known = watchdog.rebootable(h)
             out.append(_check("master-gone:" + n, True if known else False, ("Outage of %s" % n, "Rebooted at its provider after %d minutes" % after if known
                                                                                   else "No login at its hosting provider"),
                               ("When %s is unreachable for %d minutes, the control node reboots it at its hosting provider, "

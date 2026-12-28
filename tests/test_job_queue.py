@@ -90,6 +90,27 @@ class TestJobQueue(QueueBase):
         self.ended(self.c.start("setup", ["a"], again=True))
         self.assertEqual(self.said(), ["next-a", "next-b", "next-a"])
 
+    def test_stopping_a_waiter_does_not_hide_the_install(self):
+        first = self.c.start("setup", ["a"], again=True)
+        self.began("next-a")
+        second = self.c.start("setup", ["a"])
+        self.waits(second, 1)
+        self.c.stop(second)
+        self.ended(second, "stopped")
+        with self.assertRaisesRegex(util.KiwiError, first):
+            self.c.start("setup", ["a"], again=True)
+        self.let("next-a")
+        self.ended(first)
+        self.ended(self.c.start("setup", ["a"], again=True))
+
+    def test_a_failed_audit_leaves_no_waiting_install(self):
+        with mock.patch.object(self.c, "audit", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.c.start("setup", ["a"], again=True)
+        self.let("next-a")
+        self.ended(self.c.start("setup", ["a"], again=True))
+        self.assertEqual(self.said(), ["next-a"])
+
     def test_a_persons_job_goes_before_the_control_nodes_own(self):
         first = self.c.start("apply", ["a"], user="admin")
         self.began("apply-a")

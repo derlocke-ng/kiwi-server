@@ -646,7 +646,7 @@ class TestUpdateNetwork(tk.Base):
         def owner(key):
             return self.w["gate-b" if "gate-b" in key else "gate"]
         return types.SimpleNamespace(
-            upload_iso=lambda key, media, say=None: owner(key).upload_iso(key, media), delete_iso=lambda key: owner(key).delete_iso(key),
+            upload_iso=lambda key, media, say=None, sha256=None: owner(key).upload_iso(key, media), delete_iso=lambda key: owner(key).delete_iso(key),
             stored_isos=lambda: [k for w in self.w.values() for k in w.store],
             attached_iso=lambda sid: on(sid, "attached_iso", sid), attach_iso=lambda sid, key: on(sid, "attach_iso", sid, key),
             state=lambda sid: on(sid, "client_state", sid), power=lambda sid, up: on(sid, "power", sid, up), find=lambda ref: {"id": int(ref)})
@@ -914,10 +914,12 @@ class TestUpdateNetwork(tk.Base):
         w = self.w["gate"]
         media = os.path.join(self.tmp, "media", "gate", "gate.iso")
         tk.write(media, "its image")
-        a = argparse.Namespace(output_dir=None, media_dir=None, yes=True, dry_run=False)
+        tk.write(media + ".bare", "no role in it")
+        cli.installmod.made(self.f.hosts["gate"], media)
         with mock.patch.object(cli, "media_dir_for", lambda *_a: os.path.join(self.tmp, "media")), \
-                mock.patch.object(cli, "vps_only_say", lambda *_a: False):
-            _rc, _out, err = self.run_cli(call=lambda: cli.vps_boot_ram(a, self.f, self.client(), {"id": 7, "name": "v1"}, self.f.hosts["gate"]))
+                mock.patch.object(cli.netcup, "Netcup", return_value=self.client()):
+            rc, _out, err = self.run_cli("vps", "install", self.f.path, "gate", "--yes")
+        self.assertEqual(rc, 0, err)
         self.assertEqual((w.power_on, len(w.store), w.attached in w.store), (True, 1, True), err)
         self.assertNotIn("new-gate.iso", w.store)
         self.assertNotIn(renew.KEY, cli.fleet_state(self.f))

@@ -2408,26 +2408,12 @@ class RebuildDialog(Adw.Dialog):
         self.win.follow(do)
 
     def install(self, provider):
-        dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (self.host, provider),
-                              body=self.ram or "Everything on that server is erased. It is installed anew and set up.")
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("go", "Install")
-        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.set_close_response("cancel")
-
-        def resp(_d, r):
-            if r == "go":
-                self.close()
-                # (asked for by name: a plain next never installs a rented server installed before)
-                self.win.spawn(["next", self.win.doc.path, self.host, "--yes", "--install-again"],
-                               "Installing %s at %s…" % (self.host, provider))
-        dlg.connect("response", resp)
-        dlg.present(self)
+        self.win.install_at(self.host, provider, self)
 
     def setup(self):
         import ipaddress
         if self.address is None:
-            args = ["next", self.win.doc.path, self.host, "--yes"]
+            args = ["next", self.win.doc.path, self.host, "--yes", "--set-up"]
         else:
             at = self.address.get_text().strip()
             try:
@@ -4898,7 +4884,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, jobsummary, machtable, partstandby, providers as providersmod, wgeasy  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, install as installmod, jobsummary, machtable, partstandby, providers as providersmod, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
@@ -14933,29 +14919,43 @@ class Window(Adw.ApplicationWindow):
         self.spawn(["next", self.doc.path, host, "--yes", "--set-up"] + (["--at", address] if address else []),
                    "Setting up %s…" % host)
 
-    def install_at(self, host, provider):
-        """A server at a hoster kiwi-server can drive: installed there in one go (`kiwi-server next`), asked first."""
+    def install_at(self, host, provider=None, dialog=None):
+        """Both Install buttons ask about the saved network. The last status check can be minutes behind it."""
         if not self.ensure_saved():
             return
-        st = self.status.get(host) or {}
-        words = (providersmod.ram_boot(st.get("scratch_disk")) if st.get("target") == "coreos-ram" else
-                 "Everything on that server is erased. The Kiwi Server app makes its install media, installs the server from them and starts it.")
+        path = self.doc.path
+        try:
+            plan = installmod.saved(path, host)
+        except (OSError, KiwiError) as e:
+            self.toast(str(e), "bad")
+            return
+        provider = providersmod.installs(plan["provider"])
+        if not provider:
+            self.toast("The hosting provider changed. Check the machine’s settings.", "bad")
+            return
+        words = installmod.question(plan)
         dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (host, provider),
                               body=words + " If you are not logged in at %s yet, its login page opens in your browser first." % provider)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Install")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("cancel")
-        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
-            ["next", self.doc.path, host, "--yes", "--install-again"], "Installing %s at %s…" % (host, provider)))
-        dlg.present(self)
+
+        def resp(_d, r):
+            if r == "go":
+                if dialog:
+                    dialog.close()
+                self.spawn(["next", path, host, "--yes", "--install-again", "--confirmed=" + installmod.confirmed(plan)],
+                           "Installing %s at %s…" % (host, provider))
+        dlg.connect("response", resp)
+        dlg.present(dialog or self)
 
     def set_up_in_a_minute(self, args):
         """`next` gave a machine its disk's key, or installed it at its hoster, and it starts now: its
         set-up follows a minute later without anyone pressing a button (three times at most). Always
         with --set-up: the follow-up must never install anything (a server that is slow to start
         would be erased and installed again)."""
-        args = [a for a in args if a not in ("--set-up", "--install-again")] + ["--set-up"]
+        args = [a for a in args if a not in ("--set-up", "--install-again") and not a.startswith("--confirmed=")] + ["--set-up"]
         host = args[2]
         tries = getattr(self, "_setup_tries", {})
         tries[host] = tries.get(host, 0) + 1
@@ -15202,6 +15202,10 @@ class Window(Adw.ApplicationWindow):
         self.set_busy(False, "")
         if rc != 0 and args[:1] == ["apply"] and told(said, said, "host-key-changed", "host key is not the one on record"):
             self.other_host_key(args, said)
+        elif rc != 0 and args[:1] == ["next"] and "--install-again" in args and args[1] == self.doc.path \
+                and told(said, said, "install-changed"):
+            self.toast("The install changed. Check it again.", "warn")
+            self.install_at(args[2])
         elif rc == 0 and args[:1] == ["next"] and len(args) > 2 \
                 and told(said, said, "set-up-in-a-minute", "Run this again in a minute to set it up"):
             self.set_up_in_a_minute(args)

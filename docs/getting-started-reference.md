@@ -311,9 +311,22 @@ secrets, and one built for a different `disk:` than the server really has. It
 removes the ISO from netcup's store when it is done, and forgets the
 machine's old SSH host keys. It does not send an ISO that installed the
 server once (that ISO's guard would install nothing): build it again first.
-From the upload until the server starts, a second install of that server on
-the same computer stops and says which process is installing it. A different
-controller sees the record of the install when the network data syncs.
+The question names the server, the system, the disks and the install media.
+If any change, check the question again. This also applies to a job waiting
+its turn. If the media no longer match, `next` offers to make new ones.
+
+The network records the start before the upload. If the command stops, check
+the server and the named ISO at netcup. Let the installer finish. If it is
+still attached, remove it before starting the server from its disk. Once the
+machine answers, run `kiwi-server next fleet.yaml crumble --set-up`. To erase
+it and install again, use `kiwi-server next fleet.yaml crumble --install-again`.
+
+The control node and its host share a lock in the network folder. A second
+install of the same server says which process holds the lock. The lock ends
+with that process, even if it is killed. Leave the file there. Separate
+folders also share a lock within one Linux network namespace. A controller
+on another computer sees the record when the network data syncs. Run the
+install from one controller and sync before switching to another.
 
 Server snapshots are netcup's images of the server's disk, kept with the
 server (not a backup: they go when the server goes). One is taken while the

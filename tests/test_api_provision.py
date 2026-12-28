@@ -435,12 +435,41 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(self.audit(1)[0]["user"], "phone")
         # its next step is the page's: installed there by a job, after the question that it erases the server
         install = next(a for a in made["next"]["actions"] if a.get("job"))
+        self.assertTrue(install["job"].pop("confirmed"))
         self.assertEqual(install["job"], {"action": "setup", "hosts": ["trifle"], "again": True})     # (Install at …: by name)
         self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", install["confirm"])
         got = self.call("GET", "/api/machines/add")[1]
         self.assertEqual(got["providers"], [{"provider": "netcup", "name": "netcup", "login_kept": True}])
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "netcup", "address": "203.0.113.8"})
         self.assertEqual((st, list(out["wrong"])), (400, ["way"]), out)        # a master now: only a standby master
+
+    def test_a_changed_server_needs_a_new_yes_on_the_page_and_in_the_api(self):
+        import yaml
+        self.network()
+        data = yaml_load(self.c.fleet_path)
+        name = next(n for n, h in data["hosts"].items() if h.get("role") == "master")
+        data["hosts"][name]["vps"] = {"provider": "netcup", "server": 7}
+        util.write_text(self.c.fleet_path, yaml.safe_dump(data))
+        self.c.fleet_info(fresh=True)
+        page = self.page("/")[1]
+        form = next(f for f in page.split("<form ") if ">Install at netcup</button>" in f)
+        fields = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', form.split("</form>")[0]))
+        step = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]
+        install = next(a for a in step["actions"] if a["label"] == "Install at netcup")
+        data["hosts"][name]["vps"]["server"] = 8
+        util.write_text(self.c.fleet_path, yaml.safe_dump(data))
+        with mock.patch.object(self.c, "media_join_group", return_value=None) as made:
+            self.assertNotIn("/jobs/", self.page("/run", fields)[1])
+            self.assertEqual(self.call("POST", "/api/jobs", install["job"])[0], 400)
+            self.assertEqual(self.call("POST", "/api/jobs", {"action": "setup", "hosts": [name], "again": True})[0], 400)
+            made.assert_not_called()
+        self.assertIn("7", install["confirm"])
+        self.assertEqual(fields["confirmed"], install["job"]["confirmed"])
+        self.c.fleet_info(fresh=True)
+        step = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]
+        new = next(a for a in step["actions"] if a["label"] == "Install at netcup")
+        self.assertIn("8", new["confirm"])
+        self.assertEqual(self.call("POST", "/api/jobs", new["job"])[0], 200)
 
     def test_a_boards_build_settings(self):
         self.network(NO_MASTER)
@@ -686,8 +715,12 @@ class TestProvisionApi(StoreBase):
         folder = os.path.join(self.c.media_dir(), master)
         os.makedirs(folder, exist_ok=True)
         data = os.urandom((2 << 20) + 5)
-        with open(os.path.join(folder, master + ".iso"), "wb") as fh:
-            fh.write(data)
+        from kiwiserver import config, install
+        iso = os.path.join(folder, master + ".iso")
+        util.write_bytes(iso, data, 0o600)
+        util.write_text(iso + ".id", "fresh")
+        util.write_text(iso + ".bare", "bare")
+        install.made(config.Fleet.load(self.c.fleet_path).hosts[master], iso)
         api = controlsync.Api(self.url)
         api.token = "tok"
         here = os.path.join(self.tmp, "here")
@@ -697,6 +730,9 @@ class TestProvisionApi(StoreBase):
         self.assertEqual((path, size), (os.path.join(here, master, master + ".iso"), len(data)))
         with open(path, "rb") as fh:
             self.assertEqual(hashlib.sha256(fh.read()).digest(), hashlib.sha256(data).digest())
+        self.assertEqual(install.media_id(path), "fresh")
+        self.assertEqual(install.built(path), install.built(iso))
+        self.assertTrue(os.path.isfile(path + ".bare"))
         self.assertIn("build", [j["action"] for j in self.c.jobs()])
         self.assertIn("install media fetched", str(self.c.audit_tail(5)))
 

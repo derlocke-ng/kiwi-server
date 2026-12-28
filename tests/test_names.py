@@ -586,6 +586,9 @@ class TestNames(unittest.TestCase):
                     for name, text in ((iso, "iso"), (iso + ".id", media + "\n")):
                         with open(name, "w") as f:
                             f.write(text)
+                    from kiwiserver import install
+                    util.write_text(iso + ".bare", "bare")
+                    install.made(config.Fleet.load(self.path).hosts["gate"], iso)
                 for argv in (("gate", "--yes"), ("gate",), ("--yes",)):
                     rc, said, names, calls = ran(*argv)
                     self.assertEqual((rc, names, calls), (1, ("not-answering-yet",), []), (argv, said))     # nothing built or installed
@@ -663,7 +666,7 @@ class TestNames(unittest.TestCase):
 
     def test_install_in_ram_asks_about_the_right_disk(self):
         for scratch in ("", "/dev/vda"):
-            self.rented("{provider: netcup}\n    target: coreos-ram\n    ram: {scratch_disk: '%s'}" % scratch, {})
+            self.rented("{provider: netcup, server: 7}\n    target: coreos-ram\n    ram: {scratch_disk: '%s'}" % scratch, {})
             util.write_text(os.path.join(self.tmp, "output", "gate", "gate.iso"), "iso")
             util.write_text(os.path.join(self.tmp, "secrets", "netcup.token"), "{}")
             with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="n") as ask:
@@ -677,6 +680,14 @@ class TestNames(unittest.TestCase):
             self.assertEqual("erased" in question.lower(), bool(scratch))
             listed = json.loads(self.run_cli("list", self.path, "--porcelain")[1])["hosts"]
             self.assertEqual(next(h for h in listed if h["name"] == "gate").get("scratch_disk", ""), scratch)
+
+    def test_install_changed(self):
+        ran = self.rented("{provider: netcup, server: 7}", {})
+        rc, said, calls = ran("gate", "--install-again", "--yes", "--confirmed=old")
+        self.assertEqual((rc, calls), (1, []), said)
+        self.assertIn("server 7", said)
+        self.assertEqual(self.run_cli("next", self.path, "gate", "--install-again", "--yes", "--confirmed=old")[2].names,
+                         ("install-changed",))
 
     def test_installed_by_another_command_meanwhile(self):
         """Two `next` at once on a new server: the second one found the install the first had recorded, and made its media again
@@ -698,7 +709,7 @@ class TestNames(unittest.TestCase):
                     def other(argv):
                         calls.append(" ".join(argv[:2] if argv[0] == "vps" else argv[:1]))
                         if calls[-1] == during:
-                            cli.change_state(config.Fleet.load(self.path), lambda st: st.setdefault(kept, {}).__setitem__("gate", "m1"))
+                            cli.change_state(config.Fleet.load(self.path), lambda st: st.setdefault(kept, {}).__setitem__("gate", 1 if kept == "applied" else "m1"))
                         return 0
                     with mock.patch.object(cli, "main", other), mock.patch.object(remote, "_answers", return_value=False), \
                             mock.patch.object(remote, "speaks_ssh", return_value=False):
@@ -807,7 +818,6 @@ class TestNames(unittest.TestCase):
         API's job carry "again", the control node's setup job passes --install-again, Kiwi Server's two Install
         buttons pass it, its follow-up a minute later never does, and Rebuild's commands name it."""
         from kiwiserver import recovery
-        from test_kiwiserver import web_module
         c = controlmod.Control(self.path, run_dir=os.path.join(self.tmp, "run"))
         self.assertEqual(c.argv("setup", ["gate"], again=True)[-5:], ["next", self.path, "gate", "--yes", "--install-again"])
         self.assertNotIn("--install-again", c.argv("setup", ["gate"]))
@@ -818,15 +828,7 @@ class TestNames(unittest.TestCase):
         for more in ({"at": "192.0.2.7", "again": True}, {"only": True, "again": True}, {"again": "false"}, {"again": 1}):
             with self.assertRaises(util.KiwiError):         # (it was dropped beside an address: a set-up ran instead)
                 c.argv("setup", ["gate"], **more)
-        with self.subTest("control page"):
-            self.assertIn('<input type="hidden" name="again" value="1">\n<button class="primary">Install at {{ m.installs_at }}</button>',
-                          "".join(web_module().TEMPLATES.values()))
-        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as f:
-            self.assertIn('"Install at %s" % p, "job": job("setup", again=True)', f.read())
-        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as f:
-            app = f.read()
-        self.assertEqual(app.count('"--yes", "--install-again"]'), 2)
-        self.assertIn('a not in ("--set-up", "--install-again")', app.split("def set_up_in_a_minute", 1)[1].split("\n    def ", 1)[0])
+        # The actual forms, GTK buttons and follow-up are exercised in test_api_steps and test_vps_install.
         h = config.Fleet.load(self.path).hosts["gate"]
         h.cfg["vps"] = {"provider": "netcup"}
         self.assertEqual(recovery.rebuild_commands(h, "~/kiwi/fleet.yaml"), "kiwi-server next ~/kiwi/fleet.yaml gate --yes --install-again")

@@ -32,7 +32,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
-from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
+from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
@@ -522,8 +522,8 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 {% elif m.phase == "build" and m.installs_at %}<p>It is a rented server at {{ m.installs_at }}: the control node makes its install media
 and installs it there by itself. <strong>{{ m.ram_boot or "Everything on that server is erased." }}</strong>
 <span class="muted">The first time, the job shows a page of {{ m.installs_at }} to log in at.</span></p>
-<form method="post" action="/run" onsubmit="return confirm({{ install_ask(m.name, m.installs_at, m.ram_boot) | tojson | forceescape }})">{{ tok }}
-<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
+{% set ask, confirmed = install_ask(m.name) %}<form method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
+<input type="hidden" name="confirmed" value="{{ confirmed }}"><input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button class="primary">Install at {{ m.installs_at }}</button></form>
 {% elif m.phase == "build" and m.target == "armbian" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
@@ -567,8 +567,8 @@ router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }
 <button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set up</button></form>
 {% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ board_words.build if m.target == "armbian" else "Make install media" }}</button></form>{% endif %}
 {#- a rented server whose installation failed, or is wanted again: Retry and Set up never install it -#}
-{% if m.installs_at and m.target != "armbian" %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ install_ask(m.name, m.installs_at, m.ram_boot) | tojson | forceescape }})">{{ tok }}
-<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
+{% if m.installs_at and m.target != "armbian" %}{% set ask, confirmed = install_ask(m.name) %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
+<input type="hidden" name="confirmed" value="{{ confirmed }}"><input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button>Install at {{ m.installs_at }}</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
 
@@ -6843,7 +6843,7 @@ def make_app(control: Control):
 
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: list[str] = Form([]), csrf: str = Form(""), at: str = Form(""),
-            module: str = Form(""), only: str = Form(""), again: str = Form("")):
+            module: str = Form(""), only: str = Form(""), again: str = Form(""), confirmed: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -6868,7 +6868,7 @@ def make_app(control: Control):
                 got = control.export_person(at, module.split(",") if module else (), u)
                 return accounts_page(request, shown={"title": "Zip password for %s" % at, "value": got["password"], "job": got["job"],
                                                      "text": "Shown once. Give it apart from the file.", "note": "7-Zip opens the file."})
-            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only), again=again)
+            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only), again=again, confirmed=confirmed)
         except KiwiError as e:
             if action == "backup":              # said where the button is
                 return went(request, "/backups", error="No backup was made: %s" % e)
@@ -7194,7 +7194,7 @@ def make_app(control: Control):
                     raise KiwiError("which desktop?")
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = await run_in_threadpool(control.start, action, hosts, user=who, at=at, module=module,
-                                          only=only, again=again)
+                                          only=only, again=again, confirmed=body.get("confirmed") or "")
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"job": jid}
@@ -7705,9 +7705,16 @@ def make_app(control: Control):
         return "/machines/add?" + urllib.parse.urlencode({"kind": "home", "way": "debian", "address": str(m["address"]).split("/")[0],
                                                           "name": m["name"]})
 
+    def install_ask(name):
+        try:
+            plan = installmod.saved(control.fleet_path, name, control.media_dir())
+            return installmod.question(plan, loud=True), installmod.confirmed(plan)
+        except (OSError, KiwiError) as e:
+            return "Cannot check the install of %s. %s" % (name, e), ""
+
     env.globals.update(board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
                        board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
-    env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=providersmod.install_ask, without_media=without_media, moving_words=moving_words,
+    env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=install_ask, without_media=without_media, moving_words=moving_words,
                        media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
@@ -7725,8 +7732,10 @@ def make_app(control: Control):
         settings = {"label": "Open settings", "href": "/hosts/%s/settings" % name}
         setup = {"label": "Set up", "job": job("setup", only=True)}
         # (Install at …: the one job that installs a rented server again; Set up and a job's Retry never do)
-        install = [{"label": "Install at %s" % p, "job": job("setup", again=True),
-                    "confirm": providersmod.install_ask(name, p, m["ram_boot"])}] if p else []
+        install = []
+        if p and ph in ("build", "install"):
+            ask, confirmed = install_ask(name)
+            install = [{"label": "Install at %s" % p, "job": job("setup", again=True, confirmed=confirmed), "confirm": ask}]
         if m["address"] == "dhcp" and m["role"] != "master" and not m.get("over_vpn"):       # the card's field "IP address" (its DHCP lease)
             setup.update(needs=["at"], ask={"at": {"label": "IP address", "help": "The router's page lists it under the "
                                                    "name %s." % name}})

@@ -4,6 +4,7 @@ and its jobs live in memory (the owner, 20 Nov 2026: "the control node lost job 
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import controlsync as cs  # noqa: E402
@@ -48,6 +49,17 @@ class TestControlRun(unittest.TestCase):
                                         (200, {"text": "", "offset": 4, "state": "ok"})])
         self.assertTrue(ok)
         self.assertEqual((text, page.jobs), ("one\n", 1))
+
+    def test_setup_on_the_control_node_keeps_its_question(self):
+        # A plain setup can be the first install. It must not turn into Install again.
+        install = {"confirm": "Install papaya on server 7?", "job": {"action": "setup", "again": True, "confirmed": "same"}}
+        page = Page([(200, {"steps": [{"actions": [install]}]}), (200, {"text": "", "offset": 0, "state": "ok"})])
+        cs.api_for = lambda *a: (page, "key")
+        with mock.patch.object(page, "call", wraps=page.call) as sent, mock.patch("sys.stdin.isatty", return_value=True), \
+                mock.patch("builtins.input", return_value="yes") as answer:
+            self.assertTrue(cs.run_api("/nowhere", "fleet.yaml", "setup", ["papaya"]))
+        self.assertIn(install["confirm"], answer.call_args.args[0])
+        sent.assert_any_call("POST", "/api/jobs", {"action": "setup", "hosts": ["papaya"], "confirmed": "same"})
 
     def test_the_page_is_away_for_a_moment_and_the_job_is_still_there(self):
         ok, text, page = self.run_with([(200, {"text": "one\n", "offset": 4, "state": "running"}), (502, {}),

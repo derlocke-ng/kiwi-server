@@ -81,6 +81,43 @@ class TestSteps(Base):
 
 
 class TestChange(Base):
+    def test_a_broken_install_map_does_not_hide_backup_notes(self):
+        with open(fs.path(self.dir), "w") as f:
+            f.write('{"installed_media":false,"backup_clients":{"lime":["gate"]}}')
+        self.assertEqual(fs.read(self.dir)["backup_clients"], {"lime": ["gate"]})
+
+    def test_a_sync_cannot_finish_a_different_install(self):
+        def started(key, pending):
+            return {"server_installs": {"netcup:7": dict(name="gate", key=key, target="ucore", media=key, pending=pending)}}
+        # A delayed finish must never give its "finished" to an unrelated image on the keeper.
+        finish = fs.diff(started("one", True), started("one", False))
+        with mock.patch.object(fs.time, "time", return_value=50):
+            fs.change(self.dir, lambda s: s.update(started("one", True)))
+        with mock.patch.object(fs.time, "time", return_value=200):
+            fs.change(self.dir, lambda s: s.update(started("two", True)))
+        got = fs.receive(self.dir, fs._timed(finish, 100))["server_installs"]["netcup:7"]
+        self.assertEqual((got["key"], got["pending"]), ("two", True))
+
+    def test_no_writer_replaces_unreadable_install_records(self):
+        for bad in ('{"installed_media":', '{"applied":[]}', '{"installed_media":false}', '{"server_installs":{"netcup:7":0}}'):
+            for write in (lambda: fs.change(self.dir, lambda s: s.update(other=1)),
+                          lambda: fs.receive(self.dir, [["set", ["other"], 1]]), lambda: fs.take(self.dir, {})):
+                with self.subTest(bad=bad):
+                    with open(fs.path(self.dir), "w") as f:
+                        f.write(bad)
+                    with self.assertRaises(KiwiError):
+                        write()
+                    with open(fs.path(self.dir)) as f:
+                        self.assertEqual(f.read(), bad)
+
+    def test_sync_cannot_put_a_broken_map_in_place(self):
+        before = {"installed_media": {"gate": "one"}}
+        fs._write(self.dir, before)
+        for write in (lambda: fs.receive(self.dir, [["set", ["installed_media"], []]]), lambda: fs.take(self.dir, {"applied": 3})):
+            with self.assertRaises(KiwiError):
+                write()
+            self.assertEqual(fs.read(self.dir), before)
+
     def test_without_a_control_node_nothing_waits(self):
         fs.change(self.dir, lambda s: s.setdefault("applied", {}).__setitem__("lime", 1))
         self.assertEqual(fs.read(self.dir), {"applied": {"lime": 1}})

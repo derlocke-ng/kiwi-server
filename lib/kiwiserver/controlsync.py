@@ -1892,7 +1892,7 @@ def erase_question(fleet_dir, name):
     return out
 
 
-def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at="", bare=False):
+def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at="", bare=False, yes=False):
     """An action as a job on the control node, as the page's buttons start one: this copy goes there
     first (the node applies what it has), then the job's log comes here as it is written, and what
     the job changed comes back. True when the job ended well.
@@ -1908,6 +1908,24 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         job["module"] = module          # the part (move, switch), the container (service), the ring
     if at:
         job["at"] = at
+    elif action == "setup" and len(hosts) == 1:
+        # A plain next may be the first install. Ask about the media on the control node after the push.
+        # Take only the answer from Install at …, never its request to install again.
+        status, info = api.call("GET", "/api/steps?machine=" + urllib.parse.quote(hosts[0]))
+        if status != 200:
+            raise KiwiError(info.get("error") or "Cannot check the next step on the control node.")
+        for step in info.get("steps") or []:
+            for choice in step.get("actions") or []:
+                answer = (choice.get("job") or {}).get("confirmed")
+                if answer:
+                    question = choice["confirm"]
+                    if yes:
+                        util.say(question)
+                    elif not sys.stdin.isatty():
+                        raise KiwiError(question + " Run this in a terminal or with --yes.")
+                    elif input(question + " [y/N] ").strip().lower() not in ("yes", "y"):
+                        return False
+                    job["confirmed"] = answer
     status, out = api.call("POST", "/api/jobs", job)
     if status in (404, 405):
         raise KiwiError("the control node is too old to run a job for a controller: %s" % _update_it())
@@ -1956,6 +1974,32 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
     sha = info.get("build_sha256")
     if image and (not sha or info.get("sha256") != sha):
         raise KiwiError("The image does not match its build's SHA-256. Build it again")
+    if not image:
+        # The info and download are separate requests. An intervening build must not give an ISO
+        # somebody else's id, disk settings or permission to upload the role's secrets.
+        with util.dir_lock(folder, ".build-" + host):
+            tmp = util.tmp_name(dest)
+            try:
+                size = api.fetch(path, tmp, progress)
+                if util.sha256_file(tmp) != info.get("sha256"):
+                    raise KiwiError("The install media changed during the download. Fetch them again.")
+                rec, mid = info.get("install") or {}, info.get("media_id")
+                if rec and (rec.get("sha256") != info["sha256"] or rec.get("id") != mid or rec.get("name") != host):
+                    raise KiwiError("These install media do not match their build. Make them again.")
+                for end in (".id", ".install", ".bare"):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(dest + end)
+                util.settle(tmp, dest)
+                if mid:
+                    util.write_text(dest + ".id", mid + "\n")
+                if rec:
+                    util.write_text(dest + ".install", json.dumps(rec) + "\n", 0o600)
+                    if rec.get("bare") is True:
+                        util.write_text(dest + ".bare", "this ISO carries no role and none of its secrets\n")
+                return dest, size
+            finally:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(tmp)
     size = api.fetch(path, dest, progress)
     if image:
         if util.sha256_file(dest) != sha:

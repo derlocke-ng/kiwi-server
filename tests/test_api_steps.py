@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import providers  # noqa: E402
+from kiwiserver import config, install, providers  # noqa: E402
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
 
 MB = 1048576
@@ -94,6 +94,8 @@ def page_actions(name, card):
         a = {"label": label, "job": dict({"action": hidden.pop("action"), "hosts": [hidden.pop("host")]},
                                          **dict({"only": True} if hidden.pop("only", "") else {}, **({"at": hidden.pop("at")} if "at" in hidden else {}),
                                                 **({"again": True} if hidden.pop("again", "") else {})))}
+        if "confirmed" in hidden:
+            a["job"]["confirmed"] = hidden.pop("confirmed")
         assert not hidden, hidden
         asked = re.search(r"confirm\((?:'([^']*)'|(&#34;.*?&#34;))\)", tag)
         if asked:
@@ -119,7 +121,12 @@ class TestSteps(WebBase):
 
     def network(self, info):
         media = (lambda name: ("/ram/media/%s/%s.iso" % (name, name), SIZES[name]) if name in SIZES else None)
-        return [mock.patch.object(self.c, "fleet_info", lambda *a, **kw: info), mock.patch.object(self.c, "media", media),
+        def saved(path, name, folder):
+            row = next(h for h in info["hosts"] if h["name"] == name)
+            host = {"target": row.get("target", "ucore"), "disk": "/dev/sda", "ram": {"scratch_disk": row.get("scratch_disk", "")},
+                    "vps": {"server": 7, "provider": row.get("provider")}}
+            return install.plan(config.Fleet(path, {"hosts": {name: host}}).hosts[name], folder)
+        return [mock.patch.object(install, "saved", saved), mock.patch.object(self.c, "fleet_info", lambda *a, **kw: info), mock.patch.object(self.c, "media", media),
                 mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None)]
 
     def steps(self, info, path="/api/steps"):
@@ -241,8 +248,10 @@ class TestSteps(WebBase):
         # a rented server: installed there, after the question the page asks
         self.assertEqual(steps["vps"]["provider"], "netcup")
         # (installed again too, when it was before: Install at … asks for it by name, a plain set-up never does)
-        self.assertEqual(steps["vps"]["actions"], [{"label": "Install at netcup", "job": {"action": "setup", "hosts": ["vps"], "again": True},
-                                                    "confirm": "Install vps at netcup now? EVERYTHING ON THAT SERVER IS ERASED."}])
+        self.assertTrue(steps["vps"]["actions"][0]["job"].get("confirmed"))
+        self.assertEqual(steps["vps"]["actions"], [{"label": "Install at netcup", "job": {"action": "setup", "hosts": ["vps"], "again": True,
+                                                                                        "confirmed": steps["vps"]["actions"][0]["job"]["confirmed"]},
+                                                    "confirm": "Install vps on netcup server 7 with new install media (ucore)? Disk /dev/sda. EVERYTHING ON THAT SERVER IS ERASED."}])
         self.assertEqual(steps["plain"]["actions"], [{"label": "Make install media", "job": {"action": "build", "hosts": ["plain"]}}])
         self.assertNotIn("provider", steps["plain"])
         # one whose adoption did not work (a wrong password): once more, and never install media, which erase it
@@ -330,7 +339,7 @@ class TestSteps(WebBase):
         csrf = re.search(r'name="csrf" value="([^"]+)"', home).group(1)
 
         def start(action, hosts=(), **kw):
-            started.append((action, list(hosts), kw.get("at") or "", bool(kw.get("only")), kw.get("module") or "", kw.get("again") or False))
+            started.append((action, list(hosts), kw.get("at") or "", bool(kw.get("only")), kw.get("module") or "", kw.get("again") or False, kw.get("confirmed") or ""))
             return "j1"
         tried = 0
         for info, got, body in ((LATER, steps, home), (FIRST, first, home_first)):
@@ -366,8 +375,9 @@ class TestSteps(WebBase):
         steps, _order, home = self.steps({"hosts": hosts})
         for name in ("sorbet", "kumquat"):                      # with media here (SIZES), and without
             last = steps[name]["actions"][-1]
+            self.assertTrue(last["job"].pop("confirmed"))
             self.assertEqual(last, {"label": "Install at netcup", "job": {"action": "setup", "hosts": [name], "again": True},
-                                    "confirm": "Install %s at netcup now? EVERYTHING ON THAT SERVER IS ERASED." % name})
+                                    "confirm": "Install %s on netcup server 7 with new install media (ucore)? Disk /dev/sda. EVERYTHING ON THAT SERVER IS ERASED." % name})
             self.assertIn({"action": "setup", "hosts": [name], "only": True}, [a.get("job") for a in steps[name]["actions"]])
             form = next(f for f in cards(home)[name].split("<form ") if ">Install at netcup</button>" in f)
             self.assertIn('name="again" value="1"', form)
@@ -409,7 +419,7 @@ class TestSteps(WebBase):
         for phase in ("build", "install"):
             steps, _order, home = self.steps({"hosts": [row("kumquat", phase=phase, provider="o'net")]})
             shown = page_actions("kumquat", cards(home)["kumquat"])["Install at o&#39;net"]
-            self.assertEqual(shown["confirm"], "Install kumquat at o'net now? EVERYTHING ON THAT SERVER IS ERASED.")
+            self.assertEqual(shown["confirm"], "Install kumquat on o'net server 7 with new install media (ucore)? Disk /dev/sda. EVERYTHING ON THAT SERVER IS ERASED.")
             self.assertEqual(steps["kumquat"]["actions"][-1]["confirm"], shown["confirm"])
             asked = html.unescape(re.search(r'onsubmit="(return confirm\([^"]*Install kumquat[^"]*)"', cards(home)["kumquat"]).group(1))
             self.assertEqual(json.loads(asked[len("return confirm("):-1]), shown["confirm"])      # (what the browser runs)

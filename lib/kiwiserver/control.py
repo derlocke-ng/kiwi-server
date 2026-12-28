@@ -581,7 +581,7 @@ class Control:
         self._unwritten = {}                  # a job's id -> its state, when its file could not be written (RAM full)
         self._queue = []                      # the jobs that wait for their turn, in their order (docs/design/jobs.md)
         self._going = {}                      # a job past the queue, until its end: its id -> its machines, or EVERY
-        self._installs = {}                   # machine -> the last job that can install it
+        self._installs = {}                   # job id -> each job that can install a server
         self._turns = threading.Condition()   # for both: the queue moves when a job ends, is stopped or is asked for
         self.look_lock = threading.Lock()     # one look at a time; it does not wait for a job (refresh_status)
         self._busy = None                     # the machines the running job works on; EVERY: all of them
@@ -5435,7 +5435,7 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None, step=False, until=0, again=False):
+              self_first=True, job=None, step=False, until=0, again=False, confirmed=None):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
@@ -5467,7 +5467,6 @@ class Control:
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
-        join_wait = self.media_join_group(action, hosts, user, only, again)
         jid = job or self.job_id()
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
@@ -5480,14 +5479,24 @@ class Control:
                                                   ("again", again)) if v}}      # (`again`: for Retry's question, never run by it)
         if step:
             meta["step"] = True
-        if join_wait:
-            meta["join_wait"] = join_wait
         if any(n == user for n, _k in self.controllers()):
             meta["controller"] = True           # (gone from the list when the job's turn comes: _may_no_more)
         if until:
             meta["until"] = int(until)
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
             meta["module"] = module.strip()
+        plan = None
+        if action == "setup" and not only and not at.strip():
+            from . import config, install, providers
+            h = config.Fleet.load(self.fleet_path).hosts.get(hosts[0])
+            if h and providers.installs(h.provider()):
+                plan = install.plan(h, self.media_dir())
+                # A plain next can install too. Only an internal caller may start with the facts as they are now.
+                if confirmed is not None:
+                    install.check(plan, confirmed)
+                argv.append("--confirmed=" + install.confirmed(plan))
+            elif confirmed:
+                raise KiwiError("The server changed. Check the install again.")
         if action == "self-unlock-on":
             with self._self_lock:
                 for h in hosts:
@@ -5496,16 +5505,40 @@ class Control:
                 self._write(meta)
                 self._self_on.update({h: jid for h in hosts})
         elif action == "setup" and not only and not at.strip():
-            # A second click must not wait in the queue until the first command has let go of the server lock.
-            # A plain next from the API can be the first install too. Only --install-again could erase it twice.
+            # A plain next can install too. A second click must not wait for the first install to let go of
+            # the server. Keep each job until its own end: stopping a waiter must not hide a running job.
             with self._turns:
-                first = self._installs.get(hosts[0])
-                if again and first and first["state"] in ("waiting", "running"):
-                    raise KiwiError("The install of %s is already in job %s." % (hosts[0], first["id"]))
+                for first in self._installs.values():
+                    if again and first["hosts"] == meta["hosts"] and first["state"] in ("waiting", "running"):
+                        raise KiwiError("The install of %s is already in job %s." % (hosts[0], first["id"]))
+                self._installs[jid] = meta
+        try:
+            join_wait = self.media_join_group(action, hosts, user, only, again, plan)
+            if join_wait:
+                meta["join_wait"] = join_wait
+            if action != "self-unlock-on":
                 self._write(meta)
-                self._installs[hosts[0]] = meta
-        else:
+            t = self._start_job(meta, argv, secret, at, module)
+        except BaseException:
+            self._release_job(meta)
+            raise
+        if wait:
+            t.join()
+        return jid
+
+    def _release_job(self, meta):
+        # Even a failed audit write or a worker that never reached its turn must leave no place in the queue.
+        with self._turns:
+            self._installs.pop(meta["id"], None)
+            self._queue[:] = [q for q in self._queue if q["id"] != meta["id"]]
+            self._held_ids().discard(meta["id"])
+            self._turns.notify_all()
+        if meta["state"] in ("waiting", "running"):
+            meta.update(state="failed", ended=self.clock(), rc=1)
             self._write(meta)
+
+    def _start_job(self, meta, argv, secret, at, module):
+        action, hosts, user, jid = meta["action"], meta["hosts"], meta["user"], meta["id"]
         if action in CHANGES:
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
             if action == "ai-load":         # which model (a name, no secret)
@@ -5543,20 +5576,16 @@ class Control:
                 self._keep(meta)
         if action == "card":
             secret = self._card_disks()
-        t = threading.Thread(target=self._run, args=(meta, argv, secret), daemon=True)
-        me = self._enqueue(meta, t)             # (before its thread runs: its place is the one it was asked at)
-        try:
-            t.start()
-        except RuntimeError:                    # (no thread to be had: it holds nobody up)
-            with self._turns:
-                if me in self._queue:
-                    self._queue.remove(me)
-                if hosts and self._installs.get(hosts[0]) is meta:
-                    self._installs.pop(hosts[0], None)
-            raise
-        if wait:
-            t.join()
-        return jid
+
+        def worker():
+            try:
+                self._run(meta, argv, secret)
+            finally:
+                self._release_job(meta)
+        t = threading.Thread(target=worker, daemon=True)
+        self._enqueue(meta, t)             # (before its thread runs: its place is the one it was asked at)
+        t.start()
+        return t
 
     # ---- the queue (docs/design/jobs.md): which waiting job is next -------------------------------------------------
     OWN = ("control", "riseup", "certificate", "runbook")       # who the control node's own jobs are asked by: after a person's
@@ -7846,6 +7875,11 @@ class Control:
             return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
         state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest,
                  "outdated": self.media_outdated(name)}
+        if sha and kind == "iso":
+            from . import install
+            rec = install.built(os.path.join(self.media_dir(), name, file))
+            if rec and rec["sha256"] == digest:
+                state.update(media_id=rec["id"], install=rec)
         if sha and file.endswith((".img", ".img.xz")):
             from . import card
             with contextlib.suppress(KiwiError):       # Download stays available. A writer needs the build's sum as well.
@@ -12717,7 +12751,7 @@ class Control:
 
     JOIN_WAIT = 900         # seconds media with a one-time VPN key wait for the masters to take its group's rules, at most
 
-    def media_join_group(self, action, hosts, user="admin", only=False, again=False):
+    def media_join_group(self, action, hosts, user="admin", only=False, again=False, plan=None):
         """Install media that carry a one-time VPN key (install.over_vpn): the group the key goes into (join.its_group: one that
         reaches nothing, else access.JOIN_GROUP, made here where the network has neither, as for the first phone code) has to be
         on every master first. In no group the key reaches everything; with the group's rules not taken yet
@@ -12735,15 +12769,20 @@ class Control:
         rows = {h["name"]: h for h in info.get("hosts") or []}
         for name in hosts:
             h = rows.get(name) or {}
-            if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build" and not again):
-                continue            # (Set up makes its media only while it has none: `next`; installed again, it does where it has none unused)
-            if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
-                continue            # made already: its media carry that one
-            if action == "setup" and again and h.get("phase") != "build":
-                from . import cli
-                iso = os.path.join(self.media_dir(), name, name + ".iso")
-                if thin.find(iso) and not cli.media_used(self.fleet_dir, name, iso):
-                    continue        # next uses these media as they are: no new one-time VPN key
+            if plan is not None:
+                # The command checks this same choice when its turn comes. If the media or the join key
+                # went away, the next question takes the build path, with the group's rules first.
+                if not plan["build"] or not plan["join"]:
+                    continue
+            else:
+                if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build" and not again):
+                    continue
+                if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
+                    continue
+                if action == "setup" and again:
+                    from . import install
+                    if not install.saved(self.fleet_path, name, self.media_dir(), resolve=False)["build"]:
+                        continue
             group = self._join_group_of(info)
             if group == accessmod.JOIN_GROUP:
                 self.join_group(user, media=name)

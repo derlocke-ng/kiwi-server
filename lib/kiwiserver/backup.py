@@ -1442,7 +1442,7 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
     if state is None:
         script += "true"
     elif getattr(host, "standby_of", None):     # a standby: the master's peers, whenever they changed
-        script += take + 'cmp -s "$n1" %s && { echo present; exit 0; }\n' % f + put + vpnserver.ENV_SH + vpnserver.RESTART_SH + "echo restored"
+        script += take + vpnserver.same_sh(_wireguard_file(host)) + " && { echo present; exit 0; }\n" + put + vpnserver.ENV_SH + vpnserver.RESTART_SH + "echo restored"
     else:                       # (a master back from plain WireGuard: its peers are the network's data, wg-easy's file there may be older)
         was_plain = shlex.quote(_wireguard_file(host)[:-len(".json")] + ".conf")
         script += ('grep -q "^# The VPN server of" %s 2>/dev/null || { [ -s %s ] && { echo present; exit 0; }; }\n' % (was_plain, f)

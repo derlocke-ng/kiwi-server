@@ -38,6 +38,7 @@ class OnTheMaster(unittest.TestCase):
         self.tool("podman", 'case "$1" in\n  ps) [ ! -e %(t)s/ps ] || cat %(t)s/ps; [ -e %(t)s/ps ] ;;\n'
                   '  exec) case "$*" in *"wg show wg0 public-key") cat %(t)s/key ;; *) exit 1 ;; esac ;;\n  *) exit 1 ;;\nesac\n')
         self.tool("docker", "exit 1\n")
+        self.tool("cmp", "exit 127\n")              # (not on every machine, nor in the control image)
         self.tool("systemctl", "[ ! -e %(t)s/no-unit ]\n")
 
     def tool(self, name, text):
@@ -192,6 +193,16 @@ class TestStartedAgain(OnTheMaster):
             ran = [x for x in self.log() if x.startswith(("docker", "podman"))]
             self.assertTrue(ran)
             self.assertFalse([x for x in ran if not x.startswith("docker exec -i lab-vpn-server ")], ran)
+
+
+    def test_a_plain_masters_peers_that_are_there_already_are_not_written_again(self):
+        push = self.writers()["a plain master's peers"][1]
+        self.before()
+        self.assertTrue(push())
+        had = [os.stat(os.path.join(self.there, n)).st_ino for n in ("wg0.conf", "wg0.json")]
+        self.assertFalse(push())
+        self.assertEqual([os.stat(os.path.join(self.there, n)).st_ino for n in ("wg0.conf", "wg0.json")], had)
+        self.assertEqual(len(self.files()), 2)
 
 
 class TestAnOrdinaryRestore(OnTheMaster):

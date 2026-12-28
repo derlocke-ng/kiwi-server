@@ -295,11 +295,10 @@ def push(host, tgt, runner=subprocess.run, loaded=None):
     text = util.read_bytes(conf_path(host.fleet, host.name))
     state = util.read_bytes(state_path(host.fleet, owner(host)))
     f, j = _conf_on(host), _conf_on(host)[:-len(".conf")] + ".json"
-    qf, qj = shlex.quote(f), shlex.quote(j)
     script = (vpnserver.take_sh((j, len(state)), (f, len(text)))
-              + 'cmp -s "$n1" %s || %s' % (qj, vpnserver.put_sh(j))
-              + 'if cmp -s "$n2" %s; then echo same; else\n%secho put; fi\n' % (qf, vpnserver.put_sh(f, 2))
-              + vpnserver.LET_GO_SH + LOADED_SH.replace("@CONF@", qf))
+              + "%s || %s" % (vpnserver.same_sh(j), vpnserver.put_sh(j))
+              + "if %s; then echo same; else\n%secho put; fi\n" % (vpnserver.same_sh(f, 2), vpnserver.put_sh(f, 2))
+              + vpnserver.LET_GO_SH + LOADED_SH.replace("@CONF@", shlex.quote(f)))
     out = remote.run(tgt, script, state + text, runner=runner)
     if loaded is not None:
         loaded[host.name] = b"loaded" in out

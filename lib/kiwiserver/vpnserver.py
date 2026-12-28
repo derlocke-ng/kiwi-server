@@ -40,8 +40,14 @@ def take_sh(*files):
     return "\n".join(out) + "\n"
 
 
+def same_sh(path, n=1):
+    """sh: whether the file there has what take_sh brought ($n1, or $n2) already (no cmp: not on every machine)."""
+    q = shlex.quote(path)
+    return '{ s=$(sha256sum < "$n%d") && [ -f %s ] && [ "$s" = "$(sha256sum < %s)" ]; }' % (n, q, q)
+
+
 def put_sh(path, n=1, as_it_was=False):
-    """sh: the file take_sh brought ($n1, or $n2) into its place. `as_it_was`: with the mode and owner the one there has."""
+    """sh: the file take_sh brought ($n1, or $n2) into its place. `as_it_was`: with the mode of the one there."""
     q = shlex.quote(path)
     mode = '{ chmod --reference=%s "$n%d" 2>/dev/null || chmod 600 "$n%d"; } && ' % (q, n, n) if as_it_was else ""
     return mode + 'mv "$n%d" %s || exit 1\n' % (n, q)

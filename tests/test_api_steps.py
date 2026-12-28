@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+from kiwiserver import providers  # noqa: E402
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
 
 MB = 1048576
@@ -91,11 +92,12 @@ def page_actions(name, card):
         hidden = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', inner))
         hidden.pop("csrf")
         a = {"label": label, "job": dict({"action": hidden.pop("action"), "hosts": [hidden.pop("host")]},
-                                         **dict({"only": True} if hidden.pop("only", "") else {}, **({"at": hidden.pop("at")} if "at" in hidden else {})))}
+                                         **dict({"only": True} if hidden.pop("only", "") else {}, **({"at": hidden.pop("at")} if "at" in hidden else {}),
+                                                **({"again": True} if hidden.pop("again", "") else {})))}
         assert not hidden, hidden
-        asked = re.search(r"confirm\('([^']*)'\)", tag)
+        asked = re.search(r"confirm\((?:'([^']*)'|(&#34;.*?&#34;))\)", tag)
         if asked:
-            a["confirm"] = html.unescape(asked.group(1))
+            a["confirm"] = json.loads(html.unescape(asked.group(2))) if asked.group(2) else html.unescape(asked.group(1))
         if 'name="at"' in inner and "at" not in a["job"]:        # (a field a person fills, not one the card knows)
             a["needs"] = ["at"]
         out[label] = a
@@ -235,10 +237,11 @@ class TestSteps(WebBase):
         self.assertEqual(steps["bad"]["actions"], [{"label": "Open settings", "href": "/hosts/bad/settings"}])
         self.assertEqual(steps["empty"]["actions"], [{"label": "Open settings", "href": "/hosts/empty/settings"}])
         self.assertEqual(steps["fig"]["actions"], [{"label": "Connect to VPN",
-                                                    "job": {"action": "setup", "hosts": ["fig"]}}])
+                                                    "job": {"action": "setup", "hosts": ["fig"], "only": True}}])
         # a rented server: installed there, after the question the page asks
         self.assertEqual(steps["vps"]["provider"], "netcup")
-        self.assertEqual(steps["vps"]["actions"], [{"label": "Install at netcup", "job": {"action": "setup", "hosts": ["vps"]},
+        # (installed again too, when it was before: Install at … asks for it by name, a plain set-up never does)
+        self.assertEqual(steps["vps"]["actions"], [{"label": "Install at netcup", "job": {"action": "setup", "hosts": ["vps"], "again": True},
                                                     "confirm": "Install vps at netcup now? EVERYTHING ON THAT SERVER IS ERASED."}])
         self.assertEqual(steps["plain"]["actions"], [{"label": "Make install media", "job": {"action": "build", "hosts": ["plain"]}}])
         self.assertNotIn("provider", steps["plain"])
@@ -327,7 +330,7 @@ class TestSteps(WebBase):
         csrf = re.search(r'name="csrf" value="([^"]+)"', home).group(1)
 
         def start(action, hosts=(), **kw):
-            started.append((action, list(hosts), kw.get("at") or "", bool(kw.get("only")), kw.get("module") or ""))
+            started.append((action, list(hosts), kw.get("at") or "", bool(kw.get("only")), kw.get("module") or "", kw.get("again") or False))
             return "j1"
         tried = 0
         for info, got, body in ((LATER, steps, home), (FIRST, first, home_first)):
@@ -354,6 +357,66 @@ class TestSteps(WebBase):
                     self.assertEqual(started[0], started[1], (name, a["label"]))
                     tried += 1
         self.assertEqual(tried, 10)           # fig, vps, plain, mango, lime, pear's two, nashi, ringo, and the master's in the first
+
+    def test_a_rented_server_whose_installation_failed_can_be_installed(self):
+        """Its media are made (or gone again) and its installation failed: Retry and Set up never install a server, so its card
+        has Install at … beside Set up, on the page and in the API."""
+        self.login()
+        hosts = [row("sorbet", "master", "install", provider="netcup"), row("kumquat", phase="install", provider="netcup")]
+        steps, _order, home = self.steps({"hosts": hosts})
+        for name in ("sorbet", "kumquat"):                      # with media here (SIZES), and without
+            last = steps[name]["actions"][-1]
+            self.assertEqual(last, {"label": "Install at netcup", "job": {"action": "setup", "hosts": [name], "again": True},
+                                    "confirm": "Install %s at netcup now? EVERYTHING ON THAT SERVER IS ERASED." % name})
+            self.assertIn({"action": "setup", "hosts": [name], "only": True}, [a.get("job") for a in steps[name]["actions"]])
+            form = next(f for f in cards(home)[name].split("<form ") if ">Install at netcup</button>" in f)
+            self.assertIn('name="again" value="1"', form)
+            self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", form)
+
+    def test_a_name_with_a_quote_stays_text_in_the_question(self):
+        """The question of Install at … was HTML escaped alone: a browser undoes that before it reads the JavaScript."""
+        self.login()
+        self.enterContext(mock.patch.dict(providers.PROVIDERS, {"o'net": providers.PROVIDERS["netcup"]}))
+        for phase in ("build", "install"):
+            steps, _order, home = self.steps({"hosts": [row("kumquat", phase=phase, provider="o'net")]})
+            shown = page_actions("kumquat", cards(home)["kumquat"])["Install at o&#39;net"]
+            self.assertEqual(shown["confirm"], "Install kumquat at o'net now? EVERYTHING ON THAT SERVER IS ERASED.")
+            self.assertEqual(steps["kumquat"]["actions"][-1]["confirm"], shown["confirm"])
+            asked = html.unescape(re.search(r'onsubmit="(return confirm\([^"]*Install kumquat[^"]*)"', cards(home)["kumquat"]).group(1))
+            self.assertEqual(json.loads(asked[len("return confirm("):-1]), shown["confirm"])      # (what the browser runs)
+
+    def test_a_server_at_a_provider_kiwi_cannot_install_at(self):
+        """vps.provider: hetzner. Its one button was Install at hetzner, which made its media; asked for by name now, it was
+        refused and nothing made them. It has the steps of media started by hand, again after it was set up too."""
+        self.login()
+        media = {"label": "Make install media", "job": {"action": "build", "hosts": ["quince"]}}
+        for phase in ("build", "install", "applied"):
+            info = {"hosts": [row("quince", "master", phase, provider="hetzner")]}
+            steps, _order, home = self.steps(info, "/api/steps?machine=quince")
+            self.assertIn(media, steps["quince"]["actions"], phase)
+            self.assertEqual(steps["quince"]["provider"], "hetzner")
+            if phase == "applied":
+                with patched(self.network(info)):
+                    home = self.ask("/hosts/quince")[1]
+            self.assertIn(">Make install media</button>", home)
+            self.assertNotIn("Install at hetzner", home)
+
+    def test_no_card_has_two_buttons_of_one_name(self):
+        """The Kiwi app tells a card's buttons apart by their label."""
+        self.login()
+        rented = {"hosts": [row("sorbet", "master", "install", provider="netcup")] + [
+            row(n, phase=ph, provider="netcup", **more) for n, ph, more in (
+                ("kumquat", "install", {}), ("lime", "install", {"address": "dhcp"}), ("nashi", "install", {"over_vpn": True, "luks_kept": True}),
+                ("vps", "build", {}), ("mango", "install", {"here": True}), ("fig", "enroll", {}), ("pear", "install", {"target": "armbian"}))]}
+        seen = 0
+        for info in (FIRST, LATER, rented):
+            asked = [self.steps(info)[0]] + [self.steps(info, "/api/steps?machine=" + h["name"])[0] for h in info["hosts"]]
+            for steps in asked:
+                for name, s in steps.items():
+                    labels = [a["label"] for a in s["actions"]]
+                    self.assertEqual(len(labels), len(set(labels)), (name, labels))
+                    seen += len(labels)
+        self.assertGreater(seen, 40)
 
     def test_a_starter_machine_whose_adoption_failed(self):
         """The lab, 16 Dec 2026: it installed its first system update just then, and its card said to make a USB stick for it."""

@@ -52,6 +52,12 @@ class Netcup(Provider):
 PROVIDERS = {p.id: p for p in (Netcup(),)}
 
 
+def installs(name):
+    """The provider's id where kiwi-server can install its servers, else "": a machine at any other gets its install media made
+    and is started from them by hand, so nothing offers Install at … for it."""
+    return name if name in PROVIDERS else ""
+
+
 def get(name):
     if name not in PROVIDERS:
         raise KiwiError("%r is no hosting provider kiwi-server knows (it knows: %s)" % (name, ", ".join(PROVIDERS)))

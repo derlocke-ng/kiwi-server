@@ -16,24 +16,26 @@ import shlex
 import threading
 import time
 
-from . import remote, util
+from . import facts, remote, util
 from .util import KiwiError
 
 FILE = "macs.json"
 MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 _LOCK = threading.Lock()
 
-# what the machine tells about its card: the one of the default route
-LEARN = ("card=$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}'); [ -n \"$card\" ] || exit 0; "
+# what the machine tells about its card: the one of the default route, and its other wired ones (facts.OTHER_CARDS)
+LEARN = (facts.OTHER_CARDS + "\n"
+         "card=$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}'); [ -n \"$card\" ] || exit 0; "
          "printf '%s %s %s\\n' \"$card\" \"$(cat /sys/class/net/$card/address)\" "
          "\"$(ip -o -4 addr show dev \"$card\" scope global | awk '{print $4; exit}')\"; "
          "if [ -d \"/sys/class/net/$card/wireless\" ]; then echo wifi; "
          "elif command -v ethtool >/dev/null 2>&1; then ethtool \"$card\" 2>/dev/null | "
-         "sed -n -e 's/^[[:space:]]*Wake-on: /wol /p' -e 's/^[[:space:]]*Supports Wake-on: /wolcan /p'; fi")
+         "sed -n -e 's/^[[:space:]]*Wake-on: /wol /p' -e 's/^[[:space:]]*Supports Wake-on: /wolcan /p'; fi; other_cards \"$card\"")
 DROPIN = "/etc/systemd/network/99-default.link.d/kiwi-wol.conf"
 WOL_ON = ("install -d -m 0755 %s && printf '# kiwi-server: network.wol (Wake-on-LAN)\\n[Link]\\nWakeOnLan=magic\\n' > %s; "
-          "card=$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}'); "
-          "if [ -n \"$card\" ] && command -v ethtool >/dev/null 2>&1; then ethtool -s \"$card\" wol g 2>/dev/null || true; fi"
+          # (now too, at every wired card, as the drop-in does at the next start: which one wakes it is found after)
+          "if command -v ethtool >/dev/null 2>&1; then for d in /sys/class/net/*; do [ -e \"$d/device\" ] && [ ! -d \"$d/wireless\" ] && "
+          "ethtool -s \"${d##*/}\" wol g 2>/dev/null || true; done; fi"
           % (os.path.dirname(DROPIN), DROPIN))
 WOL_OFF = "rm -f %s" % DROPIN
 
@@ -51,11 +53,14 @@ def known(fleet):
 
 
 def parse(text):
-    """{card, mac, address, wol} of what LEARN printed; {} when nothing fits."""
-    out = {}
+    """{card, mac, address, wol} of what LEARN printed, of the card that can wake it (pick); {} when nothing fits."""
+    out, others = {}, []
     for line in str(text or "").splitlines():
         parts = line.split()
-        if len(parts) >= 2 and MAC.match(parts[1].lower()) and not out:
+        if parts[:1] == ["other"] and out:
+            if len(parts) >= 7 and MAC.match(parts[6].lower()):
+                others.append(dict(_said(parts[2:6]), card=parts[1], mac=parts[6].lower(), address=parts[7] if len(parts) > 7 else ""))
+        elif len(parts) >= 2 and MAC.match(parts[1].lower()) and not out:
             out = {"card": parts[0], "mac": parts[1].lower(), "address": parts[2] if len(parts) > 2 else ""}
         elif parts[:1] == ["wol"] and out:
             out["wol"] = parts[1] if len(parts) > 1 else ""
@@ -63,7 +68,33 @@ def parse(text):
             out["supports"] = parts[1] if len(parts) > 1 else ""
         elif parts == ["wifi"] and out:
             out["wifi"] = True
-    return out
+    return pick([out] + others) if others else out
+
+
+def _said(words):
+    """{link, lan, wol, supports} of a card as facts.OTHER_CARDS says it: LINK LAN WOL SUPPORTED."""
+    link, lan, wol, supports = ["" if x == "-" else x for x in words]
+    return {"link": link == "1", "lan": lan, "wol": wol, "supports": supports}
+
+
+def pick(cards):
+    """The record of the card that wakes the machine. `cards`: its default route's first, then its other wired ones. The first
+    one, unless it said that it cannot (no magic packet, or Wi-Fi): then another that can, with a cable, on the same LAN: the
+    same subnet, or no address of its own. One without an address is taken because its LAN is not known from the machine: the
+    packet goes out on the first card's LAN, and Power on says when the machine did not come up. One on another subnet never is.
+    `cards` stays in it (a report's newer word: heard), `instead` is the first card where another wakes it, and `spare` one
+    that could but has no cable ("cable") or is on another LAN ("lan")."""
+    first, others = cards[0], [c for c in cards[1:] if "g" in c["supports"]]
+    out = dict(first, cards=cards)
+    if not first.get("wifi") and ("g" in str(first.get("supports") or "") or not first.get("supports")):
+        return out
+    fit = sorted((c for c in others if c["link"] and c["lan"] != "0"), key=lambda c: (c["lan"] != "1", "g" not in c["wol"], c["card"]))
+    if fit:
+        c = fit[0]          # (the packet needs an address of that LAN: the first card's, where it has none)
+        return {"card": c["card"], "mac": c["mac"], "address": c["address"] or first.get("address") or "", "wol": c["wol"],
+                "supports": c["supports"], "cards": cards, "instead": {"card": first["card"], "mac": first["mac"]}}
+    left = sorted(others, key=lambda c: (c["link"], c["card"]))
+    return dict(out, spare={"card": left[0]["card"], "why": "lan" if left[0]["link"] else "cable"}) if left else out
 
 
 def remember(fleet, name, seen, clock=time.time):
@@ -77,10 +108,11 @@ def remember(fleet, name, seen, clock=time.time):
         util.write_text(path(fleet), json.dumps(data, indent=1, sort_keys=True) + "\n", 0o600)
 
 
-def heard(fleet, name, said, clock=time.time):
+def heard(fleet, name, said, cards="", clock=time.time):
     """Its card's Wake-on-LAN as its report says it (facts' `wol`: "wifi", or what it wakes on now and what it can), into its
     record beside what its apply learned, so that Power on goes by its newest word (able). Written only when it changed, and
-    only where the store's folder is there (never a secrets folder made on a plain disk)."""
+    only where the store's folder is there (never a secrets folder made on a plain disk). `cards`: facts' `wolcards`, what its
+    other wired cards said; their MACs are its apply's, so a card no apply has seen is left out."""
     words = str(said or "").split()
     if not words or not os.path.isdir(os.path.dirname(path(fleet))):
         return
@@ -88,7 +120,14 @@ def heard(fleet, name, said, clock=time.time):
     with _LOCK:
         data = known(fleet)
         was = data.get(name) or {}
-        now = dict({k: v for k, v in was.items() if k not in ("wol", "supports", "wifi", "heard")}, **got)
+        first, *others = str(cards or "").split(";")
+        if was.get("cards") and was["cards"][0].get("card") == first:
+            new = {x.split()[0]: _said(x.split()[1:]) for x in others if len(x.split()) == 5}
+            head = dict({k: v for k, v in was["cards"][0].items() if k not in ("wol", "supports", "wifi")}, **got)
+            now = dict(pick([head] + [dict(c, **new[c["card"]]) for c in was["cards"][1:] if c["card"] in new]),
+                       **({"seen": was["seen"]} if "seen" in was else {}))
+        else:
+            now = dict({k: v for k, v in was.items() if k not in ("wol", "supports", "wifi", "heard")}, **got)
         if now == {k: v for k, v in was.items() if k != "heard"}:
             return
         data[name] = dict(now, heard=int(clock()))
@@ -112,6 +151,11 @@ CANNOT = {
                "its network card cannot do Wake-on-LAN (it supports Wake-on: %s)"),
     "wifi": ("On Wi-Fi: Wake-on-LAN needs a cable", "A magic packet wakes a wired network card only. Its power button starts it.",
              "it is on Wi-Fi, and Wake-on-LAN needs a wired network card"),
+    # another card could (pick's `spare`): %s is its name
+    "cable": ("Its card %s has no cable", "%s can do Wake-on-LAN and needs a LAN cable. The card it uses now cannot.",
+              "its network card %s can do Wake-on-LAN but has no cable; the card it uses now cannot"),
+    "lan": ("Its card %s is on another LAN", "%s can do Wake-on-LAN, but not from this LAN. The card it uses here cannot.",
+            "its network card %s can do Wake-on-LAN but is on another LAN; the card it uses here cannot"),
 }
 
 
@@ -123,13 +167,19 @@ def able(host, seen=None):
 
     def no(why, flags="", go=""):
         line, info, cli = CANNOT[why]
-        return {"can": False, "why": "off" if why == "card" else why, "line": line, "info": info.replace("%s", flags),
+        return {"can": False, "why": "off" if why == "card" else why, "line": line.replace("%s", flags), "info": info.replace("%s", flags),
                 "go": go, "cli": cli.replace("%s", flags)}
+    if seen.get("spare"):
+        return no(seen["spare"]["why"], seen["spare"]["card"])
     if seen.get("wifi"):
         return no("wifi")
     if supports and "g" not in supports:
         return no("cannot", supports)
     if "g" in now:
+        if seen.get("instead"):         # (another card than its default route's: said, so that nobody pulls its cable)
+            card, first = seen["card"], seen["instead"]["card"]
+            return {"can": True, "why": "", "line": "Its card %s wakes it" % card, "info": "Its card %s cannot do Wake-on-LAN. "
+                    "Leave the LAN cable in %s." % (first, card), "go": "", "cli": "its network card %s wakes it; %s cannot" % (card, first)}
         return {"can": True, "why": "", "line": "", "info": "", "go": "", "cli": ""}
     if now:
         return no("card" if on else "off", now, "base:LAN")
@@ -201,6 +251,8 @@ def power_on(fleet, host, mac=None, address=None, via=None, before=None, look=st
     was = look(host)
     if was:
         return "already" if was == "on" else "already-waits"
+    if seen.get("instead") and not mac and can["cli"]:
+        util.say("%s: %s" % (host.name, can["cli"]))
     unlocked = before() if before else []
     wake(fleet, host, mac=mac, address=address, via=via, reach=reach, runner=runner)
     util.say("%s: waiting for it to answer (up to %d minutes)" % (host.name, limit // 60))
@@ -248,7 +300,10 @@ def target(fleet, host, mac=None, address=None):
     """(mac, address on its LAN) of a machine to wake: given, from the fleet file, else as learned."""
     seen = known(fleet).get(host.name) or {}
     net = host.cfg["network"]
-    mac = str(mac or net.get("mac") or seen.get("mac") or "").lower()
+    named = str(net.get("mac") or "").lower()
+    if named and named == (seen.get("instead") or {}).get("mac"):       # (its first card's, which cannot wake it: the one that can)
+        named = ""
+    mac = str(mac or named or seen.get("mac") or "").lower()
     if not MAC.match(mac):
         raise util.Worded("%s: its MAC is not known: it is learned at an apply, or give network.mac (or --mac aa:bb:cc:dd:ee:ff)"
                           % host.name, "%s: its MAC address is not known yet: its next apply learns it" % host.name)

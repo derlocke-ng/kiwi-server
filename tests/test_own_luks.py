@@ -178,6 +178,36 @@ class TestOwnLuks(Base):
             luks.swap(h, "core@fig")
         ran.assert_not_called()
 
+    def test_apply_warns_and_keeps_the_supplied_password_when_neither_password_opens_the_disk(self):
+        h = self.machine(key="old disk")
+        h.cfg["debian"]["passphrase"] = "install media"
+        debian.preseed(h, "test")
+        luks.choose(h, OWN)
+        write(luks.install_boot_file(h), "boot key")
+        folder = os.path.dirname(luks.key_file(h))
+        write(folder + "/fig.seen", "another card")
+
+        def records():
+            return {f: util.read_bytes(os.path.join(folder, f)) for f in os.listdir(folder)}
+        before = records()
+        self.assertEqual(before["fig.install"], b"install media")
+        for password in ("changed by hand", None):       # own_disk also says none where there is no encrypted disk
+            disk = Disk(password)
+            with self.subTest(password=password), mock.patch.object(remote, "run", wraps=disk.run) as ran, mock.patch.object(util, "warn") as warned:
+                luks.swap(h, "core@fig")
+                ran.assert_called_once_with("core@fig", luks.SWAP_SCRIPT, b"\ninstall media\nold disk\n")
+                self.assertEqual((disk.key, records()), (password, before))
+                warned.assert_called_once()
+                self.assertIn("fig", warned.call_args.args[0])
+                self.assertIn("Kiwi does not know", warned.call_args.args[0])
+                self.assertIn("LUKS password", warned.call_args.args[0])
+
+    def test_apply_still_refuses_an_unknown_disk_with_a_one_time_password(self):
+        h = self.machine(once="one-time", key="old disk")
+        with mock.patch.object(remote, "run", Disk("changed by hand").run), self.assertRaisesRegex(KiwiError, "no disk"):
+            luks.swap(h, "core@fig")
+        self.assertEqual((luks.current_key(h), luks.one_time_key(h)), ("old disk", "one-time"))
+
     def test_debian_sends_a_supplied_password_only_to_the_boot_key_accepted_for_the_install(self):
         h = self.machine(key="old disk")
         h.cfg["debian"]["passphrase"] = OWN

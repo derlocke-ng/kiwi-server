@@ -2197,41 +2197,42 @@ class TestArmbian(Base):
         made = "/var/tmp/kiwi-armbian-build/output/images/Armbian_26.11_Rockpi-e_trixie_current_6.18-crypt_minimal.img.xz"
         written = {"sum": hashlib.sha256(b"image").hexdigest()}        # what the framework wrote beside it (.sha)
 
-        def fake(cmd, input=None, capture_output=False, stdout=None, **_k):
-            calls.append((cmd, input))
-            out = b""
-            if cmd[-1] in ("bash -s", "sudo sh -c 'bash -s'") and input and b"output/images" in input and b"ls -t" in input:
-                out = (made + "\n").encode()
-            if cmd[-1] in ("bash -s", "sudo sh -c 'bash -s'") and input and b".img.xz.sha" in input:
-                out = ("%s  %s\n" % (written["sum"], os.path.basename(made))).encode()
-            return types.SimpleNamespace(returncode=0, stdout=out, stderr=b"")
+        class Fetch:                # one connection from the lock to the last byte of the image
+            def __init__(self, cmd, **kw):
+                self.stdin = mock.Mock()
+                self.stdout = io.BytesIO(("ready\n%s\n%s\n" % (made, written["sum"])).encode() + b"image")
+                calls.append((cmd, self.stdin))
 
-        class Fetch:                # the image, read on the builder (cat FILE), as a stream
-            def __init__(self, cmd, stdout=None, **_k):
-                calls.append((cmd, None))
-                assert cmd[-1].rstrip("'").endswith(".img.xz"), cmd
-                self.stdout = io.BytesIO(b"image")
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stdout.close()
 
             def wait(self):
                 return 0
         os.makedirs(os.path.join(self.tmp, "secrets"), exist_ok=True)
         write(os.path.join(self.tmp, "secrets", "admin_ed25519.pub"), KEY + "\n")
+        write(os.path.join(self.tmp, "secrets", "unlock_ed25519"), "test key")
         write(os.path.join(self.tmp, "secrets", "unlock_ed25519.pub"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIUNLOCKKEY unlock\n")
         out = os.path.join(self.tmp, "out", "n2.img.xz")
         self.assertIn("COMPRESS_OUTPUTIMAGE=sha,xz", args)               # what image writers take, a third of the size
-        with mock.patch.object(armbian_build.subprocess, "run", fake), mock.patch.object(armbian_build.subprocess, "Popen", Fetch):
+        with mock.patch.object(armbian_build.subprocess, "Popen", Fetch):
             armbian_build.image(h, out)
         once = util.read_text(luks.once_file(h)).strip()
         self.assertEqual(len(once), luks.ONCE_LENGTH)
-        sent = [(c, i) for c, i in calls if i == once.encode()]
-        self.assertEqual(len(sent), 1)
-        self.assertIn("cat > /secret/pass", sent[0][0][-1])             # into the container's tmpfs
-        self.assertTrue(all(once.encode() not in (i or b"") for c, i in calls if (c, i) not in sent))
+        cmd, sent = calls[0]
+        self.assertEqual(len(calls), 1)
+        keys, customize, password, end = sent.write.call_args.args[0].split(b"\0")
+        self.assertEqual((password, end), (once.encode(), b""))
+        self.assertNotIn(once, " ".join(cmd))
+        self.assertNotIn(once.encode(), keys + customize)
+        self.assertIn("cat > /secret/pass", cmd[-1])             # into the container's tmpfs
         self.assertEqual(util.read_bytes(out), b"image")
-        self.assertTrue(any(b"rm -f /secret/pass" in (i or b"") for _c, i in calls))
+        self.assertIn("rm -f /secret/pass", cmd[-1])
         # a fetch whose SHA-256 is not the one the build wrote leaves nothing (backlog 539: the page shows the file's sum)
         written["sum"] = "0" * 64
-        with mock.patch.object(armbian_build.subprocess, "run", fake), mock.patch.object(armbian_build.subprocess, "Popen", Fetch), \
+        with mock.patch.object(armbian_build.subprocess, "Popen", Fetch), \
                 self.assertRaisesRegex(KiwiError, "its SHA-256 is not the one the build wrote"):
             armbian_build.image(h, os.path.join(self.tmp, "out", "bad.img.xz"))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "out", "bad.img.xz")))
@@ -2240,7 +2241,8 @@ class TestArmbian(Base):
         # The container has the builder's /dev: who owns each device node is noted before it works and
         # put back after, also when the build fails (its packages gave sh3's /dev/kvm to a group of
         # the container's, and no virtual machine started there for five days)
-        prepare = next(i for _c, i in calls if i and b"docker run -d --privileged" in i).decode()
+        prepare = shlex.split(cmd[-1])[-1]
+        self.assertIn("docker run -d --privileged", prepare)
         self.assertLess(prepare.index("before=$(dev_keep)"), prepare.index('docker exec -i -e KIWI_REF="$ref" "$c" bash -s'))
         self.assertIn("as git -c safe.directory=/armbian fetch", prepare)           # the checkout in the container, as its owner
         self.assertIn("trap 'dev_back \"$before\"' EXIT", prepare)
@@ -2252,8 +2254,8 @@ class TestArmbian(Base):
         for script in (prepare, build):
             self.assertEqual(subprocess.run(["bash", "-n"], input=script.encode()).returncode, 0)
             self.assertIn("tty*|console|ptmx) continue", script)        # terminals change hands with every login
-        keys = [i for c, i in calls if "dropbear_authorized_keys" in " ".join(c)]
-        self.assertIn(b"UNLOCKKEY", keys[0])                            # the unlock key, not the admin's
+        self.assertIn("dropbear_authorized_keys", prepare)
+        self.assertIn(b"UNLOCKKEY", keys)                            # the unlock key, not the admin's
         self.assertIn(":n2:eth1:off", armbian_build.customize(self.host(
             armbian={"board": "rockpi-e", "encrypt": True, "builder": "sh3"},
             network={"dhcp": False, "address": "192.168.2.5/16", "gateway": "192.168.2.1", "interface": "eth1"})))
@@ -2263,7 +2265,7 @@ class TestArmbian(Base):
             "papaya": {"role": "node", "node": {"preset": "minimal", "modules": ["control"]}},
             "n2": {"target": "armbian", "armbian": {"board": "rockpi-e", "encrypt": True, "builder": "control"}}}})
         calls.clear()
-        with mock.patch.object(armbian_build.subprocess, "run", fake), mock.patch.object(armbian_build.subprocess, "Popen", Fetch), \
+        with mock.patch.object(armbian_build.subprocess, "Popen", Fetch), \
                 mock.patch("kiwiserver.remote.reach", lambda host, o=None: "admin@" + host.name), \
                 mock.patch("kiwiserver.remote.ssh_opts", lambda identities=True: ["-o", "BatchMode=yes"]):
             b = armbian_build.Builder(f.hosts["n2"])
@@ -2272,7 +2274,7 @@ class TestArmbian(Base):
         ssh = [c for c, _i in calls if c[0] == "ssh"]
         self.assertTrue(ssh and all(c[:4] == ["ssh", "-o", "BatchMode=yes", "admin@papaya"] and c[-1].startswith("sudo sh -c ")
                                     for c in ssh), ssh[:2])
-        self.assertTrue(all(armbian_build.RUNTIME.encode() in i for c, i in calls if c[-1].endswith("'bash -s'")))    # (the runtime that runs: test_builder_engine)
+        self.assertTrue(all(armbian_build.RUNTIME in shlex.split(shlex.split(c[-1])[-1])[-1] for c in ssh))    # (the runtime that runs: test_builder_engine)
         f.hosts["n2"].cfg["armbian"]["builder"] = "papaya"                  # a machine of the fleet by its name
         self.assertEqual(armbian_build.Builder(f.hosts["n2"]).name, "papaya")
         f.hosts["papaya"].cfg["node"]["modules"] = []

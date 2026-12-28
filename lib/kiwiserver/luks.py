@@ -455,6 +455,10 @@ def _swap(host, tgt, keep):
         if disks:
             util.write_bytes(seen_path, ("%s %s" % (mark, " ".join(disks))).encode(), 0o600)
         return then()
+    if supplied and words == ["none"]:
+        # A person may have changed it by hand. The install media can still be used later.
+        util.warn("Kiwi does not know the LUKS password for %s" % host.name)
+        return
     if os.path.isfile(seen_path):
         os.remove(seen_path)
     if supplied and state != "already":

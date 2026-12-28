@@ -101,6 +101,7 @@ of=/dev/sdX bs=4M conv=fsync`.
 | `armbian.board` | — | required |
 | `armbian.encrypt` | `false` | The board's disk is encrypted. Add machine sets this for a build. |
 | `armbian.builder` | — | `control`, a machine of the network, or an SSH name |
+| `armbian.builder_dir` | `/var/tmp/kiwi-armbian-build` | The folder on the builder where Armbian keeps its framework, cache and disk images |
 | `armbian.build_ref` | `main` | **Build version** of Armbian's build framework, a branch, a tag or a full commit ID (40 hex digits) |
 | `armbian.kernel_build` | `false` | **Build kernel** on the builder if Armbian has none ready |
 | `armbian.release` | `trixie` | |
@@ -184,14 +185,18 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
 - `builder`: `control`, a machine's name of the network (reached as every apply reaches it, the
   build runs as root there, with Docker or Podman), or an SSH name as your controller's `ssh` knows
   it.
-  Each build has its own folder under `builder_dir` (default
-  `/var/tmp/kiwi-armbian-build`) and a temporary privileged container.
-  The container checks out Armbian's framework at `build_ref` (default
-  `main`). The builder needs no git. Each folder takes several GB and
-  stays on the builder with the disk image in `output/images`.
+- Each build uses the same folder (`armbian.builder_dir`) and Armbian's
+  cache there. The folder takes several GB. Disk images stay in `output/images`.
+  The builder locks the folder until the download ends. It refuses a second
+  build there, even from another controller. If SSH breaks, a build still
+  running keeps the lock until it ends.
+- Each build gets a temporary privileged container. It checks out Armbian's
+  framework at `build_ref` (default `main`). The builder needs no git.
   Armbian's own Docker mode would prune the machine's container images.
-- The builder gets the board's one-time LUKS password on a tmpfs in the container, removed after
-  the build, and public SSH keys: the admin's, for Boot SSH (SSH in the initramfs) on port 2222. With a static
+- The builder gets the board's one-time LUKS password on a tmpfs in the container.
+  The builder removes the container and the password when the build ends, even if the
+  controller went away. It also gets the admin's public SSH key and the public key for Boot SSH
+  (SSH in the initramfs) on port 2222. With a static
   IP address, the initramfs takes it, so the disk is first unlocked at that address. Nothing else
   of the network goes there.
 - On an x86 builder the framework runs ARM programs through QEMU: their handlers are registered

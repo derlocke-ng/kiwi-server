@@ -1,12 +1,15 @@
 """A machine's LUKS password of a person's own (the owner, 23 Dec 2026: "if we set one, it uses them. If it's empty, it
 generates one"): typed, kept in the secret store until the disk has it, given to the disk by New LUKS password, by the first
 apply, or by the next one. Whatever is cut off, the key of the disk is always in the store's file."""
+import concurrent.futures
 import contextlib
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -14,7 +17,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from test_ui import SheetCtx  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
-from kiwiserver import cli, luks, remote, ui, uihtml, util  # noqa: E402
+from kiwiserver import backup, cli, logins, luks, remote, ui, uihtml, unlock, util  # noqa: E402
+from kiwiserver.targets import debian  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 OWN = "correct horse 7 battery!"
@@ -51,6 +55,52 @@ class TestOwnLuks(Base):
     def left(self, h):
         d = os.path.dirname(luks.key_file(h))
         return sorted(f for f in os.listdir(d) if f.endswith((".once", ".key", ".own", ".next", ".renew")))
+
+    def test_only_one_run_reads_and_replaces_a_machines_password(self):
+        h = self.machine(once="first", key="older")
+        disk = Disk("first")
+        started, read, go = threading.Event(), threading.Event(), threading.Event()
+        original = luks._read
+
+        def watch(path):
+            if started.is_set() and not go.is_set():
+                read.set()
+            return original(path)
+
+        def wait():
+            if not go.is_set():
+                started.set()
+                self.assertTrue(go.wait(5))
+
+        with mock.patch.object(remote, "run", disk.run), mock.patch.object(luks, "_read", watch), \
+                concurrent.futures.ThreadPoolExecutor(3) as pool:
+            first = pool.submit(luks.swap, h, "fig", wait)      # .next is written, the disk has not taken it yet
+            self.assertTrue(started.wait(5))
+            second = pool.submit(luks.swap, h, "fig")
+            renew = pool.submit(luks.renew, h, "fig")
+            try:
+                self.assertFalse(read.wait(0.3))
+            finally:
+                go.set()
+            for run in (first, second, renew):
+                run.result()
+        self.assertEqual((disk.key, self.left(h)), (luks.current_key(h), ["fig.key"]))
+
+    def test_two_machines_can_change_passwords_together(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": {}, "pear": {}}})
+        self.assertEqual([h.name for h in f.select(["pear", "fig", "pear"])], ["pear", "fig"])
+        both = threading.Barrier(2)
+        disks = {name: Disk("old") for name in f.hosts}
+
+        def run(tgt, *args):
+            both.wait(3)
+            return disks[tgt].run(tgt, *args)
+        with mock.patch.object(remote, "run", run), concurrent.futures.ThreadPoolExecutor(2) as pool:
+            for h in f.hosts.values():
+                write(luks.key_file(h), "old")
+            list(pool.map(lambda h: luks.renew(h, h.name), f.hosts.values()))
+        for name, h in f.hosts.items():
+            self.assertEqual(disks[name].key, luks.current_key(h))
 
     def test_what_a_password_of_ones_own_may_be(self):
         h = self.machine(key="old-old-old-1")
@@ -106,6 +156,132 @@ class TestOwnLuks(Base):
         with mock.patch.object(remote, "run", disk.run):
             luks.swap(h, "core@fig")
         self.assertEqual((disk.key, luks.current_key(h), self.left(h)), (OWN, OWN, ["fig.key"]))
+
+    def test_debian_keeps_the_installers_password_until_that_disk_answers(self):
+        h, old, supplied = self.machine(key="old disk"), Disk("old disk"), " new disk "
+        h.cfg["debian"].update(passphrase=supplied, reencrypt=True)
+        self.assertIn("passphrase password " + supplied + "\n", debian.preseed(h, "test"))
+        self.assertEqual(luks.shown_key(h), old.key)
+        self.assertIn("secrets/luks/fig.install", dict(backup.fleet_files(h.fleet)).values())
+        self.assertFalse(luks.one_time_key(h))        # the supplied password stays on the new disk
+        h.cfg["debian"]["passphrase"] = "changed after making the installer"
+        with mock.patch.object(remote, "run", old.run):
+            luks.swap(h, "core@fig")
+        self.assertEqual((old.key, luks.shown_key(h)), ("old disk", "old disk"))
+        new = Disk(supplied)
+        with mock.patch.object(remote, "run", wraps=new.run) as ran:
+            luks.swap(h, "core@fig")
+        self.assertEqual((new.key, luks.shown_key(h)), (supplied, supplied))
+        self.assertNotIn(luks.REENCRYPT_SCRIPT, [call.args[1] for call in ran.call_args_list])
+        self.assertIn(old.key, luks.earlier_keys(h))
+        with mock.patch.object(remote, "run") as ran:
+            luks.swap(h, "core@fig")
+        ran.assert_not_called()
+
+    def test_apply_warns_and_keeps_the_supplied_password_when_neither_password_opens_the_disk(self):
+        h = self.machine(key="old disk")
+        h.cfg["debian"]["passphrase"] = "install media"
+        debian.preseed(h, "test")
+        luks.choose(h, OWN)
+        write(luks.install_boot_file(h), "boot key")
+        folder = os.path.dirname(luks.key_file(h))
+        write(folder + "/fig.seen", "another card")
+
+        def records():
+            return {f: util.read_bytes(os.path.join(folder, f)) for f in os.listdir(folder)}
+        before = records()
+        self.assertEqual(before["fig.install"], b"install media")
+        for password in ("changed by hand", None):       # own_disk also says none where there is no encrypted disk
+            disk = Disk(password)
+            with self.subTest(password=password), mock.patch.object(remote, "run", wraps=disk.run) as ran, mock.patch.object(util, "warn") as warned:
+                luks.swap(h, "core@fig")
+                ran.assert_called_once_with("core@fig", luks.SWAP_SCRIPT, b"\ninstall media\nold disk\n")
+                self.assertEqual((disk.key, records()), (password, before))
+                warned.assert_called_once()
+                self.assertIn("fig", warned.call_args.args[0])
+                self.assertIn("Kiwi does not know", warned.call_args.args[0])
+                self.assertIn("LUKS password", warned.call_args.args[0])
+
+    def test_apply_still_refuses_an_unknown_disk_with_a_one_time_password(self):
+        h = self.machine(once="one-time", key="old disk")
+        with mock.patch.object(remote, "run", Disk("changed by hand").run), self.assertRaisesRegex(KiwiError, "no disk"):
+            luks.swap(h, "core@fig")
+        self.assertEqual((luks.current_key(h), luks.one_time_key(h)), ("old disk", "one-time"))
+
+    def test_debian_sends_a_supplied_password_only_to_the_boot_key_accepted_for_the_install(self):
+        h = self.machine(key="old disk")
+        h.cfg["debian"]["passphrase"] = OWN
+        debian.preseed(h, "test")
+        self.check_accepted_boot(h, OWN)
+
+    def test_accepting_the_new_cards_boot_key_does_not_give_it_the_old_password(self):
+        h = self.machine(key="old disk")
+        h.target = "armbian"
+        h.cfg["armbian"].update(board="rockpi-e", builder="lime", encrypt=True)
+        self.check_accepted_boot(h, luks.install_key(h))
+
+    def check_accepted_boot(self, h, password):
+        addr = "192.168.1.23"
+        known = unlock._known_hosts(h)
+        write(known, "[%s]:2222 ssh-ed25519 OLD\n" % addr)
+        seen = {"address": addr, "port": 2222, "key": "ssh-ed25519 NEW", "fingerprint": "new"}
+        self.enterContext(mock.patch.object(remote, "_answers", return_value=True))
+        self.enterContext(mock.patch.object(remote, "addresses", return_value=[addr]))
+        self.enterContext(mock.patch.object(unlock, "_unlock_key", return_value="id"))
+        received = []
+
+        def boot(key):
+            def ssh(argv, input, **kwargs):
+                pins = next(a.split("=", 1)[1] for a in argv if a.startswith("UserKnownHostsFile="))
+                self.assertIn("StrictHostKeyChecking=yes", argv)
+                if key not in util.read_text(pins):
+                    return subprocess.CompletedProcess(argv, 255, b"", b"Host key verification failed")
+                received.append(input.decode())
+                return subprocess.CompletedProcess(argv, 0)
+            unlock.type_key(h, ways=[(addr, 2222, None)], runner=ssh, sleep=lambda s: None)
+        boot("OLD")
+        if h.target == "debian":
+            with self.assertRaises(KiwiError):
+                boot("NEW")
+        self.assertEqual(received, ["old disk"])
+        with mock.patch.object(unlock, "boot_key_seen", return_value=seen):
+            unlock.accept_boot_key(h, "new")
+        boot("NEW")
+        boot("OLD")
+        self.assertEqual(received, ["old disk", password, "old disk"])
+        scan = mock.Mock(return_value=subprocess.CompletedProcess([], 0, b"here ssh-ed25519 NEW\n", b""))
+        self.assertEqual(unlock.waiting_at(h, runner=scan, tunnels=False), addr)
+        self.assertEqual(logins.disk(h)[0]["password"], "old disk")   # the disk itself has not been checked yet
+        disk = Disk(password)
+        with mock.patch.object(remote, "run", disk.run):
+            luks.swap(h, "core@fig")
+        self.assertEqual(logins.disk(h)[0]["password"], disk.key)
+        self.assertIn("old disk", luks.earlier_keys(h))
+        # A later step of Apply can fail before Boot SSH is set up again.
+        boot("NEW")
+        with self.assertRaises(KiwiError):
+            boot("OLD")
+        self.assertEqual(received, ["old disk", password, "old disk", disk.key])
+
+    def test_a_chosen_password_changes_the_installed_card_while_the_image_waits(self):
+        h = self.machine(once="image password")
+        h.target = "armbian"
+        h.cfg["armbian"].update(board="rockpi-e", builder="lime", encrypt=True, passphrase="by hand")
+        old = Disk("by hand")
+        luks.choose(h, OWN)
+        with mock.patch.object(remote, "run", old.run):
+            luks.swap(h, "core@fig")
+        self.assertEqual((old.key, luks.shown_key(h), luks.chosen(h)), (OWN, OWN, ""))
+        self.assertEqual(luks.one_time_key(h), "image password")
+
+    def test_a_debian_reinstall_with_a_one_time_password_keeps_the_previous_password(self):
+        h = self.machine(key="old disk")
+        debian.preseed(h, "test")
+        disk = Disk(luks.one_time_key(h))
+        with mock.patch.object(remote, "run", disk.run):
+            luks.swap(h, "core@fig")
+        self.assertIn("old disk", luks.earlier_keys(h))
+        self.assertEqual(disk.key, luks.shown_key(h))
 
     def test_one_that_waits_goes_in_with_the_next_apply_and_never_stops_it(self):
         h, disk = self.machine(key="old-old-old-1"), Disk("old-old-old-1")

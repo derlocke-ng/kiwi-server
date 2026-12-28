@@ -1075,8 +1075,11 @@ class Form:
 
         def done(*_):
             new = name_row.get_text().strip()
-            if not re.match(r"^[a-z][a-z0-9-]*$", new):
-                self.win.toast("A group name: lowercase letters, digits and hyphens")
+            problem = accessmod.name_problem(new) if new != name else ""
+            if new != name and not problem and new[0].isdigit():
+                problem = "Start the group name with a lowercase letter."
+            if problem:
+                self.win.toast(problem)
                 return
             if new != name and new in groups:
                 self.win.toast("There is already a group called %s" % new)

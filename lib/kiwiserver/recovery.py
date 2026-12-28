@@ -737,10 +737,14 @@ def endpoint_check(fleet, roles, master):
     nobody finds it at another one. Said while the network hangs on this master alone, or a machine stands somewhere else
     than the others: that one is reached through the VPN only. Nothing with a second master and every machine at one place."""
     from . import ddns
-    at = str(((master.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or "").strip()
+    at = str(((master.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or "")
     if not at or master.name not in [m.name for m in fleet.masters()]:      # (a standby has its master's)
         return []
     n, title = master.name, "Public endpoint of %s" % master.name
+    if len(at.split()) > 1:
+        return [_check("master-endpoint:" + n, False, (title, "An address is missing"),
+                       "The VPN server on %s needs an address." % n, "Set wg_host to its IP address or name.",
+                       (("VPN server settings", _settings(n, "mod:vpn-server")),))]
     if ddns.is_name(at):
         return [_check("master-endpoint:" + n, True, (title, "A name: it can move to another IP address"),
                        "%s is reached by the name %s: pointed at another IP address, everyone finds it there." % (n, at))]

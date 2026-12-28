@@ -17,7 +17,7 @@ import socket
 import urllib.parse
 import urllib.request
 
-from . import util
+from . import config, util
 from .util import KiwiError
 
 FILE = "secrets/ddns.url"
@@ -34,11 +34,15 @@ def template(fleet):
 
 
 def is_name(host):
+    # Recovery reads the fleet file before validation. An instruction to fill in the address must never reach the provider.
+    host = config.wg_host(str(host or ""))
+    if not host or any(c.isspace() for c in host):
+        return False
     try:
-        ipaddress.ip_address(str(host))
+        ipaddress.ip_address(host)
         return False
     except ValueError:
-        return bool(str(host or "").strip())
+        return True
 
 
 def _open(url, timeout=20):
@@ -55,6 +59,7 @@ def _open(url, timeout=20):
 
 def point(fleet, name, address, opener=_open, resolve=socket.gethostbyname):
     """Point `name` at `address`; the address it had before (or "")."""
+    name = config.wg_host(name)
     tpl = template(fleet)
     if not tpl:
         raise KiwiError("no %s: the provider's update address is not set" % FILE)

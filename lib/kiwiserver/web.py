@@ -9364,7 +9364,10 @@ def make_app(control: Control):
                                 status_code=400)
         try:
             from . import access as accessmod
-            made = str(body.get("new") or "").strip().lower()
+            made = "" if body.get("new") is None else body["new"]
+            if not isinstance(made, str):
+                raise KiwiError(accessmod.name_problem(made))
+            made = made.strip().lower()
             new_lan = str(body.get("new_lan") or "").strip()
             changes = accessmod.api_changes(control.access(), body.get("who") or {}, made, new_lan)
             done = await run_in_threadpool(control.save_access, changes, made, str(body.get("new_as") or "nothing"), who, new_lan)

@@ -5,7 +5,7 @@ is an SSH name as this computer's ssh knows it (a build machine of one's own). T
 every image is built by the network itself, not on a machine only he has.
 
 The framework wants a privileged container; its own Docker mode also prunes the machine's images
-and volumes, so it runs natively in one container of kiwi-server's (`kiwi-armbian-build`, Ubuntu
+and volumes, so it runs natively in a container of its own for each build (`kiwi-armbian-build-…`, Ubuntu
 24.04) and nothing of the builder is removed. The builder gets the board's one-time disk key, on a
 tmpfs inside the container and removed after the build (never on its disk; checked on sh3, 22 Nov
 2026: in no log or file of the build), and public keys: the fleet admin's, for the boot system's SSH
@@ -20,6 +20,7 @@ registered with the builder's kernel (gone at its next restart).
 import hashlib
 import ipaddress
 import os
+import secrets
 import shlex
 import subprocess
 
@@ -30,18 +31,7 @@ CONTAINER = "kiwi-armbian-build"
 IMAGE = "docker.io/library/ubuntu:24.04"
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
 
-# on the builder: the framework's checkout at the ref, the container, its tools, the QEMU handlers
-PREPARE = r'''
-set -eu
-w=%(dir)s; ref=%(ref)s; c=%(c)s
-mkdir -p "$w"
-if ! docker inspect "$c" >/dev/null 2>&1; then
-    docker run -d --privileged --name "$c" --tmpfs /secret:size=1m,mode=0700 -v /dev:/dev -v "$w:/armbian" %(image)s sleep infinity >/dev/null
-fi
-src=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/armbian"}}{{.Source}}{{end}}{{end}}' "$c")
-[ "$src" = "$w" ] || { echo "armbian.builder: the container $c builds in $src, not $w" >&2; exit 1; }
-[ "$(docker inspect -f '{{.State.Running}}' "$c")" = true ] || docker start "$c" >/dev/null
-# The container has the builder's /dev (the framework needs its loop devices), and packages set up
+GUARD = r'''# The container has the builder's /dev (the framework needs its loop devices), and packages set up
 # inside it give device nodes to groups by the container's numbers: /dev/kvm went to a group the
 # builder does not have, and no virtual machine started there any more (sh3, 22 to 27 Nov 2026).
 # So: who owns each node is noted before the container works and put back after.
@@ -57,11 +47,33 @@ dev_back() {    # $1: dev_keep's list from before
     done <<<"$1"
     [ "$n" = 0 ] || echo "armbian.builder: $n device node(s) of $(hostname) given back to their owners (a package in the build container had changed them)" >&2
 }
+'''
+
+# on the builder: the framework's checkout at the ref, the container, its tools, the QEMU handlers
+PREPARE = r'''
+set -eu
+w=%(dir)s; ref=%(ref)s; c=%(c)s
+# The folder itself is the lock, also for a second controller. The builder keeps it until the last byte has gone out.
+mkdir -p -m 700 -- "$w"
+exec 9< "$w"
+flock -n -E 75 9
+# Losing ssh must not take the shell that waits for docker exec and removes the container with it. Even if that
+# shell is killed, the container's own command ends when the lock goes, so --rm takes the tmpfs with it.
+trap '' HUP PIPE
+docker run -d --privileged --rm --name "$c" --tmpfs /secret:size=1m,mode=0700 -v /dev:/dev -v "$w:/armbian" %(image)s flock /armbian true >/dev/null 9<&-      # (podman's conmon would keep the lock)
+trap 'docker stop "$c" >/dev/null || echo "warning: check whether the build container $c is still running on $(hostname)" >&2' EXIT
+trap 'exit 1' INT TERM
+src=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/armbian"}}{{.Source}}{{end}}{{end}}' "$c")
+[ "$src" = "$w" ] || { echo "armbian.builder: the container $c builds in $src, not $w" >&2; exit 1; }
+''' + GUARD + r'''(
 before=$(dev_keep)
 trap 'dev_back "$before"' EXIT
 docker exec -i -e KIWI_REF="$ref" "$c" bash -s <<'IN'
 set -eu
 export DEBIAN_FRONTEND=noninteractive
+# The device nodes here are the builder's. This rule file of systemd's packages gives them to groups by the container's own
+# numbers, and while a build ran no virtual machine started on the builder (sh3, 28 Dec 2026). An empty one of its name wins.
+mkdir -p /etc/tmpfiles.d && ln -sf /dev/null /etc/tmpfiles.d/static-nodes-permissions.conf
 command -v update-binfmts >/dev/null && command -v qemu-aarch64-static >/dev/null && command -v git >/dev/null || {
     apt-get update -q >/dev/null && apt-get install -y -q git sudo curl ca-certificates locales qemu-user-static binfmt-support >/dev/null; }
 # Ubuntu 24.04's QEMU has systemd's handler files only; the framework wants binfmt-support's
@@ -86,31 +98,28 @@ as git -c safe.directory=/armbian fetch -q --depth 1 origin "$KIWI_REF"
 as git -c safe.directory=/armbian -c advice.detachedHead=false checkout -q FETCH_HEAD
 as mkdir -p userpatches
 IN
-'''
-
-# the build itself; stdin of the first command is the one-time key, into the tmpfs
-GUARD = r'''# The container has the builder's /dev (the framework needs its loop devices), and packages set up
-# inside it give device nodes to groups by the container's numbers: /dev/kvm went to a group the
-# builder does not have, and no virtual machine started there any more (sh3, 22 to 27 Nov 2026).
-# So: who owns each node is noted before the container works and put back after.
-dev_keep() { find "${KIWI_DEV:-/dev}" -maxdepth 1 \( -type c -o -type b \) -printf '%%U %%G %%m %%p\n' 2>/dev/null | sort -k4; }
-dev_back() {    # $1: dev_keep's list from before
-    local u g m p now n=0
-    while read -r u g m p; do
-        [ -n "$p" ] && [ -e "$p" ] || continue
-        case ${p##*/} in tty*|console|ptmx) continue ;; esac     # terminals change hands with every login
-        now=$(stat -c '%%u %%g %%a' "$p" 2>/dev/null) || continue
-        [ "$now" = "$u $g $m" ] && continue
-        docker exec "$c" sh -c 'chown "$1:$2" "$4" && chmod "$3" "$4"' sh "$u" "$g" "$m" "$p" && n=$((n + 1))
-    done <<<"$1"
-    [ "$n" = 0 ] || echo "armbian.builder: $n device node(s) of $(hostname) given back to their owners (a package in the build container had changed them)" >&2
-}
+) >&2
+echo ready
 '''
 
 # what BUILD ends with where Armbian's cache has no kernel for this build and armbian.kernel_build does not allow compiling it
 KERNEL_MISSING = 42
 
+# Only after the builder says ready. A cut in any of the three files gives read an EOF, so no build takes a short password.
+UPLOAD = r'''
+for file in dropbear_authorized_keys customize-image.sh; do
+    IFS= read -r -d '' text
+    mode=0644; [ "$file" != customize-image.sh ] || mode=0755
+    path="$w/userpatches/$file"
+    printf %s "$text" > "$path" && chmod "$mode" "$path" || { echo "could not write $file on $(hostname)" >&2; exit 1; }
+done
+IFS= read -r -d '' key
+printf %s "$key" | docker exec -i "$c" sh -c 'umask 077; cat > /secret/pass' || { echo failed; exit 1; }
+unset key
+'''
+
 BUILD = r'''
+set +e
 set -u
 c=%(c)s
 ''' + GUARD + r'''before=$(dev_keep)
@@ -122,7 +131,7 @@ trap "rm -f /secret/pass" EXIT
 mkdir -p /tmp/dev && { mountpoint -q /tmp/dev || mount --bind /dev /tmp/dev; } && cd /armbian || exit 1
 pass=$(cat /secret/pass) || exit 1
 printf -v colour "\033"
-colour+="\[[0-9;]*m"
+colour+="\[[0-9;:]*m"
 # Every line of the framework is watched here, inside the container: a kernel it cannot fetch from the cache of Armbian (its line
 # "Artifact is not available in remote cache [ ghcr.io/armbian/os/kernel-..." before "Kernel build starting", 26 Dec 2026) is
 # hours of compiling, so the build stops there unless armbian.kernel_build allows it. Ending ssh or docker exec would leave it
@@ -131,9 +140,12 @@ colour+="\[[0-9;]*m"
 exec 3< <(CRYPTROOT_PASSPHRASE="$pass" exec setsid nice -n 15 ./compile.sh build "$@" 2>&1)
 pid=$!
 while IFS= read -r line <&3 || [[ -n $line ]]; do
-    printf "%%s\n" "$line"
+    # A build can print its environment, even with a colour change in the middle of the password.
+    shown=${line//"$pass"/********}
+    while [[ $line =~ $colour ]]; do line=${line/"${BASH_REMATCH[0]}"/}; done
+    if [[ $line == *"$pass"* ]]; then shown=${line//"$pass"/********}; fi
+    printf "%%s\n" "$shown"
     [[ %(kernel_build)s == no && $line == *Artifact* ]] || continue
-    while [[ $line =~ $colour ]]; do line=${line/"${BASH_REMATCH[0]}"/}; done      # (the job keeps its colours)
     if [[ $line == *"Artifact is not available in remote cache"*"ghcr.io/armbian/os/kernel-"* ]]; then
         kill -TERM -- "-$pid" 2>/dev/null
         for i in {1..600}; do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.1; done
@@ -149,10 +161,31 @@ exit $rc
 ' build %(args)s
 rc=$?
 dev_back "$before"
-# the one-time LUKS password out of the container also where the build inside was killed before its own rm (the container
-# stays for the next build, the review of 26 Dec 2026)
+# the one-time LUKS password out of the container also where the build inside was killed before its own rm
 docker exec "$c" rm -f /secret/pass >/dev/null 2>&1 || true
 exit $rc
+'''
+
+
+# Keep draining the build's log if ssh goes away: docker exec must wait for compile.sh. Only the name, sum and image
+# go to stdout. A previous build can have left an image of the same board here, even under the same name.
+FETCH = r'''
+images() { stat -c '%%z %%n' "$w"/output/images/*.img.xz 2>/dev/null || true; }
+had=$(images)
+(
+%(build)s
+) 2>&1 | { cat >&2 || cat >/dev/null; }
+rc=${PIPESTATUS[0]}
+[ "$rc" = 0 ] || exit "$rc"
+candidates=$(ls -t "$w"/output/images/*.img.xz | grep -iF -- %(board)s | grep -F -- '-crypt_' || true)
+while IFS= read -r src; do
+    [ -n "$src" ] || continue
+    grep -Fxq -- "$(stat -c '%%z %%n' "$src")" <<<"$had" && continue
+    echo "$src"
+    echo "$(awk 'NF { print $1; exit }' "$src.sha" 2>/dev/null || true)"
+    cat "$src"
+    break
+done <<<"$candidates"
 '''
 
 
@@ -204,19 +237,6 @@ def _modules(h):
     return mods
 
 
-def _ssh(builder, script, stdin=None, stream=False):
-    if not isinstance(builder, Builder):       # (an SSH name, as before)
-        cmd = SSH + [builder, "bash -s"]
-    else:
-        cmd = builder.run("bash -s")
-    script = RUNTIME + script
-    if stream:
-        r = subprocess.run(cmd, input=(script.encode() if stdin is None else None))
-        return r.returncode, ""
-    r = subprocess.run(cmd, input=script.encode(), capture_output=True)
-    return r.returncode, (r.stdout + r.stderr).decode(errors="replace")
-
-
 def customize(host):
     """userpatches/customize-image.sh: with a fixed address, the boot system takes it (the first
     unlock at a known address); root takes the fleet admin's key, so `adopt` needs no password,
@@ -260,60 +280,59 @@ def image(host, out_img):
     """Build the board's encrypted image on its builder and fetch it to `out_img` (an .img.xz), its SHA-256 checked against
     the one the framework wrote beside it."""
     cfg = host.cfg["armbian"]
-    builder, wdir = Builder(host), str(cfg.get("builder_dir") or "/var/tmp/kiwi-armbian-build")
+    builder, wdir = Builder(host), str(cfg.get("builder_dir") or "/var/tmp/kiwi-armbian-build").rstrip("/") or "/"
     if not cfg.get("board"):
         raise KiwiError("%s: armbian.board is needed to build its disk image" % host.name)
-    q = {"dir": shlex.quote(wdir), "ref": shlex.quote(str(cfg.get("build_ref") or "main")), "c": CONTAINER,
-         "image": IMAGE}
-    util.say("%s: preparing Armbian's build framework on %s (%s)" % (host.name, builder.name, wdir))
-    rc, out = _ssh(builder, PREPARE % q)
-    if rc != 0:
-        raise KiwiError("%s: the builder %s is not ready: %s" % (host.name, builder.name, out.strip()[-600:]))
-    from .. import unlock
-    keys = unlock.authorized_line(host)      # kiwi-server's unlock key, as apply writes it later (22 Nov 2026: the admin's was refused)
-    for name, text, mode in (("dropbear_authorized_keys", keys.rstrip("\n") + "\n", "0644"), ("customize-image.sh", customize(host), "0755")):
-        r = subprocess.run(builder.run("cat > %s && chmod %s %s" % (shlex.quote(wdir + "/userpatches/" + name), mode,
-                                                                     shlex.quote(wdir + "/userpatches/" + name))),
-                           input=text.encode(), capture_output=True)
-        if r.returncode != 0:
-            raise KiwiError("%s: could not write %s on %s" % (host.name, name, builder.name))
-    key = luks.install_key(host)           # the one-time key: the first apply replaces it
-    r = subprocess.run(builder.run(RUNTIME + "docker exec -i %s sh -c 'umask 077; cat > /secret/pass'" % CONTAINER),
-                       input=key.encode(), capture_output=True)
-    if r.returncode != 0:
-        raise KiwiError("%s: the one-time LUKS password did not reach the build container on %s" % (host.name, builder.name))
+    build = CONTAINER + "-" + secrets.token_hex(12)
     kernel = cfg.get("kernel_build") is True
-    util.say("%s: building its encrypted disk image on %s (%s)" % (host.name, builder.name, "minutes, or hours where Armbian has no "
-             "kernel ready" if kernel else "minutes; it stops where Armbian has no kernel ready"))
-    rc, _ = _ssh(builder, BUILD % {"c": CONTAINER, "args": compile_args(cfg), "kernel_build": "yes" if kernel else "no"}, stream=True)
-    if rc == KERNEL_MISSING:
-        raise KiwiError("%s: Armbian has no kernel ready for this build: choose an older Build version in its Settings, Armbian, "
-                        "or turn on Build kernel there (hours on %s)" % (host.name, builder.name))
-    if rc != 0:
-        raise KiwiError("%s: Armbian's build failed on %s (its log: %s/output/logs)" % (host.name, builder.name, wdir))
     board = str(cfg["board"]).lower()
-    rc, out = _ssh(builder, "ls -t %s/output/images/*.img.xz | grep -i -- '_%s_' | grep -- '-crypt_' | head -1"
-                   % (shlex.quote(wdir), board.replace("'", "")))
-    src = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
-    if not src:
-        raise KiwiError("%s: no encrypted disk image of %s in %s/output/images" % (host.name, board, wdir))
-    rc, said = _ssh(builder, "cat %s" % shlex.quote(src + ".sha"))
-    want = said.split()[0].lower() if rc == 0 and said.split() else ""
-    util.say("%s: fetching %s" % (host.name, os.path.basename(src)))
-    os.makedirs(os.path.dirname(out_img), exist_ok=True)
-    digest = hashlib.sha256()
-    with open(out_img + ".part", "wb") as fh:          # read as the builder's user (root on a machine of the fleet)
-        p = subprocess.Popen(builder.run("cat %s" % shlex.quote(src)), stdout=subprocess.PIPE)
-        for chunk in iter(lambda: p.stdout.read(1 << 20), b""):
-            digest.update(chunk)
-            fh.write(chunk)
-        rc = p.wait()
+    q = {"dir": shlex.quote(wdir), "ref": shlex.quote(str(cfg.get("build_ref") or "main")), "c": build, "image": IMAGE,
+         "args": compile_args(cfg), "kernel_build": "yes" if kernel else "no", "board": shlex.quote("_" + board + "_")}
+    util.say("%s: preparing Armbian's build framework on %s (%s)" % (host.name, builder.name, wdir))
+    script = RUNTIME + PREPARE % q + UPLOAD + FETCH % dict(q, build=BUILD % q)
+    with subprocess.Popen(builder.run("bash -c " + shlex.quote(script)), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+        if p.stdout.readline() != b"ready\n":
+            p.stdin.close()
+            if p.wait() == 75:
+                raise KiwiError("%s: a build is already running on %s" % (host.name, builder.name))
+            raise KiwiError("%s: the builder %s is not ready" % (host.name, builder.name))
+        from .. import unlock
+        keys = unlock.authorized_line(host)      # kiwi-server's unlock key, as apply writes it later (22 Nov 2026: the admin's was refused)
+        key = luks.install_key(host)             # the one-time key: the first apply replaces it
+        try:
+            p.stdin.write(("\0".join((keys.rstrip("\n") + "\n", customize(host), key)) + "\0").encode())
+            p.stdin.close()
+        except BrokenPipeError:
+            raise KiwiError("%s: the one-time LUKS password did not reach the build container on %s" % (host.name, builder.name))
+        util.say("%s: building its encrypted disk image on %s (%s)" % (host.name, builder.name, "minutes, or hours where Armbian has no "
+                 "kernel ready" if kernel else "minutes; it stops where Armbian has no kernel ready"))
+        src = p.stdout.readline().decode(errors="replace").strip()
+        if src == "failed":
+            raise KiwiError("%s: the one-time LUKS password did not reach the build container on %s" % (host.name, builder.name))
+        if not src:
+            rc = p.wait()
+            if rc == KERNEL_MISSING:
+                raise KiwiError("%s: Armbian has no kernel ready for this build: choose an older Build version in its Settings, Armbian, "
+                                "or turn on Build kernel there (hours on %s)" % (host.name, builder.name))
+            if rc == 0:
+                raise KiwiError("%s: no encrypted disk image of %s in %s/output/images" % (host.name, board, wdir))
+            raise KiwiError("%s: Armbian's build failed on %s (its log: %s/output/logs)" % (host.name, builder.name, wdir))
+        want = p.stdout.readline().decode(errors="replace").strip().lower()
+        util.say("%s: fetching %s" % (host.name, os.path.basename(src)))
+        os.makedirs(os.path.dirname(out_img), exist_ok=True)
+        digest = hashlib.sha256()
+        part = out_img + "." + build + ".part"
+        with open(part, "xb") as fh:
+            for chunk in iter(lambda: p.stdout.read(1 << 20), b""):
+                digest.update(chunk)
+                fh.write(chunk)
+            rc = p.wait()
     if rc != 0 or (want and digest.hexdigest() != want):
-        os.unlink(out_img + ".part")
+        os.unlink(part)
         raise KiwiError("%s: the disk image could not be fetched from %s%s" % (
             host.name, builder.name, "" if rc else ": its SHA-256 is not the one the build wrote"))
-    os.chmod(out_img + ".part", 0o600)
-    os.replace(out_img + ".part", out_img)
+    os.chmod(part, 0o600)
+    os.replace(part, out_img)
     size = os.path.getsize(out_img)
     util.say("%s: its disk image is ready, %s (%d MB, SHA-256 %s)" % (host.name, os.path.basename(out_img), size >> 20, digest.hexdigest()))
     from .. import addflow          # (the lines Image ready shows after it, built once: addflow.BOARD_STEPS)

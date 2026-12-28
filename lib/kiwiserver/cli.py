@@ -80,7 +80,7 @@ def make_tc(args):
 
 
 def mask(value):
-    return "********" if value else value
+    return "********" if value not in (None, "") else value
 
 
 def static_lan(host):
@@ -591,7 +591,7 @@ class Renderer:
         key, full = certs.ensure_names_cert(self.ca_dir(host), "%s.netboot" % host.hostname, [lan, host.hostname],
                                             days=int(tls.get("cert_days") or certs.CERT_DAYS),
                                             ca_days=int(tls.get("days") or certs.DAYS),
-                                            name_constraints=tls.get("name_constraints") or [])
+                                            name_constraints=tls.get("name_constraints") or [], key_type=tls.get("ca_key"))
         host.module_files["netboot/tls_fullchain"] = util.read_bytes(full)
         host.module_files["netboot/tls_privkey"] = util.read_bytes(key)
         ns["tls_fullchain"], ns["tls_privkey"] = "fullchain.pem", "privkey.pem"
@@ -903,7 +903,7 @@ class Renderer:
                                            days=int(tls.get("cert_days") or certs.CERT_DAYS),
                                            ca_days=int(tls.get("days") or certs.DAYS),
                                            name_constraints=tls.get("name_constraints") or [],
-                                           aliases=host_aliases(host), names=more)
+                                           aliases=host_aliases(host), names=more, key_type=tls.get("ca_key"))
         if due is not None and util.read_bytes(crt) != due:
             # renewed by this render: the control node applies the machine (certificates_due)
             try:
@@ -985,7 +985,8 @@ class Renderer:
                 key, full = certs.ensure_names_cert(self.ca_dir(host), "%s.onion-services" % host.hostname,
                                                     [k["address"] for k in keys.values()],
                                                     days=int(tls.get("cert_days") or certs.CERT_DAYS),
-                                                    ca_days=int(tls.get("days") or certs.DAYS), name_constraints=limits, own=own)
+                                                    ca_days=int(tls.get("days") or certs.DAYS), name_constraints=limits, own=own,
+                                                    key_type=tls.get("ca_key"))
                 host.module_files["reverse-proxy/onion_fullchain"] = util.read_bytes(full)
                 host.module_files["reverse-proxy/onion_privkey"] = util.read_bytes(key)
                 host.module_settings["reverse-proxy"]["onion_fullchain"] = "onion-fullchain.pem"
@@ -1923,6 +1924,8 @@ def _cmd_add(args):
     """A new host in the fleet file, named after a fruit (a node) or a fruit dish (a master)
     unless a name is given."""
     import yaml
+    if args.role == "master":
+        args.address = (args.address or "").strip()
     if add_on_node(args):
         return
     data = yaml.safe_load(util.read_text(args.fleet)) or {}
@@ -2279,6 +2282,10 @@ def cmd_validate(args):
     hosts = fleet.select(args.hosts)
     errs = check(fleet, roles, ms, hosts, args.porcelain, strict=False)
     warns = list(fleet.warnings) + ["%s: %s" % (h.name, w) for h in hosts for w in h.warnings]
+    try:
+        notes = literal_notify_secrets(fleet)
+    except KiwiError as e:
+        errs.append(str(e))
     # a machine that is not on the VPN yet is a step still to take, not a mistake in the file
     steps = [e for e in errs if not_enrolled(e)]
     errs = [e for e in errs if not not_enrolled(e)]
@@ -2292,7 +2299,7 @@ def cmd_validate(args):
         for e in steps:
             util.say("still to do: %s" % e)
         if not errs:
-            for channel, key, _v in literal_notify_secrets(fleet):
+            for channel, key, _v in notes:
                 util.warn("notify.%s.%s: a password written in the fleet file: kiwi-server secrets keep <network> moves it "
                           "into the secret store, unchanged" % (channel, key))
             util.say("%s: %d machine(s) valid" % (os.path.basename(fleet.path), len(hosts)))
@@ -2739,13 +2746,14 @@ def cmd_next(args):
                        "In a minute, set it up without installing again: kiwi-server next %s %s --set-up%s" % (
                            typed_path(path), h.name, " --at " + shlex.quote(given) if given else ""))
 
+    first = luks.at_first_boot(h)
+    media = first or (luks.uses_one_time_key(h) and luks.one_time_key(h)) or luks.supplied_key(h)
     if anew:
         pass                            # installed again as asked: what answers there now is erased, not set up
-    elif addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
+    elif addr and media and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
             and not remote.speaks_ssh(addr, remote.ssh_port(h)):
-        # installed encrypted, its first start waits for the one-time key of its media (its initramfs
-        # answers, its system not yet; that initramfs's key is on record only after the first apply)
-        if go("%s waits for its LUKS password at %s. Give it the one-time LUKS password of its install media?" % (h.name, addr)):
+        # Either disk may be in the machine. Unlock checks which boot system answers.
+        if go("%s waits for its LUKS password at %s. Unlock its disk?" % (h.name, addr)):
             run("unlock", path, h.name, "--manual", *(["--address", addr] if given else []))
             if not _has_started(h, addr):
                 util.say("%s starts now. %s" % (h.name, in_a_minute()), "set-up-in-a-minute")
@@ -2754,7 +2762,13 @@ def cmd_next(args):
             return
     if not anew and addr and (remote._answers(addr, 22) or remote._answers(addr, remote.ssh_port(h))):
         if go("%s answers at %s. Set it up now (a few minutes; it downloads what it runs)?" % (h.name, addr)):
-            if h.target == "armbian" and luks.at_first_boot(h):
+            board = h.target == "armbian" and media
+            if board and not first:
+                # The installed board still has its SSH host key or its admin login. A failed login alone says little.
+                port = remote.ssh_port(h)
+                board = not remote.shows_key_from(addr, port, remote.KNOWN_HOSTS, names=unlock.boot_names(h, addr, port)) \
+                    and not remote.run_ok(remote.target(h, tgt))
+            if board:
                 # a board from the encrypted image built for it (targets/armbian_build.py): Armbian's own system with the
                 # network's SSH key for root and no admin user yet; adopt puts those on and applies (backlog 539)
                 run("adopt", path, h.name, "--as", "root@%s" % addr, "--new-host-key")
@@ -3493,28 +3507,34 @@ def cmd_show(args):
         try:
             rolesmod.resolve_settings(roles[h.role], h, ms)
             errs += [p for p in [tls_problem(h)] if p]
-            role_settings = dict(h.role_settings)
-            for s in roles[h.role].settings:
-                if s.type == "secret":
-                    role_settings[s.key] = mask(role_settings.get(s.key))
-            for m, vals in h.module_settings.items():
-                vals = dict(vals)
-                for s in ms.get(m).settings:
-                    if s.type == "secret":
-                        vals[s.key] = mask(vals.get(s.key))
-                module_settings[m] = vals
+            role_settings, module_settings = h.role_settings, h.module_settings
         except KiwiError as e:
             errs.append(str(e))
-    cfg = json.loads(json.dumps(h.cfg))
-    cfg["admin"]["password"] = mask(cfg["admin"].get("password"))
-    cfg["admin"]["password_hash"] = mask(cfg["admin"].get("password_hash"))
-    cfg["debian"]["passphrase"] = mask(cfg["debian"].get("passphrase"))
+
+    hidden = {"admin": {"password", "password_hash"}, "debian": {"passphrase"}, "armbian": {"passphrase"}}
+    for channel, key in NOTIFY_SECRETS + (("team", "ntfy_token"),):
+        hidden.setdefault(channel, set()).add(key)
+    for schemas in (roles, ms.modules):
+        for name, schema in schemas.items():
+            hidden.setdefault(name, set()).update(s.key for s in schema.settings if s.type == "secret")
+
+    def masked(value, section="", parents=()):
+        # A master's copy still holds each standby's settings. Even a misplaced list can hold a password.
+        if id(value) in parents:
+            return "..."       # a YAML alias back to the same list or mapping
+        below = parents + (id(value),)
+        if isinstance(value, list):
+            return [masked(v, section, below) for v in value]
+        if isinstance(value, dict):
+            return {str(k): mask(v) if k in hidden.get(section, ()) else masked(v, k, below) for k, v in value.items()}
+        return value if value is None or isinstance(value, (str, int, float)) else str(value)
+    cfg = masked(h.cfg)
     for r in roles:
         cfg.pop(r, None)
-    cfg["updates"] = h.updates()        # its maintenance window as it keeps it (windows.py)
+    cfg["updates"] = masked(h.updates())        # its maintenance window as it keeps it (windows.py)
     data = {"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role,
-            "modules": list(h.modules), "config": cfg, "role_settings": role_settings,
-            "module_settings": module_settings, "errors": errs, "warnings": h.warnings,
+            "modules": list(h.modules), "config": cfg, "role_settings": masked(role_settings, h.role),
+            "module_settings": masked(module_settings), "errors": errs, "warnings": h.warnings,
             "maintenance_window": {"window": windowsmod.words(h.updates()), "why": windowsmod.why(windowsmod.of(h)),
                                    "overlap": windowsmod.of(h)["overlap"]}}
     if args.porcelain:
@@ -4930,10 +4950,18 @@ def admin_password_into_store(path, st):
 NOTIFY_SECRETS = (("mail", "password"), ("ntfy", "token"))
 
 
+def _notify_settings(fleet):
+    # Check here where the block is read. A mistake in it must still let the network be backed up.
+    block = fleet.defaults.get("notify") or {}
+    if not isinstance(block, dict):
+        raise KiwiError("defaults.notify holds its settings on lines under it (a mapping)")
+    return block
+
+
 def notify_config(fleet):
     """The defaults' notify settings, a password or token kept in the secret store (`secrets keep`,
     pins notify/mail/password, notify/ntfy/token) filled in where the fleet file leaves it out."""
-    cfg = json.loads(json.dumps(fleet.defaults.get("notify") or {}))
+    cfg = json.loads(json.dumps(_notify_settings(fleet)))
     pins = fleet.pins()
     for channel, key in NOTIFY_SECRETS:
         kept = pins.get("notify/%s/%s" % (channel, key))
@@ -4944,7 +4972,7 @@ def notify_config(fleet):
 
 def literal_notify_secrets(fleet):
     """[(channel, key, value)] written in the fleet file's notify settings."""
-    n = fleet.defaults.get("notify") or {}
+    n = _notify_settings(fleet)
     return [(c, k, str(n[c][k])) for c, k in NOTIFY_SECRETS if isinstance(n.get(c), dict) and n[c].get(k) not in (None, "")]
 
 
@@ -6300,6 +6328,9 @@ def cmd_apply(args):
                 luks.swap(h, tgt, keep=lambda: st.exists() and st.sync())
                 if h.target == "armbian" and h.cfg["armbian"].get("encrypt"):
                     unlock.grow(h, tgt)     # before the role: its images do not fit the image's 2 GB root
+            elif luks.uses_one_time_key(h) and luks.one_time_key(h):
+                util.warn("%s: apply --no-run sends the role script with its secrets without replacing the one-time LUKS password. "
+                          "Run apply on the new installation to replace it." % h.name)
             script = scripts[h.name]
             if not args.no_run and backupmod.carries_wireguard(h) and backupmod.put_back_wireguard(h, tgt):
                 util.say("%s: its WireGuard identity is back from the network data" % h.name)
@@ -11183,6 +11214,9 @@ def _access_lan(args, fleet, master, lan, groups, partners, found, domain, mesh,
         raise KiwiError("no group called %s; a new LAN group: --new --lan 192.168.20.0/24" % args.who)
     had = dict(lan.get(args.who) or {})
     if new:
+        problem = accessmod.name_problem(args.who)
+        if problem:
+            raise KiwiError(problem)
         lan = dict(lan, **{args.who: {"subnet": args.lan, "reach": []}})
     elif args.lan:
         lan = dict(lan, **{args.who: dict(lan[args.who] or {}, subnet=args.lan)})

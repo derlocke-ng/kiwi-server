@@ -597,6 +597,7 @@ class Control:
         self._busy = None                     # the machines the running job works on; EVERY: all of them
         self._retrying = set()                # machines whose waiting apply this node started and that has not ended
         self._book = threading.Lock()         # for _retrying
+        self._password_lock = threading.Lock()        # password.json: a login writes it, and the switch on Controllers
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots = {}                      # machine -> the boot its last report came from
         self._restart_news = {}               # machine -> {boot, at, since}: back from a restart nobody planned, not told yet
@@ -4465,6 +4466,8 @@ class Control:
         self._over_ids.update(ids)
         for n in names:
             self._ids.pop(n, None)
+        if self.accounts_been() & set(names):           # (the next person of that name has not logged in)
+            self._password_put(lambda kept, been: kept.update(been=been - set(names)))
         return self._nobodys_put()
 
     def _nobodys(self, controllers):
@@ -7385,6 +7388,9 @@ class Control:
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
                                timeout=900 if words[:1] == ["import"] else 300 if words[:1] == ["where"] else 180)
         except subprocess.TimeoutExpired:
+            if words[:1] == ["role"]:           # (nobody knows how far it came: the next tick looks)
+                self._roles_looked, self._accounts_kept = 0, {}
+                self.people_soon()
             raise KiwiError("the machines did not answer in time")
         if r.returncode:
             if words[:1] == ["role"]:           # (three groups one after the other: some of it may be done)
@@ -7406,14 +7412,15 @@ class Control:
 
         def note(name, group, on):
             # Into a group: as the accounts list says it. A disabled account stays in its groups and has no role by them
-            # (roles_read), and what is noted here opens the secret store to its controllers. No answer: who has a role already
-            # gets the new one at once, a first role comes with the next tick's look.
+            # (roles_read), and what is noted here opens the secret store to its controllers. No answer: a role that is no higher
+            # than the one it has counts at once (its login does not end in between), any other comes with the next tick's look.
             if on and not looked:
                 try:
                     looked.append(self.roles_read())
                 except (KiwiError, OSError):
                     looked.append(False)
-            if not on or not looked[0] and self.account_role(name):
+            has = self.account_role(name)
+            if not on or not looked[0] and has and may.ROLES.index(may.GROUPS[group]) <= may.ROLES.index(has):
                 self.role_note(name, group, on)
         looked = []
         if "--public" in argv:                  # (a public account's: it gives no way in here, whatever its name)
@@ -7461,7 +7468,7 @@ class Control:
             shutil.rmtree(d, ignore_errors=True)
         self.persons_over([p["name"] for p in people if not p.get("exists") and p.get("error") != "not made"])      # (as after `create`)
         self.people_soon()
-        made = [p["name"] for p in people if p.get("link")]
+        made = [p["name"] for p in people if p.get("link") or str(p.get("error") or "").startswith("made ")]     # (also one without a link)
         self.audit(user, "accounts: import", name="%d made, %d there already" % (len(made), sum(1 for p in people if p.get("exists"))))
         return people
 
@@ -8085,7 +8092,7 @@ class Control:
     def set_password_emergency(self, on, user="admin"):
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        self._password_put(emergency_only=bool(on), been=sorted(self.accounts_been()))
+        self._password_put(lambda kept, been: kept.update(emergency_only=bool(on)))
         self.audit(user, "network password: %s" % ("emergency only" if on else "daily login"))
 
     def _password_kept(self):
@@ -8095,16 +8102,23 @@ class Control:
             return {}
         return got if isinstance(got, dict) else {}
 
-    def _password_put(self, **new):
-        util.write_text(os.path.join(self.dir, "password.json"), json.dumps(dict(self._password_kept(), **new)) + "\n", 0o600)
+    def _password_put(self, change):
+        """`change(what is kept, who logged in here once)`: one change at a time."""
+        with self._password_lock:
+            kept = dict(self._password_kept())
+            kept["been"] = self.accounts_been()
+            change(kept, kept["been"])
+            util.write_text(os.path.join(self.dir, "password.json"), json.dumps(dict(kept, been=sorted(kept["been"]))) + "\n", 0o600)
 
     def password_emergency(self):
         """Whether the network password logs in only while the store is closed or the accounts are down."""
         return bool(self._password_kept().get("emergency_only"))
 
     def accounts_been(self):
-        """The accounts that logged in here once. Kept beside the audit log, whose old lines go (privacy.audit_days)."""
-        return {str(n) for n in self._password_kept().get("been") or []} | set(self.last_logins(sys.maxsize))
+        """The accounts that logged in here once: kept, since the audit log's old lines go (privacy.audit_days) and a deleted
+        account's name can be given again. As the audit log says it until something is kept."""
+        been = self._password_kept().get("been")
+        return {str(n) for n in been} if isinstance(been, list) else set(self.last_logins(sys.maxsize))
 
     def login_person(self, person, address="?", groups=()):
         """A session for a person who signed in with their account: the audit log names them, account:<name>. `groups`:
@@ -8124,8 +8138,8 @@ class Control:
             self._roles_put(dict(self.role_groups(), **{person: mine}), said=person)
         who = "account:" + person
         self.audit(who, "login", address=address)
-        if person not in (self._password_kept().get("been") or []):     # (accounts_been)
-            self._password_put(been=sorted(set(self._password_kept().get("been") or []) | {person}))
+        if person not in (self._password_kept().get("been") or []):
+            self._password_put(lambda kept, been: been.add(person))
         first = self.first_admin()
         if first and first["name"] == person:           # its password is set: the link goes
             os.remove(os.path.join(self.dir, "first-admin.json"))

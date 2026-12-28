@@ -735,7 +735,8 @@ class WhoHasWhichRoleTest(WebBase):
             self.assertEqual(self.get("/api/v1/ack", token, "POST", {"key": "machine:papaya"}), (403, {"error": "role", "needs": "operator"}))
         self.assertEqual(started, [])
         # made an operator, through this control node: at the next request
-        self.c.accounts("member", "operators", "vik", "on", user="admin")
+        with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], vik=["operators", "viewers"])):
+            self.c.accounts("member", "operators", "vik", "on", user="admin")
         self.assertEqual((self.me(cookie=vik)[1]["role"], self.me("pixel")[1]["role"]), ("operator", "operator"))
         self.c.accounts("member", "operators", "vik", "off", user="admin")
         self.assertEqual(self.me("pixel")[1]["may"], ["read"])
@@ -791,14 +792,15 @@ class WhoHasWhichRoleTest(WebBase):
         olga = self.login("olga", ["operators"])
         both = lambda: (self.me(cookie=olga)[1].get("role"), self.me("pixel")[1].get("role"))        # noqa: E731
         self.assertEqual(both(), ("operator", "operator"))
-        self.c.accounts("member", "admins", "olga", "on", user="admin")         # through this control node: at once
+        with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], olga=["admins", "operators"])):
+            self.c.accounts("member", "admins", "olga", "on", user="admin")     # through this control node: at once
         self.assertEqual(both(), ("admin", "admin"))
         self.assertEqual(self.get("/api/settings", {"Cookie": olga})[0] == 403, False)
         self.c.accounts("member", "admins", "olga", "off", user="admin")
         self.assertEqual(both(), ("operator", "operator"))
         self.assertEqual(self.get("/api/settings", {"Cookie": olga}), (403, {"error": "role", "needs": "admin"}))
         self.c.accounts("group", "admins", "add", "olga", "bert", user="scim")  # a directory's way (SCIM)
-        self.assertEqual((both(), self.c.account_role("bert")), (("admin", "admin"), ""))      # (bert's first role: only the list says he may log in)
+        self.assertEqual((both(), self.c.account_role("bert")), (("operator", "operator"), ""))    # (a higher role: only the list says it)
         with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], olga=["admins", "operators"], bert=["admins"])):
             self.c.accounts("group", "admins", "add", "olga", "bert", user="scim")
         self.assertEqual((both(), self.c.account_role("bert")), (("admin", "admin"), "admin"))
@@ -1300,7 +1302,7 @@ class WhoHasWhichRoleTest(WebBase):
         self.c.set_password_emergency(True)
         self.c.admin_client = lambda: {"client": "x", "secret": "y", "issuer": "z"}
         self.c.admin_back = lambda: "https://control.papaya.example/login/back"
-        self.c.audit("account:anna", "login", address="10.9.2.14")
+        self.c._password_put(lambda kept, been: been.add("anna"))
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
             with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], olga=["operators"])):
                 self.assertIsNone(self.c.login(self.PW, "10.0.0.7"))             # anna logs in with her account
@@ -1317,7 +1319,7 @@ class WhoHasWhichRoleTest(WebBase):
         """Emergency only: the kept roles can be an hour old, so the accounts are asked before the password is refused."""
         self.read(people(anna=["admins"]))
         self.c.set_password_emergency(True)
-        self.c.audit("account:anna", "login", address="10.9.2.14")
+        self.c._password_put(lambda kept, been: been.add("anna"))
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
             for listed, way_in in ((people(anna=["admins"]), False), (people(anna=["operators"]), True), ([], True)):
                 self.read(people(anna=["admins"]))

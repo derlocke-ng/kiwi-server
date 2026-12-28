@@ -290,15 +290,15 @@ class Signup:
     def picture_test(self, address=""):
         """A new picture test: (its id, the letters it shows), kept in memory for ten minutes."""
         text = "".join(secrets.choice(PICTURE_LETTERS) for _ in range(6))
-        pid, now = secrets.token_urlsafe(16), self.clock()
+        pid, now, address = secrets.token_urlsafe(16), self.clock(), near(address)
         with self.lock:
             self.pictures = {k: v for k, v in self.pictures.items() if v[2] > now}
-            mine = [k for k, v in self.pictures.items() if v[3] == near(address)]
+            mine = [k for k, v in self.pictures.items() if v[3] == address]
             for k in mine[:max(0, len(mine) - PICTURES_EACH + 1)]:
                 del self.pictures[k]
             if len(self.pictures) >= PICTURES_MAX:
                 raise KiwiError("Too many people at once. Try again in a few minutes.")
-            self.pictures[pid] = [text, _digest(text), now + PICTURE_SECONDS, near(address)]
+            self.pictures[pid] = [text, _digest(text), now + PICTURE_SECONDS, address]
         return pid, text
 
     def picture_text(self, pid):

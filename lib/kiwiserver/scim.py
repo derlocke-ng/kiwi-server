@@ -536,8 +536,13 @@ class Scim:
         # no reset link: one nobody reads stayed valid for a day (accounts 1.4.2; an older one makes it as before).
         # The person's own link: Reset link on the page.
         self._call(self.run, "create", name, display, mail or "", "--no-link", *([] if on else ["--disabled"]))
-        if not on and active(self.person(name), self.clock()):          # (an accounts app from before 1.10.2 made it as before)
-            self._call(self.run, "disable", name)
+        if not on:
+            try:
+                off = not active(self.person(name), self.clock())
+            except (ScimError, KiwiError):
+                off = False
+            if not off:             # (an accounts app from before 1.10.2 made it as before, or nobody can say)
+                self._call(self.run, "disable", name)
         return user_of(self.person(name), base, self.clock())
 
     def _change(self, name, a, display=None, mail=None, on=None):

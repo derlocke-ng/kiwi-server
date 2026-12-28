@@ -101,7 +101,7 @@ class AdminsPageTest(WebBase):
             self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
             self.c.role_note("anna", "admins", True)
             self.assertTrue(self.c.login(self.PW, "10.0.0.1"))        # (never logged in: anna may not have set a password yet)
-            self.c.audit("account:anna", "login", address="10.9.2.14")
+            self.c._password_put(lambda kept, been: been.add("anna"))
             self.assertIsNone(self.c.login(self.PW, "10.0.0.1"))
             self.assertIn("log in with your account", self.c.login_why)
         self.assertIn("login refused: network password is for emergencies", [e.get("what") for e in self.c.audit_tail(5)])
@@ -158,6 +158,13 @@ class AdminsPageTest(WebBase):
         with self.assertRaises(controlmod.KiwiError):
             self.c.accounts("role", "vera", "operator")
         self.assertEqual(self.c.account_role("vera"), "operator")
+        # the list does not answer: nobody gets a higher role by that, a lower one counts at once
+        self.answers(member={"member": "on"}, role={"groups": ["viewers"]})
+        self.c.kiwi[2] = self.c.kiwi[2].replace("*) echo '{}'", "*) exit 1")
+        self.c.accounts("member", "admins", "vera", "on")
+        self.assertEqual(self.c.account_role("vera"), "operator")
+        self.c.accounts("role", "vera", "viewer")
+        self.assertEqual(self.c.account_role("vera"), "viewer")
 
     def test_emergency_only_asks_who_is_an_admin_now_and_remembers_who_logged_in(self):
         self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
@@ -173,7 +180,10 @@ class AdminsPageTest(WebBase):
                 self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
         self.c.set_password_emergency(False)
         self.c.set_password_emergency(True)
-        self.assertIn("anna", self.c.accounts_been())
+        self.assertEqual(self.c.accounts_been(), {"anna"})
+        self.c.audit("account:anna", "login")
+        self.c.persons_over(["anna"])                   # (deleted: the next anna has not logged in, whatever the audit log says)
+        self.assertEqual((self.c.accounts_been(), self.c.password_emergency()), (set(), True))
 
     def test_an_imported_name_brings_no_controllers_with_it(self):
         self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
@@ -193,7 +203,7 @@ class AdminsPageTest(WebBase):
         self.c.set_password_emergency(True)
         self.accounts_on()
         self.c.role_note("anna", "admins", True)
-        self.c.audit("account:anna", "login", address="10.9.2.14")
+        self.c._password_put(lambda kept, been: been.add("anna"))
         charge.write(self.c.fleet_dir, charge.ACTING, 7, "quince", before="papaya", free=True)
         self.c.charge.me = "quince"
         there = {"role": charge.SPARE, "number": 7, "name": "quince", "acts": False, "unsent": [], "url": ""}

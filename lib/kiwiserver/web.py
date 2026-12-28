@@ -3754,8 +3754,11 @@ def make_app(control: Control):
         """The sign-up page for strangers, "": there is none, or it is inside this network. Without the network's domain (the store
         is closed) nobody can tell, so it is left out."""
         join, domain = h.get("join") or "", str((info or {}).get("domain") or "")
-        name = urllib.parse.urlsplit(join).hostname or ""
-        return join if name and domain and not name.endswith("." + domain) else ""
+        try:
+            name = (urllib.parse.urlsplit(join).hostname or "").rstrip(".")
+        except ValueError:
+            name = ""
+        return join if name and domain and not ("." + name).endswith("." + domain.lower().strip(".")) else ""
 
     def registry(request, strangers=False, machine=""):
         """The network as a person on it uses it, as data for an app (kiwi-app's user side): its name,
@@ -3831,11 +3834,18 @@ def make_app(control: Control):
     SITE = {}
     SITE_AGAIN = 20                    # seconds after a failed fetch until the next visitor tries again
     site_lock = threading.Lock()       # two first visitors must not both fetch the same pin
+    site_waits = threading.BoundedSemaphore(5)      # so many visitors wait for a fetch; the others get the status page meanwhile
 
     def the_site():
         """The site at its pin: fetched once, kept; None while it cannot be had (said in the log)."""
-        if not site_lock.acquire(timeout=SITE_AGAIN):           # (a fetch that hangs does not hold every thread of the server)
-            return None
+        if not site_lock.acquire(blocking=False):
+            if not site_waits.acquire(blocking=False):          # (a fetch that hangs does not hold every thread of the server)
+                return None
+            try:
+                if not site_lock.acquire(timeout=SITE_AGAIN):
+                    return None
+            finally:
+                site_waits.release()
         try:
             if "got" not in SITE or SITE_COMMIT == "dir":       # a folder being written: read anew each time
                 if SITE.get("away", 0) > time.time():           # (who waited here meanwhile does not wait for the same again)

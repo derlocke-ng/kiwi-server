@@ -86,7 +86,8 @@ class Pages(Net):
         port = self.public()
         write(os.path.join(self.tmp, "info.json"), '{"domain":"kiwi"}')
         for join, shown in (("https://id.example.org/join", "https://id.example.org/join"), ("https://id.node.kiwi/join", ""),
-                            ("https://id.node.kiwi:8443/join", ""), ("join", ""), ("", "")):
+                            ("https://id.node.kiwi:8443/join", ""), ("https://kiwi/join", ""), ("https://ID.node.KIWI./join", ""),
+                            ("https://id.akiwi/join", "https://id.akiwi/join"), ("join", ""), ("", "")):
             write(os.path.join(self.tmp, "health.json"), json.dumps({"join": join}))
             for path in ("/api/registry", "/.well-known/kiwi"):
                 with self.subTest(join=join, path=path):

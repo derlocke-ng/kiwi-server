@@ -170,10 +170,10 @@ ks_file() { # KEY DEST [MODE] [OWNER]   — write a file the generator provided
     tmp=$(ks_beside "$dest")
     if [[ -n ${KS_FILES[$key]+there} ]]; then
         # (an empty file is a file: a backup server without clients yet has an empty htpasswd, and its role stopped here)
-        printf '%s' "${KS_FILES[$key]}" | base64 -d > "$tmp"
+        printf '%s' "${KS_FILES[$key]}" | (umask 077; base64 -d > "$tmp")         # (its own mode comes with ks_put)
     elif [[ -n ${KS_BUNDLE_DIR:-} ]] && src=$(ks_bundle_path "$key") && [[ -f $src ]]; then
         [[ $src -ef $dest ]] && { rm -f "$tmp" 2>/dev/null; return 0; }   # installing itself over itself
-        cp "$src" "$tmp"
+        (umask 077; cp "$src" "$tmp")
     else
         ks_die "no file for '$key' — neither embedded nor in ${KS_BUNDLE_DIR:-a bundle directory}"
     fi
@@ -184,7 +184,7 @@ ks_write() { # DEST [MODE] [OWNER]   — content on stdin
     local dest=$1 mode=${2:-0644} owner=${3:-root:root} tmp
     ks_parent_dir "$dest"
     tmp=$(ks_beside "$dest")
-    cat > "$tmp"
+    (umask 077; cat > "$tmp")
     ks_put "$tmp" "$dest" "$mode" "$owner"
 }
 
@@ -3241,7 +3241,8 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
         [[ -n $name && -n $id && $names == *" $name "* && " ${KS_KEPT[*]} " != *" $name "* ]] || continue
         want=$(ks_app_unit here podman "${KS_STACK_DIR:-}" "$name" | ks_unit_image)
         [[ -n $want && " $* " == *" $want "* ]] || continue
-        if podman image exists "$want" 2>/dev/null; then continue; fi       # (pulled for another container a moment ago)
+        # pulled for another container a moment ago. Not where the name leads to the image it runs because the last try had no room
+        if podman image exists "$want" 2>/dev/null && ! { ks_retry_image "$want" && [[ $(ks_image_id podman "$want") == "$id"* ]]; }; then continue; fi
         # the new one is about as big as the old one: half as much again and 200 MB free is room for both
         free=$(df --output=avail -B1 "$root" 2>/dev/null | awk 'END {print $1}') || free=''
         size=$(podman image inspect --format '{{.Size}}' "$id" 2>/dev/null) || size=''
@@ -3273,7 +3274,10 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
         need=$(ks_image_bytes "$want" "$manifest") && need=$((need * 3)) || need=''
         if [[ -n $free && -n $need ]] && (( free >= need )); then continue; fi
         old=$(podman image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "$id" 2>/dev/null || true)
-        if [[ -z $kept ]]; then
+        if [[ -n $kept ]]; then         # (its image stays for that one: stopped, it would give no room)
+            ks_warn "the disk is ${use}% full: $name keeps its image until there is room for $want"
+            continue
+        else
             if [[ -z $old ]]; then      # (an image made here: no registry could give it back)
                 ks_warn "the disk is ${use}% full, and $name runs on an image no registry has: it keeps it, and $want has no room"
                 continue
@@ -3287,7 +3291,7 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
         # its unit first, so that systemd does not bring it back on the old image meanwhile
         systemctl stop "$name.service" >/dev/null 2>&1 || podman stop -t 20 "$name" >/dev/null 2>&1 || continue
         podman rm -f "$name" >/dev/null 2>&1 || true
-        [[ -n $kept ]] || podman rmi "$id" >/dev/null 2>&1 || true
+        podman rmi "$id" >/dev/null 2>&1 || true
         # Asked here already: the ordinary pull must not turn a success into a failure if the registry goes away.
         if podman pull -q "$want" >/dev/null 2>&1 </dev/null; then KS_PULL_RESULT[$want]=new; continue; fi
         # back to the one it had: still here where another container uses it, else from the registry

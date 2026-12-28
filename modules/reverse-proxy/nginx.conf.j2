@@ -502,9 +502,11 @@ http {
             deny {{ p }};
 {% endfor %}{% endfor %}
 {% endif %}
-{{ shut_out(s, loc) }}            {{ loc.config }}
+{{ shut_out(s, loc) }}{% if loc.config %}
+            {{ loc.config }}
+{% endif %}
 {% if loc.proxy %}
-            {{ proxy(s) | trim }}
+            {{ proxy(s if loc.proxy is true else dict(s, proxy_pass=loc.proxy)) | trim }}
 {% endif %}
         }
 {% endfor %}
@@ -572,9 +574,11 @@ http {
             deny {{ p }};
 {% endfor %}{% endfor %}
 {% endif %}
+{% if loc.config %}
             {{ loc.config }}
+{% endif %}
 {% if loc.proxy %}
-            {{ proxy(s, true) | trim }}
+            {{ proxy(s if loc.proxy is true else dict(s, proxy_pass=loc.proxy), true) | trim }}
 {% endif %}
         }
 {% endfor %}

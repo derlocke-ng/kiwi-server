@@ -8,7 +8,7 @@ import unittest
 
 STACK = Path(__file__).resolve().parents[1] / "roles/common/kiwi-stack"
 FUNCTIONS = ("backup_first update_verb update_docker held_back keep_back never_ran wait_well "
-             "may_go_back name_held go_back keep_new check_updated go_back_by_hand rolled_back pull_finished images_said")
+             "may_go_back name_held go_back keep_new check_updated go_back_by_hand rolled_back pull_finished images_said looked_at")
 
 # Only load function definitions. The command dispatch at the end of kiwi-stack is for a real host.
 STUBS = r"""

@@ -1139,34 +1139,44 @@ keep_back() {   # [complete]: after a pull of every image, each image name a not
 # NAME: its own choice (kiwi.update.go-back=true), and the choice of every container on the machine that uses its image
 # name, running or not: going back re-tags the name, and each of them starts the old image from then on
 may_go_back() {
-    local s ref gb field='{{.Config.Image}}' all=()
+    local s ref gb seen now field='{{.Config.Image}}'
     [[ ${WAS_GOBACK[$1]:-} == true ]] || return 1
     [[ $STACK_RUNTIME == podman ]] && field='{{.ImageName}}'
     for s in "${!WAS_REF[@]}"; do
         if [[ ${WAS_REF[$s]} == "${WAS_REF[$1]}" && ${WAS_GOBACK[$s]:-} != true ]]; then return 1; fi
     done
-    mapfile -t all < <(ctr ps -a --format '{{.Names}}' 2>/dev/null || true)
-    for s in "${all[@]}"; do
+    # What cannot be looked at may be a database on the same image: no answer is no consent
+    now=$(ctr ps -a --format '{{.Names}}' 2>/dev/null) || return 1
+    while read -r s; do
         [[ -n $s ]] || continue
         ref='' gb=''
-        IFS='|' read -r ref gb <<<"$(ctr container inspect -f "$field|$GOBACK_LABEL" "$s" 2>/dev/null || true)" || true
+        if ! seen=$(looked_at "$s" "$field|$GOBACK_LABEL"); then return 1; fi
+        IFS='|' read -r ref gb <<<"$seen" || true
         [[ -z $ref ]] || ref=$(starts_as "$s" "$ref")
         if [[ $ref == "${WAS_REF[$1]}" && $gb != true ]]; then return 1; fi
-    done
+    done <<<"$now"
     return 0
+}
+looked_at() {   # NAME FORMAT: of a container that was there a moment ago; nothing for one that is gone since. 1: no answer
+    local now
+    ctr container inspect -f "$2" "$1" 2>/dev/null && return 0
+    now=$(ctr ps -a --format '{{.Names}}' 2>/dev/null) || return 1
+    ! grep -qxF -- "$1" <<<"$now"
 }
 # NAME never ran on its new image. Its image name goes back only when no other container of that name moves with it
 # against its choice: each never ran on the new image either (NEVER_NOW) or carries the label. Prints the first that
 # would move (0), else nothing (1)
 declare -A NEVER_NOW=()
 name_held() {   # NAME
-    local s ref gb field='{{.Config.Image}}' all=()
+    local s ref gb seen now field='{{.Config.Image}}' all=()
     [[ $STACK_RUNTIME == podman ]] && field='{{.ImageName}}'
-    mapfile -t all < <({ printf '%s\n' "${!WAS_REF[@]}"; ctr ps -a --format '{{.Names}}' 2>/dev/null || true; } | LC_ALL=C sort -u)
+    now=$(ctr ps -a --format '{{.Names}}' 2>/dev/null) || { echo "perhaps a container that could not be looked at"; return 0; }
+    mapfile -t all < <(printf '%s\n' "${!WAS_REF[@]}" "$now" | LC_ALL=C sort -u)
     for s in "${all[@]}"; do
         [[ -n $s && $s != "$1" && -z ${NEVER_NOW[$s]:-} ]] || continue
         ref='' gb=''
-        IFS='|' read -r ref gb <<<"$(ctr container inspect -f "$field|$GOBACK_LABEL" "$s" 2>/dev/null || true)" || true
+        if ! seen=$(looked_at "$s" "$field|$GOBACK_LABEL") && [[ -z ${WAS_REF[$s]:-} ]]; then echo "$s"; return 0; fi
+        IFS='|' read -r ref gb <<<"$seen" || true
         if [[ -z $ref ]]; then ref=${WAS_REF[$s]:-} gb=${WAS_GOBACK[$s]:-}; else ref=$(starts_as "$s" "$ref"); fi
         if [[ $ref == "${WAS_REF[$1]:-}" && $gb != true ]]; then echo "$s"; return 0; fi
     done

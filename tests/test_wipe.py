@@ -795,6 +795,9 @@ class TestRemoveAndErase(Base):
         raise KiwiError("no master here")
 
     def net(self, **quince):
+        """A network with quince. A test makes several, all in one folder: what the one before set aside goes first. It lay in the same
+        file as the next one's, so nobody saw it, until midnight came between them (CI, 28 Dec 2026: the password counted twice)."""
+        shutil.rmtree(os.path.join(self.tmp, "secrets", "luks"), ignore_errors=True)
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}, "quince": dict({"mounts": ["LABEL=data /mnt/data"]}, **quince)}})
         write(f.resolve_path("secrets/luks/quince.key"), "its-password")
         self.m.whose = f.machine_mark(f.hosts["quince"])
@@ -1091,6 +1094,22 @@ class TestRemoveAndErase(Base):
                     self.assertEqual("Not erased: the data disk with LUKS UUID %s, which was this machine's." % gone in said, stays, said)
                     self.assertEqual(self.passwords(f), {"aside": ["its-password"]} if stays else {}, said)
         self.assertEqual([wipe.luks_stays([x]) for x in wipe.remains(None, rented=True, had=[gone])], [True])      # (its provider erased it, and it did not answer)
+
+    def test_midnight_between_the_cut_and_the_next_try_keeps_one_password(self):
+        """The day names the folder it is set aside in: the first try's day has none of it, the next try's has it once."""
+        real, day = time.strftime, [""]
+        with mock.patch.object(time, "strftime", lambda fmt, *a: day[0] if (fmt, a) == ("%Y-%m-%d", ()) else real(fmt, *a)):
+            for first, then in (("2026-12-26", "2026-12-26"), ("2026-12-27", "2026-12-28")):
+                with self.subTest(first=first, then=then):
+                    f, self.up, day[0] = self.net(), True, first
+                    self.m.set(disks())                     # (/dev/sdc1 stays)
+                    self.cut_after_its_answer(f)
+                    self.assertEqual(self.passwords(f), {"its own": ["its-password"]})
+                    self.up, day[0] = False, then
+                    rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+                    self.assertEqual(rc, 0, said)
+                    self.assertEqual(self.passwords(f), {"aside": ["its-password"]}, said)
+                    self.assertEqual(os.listdir(f.resolve_path("secrets/luks/removed")), [then])
 
     def test_every_word_for_a_luks_disk_that_stays_is_known(self):
         found = {"missing": ["/mnt/a"], "twice": ["/mnt/b"], "other": [{"dev": "/dev/sdc1", "at": ""}, {"dev": "/dev/sdd1", "at": "/srv"}],

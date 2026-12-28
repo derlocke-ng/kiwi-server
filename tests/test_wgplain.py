@@ -1,4 +1,6 @@
 """The peers in the network data, the master's wg0.conf and the end of a one-time place."""
+import fcntl
+import hashlib
 import json
 import os
 import re
@@ -6,13 +8,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-from kiwiserver import backup, wgconf, wgplain  # noqa: E402
+from fakemaster import FakeMaster  # noqa: E402
+from kiwiserver import backup, util, wgconf, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -156,6 +160,27 @@ class MasterTest(unittest.TestCase):
         self.assertEqual(wgplain.Peers(self.fleet, self.m).client("phone")["publicKey"], own)
         self.assertEqual(self.ran, [])
 
+    def test_a_key_another_machine_changes_to_is_taken(self):
+        """While a machine changes its key both of its keys are on the master: two peers with one key, and WireGuard gives it to the last."""
+        p = wgplain.Peers(self.fleet, self.m)
+        for n in ("papaya", "annas-phone"):
+            p.create(n)
+        key = wgconf.public_key(wgplain.new_key()[0])
+        p.next_key("papaya", key)
+        with self.assertRaisesRegex(KiwiError, "something else on its VPN server has the WireGuard key"):
+            p.give_key("annas-phone", "", key)
+        p.next_key("papaya", None)
+        self.assertEqual(p.give_key("annas-phone", "", key), "given")
+
+    def test_a_config_of_ones_own_is_said_with_every_change(self):
+        own = os.path.join(self.tmp, "mine.conf")
+        for given, said in ((own, True), ("gate.conf", False), (wgplain.conf_path(self.fleet, "gate"), False), ("", False)):
+            with self.subTest(given=given), mock.patch.object(wgplain.util, "warn") as warn, mock.patch.object(wgplain, "push", return_value=True), \
+                    mock.patch.object(wgplain.remote, "reach", lambda h, *_a: h.name):
+                self.m.module_settings["vpn-server"]["server_config"] = given
+                self.assertEqual(wgplain.push_all(self.fleet, self.m), [])
+                self.assertEqual(any("a file of your own (%s)" % own in c.args[0] for c in warn.call_args_list), said)
+
     def test_no_end_is_set_for_a_partial_peer_key(self):
         with self.assertRaisesRegex(KiwiError, "not a WireGuard public key"):
             backup.end_key_at(self.m, "t", "pixel-join", "partial", 2000000000)
@@ -176,7 +201,7 @@ class MasterTest(unittest.TestCase):
         pub = wgconf.public_key(wgplain.new_key()[0])
         backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)
         script = self.ran[-1][0]
-        edit = script.split('ex wg set wg0 peer "$k" remove || exit 1\n')[1].split("systemctl stop")[0]
+        edit = script[script.index('if [ -f "$f" ]; then awk'):script.index("exec 9>&-")]
         path = os.path.join(self.tmp, "wg0.conf")
         subprocess.run(["sh", "-uc", edit], env=dict(os.environ, f=path), capture_output=True)
         self.assertFalse(os.path.exists(path))
@@ -187,15 +212,15 @@ class MasterTest(unittest.TestCase):
         pub = wgconf.public_key(wgplain.new_key()[0])
         backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)
         script = self.ran[-1][0]
-        # Just the edit of wg0.conf, after removing the live peer.
-        edit = script[script.index('if [ -f "$f" ]; then awk'):script.index("systemctl stop")] + "echo done\n"
+        # the edit of wg0.conf and what follows: the running server lets the peer go all the same
+        edit = 'ex() { echo "$*"; }\n' + script[script.index('if [ -f "$f" ]; then awk'):script.index("systemctl stop")] + "echo done\n"
         path = os.path.join(self.tmp, "wg0.conf")
         text = "[Interface]\nPrivateKey = x\n\n[Peer]\nPublicKey = FIG=\n"
         with open(path, "w") as fh:
             fh.write(text)
         os.symlink("/dev/full", path + ".new")
-        r = subprocess.run(["sh", "-uc", edit], env=dict(os.environ, f=path), capture_output=True)
-        self.assertEqual((r.returncode, r.stdout), (1, b""))        # (the timer stays, and the service tries again)
+        r = subprocess.run(["sh", "-uc", edit], env=dict(os.environ, f=path, k=pub), capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (1, "wg set wg0 peer %s remove\n" % pub))       # (the timer stays, and the service tries again)
         self.assertFalse(os.path.islink(path))
         with open(path) as fh:
             self.assertEqual(fh.read(), text)
@@ -223,6 +248,11 @@ class MasterTest(unittest.TestCase):
         self.assertNotIn(pub, conf)
         # what it writes is for root only, whatever the service's umask: the server's private key stands in it
         self.assertLess(script.index("\numask 077\n"), script.index("ex()"))
+        # a standby whose VPN server does not run: the file is all there is, and it is done; not when nobody can say whether it runs
+        for ps, code, said in (("echo km-dns", 0, "done\n"), ("echo km-dns; echo km-vpn-server", 1, ""), ("return 1", 1, "")):
+            r = subprocess.run(["sh", "-uc", "ex() { return 1; }\nrun() { %s; }\nrt=run c=km-vpn-server\nsleep() { :; }\n%secho done\n" % (ps, inner)],
+                               capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout), (code, said), r.stderr)
         # the list of what is never loaded could not be written: tried again, not done
         r = subprocess.run(["sh", "-uc", "ex() { :; }\nbad=1\n" + inner + "echo done\n"], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout), (1, ""))
@@ -296,6 +326,108 @@ class PushLoadsTest(unittest.TestCase):
                 mock.patch.object(wgplain.remote, "reach", lambda *a: self.fail("a login to a master that does not answer")):
             self.assertEqual(wgplain.push_all(fleet, b, loaded=loaded), ["gate-b"])
         self.assertEqual((ran, loaded), ([], {}))
+
+
+class OneWriterTest(unittest.TestCase):
+    """A master's wg0.conf is replaced whole, by one writer at a time, and never by one with an older key; the network's data keep what
+    another command changed meanwhile (backlog 566)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fleet = Fleet(self.tmp)
+        self.m = master(self.fleet)
+        self.m.role_settings["docker_dir"] = os.path.join(self.tmp, "there")
+        self.peers = wgplain.Peers(self.fleet, self.m)
+        self.peers.create("annas-phone")
+        self.there = FakeMaster(os.path.join(self.tmp, "there"), util.read_bytes(wgplain.conf_path(self.fleet, "gate")))
+        run = mock.patch.object(wgplain.remote, "run", self.there.run)
+        run.start()
+        self.addCleanup(run.stop)
+
+    def test_the_file_arrives_and_the_master_says_its_key(self):
+        self.peers.create("a-laptop")
+        loaded = {}
+        self.assertTrue(wgplain.push(self.m, "t", loaded=loaded))
+        self.assertEqual((loaded, self.there.text()), ({"gate": True}, util.read_text(wgplain.conf_path(self.fleet, "gate"))))
+        self.assertFalse(wgplain.push(self.m, "t"))                 # (the same again)
+        server = wgplain.Peers(self.fleet, self.m).state["server"]
+        self.assertEqual(wgplain.ask(self.m, "t"), (server["publicKey"], server["publicKey"], server["number"]))
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.there.conf))), ["wg0.conf"])
+
+    def test_no_key_goes_to_a_machine_without_a_vpn_server(self):
+        """Its first apply looks whether its disk is encrypted; the peers did not wait for that, with the master's private key beside them."""
+        shutil.rmtree(os.path.dirname(self.there.conf))
+        with self.assertRaisesRegex(KiwiError, "gate has no VPN server yet: its peers come with its apply"):
+            wgplain.push(self.m, "t")
+        self.assertFalse(os.path.exists(os.path.dirname(self.there.conf)))
+
+    def test_a_file_that_was_cut_on_its_way_changes_nothing(self):
+        was, run = self.there.text(), self.there.run
+        self.peers.create("a-laptop")
+        with mock.patch.object(wgplain.remote, "run", lambda tgt, script, data=None, **kw: run(tgt, script, data[:200], **kw)), \
+                self.assertRaisesRegex(KiwiError, "did not arrive whole"):
+            wgplain.push(self.m, "t")
+        self.assertEqual(self.there.text(), was)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.there.conf))), ["wg0.conf"])
+
+    def test_a_push_waits_for_another_writer(self):
+        self.peers.create("a-laptop")
+        lock = os.open(os.path.dirname(self.there.conf), os.O_RDONLY)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        t = threading.Timer(0.6, os.close, [lock])
+        t.start()
+        self.addCleanup(t.join)
+        began = time.time()
+        wgplain.push(self.m, "t")
+        self.assertGreater(time.time() - began, 0.4)
+        self.assertIn("a-laptop", self.there.text())
+
+    def test_a_push_leaves_the_next_ones_file_alone(self):
+        """It waited for the VPN server after it gave the lock back, and then took the file away that the next one was writing."""
+        self.assertLess(wgplain.PUT_SH.index("trap - EXIT"), wgplain.PUT_SH.index("exec 9>&-"))
+        f = os.path.join(self.tmp, "x", "wg0.conf")
+        os.mkdir(os.path.dirname(f))
+        script = "f=%s\n" % f + wgplain.PUT_SH.replace("@SUM@", hashlib.sha256(b"new").hexdigest()).replace("@NUMBER@", "1").replace("@OWNER@", "gate")
+        r = subprocess.run(["sh", "-c", script + "echo next > \"$f.new\""], input=b"new", capture_output=True)
+        self.assertEqual((r.stdout, util.read_text(f), util.read_text(f + ".new")), (b"put\n", "new", "next\n"))
+
+    def test_an_older_key_does_not_replace_a_newer_one(self):
+        older = json.loads(json.dumps(self.peers.state))
+        self.peers.set_server_key(wgplain.new_key()[0])
+        self.assertEqual(self.peers.state["server"]["number"], older["server"]["number"] + 1)
+        wgplain.push(self.m, "t")
+        now = self.there.text()
+        with self.assertRaisesRegex(KiwiError, "newer WireGuard key"):
+            wgplain.push(self.m, "t", state=older)
+        self.assertEqual(self.there.text(), now)
+        # a standby master of another one before: that one's number says nothing about this key
+        with open(self.there.conf, "w") as fh:
+            fh.write(re.sub(r"(?m)^# Key = .*$", "# Key = 999999999999 gate-b", now))
+        self.assertTrue(wgplain.push(self.m, "t"))
+
+    def test_what_a_master_does_not_say_is_not_none(self):
+        key = self.peers.state["server"]["publicKey"]
+        self.there.mark("off")
+        self.assertEqual(wgplain.ask(self.m, "t")[:2], ("", key))   # (known not to run)
+        self.there.mark("broken")
+        with self.assertRaises(KiwiError):
+            wgplain.ask(self.m, "t")
+
+    def test_a_change_made_meanwhile_stays(self):
+        """A phone gets a new key while a switch of the master's key has read the peers (codex-rev-wg1b, 11), and the other way round."""
+        switch, phone = wgplain.Peers(self.fleet, self.m), wgplain.Peers(self.fleet, self.m)
+        private, public = wgplain.new_key()
+        phone.give_key("annas-phone", "", public)
+        server, _p = wgplain.new_key()
+        switch.set_server_key(server)
+        phone.create("a-laptop")
+        state = wgplain.Peers(self.fleet, self.m).state
+        self.assertEqual(state["server"]["privateKey"], server)
+        self.assertEqual({c["name"]: c["publicKey"] for c in state["clients"].values()}["annas-phone"], public)
+        conf = util.read_text(wgplain.conf_path(self.fleet, "gate"))
+        self.assertTrue(server in conf and public in conf and "a-laptop" in conf)
+
 
 if __name__ == "__main__":
     unittest.main()

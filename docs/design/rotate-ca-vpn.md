@@ -106,9 +106,9 @@ looks after takes it by itself:
    to it has the announcement, and every phone Kiwi carries with a tunnel to it has fetched it
    (`vpn_next` in `GET /api/devices/NAME`; a phone Kiwi has not fetched its config from for 30
    days no longer counts); at once when the master has no window. *Switch now* does it at once
-   and waits for nobody. The master and its standby masters load the new key.
-   The network data and each WireGuard config for this master now have the new key.
-   The machines lose their tunnels to this master
+   and names who has not got the key yet: they are cut off from the VPN until they have it. The
+   command refuses with the names, `--anyway` does it. See [The change on the
+   master](#the-change-on-the-master). The machines lose their tunnels to this master
    until they follow (step 3): about 3 to 4 minutes, which is why it waits for the window.
 3. **Follow.** A machine or desktop whose tunnel to that master stays silent for 150 seconds takes
    the other of the two keys and starts the tunnel again (the machine agent; on a desktop the
@@ -120,10 +120,43 @@ looks after takes it by itself:
    and its standby masters with it (*Finish now*: at once). The announcement leaves the pieces
    and profiles. Refused while one of them is behind.
 
-**The way back:** before the switch, *Cancel* forgets the new key. After it, *Back to the old
-key* puts the old key on the master again, and the machines and desktops that took the new one
+**The way back:** before the switch, *Cancel* forgets the new key. After it, *Use old key* puts
+the old key on the master again, and the machines and desktops that took the new one
 go back the same way: silent for 150 seconds, the other key. The control node does not switch
 again by itself after that: *Switch now* does.
+
+### The change on the master
+
+A switch and the way back are the same change in two directions (`rotate._change_key`):
+
+1. The master says which key its VPN server runs with and which one its `wg0.conf` has. One that
+   does not say it, does not run, or runs with a key the network's data do not know is left as it is.
+2. The change is noted in `secrets/rotation.json` (`put`), on the disk and, where one
+   answers, with the control node's spare, before the master is touched.
+3. The master gets one file, `wg0.conf`, whole or not at all, and loads it without a restart.
+4. The master is asked again until it runs with the new key, for 20 seconds, or for 5 minutes
+   while it does not answer: the way to it can be the tunnel that the new key ended.
+5. Only then the network's data and the configs name the new key, and the note goes.
+
+When the master does not confirm, the note stays and the job says so. Nothing is rolled back by
+itself. *Switch now* or *Use old key* makes the change again; *Cancel* and *Finish* are refused
+until one of them ended.
+
+Each key of a master has a number that only grows, in the network's data and in `wg0.conf`
+(`# Key = NUMBER MASTER`). A master refuses a `wg0.conf` with a lower number, so an answer that
+comes late, or a new peer sent with the old key, does not put the old key back. An apply writes
+the file of the network's data without that check. After a restore of a network backup from
+before a switch, apply the master.
+
+A standby master is in the note before its pieces carry the new key. The switch goes on without
+one that cannot be reached and names it. *Finish* and *Cancel* wait until it says which key it has;
+`--skip NAME` leaves out one that is gone for good.
+
+`rotate.switch_waits` decides who is behind, for the control page, its API, Kiwi Server and the command. A
+list of the control node that is missing or damaged says nothing: every machine, desktop and device it
+may have named counts for 30 days or until it is heard. Without a control node, everybody with a
+tunnel to the master is named. `--named NAME,NAME` (`at: switch-anyway:NAME,NAME`) carries whom a
+person was asked about, and the job refuses when somebody else is behind when it runs.
 
 ## Who a finish waits for
 
@@ -138,7 +171,8 @@ is behind, and the message names each with why:
   Kiwi Agent's agent 20 say it);
 - a machine that was applied, or a desktop that reported once, and has not reported since the
   control node started;
-- the master or one of its standby masters whose VPN server does not answer with the new key;
+- the master or one of its standby masters whose VPN server does not have the new key: in its file,
+  and loaded (a standby master's need not run). *Finish* also asks the master itself;
 - the CA: a linked network that has not answered over the link since the control node started, does not
   know the new CA yet, or whose machines still have certificates the old one signed;
 - the CA: a machine whose apps wait to restart in its maintenance window. An app that reads the
@@ -180,11 +214,11 @@ on Controllers).
 - **CA certificate:** its kind of key and when it was last rotated, or under way. *Rotate…* (the same kind; the
   row's ⋮ for the others), then *Finish now…* (greyed with who it waits for) or ⋮ *Undo…*.
 - **WireGuard keys of the masters:** one row per master: *Announce new key…*, then *Switch now…* (⋮ *Cancel…*),
-  then *Finish now…* (⋮ *Back to the old key…*). The devices that need their new WireGuard config are a row of
+  then *Finish now…* (⋮ *Use old key…*). The devices that need their new WireGuard config are a row of
   their own.
 
 The command line: `kiwi-server rotate NETWORK ca [--key-type KIND] [--finish | --undo]` and
-`kiwi-server rotate NETWORK wireguard MASTER [--switch | --finish | --back | --cancel]`.
+`kiwi-server rotate NETWORK wireguard MASTER [--switch [--anyway] | --finish | --back | --cancel]`.
 
 ## Open
 

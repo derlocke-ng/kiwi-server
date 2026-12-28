@@ -1,8 +1,10 @@
 """Admins (backlog 184, step 1; the owner approved the pictures on 17 Dec 2026): the people who manage the network, each
 with their own account (the accounts' group admins) and its second factor, on Controllers; the login with the account
 first and the network password for emergencies; the audit log naming people."""
+import json
 import os
 import re
+import shlex
 import sys
 import unittest
 from unittest import mock
@@ -11,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import timeline, ui  # noqa: E402
+from kiwiserver import control as controlmod, timeline, ui  # noqa: E402
 
 PEOPLE = [{"name": ["anna"], "displayname": ["Anna Berg"], "memberof": ["admins@id.papaya.example"]},
           {"name": ["bert"], "displayname": ["Bert"], "memberof": ["admins@id.papaya.example", "computers@id.papaya.example"]},
@@ -98,6 +100,8 @@ class AdminsPageTest(WebBase):
             self.c.role_note("olga", "operators", True)
             self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
             self.c.role_note("anna", "admins", True)
+            self.assertTrue(self.c.login(self.PW, "10.0.0.1"))        # (never logged in: anna may not have set a password yet)
+            self.c._password_put(lambda kept, been: been.add("anna"))
             self.assertIsNone(self.c.login(self.PW, "10.0.0.1"))
             self.assertIn("log in with your account", self.c.login_why)
         self.assertIn("login refused: network password is for emergencies", [e.get("what") for e in self.c.audit_tail(5)])
@@ -106,6 +110,89 @@ class AdminsPageTest(WebBase):
         self.c.set_password_emergency(False)
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
             self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+
+    def answers(self, **said):
+        """`kiwi-server accounts` on the control node: what each word of it prints."""
+        self.c.has_accounts = lambda: True
+        self.c.people_soon = lambda: None
+        self.c.kiwi = ["sh", "-c", "case $3 in %s *) echo '{}' ;; esac" % " ".join(
+            "%s) echo %s ;;" % (k, shlex.quote(json.dumps(v))) for k, v in said.items()), "kiwi-server"]
+
+    def test_a_disabled_account_gets_no_role_by_being_put_into_a_group(self):
+        """A directory syncs groups of people who left as well. Its answer alone made that account an admin until the next look at
+        the accounts, and the secret store was opened to its controllers."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        for off in (True, False):
+            dora = dict({"name": ["dora"], "memberof": ["admins@id.papaya.example"]}, **({"account_expire": ["1970-01-01T00:00:00Z"]} if off else {}))
+            for words, said in ((("member", "admins", "dora", "on"), {"member": "on"}), (("group", "admins", "add", "dora"), {"members": ["anna", "dora"]}),
+                                (("role", "dora", "admin"), {"groups": ["admins"]})):
+                self.c._roles_put({})
+                self.answers(**{"list": PEOPLE + [dora], words[0]: said})
+                self.c.accounts(*words)
+                with self.subTest(words=words, off=off):
+                    self.assertEqual(self.c.account_role("dora"), "" if off else "admin")
+        self.answers(list=PEOPLE, member={"member": "off"})
+        self.c.accounts("member", "admins", "anna", "off")            # (out of it: at once, by the answer itself)
+        self.assertEqual(self.c.account_role("anna"), "")
+
+    def test_a_cached_role_does_not_say_that_the_account_may_log_in(self):
+        """An operator disabled at the accounts a minute ago, whom a directory puts into admins now."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        vera = {"name": ["vera"], "memberof": ["operators@id.papaya.example"]}
+        self.answers(list=PEOPLE + [vera])
+        self.c.roles_read()
+        self.assertEqual(self.c.account_role("vera"), "operator")
+        vera.update(memberof=["admins@id.papaya.example", "operators@id.papaya.example"], account_expire=["1970-01-01T00:00:00Z"])
+        self.answers(list=PEOPLE + [vera], group={"members": ["anna", "vera"]})
+        self.c.accounts("group", "admins", "add", "vera", user="scim")
+        self.assertEqual(self.c.account_role("vera"), "")
+        # a role change of three groups that broke off: what the accounts have now counts at once
+        del vera["account_expire"]
+        self.answers(list=PEOPLE + [vera])
+        self.c.roles_read()
+        self.assertEqual(self.c.account_role("vera"), "admin")
+        vera["memberof"] = ["operators@id.papaya.example"]
+        self.answers(list=PEOPLE + [vera])
+        self.c.kiwi = ["sh", "-c", "case $3 in list) %s ;; *) echo 'error: viewers did not take it' >&2; exit 1 ;; esac" % (
+            "echo " + shlex.quote(json.dumps(PEOPLE + [vera]))), "kiwi-server"]
+        with self.assertRaises(controlmod.KiwiError):
+            self.c.accounts("role", "vera", "operator")
+        self.assertEqual(self.c.account_role("vera"), "operator")
+        # the list does not answer: nobody gets a higher role by that, a lower one counts at once
+        self.answers(member={"member": "on"}, role={"groups": ["viewers"]})
+        self.c.kiwi[2] = self.c.kiwi[2].replace("*) echo '{}'", "*) exit 1")
+        self.c.accounts("member", "admins", "vera", "on")
+        self.assertEqual(self.c.account_role("vera"), "operator")
+        self.c.accounts("role", "vera", "viewer")
+        self.assertEqual(self.c.account_role("vera"), "viewer")
+
+    def test_emergency_only_asks_who_is_an_admin_now_and_remembers_who_logged_in(self):
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        self.accounts_on()
+        self.c.set_password_emergency(True)
+        self.c.role_note("anna", "admins", True)
+        self.assertTrue(self.c.login_person("anna", groups=["admins"]))
+        os.remove(os.path.join(self.c.dir, "audit.jsonl"))                      # (privacy.audit_days: the old lines go)
+        with mock.patch.object(self.c, "accounts_answer", lambda: True):
+            self.assertIsNone(self.c.login(self.PW, "10.0.0.1"))
+            only_bert = [p for p in PEOPLE if p["name"] != ["anna"]]            # anna left; bert never logged in
+            with mock.patch.object(self.c, "accounts_read", lambda *a: only_bert):
+                self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        self.c.set_password_emergency(False)
+        self.c.set_password_emergency(True)
+        self.assertEqual(self.c.accounts_been(), {"anna"})
+        self.c.audit("account:anna", "login")
+        self.c.persons_over(["anna"])                   # (deleted: the next anna has not logged in, whatever the audit log says)
+        self.assertEqual((self.c.accounts_been(), self.c.password_emergency()), (set(), True))
+
+    def test_an_imported_name_brings_no_controllers_with_it(self):
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        over = []
+        self.c.persons_over = lambda names, ids=(): over.extend(names)
+        self.answers(**{"import": {"people": [{"name": "dora", "link": "https://x"}, {"name": "emil", "error": "made without a link: Reset link makes one"},
+                                              {"name": "anna", "exists": True}, {"name": "fritz", "error": "not made"}]}})
+        self.c.accounts_import("name\ndora\n")
+        self.assertEqual(over, ["dora", "emil"])
 
     def test_right_after_a_takeover_the_password_is_the_way_in(self):
         """Review of 25 Dec 2026: this control node took over, the password is for emergencies only and the accounts answer.
@@ -116,6 +203,7 @@ class AdminsPageTest(WebBase):
         self.c.set_password_emergency(True)
         self.accounts_on()
         self.c.role_note("anna", "admins", True)
+        self.c._password_put(lambda kept, been: been.add("anna"))
         charge.write(self.c.fleet_dir, charge.ACTING, 7, "quince", before="papaya", free=True)
         self.c.charge.me = "quince"
         there = {"role": charge.SPARE, "number": 7, "name": "quince", "acts": False, "unsent": [], "url": ""}

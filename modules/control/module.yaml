@@ -4,7 +4,7 @@ module:
   name: control
   title: Control node (kiwi-server)
   summary: "The control page of your network"
-  version: 1.10.1
+  version: 1.10.2
   description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<domain>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]
@@ -118,27 +118,15 @@ nginx:
       proxy_pass: "http://control/start"
       extra_locations:
         - path: "= /status"
-          config: >-
-            set $page http://{{ container_prefix }}-control:8740/status;
-            proxy_pass $page;
-            proxy_set_header Host $host;
+          proxy: "http://{{ container_prefix }}-control:8740/status"
         # the same as data, for the apps (kiwi-app): what a person on the network uses, and where
         - path: "= /api/registry"
-          config: >-
-            set $page http://{{ container_prefix }}-control:8740/api/registry$is_args$args;
-            proxy_pass $page;
-            proxy_set_header Host $host;
+          proxy: "http://{{ container_prefix }}-control:8740/api/registry$is_args$args"
         - path: "= /.well-known/kiwi"
-          config: >-
-            set $page http://{{ container_prefix }}-control:8740/api/registry$is_args$args;
-            proxy_pass $page;
-            proxy_set_header Host $host;
+          proxy: "http://{{ container_prefix }}-control:8740/api/registry$is_args$args"
         # the network's CA, which the .home names' certificates come from: for an app to trust them
         - path: "= /api/ca"
-          config: >-
-            set $page http://{{ container_prefix }}-control:8740/api/ca;
-            proxy_pass $page;
-            proxy_set_header Host $host;
+          proxy: "http://{{ container_prefix }}-control:8740/api/ca"
       when: status_page
       comment: Kiwi status page (no login; the control part's /start, /status and /api/registry only)
     # the same for strangers, under a public name: only what is open to the Internet, and whether it
@@ -152,20 +140,11 @@ nginx:
       proxy_pass: "http://{{ container_prefix }}-control-public:8741/start/public"
       extra_locations:
         - path: "= /status"
-          config: >-
-            set $page http://{{ container_prefix }}-control-public:8741/status/public;
-            proxy_pass $page;
-            proxy_set_header Host $host;
+          proxy: "http://{{ container_prefix }}-control-public:8741/status/public"
         - path: "= /api/registry"
-          config: >-
-            set $page http://{{ container_prefix }}-control-public:8741/api/registry/public;
-            proxy_pass $page;
-            proxy_set_header Host $host;
+          proxy: "http://{{ container_prefix }}-control-public:8741/api/registry/public"
         - path: "= /.well-known/kiwi"
-          config: >-
-            set $page http://{{ container_prefix }}-control-public:8741/api/registry/public;
-            proxy_pass $page;
-            proxy_set_header Host $host;
+          proxy: "http://{{ container_prefix }}-control-public:8741/api/registry/public"
       when: public_status_hostname
       comment: Kiwi status page for the Internet (the services with a public name only; its registry too)
     # the game page: people of the network's accounts in one group start, stop and wake the game

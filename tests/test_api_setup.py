@@ -4,6 +4,7 @@ the phone's controller key becomes the secret store's first controller (docs/des
 Kiwi app). And the starter's QR code: the page certificate's whole SHA-256, which the app pins."""
 import base64
 import contextlib
+import copy
 import hashlib
 import io
 import json
@@ -26,6 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from test_kiwiserver import FakeNetcup, StoreBase, _have_web, have, needs_setup_keys, serve_app, write  # noqa: E402
 from kiwiserver import config, control as controlmod, modules as modmod, roles as rolesmod, starter, store, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 
 PW = "a long enough password"
 # a VPN provider's key, its pre-shared key and the offsite password, as the questions take them (made up); the
@@ -192,6 +194,34 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(st, 200, out)
         self.assertEqual(out["network"]["control_url"], "https://control.home")
         self.assertEqual(out["network"]["domain"], "home")
+
+    def test_three_slow_fetches_leave_the_page_to_the_others(self):
+        """Each waits in one of the server's 40 threads for a machine or host that does not answer: with all of them taken the page
+        answered nobody."""
+        go, inside, got = threading.Event(), threading.Semaphore(0), []
+
+        def slow(*_a, **_k):
+            inside.release()
+            go.wait(30)
+            raise KiwiError("it does not answer")
+        body = {"code": self.c.setup_code(), "machine": "10.0.0.9", "recovery": "x", "password": PW, "controller_name": "phone",
+                "controller_key": "age1x"}
+        with mock.patch.object(self.c, "restore_from", slow), mock.patch.object(self.c, "restore_offsite", slow):
+            threads = [threading.Thread(target=lambda: got.append(self.call("POST", "/api/setup/fetch", body))) for _ in range(3)]
+            for t in threads:
+                t.start()
+            try:
+                self.assertTrue(all(inside.acquire(timeout=20) for _ in threads))
+                st, out, _h = self.call("POST", "/api/setup/fetch", body)
+                self.assertEqual((st, out["reason"]), (400, "setup-busy"), out)
+                st, out, _h = self.call("POST", "/api/setup/offsite", dict(body, url="https://dav.example.org/kiwi", user="me", again=PW))
+                self.assertEqual((st, out["reason"]), (400, "setup-busy"), out)
+            finally:
+                go.set()
+                for t in threads:
+                    t.join(30)
+            self.assertEqual([(st, out["reason"]) for st, out, _h in got], [(400, "")] * 3, got)
+            self.assertEqual(self.call("POST", "/api/setup/fetch", body)[1]["reason"], "")      # (and there is room again)
 
     @needs_setup_keys
     def test_a_classic_network_with_the_phone_as_its_controller(self):
@@ -491,6 +521,35 @@ class TestFirstRunApi(StoreBase):
         with self.starter():
             st, out, _h = self.setup(None, public)
         self.assertEqual(st, 200, out)
+
+    @needs_setup_keys
+    def test_a_first_run_that_stopped_while_it_wrote_its_files_is_made_again(self):
+        """A full disk or a power cut between two of its files: the page asked for a password that opened nothing, and nobody had seen
+        the recovery key."""
+        real_write, real_unlink = util.write_bytes, os.unlink
+        names = ("salt", store.RECIPIENTS, store.FILE, "fleet.yaml.age", controlmod.FIRST_RUN)
+        full = []
+        with mock.patch.object(self.c, "first_run", side_effect=lambda code, pw, answers, *_a: full.append(answers) or ("", "")):
+            self.setup(None, store.keygen(False)[1])        # (the answers as the page and the API complete them)
+        run = lambda: self.c.first_run(self.c.setup_code(), PW, copy.deepcopy(full[0]), "127.0.0.1")     # noqa: E731
+        for stop in names:
+            def no_room(path, *a, stop=stop, **kw):
+                if os.path.basename(path) == stop and os.path.dirname(path) in (self.c.fleet_dir, self.c.dir):
+                    raise OSError(28, "No space left on device")
+                return (real_unlink if stop == controlmod.FIRST_RUN else real_write)(path, *a, **kw)
+            where = (controlmod.os, "unlink") if stop == controlmod.FIRST_RUN else (controlmod.util, "write_bytes")
+            with self.subTest(stop=stop):
+                with mock.patch.object(*where, no_room), self.assertRaises(OSError):
+                    run()
+                self.c = controlmod.Control(self.c.fleet_path, run_dir=self.c.run)          # (it starts again)
+                self.assertTrue(self.c.fresh())
+        recovery, session = run()
+        self.assertTrue(session and recovery.startswith("AGE-SECRET-KEY-"))
+        self.assertFalse(self.c.fresh())
+        self.assertFalse(os.path.exists(os.path.join(self.c.fleet_dir, controlmod.FIRST_RUN)))
+        # a record that came back does not open a network that is not the one it names
+        util.write_text(os.path.join(self.c.fleet_dir, controlmod.FIRST_RUN), json.dumps({store.FILE: "0" * 64, "fleet.yaml.age": "0" * 64}))
+        self.assertFalse(self.c.fresh())
 
     @needs_setup_keys
     def test_a_take_in_waits_for_a_first_run_under_way_and_is_refused(self):

@@ -2,10 +2,12 @@
 import builtins
 import contextlib
 import errno
+import gc
 import io
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -16,9 +18,13 @@ from kiwiserver.util import KiwiError
 
 @contextlib.contextmanager
 def fail_at(n):
-    steps = []
+    """Only this thread's operations count, and none of the garbage collector: the os functions are the whole process's, and a server
+    or a temporary file that another test left behind made a run one longer than the next."""
+    steps, mine = [], threading.get_ident()
 
     def step(name):
+        if threading.get_ident() != mine:
+            return
         steps.append(name)
         if len(steps) == n:
             raise OSError(errno.ENOSPC, "full at " + name)
@@ -46,7 +52,15 @@ def fail_at(n):
             stack.enter_context(mock.patch.object(os, name, intercept(getattr(os, name), name)))
         stack.enter_context(mock.patch.object(os, "fdopen", files(os.fdopen)))
         stack.enter_context(mock.patch.object(builtins, "open", files(open)))
-        yield steps
+        gc.collect()
+        steps.clear()
+        on = gc.isenabled()
+        gc.disable()
+        try:
+            yield steps
+        finally:
+            if on:
+                gc.enable()
 
 
 @unittest.skipUnless(tk.have("age") and tk.have("age-keygen"), "age not installed")
@@ -58,6 +72,29 @@ class Steps(tk.StoreBase):
         self.st.lock()
         self.new, self.public = store.keygen()
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def test_what_others_do_meanwhile_does_not_count(self):
+        class Left:             # (as a temporary file nobody closed: found by the garbage collector only, for it holds itself)
+            def __init__(self, path):
+                self.path, self.me = path, self
+
+            def __del__(self):
+                os.remove(self.path)
+        path = os.path.join(self.tmp, "left")
+        tk.write(path, "x")
+        Left(path)
+        done, go = threading.Event(), threading.Event()
+        other = threading.Thread(target=lambda: (go.wait(20), os.listdir(self.tmp), done.set()))
+        other.start()
+        with fail_at(2) as steps:
+            os.listdir(self.tmp)
+            go.set()
+            self.assertTrue(done.wait(20))
+            self.assertEqual(steps, ["listdir"])
+            with self.assertRaises(OSError):
+                os.listdir(self.tmp)
+        other.join()
+        self.assertFalse(os.path.exists(path))
 
     def each(self, prepare, run, check):
         # Count on an uninterrupted run. Start with a new copy every time, including the open folder and its notes.

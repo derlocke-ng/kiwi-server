@@ -3,6 +3,9 @@
 back); the CA's kind of key as a setting; a master's WireGuard key announced, switched and finished, with the
 machine agent and the desktop's agent taking the other key by themselves when the master stays silent."""
 import base64
+import contextlib
+import html
+import io
 import json
 import os
 import re
@@ -12,13 +15,16 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
+import urllib.request
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
-from kiwiserver import certs, clientagent, config, linkinfo, machineagent, rotate, util  # noqa: E402
+import fakemaster  # noqa: E402
+from kiwiserver import certs, clientagent, config, linkinfo, machineagent, rotate, util, wgconf, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, write  # noqa: E402
 
@@ -242,16 +248,16 @@ class TestWireguardRotation(Base):
         for rel in ("secrets/papaya.kiwi.conf", "secrets/devices/phone.conf", "secrets/devices/desk.conf"):
             write(self.f.resolve_path(rel), "[Interface]\nPrivateKey = k\nAddress = 10.9.0.5/32\n\n" + peer)
         write(self.f.resolve_path("secrets/devices/other.conf"), "[Interface]\nPrivateKey = k\n\n[Peer]\nPublicKey = %s\n" % ("Q" * 43 + "="))
+        self.gate = fakemaster.there(self, self.f, "gate")["gate"]
 
-        self.scripts = []
+    def rotate(self, **kw):
+        kw.setdefault("say", lambda *a: None)
+        return rotate.wireguard(self.f, "gate", reach=fakemaster.at, **kw)
 
-    def fake_run(self, tgt, script, data=None, runner=None, **kw):
-        self.scripts.append(script)
-        self.on_master = data.decode()
-        return b"put\nloaded\n"
+    def entry(self):
+        return rotate.wireguard_under_way(self.f)["gate"]
 
     def test_announce_switch_back_and_finish(self):
-        from kiwiserver import remote
         said = []
         devices = rotate.wireguard(self.f, "gate", say=said.append)
         self.assertEqual(devices, ["phone"])                             # the desktop's agent follows; "other" is elsewhere
@@ -263,11 +269,10 @@ class TestWireguardRotation(Base):
         prof = clientagent.profile(config.Fleet.load(self.f.path), "desk").decode()
         self.assertIn("\nvpn_next a 10.9.0.1 %s %s\n" % (self.old, e["new"]), prof)
         # the switch: the master's VPN server with the new key, then every config the network keeps
-        with mock.patch.object(remote, "run", self.fake_run):
-            devices = rotate.wireguard(self.f, "gate", reach=lambda h: "root@gate", switch=True, say=said.append)
+        devices = self.rotate(switch=True, say=said.append)
         self.assertEqual(devices, ["phone"])
-        self.assertIn("# PublicKey = " + e["new"], self.on_master)
-        self.assertIn("PublicKey = " + "P" * 43 + "=", self.on_master)
+        self.assertEqual(self.gate.keys(), (e["new"], e["new"]))
+        self.assertIn("PublicKey = " + "P" * 43 + "=", self.gate.text())
         self.assertEqual(json.loads(util.read_text(self.f.resolve_path("secrets/wg-easy/gate.json")))["server"]["publicKey"], e["new"])
         for rel in ("secrets/papaya.kiwi.conf", "secrets/devices/phone.conf", "secrets/devices/desk.conf"):
             self.assertIn("PublicKey = %s\n" % e["new"], util.read_text(self.f.resolve_path(rel)), rel)
@@ -275,15 +280,13 @@ class TestWireguardRotation(Base):
         self.assertIn("devices with a plain WireGuard app need their new WireGuard config (Devices, its QR code): phone", "\n".join(said))
         self.assertTrue(rotate.next_lines(self.f))                     # still announced: a machine that missed it can follow
         # back: the old key on the master and in the configs again
-        with mock.patch.object(remote, "run", self.fake_run):
-            rotate.wireguard(self.f, "gate", reach=lambda h: "root@gate", back=True, say=said.append)
-        self.assertIn("# PublicKey = " + self.old, self.on_master)
+        self.rotate(back=True, say=said.append)
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
         self.assertIn("PublicKey = %s\n" % self.old, util.read_text(self.f.resolve_path("secrets/devices/phone.conf")))
         with self.assertRaisesRegex(KiwiError, "switch first"):
             rotate.wireguard(self.f, "gate", finish=True)
-        with mock.patch.object(remote, "run", self.fake_run):
-            rotate.wireguard(self.f, "gate", reach=lambda h: "root@gate", switch=True, say=said.append)
-        rotate.wireguard(self.f, "gate", finish=True, say=said.append)
+        self.rotate(switch=True)
+        self.rotate(finish=True, say=said.append)
         self.assertEqual(rotate.next_lines(self.f), "")
         self.assertFalse(os.path.exists(self.f.resolve_path("secrets/wg-easy/gate.next.key")))
         self.assertFalse(os.path.exists(self.f.resolve_path("secrets/wg-easy/gate.old.key")))
@@ -331,28 +334,201 @@ class TestWireguardRotation(Base):
         self.assertFalse(os.path.exists(path))
 
     def test_a_switched_key_is_neither_switched_twice_nor_cancelled(self):
-        from kiwiserver import remote
-        rotate.wireguard(self.f, "gate", say=lambda *a: None)
-        with mock.patch.object(remote, "run", self.fake_run):
-            rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate", say=lambda *a: None)
-            self.scripts.clear()
-            rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate", say=lambda *a: None)
-            self.assertEqual(self.scripts, [])
+        self.rotate()
+        self.rotate(switch=True)
+        there = self.gate.text()
+        self.rotate(switch=True)
+        self.assertEqual((self.gate.text(), self.gate.keys()), (there, (self.entry()["new"],) * 2))
         with self.assertRaisesRegex(KiwiError, "has its new WireGuard key already"):
             rotate.wireguard(self.f, "gate", cancel=True)
         self.assertTrue(rotate.wireguard_under_way(self.f)["gate"]["switched"])
 
-    def test_an_unacknowledged_switch_keeps_the_old_config(self):
-        from kiwiserver import remote
-        rotate.wireguard(self.f, "gate", say=lambda *a: None)
-        with mock.patch.object(remote, "run", return_value=b""), self.assertRaisesRegex(KiwiError, "did not confirm"):
-            rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate")
-        self.assertIsNone(rotate.wireguard_under_way(self.f)["gate"]["switched"])
-        self.assertEqual(util.read_text(self.f.resolve_path("secrets/wg-easy/gate.old.key")).strip(), self.old_private)
-        self.assertIn(self.old, util.read_text(self.f.resolve_path("secrets/devices/phone.conf")))
-        with mock.patch.object(remote, "run", self.fake_run):
-            rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate")
-        self.assertNotIn(self.old, util.read_text(self.f.resolve_path("secrets/devices/phone.conf")))
+    def data(self):
+        """(the key the network's data name, the one a device's config names)"""
+        return (json.loads(util.read_text(self.f.resolve_path("secrets/wg-easy/gate.json")))["server"]["publicKey"],
+                re.search(r"(?m)^PublicKey = (\S+)$", util.read_text(self.f.resolve_path("secrets/devices/phone.conf"))).group(1))
+
+    def test_a_master_that_loads_nothing_is_not_said_to_be_switched(self):
+        """It has the file and runs with the old key: a restart would bring the new one. Nothing names the new key, the job fails, and
+        only a change in either direction ends it (backlog 566)."""
+        self.rotate()
+        new = self.entry()["new"]
+        self.gate.mark("stuck")
+        with mock.patch.object(rotate, "TAKES", 0.1), self.assertRaisesRegex(KiwiError, "another WireGuard key.*may have either one"):
+            self.rotate(switch=True)
+        self.assertEqual((self.gate.keys(), self.data()), ((self.old, new), (self.old, self.old)))
+        e = self.entry()
+        self.assertEqual((e["switched"], e["put"]["to"]), (None, "new"))
+        with self.assertRaisesRegex(KiwiError, "may have the new one"):
+            self.rotate(cancel=True)
+        with self.assertRaisesRegex(KiwiError, "did not end"):
+            self.rotate(finish=True)
+        self.gate.mark("stuck", False)
+        self.rotate(back=True)
+        self.assertEqual((self.gate.keys(), self.data()), ((self.old, self.old), (self.old, self.old)))
+        self.assertGreater(wgplain.number_of(self.gate.text().encode())[0], e["put"]["number"])
+        self.assertEqual((self.entry()["put"], self.entry()["switch"]), (None, "hand"))
+        self.rotate(cancel=True)
+        self.assertEqual(rotate.wireguard_under_way(self.f), {})
+
+    def test_a_switch_whose_answer_is_lost_is_found_done_or_waits(self):
+        self.rotate()
+        new = self.entry()["new"]
+        run, pushed = self.gate.run, []
+
+        def cut(tgt, script, data=None, **kw):              # the key ends the connection, and the way there for a while
+            if data and not pushed:
+                pushed.append(1)
+                self.gate.lost = 1
+                try:
+                    return run(tgt, script, data)
+                finally:
+                    self.gate.away = True
+            return run(tgt, script, data)
+        with mock.patch.object(self.gate, "run", cut), mock.patch.object(rotate, "AWAY", 0.2), self.assertRaisesRegex(KiwiError, "did not answer"):
+            self.rotate(switch=True)
+        self.assertEqual((self.gate.keys(), self.data()), ((new, new), (self.old, self.old)))
+        with self.assertRaisesRegex(KiwiError, "may have the new one"):
+            self.rotate(cancel=True)
+        self.gate.away = False
+        # a push of the peers with the old key changes nothing there now
+        with self.assertRaisesRegex(KiwiError, "newer WireGuard key"):
+            wgplain.push(self.f.hosts["gate"], "root@gate")
+        number = self.entry()["put"]["number"]
+        self.rotate(switch=True)                            # it has the key: only what follows is left
+        self.assertEqual(wgplain.number_of(self.gate.text().encode())[0], number)
+        self.assertEqual((self.gate.keys(), self.data()), ((new, new), (new, new)))
+        self.assertTrue(self.entry()["switched"] and not self.entry()["put"])
+
+    def test_the_record_is_kept_before_the_master_is_touched(self):
+        self.rotate()
+        kept = []
+
+        def keep():
+            kept.append((rotate.wireguard_under_way(self.f)["gate"]["put"]["to"], self.gate.keys()[0], self.data()[0]))
+        self.rotate(switch=True, keep=keep)
+        self.assertEqual(kept, [("new", self.old, self.old)])
+        with self.assertRaises(OSError):
+            self.rotate(back=True, keep=mock.Mock(side_effect=OSError("the disk is full")))
+        e = self.entry()
+        self.assertEqual((self.gate.keys()[0], bool(e["switched"]), e["put"]), (e["new"], True, None))
+
+    def test_a_master_that_is_not_clear_is_left_alone(self):
+        self.rotate()
+        for mark, why in (("broken", ""), ("off", "does not run")):
+            self.gate.mark(mark)
+            with self.assertRaisesRegex(KiwiError, "gate keeps its WireGuard key: .*" + why):
+                self.rotate(switch=True)
+            self.gate.mark(mark, False)
+        other = wgconf.public_key(rotate.new_private_key())
+        write(os.path.join(self.gate.dir, "key"), other + "\n")
+        with self.assertRaisesRegex(KiwiError, "do not know"):
+            self.rotate(switch=True)
+        self.assertNotIn("put", self.entry())
+        self.rotate(cancel=True)
+
+    def test_a_change_that_did_not_end_goes_on_whatever_the_vpn_server_says(self):
+        self.rotate()
+        self.gate.mark("off")                               # stopped after the question, before the file came
+        with mock.patch.object(wgplain, "ask", side_effect=[(self.old, self.old, 0), KiwiError("no answer")]), \
+                mock.patch.object(rotate, "AWAY", 0), self.assertRaises(KiwiError):
+            self.rotate(switch=True)
+        with mock.patch.object(rotate, "TAKES", 0), self.assertRaisesRegex(KiwiError, "does not run"):
+            self.rotate(back=True)
+        self.gate.mark("off", False)                        # started: from the file it has
+        subprocess.run([self.gate.runtime, "kill"], check=True)
+        self.rotate(back=True)
+        self.assertEqual((self.gate.keys(), self.data()), ((self.old, self.old), (self.old, self.old)))
+
+    def test_a_key_that_was_never_announced_goes_nowhere(self):
+        self.rotate()
+        write(self.f.resolve_path("secrets/wg-easy/gate.next.key"), rotate.new_private_key() + "\n")
+        with self.assertRaisesRegex(KiwiError, "new WireGuard key is not in the network's data"):
+            self.rotate(switch=True)
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+
+    def test_a_device_added_while_it_switches_is_on_the_master_after_it(self):
+        self.rotate()
+        confirmed = rotate._confirmed
+
+        def meanwhile(*a, **kw):
+            wgplain.Peers(self.f, self.f.hosts["gate"]).create("a-laptop")
+            return confirmed(*a, **kw)
+        with mock.patch.object(rotate, "_confirmed", meanwhile):
+            self.rotate(switch=True)
+        self.assertIn("a-laptop", self.gate.text())
+        self.assertEqual(self.gate.keys(), (self.entry()["new"],) * 2)
+
+    def test_a_device_whose_push_was_cut_off_is_there_after_the_finish(self):
+        """Added while the master was asked, and the last push of the switch did not arrive: Switch again and Finish left it out."""
+        self.rotate()
+        push, n = wgplain.push, []
+
+        def cut(h, *a, **kw):
+            n.append(1)
+            if len(n) == 2:
+                raise KiwiError("the connection was lost")
+            return push(h, *a, **kw)
+        confirmed = rotate._confirmed
+
+        def meanwhile(*a, **kw):
+            wgplain.Peers(self.f, self.f.hosts["gate"]).create("a-laptop")
+            return confirmed(*a, **kw)
+        with mock.patch.object(rotate, "_confirmed", meanwhile), mock.patch.object(wgplain, "push", cut):
+            self.rotate(switch=True)
+        self.assertNotIn("a-laptop", self.gate.text())
+        self.rotate(finish=True)
+        self.assertIn("a-laptop", self.gate.text())
+
+    def test_who_comes_up_after_the_question_is_asked_about_too(self):
+        self.rotate()
+        later = []
+        with self.assertRaisesRegex(KiwiError, "Not fetched yet: pixel"):
+            self.rotate(switch=True, keep=lambda: later.append(("pixel", "Kiwi on it has not fetched it")), behind=lambda: list(later))
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+        self.assertFalse(self.entry().get("put"))
+        self.rotate(cancel=True)
+
+    def test_a_way_back_cut_off_before_the_standby_master_goes_on(self):
+        self.rotate()
+        self.rotate(switch=True)
+        with mock.patch.object(rotate, "_standbys", return_value=["gate-b"]), \
+                mock.patch.object(rotate, "_standbys_take", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.rotate(back=True)
+        self.assertEqual((self.entry()["switched"], self.entry()["put"], self.entry()["standbys"]), (None, None, ["gate-b"]))
+        with mock.patch.object(rotate, "_standbys_take", return_value=["gate-b"]), self.assertRaisesRegex(KiwiError, "gate-b may still have the new one"):
+            self.rotate(back=True)
+        self.rotate(back=True)                              # (gone from the network since: nobody is left)
+        self.assertEqual(self.entry()["standbys"], [])
+        with self.assertRaisesRegex(KiwiError, "nothing to go back from"):
+            self.rotate(back=True)
+
+    def test_a_finish_asks_the_master_itself(self):
+        self.rotate()
+        self.rotate(switch=True)
+        write(os.path.join(self.gate.dir, "key"), self.old + "\n")             # (its report said the new one: started from another file since)
+        with self.assertRaisesRegex(KiwiError, "not finished: gate does not run with its new WireGuard key"):
+            self.rotate(finish=True)
+        self.gate.away = True
+        with self.assertRaisesRegex(KiwiError, "not finished: gate does not say"):
+            self.rotate(finish=True)
+        self.assertTrue(self.entry())
+        self.rotate(finish=True, skip=["gate"])             # gone for good: a person's word
+        self.assertEqual(rotate.wireguard_under_way(self.f), {})
+
+    def test_a_switch_goes_on_only_for_those_a_person_confirmed(self):
+        self.rotate()
+        behind = [("a-phone", "Kiwi on it has not fetched it"), ("desk", "off")]
+        for kw in ({}, {"named": ["a-phone"]}):
+            with self.assertRaisesRegex(KiwiError, "Not fetched yet: .*a-phone.*desk.*They are cut off from the VPN until they have") as got:
+                self.rotate(switch=True, behind=lambda: behind, **kw)
+            self.assertEqual((got.exception.name, got.exception.waits, got.exception.page),
+                             ("switch-waits", behind, "Not fetched yet: a-phone, desk. They are cut off from the VPN until they have it."))
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+        self.rotate(switch=True, behind=lambda: behind, named=["a-phone", "desk"])
+        self.assertTrue(self.entry()["switched"])
+        self.rotate(back=True)
+        self.rotate(switch=True, behind=lambda: self.fail("asked"), anyway=True)
 
     def test_only_visible_device_configs_require_a_new_qr_code(self):
         for name in (".hidden.conf", "saved.conf.old"):
@@ -515,6 +691,65 @@ class TestRotationRowsOnThePage(WebBase):
     """Controllers, Lost controller: the CA and each master's WireGuard key, with what waits; the buttons start the
     command's steps."""
 
+    def api(self, path, body):
+        """A controller's POST: (status, its JSON)."""
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer tok"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_a_switch_names_who_is_cut_off_and_does_it_all_the_same(self):
+        from kiwiserver import ui
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        d, started = self.c.fleet_dir, []
+        write(os.path.join(d, "secrets", "wg-easy", "gate.json"), "{}")
+        write(os.path.join(d, "secrets", "devices", "a-phone.conf"), "[Peer]\nPublicKey = %s\n" % ("O" * 43 + "="))
+        util.write_text(os.path.join(d, "secrets", "rotation.json"), json.dumps({"wireguard": {"gate": {
+            "address": "10.8.0.1", "old": "O" * 43 + "=", "new": "N" * 43 + "=", "begun": "2026-12-09T01:00:00", "switched": None}}}))
+        why = "Kiwi on it has not fetched the new WireGuard key yet: it does when Kiwi is opened"
+        said = "Not fetched yet: a-phone. They are cut off from the VPN until they have it."
+        # Kiwi for Android 0.1.663 reads exactly this
+        answer = {"error": said, "reason": "switch-waits", "waits": [{"name": "a-phone", "why": why}]}
+        real = self.c.argv
+
+        def start(action, hosts, user="", at="", module="", **kw):
+            argv = real(action, hosts, at, module)
+            started.append(argv[argv.index("wireguard") + 1:])
+            return "job1"
+        steps = {"wireguard": {"gate": {"switch_waits": answer["waits"]}}}
+        with mock.patch.object(self.c, "start", start), mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
+                mock.patch.object(self.c, "rotation_steps", lambda *a, **kw: steps):
+            row = dict(self.c.rotation()["wireguard"][0])
+            body = {"action": "rotate-wireguard", "module": "gate", "hosts": []}
+            code, out = self.api("/api/jobs", dict(body, at="switch"))[:2]
+            self.assertEqual((code, out, started), (400, answer, []))
+            self.assertEqual(self.api("/api/jobs", dict(body, at="switch-anyway"))[0], 200)
+            self.assertEqual(self.api("/api/jobs", dict(body, at="switch-anyway:a-phone"))[0], 200)
+            self.assertEqual(started, [["gate", "--switch", "--named=a-phone"]] * 2)
+            code, out = self.api("/api/jobs", dict(body, at="switch-anyway:somebody-else"))[:2]
+            self.assertEqual((code, out["reason"]), (400, "switch-waits"))
+            form = {"action": "rotate-wireguard", "module": "gate", "csrf": self.c.csrf(self.cookie.split("=", 1)[1])}
+            status, to = self.ask("/run", dict(form, at="switch"))
+            self.assertTrue(status == 303 and to.startswith("/controllers/lost?"), to)
+            self.assertIn(said, html.unescape(self.ask(to)[1]))
+            page = html.unescape(self.ask("/controllers/lost")[1])
+            self.assertIn("switch-anyway:a-phone", page)
+            self.assertIn(said, page)
+        for cut in (False, True):                       # the app's row, and the page's shared look
+            got = json.dumps(ui.rotate_keys({}, {"wireguard": [dict(row, cut_off=cut)]}), ensure_ascii=False)
+            self.assertIn(said, got)
+            self.assertIn("rotate:wireguard:gate:switch-anyway:a-phone", got)
+            self.assertEqual(("rotate:wireguard:gate:back" in got, "rotate:wireguard:gate:cancel" in got), (cut, not cut))
+        # a way back that did not end: both ways are offered, not only the way back once more
+        got = json.dumps(ui.rotate_keys({}, {"wireguard": [dict(row, cut_off=True, switched=1, switch_waits=[])]}), ensure_ascii=False)
+        self.assertTrue("rotate:wireguard:gate:switch" in got and "rotate:wireguard:gate:back" in got and ":finish" not in got, got)
+        job = ui.rotate_job("wireguard:gate:switch-anyway:a-phone")
+        self.assertEqual((job["fields"]["at"], job["argv"]), ("switch-anyway:a-phone", ["wireguard", "gate", "--switch", "--named=a-phone"]))
+
     def test_the_rows_and_their_steps(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         d = self.c.fleet_dir
@@ -581,7 +816,7 @@ class TestAgentsSayWhatTheyHave(unittest.TestCase):
         self.both = _pem(self.t, "new") + _pem(self.t, "old")
 
     def test_the_machine_agent_says_its_ca_keys_and_its_vpn_servers_key(self):
-        self.assertIn('echo "kiwi-engine agent 10"', machineagent.SCRIPT)
+        self.assertIn('echo "kiwi-engine agent 11"', machineagent.SCRIPT)
         stack, eng, d = (os.path.join(self.t, n) for n in ("stack", "eng", "agent"))
         write(os.path.join(d, "ca.pem"), self.both)
         write(os.path.join(eng, "current"), "p s\n")
@@ -591,8 +826,12 @@ class TestAgentsSayWhatTheyHave(unittest.TestCase):
         write(os.path.join(stack, "km-vpn-server", "wg0.conf"),
               "# PublicKey = %s\n[Interface]\nPrivateKey = secret\n[Peer]\nPublicKey = %s\n" % (self.server, self.old))
         env = os.path.join(self.t, "stack.env")
-        write(env, 'STACK_DIR=%s\nSTACK_PREFIX=km\nSTACK_VPN_CONTAINER=kn-vpn-client\n' % stack)
-        funcs = _functions(machineagent.SCRIPT, ["ca_prints", "rot_says"]).replace("/etc/kiwi-server/stack.env", env)
+        rt = os.path.join(self.t, "runtime")
+        write(rt, '#!/bin/sh\n[ ! -e %s/dead ] || exit 1\ncase $1 in\n ps) [ -e %s/off ] || echo km-vpn-server ;;\n'
+                  ' *) [ ! -e %s/off ] && echo %s ;;\nesac\n' % (self.t, self.t, self.t, self.old))
+        os.chmod(rt, 0o755)
+        write(env, 'STACK_DIR=%s\nSTACK_PREFIX=km\nSTACK_VPN_CONTAINER=kn-vpn-client\nSTACK_RUNTIME=%s\n' % (stack, rt))
+        funcs = _functions(machineagent.SCRIPT, ["ca_prints", "vpn_runs", "rot_says"]).replace("/etc/kiwi-server/stack.env", env)
         ks = os.path.join(self.t, "kiwi-stack")         # its own keys: the ones its masters answered with
         write(ks, '#!/bin/sh\n[ "$*" = "wg-key state" ] && printf "mesh-a A= works\\nmesh-b B= trial\\nvpn-client  works\\n"\n')
         os.chmod(ks, 0o755)
@@ -604,7 +843,11 @@ class TestAgentsSayWhatTheyHave(unittest.TestCase):
         self.assertEqual(len(told["ca"]), 2)
         self.assertEqual(told["wg"], [self.old, self.new])
         self.assertEqual(told["next"], [self.new])
-        self.assertEqual(told["server"], self.server)
+        self.assertEqual((told["server"], told["runs"]), (self.server, self.old))       # (what it runs with, and what its file has)
+        for mark, runs in (("off", "off"), ("dead", None)):                             # (known not to run; not known)
+            write(os.path.join(self.t, mark), "")
+            r2 = subprocess.run(["bash", "-c", "d=%s; eng=%s; stack=%s\n%s\nrot_says\n" % (d, eng, ks, funcs)], capture_output=True, text=True)
+            self.assertEqual((rotate.told(r2.stdout)["server"], rotate.told(r2.stdout)["runs"]), (self.server, runs))
         self.assertNotIn("secret", r.stdout)                            # public things only
         self.assertEqual(told["agent"], 3)
 
@@ -743,17 +986,16 @@ class TestWhoARotationWaitsFor(_Rotations):
         self.assertEqual(ask(conf.replace(self.old, "someone-else")), [])
 
     def test_after_going_back_the_control_node_does_not_switch_again_by_itself(self):
-        from kiwiserver import remote
-        rotate.wireguard(self.f, "gate", say=lambda *a: None)
-
-        with mock.patch.object(remote, "run", return_value=b"put\nloaded\n"):
-            rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", switch=True, say=lambda *a: None)
-            rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", back=True, say=lambda *a: None)
+        fakemaster.there(self, self.f, "gate", "gateb")
+        for step in ({}, {"switch": True}, {"back": True}):
+            rotate.wireguard(self.f, "gate", reach=fakemaster.at, say=lambda *a: None, **step)
         self.assertEqual(rotate.wireguard_under_way(self.f)["gate"]["switch"], "hand")
 
     def cli(self, *argv):
         from kiwiserver import cli
+        write(os.path.join(self.tmp, "none"), "{}")
         with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": self.reports, "KIWI_AGENTS_SEEN": os.path.join(self.tmp, "none"),
+                                          "KIWI_PHONES": os.path.join(self.tmp, "none"),
                                           "KIWI_CONTROL_HOST": "ctl"}), \
                 mock.patch.object(util, "say", lambda *a, **k: None):
             try:
@@ -763,6 +1005,7 @@ class TestWhoARotationWaitsFor(_Rotations):
 
     def test_the_switch_waits_for_the_announcement_and_finishing_for_the_new_key(self):
         from kiwiserver import remote
+        there = fakemaster.there(self, self.f, "gate", "gateb")
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
         e = rotate.wireguard_under_way(self.f)["gate"]
         self.assertEqual(e["switch"], "window")                         # the control node switches it in the window
@@ -775,8 +1018,7 @@ class TestWhoARotationWaitsFor(_Rotations):
         self.assertEqual(self.waits("wg", "switch"), {"deb2": "has not got the new WireGuard key of gate yet"})
         self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next " + new)
         self.assertEqual(self.waits("wg", "switch"), {})
-        with mock.patch.object(remote, "run", return_value=b"put\nloaded\n"):
-            rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", switch=True, say=lambda *a: None)
+        rotate.wireguard(self.f, "gate", reach=fakemaster.at, switch=True, say=lambda *a: None)
         w = self.waits("wg")
         self.assertIn("does not answer with the new WireGuard key yet", w["gate"])
         self.assertIn("standby master of gate", w["gateb"])
@@ -786,26 +1028,63 @@ class TestWhoARotationWaitsFor(_Rotations):
         with self.assertRaisesRegex(KiwiError, "not finished: it waits for gate"):
             rotate.wireguard(self.f, "gate", finish=True, waits=list(w.items()))
         for n in ("gate", "gateb"):
-            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server " + new)
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server %s %s" % (new, self.old))
+        self.assertEqual({"gate", "gateb"} & set(self.waits("wg")), {"gate", "gateb"})          # (in the file, not loaded)
+        for n, runs in (("gate", new), ("gateb", "off")):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server %s %s" % (new, runs))
         self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + new, "kiwi-engine next " + new)
         self.report("desk1", "agent 20", "wg " + new, "next " + new, desktop=True)
         self.assertEqual(self.waits("wg"), {})
-        self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--finish"), 0)
+        on = wgplain._conf_on       # (the command reads the network anew: the stand-ins' folders are in ours)
+        with mock.patch.object(remote, "reach", fakemaster.at), mock.patch.object(wgplain, "_conf_on", lambda h: on(self.f.hosts[h.name])):
+            self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--finish"), 0)
         self.assertEqual(rotate.wireguard_under_way(self.f), {})
+        self.assertEqual(there["gateb"].keys(), (new, new))
+
+    def test_the_command_refuses_with_the_names_and_anyway_does_it(self):
+        from kiwiserver import cli, remote
+        there, ask, conf = fakemaster.there(self, self.f, "gate", "gateb"), wgplain.ask, wgplain._conf_on
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        write(self.f.resolve_path("secrets/devices/a-phone.conf"), "[Peer]\nPublicKey = %s\n" % self.old)
+        for n in ("gate", "gateb", "ctl", "off"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine next " + new)
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next")
+        err = io.StringIO()
+        with mock.patch.object(remote, "reach", fakemaster.at), mock.patch.object(wgplain, "_conf_on", lambda h: conf(self.f.hosts[h.name])), \
+                mock.patch.object(cli, "spread", lambda *a: False), contextlib.redirect_stderr(err):
+            for more in ([], ["--named=a-phone"]):
+                self.assertNotEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--switch", *more), 0)
+                self.assertEqual(there["gate"].keys(), (self.old, self.old))
+            self.assertIn("Not fetched yet: ", err.getvalue())
+            self.assertIn("deb2", err.getvalue())
+            self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--switch", "--named", "deb2"), 0)
+            self.assertEqual(there["gate"].keys(), (new, new))
+            self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--back"), 0)
+            self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--switch", "--anyway"), 0)
+        self.assertEqual(there["gate"].keys(), (new, new))
+
+    def test_a_computer_that_is_not_the_control_node_hands_the_step_over(self):
+        from kiwiserver import cli
+        sent = []
+        with mock.patch.object(cli, "forward_to_control", lambda f, action, hosts, part, at="": sent.append((action, part, at)) or True), \
+                mock.patch.object(rotate, "wireguard", lambda *a, **k: self.fail("done here")):
+            for argv in ([], ["--switch"], ["--switch", "--anyway"], ["--switch", "--named", "a,b"], ["--back"], ["--cancel"], ["--finish"]):
+                self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", *argv), 0)
+        self.assertEqual(sent, [("rotate-wireguard", "gate", at) for at in ("", "switch", "switch-anyway", "switch-anyway:a,b", "back", "cancel", "finish")])
 
     def test_switch_and_rollback_reach_only_the_master_and_its_standby(self):
-        from kiwiserver import remote
+        fakemaster.there(self, self.f, "gate", "gateb")
         reached = []
 
         def reach(h):
             reached.append(h.name)
             return "root@" + h.name
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
-        with mock.patch.object(remote, "run", return_value=b"put\nloaded\n"):
-            for action in ("switch", "back"):
-                reached.clear()
-                rotate.wireguard(self.f, "gate", reach=reach, say=lambda *a: None, **{action: True})
-                self.assertEqual(reached, ["gate", "gateb"])
+        for action in ("switch", "back"):
+            reached.clear()
+            rotate.wireguard(self.f, "gate", reach=reach, say=lambda *a: None, **{action: True})
+            self.assertEqual(set(reached), {"gate", "gateb"})
 
     def test_wireguard_finish_waits_for_current_reports_even_from_the_standby(self):
         def waiting(**machines):
@@ -817,7 +1096,9 @@ class TestWhoARotationWaitsFor(_Rotations):
         blocked = waiting(gate=old_agent)
         self.assertIn("older than agent 2", blocked["gate"])
         self.assertIn("standby master has not reported", blocked["gateb"])
-        good = "kiwi-engine agent 3\nkiwi-engine server " + new
+        good = "kiwi-engine agent 3\nkiwi-engine server %s %s" % (new, new)
+        for runs in ("", " off", " " + self.old):
+            self.assertIn("gate", waiting(gate="kiwi-engine agent 3\nkiwi-engine server " + new + runs))
         self.assertEqual(rotate.wireguard_waits(self.f, "gate", {"gate": good}, {}, skip=["gateb"]), [])
 
     def test_wireguard_switch_waits_for_unreported_and_outdated_clients(self):
@@ -829,19 +1110,48 @@ class TestWhoARotationWaitsFor(_Rotations):
         for name in ("off", "desk1"):
             self.assertIn("has not reported", waiting[name])
 
-    def test_a_standby_that_cannot_follow_a_switch_or_rollback_is_named(self):
-        from kiwiserver import remote
+    def test_a_standby_that_cannot_follow_is_named_and_not_forgotten(self):
+        """The switch goes on without it. From then on its pieces bring it the new key, which nobody sees here (codex-rev-wg1b, 10):
+        it stays in the record until it says which key it has, and until then nothing is finished or cancelled (9)."""
+        there = fakemaster.there(self, self.f, "gate", "gateb")
+        there["gateb"].mark("off")                          # (a standby master's VPN server does not run)
+        there["gateb"].away = True
 
-        def reach(h):
-            if h.name == "gateb":
-                raise KiwiError("not reachable")
-            return "root@" + h.name
+        def step(**kw):
+            said = []
+            rotate.wireguard(self.f, "gate", reach=fakemaster.at, say=said.append, **kw)
+            return "\n".join(said)
+
+        def left():
+            return rotate.wireguard_under_way(self.f)["gate"].get("standbys")
+        step()
+        step(switch=True)
+        self.assertEqual(left(), ["gateb"])
+        self.assertIn("gateb (its standby master) may have another WireGuard key", step(switch=True))
+        with self.assertRaisesRegex(KiwiError, "not finished: gateb may still have the old WireGuard key"):
+            step(finish=True)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        shutil.copy(wgplain.conf_path(self.f, "gateb"), there["gateb"].conf)            # its pieces
+        self.assertIn("gateb (its standby master) may have another WireGuard key", step(back=True))
+        with self.assertRaisesRegex(KiwiError, "is not forgotten: gateb may still have it"):
+            step(cancel=True)
+        self.assertIn(new, there["gateb"].text())
+        there["gateb"].away = False
+        self.assertIn("gateb (its standby master) has the same WireGuard key", step(cancel=True))
+        self.assertIn(self.old, there["gateb"].text())
+        self.assertEqual(rotate.wireguard_under_way(self.f), {})
+
+    def test_a_standby_is_in_the_record_before_its_pieces_name_the_new_key(self):
+        fakemaster.there(self, self.f, "gate", "gateb")
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
-        with mock.patch.object(remote, "run", return_value=b"put\nloaded\n"):
-            for action, warning in (("switch", "waits"), ("back", "still has the new WireGuard key")):
-                said = []
-                rotate.wireguard(self.f, "gate", reach=reach, say=said.append, **{action: True})
-                self.assertIn("gateb (its standby master) %s: not reachable" % warning, "\n".join(said))
+        seen, real = [], wgplain.Peers.set_server_key
+
+        def named(peers, *a):
+            seen.append(rotate.wireguard_under_way(self.f)["gate"].get("standbys"))
+            return real(peers, *a)
+        with mock.patch.object(wgplain.Peers, "set_server_key", named):
+            rotate.wireguard(self.f, "gate", reach=fakemaster.at, switch=True, say=lambda *a: None)
+        self.assertEqual((seen, rotate.wireguard_under_way(self.f)["gate"]["standbys"]), ([["gateb"]], []))
 
     def test_only_the_active_master_is_a_wireguard_rotation_target(self):
         targets = [how for _what, _when, how in rotate.plan(self.f) if how.startswith("rotate wireguard ")]
@@ -890,11 +1200,40 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.started = []
         self.enterContext(mock.patch.object(controlmod.Control, "start", lambda c, action, hosts=(), **kw: (
             self.started.append((action, kw.get("at"), kw.get("module", ""), kw.get("user"), kw.get("why"))) or "job")))
+        write(self.c._seen_path(), "{}")            # (nobody reported yet, and no phone asked: known, not lost)
+        write(self.c._phones_path(), "{}")
 
     def all_have_the_new_ca(self):
         for n in ("ctl", "deb2", "gate", "gateb", "off"):
             self.report(n, "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca))
         self.report("desk1", "agent 20", self.ca_line(self.new_ca, desktop=True), desktop=True)
+
+    def test_a_way_back_of_the_ca_that_was_cut_off_goes_on_by_itself(self):
+        """The control node's own finish was refused every half hour ("undo it again") until a person did."""
+        from kiwiserver import certs
+        self.all_have_the_new_ca()
+        self.assertEqual(self.c.rotation_tick(), [])
+        with mock.patch.object(certs, "reissue_all", side_effect=KiwiError("the power went")), self.assertRaises(KiwiError), \
+                mock.patch("time.time", lambda: self.now):
+            rotate.ca(self.f, undo=True, say=lambda *a: None)
+        self.assertIsNone(self.c.rotation()["ca"]["finishes"])
+        self.assertEqual(self.c.rotation_tick(), [])                    # (a person's own may still run)
+        self.now += 900
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][:4], ("rotate-ca", "undo", "", "control"))
+        self.assertEqual(self.c.rotation_tick(), [])                    # not again within half an hour
+        self.now += 48 * 3600
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][1], "undo")                   # never its finish
+        state = rotate.load(self.f)                                     # from before it was noted: the files say it
+        state["ca"] = None
+        rotate._save(self.f, state)
+        self.now += 1800
+        self.assertEqual((self.c.rotation_tick(), self.started[-1][1]), (["job"], "undo"))
+        rotate.ca(self.f, undo=True, say=lambda *a: None)
+        self.assertFalse(rotate.load(self.f).get("ca") or certs.under_way(rotate.ca_dir(self.f)))
+        self.now += 1800
+        self.assertEqual(self.c.rotation_tick(), [])
 
     def test_a_ca_rotation_finishes_by_itself_a_day_after_nothing_waits(self):
         self.report("ctl", "kiwi-engine agent 1")
@@ -973,6 +1312,15 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.assertEqual(self.c.rotation_tick(), ["job"])
         self.assertEqual(self.started[-1][:4], ("rotate-wireguard", "switch", "gate", "control"))
         self.assertIn("maintenance window", self.started[-1][4])
+        # its answer was lost: it goes on after half an hour, not a week later in the next window
+        st = rotate.load(self.f)
+        st["wireguard"]["gate"]["put"] = {"to": "new", "number": 1, "at": "2026-12-13T03:31:00"}
+        rotate._save(self.f, st)
+        self.now += 6 * 3600
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        st = rotate.load(self.f)
+        st["wireguard"]["gate"]["put"] = None
+        rotate._save(self.f, st)
         # a machine without the announcement holds the switch back
         self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next")
         self.now += 3600
@@ -985,7 +1333,7 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         st["wireguard"]["gate"]["switched"] = "2026-12-13T03:31:00"
         rotate._save(self.f, st)
         for n in ("gate", "gateb"):
-            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server " + new)
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server %s %s" % (new, new))
         self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + new, "kiwi-engine next " + new)
         self.report("desk1", "agent 20", "wg " + new, desktop=True)
         with self.assertRaisesRegex(KiwiError, "Finish waits for"):
@@ -1061,7 +1409,74 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.c.note_phone("old-tablet", [])
         self.now += 31 * 86400
         self.assertEqual(self.c.kiwi_phones(), {})
-        self.assertEqual(self.c.phone_waits(self.old, new), [])
+        self.assertEqual(rotate.switch_waits(self.f, "gate", self.reports, self.c._seen_path(), self.c._phones_path(), self.now), [])
+
+    def behind(self):
+        """Whom a switch now would cut off: as the page says it, and the same from the one place that decides it."""
+        row = next(m for m in self.c.rotation()["wireguard"] if m["name"] == "gate")
+        waits = [(w["name"], w["why"]) for w in row["switch_waits"]]
+        self.assertEqual(waits, rotate.switch_waits(self.f, "gate", self.reports, self.c._seen_path(), self.c._phones_path(), self.now))
+        return dict(waits)
+
+    def test_a_list_that_was_lost_is_not_an_empty_one(self):
+        """Whom it may have named counts, by name, until they are heard or for 30 days; one phone that asks does not write a list with
+        itself alone."""
+        conf = "[Interface]\nAddress = 10.8.0.7/32\n[Peer]\nPublicKey = %s\n" % self.old
+        for n in ("a-phone", "a-tablet", "a-place-join", "desk1"):
+            write(self.f.resolve_path("secrets/devices/%s.conf" % n), conf)
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        for n in ("gate", "gateb", "ctl", "off", "deb2"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server " + self.old)
+        self.report("fresh", "kiwi-engine agent 3", "kiwi-engine wg")
+        self.assertEqual(self.behind(), {})                             # (both lists there, and nobody in them)
+        for bad in (None, "{", "[1", '"x"', '{"a-phone": 3}', '{"a-phone": {"seen": 1, "told": "x"}}', '{"a-phone": {"seen": "x"}}',
+                    '{"a-phone": {"near": NaN}}'):
+            for path in (self.c._seen_path(), self.c._phones_path()):
+                write(path, bad) if bad else os.path.exists(path) and os.remove(path)
+            with self.subTest(bad):
+                w = self.behind()
+                self.assertIn("not known whether Kiwi on it", w["a-phone"])
+                self.assertIn("not known whether Kiwi on it", w["a-tablet"])
+                self.assertNotIn("a-place-join", w)                     # (nobody's device)
+        for bad in ("true", "NaN", '"x"'):
+            write(self.c._seen_path(), '{"fresh": %s}' % bad)
+            self.assertIn("has not reported", self.behind()["desk1"], bad)
+        os.remove(self.c._phones_path())
+        with mock.patch.object(config.Fleet, "load", side_effect=KiwiError("the store is busy")):
+            self.c._keep_lists(self.now)                                # (nothing it could not read is written as empty)
+            self.c._phone_put("a-phone", seen=self.now)
+        self.assertFalse(os.path.exists(self.c._phones_path()))
+        os.remove(self.c._seen_path())
+        self.assertIn("has not reported", self.behind()["desk1"])       # a desktop that was off when the control node lost it
+        with mock.patch.object(self.c, "start", side_effect=lambda *a, **k: self.fail("it switched")):
+            self.c.rotation_tick()                                      # (writes the lists anew)
+        since = self.now
+        self.now += 3600
+        self.c.note_phone("a-phone", [{"new": new}])
+        self.report("desk1", "agent 20", "wg " + self.old, "next " + new, desktop=True)
+        self.assertEqual(set(self.behind()), {"a-tablet", "never"})
+        self.now = since + 30 * 86400
+        self.assertEqual(self.behind(), {})
+        self.assertEqual(self.c.agents_seen(), ["ctl", "deb2", "fresh", "gate", "gateb", "off"])        # (sure of these; desk1 at the next round)
+
+    def test_a_phone_that_only_asks_for_its_gateway_is_there(self):
+        write(self.f.resolve_path("secrets/devices/a-phone.conf"), "[Peer]\nPublicKey = %s\n" % self.old)
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        self.c._phone_put("a-phone", near=self.now, key="K", by="gate")
+        self.assertIn("a-phone", self.behind())
+
+    def test_who_reported_is_noted_while_nothing_is_rotated(self):
+        rotate.ca(self.f, undo=True, say=lambda *a: None)
+        self.report("desk1", "agent 20", desktop=True)
+        self.c.rotation_tick()
+        self.assertEqual(self.c.agents_seen(), ["desk1"])
+
+    def test_without_a_control_node_everybody_with_a_tunnel_is_named(self):
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        for path in ("secrets/%s.conf" % self.f.hosts["deb2"].hostname, "secrets/devices/a-phone.conf"):
+            write(self.f.resolve_path(path), "[Peer]\nPublicKey = %s\n" % self.old)
+        self.assertEqual([n for n, _why in rotate.switch_waits(self.f, "gate", None, "", "")], ["a-phone", "deb2"])
 
 
 def yaml_load(path):

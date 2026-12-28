@@ -177,6 +177,21 @@ class LoginTest(WebBase):
             reply = self.send("/login", form={"password": self.PW}, **{"X-Forwarded-Proto": proto, "Host": "control.example"})
             self.assertEqual("Secure" in reply[2]["Set-Cookie"], proto == "https")
 
+    def test_only_the_proxy_says_https(self):
+        from kiwiserver import web
+        token = self.c.scim_token("admin")
+        for proxy, scheme in (("", "http"), ("192.0.2.1", "http"), ("127.0.0.1", "https")):
+            with self.subTest(proxy=proxy), mock.patch.dict(os.environ, KIWI_PROXY=proxy), mock.patch("uvicorn.run") as run, \
+                    mock.patch.object(self.c, "loop"), mock.patch.object(self.c, "spare_loop"):
+                web.serve(self.c)
+                _, port = serve_app(self, *run.call_args.args, **{k: v for k, v in run.call_args.kwargs.items() if k not in ("host", "port")})
+                args = {"url": "http://127.0.0.1:%d" % port, "Host": "node:8740", "X-Forwarded-Proto": "https"}
+                cookie = self.send("/login", form={"password": self.PW}, **args)[2]["Set-Cookie"]
+                link = self.send("/api/invite", {}, "phone", **args)[1]["link"]
+                scim = self.send("/scim/v2/ServiceProviderConfig", Authorization="Bearer " + token, **args)[1]
+                self.assertEqual(("Secure" in cookie, link.partition("/#")[0], scim["meta"]["location"]),
+                                 (scheme == "https", scheme + "://node:8740", scheme + "://node:8740/scim/v2/ServiceProviderConfig"))
+
     def desktop(self):
         from kiwiserver import config, fleettext, machineagent
         path = os.path.realpath(self.c.fleet_path)
@@ -632,6 +647,23 @@ class LoginTest(WebBase):
         self.assertFalse(os.path.exists(nxt))
         self.assertTrue(self.c.login("a password that was cut"))
 
+    def test_wrong_passwords_sent_at_the_same_moment_all_count(self):
+        """Each login made the address's list of wrong tries anew: of thirty at once one was counted, and thirty more could follow."""
+        gate, real = threading.Barrier(12), self.c._password_key
+
+        def slow(password):
+            with contextlib.suppress(threading.BrokenBarrierError):
+                gate.wait(20)
+            return real(password)
+        with mock.patch.object(self.c, "_password_key", slow):
+            threads = [threading.Thread(target=self.c.login, args=("wrong", "10.0.0.9")) for _ in range(12)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
+        self.assertEqual(len(self.c.failures["10.0.0.9"]), 12)
+        self.assertIsNone(self.c.login(self.PW, "10.0.0.9"))
+
     def test_wrong_tries_of_a_clock_that_was_ahead_do_not_count(self):
         now = int(self.c.clock())
         self.c.clock = lambda: now + 30 * 86400
@@ -728,6 +760,8 @@ class LoginTest(WebBase):
         self.accounts()
         self.c.accounts_answer = self.c._admin_now = lambda: True
         self.c.set_password_emergency(True)
+        for name in self.c.admin_accounts():
+            self.c._password_put(lambda kept, been, name=name: been.add(name))
         secret, public = store.keygen(self.c.store.pq())
         with self.c.lock:
             self.c.store.take_recovery(public, store.copy_key_from(secret))

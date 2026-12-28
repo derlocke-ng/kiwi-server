@@ -337,7 +337,8 @@ class Restarted(WebBase):
         self.c.set_password_emergency(True)
         self.restart(key=False)
         self.pushed_over_ssh()
-        with mock.patch.multiple(self.c, admin_accounts=lambda: ["anna"], accounts_answer=lambda: True, _admin_now=lambda: True):
+        with mock.patch.multiple(self.c, admin_accounts=lambda: ["anna"], accounts_answer=lambda: True, _admin_now=lambda: True,
+                                 accounts_been=lambda: {"anna"}):
             self.assertIsNone(self.c.login(self.PW, "10.0.0.9"))
         self.assertTrue(self.has("pushed.conf"))
         self.assertEqual(self.call("POST", "/api/devices", {"name": "probe-eight"})[0], 200)

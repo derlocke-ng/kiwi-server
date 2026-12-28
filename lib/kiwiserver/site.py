@@ -116,7 +116,7 @@ def _href(url):
 
 
 def inline(text, assets="/assets/", version=""):
-    out = html.escape(text, quote=False)
+    out = html.escape(text.replace("\x00", ""), quote=False)      # only our links below may have a number between two NULs
     links = []
 
     def image(m):
@@ -124,8 +124,9 @@ def inline(text, assets="/assets/", version=""):
         name = html.unescape(m.group(2))
         if not ASSET.match(name) or ".." in name or not TYPES.get(os.path.splitext(name)[1].lower(), "").startswith("image/"):
             return m.group(1)
+        alt = m.group(1).replace('"', "&quot;")       # the rest is escaped already
         links.append('<img src="%s%s%s" alt="%s" loading="lazy">' % (assets, html.escape(name, quote=True),
-                                                                   "?v=" + version if version else "", m.group(1)))
+                                                                   "?v=" + version if version else "", alt))
         return "\x00%d\x00" % (len(links) - 1)
     out = _IMAGE.sub(image, out)
 

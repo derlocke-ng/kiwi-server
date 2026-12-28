@@ -32,7 +32,7 @@ class Accounts:
                                 "account_expire": ["1970-01-01T00:00:00Z"]}}
         self.groups = {"admins": {"anna"}, "computers": {"anna", "bert"}, "tech": set(), "games": set(),
                        "idm_admins": {"anna"}, "idm_all_persons": {"anna", "bert"}}
-        self.calls, self.reads, self.down = [], [], False
+        self.calls, self.reads, self.down, self.older = [], [], False, False
 
     def read(self, *argv):
         self.reads.append(argv)
@@ -51,6 +51,8 @@ class Accounts:
             if name in self.people or name in self.groups:
                 raise KiwiError("kiwi@10.8.0.5: accounts: %s exists already" % name)
             self.people[name] = {"name": [name], "displayname": [argv[2]], "mail": [argv[3] or name + DOMAIN]}
+            if "--disabled" in argv and not self.older:
+                self.people[name]["account_expire"] = ["1970-01-01T00:00:00Z"]
             return {"name": name, "link": "https://id.papaya.example/ui/reset?token=SECRET"}
         if name not in self.people and op in ("update", "disable", "enable", "delete"):
             raise KiwiError("kiwi@10.8.0.5: accounts: no account %s" % name)
@@ -208,7 +210,11 @@ class UsersTest(ScimBase):
                 "locale": "en-US", "externalId": "00ujl29u0le5T6Aj10h7", "groups": [], "password": "1mz050nq", "active": False}
         status, u = self.ask("POST", "Users", body)
         self.assertEqual((status, u["displayName"], u["active"]), (201, "Dora Lind", False))
-        self.assertEqual(self.acc.calls, [("create", "dora", "Dora Lind", "dora@corp.example", "--no-link"), ("disable", "dora")])
+        # in one step: an account that may not log in is never there without that
+        self.assertEqual(self.acc.calls, [("create", "dora", "Dora Lind", "dora@corp.example", "--no-link", "--disabled")])
+        self.acc.older = True                       # an accounts app from before 1.10.2 does not know the word
+        status, u = self.ask("POST", "Users", dict(body, userName="emil"))
+        self.assertEqual((status, u["active"], self.acc.calls[-1]), (201, False, ("disable", "emil")))
         self.assertNotIn("1mz050nq", json.dumps(self.acc.calls))
 
     def test_a_user_name_that_is_no_account_name_is_refused(self):
@@ -386,6 +392,23 @@ class GroupsTest(ScimBase):
                              400, "invalidValue")
         # all of them out
         self.assertEqual(patch({"op": "remove", "path": "members"}), [])
+
+    def test_kiwis_own_group_of_who_is_no_admin_is_not_there(self):
+        self.acc.groups["kiwi_not_admin"] = {"bert"}
+        self.assertNotIn("kiwi_not_admin", json.dumps(self.ask("GET", "Groups")[1]))
+        self.assertEqual(self.ask("DELETE", "Groups/kiwi_not_admin")[0], 404)
+        self.assertEqual(self.ask("POST", "Groups", {"schemas": [scim.GROUP], "displayName": "kiwi_not_admin"})[0], 400)
+        self.assertEqual(self.acc.calls, [])
+
+    def test_many_admins_at_once_go_in_small_calls(self):
+        """Each becomes a Unix account as well, a second or two each, and every other change of the accounts waits for the call."""
+        many = ["p%02d" % i for i in range(45)]
+        self.acc.people.update({n: {"name": [n]} for n in many})
+        for group, sizes in (("tech", [20, 20, 5]), ("games", [45])):
+            del self.acc.calls[:]
+            self.ask("PATCH", "Groups/" + group, {"schemas": [scim.PATCH], "Operations": [
+                {"op": "add", "path": "members", "value": [{"value": n} for n in many]}]})
+            self.assertEqual([len(c) - 3 for c in self.acc.calls], sizes, group)
 
     def test_put_as_okta_sends_it(self):
         status, g = self.ask("PUT", "Groups/computers", {"schemas": [scim.GROUP], "id": "computers", "displayName": "computers",

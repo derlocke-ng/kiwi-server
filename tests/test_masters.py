@@ -594,6 +594,82 @@ class TestMasters(Base):
         self.assertNotEqual(rc, 0)
 
     # ---- the VPN peers each master still has ---------------------------------------------------------------------------
+    def test_running_peers_come_from_two_public_lists_or_neither(self):
+        a, b = wg_key(3), wg_key(4)
+        now = int(time.time())
+        script = """rt=runtime
+runtime() {
+    case "$*" in
+        "exec mine-vpn-server wg show wg0 latest-handshakes") printf '%s 0\\n%s %s\\n' "$A" "$B" "$NOW" ;;
+        "exec mine-vpn-server wg show wg0 allowed-ips") printf '%s 10.10.0.4/32 10.10.0.5/32\\n%s (none)\\n' "$B" "$A"; return "$FAIL" ;;
+        *) echo secret; return 1 ;;
+    esac
+}
+""" + facts.VPN_PEERS
+        def report(fail):
+            return subprocess.check_output(["sh", "-c", script], text=True,
+                                           env=dict(os.environ, STACK_PREFIX="mine", A=a, B=b, NOW=str(now), FAIL=str(fail)))
+        text = report(0)
+        self.assertNotIn("secret", text)
+        self.assertEqual(facts.parse(text)["peers"], {"total": 2, "recent": 1})
+        self.assertEqual(facts.parse(text)["vpn_peers"], [{"key": a, "address": "", "handshake": 0},
+                                                        {"key": b, "address": "10.10.0.4", "handshake": now}])
+        for bad in (report(1), text.replace(a, b, 1), text.replace(a, "oops"), text.replace("/32", "/99"), text.replace(str(now), "bad")):
+            self.assertIn("VPN peer check failed", facts.parse(bad)["vpn_error"], bad)
+        self.assertEqual(facts.parse("peers=0 0\n")["vpn_peers"], [])
+
+    def test_running_keys_of_every_owner_and_both_rotations_are_known(self):
+        _, path = self.two(more=lambda t: t.replace("wireguard_private_key: k,", "wireguard_private_key: " + wg_key(23) + ",") + "clients:\n  desk1: {}\n")
+        f = config.Fleet.load(path)
+        write(f.resolve_path("federation.yaml"), yaml.safe_dump({
+            "pear": {"endpoint": "vpn.pear.example", "public_key": wg_key(3), "mesh": "10.30.0.0/16", "exit": True}}))
+        first, second = f.masters()
+        second.role_settings_raw["vpn-server"]["other_master"] = {"name": "other", "public_key": wg_key(4), "next_key": wg_key(5)}
+        first.role_settings_raw["vpn-client"]["wireguard_public_key"] = wg_key(6)
+        peers = wgplain.Peers(f, first)
+        peers.next_key("papaya.kiwi", wg_key(7))
+        write(f.resolve_path("secrets/devices/clara@crumble-b.pub"), wg_key(8))
+        write(f.resolve_path("secrets/devices/neil.conf"), "[Interface]\n# PublicKey = %s\nPrivateKey =\n" % wg_key(9))
+        write(f.resolve_path("secrets/rotation.json"), json.dumps({"wireguard": {second.name: {"new": wg_key(10), "old": wg_key(11)}},
+              "machine_key": {"pending": {"papaya": {"at": {first.name: {"old": wg_key(13), "new": wg_key(14)}}}}}}))
+        write(f.resolve_path("control/phone-codes.json"), json.dumps({"clara-join": {"until": time.time() + 120}}))
+        for name in ("desk1", "join-papaya", "join-desk1", "clara-join", "crumble-b.kiwi", "pear"):
+            peers.create(name)
+        keys = [wg_key(i) for i in range(3, 15) if i != 12]
+        for m in f.masters():
+            state = wgplain.Peers(f, m).state
+            keys += [state["server"]["publicKey"]] + [p["publicKey"] for p in state["clients"].values()]
+        gone = peers.create("gone")["publicKey"]        # a copy here too, no owner
+        said = [{"key": k, "address": "10.10.0.9", "handshake": 0} for k in sorted(set(keys)) + [gone, wg_key(12)]]
+        self.assertCountEqual(masters.unknown_running(f, first.name, said), said[-2:])
+        self.assertEqual(masters.unknown_running(f, "papaya", said), [])
+        self.assertEqual(masters.unknown_running(f, second.name, said[:-2]), [])
+
+    def test_no_running_peer_is_called_unknown_with_an_incomplete_list(self):
+        _, path = self.two(more=lambda t: t.replace("wireguard_private_key: k,", "wireguard_private_key: " + wg_key(23) + ","))
+        f = config.Fleet.load(path)
+        said = [{"key": wg_key(9), "address": "", "handshake": 0}]
+        def unknown():
+            return masters.unknown_running(f, "crumble", said)
+        self.assertEqual(unknown(), said)
+        for file, bad in (("secrets/wg-easy/crumble-b.json", "{"), ("secrets/wg-easy/crumble.json", '{"clients":{"one": null}}'),
+                          ("secrets/devices/anna.conf", "broken"), ("secrets/devices/anna.pub", "bad"),
+                          ("secrets/rotation.json", "{"), ("federation.yaml", "bad: [")):
+            p = f.resolve_path(file)
+            had = util.read_text(p) if os.path.isfile(p) else None
+            write(p, bad)
+            with self.subTest(file=file), self.assertRaisesRegex(KiwiError, "VPN peer check failed"):
+                unknown()
+            if had is not None:
+                write(p, had)
+            else:
+                os.remove(p)
+        with mock.patch.object(os, "listdir", side_effect=PermissionError()), self.assertRaisesRegex(KiwiError, "VPN peer check failed"):
+            unknown()
+        os.remove(wgplain.state_path(f, "crumble-b"))
+        with self.assertRaisesRegex(KiwiError, "crumble-b"):
+            unknown()
+
     def test_validate_names_a_removed_machine_only_on_the_master_that_kept_it(self):
         _before, path = self.two()
         f = config.Fleet.load(path)
@@ -632,6 +708,7 @@ class TestMasters(Base):
         f = config.Fleet.load(path)
         link, _psk = self.of_link(f, "crumble")
         peers = wgplain.Peers(f, f.hosts["crumble"])
+        write(f.resolve_path("control/phone-codes.json"), json.dumps({"clara-join": {"until": time.time() + 120}}))
         for name in ("crumble", link["name"], "crumble.kiwi", "crumble-b.kiwi", "join-papaya", "join-desk1", "clara-join", "gone"):
             peers.create(name)
         self.assertEqual(masters.unknown_peers(f, "crumble"), ["gone"])
@@ -952,6 +1029,15 @@ class TestMasters(Base):
             self.runs(path, "crumble")
         self.assertEqual(config.Fleet.load(path).hosts["crumble-b"].standby_of, "crumble")
 
+    def test_an_address_given_by_hand_is_the_first_masters_only(self):
+        """Both masters' configs went to the one address: the second one's key onto the first machine, and its peers in place of the others."""
+        _before, path = self.two()
+        for words in (("dora", "--group", "devices"), ("dora", "--remove")):
+            went = []
+            with self.subTest(words=words), mock.patch.object(cli.wgplain, "push_all", lambda fleet, m, ssh=None, **_k: went.append((m.name, ssh)) or []):
+                self.assertEqual(self.run_cli("enroll", path, *words, "--ssh", "core@198.51.100.7")[0], 0)
+                self.assertEqual(went, [("crumble", "core@198.51.100.7"), ("crumble-b", None)])
+
     def test_a_cut_reaches_the_second_master_until_it_changed_over(self):
         """Its VPN server runs with its own keys and peers until its next apply: a device that is cut off or removed goes there too, by
         the key it has there (a desktop has one of its own on each master), or it is said that it did not."""
@@ -991,6 +1077,28 @@ class TestMasters(Base):
             self.assertEqual(self.back(path)[1]["stage"], "rest")
         with mock.patch.object(cli.remote, "reach", lambda h, *a: h.name), mock.patch.object(cli.remote, "run", run):
             self.assertEqual(cli.device_cut(config.Fleet.load(path), "bert"), {"crumble": True})
+
+    def test_a_removed_second_master_leaves_no_key_behind(self):
+        """Backlog 649: secrets/wg-easy/NAME.json and NAME@MASTER.conf stayed, and a new master of that name took the removed one's key."""
+        _before, path = self.two()
+        f = config.Fleet.load(path)
+        write(wgplain.conf_path(f, "crumble-b"), "x")
+        mine = [cli.accounts_file(f, "crumble-b", "cloud"), cli.accounts_file(f, "crumble-b", "control-page")]
+        other = cli.accounts_file(f, "crumble-b-old", "cloud")
+        for p in mine + [other]:
+            write(p, "{}")
+        self.assertTrue([n for n in self.secrets() if n.endswith("@crumble-b.conf")])
+        self.assertIn(2, [t.count("[Peer]") for t in [util.read_text(p) for _n, p in masters.device_files(f)]])
+        with mock.patch.object(cli.remote, "answering", return_value=None), mock.patch.object(cli.remote, "reach", side_effect=KiwiError("away")), \
+                self.no_push():
+            rc, _out, err = self.run_cli("remove", path, "crumble-b", "--yes")
+        self.assertEqual(rc, 0, err)
+        f = config.Fleet.load(path)
+        self.assertEqual([m.name for m in f.masters()], ["crumble"])
+        self.assertEqual([n for n in self.secrets() if "crumble-b" in n and "old" not in n and "removed" not in n], [])
+        self.assertEqual([os.path.exists(p) for p in mine + [other]], [False, False, True])
+        self.assertEqual({util.read_text(p).count("[Peer]") for _n, p in masters.device_files(f)}, {1})
+        self.assertIn("anna", self.clients("crumble"))
 
     def test_an_apply_ends_it(self):
         """`apply` of the first master brings its standby master along: once that runs as one, its own keys of before go."""

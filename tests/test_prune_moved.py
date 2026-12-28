@@ -201,7 +201,7 @@ class TestWithRestic(Base):
         # what one repository would keep of all of them
         want = backup.kept_by_rules([{"id": d, "time": at(d).isoformat()} for d in days[0] + days[1]], KEEP)
         told = os.path.join(self.tmp, "fewer")
-        write(os.path.join(docker, "kiwi", "backup-offsite.sh"), '#!/bin/sh\necho "KIWI_PRUNED=${KIWI_PRUNED:-} $*" >> %s\n' % told)
+        write(os.path.join(docker, "kiwi", "backup-offsite.sh"), '#!/bin/sh\n# forgot NAME\necho "$*" >> %s\n' % told)
         os.chmod(os.path.join(docker, "kiwi", "backup-offsite.sh"), 0o755)
 
         def here(tgt, script, data=None, runner=None, **kw):
@@ -218,6 +218,7 @@ class TestWithRestic(Base):
             return out + err
         self.assertIn("quince.kiwi: 15 backups kept, 0 removed", prune())     # nobody knows of a move: as restic alone
         cli.change_state(f, lambda s: partmove.note_move(s, "cloud", "quince", "lime", moved.timestamp()))
+        os.remove(told)
         before = self.held(quince)
         left = sorted(d for d in want if d >= 16)
         self.assertIn("%d would go, %d of them of apps that moved away" % (len(days[1]) - len(left), len(days[1]) - len(left)), prune("--dry-run"))
@@ -230,7 +231,8 @@ class TestWithRestic(Base):
         self.assertEqual([t for t, _p in self.held(lime)], sorted(at(d) for d in own))          # the new one's: as restic alone
         self.assertLessEqual({d for d in want if d < 16}, own)
         with open(told) as fh:                                      # its offsite copy is told that this is on purpose
-            self.assertEqual(fh.read(), "KIWI_PRUNED=1 fewer quince.kiwi\n")        # (by a prune: for this repository alone)
+            self.assertEqual([ln for ln in fh.read().splitlines() if "quince" in ln],
+                             [w + " quince.kiwi" for w in ("pruning", "forgot", "forgot", "pruned")])
         self.restic(quince, "check")
         self.assertIn("quince.kiwi: %d backups kept, 0 removed" % (3 + len(left)), prune())
 

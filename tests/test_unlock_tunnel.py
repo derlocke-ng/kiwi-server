@@ -1290,11 +1290,13 @@ class TestAllowOnce(Tunnel):
         f = self.carried()
         asked = []
         a, b = self.masters(asked, crumble=self.says(self.knock(), "was damson " + self.OLD, "knock stranger 192.0.2.1 1 2",
-                                                     "knock damson not-an-address 1 2", "rubbish"),
+                                                     "rubbish"),
                             crumble_b=self.says("knock damson %s %d %d" % (self.NEW, self.NOW - 1100, self.NOW - 1020), ago=1000))
         with a, b:
             got = bootrelay.ask_dials(f)
             text, _err = self.unlock(f, "--addresses")
+        broken = self.dials(f, self.says(self.knock(), "knock damson not-an-address 1 2"), self.says())
+        self.assertEqual(broken["silent"], ["crumble"])
         # (crumble-b's clock is 1000 s slow: its times are by this one)
         self.assertEqual(got["asks"], [{"machine": "damson", "address": self.NEW, "was": [self.OLD], "near": "range", "site": [], "here": False,
                                         "wait": None, "beside": [], "others": [], "more": 0, "copied": False, "changes": False, "let": [],
@@ -1750,6 +1752,18 @@ class TestAllowOnce(Tunnel):
         self.assertIn("Not known", page)
         self.assertIn("could not be asked", page)
         self.assertIn("Nothing to allow", json.dumps(ui.new_address_place("damson", {"asks": [], "allowed": [], "silent": []})))
+
+    def test_a_cut_gate_record_names_the_master_that_could_not_be_asked(self):
+        f = self.carried()
+        now = "boot_gate=" + self.says()
+        for line in ("boot_gate=knock damson\n", "boot_gate=kno\n", "boot_gate=\n"):
+            for report in (line + now, now + line):
+                with self.subTest(report=report):
+                    got = self.dials(f, report, "now=1\n" + now + "uptime=100\n")
+                    self.assertEqual(got["silent"], ["crumble"])
+                    page = json.dumps(ui.new_address_place("damson", got))
+                    self.assertIn("crumble could not be asked", page)
+                    self.assertNotIn("Nothing to allow", page)
 
     def test_none_is_allowed_while_a_silent_master_may_let_another_one_in(self):
         """Unlock disk would send the LUKS password wherever that master's tunnel leads."""

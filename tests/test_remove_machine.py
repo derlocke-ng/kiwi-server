@@ -93,6 +93,36 @@ class TestOffEveryMaster(RemoveBase):
         self.assertIn("its WireGuard key no longer works", said)
         self.assertEqual([x for x in os.listdir(f.resolve_path("secrets")) if x.startswith(host)], [])
 
+    def test_who_left_while_a_master_was_updated_stays_off_it(self):
+        """The role script holds the peers of the update's beginning and writes them minutes later: a lost phone was let in again."""
+        f = self.network()
+        brought = dict(self.on)
+        rc, said = self.cli("device", "remove", self.path, "annas-phone")
+        self.assertEqual(rc, 0, said)
+        self.assertNotIn("# annas-phone (", self.on["crumble"], said)
+        self.assertNotIn("vpn_off", cli.fleet_state(self.load()))   # (both said that it is off)
+        self.on.update(brought)                                     # the role script, begun before
+        f = self.load()
+        for m in ("crumble", "crumble-b"):
+            master, out = cli._master_of(f, self.roles, self.ms, m), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                cli.vpn_off_waiting(f, master, m)
+            self.assertNotIn("# annas-phone (", self.on[m])
+            self.assertIn("its VPN peers changed during the update", out.getvalue())
+            self.assertIn("# %s (" % f.hosts["papaya"].hostname, self.on[m])
+        self.silent, self.on["crumble"] = {"crumble"}, brought["crumble"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            cli.vpn_off_waiting(f, cli._master_of(f, self.roles, self.ms, "crumble"), "crumble")
+        self.assertIn("crumble: its VPN peers may be those from before the update until its next one", out.getvalue())
+        # a config of one's own is left alone
+        master = cli._master_of(f, self.roles, self.ms, "crumble")
+        write(os.path.join(self.tmp, "mine.conf"), "[Interface]\n")
+        master.module_settings["vpn-server"]["server_config"] = "mine.conf"
+        self.silent = set()
+        cli.vpn_off_waiting(f, master, "crumble")
+        self.assertEqual(self.on["crumble"], brought["crumble"])
+
     def test_one_that_does_not_answer_is_said_and_gets_it_with_its_next_update(self):
         f, host = self.network(), "papaya.kiwi"
         self.silent = {"crumble-b"}
@@ -242,6 +272,46 @@ class TestCheckedFirst(RemoveBase):
             self.assertEqual(rc, 0, said)
             self.assertIn(said_, said)
             self.assertEqual((self.load().errors, yaml.safe_load(util.read_text(self.path))["defaults"]["backup"].get("hosts")), ([], left))
+
+    def test_the_keys_kept_under_its_name_go_with_it(self):
+        """Backlog 646, 2.16: a new machine of that name took them over, and the removed one may still run with them."""
+        f = self.network()
+        files = ("ai/%s.key", "riseup/%s.ovpn", "openers/%s_ed25519", "openers/%s_ed25519.pub", "lease/%s_ed25519",
+                 "lease/%s_ed25519.pub", "standby/%s_ed25519", "standby/%s_ed25519.pub", "standby/%s.hostkey", "standby/%s.volumes")
+        theirs = ["secrets/" + p % n for p in files + ("admin.%s.password", "rescue/%s.password") for n in ("crumble", "papaya-2")]
+        mine = ["secrets/" + p % "papaya" for p in files]
+        console = ["secrets/admin.papaya.password", "secrets/rescue/papaya.password"]
+        for p in theirs + mine + console:
+            write(f.resolve_path(p), "x")
+        rc, said = self.remove()
+        self.assertEqual(rc, 0, said)
+        self.assertEqual([p for p in mine if os.path.exists(f.resolve_path(p))], [])
+        self.assertEqual([p for p in theirs if not os.path.exists(f.resolve_path(p))], [])
+        self.assertEqual([p for p in console if not os.path.exists(f.resolve_path(p))], [])     # (its disk was not erased: they still log in there)
+
+    def test_its_name_in_unlock_openers_goes_with_it(self):
+        """Backlog 646, 2.12: it stayed there, and no apply of the other machine passed the check any more."""
+        for opens, left in (("[papaya, crumble-b]", ["crumble-b"]), ("[papaya]", [])):          # (none left: nobody opens the way, never everybody)
+            self.network()
+            text = util.read_text(self.path)
+            write(self.path, text.replace("  crumble:\n", "  crumble:\n    unlock:\n      openers: %s    # mine\n" % opens, 1))
+            self.assertEqual(self.load().validate(self.roles), [])
+            rc, said = self.remove()
+            self.assertEqual(rc, 0, said)
+            self.assertEqual(self.load().validate(self.roles), [])
+            self.assertEqual(yaml.safe_load(util.read_text(self.path))["hosts"]["crumble"]["unlock"]["openers"], left)
+
+    def test_a_machine_whose_settings_would_not_be_valid_without_it_is_refused_first(self):
+        self.network()
+        before, real = self.snapshot(), config.Host.validate
+
+        def validate(host, roles):
+            return real(host, roles) + (["%s: it needs papaya" % host.name] if host.name == "crumble" and "papaya" not in host.fleet.hosts else [])
+        with mock.patch.object(config.Host, "validate", validate):
+            rc, said = self.remove()
+        self.assertEqual(rc, 1, said)
+        self.assertIn("Without papaya the network's settings would not be valid: crumble: it needs papaya. Change that first", said)
+        self.assertEqual(self.snapshot(), before)
 
     def test_a_network_that_would_not_be_valid_without_it_is_refused_first(self):
         self.network()

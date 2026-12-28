@@ -9,6 +9,7 @@ today is in the [documentation](../README.md).
 | [The control plane](control-plane.md) | where kiwi-server is going |
 | [A master in RAM](ram-master.md) | `target: coreos-ram` |
 | [Linked networks](federation.md) | two networks sharing services |
+| [An offsite copy at a linked network](backup-at-a-partner.md) | one network keeps the other's backups without being able to read them, and gives them back after a fire (proposal) |
 | [Two masters, both in use](two-masters.md) | two masters, each with its own exit, one VPN address on both; the network stays up when one is down. Built (2.336.0), tried in the lab |
 | [One address per machine](one-address.md) | every machine and device has one VPN address, on both masters and directly at a site; `NAME-boot` while a machine waits for its LUKS password. Built, proven in network namespaces |
 | [A PC at home](pc-at-home.md) | Auto-connect through the site's gateway node on a desktop, and what the control node sends a phone |

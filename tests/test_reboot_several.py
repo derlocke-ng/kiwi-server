@@ -82,7 +82,7 @@ class Machines:
         if script == "cat /proc/sys/kernel/random/boot_id":
             return b"eb9b11cf-e322-4bbd-8171-%012d\n" % self.boots[tgt]
         if "NAMES=" in script:
-            return ("bad %s\n" % self.sick(tgt, self.boots[tgt])).encode()
+            return ("bad %s\nbusy -\n" % self.sick(tgt, self.boots[tgt])).encode()
         if script == careful.HEARD_SCRIPT:
             return b"started boot-%d\nheard peer=\n" % self.boots[tgt]
         if careful.BACK_SCRIPT in script:

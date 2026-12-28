@@ -2909,9 +2909,10 @@ def fill_backup_history(host):
         host.module_settings["backup"]["had_backups"] = True
 
 
-def record_applied(fleet, *names, only_new=False):
+def record_applied(fleet, *names, only_new=False, images_left=False):
     """Remember that these machines have their role. `only_new`: for machines `status` found
-    with a role applied, which an older release or another computer applied; their time stays."""
+    with a role applied, which an older release or another computer applied; their time stays.
+    `images_left`: its container images were not updated, so an update that waited for it still does."""
     def do(state):
         applied = state.setdefault("applied", {})
         for n in [n for n in names if not (only_new and n in applied)]:
@@ -2920,7 +2921,8 @@ def record_applied(fleet, *names, only_new=False):
                 (state.get("hold") or {}).pop(n, None)      # applied: what it holds back is gone from it
                 (state.get("lost") or {}).pop(n, None)      # (another machine came in its place: Control._lost)
                 (state.get("hold_parts") or {}).pop(n, None)
-                (state.get("apply_waiting") or {}).pop(n, None)
+                if not images_left:
+                    (state.get("apply_waiting") or {}).pop(n, None)
                 (state.get("off") or {}).pop(n, None)
     try:
         change_state(fleet, do)
@@ -6500,7 +6502,7 @@ def cmd_apply(args):
             # next apply, `--changed` too, makes it again
             left = unlock.images_left(h)[0]
             with book:
-                record_applied(fleet, h.name)
+                record_applied(fleet, h.name, images_left=image_rc != 0)
                 record_backup_clients(fleet, h)
                 if not args.no_run:
                     record_rendered(fleet, h.name, script, whole=not left)

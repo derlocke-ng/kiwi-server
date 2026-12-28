@@ -2,12 +2,14 @@
 beside a push (a review of the updates, 27 Dec 2026)."""
 import contextlib
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -15,7 +17,7 @@ from kiwi_test import own_network
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from kiwiserver import control, facts, jobsummary, util  # noqa: E402
+from kiwiserver import control, facts, jobsummary, selfupdate, util  # noqa: E402
 
 
 class Update(unittest.TestCase):
@@ -71,6 +73,17 @@ class Update(unittest.TestCase):
                 back = node()
                 job = back.job(back.handed_tick())
             self.assertEqual((job["action"], job["hosts"], job.get("self_job")), ("update", ["lime"], first))
+            # handed over by the release before, which did not write whose job it was: it starts all the same
+            c = node()
+            c.newest_release = lambda: "2.2.0"
+            selfupdate.hand_over(c.dir, "admin", "2.1.0", "2.2.0", time.time())
+            with open(selfupdate._path(c.dir)) as fh:
+                old = json.load(fh)
+            del old["self_job"]
+            util.write_text(selfupdate._path(c.dir), json.dumps(old), 0o600)
+            with mock.patch.object(control, "VERSION", "2.2.0"):
+                back = node()
+                self.assertEqual(back.job(back.handed_tick())["action"], "update")
 
     def test_partial_render_is_retried(self):
         from kiwiserver import pieces

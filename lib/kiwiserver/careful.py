@@ -657,10 +657,16 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             if mine:
                 unclaim(h, run, reach)
             continue
+        try:                            # (asked before a word of a reboot: without an answer there is none)
+            boot = needs_restart(h, tgt, run=run)[1]
+        except KiwiError as e:
+            if mine:
+                unclaim(h, run, reach)
+            raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, e, left))
         if why:
             util.say("%s: rebooting" % h.name)
             util.say("%s: not waited for: %s" % (h.name, why))
-            gone[h.name] = (h, needs_restart(h, tgt, run=run)[1])
+            gone[h.name] = (h, boot)
             if h.name == me:
                 sleep(TOLD)
             run(tgt, reason + REBOOT_SCRIPT)
@@ -670,7 +676,7 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
         every = names_through(renderer, fleet, h) if master else []
         before = {which(b) for b in unwell(h, tgt, asked, every, wait=0, **how)}
         asked, every = [n for n in asked if n not in before], [n for n in every if n not in before]
-        boot, in_use = needs_restart(h, tgt, run=run)[1], h.name in [m.name for m in masters]
+        in_use = h.name in [m.name for m in masters]
         peers, began = heard(h, tgt, run) if in_use else ("", ()), time.time()
         util.say("%s: rebooting" % h.name)
         try:

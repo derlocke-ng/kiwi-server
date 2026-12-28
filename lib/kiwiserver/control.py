@@ -3120,7 +3120,7 @@ class Control:
         selfupdate.started(self.dir, jid, VERSION)
         try:
             with self.done_for(who, got.get("person") or ""):       # (a shared controller: the person it named then)
-                self.start("update", user=who, self_first=False, job=jid, self_job=got["self_job"])
+                self.start("update", user=who, self_first=False, job=jid, self_job=got.get("self_job"))
         except Exception:
             selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
             raise

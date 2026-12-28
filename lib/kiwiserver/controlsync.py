@@ -1980,6 +1980,7 @@ def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0):
                 api, _key = api_for(fleet_dir, key)
         except KiwiError:
             status, out = 0, {}
+        out = out if isinstance(out, dict) else {}
         if status == 200 and first:
             if out.get("action") == "update":
                 return jid, api

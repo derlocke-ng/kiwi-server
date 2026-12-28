@@ -44,6 +44,7 @@ class Machines:
         self.unlocked, self.down_at, self.guards = unlocked or {}, {}, {}
         self.sick, self.poor = sick or (lambda name, boots: ""), poor           # `poor`: a master whose VPN server is not up
         self.boots, self.rebooted, self.now, self.slept = {h.name: 1 for h in hosts}, [], 0.0, []
+        self.mute = ""                  # one whose answer about its reboot is cut off
         self.turns, self.window = [], ""                        # what a master is told of its turn (turns.py); one whose own window runs
 
     def reach(self, h, ssh=None):
@@ -76,7 +77,7 @@ class Machines:
             return "".join(u + "\n" for u in re.search(r"URLS='?([^'\n]*)", script).group(1).split()
                            if not self.down(at[u.split("/")[2].split(":")[0]])).encode()
         if script == careful.NEEDS_SCRIPT:
-            return b"fine\nboot-%d\n" % self.boots[tgt]
+            return b"" if tgt == self.mute else b"fine\nboot-%d\n" % self.boots[tgt]
         if script == "cat /proc/sys/kernel/random/boot_id":
             return b"boot-%d\n" % self.boots[tgt]
         if "NAMES=" in script:
@@ -172,6 +173,17 @@ class TestOneAfterTheOther(unittest.TestCase):
         said, err = m.go()
         self.assertEqual(m.rebooted, ["apple"])
         self.assertEqual(err, "apple is back from its reboot, and not well: kn-vault:unhealthy. Stopped here. Not touched: mango")
+
+    def test_one_that_does_not_say_its_boot_id_is_not_rebooted(self):
+        for person in (False, True):
+            m = Machines(host("apple"), host("mango", person=person), host("quince", person=True))
+            m.mute = "mango"
+            said, err = m.go()
+            self.assertEqual(m.rebooted, ["apple"], said)
+            self.assertRegex(err, r"^mango failed: .*boot ID.*Stopped here\. Not touched: quince$")
+            self.assertNotIn("mango: rebooting", said)
+            self.assertEqual([s["state"] for s in jobsummary.summarize(["apple", "mango", "quince"], (said + "error: " + err).splitlines(), "failed")["steps"]],
+                             ["ok", "failed", "left"])
 
     def test_what_was_not_well_before_does_not_stop_it(self):
         m = Machines(host("apple"), host("mango"), sick=lambda n, boots: "kn-vault:unhealthy" if n == "apple" else "")

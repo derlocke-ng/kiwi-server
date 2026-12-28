@@ -3592,7 +3592,8 @@ def cmd_show(args):
         except KiwiError as e:
             errs.append(str(e))
 
-    hidden = {"admin": {"password", "password_hash"}, "debian": {"passphrase"}, "armbian": {"passphrase"}}
+    hidden = {"admin": {"password", "password_hash"}, "debian": {"passphrase"}, "armbian": {"passphrase"},
+              "vpn-server": {"wg_password"}}        # (no setting any more, but it may still stand in a file)
     for channel, key in NOTIFY_SECRETS + (("team", "ntfy_token"),):
         hidden.setdefault(channel, set()).add(key)
     for schemas in (roles, ms.modules):

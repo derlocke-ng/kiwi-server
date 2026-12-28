@@ -28,7 +28,7 @@ import time
 from .util import KiwiError
 
 NAME = re.compile(r"[a-z][a-z0-9_-]{1,31}")
-OWN = re.compile(r"(idm|system|domain)_")                 # Kanidm's own groups (and names): not through SCIM
+OWN = re.compile(r"(idm|system|domain)_|kiwi_not_admin$")       # Kanidm's own groups (and names), and the one accounts.sh keeps: not through SCIM
 RESERVED = {"admin", "idm_admin", "anonymous"}           # Kanidm's own accounts
 STANDING = ("admins", "operators", "viewers", "computers", "tech", "jabber")      # the network's own groups: their members change, they stay
 MOST = 200                                               # results in one answer at most (filter.maxResults)
@@ -535,9 +535,14 @@ class Scim:
             raise ScimError(409, "userName %s is taken" % name, "uniqueness")
         # no reset link: one nobody reads stayed valid for a day (accounts 1.4.2; an older one makes it as before).
         # The person's own link: Reset link on the page.
-        self._call(self.run, "create", name, display, mail or "", "--no-link")
+        self._call(self.run, "create", name, display, mail or "", "--no-link", *([] if on else ["--disabled"]))
         if not on:
-            self._call(self.run, "disable", name)
+            try:
+                off = not active(self.person(name), self.clock())
+            except (ScimError, KiwiError):
+                off = False
+            if not off:             # (an accounts app from before 1.10.2 made it as before, or nobody can say)
+                self._call(self.run, "disable", name)
         return user_of(self.person(name), base, self.clock())
 
     def _change(self, name, a, display=None, mail=None, on=None):
@@ -685,13 +690,15 @@ class Scim:
         return want
 
     def _members(self, name, add, remove):
-        """Accounts into and out of the group, a hundred to a call; True when anything was changed."""
+        """Accounts into and out of the group, a hundred to a call; True when anything was changed. Twenty where each becomes a
+        Unix account as well (accounts.sh): that takes a second or two each, and the accounts wait for the call."""
+        most = 20 if name in ("admins", "computers", "tech") else 100
         if add:
             people = self.people()
             unknown = [n for n in add if n not in people]
             if unknown:
                 raise ScimError(400, "members: no account %s" % ", ".join(unknown[:10]), "invalidValue")
         for what, names in (("add", add), ("remove", remove)):
-            for i in range(0, len(names), 100):
-                self._call(self.run, "group", name, what, *names[i:i + 100])
+            for i in range(0, len(names), most):
+                self._call(self.run, "group", name, what, *names[i:i + most])
         return bool(add or remove)

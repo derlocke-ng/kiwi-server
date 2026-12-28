@@ -328,7 +328,7 @@ class Renewal:
                 self.client.power(sid, True)
             return
         # A person may have chosen another image since the upload, even while the machine was off.
-        if (rec.get("off") and attached != rec["from_iso"]) or (attached and attached not in (rec.get("attached"), rec.get("old"), rec["new"])):
+        if (rec.get("off") and attached != rec["from_iso"]) or ("attached" in rec and attached and attached not in (rec["attached"], rec.get("old"), rec["new"])):
             self._changed(sid, rec.get("off"))
         if self.client.state(sid) != "SHUTOFF":
             # `down`: it went down by itself for this step already, and its provider did not switch it off then. It is not

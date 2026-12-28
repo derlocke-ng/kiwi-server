@@ -6242,6 +6242,7 @@ def cmd_apply(args):
     off = {h.name for h in hosts if h.name in (remembered.get("off") or {}) and not wipe.record(remembered, h)}
     skipped = []
     careful = getattr(args, "careful", False) and not args.ssh and not args.no_run
+    images_failed = set()       # their role ran, only the update of their container images did not
     missed = {n for n, action in (remembered.get("apply_waiting") or {}).items() if action == "update"}
 
     def answers(h):
@@ -6524,6 +6525,7 @@ def cmd_apply(args):
                     images[h.name] = left
                 if image_rc != 0:   # the role ran: finish its disk and backup work even when its update failed
                     failed.append(h.name)
+                    images_failed.add(h.name)
             # the very last step: it may switch off the tunnel this session runs over
             if joinmod.joined_at(fleet, h):  # its first apply came over its one-time way onto the VPN
                 try:
@@ -6578,7 +6580,8 @@ def cmd_apply(args):
                 one(h, "", after_boot=True)
                 if h.name in failed:
                     failed.remove(h.name)
-                    if renewmod.record(fleet_state(fleet), h.name).get("images_left"):
+                    if h.name in images_failed:
+                        images_failed.discard(h.name)
                         raise KiwiError("the container images were not updated")
                     raise KiwiError("its role failed")
             if h.target == "coreos-ram" and getattr(args, "reboot", False) and renewmod.record(fleet_state(fleet), h.name):
@@ -8501,11 +8504,13 @@ def _watch_once(args):
         tgt = remote.reach(h, args.ssh)
         st = ram_t.state(tgt)
 
-        def note(**more):
+        def note(tried=False, **more):
             # The provider may be away while the master itself answers. Its answer and this try count all the same.
             def do(state):
                 current = (state.get(renewmod.KEY) or {}).get(h.name)
                 if current and current.get("new") == rec.get("new") and current.get("phase") == rec.get("phase"):
+                    if tried:                   # (counted on what is there now, not on what this look began with)
+                        current["tries"] = int(current.get("tries") or 0) + 1
                     current.update(more)
             try:
                 change_state(fleet, do)
@@ -8519,7 +8524,7 @@ def _watch_once(args):
                 cmd_apply(a)
             except KiwiError as e:
                 if rec.get("phase") in ("boot", "return"):
-                    note(tries=int(rec.get("tries") or 0) + 1)
+                    note(tried=True)
                 util.warn("%s: %s" % (h.name, e))
             else:
                 if rec.get("images_left"):

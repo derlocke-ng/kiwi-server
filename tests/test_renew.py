@@ -217,6 +217,21 @@ class TestTheChange(Base):
                 self.assertRaises(renew.Stuck, r.step)
                 self.assertEqual(w.done(), ["upload new.iso"])
 
+    def test_a_record_from_before_the_attachment_was_noted(self):
+        """A change that the release before began. It did not write down what was attached: that is no other image."""
+        w = self.w
+        r = w.begin()
+        w.attached = "elsewhere.iso"
+        w.store[w.attached] = w.runs
+
+        def before(state):
+            rec = state[renew.KEY][r.host.name]
+            del rec["attached"]
+            rec["old"] = ""
+        r.change(before)
+        self.assertIn(r.step(), (False, None))
+        self.assertEqual((w.attached, w.power_on), ("new.iso", True))
+
     def test_going_back_waits_for_the_other_master_too(self):
         w = self.w
         r = w.begin()
@@ -963,6 +978,7 @@ class TestUpdateNetwork(tk.Base):
         tk.write(self.f.resolve_path("secrets/netcup.token"), "{}")
         self.w = {"gate": World(self.tmp), "gate-b": World(self.tmp)}
         self.now, self.log, self.newest = [2e9], [], NEW
+        self.roles = lambda name: 0
         self.images = lambda name: 0
         for name, w in self.w.items():
             w.fleet = self.f
@@ -1001,7 +1017,7 @@ class TestUpdateNetwork(tk.Base):
             if script == cli.UPDATE_IMAGES:
                 return self.images(name_of(tgt))
             self.w[name_of(tgt)].send()
-            return 0
+            return self.roles(name_of(tgt))
 
         def nap(s):
             self.now[0] += s
@@ -1092,6 +1108,14 @@ class TestUpdateNetwork(tk.Base):
                 self.assertEqual(set(w.store.values()), {OLD, NEW})
         self.assertEqual(self.update()[0], 1)      # the next try goes back first
         self.assertEqual(w.runs, OLD)
+
+    def test_a_failed_role_after_the_ram_reboot_is_said_as_that(self):
+        w = self.w["gate"]
+        self.roles = lambda name: int(name == "gate" and w.runs == NEW)
+        rc, out, err = self.update()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("its role failed", err)
+        self.assertNotIn("the container images were not updated", err)
 
     def test_container_images_failed_after_the_ram_reboot(self):
         w = self.w["gate"]

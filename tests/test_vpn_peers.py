@@ -1043,7 +1043,7 @@ exec /bin/mv "$@"
         """The first change of a network makes that file: a check that found none took no lock at all, and could read half of it."""
         from concurrent.futures import ThreadPoolExecutor
         from concurrent.futures import TimeoutError as Late
-        self.assertFalse(os.path.exists(self.f.resolve_path(".vpn.lock")))
+        os.remove(self.f.resolve_path(".vpn.lock"))         # (setUp's peers made it)
         with ThreadPoolExecutor(1) as pool:
             with util.dir_lock(os.path.dirname(os.path.realpath(self.path)), None):        # (what a first writer holds meanwhile)
                 check = pool.submit(masters.unknown_running, self.f, "crumble", [{"key": A}])

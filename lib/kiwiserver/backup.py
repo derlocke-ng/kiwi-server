@@ -1422,11 +1422,11 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
               "k=%s\nf=%s\n%s"      # (the list of what is not loaded: wg0.conf may come back as it was until the control node knows)
               "ex wg set wg0 peer \"$k\" remove || exit 1\n"
               "if [ -f \"$f\" ]; then awk -v k=%s 'BEGIN{RS=\"\";ORS=\"\\n\\n\"} index($0, \"PublicKey = \" k \"\\n\") == 0' "
-              "\"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\" || exit 1; fi\n"      # (not written: the service tries again)
+              "\"$f\" > \"$f.new\" && sync \"$f.new\" && mv \"$f.new\" \"$f\" || { rm -f \"$f.new\"; exit 1; }; sync \"${f%%/*}\"; fi\n"      # (not written: the service tries again)
               "[ -z \"${bad:-}\" ] || exit 1\n"
               "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
               "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
-              % (client, shlex.quote(public), conf, wgplain.NEVER_LOAD_SH, shlex.quote(public), unit, unit, unit, unit, client))
+              % (client, shlex.quote(public), conf, wgplain.LOCK_SH + wgplain.NEVER_LOAD_SH, shlex.quote(public), unit, unit, unit, unit, client))
     timer = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n[Timer]\nOnCalendar=%s\n"
              "Persistent=true\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n" % (client, when))
     service = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n"

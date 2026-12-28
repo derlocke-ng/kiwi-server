@@ -3,6 +3,7 @@ wg0.conf through vpn-server's server_config. A running master loads changes with
 other peers stay connected (docs/design/wireguard-plain.md).
 """
 import base64
+import functools
 import hashlib
 import ipaddress
 import json
@@ -13,7 +14,7 @@ import subprocess
 import time
 import uuid
 
-from . import remote, util, wgconf
+from . import config, remote, util, wgconf
 from .util import KiwiError
 
 KEEPALIVE = 25
@@ -39,6 +40,23 @@ def new_key():
     return private, wgconf.public_key(private)
 
 
+def vpn_lock(fleet):
+    """config.vpn_lock of this network: one writer of its peers and its masters' keys at a time."""
+    return config.vpn_lock(getattr(fleet, "path", None) or os.path.join(fleet.dir, "fleet.yaml"))
+
+
+def _change(what):
+    """A change goes onto the network's data as they are now: since the Peers read them, another command can have given a device
+    its key, or a switch the master its new one. Written from the older ones, that key would be lost."""
+    @functools.wraps(what)
+    def changed(self, *args, **kw):
+        with vpn_lock(self.fleet):
+            if util.there(self.path):
+                self.state, self.new = self._read(), False
+            return what(self, *args, **kw)
+    return changed
+
+
 class Peers:
     """A master's WireGuard peers in the network's data."""
 
@@ -47,21 +65,26 @@ class Peers:
         self.name = owner(master)
         self.vs = (master.module_settings or {}).get("vpn-server") or {}
         self.path = state_path(fleet, self.name)
-        if util.there(self.path):
-            try:
-                self.state = json.loads(util.read_text(self.path))
-            except ValueError as e:
-                raise KiwiError("%s: %s is not a WireGuard state (%s)" % (self.name, self.path, e))
-            if not isinstance(self.state, dict) or not isinstance(self.state.get("clients"), dict):
-                raise KiwiError("%s: %s is not a WireGuard state (missing peers)" % (self.name, self.path))
+        self.new = not util.there(self.path)
+        if not self.new:
+            self.state = self._read()
         else:
             from . import cli
             if not new:
                 there(fleet, self.name)
             private, public = new_key()
-            self.state = {"server": {"privateKey": private, "publicKey": public,
+            self.state = {"server": {"privateKey": private, "publicKey": public, "number": first_number(),
                                      "address": str(self.vs.get("server_ip") or cli.master_address(fleet, master) or "10.8.0.1")},
                           "clients": {}}
+
+    def _read(self):
+        try:
+            state = json.loads(util.read_text(self.path))
+        except ValueError as e:
+            raise KiwiError("%s: %s is not a WireGuard state (%s)" % (self.name, self.path, e))
+        if not isinstance(state, dict) or not isinstance(state.get("clients"), dict):
+            raise KiwiError("%s: %s is not a WireGuard state (missing peers)" % (self.name, self.path))
+        return state
 
     def clients(self):
         return [dict({k: v for k, v in c.items() if k not in ("privateKey", "preSharedKey", "next")}, id=cid)
@@ -70,6 +93,7 @@ class Peers:
     def client(self, name):
         return next((c for c in self.clients() if c.get("name") == name), None)
 
+    @_change
     def create(self, name):
         if self.client(name):
             raise KiwiError("%s: %s is on its VPN already" % (self.name, name))
@@ -82,11 +106,13 @@ class Peers:
         self.save()
         return self.client(name)
 
+    @_change
     def delete(self, cid):
         if self.state["clients"].pop(cid, None) is None:
             raise KiwiError("%s: no VPN peer %s" % (self.name, cid))
         self.save()
 
+    @_change
     def set_address(self, cid, address):
         c = self.state["clients"].get(cid)
         if c is None:
@@ -127,6 +153,7 @@ class Peers:
                     self.state["server"]["publicKey"], c.get("preSharedKey") or "", ALLOWED, KEEPALIVE,
                     util.bracketed(self.vs.get("wg_host") or ""), self.vs.get("wg_port") or 51820)
 
+    @_change
     def give_key(self, name, private, public):
         """A peer's key made elsewhere (a phone's own key, the same key as on the first master): its public half here,
         its private half only where it is given (empty for a phone's)."""
@@ -142,6 +169,7 @@ class Peers:
         self.save()
         return "given"
 
+    @_change
     def next_key(self, name, public):
         """A machine's next key beside the one it has (machinekey.py), with a preshared key of its own; None: forgotten.
         True when that changed something."""
@@ -158,6 +186,7 @@ class Peers:
         self.save()
         return True
 
+    @_change
     def take_next(self, name):
         """The next key is the machine's key from here on; the one before is no peer any more."""
         c = next(c for c in self.state["clients"].values() if c.get("name") == name)
@@ -166,9 +195,11 @@ class Peers:
                  updatedAt=time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))
         self.save()
 
-    def set_server_key(self, private):
-        """A new key of the master itself (rotate): the peers keep theirs, each config gets the new public key."""
-        self.state["server"]["privateKey"], self.state["server"]["publicKey"] = private, wgconf.public_key(private)
+    @_change
+    def set_server_key(self, private, number=0):
+        """A new key of the master itself (rotate): the peers keep theirs, each config gets the new public key. `number`: the one the
+        master has it with (0: the next one)."""
+        self.state["server"].update(server_key(private, number or int(self.state["server"].get("number") or 0) + 1))
         self.save()
 
     def free_address(self):
@@ -184,9 +215,35 @@ class Peers:
         raise KiwiError("%s: no free VPN address left in %s" % (self.name, pattern))
 
     def save(self):
-        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-        util.write_text(self.path, json.dumps(self.state, indent=2) + "\n", 0o600)
-        write_confs(self.fleet, self.master, self.state)
+        with vpn_lock(self.fleet):
+            if self.new and util.there(self.path):      # (another command made them meanwhile: one key, not two)
+                self.state = self._read()
+            self.new = False
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            util.write_text(self.path, json.dumps(self.state, indent=2) + "\n", 0o600)
+            write_confs(self.fleet, self.master, self.state)
+
+
+def first_number():
+    """The number of a new master's key: the time, so that a master set up anew counts on from any key it had before."""
+    return int(time.time())
+
+
+def server_key(private, number):
+    """The server's part of the network's data that a new key of the master changes."""
+    return {"privateKey": private, "publicKey": wgconf.public_key(private), "number": int(number)}
+
+
+# A master's key has a number that only grows, in the network's data and in its wg0.conf: "# Key = NUMBER OWNER" (a standby master has
+# its master's). A master keeps its wg0.conf when one of the same owner with a lower number arrives (PUT_SH): an answer that comes late
+# puts no older key back
+_NUMBER = re.compile(rb"(?m)^# Key = (\d{1,15}) (\S+)$")
+
+
+def number_of(conf):
+    """(the number, whose key it is) of a wg0.conf; (0, "") for one without."""
+    got = _NUMBER.search(conf)
+    return (int(got.group(1)), got.group(2).decode()) if got else (0, "")
 
 
 def server_conf(state, name):
@@ -195,7 +252,7 @@ def server_conf(state, name):
     s = state["server"]
     out = ["# The VPN server of %s: plain WireGuard from the network's data (kiwi-server, secrets/wg-easy/%s.json)." % (name, name),
            "# Not to edit here: every change of the network writes it anew.",
-           "# PublicKey = %s" % s["publicKey"],
+           "# PublicKey = %s" % s["publicKey"]] + (["# Key = %d %s" % (s["number"], name)] if s.get("number") else []) + [
            "[Interface]", "PrivateKey = %s" % s["privateKey"], "Address = %s/24" % s["address"], "ListenPort = 51820",
            "PostUp = bash /etc/wireguard/start.sh", "PostDown = true"]
     def order(kv):                          # (as they were added; within a second by address: the same file every time)
@@ -226,7 +283,12 @@ def write_confs(fleet, master, state=None):
         path = state_path(fleet, name)
         if not os.path.isfile(path):
             return []
-        state = json.loads(util.read_text(path))
+        there = [util.read_text(p) if os.path.isfile(p) else None for p in [conf_path(fleet, n) for n in [name] + [
+            s.name for s in fleet.standbys(name)]]]
+        if set(there) == {server_conf(json.loads(util.read_text(path)), name)}:
+            return []                   # (most looks end here, without the lock)
+        with vpn_lock(fleet):           # (as they are once no other writer is at it)
+            return write_confs(fleet, master, json.loads(util.read_text(path)))
     text = server_conf(state, name)
     changed = []
     for n in [name] + [s.name for s in fleet.standbys(name)]:
@@ -369,6 +431,12 @@ def conf_key(conf):
         return ""
 
 
+# One writer of a master's wg0.conf ($f) at a time: its folder is locked for as long as the script has it open
+LOCK_SH = """exec 9< "${f%/*}" || exit 1
+flock -w 20 9 || { echo "something else writes its WireGuard config" >&2; exit 1; }
+"""
+
+
 def remove_on(tgt, setup, public, live, key, old, new):
     # Keep the original beside the new file until wg0 has let go of the key. After that, putting
     # it back would let run.sh put the peer back too.
@@ -390,6 +458,8 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
+[ ! -d "${f%/*}" ] || {
+""" + LOCK_SH + r"""}
 check() { [ "$(sha256sum < "$1" | cut -c1-64)" = "$2" ] || exit 1; }
 """
     data, put = b"", ""
@@ -466,21 +536,52 @@ fi
 """
 
 
-def push(host, tgt, runner=subprocess.run, loaded=None):
+# the conf from stdin takes the place of $f: whole (@SUM@), never one with a higher number of the same owner, on the disk first
+PUT_SH = """mkdir -p "${f%/*}" || exit 1
+umask 077
+""" + LOCK_SH + """trap 'rm -f "$f.new"' EXIT
+trap 'exit 1' HUP INT TERM
+sum() { sha256sum < "$1" | cut -c1-64; }
+cat > "$f.new" && [ "$(sum "$f.new")" = @SUM@ ] || { echo "the WireGuard config did not arrive whole" >&2; exit 1; }
+has=$(sed -n 's/^# Key = \\([0-9]\\{1,15\\}\\) @OWNER@$/\\1/p' "$f" 2>/dev/null | head -n 1)
+if [ "${has:-0}" -gt @NUMBER@ ]; then echo "newer $has"; exit 0; fi
+if [ -f "$f" ] && [ "$(sum "$f")" = @SUM@ ]; then echo same
+else sync "$f.new" && mv "$f.new" "$f" && sync "${f%/*}" || exit 1; echo put; fi
+rm -f "$f.new"; trap - EXIT        # (before the lock goes: the next one writes a file of the same name)
+exec 9>&-
+"""
+
+
+def push(host, tgt, runner=subprocess.run, loaded=None, state=None):
     """The conf onto a running master now, loaded at once by its run.sh, so that a device added gets in at once; the pieces
     carry the same file at the master's next update. Whether the file changed there. `loaded` gets
-    {host's name: whether its running VPN server has this conf now} (else it does within ten seconds)."""
-    text = util.read_bytes(conf_path(host.fleet, host.name))
+    {host's name: whether its running VPN server has this conf now} (else it does within ten seconds). `state`: these peers and this
+    key, not the network's data (rotate: a master runs with its new key before the data name it)."""
+    text = server_conf(state, owner(host)).encode() if state else util.read_bytes(conf_path(host.fleet, host.name))
+    number, _whose = number_of(text)
     f = shlex.quote(_conf_on(host))
-    script = ('mkdir -p "$(dirname %s)" || exit 1\numask 077\ncat > %s.new || { rm -f %s.new; exit 1; }\nsync %s.new\n'
-              'if cmp -s %s.new %s; then rm -f %s.new; echo same; else mv %s.new %s || exit 1; echo put; fi\n'
-              % ((f,) * 9)) + LOADED_SH.replace("@CONF@", f)
+    script = "f=%s\n" % f + PUT_SH.replace("@SUM@", hashlib.sha256(text).hexdigest()).replace("@NUMBER@", str(number)).replace(
+        "@OWNER@", owner(host)) + LOADED_SH.replace("@CONF@", f)
     out = remote.run(tgt, script, text, runner=runner)
+    if re.search(rb"(?m)^newer \d+$", out):
+        raise KiwiError("%s has a newer WireGuard key than the network's data: end its key switch, or apply it" % host.name)
     if not {b"same", b"put"}.intersection(out.splitlines()):
         raise KiwiError("%s did not confirm the WireGuard config" % host.name)
     if loaded is not None:
         loaded[host.name] = b"loaded" in out
     return b"put" in out
+
+
+def ask(host, tgt):
+    """What a master says of its WireGuard key: (the key its VPN server runs with, "" when it is known not to run; the key its wg0.conf
+    has, "" when that is missing or has none; that file's number). A KiwiError when it does not say it: not known is not none."""
+    setup = ("[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env\nrt=${STACK_RUNTIME:-podman} c=${STACK_PREFIX:-km}-vpn-server\n"
+             "f=%s\n" % shlex.quote(_conf_on(host)))
+    try:
+        public, conf, _live = read_peers(tgt, setup)
+    except ValueError:
+        raise KiwiError("%s did not say which WireGuard key it has" % host.name)
+    return public, conf_key(conf), number_of(conf)[0]
 
 
 def applied(fleet, name):

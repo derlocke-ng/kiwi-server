@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 import desktop_keys  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
 
-from kiwiserver import cli, clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, roles, wgconf  # noqa: E402
+from kiwiserver import cli, clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, roles, util, wgconf  # noqa: E402
 
 
 def read(path):
@@ -674,6 +674,7 @@ class TestPhoneAtHome(AtHome):
 
     def test_what_the_masters_were_told_of_it_stays(self):
         c = self.with_phone()
+        util.write_text(c._phones_path(), "{}")             # (known, not lost: nobody else counts)
         c.note_phone("pixel", [{"new": "K"}])
         self.asks(c)
         self.assertEqual(c.kiwi_phones(), {"pixel": ["K"]})
@@ -940,7 +941,7 @@ class TestAgentTakesItsNeighbours(unittest.TestCase):
     def test_it_reports_where_the_machines_at_its_site_reach_it(self):
         self.run_agent()
         sent = self.read("report")
-        self.assertIn("kiwi-engine agent 10\n", sent)
+        self.assertIn("kiwi-engine agent 11\n", sent)
         self.assertNotIn("kiwi-engine site", sent)                                    # no mesh app that listens: nothing said
         write(os.path.join(self.t, "run/site"), "port 51830\nkumquat master\nnashi direct\nnot a line of it\n../x direct\n")
         self.run_agent()

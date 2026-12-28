@@ -26,8 +26,8 @@ How it is done:
   dumped (`pg_dumpall`) just before.
 - **Encrypted on the machine** before anything leaves it, with a password of that machine. It
   goes over HTTPS to each backup server, and each of them keeps a full copy.
-- **Only added to:** a machine can add to its backups but not delete them. Only the
-  admin removes old ones: "Prune now" on the control page's Backups.
+- **Only added to:** a machine can add to its backups but cannot delete them.
+  The admin can use *Prune now* on the Backups page.
 - **A run that fails** tries again an hour later, three more times. A backup that is late is
   shown on the control page, and sent as a notification where notifications are set up.
 
@@ -86,13 +86,14 @@ A copy at another site or offsite (3-2-1):
 ## For how long
 
 - **Old backups go only when someone prunes them.** A machine can only add to its backups,
-  so what was deleted on it stays in them until the admin prunes: "Prune now" on the
-  Backups page, or a timer kiwi-server sets up on a controller. Pruned,
-  the backups keep what each backup server's settings say (above).
-{% if f.prune.control %}- The control node that wrote this prunes by itself. The last prune noted here: {{ f.prune.last or "none" }}.
-- How often pruning runs: every {{ f.prune.every }}
+  so deleted data stays until pruning runs.
+  Pruning follows each backup server's rules above.
+{% if f.prune.control %}- The control node is set to prune every {{ f.prune.every }}.
+{% endif %}
+{% if f.prune.here %}- The last prune noted on this control node: {{ f.prune.last or "none" }}.
 {% else %}- On the controller that wrote this, a timer that prunes {{ "is set up" if f.prune.timer else "is **not** set up" }}. The last prune noted here: {{ f.prune.last or "none" }}.
-- How often pruning runs: {{ w.OPEN }}
+{% endif %}
+{% if not f.prune.control %}- How often pruning runs: {{ w.OPEN }}
 {% endif %}
 - **The backups are not an archive.** They can be pruned, and what was made and deleted between two
   backups that are kept is in none of them. Documents that § 147 AO wants kept for 6, 8 or 10 years: {{ w.BLANK }}

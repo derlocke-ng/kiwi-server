@@ -320,6 +320,7 @@ def places():
                              apply=["sorbet"]), ("page",)
     yield ui.linked_networks(made_up_partners(), made_up_cas(), saved=True, apply=["sorbet", "papaya"]), ("page",)    # (after Save)
     yield ui.accounts(made_up_accounts()), ("app", "page")
+    yield ui.accounts(made_up_accounts(export=True)), ("page",)
     yield ui.accounts({"available": False}), ("app", "page")
     # Remove… of a machine (Kiwi Server draws it as its dialog, with the same fields)
     disk = {"at": "", "size": "", "fate": "goes"}

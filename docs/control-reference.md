@@ -1350,13 +1350,27 @@ nightly cleanup. The tests run the other parts against stand-ins. Known gaps:
   deleted permanently.
 - What the person shared with others in Nextcloud is gone with them; what others
   shared with them stays with the others.
-- *Download their data* (GDPR Art. 15 and 20) takes only part of it so far, from
-  a terminal (see below). For the passwords app, their chat history and their
+- *Download their data* (GDPR Art. 15 and 20) takes only part of it so far
+  (see below). For the passwords app, their chat history and their
   issues and comments in Forgejo, each app's own download is the way for now.
 
 ## Download a person's data
 
-A person may ask for the data the network keeps about them. From a terminal:
+A person may ask for the data the network keeps about them. On the control page,
+go to *Accounts* and choose **Download their data** beside their network account.
+Copy the password before you choose **Open job**. When the job ends, choose
+**Download zip**. Only the admin who started the job can take the file, once.
+If an app did not answer, the job reports a failure. A zip may still be there.
+Check its README for what is missing.
+
+An admin using a controller can post `{"action":"export","at":"alice"}` to
+`/api/jobs`. The answer gives `job` and `password`. Only this answer gives the
+password. When the zip is ready, `GET /api/jobs/{job}` gives its address in
+`file.download`. For both `export` and `erase`, `at` is the account name and
+`module` lists the chosen apps, for example `accounts@lychee,cloud@papaya`.
+Leave out `hosts`. **Erase can delete the account** even when no app is chosen.
+
+From a terminal, run
 
 ```bash
 kiwi-server accounts ~/kiwi/fleet.yaml export alice --out export.zip

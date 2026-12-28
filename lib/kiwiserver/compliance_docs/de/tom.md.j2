@@ -148,7 +148,7 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 ## 4. Integrität
 
 - **Sicherungen wachsen nur:** eine Maschine kann ihren Sicherungen etwas hinzufügen, aber
-  nichts löschen. Nur der Betreiber entfernt alte („Prune now“).
+  nichts löschen. Der Betreiber kann von Hand ausdünnen. Zum automatischen Ausdünnen siehe {{ files.backup }}.
 {% if f.netcopy.signed %}
 - **Kopien des Netzwerks sind signiert** mit einem Schlüssel aus dem Wiederherstellungsschlüssel;
   eine Kopie, die nicht die des Netzwerks ist, wird abgelehnt.
@@ -232,23 +232,23 @@ sich mit einer neuen Version von kiwi-server, die die Maschinen von selbst über
 |---|---|---|---|
 {% for l in f.logs %}
 {% if l.kind == "journal" %}
-| Das Systemjournal (journald) | jeder Maschine | Dienste, Anmeldungen, Fehler | `privacy.logs_days` und die Größenbegrenzung von journald |
+| Das Systemjournal (journald) | {{ l.machines|names("und") }} | Dienste, Anmeldungen, Fehler | {{ w.days(l.days, "nach Größe begrenzt") }} |
 {% elif l.kind == "pihole" %}
-| Das Abfrageprotokoll von Pi-hole | {{ l.machines|names("und") }} | die Namen, die jedes Gerät abfragt, mit seiner Adresse | `privacy.dns_days` oder die eigene Einstellung der DNS-App |
+| Das Abfrageprotokoll von Pi-hole | {{ l.machines|names("und") }} | die Namen, die jedes Gerät abfragt, mit seiner Adresse | {{ w.days(l.days, w.OPEN) }} |
 {% elif l.kind == "nginx" %}
-| Das Zugriffsprotokoll von nginx | {{ l.machines|names("und") }} | die Anfragen an die Webseiten, mit Adressen | `privacy.logs_days` oder die eigene Einstellung des Reverse-Proxys |
+| Das Zugriffsprotokoll von nginx für öffentliche Dienste | {{ l.machines|names("und") }} | die Anfragen an die Webseiten, mit Adressen | {{ w.days(l.days, "") if l.days else "heute und gestern" }} |
 {% elif l.kind == "fail2ban" %}
-| fail2ban | {{ l.machines|names("und") }} | gesperrte Adressen | `privacy.logs_days` oder die eigene Einstellung von fail2ban. Lange Sperren können länger gespeichert bleiben. |
+| fail2ban | {{ l.machines|names("und") }} | gesperrte Adressen | {{ w.days(l.days, "") if l.days else "ein Tag" }} plus die dreifache letzte Sperrdauer. Dauersperren bleiben |
 {% elif l.kind == "nextcloud" %}
-| Die Aktivitätsliste von Nextcloud | {{ l.machines|names("und") }} | was jeder Benutzer mit welcher Datei getan hat | 365 Tage (Vorgabe von Nextcloud) |
+| Die Aktivitätsliste von Nextcloud | {{ l.machines|names("und") }} | was jeder Benutzer mit welcher Datei getan hat | {{ w.days(l.days, "in Nextcloud prüfen") }} |
 {% elif l.kind == "xmpp" %}
-| Der Nachrichtenverlauf von Jabber | {{ l.machines|names("und") }} | Nachrichten, für neue Geräte | wie seine Einstellungen sagen |
+| Der Nachrichtenverlauf von Jabber | {{ l.machines|names("und") }} | Nachrichten, für neue Geräte | {{ w.days(l.days, w.OPEN) }} |
 {% elif l.kind == "audit" %}
-| Das Audit-Log der Kontrollseite | {{ l.machines|names("und") }} | wer was auf der Seite getan hat, wann | `privacy.audit_days` (ohne Angabe unbegrenzt) |
+| Das Audit-Log der Kontrollseite | {{ l.machines|names("und") }} | wer was auf der Seite getan hat, wann | {{ w.days(l.days, "bis jemand es löscht") }} |
 {% endif %}
 {% endfor %}
 
-Netzwerkeinstellungen und die Einstellungen jeder Maschine prüfen. Die Aufbewahrungsdauer je Protokoll hier eintragen. {{ w.OPEN }}
+**Lücke:** Einstellungen in jeder App prüfen und mit den Aufbewahrungspflichten abgleichen. {{ w.OPEN }}
 
 ## 10. Organisatorische Maßnahmen
 

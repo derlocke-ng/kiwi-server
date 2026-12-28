@@ -116,9 +116,9 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
 WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
-           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase", "card"}
+           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase", "card", "erase", "export"}
 WITH_MODULE = {"remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
-               "switch-gone", "ring-on", "ring-off", "netboot"}
+               "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export"}
 WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
          "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
 # Unlock disk's ways that only the control node takes, around a planned restart (_tang_ask_seen, _tang_planned_over, recover):

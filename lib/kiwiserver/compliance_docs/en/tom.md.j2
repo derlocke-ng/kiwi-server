@@ -145,8 +145,8 @@ Backups and network backups are encrypted before they leave a machine; see
 
 ## 4. Integrity
 
-- **Backups only grow:** a machine can add to its backups but cannot delete them. Only the
-  admin removes old ones ("Prune now").
+- **Backups only grow:** a machine can add to its backups but cannot delete them.
+  The admin can prune them by hand. See {{ files.backup }} for automatic pruning.
 {% if f.netcopy.signed %}
 - **Network backups are signed** with a key from the recovery key; a network backup that is not
   the network's own is refused.
@@ -229,23 +229,23 @@ version of kiwi-server, which the machines take over automatically.
 |---|---|---|---|
 {% for l in f.logs %}
 {% if l.kind == "journal" %}
-| The system journal (journald) | every machine | services, logins, errors | `privacy.logs_days` and journald's size limit |
+| The system journal (journald) | {{ l.machines|names("and") }} | services, logins, errors | {{ w.days(l.days, "limited by size") }} |
 {% elif l.kind == "pihole" %}
-| Pi-hole's query log | {{ l.machines|names("and") }} | the names each device looks up, with its address | `privacy.dns_days` or the DNS app's own setting |
+| Pi-hole's query log | {{ l.machines|names("and") }} | the names each device looks up, with its address | {{ w.days(l.days, w.OPEN) }} |
 {% elif l.kind == "nginx" %}
-| nginx's access log | {{ l.machines|names("and") }} | the requests to the web pages, with addresses | `privacy.logs_days` or the reverse proxy's own setting |
+| nginx's access log for public services | {{ l.machines|names("and") }} | the requests to the web pages, with addresses | {{ w.days(l.days, "") if l.days else "today and yesterday" }} |
 {% elif l.kind == "fail2ban" %}
-| fail2ban | {{ l.machines|names("and") }} | addresses that were banned | `privacy.logs_days` or fail2ban's own setting. A ban can extend this time. |
+| fail2ban | {{ l.machines|names("and") }} | addresses that were banned | {{ w.days(l.days, "") if l.days else "one day" }} plus three times the last ban. Permanent bans stay |
 {% elif l.kind == "nextcloud" %}
-| Nextcloud's activity list | {{ l.machines|names("and") }} | what each user did to which file | 365 days (Nextcloud's default) |
+| Nextcloud's activity list | {{ l.machines|names("and") }} | what each user did to which file | {{ w.days(l.days, "check in Nextcloud") }} |
 {% elif l.kind == "xmpp" %}
-| XMPP's message history | {{ l.machines|names("and") }} | messages, for new devices | as its settings say |
+| XMPP's message history | {{ l.machines|names("and") }} | messages, for new devices | {{ w.days(l.days, w.OPEN) }} |
 {% elif l.kind == "audit" %}
-| The control page's audit log | {{ l.machines|names("and") }} | who did what on the page, when | `privacy.audit_days` (indefinitely if unset) |
+| The control page's audit log | {{ l.machines|names("and") }} | who did what on the page, when | {{ w.days(l.days, "until someone deletes it") }} |
 {% endif %}
 {% endfor %}
 
-Check Network settings and each machine's own settings. Record how long each log is kept here. {{ w.OPEN }}
+**Gap:** Check the settings in each app and whether the limits meet your duties. {{ w.OPEN }}
 
 ## 10. Organisational measures
 

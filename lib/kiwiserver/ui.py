@@ -4998,7 +4998,8 @@ def accounts(v, now=None):
     Reset link; Erase everywhere and Delete under ⋮), the invite codes that still work, single sign-on folded at the
     foot, and what is rare under the area's ⋮. `v`: {available, people (account_people), invites, waiting, jabber:
     {waiting, invites} or None, public (public_accounts) or None, error, id_host, play (the game page's group is there),
-    connectable: [{host, module, label, connected}], shown: what the page shows once (a code, a link)}."""
+    connectable: [{host, module, label, connected}], export (the control page can hand out the zip),
+    shown: what the page shows once (a code, a link, a zip password)}."""
     now = now or time.time()
     parts, ok = [], ["emblem-ok-symbolic", "ok", ""]
     shown = v.get("shown")
@@ -5007,6 +5008,8 @@ def accounts(v, now=None):
         if shown.get("value"):
             rows.append(row(shown["value"], shown.get("note") or "", copy=True, lines=0,
                             buttons=[button("Copy", "copy:" + shown["value"], icon="edit-copy-symbolic")]))
+        if shown.get("job"):
+            rows.append(row("Download the zip", "Open the job when you have the password", buttons=[button("Open job", "/jobs/" + shown["job"])]))
         parts.append(group("", rows, where="page", once=True))     # (a controller gets it as shown_once, never in the place)
     if v.get("error"):
         parts.append(group("", [failed("No answer", v["error"])]))
@@ -5059,7 +5062,8 @@ def accounts(v, now=None):
         rows.append(row(p["name"], " · ".join(x for x in (p["display"] if p["display"] != p["name"] else "", "XMPP" if p["jabber"] else "") if x),
                         pills=([("disabled", "warn")] if p.get("off") else []) + [(x, "dim") for x in rights], expand=inside, mark=("account", p["name"]),
                         buttons=[button("Enable", "account-enable:" + p["name"]) if p.get("off") else
-                                 button("Reset link", "account-link:" + p["name"])],
+                                 button("Reset link", "account-link:" + p["name"])] + (
+                                 [button("Download their data", "account-export:" + p["name"])] if v.get("export") else []),
                         menu=([] if p["name"] in leaving else role_menu(p, last)) + ([] if p.get("off") else [
                               {"label": "Disable…", "line": "No login, in the apps too. Enable undoes it", "do": "account-disable:" + p["name"],
                                "ask": ["Disable the account %s?" % p["name"], " ".join(filter(None, (

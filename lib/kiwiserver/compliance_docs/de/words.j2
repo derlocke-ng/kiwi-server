@@ -94,8 +94,12 @@
 {% if not m.updates.enabled %}keine automatischen Neustarts{% else %}{% for d in m.updates.days %}{{ DAYS.get(d, d) }}{{ ", " if not loop.last }}{% endfor %} um {{ m.updates.time }}, {{ m.updates.minutes }} Minuten{% endif %}
 {%- endmacro %}
 
+{% macro days(n, other) -%}
+{{ (n ~ (" Tag" if n == 1 else " Tage")) if n is not none else other }}
+{%- endmacro %}
+
 {% macro kept(k, v) -%}
-{% if k == "history_days" %}Nachrichten: {{ v }} Tage auf dem Server{% elif k == "file_days" %}Gesendete Dateien: {{ v }} Tage{{ " (0: bis das Konto gelöscht wird)" if v == 0 }}{% elif k == "paste_expire" %}Jeder Eintrag so lange, wie sein Verfasser wählt; die Seite schlägt {{ v }} vor{% elif k == "keep_days" %}{{ "Ereignisse: keine Grenze gesetzt" if not v else "Ereignisse, die mehr als " ~ v ~ " Tage zurückdatiert sind, werden abgelehnt" }}{% elif k == "nextcloud_activity" %}Die Aktivitätsliste: {{ v }} Tage (Vorgabe von Nextcloud); Dateien, Versionen und Papierkorb: {{ OPEN }} (Vorgaben von Nextcloud, „auto“){% elif k == "pihole_days" %}Namensabfragen mit der Adresse des Geräts: {{ v }} Tage als Vorgabe von Pi-hole. `privacy.dns_days` und die eigene Einstellung der DNS-App prüfen{% elif k == "audit" %}Audit-Log nach `privacy.audit_days` (ohne Angabe unbegrenzt){% endif %}
+{% if k == "history_days" %}Nachrichten: {{ v }} Tage auf dem Server{% elif k == "file_days" %}Gesendete Dateien: {{ v }} Tage{{ " (0: bis das Konto gelöscht wird)" if v == 0 }}{% elif k == "paste_expire" %}Jeder Eintrag so lange, wie sein Verfasser wählt; die Seite schlägt {{ v }} vor{% elif k == "keep_days" %}{{ "Ereignisse: keine Grenze gesetzt" if not v else "Ereignisse, die mehr als " ~ v ~ " Tage zurückdatiert sind, werden abgelehnt" }}{% elif k == "nextcloud" %}Die Aktivitätsliste: {{ days(v.activity, "in Nextcloud prüfen") }}. Dateiversionen: {{ days(v.versions, "in Nextcloud prüfen") }}. Papierkorb: {{ days(v.trash, "in Nextcloud prüfen") }}. Dateien: {{ OPEN }}{% elif k == "pihole_days" %}Namensabfragen mit der Adresse des Geräts: {{ days(v, OPEN) }}{% elif k == "audit" %}Das Audit-Log: {{ days(v, "bis jemand es löscht") }}{% endif %}
 {%- endmacro %}
 
 {% macro processor(p) -%}

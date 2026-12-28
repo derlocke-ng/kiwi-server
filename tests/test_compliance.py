@@ -324,6 +324,45 @@ class TestReview(Base):
                 self.assertNotIn(x, joined, (store, signed))
             compliance.write(f, "de")
 
+    def test_the_record_and_log_table_use_each_machines_days(self):
+        data = self.fleet_with(defaults__privacy={"dns_days": 8, "logs_days": 11, "audit_days": 78},
+                               hosts__papaya__privacy={"logs_days": 12}, hosts__papaya__node__cloud__company=True)
+        for lang, days in (("en", "days"), ("de", "Tage")):
+            docs = self.make(lang, data)
+            tom, rec, proc = (docs[compliance.FILES[lang][k]] for k in ("tom", "processing", "procedure"))
+            for text in (rec, tom):
+                for n in (8, 78, 90):
+                    self.assertIn(" %d %s" % (n, days), text)
+                for n in (91, 365):
+                    self.assertNotIn(" %d %s" % (n, days), text)
+            self.assertRegex(tom, r"journald.*papaya.*12 " + days)
+            self.assertRegex(tom, r"journald.*sorbet.*11 " + days)
+            for text in (rec, proc):
+                self.assertIn("3650 " + days, text)
+        cloud = data["hosts"]["papaya"]["node"]["cloud"]
+        cloud.update(activity_keep_days=48, versions_keep_days=503, trash_keep_days=504)
+        data["hosts"]["sorbet"]["master"]["dns"]["query_days"] = 13
+        docs = self.make("en", data)
+        for kind in ("processing", "tom"):
+            for n in (13, 48):
+                self.assertIn(" %d days" % n, docs[compliance.FILES["en"][kind]])
+        for kind in ("processing", "procedure"):
+            for n in (503, 504):
+                self.assertIn("%d days" % n, docs[compliance.FILES["en"][kind]])
+        data["hosts"]["sorbet"]["master"]["dns"]["extra_env"] = {"FTLCONF_database_maxDBdays": "17"}
+        cloud.update(company=False, activity_keep_days=0)
+        docs = self.make("en", data)
+        for kind in ("processing", "tom"):
+            self.assertIn("17 days", docs[compliance.FILES["en"][kind]])
+            self.assertIn("check in Nextcloud", docs[compliance.FILES["en"][kind]])
+
+    def test_the_controller_reports_the_control_nodes_prune_schedule(self):
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": ""}):
+            for lang, word in (("en", "every week"), ("de", "jede Woche")):
+                name = compliance.FILES[lang]["backup"]
+                self.assertIn(word, self.make(lang)[name])
+                self.assertNotIn(word, self.make(lang, self.fleet_with(**{"hosts__lychee__node__backup-server__prune_every": "off"}))[name])
+
     def test_the_prune_timer_and_the_last_prune_are_said(self):
         os.makedirs(os.path.join(self.tmp, "output"))
         with open(os.path.join(self.tmp, "output", "prune.json"), "w") as fh:

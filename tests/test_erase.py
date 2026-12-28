@@ -458,6 +458,40 @@ class TestErase(unittest.TestCase):
         self.assertEqual(self.erase(only=["cloud@lychee", "git@lychee", "immich@lychee", "paperless@lychee"])["erased"], ["accounts@lychee"])
         self.assertEqual(self.done(), [])
 
+    def test_an_apps_own_user_of_the_name_goes_without_the_account(self):
+        """Only Nextcloud's own user "dora" ticked: whose it is, nobody can say. The account of today was deleted with it."""
+        self.parts["cloud"] = {"dora": {"user_id": "dora", "backend": "Database"}}
+        self.save()
+        key = next(k for k in self.rows() if k.startswith("cloud:own-"))
+        said = []
+        got = self.erase(only=[key], said=said)
+        self.assertEqual((got["erased"], got["failed"]), ([key], []))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "forgotten")))
+        self.assertIn("the account dora stays: nothing that is sure to be theirs was chosen", said)
+
+    def test_the_apps_end_the_logins_before_the_note_of_the_id_goes(self):
+        """The note went first, and nobody could tell Vaultwarden and Immich any more whose logins end."""
+        deleted, forgotten = (os.path.join(self.tmp, n) for n in ("deleted", "forgotten"))
+        for waits in (["Vaultwarden on lychee"], KiwiError("the accounts app does not answer"), []):
+            seen, said = [], []
+            for f in (deleted, forgotten):
+                if os.path.exists(f):
+                    os.remove(f)
+            self.save()
+
+            def tell(waits=waits, seen=seen):
+                seen.append((os.path.exists(deleted), os.path.exists(forgotten)))
+                if isinstance(waits, KiwiError):
+                    raise waits
+                return waits
+            ms, acc = self.machines()
+            got = erasemod.erase(ms, acc, "dora", only=["%s@lychee" % a for a in erasemod.IDS], run=self.run_here,
+                                 reach=lambda h, o=None: h.name, say=said.append, tell=tell)
+            self.assertEqual((seen, got["failed"]), ([(True, False)], []))
+            self.assertEqual(os.path.exists(forgotten), not waits)
+            self.assertEqual(any("the name dora stays noted" in x for x in said), bool(waits))
+
     # ---- whose data it is: the one rule (erase.whose) -------------------------------------------------
     MIRA = "3d6f0a11-0c5e-4f1b-9a77-5b1f0c2d9e10"          # a colleague's account
     APPS = ("cloud", "git", "immich", "paperless")

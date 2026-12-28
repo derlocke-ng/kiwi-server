@@ -1344,9 +1344,11 @@ kiwi-server accounts ~/kiwi/fleet.yaml erase alice --yes
 `--only cloud@papaya,paperless@papaya` names the apps to erase, as `where` lists
 them; without it, the ticked ones. `cloud@papaya` is what has the id of this account there. Every
 other row has a key of its own, for example `cloud:1a2b3c4d@papaya` for an earlier account. The
-account is erased too, unless you name only what belongs to other accounts. The accounts keep the
+account is erased too, unless you name only what belongs to other accounts, or only a user that an
+app keeps by itself (`cloud:own-1a2b3c4d@papaya`). The accounts keep the
 name and the id of a deleted account noted, so that its data is found. The note goes when
-Nextcloud, Paperless, Immich and Forgejo keep nothing under the name.
+Nextcloud, Paperless, Immich and Forgejo keep nothing under the name, and every app has ended the
+account's logins.
 
 Status: to try out. The Immich part ran against a real Immich 4 (a test machine,
 22 December 2026): the person's albums and logins went at once, their photos with Immich's

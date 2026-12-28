@@ -8702,7 +8702,11 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
     if not args.yes:
         print(json.dumps(erasemod.where(machines, accounts, name, ssh=args.ssh)))
         raise KiwiError("nothing was erased: that cannot be undone, so it needs --yes")
-    done = erasemod.erase(machines, accounts, name, only=only, ssh=args.ssh)
+
+    def tell():
+        got = accounts_access(args, fleet, roles, acc)
+        return ([got["unknown"]] if got.get("unknown") else []) + ["%s on %s" % (w["title"], w["machine"]) for w in got["waiting"]]
+    done = erasemod.erase(machines, accounts, name, only=only, ssh=args.ssh, tell=tell)
     try:
         accounts_access(args, fleet, roles, acc, erased=name if not done["failed"] else None)
     except KiwiError as e:

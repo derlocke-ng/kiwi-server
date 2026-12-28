@@ -20,6 +20,7 @@ import io
 import itertools
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import types
@@ -675,6 +676,26 @@ class RemoveAgainTest(StoreBase):
         os.environ.update(STANDIN_CLI=cli, STANDIN_PAGE=words, STANDIN_NAME="vpn-place-kept")
         st, out, _h = self.call("DELETE", "/api/devices/lost-phone")
         self.assertEqual((st, out), (400, {"error": words}))
+
+
+    def test_remove_again_after_the_other_master_is_back(self):
+        """The first master's file was gone, so Remove again said there was no such device, and its key stayed on the second one."""
+        self.network()
+        d = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(d, exist_ok=True)
+        util.write_text(os.path.join(d, "lost-phone@sorbet-b.conf"), "[Interface]\n", 0o600)
+        ran = []
+
+        def run(cmd, *a, **k):
+            ran.append(cmd[-3:])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        self.enterContext(mock.patch.object(self.c, "save_fleet", lambda *a, **k: None))
+        self.assertEqual((self.c.left_on("lost-phone"), self.c.left_on("lost"), self.c.left_on("../x")), (["sorbet-b"], [], []))
+        with mock.patch("kiwiserver.control.subprocess.run", run):
+            self.assertEqual(self.call("DELETE", "/api/devices/lost-phone")[0], 200)
+            self.assertEqual(ran, [[self.c.fleet_path, "lost-phone", "--remove"]])
+            self.assertEqual(self.call("DELETE", "/api/devices/lost")[0], 404)          # (never a part of a name)
+            self.assertEqual(len(ran), 1)
 
 
 class TestJobReasonNeverEmpty(unittest.TestCase):

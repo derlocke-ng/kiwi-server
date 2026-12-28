@@ -382,7 +382,8 @@ class TestNames(unittest.TestCase):
         """A network backup opened on a computer: whose keys open its store again is said, by name."""
         st = types.SimpleNamespace(ways=lambda: [("recovery", "a"), ("laptop", "b"), ("lost-tablet", "c")], runtime=lambda: self.tmp)
         err = io.StringIO()
-        with mock.patch.object(backup, "made_at", lambda _d: 1765300000), \
+        with mock.patch.object(cli, "_check_restored"), mock.patch.object(cli, "keyring_way", return_value=("desk", None)), \
+                mock.patch.object(backup, "made_at", lambda _d: 1765300000), \
                 mock.patch.object(backup, "restore_copy", lambda *a: ("fleet.yaml", ["fleet.yaml"])), mock.patch.object(store, "Store", lambda d: st), \
                 mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             cli.restore_copy(types.SimpleNamespace(identity="k"), "x.tar", b"", self.tmp)
@@ -413,10 +414,24 @@ class TestNames(unittest.TestCase):
         rc, out, err = self.run_cli("control", "order", self.path, "desk", "update")
         self.assertEqual((rc, err.names), (1, ("not-joined",)), err)
 
+    def test_store_in_use(self):
+        st = store.Store(self.tmp, ram=self.tmp)
+        util.write_text(st.recipients, "age1" + "x" * 58)
+        os.mkdir(st.runtime())
+        util.write_text(os.path.join(st.runtime(), "fleet-dir"), self.tmp + "/another")
+        self.assertEqual(self.raised(st._open, b""), "store-in-use")
+        self.assertEqual(util.read_text(os.path.join(st.runtime(), "fleet-dir")), self.tmp + "/another")
+
+    def test_changed_here(self):
+        st = store.Store(self.tmp)
+        with mock.patch.object(st, "is_open", return_value=True), mock.patch.object(st, "changed", return_value=True):
+            self.assertEqual(self.raised(st.close_kept, None), "changed-here")
+        self.assertTrue(os.path.isdir(st.link))
+
     def test_join_not_accepted(self):
         folder = os.path.join(self.tmp, "shared")
         os.makedirs(folder)
-        with mock.patch.object(controlsync, "_in_folder", lambda f: ({}, {"secrets.recipients": b"", "secrets.age": b""}, "a revision")), \
+        with mock.patch.object(controlsync, "_in_folder", lambda f: ({}, {"secrets.recipients": b"age1" + b"x" * 58, "secrets.age": b"blob", "fleet.yaml.age": b"fleet"}, "a revision")), \
                 mock.patch.object(store, "keyring_key", lambda *a: "AGE-SECRET-KEY-1X"), \
                 mock.patch.object(store.Store, "store_id", lambda self: "id"), \
                 mock.patch.object(merge, "store_tree", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
@@ -439,10 +454,10 @@ class TestNames(unittest.TestCase):
     def test_folder_not_signed(self):
         folder, tree = os.path.join(self.tmp, "shared"), {merge.FOLDER_KEYS: store.folder_keys(None, "", first=True)}
         os.makedirs(folder)
-        with mock.patch.object(controlsync, "_in_folder", lambda f: ({}, {"secrets.recipients": b"", "secrets.age": b""}, "a revision")), \
+        with mock.patch.object(controlsync, "_in_folder", lambda f: ({}, {"secrets.recipients": b"age1" + b"x" * 58, "secrets.age": b"blob", "fleet.yaml.age": b"fleet"}, "a revision")), \
                 mock.patch.object(store, "keyring_key", lambda *a: "AGE-SECRET-KEY-1X"), \
                 mock.patch.object(store.Store, "store_id", lambda self: "id"), \
-                mock.patch.object(merge, "store_tree", lambda *a: tree):
+                mock.patch.object(store, "decrypt_file", return_value=b"fleet"), mock.patch.object(merge, "store_tree", lambda *a: tree):
             self.assertEqual(self.raised(controlsync._pull_dir, self.tmp, "fleet.yaml", folder), "folder-not-signed")
 
     def test_control_node_silent(self):

@@ -4,6 +4,7 @@ import fcntl
 import io
 import json
 import os
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -233,7 +234,11 @@ class TestSaves(tk.StoreBase):
         st = self.st
         extra = store.keygen(st.pq())[1]
         st._write_ways(st.ways() + [("desktop", extra)], st.store_id())
-        data = backup.create_copy(self.f)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "also")
+            tk.write(path, "extra")
+            self.f.defaults["backup"] = {"extra": [path]}
+            data = backup.create_copy(self.f)
         before = util.read_bytes(st.file), st.ways(), os.readlink(st.link), store.keyring_get(st.store_id())
         tk.write(self.path, "only here")
         second = store.Store(os.path.join(self.tmp, "second"))
@@ -243,6 +248,8 @@ class TestSaves(tk.StoreBase):
         self.assertIn("two keys for desktop", said.getvalue())
         self.assertIn("network password", said.getvalue())
         self.assertIn("stays closed", said.getvalue())
+        self.assertIn(second.dir + "/outside", said.getvalue())
+        self.assertEqual(util.read_text(os.path.join(second.dir, "outside", path.lstrip("/"))), "extra")
         self.assertFalse(os.path.lexists(second.link))
         self.assertEqual(second.ways(), st.ways()[:-1])
         self.assertEqual(before, (util.read_bytes(st.file), st.ways(), os.readlink(st.link), store.keyring_get(st.store_id())))
@@ -335,6 +342,8 @@ class TestMakingAStore(tk.StoreBase):
 class TestOneKeyAtATime(tk.StoreBase):
     def test_a_folder_join_keeps_a_key_put_in_meanwhile(self):
         self.init()
+        folder = os.path.join(self.tmp, "shared")
+        controlsync.push_dir(self.tmp, "fleet.yaml", folder)
         sid = store.Store(self.tmp).store_id()
         store.keyring_clear(sid)
         other, make = store.keygen()[0], store.keygen
@@ -342,11 +351,11 @@ class TestOneKeyAtATime(tk.StoreBase):
         def meanwhile(pq):
             store.keyring_put(sid, other)
             return make(pq)
-        with mock.patch.object(store, "keygen", meanwhile), mock.patch.object(controlsync, "folder_state", return_value="ready"):
+        with mock.patch.object(store, "keygen", meanwhile):
             with self.assertRaises(KiwiError):
-                controlsync.request_join(os.path.join(self.tmp, "new"), self.tmp, "here")
+                controlsync.request_join(os.path.join(self.tmp, "new"), folder, "here")
         self.assertEqual(store.keyring_get(sid), other)
-        self.assertFalse(controlsync.requests(self.tmp))
+        self.assertFalse(controlsync.requests(folder))
 
     def test_two_joins_cannot_replace_each_others_key(self):
         import concurrent.futures

@@ -1560,11 +1560,12 @@ class Control:
                                       "beside it (control/fleet.yaml.age.unsaved-2.369): look whether a setting is missing")
             else:
                 self.audit("control", "the network data in memory is saved to the disk again (a fix of 2.369.0); the file from before is kept")
-        if not os.path.lexists(self.store._file_digest_path()):
-            # The store may have stayed open through the update. A missing note alone says nothing about a push.
-            with self.store.alone():
-                if not self._fleet_pushed() and self._changed_here():
-                    self.store._keep_unrecorded()
+        with self.store.alone():
+            # A store can stay open through an update. Only take the list beside the file we opened.
+            if not os.path.lexists(self.store._file_digest_path()) and not self._fleet_pushed() and self._changed_here():
+                self.store._keep_unrecorded()
+            if not self._pushed() and not os.path.exists(os.path.join(self.store.runtime(), storemod.RECIPIENTS)):
+                self.store._remember_file(self.store.written())
         if self._pushed():
             self.reload_if_pushed()
         else:
@@ -1946,17 +1947,26 @@ class Control:
         between, and the next opening does it (_open)."""
         return os.path.join(self.dir, "keys-change")
 
-    def _close(self):
-        if not self._pushed():
-            self.save_fleet()
-        for name in list(self._saved):
-            if os.path.islink(self._fleet_file(name)):
-                os.remove(self._fleet_file(name))
-        self._saved, self._age = {}, {}
-        with self.answers.steady(), self._key_lock:         # (after a desktop's report: it would put the open pairs back into RAM)
-            self.store.lock()
-            self._ident = None
-        self._unsaved = ""
+    def _close(self, rescued=False):
+        with self.store.alone():
+            pushed = self._pushed()
+            lost = pushed and not rescued and self._changed_here()
+            kept = self._keep_unsaved() if lost else None
+            if not pushed:
+                self.save_fleet()
+            # Leave the links in place until the save or the encrypted copy has succeeded.
+            with self.answers.steady(), self._key_lock:
+                if kept is not None:
+                    self.store.close_kept(kept)
+                else:
+                    self.store.lock()
+                self._ident = None
+            for name in list(self._saved):
+                if os.path.islink(self._fleet_file(name)):
+                    os.remove(self._fleet_file(name))
+            self._saved, self._age = {}, {}
+            self._unsaved = ""
+            self._say_replaced(lost)
 
     def locked(self):
         return not self.store.is_open()
@@ -2319,14 +2329,17 @@ class Control:
     def _moved_with(self, stay):
         """Whether the store has combined keys and every key in `stay` among them: a move happened, and
         with those keys. Read under the store's own lock, which a move holds from its start to its end."""
-        try:
+        with util.dir_lock(os.path.join(self.store.dir, "control")), self.store.alone(read=True):
             self.store.recover_move()
-            with util.dir_lock(os.path.join(self.store.dir, "control")):
-                if not (self.store.exists() and self.store.pq()):
-                    return False
-                listed = set(dict(self.store.ways()).values())
-        except (KiwiError, OSError):
-            return False
+            # No answer must never count as a cancellation. Read the list just once, including its kind.
+            try:
+                listed = {k for _n, k in self.store.ways_checked(util.read_text(self.store.recipients))}
+            except (OSError, UnicodeError):
+                raise KiwiError("Cannot read the list of controller keys. Try again")
+            if not self.store.exists():
+                raise KiwiError("The secret store is missing. Check the network data and try again")
+            if not any(storemod.is_pq(k) for k in listed):
+                return False
         return all(storemod.is_public(k) and k in listed for k in (stay or {}).values())
 
     def keys_move(self, password, user="admin", address="?", typed=None, recovery=None, copy_key=None, stay=None,
@@ -3452,7 +3465,7 @@ class Control:
         self._held_closed = True              # it does not open itself again until a login or a restart
         self.audit(user, "closed the secret store")
 
-    def reload_if_pushed(self, wait=True, timeout=None):
+    def reload_if_pushed(self, wait=True, timeout=None, job=False):
         """`control push` replaced the encrypted files under the open store: open the new ones.
         (The push refuses when this node changed its own since the last sync.) When the
         password changed with it, the old key opens nothing: locked until the new one logs in.
@@ -3470,7 +3483,9 @@ class Control:
             if not self._pushed():
                 return None
             return self._reload(0 if not wait else None if end is None else min(self.PUSH_WAIT, max(0, end - time.monotonic())))
-        except util.LockBusy:
+        except util.LockBusy as e:
+            if job and not e.short:
+                raise
             return "busy"
         finally:
             self.lock.release()
@@ -3488,27 +3503,25 @@ class Control:
             if self.store.is_open() and not self.store.written():
                 util.warn("this controller cannot tell whether the secret store changed on disk. Nothing is saved over it. Check the network data after it opens again")
             kept = self._keep_unsaved() if lost else None
-        try:
-            self._open(self._identity, kept=kept)
-            self._unsaved = ""
-            self.audit("control", "took the pushed network data")
-            self._say_replaced(lost)
-            self._answers_own()
-            return "reloaded"
-        except KiwiError as e:
-            if util.named(e, "changed-here") or isinstance(e, util.LockBusy):
-                raise
-            self.answers.keep_own()
-            if kept is not None and self.store.is_open():
-                self.store.close_kept(kept)
-            self._close()
-            self.audit("control", "closed: the pushed secret store does not open with the old password")
-            self._say_replaced(lost)
-            return "locked"
+            try:
+                self._open(self._identity, kept=kept)
+                self._unsaved = ""
+                self.audit("control", "took the pushed network data")
+                self._say_replaced(lost)
+                self._answers_own()
+                return "reloaded"
+            except storemod.WrongKey:
+                self.answers.keep_own()
+                if kept is not None and self.store.is_open():
+                    self.store.close_kept(kept)
+                self._close(rescued=True)
+                self.audit("control", "closed: the pushed secret store does not open with the old password")
+                self._say_replaced(lost)
+                return "locked"
 
     def _keep_unsaved(self):
         def keep(name, data):
-            path = self.store.keep(name, data)
+            path = self.store.keep(name, data, identity=self._identity)
             self.audit("control", "A controller sent network data. Your changes are kept in %s" % path)
         for name, path in self._changed_files():
             if path:
@@ -5823,11 +5836,29 @@ class Control:
 
     def _run(self, meta, argv, secret=None):
         ASKS.set(False)                 # (a job waits for its turn, never refused as a request is: Gate.WAITERS)
+        try:
+            self._run_job(meta, argv, secret)
+        except (KiwiError, OSError) as e:
+            # A process lock can time out even before _turn has taken this job out of the queue.
+            with self._turns:
+                self._queue[:] = [q for q in self._queue if q["id"] != meta["id"]]
+                self._held_ids().discard(meta["id"])
+                self._going.pop(meta["id"], None)
+                self._turns.notify_all()
+            meta.update(state="failed", ended=self.clock(), rc=1, error=str(e))
+            self._write(meta)
+            with contextlib.suppress(OSError):
+                with open(os.open(os.path.join(self.jobs_dir, meta["id"] + ".log"), os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600), "a") as out:
+                    out.write(str(e) + "\n")
+            with contextlib.suppress(OSError, ValueError):
+                self._keep(meta)
+
+    def _run_job(self, meta, argv, secret):
         # a copy pushed over SSH since this node opened its own is the one the job works with: the job
         # waits for what holds the node (the look after a login, lab 8 Dec 2026), and never runs on the old one
         refuse, free = None, meta["action"] in self.FREE and bool(meta.get("hosts"))
         if self._pushed():
-            took = self.reload_if_pushed(wait=not free, timeout=None if free else self.PUSHED_WAIT)
+            took = self.reload_if_pushed(wait=not free, timeout=None if free else self.PUSHED_WAIT, job=True)
             if took == "busy" and not free:
                 refuse = self.SYNC_RUNS + ": try again in a moment"
             elif self.locked():
@@ -5924,7 +5955,9 @@ class Control:
                         self._save()            # (a push over SSH while it ran wins: the next look takes it)
                 except (KiwiError, OSError) as e:
                     util.warn("control: what the job %s changed was not saved: %s" % (meta["id"], e))
-                    if not free:                # (that one changed nothing here: an unlocked machine is unlocked)
+                    if isinstance(e, util.LockBusy) and not e.short:
+                        rc, meta["error"] = rc or 1, str(e)
+                    elif not free:              # (that one changed nothing here: an unlocked machine is unlocked)
                         rc, meta["error"] = rc or 1, "what it changed is not saved: %s" % (str(e).splitlines() or ["?"])[0][:300]
                 if meta["action"] == "unlock" and rc == 0:
                     with contextlib.suppress(OSError, ValueError):
@@ -6471,6 +6504,8 @@ class Control:
                             self._spare_read()
                     except (KiwiError, OSError) as e:
                         util.warn("control: the network data for the spare control node: %s" % e)
+                        if isinstance(e, util.LockBusy):
+                            raise
                 self._spare_jobs += 1
         try:
             yield

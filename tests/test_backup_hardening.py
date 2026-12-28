@@ -306,16 +306,18 @@ class TestPruneFindsItsClients(Base):
                 self.assertRaisesRegex(KiwiError, "timer did not start: no user bus"):
             backup.prune_timer(os.path.join(self.tmp, "fleet.yaml"), "week", systemctl=systemctl)
 
-    def prune(self, backup_settings):
+    def prune(self, backup_settings, fewer=None):
         """`prune` of a backup server whose fleet file lists no client: whose repositories it looked at."""
         looked = []
 
         def prune_repository(tgt, runtime, repo, *a, **k):
             looked.append(repo.rsplit("/", 1)[-1])
+            if fewer is not None:
+                fewer.append(k["fewer"])
             return {"kept": 1, "removed": 0, "freed": ""}
         n = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
-            "store": {"role": "node", "node": dict(n, modules=["vpn-client", "reverse-proxy", "backup-server"])},
+            "store": {"role": "node", "node": dict(n, docker_dir=self.tmp, modules=["vpn-client", "reverse-proxy", "backup-server"])},
             "quince": {"role": "node", "node": dict(n, vpn_ip="10.8.0.10", modules=["vpn-client", "reverse-proxy", "backup"],
                                                     backup=backup_settings)}}})
         with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@" + h.name), \
@@ -323,6 +325,19 @@ class TestPruneFindsItsClients(Base):
             rc, out, err = tk.TestManage.run_cli(self, "prune", f.path)
         self.assertEqual(rc, 0, out + err)
         return looked
+
+    def test_a_prune_without_an_offsite_address(self):
+        fewer = []
+        self.prune({"servers": ["https://backup.store.kiwi"]}, fewer)
+        script, = fewer
+        self.assertEqual(subprocess.run(["sh", "-c", script]).returncode, 0)
+        word = os.path.join(self.tmp, "kiwi", "backup-offsite.sh")
+        write(word, '#!/bin/sh\necho "$@"\nexit 1\n')
+        os.chmod(word, 0o755)
+        r = subprocess.run(["sh", "-c", script], capture_output=True)
+        self.assertEqual(r.stdout, b"fewer quince.kiwi\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"offsite copy", r.stderr)
 
     def test_a_machine_that_names_the_server_is_pruned(self):
         """The setup names the server at the machine only: the render found it, the prune did not, and said it was done."""
@@ -386,8 +401,8 @@ class TestRestoreSaysWhatIsNotBack(Base):
         # not seen at all
         rc, ran, _said = self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [("reverse-proxy", old[1])])])
         self.assertEqual((rc, ran), (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
-        # (all seen, all from before: the newest, as before)
-        self.assertEqual(self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["kiwi-stack restore vault"]))
+        # A newer backup can arrive after this list was read. The machine needs the time even then.
+        self.assertEqual(self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
 
     def test_an_app_that_moved_here_is_restored_from_before_too(self):
         asked = []

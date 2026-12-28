@@ -4,6 +4,7 @@ import errno
 import fcntl
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,92 @@ LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib")
 
 
 class Making(tk.StoreBase):
+    def test_no_lease(self):
+        st = store.Store(self.tmp)
+        with mock.patch.object(fcntl, "fcntl", side_effect=OSError(errno.EOPNOTSUPP, "no leases")):
+            key, _ = st.init()
+            self.assertFalse(os.path.exists(st.link + ".replaced"))
+            st.lock()
+            self.assertFalse(any(n.startswith(".closing-") for n in os.listdir(self.run_dir)))
+            self.assertIn(b"private", store.decrypt_file(key, st.file))
+
+    def test_the_signing_key_is_made_in_memory(self):
+        st, found = store.Store(self.tmp), []
+        encrypt = store.encrypt_bytes
+
+        def see(*args):
+            found.extend(os.listdir(st.link))
+            return encrypt(*args)
+        with mock.patch.object(store, "encrypt_bytes", see):
+            key, _ = st.init()
+        self.assertNotIn(store.COPY_KEY, found)
+        self.assertEqual(util.read_text(os.path.join(st.link, store.COPY_KEY)).strip(), store.copy_key_from(key))
+
+    def test_no_keyring_says_which_key_to_keep(self):
+        with mock.patch.object(store, "keyring_read", return_value=(None, False)):
+            rc, out, err = self.run_cli("secrets", "init", self.f.path)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("recovery key", err)
+        key, = [word for word in out.split() if store.is_identity(word)]
+        self.assertIn(b"private", store.decrypt_file(key, store.Store(self.tmp).file))
+
+    def test_close_without_a_folder(self):
+        missing = store.Store(os.path.join(self.tmp, "missing"))
+        missing.lock()
+        self.assertFalse(os.path.exists(missing.dir))
+
+    def test_a_cut_on_a_mount_with_neither_kind_of_link(self):
+        # Stop just after reserving the name. No except or finally runs.
+        code = """from kiwiserver import store, util
+import errno, os, sys
+st = store.Store(sys.argv[1])
+opened, sync, noted = os.open, os.fsync, []
+def remember(fd):
+    sync(fd)
+    if os.path.samefile(fd, st.dir) and os.path.isfile(st.file + ".starting/copy"):
+        noted.append(True)
+def reserve(path, flags, *args, **kw):
+    fd = opened(path, flags, *args, **kw)
+    if path == st.file and flags & os.O_CREAT:
+        os._exit(17 if noted else 16)
+    return fd
+def unsupported(*args):
+    raise OSError(errno.EOPNOTSUPP, "no links")
+os.open, os.fsync, os.link, util._rename_new = reserve, remember, unsupported, lambda *a: False
+st.init()
+"""
+        child = subprocess.run([sys.executable, "-c", code, self.tmp], env=dict(os.environ, PYTHONPATH=LIB), timeout=10)
+        self.assertEqual(child.returncode, 17)
+        st = store.Store(self.tmp)
+        with self.assertRaisesRegex(KiwiError, "starting"):
+            st.exists()
+        self.assertEqual(util.read_text(os.path.join(st.link, "deep/key")), "private")
+        self.assertTrue(util.read_bytes(os.path.join(st.file + ".starting", "copy")))
+
+    def test_the_first_copy_stops_before_fdopen(self):
+        st, opened = store.Store(self.tmp), os.fdopen
+
+        def stop(fd, *args, **kw):
+            if os.readlink("/proc/self/fd/%s" % fd) == st.file:
+                os.close(fd)
+                raise KeyboardInterrupt
+            return opened(fd, *args, **kw)
+        with mock.patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no links")), \
+                mock.patch.object(util, "_rename_new", return_value=False, create=True), mock.patch.object(os, "fdopen", stop), \
+                self.assertRaises(KeyboardInterrupt):
+            st.init()
+        self.assertFalse(os.path.lexists(st.file))
+        self.assertIn(b"private", store.decrypt_file(st.init()[0], st.file))
+
+    def test_keyring_lock_is_private(self):
+        with mock.patch.object(util, "dir_lock", wraps=util.dir_lock) as lock:
+            with store.keyring_lock():
+                folder = lock.call_args.args[0]
+                self.assertNotIn(folder, ("/dev/shm", "/run/user/%d" % os.getuid()))
+                self.assertEqual(os.lstat(folder).st_uid, os.getuid())
+                self.assertFalse(os.lstat(folder).st_mode & 0o077)
+                self.assertFalse(os.path.islink(folder))
+
     def test_a_close_cannot_take_a_folder_that_is_still_opening(self):
         st = store.Store(self.tmp)
         link = os.symlink
@@ -69,29 +156,39 @@ except util.LockBusy:
 
     def test_a_writer_still_has_the_old_file(self):
         st = store.Store(self.tmp)
-        with open(os.path.join(st.link, "deep", "key"), "a") as editor, mock.patch.object(util, "warn") as warning:
-            st.init()
+        with open(os.path.join(st.link, "deep", "key"), "a") as editor:
+            with self.assertRaisesRegex(KiwiError, "plain text"):
+                st.init()
             editor.write(" after the rename")
-        path = st.link + ".replaced"
-        self.assertIn(path, str(warning.call_args))
-        self.assertEqual(util.read_text(os.path.join(path, "deep", "key")), "private after the rename")
+        self.assertFalse(os.path.exists(st.link + ".replaced"))
+        self.assertFalse(st.exists())
+        self.assertEqual(util.read_text(os.path.join(st.link, "deep", "key")), "private after the rename")
+        self.assertIn(b"private after the rename", store.decrypt_file(st.init()[0], st.file))
 
-    def test_a_failed_last_look_names_the_plain_copy(self):
+    def test_a_failed_last_look_keeps_the_original(self):
         st, snapshot = store.Store(self.tmp), store.snapshot
 
         def fail(folder):
-            if st.made:
+            if folder == st.link + ".replaced" and os.path.islink(st.link):
                 raise OSError("read failed")
             return snapshot(folder)
-        with mock.patch.object(store, "snapshot", fail), mock.patch.object(util, "warn") as warning:
-            secret, _ = st.init()
-        self.assertIn(st.link + ".replaced", str(warning.call_args))
-        self.assertIn(b"private", store.decrypt_file(secret, st.file))
+        with mock.patch.object(store, "snapshot", fail), self.assertRaisesRegex(KiwiError, "plain text"):
+            st.init()
+        self.assertFalse(st.exists())
+        self.assertEqual(util.read_text(os.path.join(st.link, "deep", "key")), "private")
 
     def test_no_hard_links(self):
-        with mock.patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no links")):
-            st = store.Store(self.tmp)
+        st, opened = store.Store(self.tmp), os.open
+
+        def see(path, flags, *args, **kw):
+            fd = opened(path, flags, *args, **kw)
+            if path == st.file and flags & os.O_CREAT:
+                os.close(fd)
+                self.fail("the name was published before its contents")
+            return fd
+        with mock.patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no links")) as link, mock.patch.object(os, "open", see):
             key, _ = st.init()
+            link.assert_called_once()
             self.assertIn(b"private", store.decrypt_file(key, st.file))
 
     def test_break_after_publication(self):
@@ -116,8 +213,14 @@ class Open(moves.Moves, tk.StoreBase):
 
     def test_retry_without_the_link(self):
         st = self.st
+        tk.write(self.mine, "mine")
         os.remove(st.link)          # opening just before making it, or closing just after removing it
-        st.unlock(self.key)
+        with mock.patch.object(util, "warn") as warning:
+            st.unlock(self.key)
+        saved, = [os.path.join(self.run_dir, n) for n in os.listdir(self.run_dir) if n.startswith(".closing-")]
+        self.assertIn(saved, str(warning.call_args))
+        self.assertEqual(util.read_text(os.path.join(saved, "secrets/mine")), "mine")
+        self.assertEqual(util.read_text(os.path.join(st.runtime(), "fleet-dir")), st.dir)
         self.assertTrue(st.is_open())
         os.remove(st.link)
         st.lock()
@@ -142,6 +245,10 @@ class Open(moves.Moves, tk.StoreBase):
         for path in (st.file, st.recipients, st.link):
             shutil.copy(path, other.dir, follow_symlinks=False)
         tk.write(self.mine, "mine")
+        self.assertNotIn("secrets/mine", merge.local_tree(other.dir, "", (), self.key))
+        merge.put_tree(other.dir, "", (), {"secrets/another": b"only there"}, st=other)
+        self.assertFalse(os.path.exists(os.path.join(st.link, "another")))
+        self.assertIn(b"only there", store.decrypt_file(self.key, other.file))
         before = util.read_bytes(other.file)
         other.lock()
         self.assertEqual(util.read_text(self.mine), "mine")
@@ -180,10 +287,79 @@ class Open(moves.Moves, tk.StoreBase):
     def test_open_before_the_update(self):
         st = self.st
         os.remove(st._file_digest_path())
+        os.remove(os.path.join(st.runtime(), store.RECIPIENTS))
+        before = store.encrypt_bytes(st.recipients, store.snapshot(st.link))
+        util.write_bytes(st.file, before)
         tk.write(self.mine, "new")
         st.lock()
         st.unlock(self.key)
         self.assertEqual(util.read_text(self.mine), "new")
+        saved, = [n for n in os.listdir(st.dir) if n.startswith("before-save-")]
+        self.assertEqual(util.read_bytes(os.path.join(st.dir, saved, store.FILE)), before)
+
+    def test_an_edit_back_to_the_old_value(self):
+        st = self.st
+        tk.write(self.mine, "B")
+        with mock.patch.object(st, "_remember_tree", side_effect=OSError("full")):
+            self.assertTrue(st.sync())
+            self.assertFalse(st.changed())
+            self.assertFalse(st.sync())
+        os.remove(self.mine)
+        self.assertTrue(st.changed())
+        st.lock()
+        st.unlock(self.key)
+        self.assertFalse(os.path.exists(self.mine))
+
+    def test_an_edit_back_before_a_push(self):
+        st = self.st
+        tk.write(self.mine, "B")
+        with mock.patch.object(st, "_remember_tree", side_effect=OSError("full")):
+            self.assertTrue(st.sync())
+        os.remove(self.mine)
+        util.write_bytes(st.file, store.encrypt_bytes(st.recipients, b"another copy"))
+        self.assertTrue(st.changed())
+        with self.assertRaises(KiwiError):
+            st.lock()
+        self.assertTrue(st.is_open())
+
+    def test_the_owner_cannot_be_read(self):
+        st, read = self.st, util.read_text
+        path = os.path.join(st.runtime(), "fleet-dir")
+        tk.write(self.mine, "mine")
+
+        def fail(name):
+            if name == path:
+                raise OSError("not readable")
+            return read(name)
+        for action in (st.sync, st.lock):
+            with self.subTest(action=action), mock.patch.object(util, "read_text", fail), self.assertRaises(KiwiError):
+                action()
+            self.assertEqual(util.read_text(self.mine), "mine")
+        self.assertTrue(st.sync())
+
+    def test_restore_with_its_own_ram(self):
+        st = self.st
+        st.lock()
+        other = store.Store(self.tmp, ram=self.run_dir)
+        with mock.patch.dict(os.environ, KIWI_STORE_RAM="/dev/null/nowhere"):
+            other.unlock(self.key)
+            self.assertEqual(util.read_text(os.path.join(other.link, "deep/key")), "private")
+
+    def test_a_failed_rename_leaves_no_empty_folder(self):
+        st, replace = self.st, os.replace
+        data = store.snapshot(st.link)
+
+        def full(a, b):
+            if os.path.basename(b).startswith((".before-keys-", ".closing-")):
+                raise OSError("full")
+            replace(a, b)
+        with mock.patch.object(os, "replace", full):
+            with self.assertRaises(OSError):
+                st._refresh(data, data, util.read_bytes(st.file))
+            with self.assertRaises(OSError):
+                st.lock()
+        self.assertFalse([n for n in os.listdir(self.run_dir) if n.startswith((".before-keys-", ".closing-"))])
+        self.assertEqual(store.snapshot(st._tree()), data)
 
     def test_full_at_the_first_note(self):
         st, replace = self.st, os.replace
@@ -278,6 +454,7 @@ class Open(moves.Moves, tk.StoreBase):
 
     def test_force_keeps_the_open_change(self):
         st = self.st
+        os.remove(os.path.join(st.runtime(), store.RECIPIENTS))       # the previous release left just the file sum
         got = controlsync._blobs(self.tmp, "fleet.yaml", st)
         got["secrets.age"] = store.encrypt_bytes(st.recipients, store.snapshot(st.link))
         tk.write(self.mine, "new")
@@ -380,8 +557,11 @@ with mock.patch.object(util.time, 'monotonic', side_effect=[0, 60]):
 
     def test_pending_note_full(self):
         api = self.api()
+        held = store.keyring_get(self.sid)
         with mock.patch.object(util, "write_text", side_effect=OSError("full")), self.assertRaises(OSError):
             controlsync.move_api(self.tmp, "fleet.yaml", "", self.key)
+        self.assertEqual((store.keyring_get(self.sid), store.keyring_get(self.sid + store.BEFORE)), (held, None))
+        api.call.assert_not_called()
         with self.assertRaisesRegex(KiwiError, "refused"):
             controlsync.move_api(self.tmp, "fleet.yaml", "", self.key)
         api.call.assert_called_once()
@@ -427,6 +607,336 @@ with mock.patch.object(util.time, 'monotonic', side_effect=[0, 60]):
         self.enterContext(mock.patch.object(store, "makes_pq", return_value=True))
         self.enterContext(mock.patch.object(store, "is_pq", lambda k: k in (new, recovery)))
         return new, recovery
+
+    def test_keyring_changes_before_staging_ends(self):
+        new, recovery = self.hybrid()
+
+        def fail(*args):
+            store.keyring_put(self.sid, self.key)
+            raise KiwiError("full")
+        with mock.patch.object(store, "encrypt_bytes", fail), self.assertRaises(KiwiError):
+            self.st.move_pq({"desktop": new}, recovery, keyring=new)
+        self.assertEqual(store.keyring_get(self.sid), self.key)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, store.JOURNAL)))
+
+    def test_the_move_notes_before_the_update(self):
+        old, backup = store.keyring_get(self.sid), self.sid + store.BEFORE
+        new, recovery = self.hybrid()
+        for path in (store.JOURNAL, controlsync.MOVE_PENDING):
+            with self.subTest(path=path):
+                store.keyring_put(backup, old)
+                store.keyring_put(self.sid, new)
+                note = ({"store": self.sid, "phase": "staged", "keyring": True, "files": []} if path == store.JOURNAL else
+                        {"id": "aa" * 16, "key": store.public_of(new), "time": 1})
+                util.write_text(os.path.join(self.tmp, path), json.dumps(note))
+                if path == store.JOURNAL:
+                    self.st.recover_move()
+                else:
+                    controlsync._not_moved(self.tmp, self.sid)
+                self.assertEqual((store.keyring_get(self.sid), store.keyring_get(backup)), (old, None))
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, path)))
+                self.assertTrue(store.decrypt_file(store.keyring_get(self.sid), self.st.file))
+        store.keyring_put(self.sid, old)
+        store.keyring_clear(backup)
+        self.st.move_pq({"desktop": new}, recovery, keyring=new, keep_before=True)
+        util.write_text(os.path.join(self.tmp, store.PUSH_WAITS), json.dumps({"store": self.sid, "keyring": True}))
+        self.assertTrue(self.st.drop_before())
+        self.assertEqual((store.keyring_get(self.sid), store.keyring_get(backup)), (new, None))
+
+    def test_cleanup_does_not_close_the_new_opening(self):
+        new, recovery = self.hybrid()
+        st = self.st
+        with mock.patch.object(store, "keyring_clear", return_value=False):
+            st.move_pq({"desktop": new}, recovery, keyring=new)
+            st.lock()
+            st.unlock(recovery)
+            st.sync()
+            self.assertTrue(st.is_open())
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp, store.JOURNAL)))
+        st.sync()
+        self.assertTrue(st.is_open())
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, store.JOURNAL)))
+
+    def test_open_while_a_remote_move_waits(self):
+        old = store.keyring_get(self.sid)
+        new, recovery = self.hybrid()
+        note = dict(store.move_items(old, new), id="aa" * 16, key=store.public_of(new))
+        path = os.path.join(self.tmp, controlsync.MOVE_PENDING)
+        self.st.lock()
+        for stage in ("preparing", "sent", "installed"):
+            if stage == "sent":
+                store.keyring_put(self.sid + store.BEFORE, old)
+                store.keyring_put(self.sid, new)
+            if stage == "installed":
+                self.st.unlock(old)
+                self.st.move_pq({"desktop": new}, recovery)
+                self.st.lock()
+            util.write_text(path, json.dumps(dict(note, preparing=stage == "preparing")))
+            with self.subTest(stage=stage), mock.patch.object(controlsync, "settle_move", side_effect=KiwiError("no answer")):
+                rc, _out, err = self.run_cli("secrets", "open", self.f.path)
+                self.assertEqual(rc, 0, err)
+                self.assertTrue(self.st.is_open())
+                self.assertTrue(os.path.exists(path))
+            self.st.lock()
+
+    def test_first_pull_leaves_another_fleet_alone(self):
+        folder, dest = [os.path.join(self.tmp, n) for n in ("shared", "other")]
+        controlsync.push_dir(self.tmp, "fleet.yaml", folder)
+        self.st.lock()
+        path = os.path.join(dest, "fleet.yaml")
+        tk.write(path, "mine")
+        with self.assertRaises(KiwiError):
+            controlsync.pull_dir(dest, "fleet.yaml", folder, key=self.key)
+        self.assertEqual(util.read_text(path), "mine")
+        self.assertFalse(os.path.exists(os.path.join(dest, store.RECIPIENTS)))
+
+    def test_broken_list_from_a_folder(self):
+        folder, dest = [os.path.join(self.tmp, n) for n in ("shared", "other")]
+        got = controlsync._blobs(self.tmp, "fleet.yaml", self.st)
+        for bad in (None, b"", b"# store: no keys", b"not a key", b"\\xff"):
+            if bad is None:
+                del got[store.RECIPIENTS]
+            else:
+                got[store.RECIPIENTS] = bad
+            with self.subTest(bad=bad), mock.patch.object(controlsync, "_in_folder", return_value=({}, got, "a revision")), \
+                    mock.patch.object(store, "keyring_key", side_effect=AssertionError("looked up an unchecked list")), self.assertRaises(KiwiError):
+                controlsync.pull_dir(dest, "fleet.yaml", folder)
+            self.assertFalse(os.path.exists(os.path.join(dest, store.RECIPIENTS)))
+
+    def test_broken_copy_from_another_computer(self):
+        api = mock.Mock()
+        for reply in ([], {"revision": ["bad"]}):
+            api.call.return_value = (200, reply)
+            with self.subTest(reply=reply), self.assertRaises(KiwiError):
+                controlsync._revision(api, "last")
+        for reply in ([], {"files": ["bad"]}, {"revision": "new", "files": {"secrets.age": "a"}}):
+            api.call.return_value = (200, reply)
+            with self.subTest(reply=reply), mock.patch.object(controlsync, "api_for", return_value=(api, self.key)), self.assertRaises(KiwiError):
+                controlsync._pull_api(self.tmp, "fleet.yaml", force=True)
+        got = controlsync._blobs(self.tmp, "fleet.yaml", self.st)
+        got[store.FILE] = store.encrypt_bytes(self.st.recipients, b"not a tar")
+        with self.assertRaises(KiwiError):
+            controlsync._take(self.tmp, "fleet.yaml", self.st, got, self.key, force=True)
+        with mock.patch.object(controlsync.remote, "run", return_value=b"not an archive"), self.assertRaises(KiwiError):
+            controlsync._fetch("node", "folder")
+        self.st.lock()
+        util.write_bytes(self.st.file, got[store.FILE])
+        with self.assertRaises(KiwiError):
+            self.st.unlock(self.key)
+
+    def test_broken_answers_during_a_sync(self):
+        tk.write(os.path.join(self.tmp, "control", "salt"), "salt")
+        api = mock.Mock()
+        for reply in ([], {"revision": "new", "spare": 1}):
+            api.call.side_effect = [(200, {"revision": "old"}), (200, reply)]
+            with self.subTest(push=reply), self.assertRaises(KiwiError):
+                controlsync._push_api(self.tmp, "fleet.yaml", force=True, key=self.key, api=api, spare={})
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, controlsync.STAMP)))
+        old = store.keyring_get(self.sid)
+        api = self.api()
+        api.call.return_value = (200, [])
+        with self.subTest("rekey"), self.assertRaises(KiwiError):
+            controlsync.move_api(self.tmp, "fleet.yaml", "", self.key)
+        api.call.return_value = (200, {"state": "done", "dropped": 1})
+        with self.subTest("retry"), self.assertRaises(KiwiError):
+            controlsync.settle_move(self.tmp, "fleet.yaml", wait=0)
+        self.assertEqual(store.keyring_get(self.sid + store.BEFORE), old)
+        self.assertTrue(controlsync.move_pending(self.tmp))
+
+    def test_broken_requests_and_join_replies(self):
+        folder = os.path.join(self.tmp, "shared")
+        tk.write(os.path.join(folder, controlsync.REQUESTS, "1.json"), json.dumps({"name": 1, "key": "bad"}))
+        with self.subTest("requests"):
+            self.assertEqual(controlsync.requests(folder), [])
+        api = mock.Mock()
+        for reply in ([], {"ca": 1, "store": self.sid}):
+            api.call.return_value = (200, reply)
+            with self.subTest(reply=reply), mock.patch.object(controlsync, "parse_invite", return_value=("https://control", "code")), \
+                    mock.patch.object(controlsync, "invite_mark", return_value="mark"), mock.patch.object(controlsync, "Api", return_value=api), \
+                    self.assertRaises(KiwiError):
+                controlsync.join(os.path.join(self.tmp, "other"), "invite", "new")
+
+    def test_a_save_during_merge(self):
+        st, combine = self.st, merge.merge
+        got = controlsync._blobs(self.tmp, "fleet.yaml", st)
+        got["fleet.yaml.age"] = store.encrypt_bytes(st.recipients, util.read_bytes(self.f.path) + b"# theirs\n")
+
+        def meanwhile(*args, **kw):
+            result = combine(*args, **kw)
+            tk.write(self.mine, "mine")
+            st.sync()
+            return result
+        with mock.patch.object(merge, "merge", meanwhile), self.assertRaisesRegex(KiwiError, "changed"):
+            controlsync._reconcile(self.tmp, "fleet.yaml", st, got, self.key, "there", keep="there")
+        self.assertEqual(util.read_text(self.mine), "mine")
+        self.assertIn(b"mine", store.decrypt_file(self.key, st.file))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, controlsync.STAMP + controlsync.UNFINISHED)))
+
+    def test_a_second_swap_leaves_the_first_one_to_finish(self):
+        path = self.f.path
+        with mock.patch.object(self.st, "_swap_in", side_effect=OSError("full")), self.assertRaises(KiwiError):
+            self.st.swap({path: (b"first", 0o600)})
+        with self.assertRaises(KiwiError):
+            self.st.swap({path: (b"second", 0o600)})
+        self.st.finish_swap()
+        self.assertEqual(util.read_bytes(path), b"first")
+
+    def test_cleanup_of_a_remote_move_takes_no_second_copy(self):
+        old = store.keyring_get(self.sid)
+        new, recovery = self.hybrid()
+        self.st.move_pq({"desktop": new}, recovery, keyring=new, keep_before=True)
+        note = dict(store.move_items(old, new), id="aa" * 16, key=store.public_of(new))
+        path = os.path.join(self.tmp, controlsync.MOVE_PENDING)
+        util.write_text(path, json.dumps(note))
+        tk.write(self.mine, "mine")
+        self.st.sync()
+        with mock.patch.object(controlsync, "_pull_api", side_effect=AssertionError("a second pull")):
+            controlsync._moved(self.tmp, "fleet.yaml", self.sid, new, [])
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(util.read_text(self.mine), "mine")
+        self.assertIsNone(store.keyring_get(self.sid + store.BEFORE))
+
+    def test_settle_before_the_request(self):
+        api = self.api()
+        held = store.keyring_get(self.sid)
+        note = dict(store.move_items(held, self.key), id="aa" * 16, key=store.public_of(self.key), preparing=True)
+        util.write_text(os.path.join(self.tmp, controlsync.MOVE_PENDING), json.dumps(note))
+        self.assertFalse(controlsync.settle_move(self.tmp, "fleet.yaml", wait=0)["moved"])
+        self.assertIsNone(controlsync.move_pending(self.tmp))
+        self.assertEqual(store.keyring_get(self.sid), held)
+        api.call.assert_not_called()
+
+    def test_recovery_keeps_an_edit_to_a_shared_key_file(self):
+        path = os.path.join(self.tmp, "identity")
+        for phase in ("swapping", "undoing"):
+            with self.subTest(phase=phase):
+                tk.write(path, "another line")
+                tk.write(path + store.KEPT, "original")
+                if phase == "swapping":
+                    tk.write(path + store.NEW, "replacement")
+                else:
+                    os.remove(path + store.NEW)
+                self.st._write_journal(dict(phase=phase, keyfile=path, original=store._item("original"),
+                                            replacement=store._item("replacement"), renamed=True))
+                with mock.patch.object(util, "warn") as warning:
+                    self.st.recover_move()
+                self.assertTrue(warning.called)
+                self.assertEqual(util.read_text(path), "another line")
+                self.assertEqual(util.read_text(path + store.KEPT), "original")
+
+    def test_a_timeout_is_not_followed_by_another_save(self):
+        with mock.patch.object(store.Store, "lock", side_effect=util.LockBusy("busy")), mock.patch.object(cli, "save_store") as save:
+            rc, _out, err = self.run_cli("secrets", "close", self.f.path)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("busy", err)
+        save.assert_not_called()
+
+    def test_password_off_keeps_another_key(self):
+        other, unwrap = store.keygen()[0], store.unwrap
+        store.keyring_put(self.sid, store.wrap(store.keyring_get(self.sid), "long password"))
+
+        def meanwhile(*args):
+            store.keyring_put(self.sid, other)
+            return unwrap(*args)
+        with mock.patch.object(store, "unwrap", meanwhile):
+            rc, _out, _err = self.cli_in("long password\n", "secrets", "password", self.f.path, "--off", "--password-stdin")
+        self.assertEqual(rc, 1)
+        self.assertEqual(store.keyring_get(self.sid), other)
+
+    def test_a_join_through_the_node_keeps_another_key(self):
+        other = store.keygen()[0]
+        store.keyring_clear(self.sid)
+        api = mock.Mock()
+
+        def call(method, path, *args):
+            if path == "/api/ca":
+                return 200, {"ca": "ca", "store": self.sid}
+            store.keyring_put(self.sid, other)
+            return 200, {"name": "new"}
+        api.call.side_effect = call
+        with mock.patch.object(controlsync, "parse_invite", return_value=("https://control", "code")), \
+                mock.patch.object(controlsync, "invite_mark", return_value=store._item("ca")[:16]), \
+                mock.patch.object(controlsync, "Api", return_value=api), self.assertRaisesRegex(KiwiError, "joined as new"):
+            controlsync.join(os.path.join(self.tmp, "other"), "invite", "new")
+        self.assertEqual(store.keyring_get(self.sid), other)
+
+    def test_the_restore_on_the_node_checks_a_second_copy_apart(self):
+        from kiwiserver import backup, setup
+        data, c = backup.create_copy(self.f), self.control()
+        older = backup.create(self.f, "the passphrase")
+        tk.write(self.mine, "mine")
+
+        def see(folder, other, *args, **kw):
+            self.assertTrue(other.is_open())
+            self.assertNotEqual(other.runtime(), self.st.runtime())
+            self.assertEqual(os.path.dirname(other.runtime()), folder)
+            self.assertFalse(os.path.exists(os.path.join(other.link, "mine")))
+        with mock.patch.object(c, "_keep_restored", side_effect=see) as check, mock.patch.object(setup, "store_keys_default", return_value="classic"):
+            c._restore_copy(data, self.key, "a password", "here", False)
+            c._restore_older(older, "the passphrase", "a password", "here")
+        self.assertEqual(check.call_count, 2)
+        self.assertEqual(util.read_text(self.mine), "mine")
+
+    def test_pull_of_settings_open_in_memory(self):
+        st, write = self.st, util.write_bytes
+        got = controlsync._blobs(self.tmp, "fleet.yaml", st)
+        target = os.path.join(st.runtime(), "fleet", "fleet.yaml")
+        os.rename(self.f.path, self.f.path + ".old")
+        tk.write(target, "open")
+        os.symlink(target, self.f.path)
+        write(self.f.path + ".age", got["fleet.yaml.age"])
+        got["fleet.yaml.age"] = store.encrypt_bytes(st.recipients, b"private settings")
+        got["federation.yaml.age"] = store.encrypt_bytes(st.recipients, b"more private settings")
+
+        def see(path, data, *args):
+            if store.SWAP in path.split(os.sep):
+                self.assertNotIn(b"private settings", data)
+            write(path, data, *args)
+        with mock.patch.object(util, "write_bytes", see):
+            controlsync._take(self.tmp, "fleet.yaml", st, got, self.key, force=True)
+        self.assertTrue(os.path.islink(self.f.path))
+        self.assertEqual(util.read_bytes(self.f.path), b"private settings")
+        self.assertEqual(store.decrypt_file(self.key, self.f.path + ".age"), b"private settings")
+        other = os.path.join(self.tmp, "federation.yaml")
+        self.assertTrue(os.path.islink(other))
+        self.assertEqual(util.read_bytes(other), b"more private settings")
+        self.assertEqual(store.decrypt_file(self.key, other + ".age"), b"more private settings")
+
+    def test_edit_before_replaying_a_pull(self):
+        st, replace = self.st, os.replace
+        got = controlsync._blobs(self.tmp, "fleet.yaml", st)
+        got["fleet.yaml.age"] = store.encrypt_bytes(st.recipients, b"new fleet")
+
+        def full(a, b):
+            if b == self.f.path:
+                raise OSError("full")
+            replace(a, b)
+        with mock.patch.object(os, "replace", full), self.assertRaises(KiwiError):
+            controlsync._take(self.tmp, "fleet.yaml", st, got, self.key, force=True)
+        self.assertTrue(st.swap_begun())
+        tk.write(self.f.path, "mine")
+        with self.assertRaisesRegex(KiwiError, "changed"):
+            store.Store(self.tmp).sync()
+        self.assertEqual(util.read_text(self.f.path), "mine")
+        self.assertTrue(st.swap_begun())
+
+    def test_ssh_lock_when_the_holder_is_gone(self):
+        host = types.SimpleNamespace(role_settings={"docker_dir": "-data"})
+        os.makedirs(os.path.join(self.tmp, "-data", "kn-control"))
+        tk.write(os.path.join(self.tmp, "control", "salt"), "salt")
+
+        def run(_target, script, data=None, **kw):
+            script = 'flock() { test "$2" != 60; }; lslocks() { echo unavailable >&2; return 1; }; ' + script
+            result = subprocess.run(["sh", "-c", script], cwd=self.tmp, input=data, capture_output=True, timeout=3)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"60 seconds", result.stderr)
+            self.assertNotIn(b"unavailable", result.stderr)
+            self.assertNotIn(b"grep:", result.stderr)
+            self.assertNotIn(b"held by \n", result.stderr)
+            raise util.LockBusy("busy")
+        with mock.patch.object(controlsync, "remote_state", return_value=("", False)), mock.patch.object(controlsync.remote, "run", run), \
+                self.assertRaises(util.LockBusy):
+            controlsync.push(self.f, host, "local")
 
     def test_identity_file_changes_during_rekey(self):
         old = store.keyring_get(self.sid)
@@ -518,7 +1028,8 @@ with controlsync.one_sync(st.dir):
         with st.alone():
             other = subprocess.Popen([sys.executable, "-c", code, st.dir], env=dict(os.environ, PYTHONPATH=LIB), stdout=subprocess.PIPE, text=True)
             self.addCleanup(other.kill)
-            self.assertEqual(other.stdout.readline().strip(), "ready")
+            self.assertTrue(select.select([other.stdout], [], [], 5)[0], "the other process did not start")
+            self.assertEqual(os.read(other.stdout.fileno(), 6), b"ready\n")
             with mock.patch.object(util, "LOCK_WAIT", 1):
                 self.assertEqual(st.recover_move(), "undone")
         self.assertEqual(other.communicate(timeout=5)[0], "done\n")

@@ -54,8 +54,9 @@ class Unsaved(NamedError):
 class LockBusy(Unsaved):
     """A lock another process holds was not free in the time its caller had for it (dir_lock)."""
 
-    def __init__(self, message="another process holds the lock"):
+    def __init__(self, message="another process holds the lock", short=False):
         super().__init__("lock-busy", message)
+        self.short = short
 
 
 class Busy(Exception):
@@ -229,7 +230,7 @@ def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the
                         left = end - time.monotonic()
                         if left <= 0:
                             if wait < LOCK_WAIT and busy != "another process holds the lock":
-                                raise LockBusy(busy) from None       # the control page's shorter wait, without a local path
+                                raise LockBusy(busy, short=True) from None       # the control page's shorter wait, without a local path
                             raise LockBusy("%s. After %g seconds %s still holds %s" % (busy, wait, _holder(fd), path)) from None
                     time.sleep(min(0.1, left))
             mine.add(key)
@@ -296,6 +297,20 @@ def whole(root, read):
         time.sleep(0.05)
 
 
+def _rename_new(tmp, path):
+    # Linux RENAME_NOREPLACE publishes the whole file even where the mount takes no hard links.
+    import ctypes
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if not rename:
+        return False
+    if rename(-100, os.fsencode(tmp), -100, os.fsencode(path), 1) == 0:     # AT_FDCWD, RENAME_NOREPLACE
+        return True
+    error = ctypes.get_errno()
+    if error not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+        raise OSError(error, os.strerror(error), path)
+    return False
+
+
 def settle(tmp, path, new=None):
     """`tmp` becomes `path`, and stays so through a power cut: its bytes are forced to the
     disk before the name changes, and the folder after. Without this a file written and
@@ -315,14 +330,31 @@ def settle(tmp, path, new=None):
         except OSError as e:
             if e.errno not in (errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS, errno.EMLINK, errno.EXDEV):
                 raise
-            # A mount without hard links. Reserve the name exclusively, never rename over a file that arrived meanwhile.
-            out = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(out, "wb") as f:
-                new.created(path)
-                f.write(read_bytes(tmp))
-                f.flush()
-                os.fsync(f.fileno())
-        os.remove(tmp)
+            if not _rename_new(tmp, path):
+                # Neither operation available: keep the complete file under a known name until the exclusive
+                # copy has reached disk. After a power cut the original secrets folder is still there too.
+                folder = path + ".starting"
+                os.mkdir(folder, 0o700)
+                copy = os.path.join(folder, "copy")
+                try:
+                    settle(tmp, copy)
+                    _sync_parent(folder)        # the name of the recovery folder must reach disk before the empty file
+                    out = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    new.created(path)
+                    with os.fdopen(out, "wb") as f:
+                        f.write(read_bytes(copy))
+                        f.flush()
+                        os.fsync(f.fileno())
+                finally:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(copy)
+                    os.rmdir(folder)
+        else:
+            os.remove(tmp)
+    _sync_parent(path)
+
+
+def _sync_parent(path):
     try:
         d = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
     except OSError:

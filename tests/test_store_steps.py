@@ -91,6 +91,9 @@ class Steps(tk.StoreBase):
 
     def test_open_and_close(self):
         def again(st, _first):
+            if os.path.isdir(st.link):
+                self.assertEqual(util.read_text(os.path.join(st.runtime(), "fleet-dir")), st.dir)
+                self.assertEqual(util.read_text(os.path.join(st.link, "deep/key")), "private")
             st.unlock(self.old)
             self.assertEqual(util.read_text(os.path.join(st.link, "deep/key")), "private")
             st.lock()
@@ -103,6 +106,11 @@ class Steps(tk.StoreBase):
             tk.write(os.path.join(st.link, "mine"), "mine")
 
         def again(st, first):
+            self.assertEqual(util.read_text(os.path.join(st.link, "mine")), "mine")
+            if not first.made:
+                self.assertFalse(os.path.lexists(st.file) or os.path.lexists(st.recipients))
+                self.assertFalse(os.path.islink(st.link))
+                self.assertFalse(os.path.lexists(os.path.join(st.link, store.COPY_KEY)))
             key, _ = first.made or st.init()
             self.assertTrue(store.decrypt_file(key, st.file))
             st.lock()
@@ -128,6 +136,7 @@ class Steps(tk.StoreBase):
             tk.write(os.path.join(st.link, "mine"), "mine")
 
         def again(st, _first):
+            self.assertEqual(util.read_text(os.path.join(st.link, "mine")), "mine")
             self.assertTrue(store.decrypt_file(self.old, st.file))
             st.lock()
             st.unlock(self.old)
@@ -139,6 +148,10 @@ class Steps(tk.StoreBase):
             st.new_ways([("recovery", self.public)], store.copy_key_from(self.new), self.new, inside={"new": b"also changed"})
 
         def again(st, _first):
+            if not st.swap_begun():
+                after = dict(st.ways())["recovery"] == self.public
+                contents = store.decrypt_file(self.new if after else self.old, st.file)
+                self.assertEqual(b"also changed" in contents, after)
             st.recover_move()
             after = dict(st.ways())["recovery"] == self.public
             st.unlock(self.new if after else self.old)
@@ -174,6 +187,9 @@ class Steps(tk.StoreBase):
             st.move_pq({}, recovery=self.new)
 
         def again(st, _first):
+            if not os.path.isfile(os.path.join(st.dir, store.JOURNAL)):
+                after = dict(st.ways())["recovery"] == self.public
+                self.assertIn(b"private", store.decrypt_file(self.new if after else self.old, st.file))
             st.recover_move()
             after = dict(st.ways())["recovery"] == self.public
             st.unlock(self.new if after else self.old)

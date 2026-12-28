@@ -5429,17 +5429,23 @@ def secrets_store(args):
             store.Store.password_given = sys.stdin.readline().rstrip("\n")
         if controlsync.move_pending(st.dir) and not args.identity:
             # a move asked of the control node whose answer did not come: with this computer's password
-            # known now, the node is asked; still not known, the store as it is opens with the key of before
+            # known now, the node is asked. The note can outlive the installation of the new store.
             try:
                 controlsync.settle_move(st.dir, os.path.basename(args.fleet), wait=0)
             except KiwiError as e:
                 util.warn(str(e))
         if not st.is_open() and controlsync.move_pending(st.dir) and not args.identity:
-            before = store.keyring_get(st.store_id() + store.BEFORE)
-            key = store.unwrap(before, st.password()) if store.is_wrapped(before) else before
-            st.unlock(key)
-            if store.is_wrapped(before):
-                store.remember_key(st.store_id(), key)      # the key of before: the store here is still the classic one
+            sid = st.store_id()
+            keys = [store.keyring_get(sid), store.keyring_get(sid + store.BEFORE)]
+            for value in sorted(filter(None, keys), key=lambda k: store.held_pq(k) != st.pq()):
+                key = store.keyring_key(sid, value)
+                try:
+                    st.unlock(key)
+                except store.WrongKey:
+                    continue
+                if store.is_wrapped(value):
+                    store.remember_key(sid, key)
+                break
         if not st.is_open():
             key = st.identity(args.identity)
             st.unlock(key)
@@ -10453,7 +10459,7 @@ def cmd_backups(args):
         wait_for_backup(h.name, tgt)
         rc = remote.run_stream(tgt, "kiwi-stack backup" + (" --new" if args.new else ""))
     elif args.restore:
-        parts, since = list(args.modules), set()
+        parts = list(args.modules)
         went = {part: rec for machine, part, rec in partstandby.takes(fleet_state(fleet)) if machine == h.name}
         for part, rec in went.items():
             if part in parts:
@@ -10497,8 +10503,7 @@ def cmd_backups(args):
             parts = sorted((kept | set(moved)) & mine)
             if not parts:
                 raise KiwiError("%s: the backup servers keep nothing of the apps it runs now" % h.name)
-        at = " --at %s" % shlex.quote(args.at) if args.at else ""
-        if args.before and set(parts) - set(moved):     # only the apps backed up here since need the time: the others' newest is what it was
+        if args.before and set(parts) - set(moved):
             t = timeline._ts(args.before)
             listed = found
             snaps = [(sn["module"], timeline._ts(sn["time"]) <= t) for sv in listed for sn in sv["snapshots"]]
@@ -10509,10 +10514,6 @@ def cmd_backups(args):
                 parts = [m for m in parts if m not in first]
             if not parts:
                 raise KiwiError("%s: no backup from %s or before" % (h.name, timeline.said_at(args.before)))
-            # one not seen at all, or any while a backup server did not answer: the time holds for it too (what that server keeps
-            # may be newer); kiwi-stack asks every server again and takes nothing from after it
-            seen = {m for m, _then in snaps}
-            since |= {m for m in parts if m not in seen or not all(sv["ok"] for sv in listed)}
         # Restore all: the machine leaves an app whose data came there another way and is newer (not_over: the control node's
         # network data), as its own restore after a rebuild does. Only the machine can tell
         failed = []
@@ -10528,11 +10529,12 @@ def cmd_backups(args):
                 util.warn("%s: %s" % (", ".join(some), e))
                 failed.extend(some)
         rc = 0
-        for when, some in ((at, [m for m in parts if m not in moved and m not in since]),
-                           (" --at %s" % shlex.quote(args.before or ""), [m for m in parts if m not in moved and m in since])):
-            if some:
-                rc = remote.run_stream(tgt, "%skiwi-stack restore%s %s" % ("KIWI_RESTORE_ALL=1 " if every else "", when,
-                                                                          " ".join(shlex.quote(m) for m in some))) or rc
+        # A newer backup can arrive even after every server answered.
+        some = [m for m in parts if m not in moved]
+        if some:
+            when = " --at %s" % shlex.quote(args.before or args.at) if args.before or args.at else ""
+            rc = remote.run_stream(tgt, "%skiwi-stack restore%s %s" % ("KIWI_RESTORE_ALL=1 " if every else "", when,
+                                                                      " ".join(shlex.quote(m) for m in some))) or rc
         if listing_error:
             if mine - set(moved):
                 raise KiwiError("%s: could not list its backups (%s). Check the other apps" % (h.name, listing_error))

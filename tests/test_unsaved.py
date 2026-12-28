@@ -181,6 +181,60 @@ class Restarted(WebBase):
         self.assertEqual(self.c.job(jid)["state"], "failed")
         self.assertIn("log in", self.c.log(jid)[0])
 
+    def test_a_job_that_times_out_on_a_process_lock(self):
+        self.restart()
+        self.pushed_over_ssh()
+        why = "After 60 seconds another process still holds the lock"
+        with mock.patch.object(self.c, "_reload", side_effect=util.LockBusy(why)):
+            jid = self.c.start("apply", ["a"], user="admin", wait=True)
+        job = self.c.job(jid)
+        self.assertEqual(job["state"], "failed")
+        self.assertIn(why, job["error"])
+        self.assertTrue(job["ended"] and job["rc"])
+        self.assertFalse(self.c._queue or self.c._going)
+
+    def test_the_job_stops_before_its_turn(self):
+        c = self.c
+        meta = dict(id="test", action="apply", hosts=["a"], state="waiting", ended=None, user="admin")
+        c._enqueue(meta)
+        with mock.patch.object(c, "_pushed", side_effect=util.LockBusy("another process holds the lock")):
+            c._run(meta, [])
+        self.assertEqual(c.job("test")["state"], "failed")
+        self.assertIn("another process", c.job("test")["error"])
+        self.assertTrue(meta["ended"] and meta["rc"])
+        self.assertFalse(c._queue or c._going)
+
+    def test_a_job_that_times_out_saving(self):
+        why = "After 60 seconds another process still holds the lock"
+        with mock.patch.object(self.c, "_save", side_effect=util.LockBusy(why)):
+            job = self.c.job(self.c.start("apply", ["a"], user="admin", wait=True))
+        self.assertEqual((job["state"], job["error"]), ("failed", why))
+        self.assertTrue(job["ended"] and job["rc"])
+        self.assertFalse(self.c._queue or self.c._going)
+
+    def test_the_node_holds_both_locks_before_rekeying(self):
+        import fcntl
+        c = self.c
+
+        def check():
+            for path in (os.path.join(c.dir, ".kiwi-lock"), os.path.join(c.fleet_dir, ".push.lock")):
+                with open(path, "a") as f, self.assertRaises(BlockingIOError):
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raise util.KiwiError("checked")
+        with mock.patch.object(c, "_password_key", return_value=self.secret), mock.patch.object(c, "_control_key", return_value=storemod.public_of(self.secret)), \
+                mock.patch.object(storemod, "password_identity", return_value=self.secret), mock.patch.object(c, "save_fleet", check), \
+                self.assertRaisesRegex(util.KiwiError, "checked"):
+            c._keys_move(self.PW, "admin", "here", None, self.secret, None, {})
+
+    def test_no_answer_about_a_rekey_until_the_list_can_be_read(self):
+        c, request = self.c, "aa" * 16
+        public = storemod.public_of(self.secret)
+        with mock.patch.object(util, "dir_lock", side_effect=util.LockBusy("wait")), self.assertRaises(util.LockBusy):
+            c.keys_move_state(request, public)
+        self.assertNotIn(request, c._given_up())
+        with mock.patch.object(storemod, "is_pq", return_value=True):
+            self.assertEqual(c.keys_move_state(request, public)["state"], "done")
+
     def test_the_page_beside_a_push_over_ssh_that_stalled(self):
         """The push holds .push.lock and does not go on: each request is answered, with what is so."""
         import fcntl
@@ -335,6 +389,64 @@ class Restarted(WebBase):
         self.assertTrue(self.c.login(self.PW))
         self.assertTrue(self.has("mine"))
         self.assertFalse(self.c._pushed())
+
+    def test_the_previous_opening_had_only_the_file_sum(self):
+        st = self.c.store
+        listed = os.path.join(st.runtime(), storemod.RECIPIENTS)
+        os.remove(listed)
+        self.assertEqual(st.written(), util.sha256_file(st.file))
+        self.restart()
+        self.assertEqual(util.read_bytes(listed), util.read_bytes(st.recipients))
+        self.pushed_over_ssh()
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        self.assertEqual(self.c.reload_if_pushed(), "reloaded")
+        saved, = [f for f in os.listdir(self.c.dir) if f.startswith("secrets.age.unsaved-")]
+        self.assertIn(b"mine", storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)))
+
+    def test_a_push_already_here_at_the_update(self):
+        st, identity = self.c.store, self.c._identity
+        os.remove(os.path.join(st.runtime(), storemod.RECIPIENTS))
+        self.pushed_over_ssh()
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        new, public = storemod.keygen()
+        util.write_text(st.recipients, st._ways_text(st.ways() + [("new", public)], st.store_id()))
+        self.restart()
+        saved, = [f for f in os.listdir(self.c.dir) if f.startswith("secrets.age.unsaved-")]
+        path = os.path.join(self.c.dir, saved)
+        self.assertIn(b"mine", storemod.decrypt_file(identity, path))
+        with self.assertRaises(util.KiwiError):
+            storemod.decrypt_file(new, path)
+        self.assertTrue(self.has("pushed.conf"))
+
+    def test_close_after_a_push_keeps_the_open_settings(self):
+        from kiwiserver import auditwords
+        self.pushed_over_ssh()
+        util.write_text(self.c.fleet_path, "changed")
+        util.write_text(os.path.join(self.c.store.link, "mine"), "mine")
+        self.c.lock_store()
+        self.assertTrue(self.c.locked())
+        for name, data in (("fleet.yaml", b"changed"), ("secrets", b"mine")):
+            saved, = [f for f in os.listdir(self.c.dir) if f.startswith(name + ".age.unsaved-")]
+            self.assertIn(data, storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)))
+            sentence, = [line for line in self.said() if saved in line]
+            row = auditwords.said({"what": sentence})
+            self.assertNotIn(saved, row["title"] + row["line"])
+            self.assertIn(saved, row["info"])
+
+    def test_reload_holds_the_open_store_until_the_new_one_opens(self):
+        self.pushed_over_ssh()
+        util.write_text(self.c.fleet_path, "changed")
+        st = self.c.store
+
+        def fail(*args, **kw):
+            import fcntl
+            with open(os.path.join(st.runtime(), ".kiwi-lock"), "a") as fh, self.assertRaises(BlockingIOError):
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raise util.KiwiError("cannot read")
+        with mock.patch.object(self.c, "_open", fail), self.assertRaisesRegex(util.KiwiError, "cannot read"):
+            self.c.reload_if_pushed()
+        self.assertEqual(util.read_text(self.c.fleet_path), "changed")
+        self.assertTrue(st.is_open())
 
     def test_push_of_another_list_and_a_new_file(self):
         st = self.c.store

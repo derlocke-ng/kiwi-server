@@ -278,7 +278,7 @@ esac
         self.addCleanup(keys.stop)
 
     def test_a_fetch_that_breaks_off_leaves_no_half_image(self):
-        """Each half one is as large as an image, and nothing ever removed them (the disk of the control node was full of them)."""
+        """Each half one is as large as an image, and nothing removed them (a review, 28 Dec 2026)."""
         dest = self.d + "/opi.img.xz"
         old, young = dest + ".aa.part", dest + ".bb.part"
         util.write_text(old, "of a computer that stopped")

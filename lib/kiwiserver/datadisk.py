@@ -317,7 +317,7 @@ def why_plain(cfg, system_plain):
 MEDIA_SH = r"""kiwi_whole() (     # DEVICE...: the whole disks it is on, a line each
     for kw in "$@"; do
         kw=$(readlink -f "$kw"); kw=${kw##*/}; kw_at=${KIWI_SYS:-/sys}/class/block/$kw
-        if [ -e "$kw_at/partition" ]; then kw=$(readlink -f "$kw_at"); kw=${kw%/*}; kw=${kw##*/}; fi
+        if [ -e "$kw_at/partition" ]; then kw=$(readlink -f "$kw_at"); kw=${kw%/*}; kw=${kw##*/}; kw_at=${kw_at%/*}/$kw; fi     # (md0p1: the disks under md0)
         if [ -n "$(ls "$kw_at/slaves" 2>/dev/null)" ]; then kiwi_whole "$kw_at/slaves"/*; else echo "${KIWI_DEV:-/dev}/$kw"; fi
     done
 )

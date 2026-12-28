@@ -8079,6 +8079,23 @@ class TestOnion(Base):
             c.save_overdue()
         return len(self.started)
 
+    def test_the_six_hourly_looks_outlive_a_clock_put_back_and_one_another(self):
+        c, looks = controlmod.Control.__new__(controlmod.Control), []
+        c._riseup_at, c.start = 0, lambda action, hosts, user: looks.append((action, hosts[0], user))
+        c.riseup_due, c.certificates_due = lambda: 1 // 0, lambda: ["quince"]       # the first look fails: the others have theirs
+        c.save_overdue = lambda: looks.append("backups")
+        every = [("apply", "quince", "certificate"), "backups"]
+        with mock.patch.object(controlmod.util, "warn") as warn:
+            c.six_hourly(900000)
+            self.assertEqual(looks, every)
+            self.assertIn("Riseup certificates", warn.call_args[0][0])
+            c.six_hourly(900000 + 6 * 3600 - 1)
+            self.assertEqual(looks, every)                  # not before six hours
+            c.six_hourly(900000 - 90 * 86400)               # this node's clock had been three months ahead
+            self.assertEqual(looks, every * 2)
+            c.six_hourly(900000 - 90 * 86400 + 6 * 3600)
+            self.assertEqual(looks, every * 3)
+
     def test_the_tries_of_an_overdue_backup_outlive_the_job_history_and_a_restart(self):
         c = self.overdue(after=600, tries=2)
         self.assertEqual(self.saves(c), 1)

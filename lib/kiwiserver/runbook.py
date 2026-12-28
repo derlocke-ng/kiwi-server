@@ -140,7 +140,7 @@ def acting(host, roles):
     for case, line in found.items():
         if line:
             if line.get("tries") == 0 and "tries" in USES.get((case, line["do"]), ()):      # not one try: left to a person at once
-                line = dict(line, do="tell")
+                line = dict(line, do="tell") if machineagent.control_host(host.fleet) else dict(line, do="none", why=NO_CONTROL)
             found[case] = {k: v for k, v in line.items() if k in ("case", "for", "do", "why") + USES.get((case, line["do"]), ())}
     return found
 

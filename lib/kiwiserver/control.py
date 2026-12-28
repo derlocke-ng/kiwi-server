@@ -13130,16 +13130,7 @@ class Control:
                         self.refresh_status(only=sorted(some))
                     if coming and any(e.get("kind") == "unlocked" for e in self.recover()):     # its disk waited: opened now
                         last_status = now - self.status_minutes * 60 + 180      # look again when it had time to start
-                if now - self._riseup_at >= 6 * 3600:      # a Riseup certificate running out: renewed by an apply
-                    self._riseup_at = now
-                    for name in self.riseup_due():
-                        self.start("apply", [name], user="riseup")
-                    # a certificate of the network's own CA too: an apply issues a new one when 30 days are left
-                    # (an apply can be undone, so it runs by itself; before, only a person's apply renewed it)
-                    for name in self.certificates_due():
-                        self.start("apply", [name], user="certificate")
-                    # a backup overdue on a machine whose runbook says so: one now (docs/design/runbook.md)
-                    self.save_overdue()
+                self.six_hourly(now)
                 # the masters' watch when the network is free; a long job (a prune, a restore) skips a round and
                 # never holds the looks, the runbook and the notifications (the review of 13 Dec 2026)
                 if self.watch_seconds and self.has_ram_masters() and self.lock.acquire(blocking=False):
@@ -13152,6 +13143,27 @@ class Control:
             except Exception as e:              # a look that fails must not end the timers
                 util.warn("control: %s" % e)
             stop.wait(self.watch_seconds or 60)
+
+    def six_hourly(self, now):
+        """What the control node starts by itself, looked at every six hours; also when this node's clock was ahead at the last
+        look and was put back since. Each look on its own: one that fails must not keep the next from its turn."""
+        if 0 <= now - self._riseup_at < 6 * 3600:
+            return
+        self._riseup_at = now
+
+        def applies(due, user):
+            for name in due():
+                self.start("apply", [name], user=user)
+        for what, look in (("Riseup certificates", lambda: applies(self.riseup_due, "riseup")),     # running out: renewed by an apply
+                           # a certificate of the network's own CA too: an apply issues a new one when 30 days are left
+                           # (an apply can be undone, so it runs by itself; before, only a person's apply renewed it)
+                           ("the network's certificates", lambda: applies(self.certificates_due, "certificate")),
+                           # a backup overdue on a machine whose runbook says so: one now (docs/design/runbook.md)
+                           ("overdue backups", self.save_overdue)):
+            try:
+                look()
+            except Exception as e:
+                util.warn("control: the look at %s failed: %s" % (what, e))
 
     def _backup_hosts(self):
         """Does the fleet file say where its own copy goes (backup.hosts)?"""

@@ -442,6 +442,8 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
             do = {"part-down": "restart", "update-failed": "roll-back", "backup-overdue": "backup-now"}[case]
             self.assertEqual(self.said(self.net([{"case": case, "do": do, "tries": 0, "after": 60}]), "medlar", case), "You are told")
             self.assertEqual(self.said(self.net([{"case": case, "do": "tell", "after": 60}]), "medlar", case), "You are told")
+            self.assertEqual(self.said(self.net([{"case": case, "do": do, "tries": 0}], control=False), "medlar", case),
+                             "Nobody is told: no control node")
 
     def test_an_overdue_backup_says_its_hours_and_a_zero(self):
         self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "tries": 2}]), "medlar", "backup-overdue"),

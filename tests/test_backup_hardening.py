@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import subprocess
 import tarfile
@@ -306,14 +307,14 @@ class TestPruneFindsItsClients(Base):
                 self.assertRaisesRegex(KiwiError, "timer did not start: no user bus"):
             backup.prune_timer(os.path.join(self.tmp, "fleet.yaml"), "week", systemctl=systemctl)
 
-    def prune(self, backup_settings, fewer=None):
+    def prune(self, backup_settings, asked=None):
         """`prune` of a backup server whose fleet file lists no client: whose repositories it looked at."""
         looked = []
 
         def prune_repository(tgt, runtime, repo, *a, **k):
             looked.append(repo.rsplit("/", 1)[-1])
-            if fewer is not None:
-                fewer.append(k["fewer"])
+            if asked is not None:
+                asked.append((k["offsite"], k["lock"]))
             return {"kept": 1, "removed": 0, "freed": ""}
         n = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
@@ -327,55 +328,55 @@ class TestPruneFindsItsClients(Base):
         return looked
 
     def test_a_prune_without_an_offsite_address(self):
-        fewer = []
-        self.prune({"servers": ["https://backup.store.kiwi"]}, fewer)
-        script, = fewer
-        self.assertEqual(subprocess.run(["sh", "-c", script]).returncode, 0)
-        word = os.path.join(self.tmp, "kiwi", "backup-offsite.sh")
-        write(word, '#!/bin/sh\necho "$@"\nexit 1\n')
-        os.chmod(word, 0o755)
-        r = subprocess.run(["sh", "-c", script], capture_output=True)
-        self.assertEqual(r.stdout, b"fewer quince.kiwi\n")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn(b"offsite copy", r.stderr)
+        """The address was taken out, the script of the last apply is still there: it is told, and nobody's lock is waited for."""
+        asked = []
+        self.prune({"servers": ["https://backup.store.kiwi"]}, asked)
+        self.assertEqual(asked, [(os.path.join(self.tmp, "kiwi", "backup-offsite.sh"), "")])
 
-    def test_the_offsite_copy_hears_of_every_step_that_took_something_away(self):
-        """Without that word the copy takes what is missing for lost and fails, every night (kiwi-modules 0.243.0)."""
-        said, repo = os.path.join(self.tmp, "said"), os.path.join(self.tmp, "repo")
+    def test_the_offsite_copy_notes_what_every_step_took(self):
+        """Without those notes the copy takes what is missing for lost and fails, every night (kiwi-modules 0.243.0)."""
+        said, repo, offsite = (os.path.join(self.tmp, n) for n in ("said", "quince.kiwi", "backup-offsite.sh"))
         os.makedirs(repo)
-        gone = '[{"tags":["app"],"host":"q","keep":[{"id":"a"}],"remove":[{"id":"b"}]}]'
-        kept = '[{"tags":["app"],"host":"q","keep":[{"id":"a"}],"remove":null}]'
         restic = os.path.join(self.tmp, "restic")
         write(restic, """#!/bin/sh
 cat > /dev/null
 echo "$1" >> %s
 [ "$1" != "$FAILS" ] || exit 3
-case $1 in forget) printf '%%s\\n' "$ANSWER" ;; prune) echo 'total prune: 3 blobs / 2 KiB' ;; esac
+case $1 in forget) echo '[{"tags":["app"],"host":"q","keep":[{"id":"a"}],"remove":[{"id":"b"}]}]' ;; prune) echo 'total prune: 3 blobs / 2 KiB' ;; esac
 """ % said)
         os.chmod(restic, 0o755)
 
         def run(tgt, script, data=None, runner=None):
-            r = subprocess.run(["sh", "-c", script], input=data, capture_output=True, env=dict(os.environ, ANSWER=answer, FAILS=fails))
+            r = subprocess.run(["sh", "-c", script], input=data, capture_output=True, env=dict(os.environ, FAILS=fails))
             if r.returncode:
                 raise KiwiError("exit %d" % r.returncode)
             return r.stdout
-        for answer, fails, dry, steps in (
-                (gone, "", False, ["unlock", "forget", "word", "prune", "word"]),
-                (kept, "", False, ["unlock", "forget", "prune", "word"]),       # (packs of a prune that broke off before)
-                (gone, "forget", False, ["unlock", "forget"]),
-                (gone, "prune", False, ["unlock", "forget", "word", "prune"]),  # (a pack is missing: that is no prune's word)
-                (gone, "", True, ["forget"])):
-            with self.subTest(fails=fails, dry=dry), mock.patch.object(remote, "run", run), \
+        new, old = "# forgot NAME\necho $* >> %s; echo said; [ $1 != \"$FAILS\" ]\n" % said, "echo copies >> %s\n" % said
+        whole = ["unlock", "pruning quince.kiwi", "forget", "forgot quince.kiwi", "prune", "pruned quince.kiwi"]
+        for script, fails, dry, steps in (
+                (new, "", False, whole),
+                (new, "forget", False, whole[:4]),          # (what it took before it failed went on purpose too)
+                (new, "prune", False, whole[:5]),           # (a pack is missing: nothing proves that the others went on purpose)
+                (new, "pruning", False, whole),             # (a full disk is cleaned up all the same, and it is said)
+                (new, "pruned", False, whole),
+                (new, "", True, ["forget"]),
+                (old, "", False, ["unlock", "forget", "prune"]),
+                (None, "", False, ["unlock", "forget", "prune"])):
+            with self.subTest(fails=fails, dry=dry, script=script), mock.patch.object(remote, "run", run), \
                     mock.patch.object(backup, "_restic", return_value=restic):
                 open(said, "w").close()
-                word = "echo word >> %s && echo told" % said
+                if script:
+                    write(offsite, script)
+                elif os.path.exists(offsite):
+                    os.remove(offsite)
                 if fails:
-                    self.assertRaises(KiwiError, backup.prune_repository, "t", "podman", repo, "i", "pw", dry_run=dry, fewer=word)
+                    with self.assertRaises(KiwiError) as e:
+                        backup.prune_repository("t", "podman", repo, "i", "pw", dry_run=dry, offsite=offsite)
+                    self.assertEqual("backup-offsite.sh fewer quince.kiwi" in str(e.exception), fails.startswith("prun") and fails != "prune")
                 else:
-                    r = backup.prune_repository("t", "podman", repo, "i", "pw", dry_run=dry, fewer=word)
-                    self.assertEqual((r["kept"], r["removed"]), (1, int(answer is gone)))
-                    self.assertEqual(r["freed"], "" if dry else "3 blobs / 2 KiB")
-                self.assertEqual(util.read_text(said).split(), steps)
+                    r = backup.prune_repository("t", "podman", repo, "i", "pw", dry_run=dry, offsite=offsite)
+                    self.assertEqual((r["kept"], r["removed"], r["freed"]), (1, 1, "" if dry else "3 blobs / 2 KiB"))
+                self.assertEqual(util.read_text(said).splitlines(), steps)
 
     def test_a_machine_that_names_the_server_is_pruned(self):
         """The setup names the server at the machine only: the render found it, the prune did not, and said it was done."""
@@ -391,7 +392,7 @@ case $1 in forget) printf '%%s\\n' "$ANSWER" ;; prune) echo 'total prune: 3 blob
         ran = []
 
         def run(tgt, script, data=None, runner=None, **kw):
-            ran.append(script.split("\n")[-1].split(" --retry-lock 5m ")[-1])
+            ran.append(re.findall(r" --retry-lock 5m ([^;|\n]*[^;|\n ])", script)[-1])
             return b"[]" if " forget " in script else b"total prune: 1 MiB\n"
         with mock.patch.object(remote, "run", run):
             r = backup.prune_repository("core@x", "podman", "/srv/store/quince.kiwi", "restic", "pw")

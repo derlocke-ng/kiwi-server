@@ -14960,13 +14960,8 @@ def cmd_prune(args):
                 util.warn("%s: %s is not a machine of this network with the backup app, so its repository password is not here" % (h.name, name))
                 continue
             moved = [dict(x, later=later_of(h, x["part"], x["since"])) for x in partmove.left_behind(state, client.name)]
-            # Only the forget can say that the loss was on purpose. A later prune may be looking at a different repository.
-            fewer = ("KIWI_PRUNED=1 %s fewer %s </dev/null || { echo 'The backups were removed, but the offsite copy could not be told. "
-                     "Check both copies before allowing any backups to be removed there.' >&2; exit 1; }" % (shlex.quote(offsite), shlex.quote(name)))
-            if not cfg.get("offsite_url"):
-                fewer = "[ ! -x %s ] || " % shlex.quote(offsite) + fewer
             try:
-                r = backupmod.prune_repository(tgt, *repo_of(h, client), keep, args.dry_run, moved=moved, fewer=fewer,
+                r = backupmod.prune_repository(tgt, *repo_of(h, client), keep, args.dry_run, moved=moved, offsite=offsite,
                                                lock=lock if cfg.get("offsite_url") else "")
             except KiwiError as e:
                 if util.named(e, "offsite-busy"):           # (no failure: its record stays as it was, the next try prunes)

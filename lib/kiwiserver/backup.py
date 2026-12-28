@@ -1203,15 +1203,15 @@ def snapshots_in(tgt, runtime, repo, image, password, host, part, runner=subproc
 BUSY = "kiwi-offsite-busy"
 
 
-def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), fewer="", lock="", runner=subprocess.run):
+def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), offsite="", lock="", runner=subprocess.run):
     """Forget what the rules no longer keep in one machine's repository and free the space.
 
     A machine can only add to its repository, so this happens on the backup node, on the
     files themselves, from the operator's machine: the node does not hold the password. It
     comes in on stdin and lives in the container for as long as this takes.
-    `moved`: the apps that left this machine (outlived); `fewer`: the shell line that tells the offsite copy that this
-    repository shrinks on purpose, after every step that took something away: what is missing without it counts as lost there
-    and fails its copy (kiwi-modules 0.243.0). `lock`: the backup server's offsite.lock, which its offsite copy holds while it runs:
+    `moved`: the apps that left this machine (outlived); `offsite`: the backup server's backup-offsite.sh, which looks at the
+    repository before the first step here and after each and notes which files went: what is missing beside those counts as lost, and
+    fails the offsite copy (kiwi-modules 0.243.0). `lock`: the backup server's offsite.lock, which its offsite copy holds while it runs:
     what deletes waits for it ten minutes, then leaves its turn out (NamedError offsite-busy, no failure: the next try
     prunes). A prune during the copy kept that repository's new backups off the offsite host for a night, and the night's
     run failed (backlog 472)."""
@@ -1228,32 +1228,39 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
                 raise util.NamedError("offsite-busy", "the offsite copy of this store runs: pruned at the next try") from None
             raise
     rules = " ".join("--keep-%s %d" % (k, n) for k, n in keep.items())
-    # (the offsite copy hears of it once a step went through, and in the same turn of the lock: said before, a forget that failed
-    # left a word that a later loss of that repository was on purpose. Its own lines go to stderr: restic's answer is JSON)
-    told = "{\n%s\n} >&2" % fewer if fewer and not dry_run else ""
-    forget = "%s forget --json --group-by host,tags %s%s" % (restic, rules, " --dry-run" if dry_run else "")
-    if told:
-        forget = "out=$(%s) || exit\nprintf '%%s\\n' \"$out\"\ncase $out in *'\"remove\":[{'*) %s ;; esac" % (forget, told)
-    script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s" % (shlex.quote(repo), forget)
+    # The offsite copy's own notes, in the same turn of the lock as the step they are about. A full disk is what a clean-up is
+    # for: a note that cannot be written stops none, it is said at the end. Its lines go to stderr: restic's answer is JSON
+    name, unsaid = os.path.basename(repo.rstrip("/")), "kiwi: not noted"
+
+    def note(word):
+        # (a script from before these words would take one for "bring the copy up to date", and wait here for the lock)
+        return "! grep -qs 'forgot NAME' %s || bash %s %s %s </dev/null >&2 || echo '%s'\n" % (
+            shlex.quote(offsite), shlex.quote(offsite), word, shlex.quote(name), unsaid) if offsite and not dry_run else ""
+    script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s%s forget --json --group-by host,tags %s%s; rc=$?\n%sexit $rc" % (
+        shlex.quote(repo), note("pruning"), restic, rules, " --dry-run" if dry_run else "", note("forgot"))
     data = (password + "\n").encode()
     if not dry_run:
         # A restic killed half way, a power cut say, leaves its lock and this would wait on it
         # for nothing. Only those go: a lock in use is refreshed and is never old enough.
         remote.run(tgt, "[ -d %s ] || exit 0\n%s unlock" % (shlex.quote(repo), restic), data, runner=runner)
-    groups = _answer(run(script).decode(errors="replace").splitlines(), tgt, repo)
+    said = run(script).decode(errors="replace").splitlines()
+    groups = _answer([ln for ln in said if ln != unsaid], tgt, repo)
     old = outlived(groups, moved, keep) if moved else []
     if old and not dry_run:
         if not all(re.fullmatch(r"[0-9a-f]{64}", i) for i in old):
             raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
-        run("%s forget %s%s" % (restic, " ".join(old), " && " + told if told else ""))
+        said += run("%s forget %s; rc=$?\n%sexit $rc" % (restic, " ".join(old), note("forgot"))).decode(errors="replace").splitlines()
     result = {"kept": sum(len(g.get("keep") or []) for g in groups) - len(old),
               "removed": sum(len(g.get("remove") or []) for g in groups) + len(old), "freed": ""}
     if moved:
         result["moved"] = len(old)
     if not dry_run:         # (also when nothing was forgotten now: a prune that failed or waited after a forget had nothing left to call it)
-        # (it goes through only when every pack that is needed is there: what is missing after it went on purpose)
-        out = run("[ -d %s ] || exit 0\n%s prune%s" % (shlex.quote(repo), restic, " && " + told if told else "")).decode(errors="replace")
-        result["freed"] = " ".join(ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.startswith("total prune:"))
+        # (`pruned` only after one that went through: it needs every pack, so what is gone by then went on purpose)
+        out = run("[ -d %s ] || exit 0\n%s prune || exit\n%s" % (shlex.quote(repo), restic, note("pruned"))).decode(errors="replace").splitlines()
+        result["freed"] = " ".join(ln.split(":", 1)[1].strip() for ln in out if ln.startswith("total prune:"))
+        if unsaid in said + out:
+            raise KiwiError("%s was cleaned up, but which files went could not be noted for its offsite copy, which will take them for "
+                            "lost. On the backup server: backup-offsite.sh fewer %s" % (name, name))
     return result
 
 

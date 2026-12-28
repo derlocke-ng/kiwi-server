@@ -17,7 +17,7 @@ from kiwiserver import backup, cli, remote, store, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
-class TestPruneTellsTheOffsiteCopyAfterItsForget(tk.Base):
+class TestPruneTellsTheOffsiteCopy(tk.Base):
     def test_a_dry_run_counts_moved_snapshots_but_never_forgets_them(self):
         answer = b'[{"keep": [{"id": "old"}]}]'
         with mock.patch.object(remote, "run", return_value=answer) as run, \
@@ -46,7 +46,7 @@ class TestPruneTellsTheOffsiteCopyAfterItsForget(tk.Base):
         tk.write(f.path, yaml.safe_dump(settings))
         os.mkdir(os.path.join(self.tmp, "kn-backup-server"))
         word = os.path.join(self.tmp, "kiwi", "backup-offsite.sh")
-        tk.write(word, '#!/bin/sh\necho "$@" > "%s/asked"\nexit 1\n' % self.tmp)
+        tk.write(word, '#!/bin/sh\n# forgot NAME\necho "$@" >> "%s/asked"\nexit 1\n' % self.tmp)
         os.chmod(word, 0o755)
 
         def run(tgt, script, *args, **kw):
@@ -60,37 +60,10 @@ class TestPruneTellsTheOffsiteCopyAfterItsForget(tk.Base):
                 mock.patch.object(partmove, "left_behind", return_value=[{"part": "vault", "since": []}]), \
                 mock.patch.object(backup, "outlived", return_value=["a" * 64]):
             rc, out, err = tk.TestManage.run_cli(self, "prune", f.path)
-        self.assertEqual(util.read_text(os.path.join(self.tmp, "asked")), "fewer papaya.kiwi\n")
+        self.assertEqual(util.read_text(os.path.join(self.tmp, "asked")), "forgot papaya.kiwi\n")
         self.assertEqual(rc, 1, out + err)
         self.assertEqual(backup.last_prune(backup.read_prune(f), "store")[1], ["papaya.kiwi"])
         self.assertIn("offsite copy", err)
-
-    def prune(self, restic, told, fewer=None):
-        def run(tgt, script, *args, **kw):
-            if "forget --json" in script:
-                return b"[]"
-            r = subprocess.run(["sh", "-c", script], capture_output=True)
-            if r.returncode:
-                raise KiwiError("failed")
-            return r.stdout
-        with mock.patch.object(remote, "run", run), mock.patch.object(backup, "_restic", return_value=restic), \
-                mock.patch.object(backup, "outlived", return_value=["a" * 64]):
-            return backup.prune_repository("t", "podman", self.tmp, "image", "pw", moved=[{}], fewer=fewer or "touch " + told)
-
-    def test_a_word_that_ends_in_a_note_still_goes(self):
-        """`{ FEWER; }` on one line: a word that ends in `;` or a `#` note broke the shell line, and nothing was pruned."""
-        told = os.path.join(self.tmp, "told")
-        self.prune("restic() { :; }; restic", told, fewer="touch %s # the offsite copy's word" % told)
-        self.assertTrue(os.path.exists(told))
-
-    def test_a_forget_that_failed_says_nothing(self):
-        """Said before the forget, the word stayed when it failed: a later loss of that repository passed as on purpose."""
-        told = os.path.join(self.tmp, "told")
-        with self.assertRaises(KiwiError):
-            self.prune('restic() { [ "$1" != forget ]; }; restic', told)
-        self.assertFalse(os.path.exists(told))
-        self.prune("restic() { :; }; restic", told)
-        self.assertTrue(os.path.exists(told))
 
 
 @unittest.skipUnless(tk.have("age") and tk.have("age-keygen"), "age not installed")

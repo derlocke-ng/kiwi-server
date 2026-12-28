@@ -2279,6 +2279,10 @@ def cmd_validate(args):
     hosts = fleet.select(args.hosts)
     errs = check(fleet, roles, ms, hosts, args.porcelain, strict=False)
     warns = list(fleet.warnings) + ["%s: %s" % (h.name, w) for h in hosts for w in h.warnings]
+    try:
+        notes = literal_notify_secrets(fleet)
+    except KiwiError as e:
+        errs.append(str(e))
     # a machine that is not on the VPN yet is a step still to take, not a mistake in the file
     steps = [e for e in errs if not_enrolled(e)]
     errs = [e for e in errs if not not_enrolled(e)]
@@ -2292,7 +2296,7 @@ def cmd_validate(args):
         for e in steps:
             util.say("still to do: %s" % e)
         if not errs:
-            for channel, key, _v in literal_notify_secrets(fleet):
+            for channel, key, _v in notes:
                 util.warn("notify.%s.%s: a password written in the fleet file: kiwi-server secrets keep <network> moves it "
                           "into the secret store, unchanged" % (channel, key))
             util.say("%s: %d machine(s) valid" % (os.path.basename(fleet.path), len(hosts)))
@@ -3430,17 +3434,19 @@ def cmd_show(args):
         except KiwiError as e:
             errs.append(str(e))
 
-    def masked(block):
+    hidden = {"admin": ("password", "password_hash"), "debian": ("passphrase",), "armbian": ("passphrase",)}
+
+    def masked(value, section="", parents=()):
         # A master's copy still holds each standby's settings. Even a misplaced list can hold a password.
-        for section, keys in (("admin", ("password", "password_hash")), ("debian", ("passphrase",)), ("armbian", ("passphrase",))):
-            settings = block.get(section)
-            for entry in settings if isinstance(settings, list) else [settings]:
-                if isinstance(entry, dict):
-                    for key in keys:
-                        if key in entry:
-                            entry[key] = mask(entry[key])
-        return block
-    cfg = json.loads(json.dumps(h.cfg, default=str), object_hook=masked)
+        if id(value) in parents:
+            return "..."       # a YAML alias back to the same list or mapping
+        below = parents + (id(value),)
+        if isinstance(value, list):
+            return [masked(v, section, below) for v in value]
+        if isinstance(value, dict):
+            return {str(k): mask(v) if k in hidden.get(section, ()) else masked(v, k, below) for k, v in value.items()}
+        return value if value is None or isinstance(value, (str, int, float)) else str(value)
+    cfg = masked(h.cfg)
     for r in roles:
         cfg.pop(r, None)
     cfg["updates"] = h.updates()        # its maintenance window as it keeps it (windows.py)

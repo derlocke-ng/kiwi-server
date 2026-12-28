@@ -1,12 +1,15 @@
 """Settings read from a fleet file and the commands that write or show them."""
+import ast
 import json
 import os
+import re
 import unittest
+from unittest import mock
 
 import yaml
 
 import test_kiwiserver as server
-from kiwiserver import access, certs, cli, config, form, luks, setup, ui, unlock, util
+from kiwiserver import access, backup, certs, cli, config, ddns, form, luks, recovery, setup, ui, unlock, util
 from kiwiserver.util import KiwiError
 
 
@@ -60,6 +63,14 @@ class Settings(server.Base):
         self.assertNotIn("mac", f.hosts["spare"].cfg)
         self.assertEqual(f.hosts["spare"].cfg["network"]["mac"], "")
 
+    def test_validate_reports_bad_notify_in_both_forms_and_backup_still_takes_it(self):
+        f = self.fleet({"defaults": self.base_defaults(notify="wrong"), "hosts": {"fig": {}}})
+        for flags in ((), ("--porcelain",)):
+            rc, out, err = self.run_cli("validate", f.path, *flags)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("defaults.notify", " ".join(json.loads(out)["errors"]) if flags else err)
+        self.assertIn((f.path, "fleet.yaml"), backup.fleet_files(f))
+
     def test_show_with_no_armbian_settings(self):
         for target in ("debian", "armbian"):
             for value in (None, False, "wrong", ["wrong"], [{"passphrase": "wrong-place"}]):
@@ -88,6 +99,24 @@ class Settings(server.Base):
                     self.assertNotIn(spare[target]["passphrase"], out + err)
                     self.assertEqual(shown[target]["passphrase"], "********")
         self.assertEqual(config.Fleet.load(f.path).hosts["passphrase"].cfg["armbian"]["passphrase"], "board-password")
+
+    def test_show_masks_a_password_even_in_a_list_of_lists(self):
+        f = self.fleet({"defaults": self.base_defaults(armbian=[[{"passphrase": "board-password"}]]), "hosts": {"fig": {}}})
+        for flags in ((), ("--porcelain",)):
+            rc, out, err = self.run_cli("show", f.path, "fig", *flags)
+            self.assertEqual(rc, 0, err)
+            self.assertNotIn("board-password", out + err)
+            self.assertEqual(yaml.safe_load(out)["config"]["armbian"], [[{"passphrase": "********"}]])
+
+    def test_show_can_explain_an_armbian_list_that_json_cannot_copy(self):
+        board = [{"passphrase": "board-password"}]
+        board.append(board)         # YAML aliases can refer back to the same list
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": {"target": "armbian", "armbian": board}}})
+        for flags in ((), ("--porcelain",)):
+            rc, out, err = self.run_cli("show", f.path, "fig", *flags)
+            self.assertEqual(rc, 0, err)
+            self.assertNotIn("board-password", out + err)
+            self.assertIn("armbian", " ".join(yaml.safe_load(out)["errors"]))
 
     def test_apply_retries_a_boards_volume_key_change(self):
         board = {"board": "rockpi-e", "encrypt": True, "builder": "lime", "passphrase": "in the fleet file", "reencrypt": True}
@@ -146,6 +175,18 @@ class Settings(server.Base):
                 rc, out, err = self.run_cli("validate", f.path)
                 self.assertEqual(rc, 0, out + err)
 
+    def test_recovery_does_not_take_an_instruction_for_a_dns_name(self):
+        for address, name, ready in (("<its public address or name>", False, False), ("", False, None),
+                                     ("203.0.113.7", False, False), ("vpn.example.org", True, True)):
+            with self.subTest(address=address):
+                master = self.master(**{"vpn-server": {"wg_host": address}})
+                fleet = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": master}}})
+                self.assertEqual(ddns.is_name(address), name)
+                checks = recovery.endpoint_check(fleet, self.roles, fleet.hosts["gate"])
+                self.assertIs(checks[0]["ok"] if checks else None, ready)
+                if address.startswith("<"):
+                    self.assertIn("wg_host", checks[0]["fix"])
+
     def test_new_group_names_are_whole_words(self):
         for name in (123, 0, [], "apps\n", "ok\n", "-a", "a" * 32):
             with self.subTest(name=name):
@@ -168,6 +209,50 @@ class Settings(server.Base):
             f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": master}}})
             rc, out, err = self.run_cli("validate", f.path)
             self.assertEqual(rc, 0, out + err)
+
+    def test_the_settings_form_checks_only_new_vpn_group_names(self):
+        from test_app_changes import schema
+        path = ("master", "vpn-server", "groups")
+        for name in access.RESERVED:
+            row = {"subnet": "10.8.7.0/24", "reach": ["apps"]}
+            for old, new in (("family", name), (name, name), (name, "family"), (name, None)):
+                data = {"hosts": {"gate": {"role": "master", "master": self.master(**{"vpn-server": {"groups": {old: row}}})}}}
+                found = form.groups(schema(), list(config.TARGETS), data, "gate")
+                groups = {new: dict(row, peers=False)} if new else {}
+                changes, wrong = form.changes(found, {".".join(path): yaml.safe_dump(groups)})
+                if old == "family":
+                    self.assertIn("access rules", wrong[".".join(path)])
+                    self.assertFalse(changes)
+                else:
+                    self.assertFalse(wrong)
+                    self.assertEqual(changes[path], groups or None)    # no groups left: remove the override
+
+    def test_kiwi_server_checks_a_new_name_before_renaming_a_group(self):
+        # Run the dialog's Save with stand-ins for the widgets, as in test_silent_control_node.
+        path = os.path.join(server.ROOT, "gui", "kiwi-server-gui")
+        tree = ast.parse(util.read_text(path))
+        dialog = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "group_dialog")
+        gtk, adw, editor, save = mock.Mock(), mock.Mock(), mock.Mock(), mock.Mock()
+        env = dict(Gtk=gtk, Adw=adw, help_button=mock.Mock(), accessmod=access, re=re)
+        exec(compile(ast.Module(body=[dialog], type_ignores=[]), path, "exec"), env)
+
+        def edit(old, new):
+            adw.EntryRow.side_effect = lambda title, text: mock.Mock(get_text=lambda: new if title == "Name" else text)
+            env["group_dialog"](editor, groups, old, save)
+            gtk.Button.return_value.connect.call_args.args[1]()
+        for name in access.RESERVED:
+            groups = {"family": {"subnet": "10.8.7.0/24", "reach": ["apps"], "exit": "gate-b"}}
+            save.reset_mock()
+            edit(None, name)
+            edit("family", name)
+            edit(None, "9guests")
+            save.assert_not_called()
+            self.assertEqual(list(groups), ["family"])
+            groups[name] = groups.pop("family")
+            edit(name, name)
+            edit(name, "family")
+            self.assertEqual(save.call_count, 2)
+            self.assertEqual(groups["family"]["exit"], "gate-b")
 
     def test_a_reserved_lan_name_is_explained_once(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})

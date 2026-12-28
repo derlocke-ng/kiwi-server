@@ -78,6 +78,20 @@ class TestBoardBuild(unittest.TestCase):
             luks.swap(self.host, "root@opi")
         ran.assert_not_called()
 
+    def test_boot_ssh_does_not_repeat_the_password_in_an_error(self):
+        ways = [("192.168.1.2", 2222, None)]
+        once = luks.install_key(self.host)
+        refused = subprocess.CompletedProcess([], 1, b"", ("disk refused " + once).encode())
+        with mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(unlock, "_unlock_key", return_value="id"):
+            for replies in ([refused], [subprocess.CompletedProcess([], 255, b"", b"Host key verification failed"), refused]):
+                if len(replies) == 2:
+                    util.write_text(luks.key_file(self.host), "old-card")
+                sent = mock.Mock(side_effect=replies)
+                with self.assertRaisesRegex(util.KiwiError, "disk refused") as error:
+                    unlock.type_key(self.host, runner=sent, ways=ways)
+                self.assertEqual(sent.call_args.kwargs["input"], once.encode())
+                self.assertNotIn(once, str(error.exception))
+
     def test_booting_the_old_card_keeps_the_new_cards_password_after_a_cut(self):
         h = self.host
         self.cfg["reencrypt"] = True
@@ -194,10 +208,15 @@ exit "$RESULT"
             armbian_build.image(self.host, self.d + "/opi.img.xz")
         log = self.result.stdout + self.result.stderr
         self.assertIn("starting", log)
-        self.assertIn(line, log)
+        self.assertIn(line.replace("once", "********"), log)
         self.assertNotIn("once", log)
         self.assertFalse(os.path.exists(self.d + "/pass"))
         return str(err.exception), log
+
+    def test_build_messages_keep_the_warning_without_the_one_time_password(self):
+        error, log = self.build("warning: CRYPTROOT_PASSPHRASE=once (once)", rc=1)
+        self.assertIn("Armbian's build failed", error)
+        self.assertIn("warning: CRYPTROOT_PASSPHRASE=******** (********)", log)
 
     def test_a_kernel_miss_stops_the_build_and_gives_the_devices_back(self):
         coloured = "[ warn ] " + MISS.replace("kernel-", "\033[33mkernel-").replace(" ]", "\033[0m ]")

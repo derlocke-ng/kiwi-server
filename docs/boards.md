@@ -40,9 +40,9 @@ On the control page or in Kiwi Server:
    start waits for its LUKS password: **Set up** on its page gives it the
    one-time LUKS password over Boot SSH, adopts it and applies its role.
 
-The first apply replaces the one-time LUKS password with one of its own, binds
-the disk with Clevis to the Tang servers and grows the encrypted volume to the
-card's size. Its settings show it under **Armbian**: *LUKS encryption*,
+The first apply replaces the one-time LUKS password and grows the encrypted
+volume to the card's size. If the board has Tang servers, it also binds the
+disk to them with Clevis. Its settings show it under **Armbian**: *LUKS encryption*,
 *Built on*, *Build version* and *Build kernel*.
 
 **Write card…** beside **Download**: [Write an SD card](write-card.md).
@@ -99,7 +99,7 @@ of=/dev/sdX bs=4M conv=fsync`.
 | Setting | Default | |
 |---|---|---|
 | `armbian.board` | — | required |
-| `armbian.encrypt` | `false` | `true`: built encrypted on its builder (Add machine writes it) |
+| `armbian.encrypt` | `false` | The board's disk is encrypted. Add machine sets this for a build. |
 | `armbian.builder` | — | `control`, a machine of the network, or an SSH name |
 | `armbian.build_ref` | `main` | **Build version** of Armbian's build framework, a branch, a tag or a full commit ID (40 hex digits) |
 | `armbian.kernel_build` | `false` | **Build kernel** on the builder if Armbian has none ready |
@@ -124,25 +124,31 @@ The builder uses the one-time LUKS password in `secrets/luks/NAME.once` even
 when `armbian.passphrase` is set. Changing that setting leaves the disk as it
 is. To choose a password for the builder's image, use **LUKS password…** in
 the machine's menu. Keep the password of a board already installed until you
-know which one opens it.
+know which one opens it. A build can leave a `NAME.once` file before you
+write a card. If `NAME.key` is there too, Kiwi Server still shows that password.
 
 The disk image includes a copy of the LUKS header. Changing the password
 alone leaves the volume key in use. Anyone with the image and its one-time
 password could still read later copies of the disk.
 
 With `armbian.reencrypt: true` (the default on a master), the first `apply`
-that replaces the builder's one-time password also asks `cryptsetup` to
-encrypt the system disk again with a new volume key. This needs a LUKS2
-header that supports the change while the disk is in use. A board encrypted
-by hand skips this step. After success, another `apply` skips it too.
-Turning it on after the password was replaced has no effect on that install.
+that replaces the builder's one-time password asks `cryptsetup` to encrypt
+the system disk again. The disk gets a new volume key when that finishes.
+This needs a LUKS2 header that supports the change while the disk is in use.
+Armbian's build framework chooses the header. If the change fails, `apply`
+stops before sending the role. A board encrypted by hand skips this step.
+After success, another `apply` skips it too. Turning it on after the password
+was replaced has no effect on that install.
 
 If interrupted, keep both `NAME.once` and `NAME.next` in `secrets/luks/`.
-The new password in `NAME.next` may already be the one to type at the
-console. Once the board is running, repeat `apply` with the same settings.
-`cryptsetup` can continue from the LUKS2 header. A power cut may require
-recovery. If the disk finished but the reply was lost, the change can run
-again. On success Kiwi Server keeps the new password in `NAME.key`.
+Kiwi Server saves the new password in `NAME.next` before changing the disk.
+You may already need it at the console even while Kiwi Server shows the old
+password. Once the board is running, repeat `apply` with the same settings.
+It checks which password works and tries `cryptsetup reencrypt` again.
+With the change still recorded in the LUKS2 header, `cryptsetup` can resume.
+A power cut may require recovery. If the disk finished but the reply was
+lost, the change can start over. On success Kiwi Server keeps the new
+password in `NAME.key` and removes `NAME.once`.
 If you changed cards, the previous card's password from `NAME.key` stays in
 `NAME.before` or with the passwords set aside under `secrets/luks/removed/`.
 
@@ -194,11 +200,12 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
 - At its first start **Set up** (`kiwi-server next`) gives the one-time LUKS password (in
   `secrets/luks/NAME.once`) over Boot SSH, as `kiwi-server unlock <fleet> NAME --manual`
   does, then adopts the board as root with the network's SSH key, which the image has for
-  root, and applies. This is network unlock afterwards (NBDE, Network-bound disk encryption):
-  the disk unlocks at boot when its Tang servers answer.
+  root, and applies. With Tang servers set up, the disk then unlocks at boot when
+  enough of them answer (NBDE, Network-bound disk encryption).
 
-A board whose disk image was made by hand is told so with `encrypt: true` and no builder; its
-LUKS password is in `secrets/luks/<name>.key`:
+For a board encrypted by hand, set `encrypt: true` and leave out the builder.
+Kiwi Server uses the LUKS password in `secrets/luks/NAME.key`. If that file
+has no password, it uses `armbian.passphrase` from the fleet file.
 
 ```yaml
 lime:

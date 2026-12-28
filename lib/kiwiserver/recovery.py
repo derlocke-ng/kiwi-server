@@ -740,6 +740,10 @@ def endpoint_check(fleet, roles, master):
     if not at or master.name not in [m.name for m in fleet.masters()]:      # (a standby has its master's)
         return []
     n, title = master.name, "Public endpoint of %s" % master.name
+    if len(at.split()) > 1:
+        return [_check("master-endpoint:" + n, False, (title, "An address is missing"),
+                       "The VPN server on %s needs an address." % n, "Set wg_host to its IP address or name.",
+                       (("VPN server settings", _settings(n, "mod:vpn-server")),))]
     if ddns.is_name(at):
         return [_check("master-endpoint:" + n, True, (title, "A name: it can move to another IP address"),
                        "%s is reached by the name %s: pointed at another IP address, everyone finds it there." % (n, at))]

@@ -2787,7 +2787,7 @@ def _as_new_installation(host, address, port, runner):
         argv = (["ssh", "-o", "UserKnownHostsFile=%s" % os.path.join(d, "known_hosts"), "-o", "StrictHostKeyChecking=accept-new",
                  "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + remote.ssh_opts(identities=False)
                 + ["-p", str(port), "root@%s" % address, "unlock"])
-        return runner(argv, input=once.encode(), capture_output=True)
+        return runner(argv, input=once.encode(), capture_output=True), once
 
 
 QUIET, QUIET_THROUGH = 10, 40       # seconds without an answer, on its LAN and through a master (bootrelay.RETRY: 20 s)
@@ -2907,7 +2907,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
     # A new installation of it gets the one-time password there, once no way of it answers with the key on record
     wrong, doubts, strangers = {}, {}, []
 
-    def took(r, a, sshport, via):
+    def took(r, a, sshport, via, sent=key):
         """True: the disk is open; None: no try was counted, go on; else raises."""
         nonlocal last
         if r.returncode == 0:
@@ -2921,17 +2921,19 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 raise _not_known(host, why, "its boot system has the LUKS password")
             util.say("%s: the disk is open; the machine goes on booting" % host.name)
             return True
+        # A boot system can echo what it was given. Its error goes into the job log.
+        said = _last_words(r)
         if r.returncode == 255:         # ssh's own failure: no session, so no try was counted
-            last = _last_words(r)
+            last = said.replace(sent, "********")
             return None
-        said = r.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no message"]
         # Debian 13's cryptroot-unlock can give up waiting for its own helper after the disk
         # opened (an Armbian board, 23 Nov 2026: "Timeout reached while waiting for PID"):
         # a boot system that goes away has opened the disk
-        if "Timeout reached" in said[0] and not _over(host, (a, sshport, via), clock(), clock, sleep):
+        if "Timeout reached" in said and not _over(host, (a, sshport, via), clock(), clock, sleep):
             util.say("%s: the disk is open; the machine goes on booting" % host.name)
             return True
-        raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
+        raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again"
+                        % (host.name, said.replace(sent, "********")))
     while clock() < _until(ways, wrong, doubts, deadline):
         answered = False
         for a, sshport, via in ways:
@@ -2956,7 +2958,8 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 return True
         if strangers and not answered and luks.one_time_key(host):
             a, sshport = strangers.pop(0)
-            if took(_as_new_installation(host, a, sshport, runner), a, sshport, None):
+            r, once = _as_new_installation(host, a, sshport, runner)
+            if took(r, a, sshport, None, once):
                 return True
         sleep(3)
     if doubts:

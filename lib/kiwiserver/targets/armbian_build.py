@@ -131,7 +131,8 @@ colour+="\[[0-9;]*m"
 exec 3< <(CRYPTROOT_PASSPHRASE="$pass" exec setsid nice -n 15 ./compile.sh build "$@" 2>&1)
 pid=$!
 while IFS= read -r line <&3 || [[ -n $line ]]; do
-    printf "%%s\n" "$line"
+    # A build can print its environment. Its messages go into the job log.
+    printf "%%s\n" "${line//"$pass"/********}"
     [[ %(kernel_build)s == no && $line == *Artifact* ]] || continue
     while [[ $line =~ $colour ]]; do line=${line/"${BASH_REMATCH[0]}"/}; done      # (the job keeps its colours)
     if [[ $line == *"Artifact is not available in remote cache"*"ghcr.io/armbian/os/kernel-"* ]]; then

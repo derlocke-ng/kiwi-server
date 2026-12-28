@@ -34,11 +34,15 @@ def template(fleet):
 
 
 def is_name(host):
+    # Recovery reads the fleet file before validation. An instruction to fill in the address must never reach the provider.
+    host = str(host or "")
+    if not host or any(c.isspace() for c in host):
+        return False
     try:
-        ipaddress.ip_address(str(host))
+        ipaddress.ip_address(host)
         return False
     except ValueError:
-        return bool(str(host or "").strip())
+        return True
 
 
 def _open(url, timeout=20):

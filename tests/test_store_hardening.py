@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, StoreBase, WebBase, _have_web, have, write  # noqa: E402
-from kiwiserver import backup, control as controlmod, copylogin, luks, remote, rotate, store, util  # noqa: E402
+from kiwiserver import backup, control as controlmod, copylogin, luks, remote, rotate, store, util, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 AGE = have("age") and have("age-keygen")
@@ -330,19 +330,13 @@ class TestOnTheMachines(unittest.TestCase):
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
     def test_the_vpn_servers_keys_are_written_for_root_only(self):
-        host = types.SimpleNamespace(name="m", role_settings={"docker_dir": self.d})
-        f = backup._wireguard_file(host)
-        os.makedirs(os.path.dirname(f), mode=0o755)
-        state = {"clients": {"c1": {"publicKey": "old", "enabled": True}}}
+        fleet = types.SimpleNamespace(dir=self.d, resolve_path=lambda path: os.path.join(self.d, path), standbys=lambda name: [])
+        host = types.SimpleNamespace(name="m", fleet=fleet, module_settings={"vpn-server": {"server_ip": "10.8.0.1"}},
+                                     role_settings={"docker_dir": self.d})
         with mock.patch.object(remote, "run", self.on_machine):
-            backup._put_keys(host, "root@m", state, {"c1": ("private", "public")}, None)
-            self.assertEqual(self.before_chmod()[:1], ["600"])
-            os.remove(self.modes)
-            with mock.patch("kiwiserver.wgplain.plain", lambda h: False), \
-                    mock.patch.object(backup, "wireguard_state", lambda *a: {"server": {}}):
-                rotate._master_put(host, "root@m", "private", "public", None)
-        self.assertEqual(self.before_chmod()[:1], ["600"])
-        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
+            rotate._master_put(host, "root@m", wgplain.new_key()[0], None)
+        for path in (wgplain.state_path(fleet, "m"), wgplain.conf_path(fleet, "m"), wgplain._conf_on(host)):
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
     @unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
     def test_the_backup_passphrase_is_on_no_command_line_and_in_no_environment(self):

@@ -1,0 +1,17 @@
+[Unit]
+Description=kiwi stack: the ports this machine opens on the VPN
+After=firewalld.service
+# (rules that do not load are tried several times in one apply: the next apply, with the right ones, starts it all the same)
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/bin/bash /home/user/docker/kiwi/vpn-ports.sh
+
+[Install]
+WantedBy=multi-user.target
+
+[X-Kiwi]
+# The bundle may already be gone. Keep any rule firewalld refused to remove for the next try.
+Gone=s=/var/lib/kiwi-mesh/vpn-ports.firewalld; if [ -s "$s" ]; then /bin/bash "$s.sh" gone "$s"; fi

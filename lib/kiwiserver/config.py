@@ -901,6 +901,11 @@ def old_seeds(pins):
     return sorted(k for k in pins if re.fullmatch(r"removed/[^/]+/seed/[0-9a-f]+", k))
 
 
+# settings of the VPN server's web interface of before: read past, never an error
+VPN_UNUSED = {"wg_easy", "wg_password", "wg_hostname", "ui_traffic_stats"}
+VPN_WARNING = "wg-easy is gone. The VPN server is plain WireGuard."
+
+
 class Fleet:
     def __init__(self, path, data):
         if not isinstance(data, dict):
@@ -932,6 +937,13 @@ class Fleet:
         self._assign_addresses()
         # fleet-wide findings: the domain choice, the backup block, the module sources
         self.errors, self.warnings = [], _unknown_in(self.defaults_raw, "defaults", _WARN_BLOCKS, 0)
+        for h in self.hosts.values():
+            vpn = h.role_settings_raw.get("vpn-server")
+            if isinstance(vpn, dict) and VPN_UNUSED.intersection(vpn):
+                # Only what the resolver reads. The fleet file and the secrets in it stay as written.
+                h.role_settings_raw["vpn-server"] = {k: v for k, v in vpn.items() if k not in VPN_UNUSED}
+                if VPN_WARNING not in self.warnings:
+                    self.warnings.append(VPN_WARNING)
         from . import sources as sourcesmod
         self.module_sources, errs = sourcesmod.check(data.get("module_sources"))
         self.errors += errs

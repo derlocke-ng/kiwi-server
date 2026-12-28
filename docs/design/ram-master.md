@@ -40,8 +40,8 @@ storage, or someone at boot. The master keeps nothing, and "someone" is a machin
    new ones. Then it applies the master's role and the stack starts.
 4. The `backup` app restores the rest over the VPN (`restore: auto`).
 
-While the master runs, `watch` refreshes what the network data keeps of it hourly, so machines
-and devices added to the VPN and certificates renewed survive a reboot. A token on the medium does not work here: it is used up
+The network keeps the peers as they join. While the master runs, `watch` saves its
+certificates every hour. Both survive a reboot. A token on the medium does not work here: it is used up
 at the first boot, and a blank master could only pull from something public.
 
 **Security.** At the hosting provider there is the live image and nothing else. A stolen live
@@ -55,7 +55,7 @@ every boot (about 430 MB).
 
 ## Measured
 
-In a VM with the master stack (wg-easy, Pi-hole, nginx) and 2 GiB: about 950 MB used, the
+In a VM with the master stack (WireGuard, Pi-hole, nginx) and 2 GiB: about 950 MB used, the
 container images in RAM included, and the stack up 60 to 80 seconds after boot with the live
 image read from the medium. `coreos.liveiso.fromram` would copy the live image into RAM too,
 about 900 MB more,

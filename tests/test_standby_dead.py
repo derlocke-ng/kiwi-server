@@ -842,7 +842,8 @@ class TestCommand(Base):
         self.on = {}
         key = "K" * 43 + "="
         write(os.path.join(self.tmp, "secrets", "wg-easy", "sorbet.json"),
-              json.dumps({"server": {"publicKey": "S"}, "clients": {"1": {"name": "papaya.kiwi", "publicKey": key}}}))
+              json.dumps({"server": {"publicKey": "S", "privateKey": "P", "address": "10.8.0.1"},
+                          "clients": {"1": {"name": "papaya.kiwi", "publicKey": key, "address": "10.8.0.9", "enabled": True}}}))
         for ago, rc in ((60, 1), (ps.QUIET + 20, 0)):
             self.on = {careful.SHOOK_SCRIPT: lambda: ("up 9999\npeer %s %d\n" % (key, ago)).encode()}
             got, said = self.go()

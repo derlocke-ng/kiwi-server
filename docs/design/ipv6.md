@@ -260,11 +260,9 @@ IPv6 reaches the masters over IPv4.
    provider's line, and devices without a VPN get an address of the network.
 5. Linked networks over IPv6 only, the translation deleted? Recommended: yes. Two prefixes from two
    seeds do not clash, so the translation has nothing left to do.
-6. Plain WireGuard as the only VPN server? Recommended: yes. wg-easy 7 gives a peer one address
-   (`WG_DEFAULT_ADDRESS`).
-7. Outside, IPv6 first where a place has it? Recommended: yes, IPv4 after 5 s. A DS-Lite site then comes
+6. Outside, IPv6 first where a place has it? Recommended: yes, IPv4 after 5 s. A DS-Lite site then comes
    from its own prefix, not from the carrier's shared address.
-8. The site's router: the gateway reports it and a person switches its advertisement off? Recommended:
+7. The site's router: the gateway reports it and a person switches its advertisement off? Recommended:
    yes. Nothing of ours changes a router's settings.
 
 ## Appendix: where IPv4 is assumed today
@@ -276,7 +274,7 @@ kiwi-killswitch at 0.4.4, Kiwi (the Android app, files by their package folder) 
 |---|---|
 | **The VPN server** | |
 | `modules/networks.yml.j2:7` | the stack network has IPv6 off; a published port is then handed on for IPv4 only |
-| `modules/vpn-server/docker-compose.yml.j2:24,34,70` | wg-easy's one address pattern; the container's IPv4 address; `net.ipv4.ip_forward` only |
+| `modules/vpn-server/docker-compose.yml.j2:24,34,70` | the container's IPv4 address; `net.ipv4.ip_forward` only |
 | `lib/kiwiserver/wgplain.py:27,118,166,180` | `AllowedIPs = 0.0.0.0/0, ::/0` in every config, with one IPv4 address in it and in `wg0.conf` |
 | `lib/kiwiserver/wgplain.py:143-151` | the next free address is the next `10.8.0.x` |
 | `modules/vpn-server/module.yaml:131-139,198-202` | the server's address, the VPN subnet and every group are IPv4 |

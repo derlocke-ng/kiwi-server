@@ -33,7 +33,7 @@ hosts:
     target: debian
     master:                        # the role's block: stack settings, then one block per module
       vpn-client: { vpn_provider: mullvad, wireguard_private_key: …, wireguard_addresses: 10.66.1.2/32 }
-      vpn-server: { wg_host: vpn.example.org, wg_password: … }
+      vpn-server: { wg_host: vpn.example.org }
       dns: { pihole_password: … }
   lime:                            # a gateway node
     role: node
@@ -68,7 +68,7 @@ which leaves `password_hash` in the fleet file and the password itself in the se
 where `kiwi-server logins` shows it as *Console password*.
 
 The apps' passwords go the same way. A password written for one of a machine's apps
-(Pi-hole's, Portainer's, the VPN server's, a VPN provider's WireGuard key, a router's password)
+(Pi-hole's, Portainer's, a VPN provider's WireGuard key, a router's password)
 moves into the secret store with
 
 ```bash
@@ -121,8 +121,8 @@ A node is any module set:
 - `node-gw` and `node-cloud` remain as names for the first two presets.
 
 The master runs nginx inside its VPN server's network namespace, so
-`wg.<hostname>` and `pihole.<hostname>` answer on the VPN address only, for
-the groups that may see them. Roles and modules in detail:
+`pihole.<hostname>` answers on the VPN address only, for
+the groups that may see it. Roles and modules in detail:
 [Roles and modules](roles.md).
 
 ## Containers
@@ -215,7 +215,7 @@ To migrate a machine that ran a v1 stack in place:
 - Set `docker_subnet` to what it used.
 - Rename its data directories to the module names (`kmvpn-server` →
   `km-vpn-server`, `knvault` → `kn-vault`, …) before the first start, so
-  wg-easy keeps its WireGuard keys and the apps their data.
+  the VPN server keeps its keys and the apps their data.
 - The default runtime is podman now. A machine that still runs the v1 docker
   compose stack either keeps it with `runtime: docker` in the role block, or
   has the old stack stopped before the role runs. The role script does not

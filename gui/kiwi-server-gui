@@ -4887,7 +4887,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, install as installmod, jobsummary, machtable, partstandby, providers as providersmod, wgeasy  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, install as installmod, jobsummary, machtable, partstandby, providers as providersmod, wgconf  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, machtable, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
@@ -7168,7 +7168,7 @@ class DeviceDialog(Area):
         """Was the device's key made on it (docs/design/phone-vpn.md): its config here has no private key."""
         try:
             with open(conf, encoding="utf-8") as fh:
-                return wgeasy.own_key(fh.read())
+                return wgconf.own_key(fh.read())
         except OSError:
             return False
 
@@ -7385,7 +7385,7 @@ class DeviceDialog(Area):
         if untold:              # a master enroll did not reach: it gets the device with its next update (as the page says it)
             box.append(Gtk.Label(label=untold, wrap=True, xalign=0, css_classes=["warning"]))
         if self.own_key(conf):          # its key is on the phone: no code to scan, no file without its key
-            box.append(Gtk.Label(label=wgeasy.OWN_KEY % name, wrap=True, xalign=0))
+            box.append(Gtk.Label(label=wgconf.OWN_KEY % name, wrap=True, xalign=0))
             close = Gtk.Button(label="Done", css_classes=["suggested-action"], halign=Gtk.Align.CENTER)
             close.connect("clicked", lambda *_: self.finish())
             box.append(close)

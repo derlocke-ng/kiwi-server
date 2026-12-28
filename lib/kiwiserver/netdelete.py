@@ -174,7 +174,7 @@ def _asked(fleet, roles, ms, h, end, say=None, near_kept=None):
     master went, for the ones that are silent on their other addresses."""
     from . import cli
     if h not in end:
-        q = cli.erase_question(argparse.Namespace(master=None, ssh=None, api=None), fleet, roles, ms, h.name, say)
+        q = cli.erase_question(argparse.Namespace(master=None, ssh=None), fleet, roles, ms, h.name, say)
         if "offsite" not in q or "seen" not in q:       # (it does not say all that has to be known before)
             raise KiwiError("the control node runs another release of Kiwi Server than this controller: update the network first")
         return q

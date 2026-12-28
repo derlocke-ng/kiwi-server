@@ -46,7 +46,7 @@ hosts:
     network: {dhcp: false, address: 192.168.1.2/24, gateway: 192.168.1.1}
     master:
       vpn-client: {wireguard_private_key: k, wireguard_addresses: 10.66.1.2/32, server_countries: Germany}
-      vpn-server: {wg_host: vpn.example.org, wg_password: w}
+      vpn-server: {wg_host: vpn.example.org}
       dns: {pihole_password: p}
   sh3:
     role: node

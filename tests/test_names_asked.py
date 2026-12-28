@@ -132,7 +132,7 @@ class TestMachinesAsk(Base):
         _s, b, _sh = after["gate"]
         self.assertEqual(b.names_ask, "kiwi %s -" % b.dns_ip)
         self.assertEqual(b.compose, before["gate"][1].compose)
-        self.assertEqual({x for _a, x in b.hosts}, control | {"gate.kiwi", "wg.gate.kiwi", "pihole.gate.kiwi"})
+        self.assertEqual({x for _a, x in b.hosts}, control | {"gate.kiwi", "pihole.gate.kiwi"})
         self.assertEqual([a for a, x in b.hosts if x == "ctl.kiwi"], ["10.8.0.5"])      # (a master: the mesh address)
 
     def test_with_two_masters_a_machine_asks_both(self):

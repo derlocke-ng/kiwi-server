@@ -11,8 +11,7 @@ of them a peer). The words are explained in [words.md](words.md).
 
 ## Joining the VPN
 
-One command per machine or device (where the master runs wg-easy: through its API, over an SSH
-tunnel):
+Run one command per machine or device.
 
 ```bash
 kiwi-server enroll fleet.yaml papaya                     # a fleet host: secrets/papaya.home.conf, picked up at the next render
@@ -31,8 +30,7 @@ kiwi-server device list fleet.yaml                       # the devices: VPN grou
   10.X.3.0/24 devices, 10.X.4.0/24 routers, 10.X.5.0/24 family. The master's
   firewall rules go by these.
 - `--address` sets the VPN address by hand.
-- On the VPN a machine is named after its host name, so the VPN server's admin page (wg-easy)
-  and the fleet file agree.
+- A machine's name on the VPN is its host name in the fleet file.
 - Nodes send everything through the VPN (full tunnel); `--split` is for devices that should
   reach the network but keep their own Internet connection (split tunnel). Such a config carries
   this network's VPN subnet and those of the linked networks, nothing else.
@@ -53,7 +51,6 @@ kiwi-server device list fleet.yaml                       # the devices: VPN grou
   `PrivateKey =` line that the device fills in. The running VPN server takes the key without a
   restart ([The phone's VPN](design/phone-vpn.md)). The control page and Kiwi Server show no QR
   code for such a device.
-- `vpn-server.wg_password` is what the API logs in with.
 
 Routers connect to the VPN with `kiwi-server openwrt` or the steps in
 [Routers](routers.md).
@@ -465,7 +462,7 @@ else. A new network has five:
 | `pentest` | someone testing the network | nothing | no | no |
 
 **Admin services** are the network's controls, and *every app* leaves them out: the
-control page, Portainer, Pi-hole, the VPN server's admin page (wg-easy), the backup server,
+control page, Portainer, Pi-hole, the backup server,
 the cache. A group opens them only with its admin switch on, or when one is named for it.
 "Everything" without the switch is everything but those. A linked network opens an admin
 service only when it is named. `kiwi-server access` lists the admin services of your

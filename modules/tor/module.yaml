@@ -40,7 +40,7 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-tor/var", type: dir, required: true }
 
 urls:
-  - "Tor SOCKS5 for the VPN: {{ vpn_ip or 'this machine' }}:9050"
+  - "{% if tor_taken %}Tor's SOCKS is off until tor.socks_bind names another port.{% else %}Tor SOCKS5 for the VPN: {{ vpn_ip or 'this machine' }}:9050{% endif %}"
 
 backup:
   paths: ["${DOCKERDIR}/{{ container_prefix }}-tor/var"]

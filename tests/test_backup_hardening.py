@@ -19,7 +19,7 @@ from unittest import mock
 
 import test_kiwiserver as tk
 import test_moved_data as md
-from kiwiserver import backup, cli, config, control as controlmod, facts, offsite, partstandby, remote, util
+from kiwiserver import backup, cli, config, control as controlmod, facts, offsite, partstandby, remote, util, wgplain
 from kiwiserver.targets import ram as ram_t
 from kiwiserver.util import KiwiError
 from test_kiwiserver import Base, StoreBase, have, write
@@ -550,118 +550,67 @@ class TestMastersState(Base):
             self.assertEqual(util.read_text(path), "all of it\n")
 
     def vpn_copy(self, standby=False):
-        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
-        host = types.SimpleNamespace(name="b2" if standby else "b", standby_of="b" if standby else None, fleet=f,
-                                     modules=["vpn-server"], module_settings={"vpn-server": {"wg_easy": True}},
-                                     role_settings={"docker_dir": self.tmp})
-        write(f.resolve_path("secrets/wg-easy/b.json"), '{"clients": {}}')
-        return host, backup._wireguard_file(host)
-
-    def test_back_from_plain_wireguard_the_stored_peers_replace_the_old_ones(self):
-        master, path = self.vpn_copy()
-        write(path, '{"clients": {"old": {}}}')
-        write(os.path.splitext(path)[0] + ".conf", "# The VPN server of b\n")
-        self.assertTrue(backup.put_back_wireguard(master, "t", runner=self.machine(self.bin())))
-        self.assertEqual(json.loads(util.read_text(path))["clients"], {})
-
-    def test_an_empty_state_is_not_read_over_the_masters_copy(self):
-        master, path = self.vpn_copy()
-        write(path, "")
-        log = os.path.join(self.tmp, "read")
-        run = self.machine(self.bin(cat='echo read > %s\n' % shlex.quote(log)))
-        self.assertIsNone(backup.keep_wireguard(master, "t", runner=run))
-        self.assertFalse(os.path.exists(log))
-        self.assertEqual(util.read_text(backup._wireguard_copy(master)), '{"clients": {}}')
-
-    def test_a_master_that_had_anothers_keys_says_they_were_replaced(self):
-        master, path = self.vpn_copy()
-        key = "A" * 43 + "="
-        write(path, json.dumps({"server": {"publicKey": key}}))
-        with mock.patch.object(backup, "other_masters_keys", return_value=[key]), mock.patch.object(util, "say") as say:
-            self.assertTrue(backup.put_back_wireguard(master, "t", runner=self.machine(self.bin())))
-        self.assertIn("keys of another master", say.call_args[0][0])
-        self.assertIn("has its own again", say.call_args[0][0])
-        self.assertNotIn(key, util.read_text(path))
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"b": {"role": "master", "standby": {"b2": {}}}}})
+        master = f.hosts["b"]
+        master.module_settings = {"vpn-server": {"server_ip": "10.8.0.1"}}
+        peers = wgplain.Peers(f, master)
+        if not peers.client("phone"):
+            peers.create("phone")
+        h = f.hosts["b2"] if standby else master
+        h.role_settings = {"docker_dir": self.tmp}
+        return h, wgplain._conf_on(h)
 
     def test_existing_peers_stay_on_the_master_and_only_changed_peers_go_to_the_standby(self):
         master, path = self.vpn_copy()
         standby, _path = self.vpn_copy(standby=True)
-        # (cmp is on every machine, the control image lacks it)
-        run = self.machine(self.bin(systemctl="exit 0\n", cmp='[ "$(cat "$2" 2>&1)" = "$(cat "$3" 2>&1)" ]\n'))
-        write(path, '{"clients": {"one": {}}}')
-        self.assertFalse(backup.put_back_wireguard(master, "t", runner=run))
-        self.assertIn("one", json.loads(util.read_text(path))["clients"])
-        self.assertTrue(backup.put_back_wireguard(standby, "t", runner=run))
-        self.assertEqual(json.loads(util.read_text(path))["clients"], {})
+        run = self.machine(self.bin(podman="exit 1\n", cmp='[ "$(cat "$2")" = "$(cat "$3")" ]\n'))
+        self.assertTrue(wgplain.push(master, "t", runner=run))
+        self.assertIn("# phone (", util.read_text(path))
         before = os.stat(path)
-        self.assertFalse(backup.put_back_wireguard(standby, "t", runner=run))
+        self.assertFalse(wgplain.push(standby, "t", runner=run))
         self.assertTrue(os.path.samestat(before, os.stat(path)))
         self.assertFalse(os.path.exists(path + ".new"))
-
-    def test_the_standby_needs_two_sums_to_keep_its_peers(self):
-        standby, path = self.vpn_copy(standby=True)
-        for command in ("exit 1", "exit 0", "echo partial; exit 1"):
-            with self.subTest(command=command):
-                write(path, '{"clients": {"old": {}}}')
-                run = self.machine(self.bin(systemctl="exit 0\n", sha256sum=command))
-                self.assertTrue(backup.put_back_wireguard(standby, "t", runner=run))
-                self.assertEqual(util.read_bytes(path), util.read_bytes(backup._wireguard_copy(standby)))
-                self.assertFalse(os.path.exists(path + ".new"))
+        wgplain.Peers(master.fleet, master).create("laptop")
+        self.assertTrue(wgplain.push(standby, "t", runner=run))
+        self.assertIn("# laptop (", util.read_text(path))
+        self.assertIn("# phone (", util.read_text(path))
 
     def test_a_failed_write_never_moves_the_staging_path_into_place(self):
-        run = self.machine(self.bin(systemctl="exit 0\n"))
         for standby in (False, True):
             host, path = self.vpn_copy(standby)
-            os.makedirs(path + ".new", exist_ok=True)     # the shell cannot write the new file
+            os.makedirs(path + ".new", exist_ok=True)
+            write(path, "old")
             with self.assertRaises(KiwiError):
-                backup.put_back_wireguard(host, "t", runner=run)
-            self.assertFalse(os.path.exists(path))
+                wgplain.push(host, "t", runner=node)
+            self.assertEqual(util.read_text(path), "old")
 
     def test_the_vpn_state_needs_a_list_of_clients_by_id(self):
-        host, path = self.vpn_copy()
+        host, _path = self.vpn_copy()
+        path = wgplain.state_path(host.fleet, host.name)
         for text in ("{", "{}", '{"clients": []}'):
             write(path, text)
-            with self.assertRaisesRegex(KiwiError, "not wg-easy"):
-                backup.wireguard_state(host, "t", runner=node)
-
-    def test_only_one_matching_public_key_can_be_changed_live(self):
-        host, path = self.vpn_copy()
-        conf = os.path.splitext(path)[0] + ".conf"
-        run = self.machine(self.bin(systemctl="exit 0\n"))
-        good, new = "A" * 43 + "=", "B" * 43 + "="
-        for old, copies in ((good, 2), ("partial", 1)):
-            before = ("[Peer]\nPublicKey = %s\n" % old) * copies
-            write(conf, before)
-            state = {"clients": {"phone": {"publicKey": old}}}
-            self.assertEqual(backup._put_keys(host, "t", state, {"phone": ("", new)}, run), "restarted")
-            self.assertEqual(util.read_text(conf), before)
-            self.assertEqual(json.loads(util.read_text(path))["clients"]["phone"]["publicKey"], new)
+            with self.assertRaisesRegex(KiwiError, "not a WireGuard state"):
+                wgplain.Peers(host.fleet, host).create("new")
+            self.assertEqual(util.read_text(path), text)
 
     def test_a_disabled_peer_changes_only_in_the_state_file(self):
-        host, path = self.vpn_copy()
-        os.makedirs(os.path.dirname(path))
-        state = {"clients": {"phone": {"enabled": False, "publicKey": "old"}}}
-        self.assertEqual(backup._put_keys(host, "t", state, {"phone": ("", "new")}, node), "live")
-        self.assertEqual(json.loads(util.read_text(path))["clients"]["phone"]["publicKey"], "new")
-
-    def test_the_conf_must_be_a_file_before_the_key_is_looked_up(self):
-        host, path = self.vpn_copy()
-        state = {"clients": {"phone": {"publicKey": "A" * 43 + "="}}}
-        with mock.patch.object(remote, "run", return_value=b"live\ngiven\n") as run:
-            backup._put_keys(host, "t", state, {"phone": ("", "B" * 43 + "=")}, None)
-        script = run.call_args[0][1]
-        self.assertLess(script.index("[ -f %s.conf ]" % os.path.splitext(path)[0]), script.index("grep -c"))
+        host, _path = self.vpn_copy()
+        peers = wgplain.Peers(host.fleet, host)
+        peers.state["clients"][peers.client("phone")["id"]]["enabled"] = False
+        peers.save()
+        conf = wgplain.conf_path(host.fleet, host.name)
+        before = util.read_text(conf)
+        key = wgplain.new_key()[1]
+        peers.give_key("phone", "", key)
+        self.assertEqual(wgplain.Peers(host.fleet, host).client("phone")["publicKey"], key)
+        self.assertEqual(util.read_text(conf), before)
 
     def test_the_live_reload_waits_for_a_private_state_and_a_completed_configuration(self):
         host, path = self.vpn_copy()
-        conf = os.path.splitext(path)[0] + ".conf"
-        state = {"clients": {"phone": {"publicKey": "A" * 43 + "="}}}
-        with mock.patch.object(remote, "run", return_value=b"live\ngiven\n") as run:
-            backup._put_keys(host, "t", state, {"phone": ("", "B" * 43 + "=")}, None)
-        script = run.call_args[0][1]
-        self.assertIn("|| chmod 600 %s.new\nmv" % path, script)
-        self.assertIn("> %s.new && { chmod" % conf, script)
-        self.assertIn("mv %s.new %s && {" % (conf, conf), script)
+        log = os.path.join(self.tmp, "seen")
+        run = self.machine(self.bin(podman='stat -c %%a %s > %s; cat %s >> %s\n' % (path, log, path, log)))
+        self.assertTrue(wgplain.push(host, "t", runner=run))
+        self.assertEqual(util.read_text(log), "600\n" + util.read_text(wgplain.conf_path(host.fleet, host.name)))
 
     def test_a_key_whose_end_has_passed_starts_the_service_now(self):
         host, _path = self.vpn_copy()
@@ -671,60 +620,34 @@ class TestMastersState(Base):
                 backup.end_key_at(host, "t", "phone", "A" * 43 + "=", 2000000000, now=now)
             self.assertIn("systemctl %s && echo ends" % expected, run.call_args[0][1])
 
-    def test_a_listing_without_an_id_cannot_identify_a_key_to_give_back(self):
-        host, _path = self.vpn_copy()
-        state = {"clients": {"": {"publicKey": "new"}, "1": {"publicKey": "one"}}}
-        listed = [{"id": "", "publicKey": "previous"}, {"id": 1, "publicKey": "old"}]
-        with mock.patch.object(backup, "wireguard_state", return_value=state):
-            self.assertEqual(backup.keys_pending(host, "t", listed), {"1": ("", "one")})
-
     def test_a_quiet_machine_confirms_neither_a_key_change_nor_its_end(self):
         host, _path = self.vpn_copy()
-        state = {"clients": {"phone": {"publicKey": "old"}}}
+        wgplain.Peers(host.fleet, host).give_key("phone", "", wgplain.new_key()[1])
         with mock.patch.object(remote, "run", return_value=b""):
-            with self.assertRaisesRegex(KiwiError, "key was not written"):
-                backup._put_keys(host, "t", state, {"phone": ("", "new")}, None)
+            with self.assertRaisesRegex(KiwiError, "did not confirm"):
+                wgplain.push(host, "t")
             with self.assertRaisesRegex(KiwiError, "was not set there"):
                 backup.end_key_at(host, "t", "phone", "A" * 43 + "=", 2000000000)
 
-    def test_no_keys_to_give_back_means_no_read_and_unchanged_keys_mean_no_write(self):
-        host, _path = self.vpn_copy()
-        state = {"clients": {"phone": {"publicKey": "own"}}}
-        with mock.patch.object(remote, "run", return_value=json.dumps(state).encode()) as run:
-            self.assertIsNone(backup.give_back(host, "t", {}))
-            run.assert_not_called()
-            self.assertIsNone(backup.give_back(host, "t", {"phone": ("", "own"), "gone": ("", "old")}))
-            self.assertEqual(run.call_count, 1)
-
     def test_a_vpn_state_that_was_not_written_is_not_said_written(self):
-        tmp = os.path.join(self.tmp, "master")
-        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
-        write(f.resolve_path("secrets/wg-easy/b.json"), json.dumps({"server": {"publicKey": "k"}, "clients": {}}))
-        stand = types.SimpleNamespace(name="b2", standby_of="b", fleet=f, modules=["vpn-server"], role_settings={"docker_dir": tmp}, cfg={})
-        full = self.machine(self.bin(mv="echo 'mv: cannot move: No space left on device' >&2\nexit 1\n", systemctl="exit 0\n"))
-        with mock.patch("kiwiserver.wgplain.plain", lambda _h: False):
+        full = self.machine(self.bin(mv="echo 'mv: cannot move: No space left on device' >&2\nexit 1\n"))
+        for standby in (False, True):
+            host, path = self.vpn_copy(standby)
+            write(path, "old")
             with self.assertRaises(KiwiError):
-                backup.put_back_wireguard(stand, "core@b2", runner=full)
-            alone = types.SimpleNamespace(name="b", standby_of=None, fleet=f, modules=["vpn-server"], role_settings={"docker_dir": tmp}, cfg={})
-            with mock.patch.object(backup, "other_masters_keys", lambda _h: []):
-                with self.assertRaises(KiwiError):
-                    backup.put_back_wireguard(alone, "core@b", runner=full)
-                self.assertIsNone(backup.keep_wireguard(alone, "core@b", runner=full))      # (nothing there to read)
+                wgplain.push(host, "t", runner=full)
+            self.assertEqual(util.read_text(path), "old")
 
-    def test_the_standbys_keep_their_devices_when_the_masters_state_was_not_read(self):
-        given = []
-        fleet = types.SimpleNamespace(standbys=lambda name: [types.SimpleNamespace(name="b2")])
-        with mock.patch("kiwiserver.wgplain.plain", lambda _h: False), mock.patch.object(remote, "reach", lambda h, ssh=None: "t"), \
-                mock.patch.object(backup, "keep_wireguard", lambda h, tgt: None), \
-                mock.patch.object(backup, "put_back_wireguard", lambda h, tgt: given.append(h.name)), \
-                contextlib.redirect_stderr(io.StringIO()):
-            cli.keep_identity(fleet, types.SimpleNamespace(name="b"))
-        self.assertEqual(given, [])
-        with mock.patch("kiwiserver.wgplain.plain", lambda _h: False), mock.patch.object(remote, "reach", lambda h, ssh=None: "t"), \
-                mock.patch.object(backup, "keep_wireguard", lambda h, tgt: False), \
-                mock.patch.object(backup, "put_back_wireguard", lambda h, tgt: given.append(h.name)):
-            cli.keep_identity(fleet, types.SimpleNamespace(name="b"))
-        self.assertEqual(given, ["b2"])
+    def test_a_standby_gets_the_peers_even_if_the_master_does_not_answer(self):
+        host, path = self.vpn_copy()
+        run = self.machine(self.bin(podman="exit 1\n"))
+        host.fleet.hosts["b2"].role_settings = host.role_settings
+        with mock.patch.object(remote, "reach", side_effect=[None, "t"]):
+            push = wgplain.push
+            with mock.patch.object(wgplain, "push", lambda h, tgt, **kw: push(h, tgt, runner=run)):
+                self.assertEqual(wgplain.push_all(host.fleet, host), ["b"])
+        self.assertIn("# phone (", util.read_text(path))
+
 
 
 class TestAMoveThatStopsHalfWay(Base):

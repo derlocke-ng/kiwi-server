@@ -1076,7 +1076,7 @@ N
 }
 # (the ports it opens on the VPN first: kn-vpn-ports.service has them loaded, unless somebody took them away)
 ports=${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh}
-if [ -r "$ports" ] && command -v nft >/dev/null 2>&1 && ! nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then /bin/bash "$ports" || true; fi
+if [ -r "$ports" ] && command -v nft >/dev/null 2>&1 && ! nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then /bin/bash "$ports" nft || true; fi
 mkdir -p "$net"
 one a
 one b

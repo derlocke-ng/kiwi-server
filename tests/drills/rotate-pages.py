@@ -29,7 +29,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
     case.setUp()
-    from kiwiserver import certs, pieces, rotate, util, wgeasy
+    from kiwiserver import certs, pieces, rotate, util, wgconf
     import yaml
     path = os.path.realpath(case.c.fleet_path)
     data = yaml.safe_load(util.read_text(path))
@@ -53,8 +53,8 @@ def main():
     util.say = say
     new_ca = rotate.pem_prints(certs.first_cert(util.read_text(os.path.join(ca, "kiwiCA.pem"))))[0]
     # sorbet's new WireGuard key announced (the control node switches it in its window), crumble's never rotated
-    old_key = wgeasy.public_key(rotate.new_private_key())
-    new_key = wgeasy.public_key(rotate.new_private_key())
+    old_key = wgconf.public_key(rotate.new_private_key())
+    new_key = wgconf.public_key(rotate.new_private_key())
     for m in ("sorbet", "crumble"):
         util.write_text(os.path.join(d, "secrets", "wg-easy", m + ".json"), "{}", 0o600)
     st = json.loads(util.read_text(os.path.join(d, "secrets", "rotation.json")))

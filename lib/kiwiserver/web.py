@@ -32,7 +32,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
-from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
+from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
@@ -1685,7 +1685,7 @@ name="s.{{ w.name }}.{{ m.name }}.{{ s }}" style="width:auto"{% if s in o.servic
 <select id="x-{{ w.name }}" name="exit.{{ w.name }}">{% for m in masters %}<option value="{{ m }}"{% if m == (w.exit or masters[0]) %} selected{% endif %}>{{ m }}</option>{% endfor %}</select>{% endif %}{% endif %}
 <label style="display:inline;margin-left:12px"><input type="checkbox" name="admin.{{ w.name }}" style="width:auto"{% if w.admin %} checked{% endif %}> Admin services</label>
 <p class="muted" style="margin:4px 0 0">Admin services are the network's controls: the control page, Portainer, Pi-hole,
-wg-easy, backups. Without this tick a group does not open them, also not with Everything on the VPN, unless one is
+backups. Without this tick a group does not open them, also not with Everything on the VPN, unless one is
 ticked above.</p></div>{% else %}<p class="muted" style="margin:6px 0 0">Allowed IPs and exit of {{ w.name }}:
 <a href="/federation">Linked networks</a>.</p>{% endif %}
 </div></div>{% endfor %}
@@ -1805,7 +1805,7 @@ onsubmit="return confirm('Skip {{ n }}? Its old SSH key stops working when the o
 reached: it needs the new SSH key.</p></div></details>
 <details class="lf"{% if rot.seed_pending %} open{% endif %}><summary class="li"><span><b>2. Service secrets</b><small>{% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones
 {%- elif rot.seed_last %}Last rotated {{ said_at(rot.seed_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
-<p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
+<p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the password for Pi-hole's admin page. Each
 machine is updated; some apps restart for a moment and may ask you to log in again. The generated database and
 admin passwords change too where the app has a way for it. A password you gave an app's admin yourself stays. Desktop
 enrolment codes that are out stop working.{% if rot.seed_desktops %}
@@ -5163,8 +5163,8 @@ def make_app(control: Control):
                                            tunnel_choice=form.get("tunnel_choice") == "yes")
         except KiwiError as e:
             return add_one_page(request, kind=kind, way=way, error=str(e), name=name, group=group)
-        if made.get("config") and wgeasy.own_key(made["config"]):
-            return devices_page(request, own=wgeasy.OWN_KEY % made["name"])
+        if made.get("config") and wgconf.own_key(made["config"]):
+            return devices_page(request, own=wgconf.OWN_KEY % made["name"])
         return add_one_page(request, kind=kind, way=way, made=made,
                             say=made.get("said"), qr=markupsafe.Markup(control.qr_svg(made.get("link") or made.get("config") or "")))
 
@@ -8741,8 +8741,8 @@ def make_app(control: Control):
                     raise KiwiError("There is no device called %s." % name)
                 config = control.set_device_split(name, not row["split"], u)
                 through = "VPN traffic of %s is now: %s" % (name, "Full tunnel" if row["split"] else "Split tunnel")
-                if wgeasy.own_key(config or ""):    # its key is on the phone: no code to scan, no file without it
-                    return devices_page(request, own=wgeasy.OWN_KEY % name, through=through)
+                if wgconf.own_key(config or ""):    # its key is on the phone: no code to scan, no file without it
+                    return devices_page(request, own=wgconf.OWN_KEY % name, through=through)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
                                     dns_domains=split_domains(), through=through)
             if what == "tunnel-choice":            # may its person change its tunnel (a controller's own phone)
@@ -8758,8 +8758,8 @@ def make_app(control: Control):
                 if desk:                        # a desktop: its Settings say it; its machine agent takes the config
                     return went(request, "/desktops/%s?tab=settings" % urllib.parse.quote(name), in_group(name, group.strip()))
                 moved = "%s is in the VPN group %s now" % (name, group.strip())
-                if wgeasy.own_key(config or ""):    # its key is on the phone: Kiwi there takes the new config
-                    return devices_page(request, own=wgeasy.OWN_KEY % name, through=moved)
+                if wgconf.own_key(config or ""):    # its key is on the phone: Kiwi there takes the new config
+                    return devices_page(request, own=wgconf.OWN_KEY % name, through=moved)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
                                     dns_domains=split_domains(), moved=moved)
             config = control.add_device(name, group, u, split=split == "yes") if what == "add" else control.device_config(name)
@@ -8767,8 +8767,8 @@ def make_app(control: Control):
             return devices_page(request, error=str(e))
         if not config:
             return devices_page(request, error="There is no device called %s." % name)
-        if wgeasy.own_key(config):              # QR code and download: its key is on the phone, the config here has none
-            return devices_page(request, own=wgeasy.OWN_KEY % name)
+        if wgconf.own_key(config):              # QR code and download: its key is on the phone, the config here has none
+            return devices_page(request, own=wgconf.OWN_KEY % name)
         if what != "add":                       # (its keys are in it: whoever sees it is named, as over /api/devices/NAME)
             control.audit(u, "VPN configuration shown", device=name, address=address(request))
         if what == "download":          # the file itself, as a download: works in every browser, no script
@@ -8826,7 +8826,7 @@ def make_app(control: Control):
         name = str(body.get("name") or "").strip().lower()
         split = body.get("split") is True
         key = body.get("public_key")
-        if key is not None and not wgeasy.is_public_key(key):
+        if key is not None and not wgconf.is_public_key(key):
             return JSONResponse({"error": "public_key is the phone's WireGuard public key: 44 letters and digits ending in ="},
                                 status_code=400)
         try:
@@ -8891,7 +8891,7 @@ def make_app(control: Control):
             out["qr"] = control.qr_svg(made["link"])
             out["app_link"] = addone.app_link(made["link"])     # kiwi://…: opens the Kiwi app on the phone itself
         elif made.get("config"):
-            out["qr"] = "" if wgeasy.own_key(made["config"]) else control.qr_svg(made["config"])
+            out["qr"] = "" if wgconf.own_key(made["config"]) else control.qr_svg(made["config"])
             out["dns_search"] = split_domains() if made.get("split") else ""
         if made.get("invite"):
             out["invite_qr"] = control.qr_svg(made["invite"])
@@ -9015,7 +9015,7 @@ def make_app(control: Control):
     def api_device(request: Request, name: str):
         """{name, config, split, sum, vpn_next, address, vpn_subnet, masters, vpn_dns, may_split}: a device's WireGuard config, for the Kiwi app
         that carries the phone's VPN; `sum` changes with the config, so a look tells whether it has to be taken again. The
-        fields: docs/control-reference.md (wgeasy.described, Control.device_vpn_next)."""
+        fields: docs/control-reference.md (wgconf.described, Control.device_vpn_next)."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)

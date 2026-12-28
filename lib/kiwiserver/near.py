@@ -51,7 +51,7 @@ import ipaddress
 import os
 import re
 
-from . import machineagent, pieces, util, wgeasy
+from . import machineagent, pieces, util, wgconf
 from .util import KiwiError
 
 KIND = "near"
@@ -178,12 +178,12 @@ def identity(fleet, host):
     machine that is not on the VPN yet. The key may be named there only: it was made on the machine (machinekey.py)."""
     try:
         text = util.read_text(fleet.resolve_path("secrets/%s.conf" % host.hostname))
-        public = wgeasy.config_public(text)
+        public = wgconf.config_public(text)
     except (OSError, KiwiError, ValueError):
         return None
     m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", text, re.M)
     try:
-        return (public, str(ipaddress.IPv4Address(m.group(1)))) if m and wgeasy.is_public_key(public) else None
+        return (public, str(ipaddress.IPv4Address(m.group(1)))) if m and wgconf.is_public_key(public) else None
     except ValueError:
         return None
 
@@ -271,7 +271,7 @@ def device_public(fleet, name, text):
     try:
         return util.read_text(fleet.resolve_path("secrets/devices/%s.pub" % name)).strip()
     except OSError:
-        return wgeasy.config_public(text)
+        return wgconf.config_public(text)
 
 
 def desk_identity(fleet, name):
@@ -284,7 +284,7 @@ def desk_identity(fleet, name):
         address = str(ipaddress.IPv4Address(access.device_address(text, fleet.mesh_default())))
     except (OSError, KiwiError, ValueError, AttributeError):
         return None
-    return (public, address) if wgeasy.is_public_key(public) else None
+    return (public, address) if wgconf.is_public_key(public) else None
 
 
 def vpn_groups(servers):
@@ -525,7 +525,7 @@ def phone(text, masters, mesh):
     """What a phone's config says of it: {one, full, keys}. `one`: it has one address, the same on every master; another one stays with the
     masters. `full`: its Internet goes through the VPN. `keys`: [(master, the pre-shared key they share, 32 bytes)], one for each peer.
     `masters`: cli.masters_seen, `mesh`: the VPN subnet."""
-    plain, secs = wgeasy.described(text, masters, mesh), wgeasy._sections(text)
+    plain, secs = wgconf.described(text, masters, mesh), wgconf._sections(text)
     peers = [dict(p) for n, p in secs if n == "Peer"]
     addresses = [a for n, p in secs if n == "Interface" for k, v in p if k == "Address" for a in v.split(",")]
     keys = []
@@ -564,7 +564,7 @@ def answer_signature(key, nonce, body):
 
 def asked_well(public, when, nonce, sign, now):
     """Do a question's headers have their form, and is its time about now?"""
-    return bool(wgeasy.is_public_key(public) and _ASK_TIME.fullmatch(when) and _ASK_NONCE.fullmatch(nonce) and _ASK_SIGN.fullmatch(sign)
+    return bool(wgconf.is_public_key(public) and _ASK_TIME.fullmatch(when) and _ASK_NONCE.fullmatch(nonce) and _ASK_SIGN.fullmatch(sign)
                 and abs(int(when) - now) <= ASK_SKEW)
 
 

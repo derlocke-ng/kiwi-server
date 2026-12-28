@@ -100,7 +100,7 @@ class Settings(server.Base):
                     self.assertEqual(cfg["notify"][block][key], "********")
                 shown = cfg["standby"]["dns"]["master"] if name == "gate" else data["module_settings"]
                 self.assertEqual(shown["dns"]["pihole_password"], "********")
-                self.assertEqual(shown["vpn-server"]["wg_password"], "********")
+                self.assertIn(shown.get("vpn-server", {}).get("wg_password"), ("********", None))       # (no setting any more: the machine has none)
         self.assertEqual(config.Fleet.load(f.path).hosts["dns"].cfg["notify"]["ntfy"]["token"], "standby-secret")
 
     def test_show_masks_nested_module_settings_even_in_lists(self):

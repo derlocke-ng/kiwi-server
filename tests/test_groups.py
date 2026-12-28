@@ -71,7 +71,7 @@ class Groups(server.Base):
         self.assertEqual(data["hosts"]["second"]["master"]["vpn-server"]["groups"], other)
 
     def test_a_new_group_never_gets_the_plain_or_the_isolated_subnet(self):
-        vs = {"wg_host": "gate.example", "wg_password": "w", "wg_subnet": "10.8.6.0/24", "isolated_subnet": "10.8.7.0/24"}
+        vs = {"wg_host": "gate.example", "wg_subnet": "10.8.6.0/24", "isolated_subnet": "10.8.7.0/24"}
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master(**{"vpn-server": vs})}}})
         rc, out, err = server.TestManage.run_cli(self, "access", f.path, "new", "--new", "nothing")
         self.assertEqual(rc, 0, err)
@@ -96,7 +96,7 @@ class Groups(server.Base):
     def test_a_one_time_key_without_a_group_skips_the_other_masters_peers(self):
         """With no group for it (no control node, or no closed group) the master chooses its address: never one that the other
         master has given a peer, nor a master's own."""
-        plain = lambda **vs: self.master(**{"vpn-server": dict({"wg_host": "vpn.example.org", "wg_password": "w", "wg_easy": False}, **vs)})  # noqa: E731
+        plain = lambda **vs: self.master(**{"vpn-server": dict({"wg_host": "vpn.example.org"}, **vs)})  # noqa: E731
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": plain()},
             "gate-b": {"role": "master", "target": "debian", "master": plain(wg_host="vpn-b.example.org")},
@@ -107,7 +107,7 @@ class Groups(server.Base):
         gate = fleet.hosts["gate"]
         with mock.patch.object(wgplain, "push_all", lambda fl, m, ssh=None, **kw: []):
             nxt = wgplain.Peers(fleet, gate).free_address()             # what gate gives next: a phone of gate-b has it
-            raw = join._peer(fleet, gate, "w", fleet.hosts["nashi"], "", None, None, taken=[nxt])
+            raw = join._peer(fleet, gate, fleet.hosts["nashi"], "", taken=[nxt])
         got = re.search(r"(?m)^Address = ([0-9.]+)", raw).group(1)
         self.assertNotIn(got, [nxt] + [cli.master_address(fleet, m) for m in fleet.masters()])
         self.assertEqual(wgplain.Peers(fleet, gate).client(join.peer_name(fleet.hosts["nashi"]))["address"], got)

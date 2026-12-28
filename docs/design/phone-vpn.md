@@ -74,18 +74,8 @@ tunnel WAN or not is a kiwi one usually."
   In the audit log. An admin's own phone always chooses.
 - **A split tunnel and Android's lock**: with *Block connections without VPN* on, a phone with a split tunnel has no
   Internet. The ⓘ beside the choice says so.
-- **No restart** (the owner, 8 December 2026: downtime always sucks). wg-easy 7 has no call for a
-  public key alone. The master adds the device, then the public key goes into wg-easy's state file
-  (`wg0.json`) with no private key beside it, and onto the running VPN server the way wg-easy changes
-  it itself after every change: its `wg0.conf`, then `wg syncconf` in its container. Nothing else on
-  the VPN notices. Only when that fails is the VPN server started again, and `enroll` says so. The
-  WireGuard key the first master made for a device, given to the second one, goes the same way.
-- wg-easy 7 reads its state file only when it starts; until then it holds in memory the WireGuard
-  key it made. A change through its API (a device added or removed) writes the file and the VPN
-  server's WireGuard config anew from memory, and the phone's public key is gone. So `enroll` reads the file
-  before such a change, and gives back every public key wg-easy does not hold yet right after it. A
-  change on wg-easy's own admin page is not covered: the phone then loses its VPN until its VPN
-  server starts again.
+- **No restart.** Each master gets the phone's public key in `wg0.conf` and loads it with
+  `wg syncconf`. The phone keeps its private key. The other devices stay connected.
 - The control page and Kiwi Server show no QR code and no WireGuard config file for such a device:
   "NAME made its own key; its config is on the phone." The API's answer stays as above: Kiwi needs
   it.
@@ -149,14 +139,10 @@ it to Kiwi and to no other app. `f` is the part after the `#`, encoded; Kiwi rea
 - **The master ends it by itself.** When the one-time key is made, each master and its standby masters
   get a systemd timer (`kiwi-join-end-NAME`, persistent: a machine that was off does it
   when it starts) for the end of the invite plus an hour. Its service waits for the VPN
-  server, swaps the one-time key at once for a WireGuard key that nobody holds (state file
-  and running interface, no restart), then deletes `NAME-join` through wg-easy's own API, so that
-  wg-easy's memory agrees, and gives the keys given since wg-easy started (a phone's own
-  key) again right after, as kiwi-server does around every change. A try that fails is
-  tried again. So the one-time key ends also while the control node's secret store is closed or the control
-  node is gone. The
-  timer and its script hold a name and a public key, no secret; wg-easy's password stays
-  in its container. The end is kept in the network data beside its WireGuard config
+  server, records the peer and its public key in `cut-keys` and removes the peer from the
+  running interface and `wg0.conf`. It retries on failure. The one-time key ends even
+  when the control node or its secret store is closed. The timer and its script need
+  only a name and a public key. The network keeps the end beside the WireGuard config
   (`secrets/devices/NAME-join.ends`): an apply of a master or a standby sets the timer
   again (a RAM master started anew), or ends it at once when its end has passed.
 - **Every master confirms.** The control node takes the one-time key off every master
@@ -216,9 +202,3 @@ days no longer counts. A phone told the new key is not listed as a device to upd
 **Limit:** Kiwi learns the new key only while it is open and logged in. *Switch now* waits for
 nobody. A phone that was not opened before then loses that master's tunnel until Kiwi fetches its
 config again: on the LAN, or with the VPN off when it is a full tunnel through that master.
-
-## Open
-
-- Between a public key given and wg-easy's next start, a change on wg-easy's own admin page writes
-  back the WireGuard key it made itself. After the move to wg-easy 15, check whether its API takes a
-  public key.

@@ -15,8 +15,8 @@ dependencies:
 # Pi-hole's web server listens on web_port_effective; in a shared namespace
 # the reverse proxy owns 80 and 443, so the effective port moves to 8081
 derived:
-  shares_proxy_namespace: "{{ 'yes' if network_mode and module_config.get('reverse-proxy', {}).get('network_mode') == network_mode else '' }}"
-  web_port_effective: "{{ web_port or (8081 if (network_mode and module_config.get('reverse-proxy', {}).get('network_mode') == network_mode) else 80) }}"
+  shares_proxy_namespace: "{{ 'yes' if network_mode and running.get('reverse-proxy', {}).get('network_mode') == network_mode else '' }}"
+  web_port_effective: "{{ web_port or (8081 if shares_proxy_namespace else 80) }}"
   federation_ask: "{{ 'yes' if node_type == 'master' and (module_config.get('vpn-server') or {}).get('federation') else '' }}"
   # a node's way to the names of the Internet: the masters' Pi-holes in order while one answers (master_ips:
   # the second master's too with the mesh app), the fallbacks (over TLS) while none does, switched by a small

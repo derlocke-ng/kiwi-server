@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import access, bootrelay, cli, control, masters, remote, util, wgeasy, wgplain  # noqa: E402
+from kiwiserver import access, bootrelay, cli, control, masters, remote, util, wgconf, wgplain  # noqa: E402
 from kiwiserver import modules  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, write  # noqa: E402
@@ -28,9 +28,7 @@ class OneAddress(Base):
                                                   "preset": "minimal"}}}
         if two:
             hosts["gate-b"] = {"role": "master", "target": "debian", "master": self.master(**{
-                "mesh_subnet": "10.9.0.0/16", "vpn-server": {"wg_host": "vpn-b.example.org", "wg_password": "w"}})}
-        for m in ("gate", "gate-b")[:1 + two]:      # (wg-easy's API stands in for a master, unless the test asks for plain WireGuard)
-            hosts[m]["master"]["vpn-server"]["wg_easy"] = vs.get("wg_easy", True)
+                "mesh_subnet": "10.9.0.0/16", "vpn-server": {"wg_host": "vpn-b.example.org"}})}
         return self.fleet({"defaults": dict(self.base_defaults(), master=dict({"mesh_subnet": "10.8.0.0/16"},
                                                                               **({"vpn-server": vs} if vs else {}))), "hosts": hosts})
 
@@ -59,7 +57,7 @@ class TestAMasterThatIsAway(OneAddress):
     def test_a_phone_is_added_while_no_master_is_reached(self):
         """Plain WireGuard keeps its peers in the network's data: a master that is away gets a new one with its next
         update, and the phone has its one key, its one address and both masters in its config meanwhile."""
-        f = self.network(groups={"family": {"subnet": "10.8.5.0/24", "reach": ["all"]}}, wg_easy=False)
+        f = self.network(groups={"family": {"subnet": "10.8.5.0/24", "reach": ["all"]}})
         self.assertEqual(f.errors, [])
         with mock.patch.object(remote, "reach", side_effect=KiwiError("no way there")), mock.patch.object(util, "warn") as warned:
             cli.main(["enroll", f.path, "annas-phone", "--group", "family", "--split"])
@@ -67,7 +65,7 @@ class TestAMasterThatIsAway(OneAddress):
         text = util.read_text(f.resolve_path("secrets/devices/annas-phone.conf"))
         self.assertEqual((text.count("[Peer]"), text.count("Address = 10.8.5.")), (2, 1))
         self.assertIn("DNS = 10.8.0.1, 10.9.0.2\n", text)       # (each master where this config reaches it)
-        public = wgeasy.public_key(wgeasy.private_key(text))
+        public = wgconf.public_key(wgconf.private_key(text))
         for m in ("gate", "gate-b"):
             peer = wgplain.Peers(f, f.hosts[m]).client("annas-phone")
             self.assertEqual(peer["publicKey"], public, m)
@@ -116,7 +114,7 @@ class TestNobodyElseHasIt(OneAddress):
                 self.assertIn("gate-b and fig have the same VPN address, 10.8.0.2", said[0])
 
     def test_an_address_given_by_hand(self):
-        f = self.network(groups=self.FAMILY, wg_easy=False)
+        f = self.network(groups=self.FAMILY)
         self.enroll(f, "tablet", "--address", "10.8.5.9")
         for address, why in (("10.8.0.1", "is gate's"), ("10.8.0.2", "is gate-b's"), ("10.8.0.5", "is fig's"), ("10.8.5.9", "is tablet's"),
                              ("10.8.240.9", "machines that wait at boot"), ("10.9.0.7", "not in the VPN subnet"), ("10.8.0.0", "not in the VPN subnet"),
@@ -128,7 +126,7 @@ class TestNobodyElseHasIt(OneAddress):
         self.assertEqual([self.address(f, "devices/" + s) for s in ("phone", "phone@gate-b")], ["10.8.5.20"] * 2)
 
     def test_on_one_master_with_the_address_it_has_on_the_other(self):
-        f = self.network(groups=self.FAMILY, wg_easy=False)
+        f = self.network(groups=self.FAMILY)
         self.enroll(f, "laptop", "--group", "family", "--master", "gate")
         self.enroll(f, "tablet", "--group", "family", "--master", "gate-b")     # gate-b knows nothing of the laptop
         self.assertEqual([self.address(f, "devices/" + s) for s in ("laptop", "tablet@gate-b")], ["10.8.5.2", "10.8.5.3"])
@@ -140,14 +138,14 @@ class TestNobodyElseHasIt(OneAddress):
         self.assertEqual([self.address(f, "devices/" + s) for s in ("phone", "phone@gate-b")], ["10.8.5.4"] * 2)
 
     def test_one_that_a_master_still_has_is_not_given_again(self):
-        """wg-easy: a device taken off while the second master was away is still there, and its config is still here."""
-        f = self.network(groups=self.FAMILY, wg_easy=False)
+        """A device taken off while the second master was away is still there, and its config is still here."""
+        f = self.network(groups=self.FAMILY)
         write(f.resolve_path("secrets/devices/gone@gate-b.conf"), "[Interface]\nPrivateKey = k\nAddress = 10.8.5.2/24\n")
         self.enroll(f, "phone", "--group", "family")
         self.assertEqual(self.address(f, "devices/phone"), "10.8.5.3")
 
     def test_a_split_tunnel_sends_each_master_its_own_range(self):
-        f = self.network(groups=self.FAMILY, wg_easy=False)
+        f = self.network(groups=self.FAMILY)
         for group, first in (("family", ["10.8.0.0/16", "10.9.0.0/16"]), ("far", ["10.9.0.0/16", "10.8.0.0/16"])):
             self.enroll(f, "phone-" + group, "--group", group, "--split")
             text = util.read_text(f.resolve_path("secrets/devices/phone-%s.conf" % group))
@@ -235,7 +233,7 @@ class TestWhatADeviceIsTold(OneAddress):
 
     def test_the_exits_master_comes_first_and_nothing_else_changes(self):
         """A group whose exit is the second master: its peer first, in the config and in `masters`."""
-        got = self.info(self.network(), wgeasy.exit_first(self.CONFIG % "10.8.0.0/16", ["10.8.0.0/16", "10.9.0.0/16"], "10.9.0.0/16"))
+        got = self.info(self.network(), wgconf.exit_first(self.CONFIG % "10.8.0.0/16", ["10.8.0.0/16", "10.9.0.0/16"], "10.9.0.0/16"))
         self.assertEqual([(m["name"], m["range"], m["translated"]) for m in got["masters"]],
                          [("gate-b", "10.9.0.0/16", True), ("gate", "10.8.0.0/16", False)])
         self.assertEqual(got["address"], "10.8.5.4")

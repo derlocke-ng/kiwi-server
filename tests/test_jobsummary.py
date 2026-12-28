@@ -8,7 +8,7 @@ KIWI2 = [":: one after the other, each asked before the next: crumble-b, crumble
          ":: crumble-b: sending the role script to core@crumble.internal",
          ":: role master applied — log: /var/log/kiwi-server-role.log",
          "error: crumble-b is applied, and of its services these do not answer: pihole.crumble.internal, "
-         "wg.crumble.internal. Stopped here. Not touched: crumble, damson"]
+         "control.crumble.internal. Stopped here. Not touched: crumble, damson"]
 
 
 class SummaryTest(unittest.TestCase):
@@ -17,7 +17,7 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual([(s["name"], s["state"]) for s in got["steps"]],
                          [("crumble-b", "failed"), ("crumble", "left"), ("damson", "left")])
         self.assertEqual(got["steps"][0]["error"],
-                         "of its services these do not answer: pihole.crumble.internal, wg.crumble.internal")
+                         "of its services these do not answer: pihole.crumble.internal, control.crumble.internal")
         self.assertEqual((got["left"], got["stopped"]), (["crumble", "damson"], "crumble-b failed: stopped there"))
 
     def test_while_it_runs_and_when_it_went_through(self):

@@ -37,7 +37,7 @@ DOCS_TESTS = ("test_docs_", "test_api_steps.TestSteps.test_the_docs_name_the_rou
               "test_cli_dry_run.TestNothingIsChanged.test_apply_says_what_its_dry_run_leaves_alone",
               "test_manifest_pictures.TestPictures.test_they_are_there_and_small_enough", "test_place_names.TheDocs.",
               "test_armbian_build.TestBoardBuild.test_the_board_guide_names_both_settings_as_on_the_page",
-              "test_first_network.FirstNetwork.")
+              "test_first_network.FirstNetwork.", "test_vpn_server.TestServer.test_no_old_server_words")
 
 
 def tests(suite, out):

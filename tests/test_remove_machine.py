@@ -11,7 +11,7 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from test_kiwiserver import Base, FakeWgEasy, write  # noqa: E402
+from test_kiwiserver import Base, write  # noqa: E402
 from test_masters import FLEET  # noqa: E402
 from kiwiserver import cli, config, masters, remote, setup as setupmod, util, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
@@ -52,6 +52,7 @@ class RemoveBase(Base):
             write(f.resolve_path("secrets/%s.conf" % stem), "[Interface]\nAddress = 10.10.0.9/24\n")
             write(f.resolve_path("secrets/devices/%s.conf" % cli.conf_stem(f, m, "annas-phone")), "[Interface]\nAddress = 10.10.3.9/24\n")
             self.on[m.name] = util.read_text(wgplain.conf_path(f, m.name))
+        cli.record_applied(f, *[m.name for m in f.masters()])           # (both run)
         return f
 
     def load(self):
@@ -102,7 +103,6 @@ class TestOffEveryMaster(RemoveBase):
         self.assertNotIn("# %s (" % host, self.on["crumble"])
         # what its next update carries, and any push: the network's data is without it
         self.assertNotIn(f.hosts["papaya"].hostname, util.read_text(wgplain.conf_path(f, "crumble-b")))
-        # wg-easy's file beside the conf comes with no apply (25 Dec 2026, the lab: the key was still in it): noted, and brought after the next one
         self.assertEqual(list(cli.fleet_state(self.load())["vpn_off"]), ["crumble-b"])
         f = self.load()
         master = cli._master_of(f, self.roles, self.ms, "crumble-b")
@@ -138,25 +138,23 @@ class TestOffEveryMaster(RemoveBase):
         for m in ("crumble", "crumble-b"):
             self.assertNotIn("annas-phone", self.on[m])
 
-    def test_wg_easy_that_does_not_answer_is_noted_and_its_next_apply_takes_it_out(self):
-        f, api = self.network(FLEET.replace("wg_password: w,", "wg_password: w, wg_easy: true,") % "", two=False), FakeWgEasy()
-        self.addCleanup(api.stop)
+    def test_a_new_machine_of_the_same_name_keeps_its_key_when_the_master_answers_again(self):
+        f = self.network(two=False)
         host, master = f.hosts["papaya"].hostname, f.hosts["crumble"]
-        key = next(c["publicKey"] for c in wgplain.Peers(f, master).clients() if c["name"] == host)
-        api.clients = [{"id": "id-2", "name": host, "address": "10.10.0.2", "enabled": True, "publicKey": key},
-                       {"id": "id-3", "name": "annas-phone", "address": "10.10.3.2", "enabled": True, "publicKey": "PHONE"}]
-        with mock.patch.object(remote, "Tunnel", side_effect=KiwiError("not reached")):
-            rc, said = self.remove()
+        key = wgplain.Peers(f, master).client(host)["publicKey"]
+        self.silent = {"crumble"}
+        rc, said = self.remove()
         self.assertEqual(rc, 0, said)
-        self.assertIn("crumble does not answer: it accepts the WireGuard key of %s until its next apply" % host, said)
-        self.assertEqual(cli.fleet_state(self.load())["vpn_off"], {"crumble": {host: key}})
-        # a new machine of that name has another key: it stays
-        api.clients.append({"id": "id-4", "name": host, "address": "10.10.0.4", "enabled": True, "publicKey": "NEW"})
+        self.assertIn("until its next update", said)
         f = self.load()
         master = cli._master_of(f, self.roles, self.ms, "crumble")
-        with mock.patch.object(remote, "Tunnel", lambda *a: contextlib.nullcontext(api.url)):
-            cli.vpn_off_waiting(f, master, "crumble")
-        self.assertEqual([c["publicKey"] for c in api.clients], ["PHONE", "NEW"])
+        self.assertIn("crumble", cli.fleet_state(f)["vpn_off"])
+        new = wgplain.Peers(f, master).create(host)
+        self.silent.clear()
+        cli.vpn_off_waiting(f, master, "crumble")
+        self.assertNotIn(key, self.on["crumble"])
+        self.assertIn(new["publicKey"], self.on["crumble"])
+        self.assertIn("annas-phone", self.on["crumble"])
         self.assertNotIn("vpn_off", cli.fleet_state(f))
 
 

@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
-from kiwiserver import cli, config, control as controlmod, form as formmod, partmove, remote, roles as rolesmod, timeline, util  # noqa: E402
+from kiwiserver import cli, config, control as controlmod, form as formmod, partmove, remote, roles as rolesmod, timeline, util, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
 from test_kiwiserver import Base, write  # noqa: E402
@@ -147,6 +147,8 @@ class TestMoveLeavesARecord(Base):
             data["defaults"].update(defaults)
             write(f.path, yaml.safe_dump(data, sort_keys=False))
             f = config.Fleet.load(f.path)
+        for m in f.masters():               # (a master that was applied has its VPN server's keys in the network's data)
+            wgplain.Peers(f, m, new=True).save()
         for name in f.hosts:
             cli.record_applied(f, name)
         return f

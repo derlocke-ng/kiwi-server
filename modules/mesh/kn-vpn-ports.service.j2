@@ -1,22 +1,36 @@
 [Unit]
 Description=kiwi stack: the ports this machine opens on the VPN
+{% if module != 'vpn-client' %}
 DefaultDependencies=no
 RequiresMountsFor=/var/lib/kiwi-mesh
 Wants=network-pre.target
 Before=network-pre.target kn-mesh.service kiwi-stack.service
+{% else %}
+After=firewalld.service
+{% endif %}
 # (rules that do not load are tried several times in one apply: the next apply, with the right ones, starts it all the same)
 StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+{% if module == 'vpn-client' %}
+ExecStart=-/bin/bash {{ docker_dir }}/kiwi/vpn-ports.sh
+{% else %}
 # (at boot the stack's folder may lie on a disk that opens later, over the network: the rules loaded last are the same ones)
-ExecStart=/bin/bash -c 'if [ -r {{ docker_dir }}/kiwi/vpn-ports.sh ]; then exec /bin/bash {{ docker_dir }}/kiwi/vpn-ports.sh; fi; set -o pipefail; cat /var/lib/kiwi-mesh/vpn-ports.nft | nft -f -'
+ExecStart=/bin/bash -c 'if [ -r {{ docker_dir }}/kiwi/vpn-ports.sh ]; then exec /bin/bash {{ docker_dir }}/kiwi/vpn-ports.sh nft; fi; set -o pipefail; cat /var/lib/kiwi-mesh/vpn-ports.nft | nft -f -'
 # (its rules stay when it stops: a stopped stack is on the VPN as well)
+{% endif %}
 
 [Install]
 WantedBy=multi-user.target
 
+{% if module != 'vpn-client' %}
 # an apply in which this unit does not start ends with an error (kiwi-stack)
+{% endif %}
 [X-Kiwi]
+{% if module != 'vpn-client' %}
 Needed=yes
+{% endif %}
+# The bundle may already be gone. Keep any rule firewalld refused to remove for the next try.
+Gone=s=/var/lib/kiwi-mesh/vpn-ports.firewalld; if [ -s "$s" ]; then /bin/bash "$s.sh" gone "$s"; fi

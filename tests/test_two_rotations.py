@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
-from kiwiserver import certs, config, machinekey, rotate, unlock, util, wgeasy  # noqa: E402
+from kiwiserver import certs, config, machinekey, rotate, unlock, util, wgconf  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
 import test_rotate_ca_vpn as tr  # noqa: E402
@@ -25,7 +25,6 @@ class Cut(BaseException):
 
 class Case(tk.Base):
     home, keys_on, runner = tk.TestRotate.home, tk.TestRotate.keys_on, tk.TestRotate.runner
-    wg_easy = False
 
     def setUp(self):
         super().setUp()
@@ -40,7 +39,7 @@ class Case(tk.Base):
         tk.write(os.path.join(self.bin, "getent"), '#!/bin/sh\necho "u:x:0:0::$FAKE_HOME:/bin/sh"\n')
         os.chmod(os.path.join(self.bin, "getent"), 0o755)
         self.key = util.ssh_key(os.path.join(self.tmp, "secrets", "admin_ed25519"), "the network")
-        vpn = dict(self.master()["vpn-server"], server_ip="10.9.0.1", wg_easy=self.wg_easy)
+        vpn = dict(self.master()["vpn-server"], server_ip="10.9.0.1")
         disk = {"role": "bare", "unlock": {"rings": ["house"]}}
         self.f = self.fleet({
             "defaults": dict(self.base_defaults(master={"mesh_subnet": "10.9.0.0/16"}, admin={"user": self.user, "ssh_keys": [
@@ -53,9 +52,9 @@ class Case(tk.Base):
             tk.write(os.path.join(self.home(n), ".ssh", "authorized_keys.d", "ignition"), util.read_text(self.key + ".pub"))
         self.ring, self.bound = {"new": 1, "hidden": []}, {"a": 1, "b": 1}
         old = rotate.new_private_key()
-        self.vpn_state = {"server": {"privateKey": old, "publicKey": wgeasy.public_key(old), "address": "10.9.0.1"}, "clients": {}}
+        self.vpn_state = {"server": {"privateKey": old, "publicKey": wgconf.public_key(old), "address": "10.9.0.1"}, "clients": {}}
         tk.write(self.f.resolve_path("secrets/wg-easy/gate.json"), json.dumps(self.vpn_state))
-        tk.write(self.f.resolve_path("secrets/a.kiwi.conf"), "[Interface]\nPrivateKey = k\n[Peer]\nPublicKey = %s\n" % wgeasy.public_key(old))
+        tk.write(self.f.resolve_path("secrets/a.kiwi.conf"), "[Interface]\nPrivateKey = k\n[Peer]\nPublicKey = %s\n" % wgconf.public_key(old))
 
     # ---- the machines ----
     def rotate_ring(self, _server, _ring, _names=()):
@@ -68,12 +67,9 @@ class Case(tk.Base):
         self.bound[h.name] = self.ring["new"]
 
     def on_gate(self, _tgt, _script, data=None, **_kw):
-        if data:
-            self.vpn_state, end = json.JSONDecoder().raw_decode(data.decode())
-            if not self.wg_easy:        # plain WireGuard runs with the conf that comes behind it
-                key = data.decode()[end:].split("PrivateKey = ")[1].split()[0]
-                self.vpn_state["server"] = {"privateKey": key, "publicKey": wgeasy.public_key(key)}
-        return b"given\n" if data else json.dumps(self.vpn_state).encode()
+        key = wgconf.private_key(data.decode())
+        self.vpn_state["server"] = {"privateKey": key, "publicKey": wgconf.public_key(key)}
+        return b"put\nloaded\n"
 
     # ---- the rotations, each run to where it goes by itself ----
     def fresh(self):
@@ -303,7 +299,7 @@ class TestCutOff(Case):
 
         def fits():
             server = self.vpn_state["server"]
-            self.assertEqual(wgeasy.public_key(server["privateKey"]), server["publicKey"])
+            self.assertEqual(wgconf.public_key(server["privateKey"]), server["publicKey"])
             named = self.notes()["wireguard"].get("gate") or {}
             if key() != server["publicKey"]:            # (the machine has both, and takes the one that answers)
                 self.assertEqual({key(), server["publicKey"]}, {named.get("old"), named.get("new")})
@@ -329,9 +325,8 @@ class TestCutOff(Case):
             self.vpn(switch=True)
             self.vpn(finish=True)
             fits()
-        for self.wg_easy in (False, True):
-            self.assertGreater(self.cuts(lambda: self.vpn(switch=True), back, before=self.vpn), 3)
-            self.assertGreater(self.cuts(lambda: self.vpn(back=True), forward, before=lambda: (self.vpn(), self.vpn(switch=True))), 2)
+        self.assertGreater(self.cuts(lambda: self.vpn(switch=True), back, before=self.vpn), 3)
+        self.assertGreater(self.cuts(lambda: self.vpn(back=True), forward, before=lambda: (self.vpn(), self.vpn(switch=True))), 2)
 
     @unittest.skipUnless(tr.shutil.which("openssl"), "needs openssl")
     def test_the_ca(self):

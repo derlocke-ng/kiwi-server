@@ -48,8 +48,8 @@ Under the scenarios, *Ways in* lists each key and password, what it opens and wh
 network password, the controllers, the LUKS passwords, and the logins of machines and apps. It shows none of them.
 
 A machine keeps data when one of its apps declares something to back up:
-Nextcloud, Vaultwarden, Immich, Paperless and the others. The VPN state of
-the master is kept by the network itself, not by a backup.
+Nextcloud, Vaultwarden, Immich, Paperless and the others. The network backup includes the
+master's WireGuard key and peers.
 
 ## An app's data is wrong or was deleted
 

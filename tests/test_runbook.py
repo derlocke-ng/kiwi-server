@@ -34,7 +34,7 @@ class TestRunbook(unittest.TestCase):
         self.assertEqual((sorbet["part-down"]["after"] if "after" in sorbet["part-down"] else None, sorbet["machine-gone"]["do"]),
                          (None, "restart"))
         self.assertEqual(runbook.sentence("part-down", medlar["part-down"]),
-                         "When a container is down: restarted after 2 minutes, at most 3 times a day, then left to a person.")
+                         "When an app is down: restarted after 2 minutes, at most 3 times a day, then left to a person.")
         self.assertEqual(runbook.sentence("disk-full", medlar["disk-full"]), "When its disk fills up: old images of its apps are removed at 90 %.")
         self.assertEqual(runbook.sentence("machine-gone", None), "When it is unreachable: you are told; nothing is done.")
         self.assertEqual(runbook.errors(f), [])
@@ -391,7 +391,7 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
         h = f.hosts["medlar"]
         self.assertEqual([r[0] for r in runbook.machine_lines(h, {"web": "git", "db": "git", "play": "games"}) if r[1] == "part-down"], ["db", "web"])
         got = runbook.acting(h, ROLES)
-        for case, words in (("part-down", "container"), ("update-failed", "LUKS password"), ("certificate-due", "network's CA")):
+        for case, words in (("part-down", "down"), ("update-failed", "LUKS password"), ("certificate-due", "network's CA")):
             with self.subTest(case=case):
                 self.assertIn(words, " ".join(runbook.words(case, got[case])))
                 self.assertIn(words, runbook.sentence(case, got[case]))
@@ -499,12 +499,12 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
                          "Back up after 36 h, 2× at most in a week")
         twice = runbook.acting(self.net([{"case": "backup-overdue", "do": "backup-now", "tries": 2}]).hosts["medlar"], ROLES)
         self.assertEqual(runbook.sentence("backup-overdue", twice["backup-overdue"]),
-                         "When its backup is overdue: a backup is requested after 36 hours, at most 2 times in a week.")
+                         "When its backup is overdue: a backup starts after 36 hours, at most 2 times in a week.")
         self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "after": 0}]), "medlar", "backup-overdue"),
                          "Back up after 6 h, at each check until one works")
         bare = runbook.acting(self.net([{"case": "backup-overdue", "do": "backup-now", "after": 0}]).hosts["medlar"], ROLES)
         self.assertEqual(runbook.sentence("backup-overdue", bare["backup-overdue"]),
-                         "When its backup is overdue: a backup is requested after 6 hours, and again at each check until one works.")
+                         "When its backup is overdue: a backup starts after 6 hours, and again at each check until one works.")
 
     def test_cut_off_stop_is_taken_and_never_promised(self):
         f = self.net([{"case": "cut-off", "do": "stop"}])
@@ -518,7 +518,7 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
         for kind in ("master", "node"):
             doc = {"defaults": {"recovery": {kind: {"do": "reinstall"}}}}
             field = next(x for g in form.groups({}, ["ucore"], doc, None) for x in g["fields"] if x["name"] == "recovery.%s.do" % kind)
-            self.assertEqual(field["options"][0], {"value": "tell", "label": "Report without rebooting"})
+            self.assertEqual(field["options"][0], {"value": "tell", "label": "Alert only"})
             self.assertEqual((field["value"], field["options"][-1]),
                              ("reinstall", {"value": "reinstall", "label": "Restart (reinstall is not built yet)"}))
         f = self.net(recovery={"master": {"after": 1, "do": "reinstall"}})

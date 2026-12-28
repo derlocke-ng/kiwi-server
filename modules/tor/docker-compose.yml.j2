@@ -4,12 +4,16 @@ services:
     image: {{ image }}
     container_name: {{ container_prefix }}-tor
     healthcheck:
-{% if tor_taken %}
-      # SOCKS is off. Asking the port here would check the page instead of Tor.
+{# where torrc puts SOCKS: socks_bind's own address and port, not always 9050 #}
+{% set bind = (socks_bind | string).split()[0] if socks_bind else '' %}
+{% set port = (bind.rpartition(':')[2] | int(-1)) if bind else 9050 %}
+{% if tor_taken or port < 1 %}
+      # SOCKS is off, or not on a port. Asking one here would check something else instead of Tor.
       test: ["CMD", "pidof", "tor"]
 {% else %}
-{% set socks = vpn_ip if network_mode == 'vpn-server' and vpn_ip else '127.0.0.1' %}
-      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/{{ socks }}/9050'"]
+{% set at = bind.rpartition(':')[0] | replace('[', '') | replace(']', '') %}
+{% set socks = (at if at not in ('', '*', '0.0.0.0', '::') else '127.0.0.1') if bind else vpn_ip if network_mode == 'vpn-server' and vpn_ip else '127.0.0.1' %}
+      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/{{ socks }}/{{ port }}'"]
 {% endif %}
       interval: 60s
       timeout: 10s
@@ -26,7 +30,7 @@ services:
       {{ network_name }}:
         ipv4_address: {{ container_ip }}
     ports:
-      - "127.0.0.1:9050:9050/tcp"
+      - "127.0.0.1:9050:{{ port if port > 0 else 9050 }}/tcp"
 {% endif %}
     restart: unless-stopped
     # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate

@@ -22168,7 +22168,9 @@ class TestWeb(WebBase):
             self.assertIn(words, body)
         for words in ("control.papaya.home", "all services", "Game servers"):         # no admin page, no second page, no games here
             self.assertNotIn(words, body)
-        code, body = self.ask("/start/public")
+        self.assertNotIn("Sign up", self.ask("/start/public")[1])       # (the store is closed: whether that link is one of the inside is not known)
+        with mock.patch.object(self.c, "fleet_info", lambda: {"domain": "home"}):
+            code, body = self.ask("/start/public")
         self.assertEqual(code, 200)
         for words in ("chat.example.org", "Run by people, not by a company", "Sign up"):
             self.assertIn(words, body)

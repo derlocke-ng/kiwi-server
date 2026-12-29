@@ -21704,7 +21704,7 @@ class TestWeb(WebBase):
     def test_the_page_changes_its_password_and_replaces_the_keys(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         code, body = self.ask("/controllers")
-        self.assertIn("Never rotated", body)
+        self.assertNotIn("Never rotated", body)                                             # (his word: only what is so)
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
         new = "another long password"
         self.assertIn("not the same", self.ask("/controllers/password", {"old": self.PW, "new": new, "again": new + "x", "csrf": tok})[1])

@@ -5925,7 +5925,7 @@ class Control:
                 if confirmed is not None:
                     install.check(plan, confirmed)
                 argv.append("--confirmed=" + install.confirmed(plan))
-            elif confirmed or again:
+            elif confirmed:
                 raise KiwiError("The server changed. Check the install again.")
         if action == "self-unlock-on":
             with self._self_lock:

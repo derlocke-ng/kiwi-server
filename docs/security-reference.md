@@ -358,6 +358,12 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
   *Unlock disk* (`kiwi-server unlock FLEET MACHINE`) lets its Tang servers answer for its minutes (`unlock.minutes`,
   5 by default), or sends its LUKS password over Boot SSH. *Pause automatic unlock* (`unlock.paused` under `defaults:`)
   makes every Automatic machine act as Planned restarts (drilled on the lab of 25 Dec 2026, tests/drills/disk-unlock-lab.sh).
+- **The PCs and laptops of a VPN group** can be Automatic for some hours: **Automatic for 8 h** in *Disk unlock*, or 1, 4 or 24
+  hours, or until you switch it off (`kiwi-server unlock FLEET --group NAME --for 8h`, `--for on`, `--stop`). Each Tang server ends the time
+  itself, also while the control node is off, and does not need the right time for it. After a restart it answers for them again
+  with the control node's next word. Servers are never part of it. The time counts before each computer's own At boot and
+  before the pause. `defaults.unlock.groups: {NAME: on-demand}` (`--group NAME --at-boot on-demand`) is At boot of the group's
+  computers that have none of their own.
 - **A Tang server's own switch** (`kiwi-server ring FLEET NAME off|on`, the switch in *Disk unlock*, `tang.stopped`): off,
   it answers nobody, also across reboots and applies, and the machines it unlocks wait for Unlock disk.
 - A Tang server cannot unlock the machine it runs on. The controller Tang server, named

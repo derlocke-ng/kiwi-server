@@ -31,6 +31,7 @@ Open **Disk unlock** on the control page. It shows which machine unlocks which, 
 
 - *At boot* for each machine: *Automatic*, *Planned restarts* or *On demand* (then it waits for you after a restart)
 - *Pause automatic unlock* for the whole network, and a switch for each Tang server
+- for each VPN group with PCs or laptops *Automatic for 8 h*: they unlock without a person until the time is over or you press *Stop*
 - in each machine's row its Tang servers, *Required responses*, *Boot SSH* and *Reboot on Tang loss*
 
 If Tang does not answer, the control node can send the LUKS password over **Boot SSH**. If the machine shows

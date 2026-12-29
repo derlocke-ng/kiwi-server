@@ -73,8 +73,10 @@ class Sandbox:
         os.chmod(self.host, 0o755)
         self.env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], KT_ROOT=self.root, KIWI_AGENT_DIR=self.agent)
 
-    def t(self, *args, c="kn-tang-infra", ok=True):
-        """SCRIPT in that container."""
+    def t(self, *args, c="kn-tang-infra", ok=True, at=None):
+        """SCRIPT in that container. `at`: the control node's time in a list (now)."""
+        if args[0] in ("may", "heard") and len(args) > 1:
+            args = args[:2] + (str(int(time.time()) if at is None else at),) + args[2:]
         env = dict(self.env, KT_DB=self.db(c), KT_RAM=self.ram(c))
         got = subprocess.run(["sh", "-s", "--"] + list(args), input=here(tangkeys.SCRIPT), text=True, capture_output=True, env=env, timeout=30)
         if ok and got.returncode:
@@ -974,7 +976,7 @@ class TestWhoMay(unittest.TestCase):
     def test_the_line_is_signed_with_the_machines_key(self):
         a = tangkeys.line("k", "lime", "kn-tang-infra", 4, ["quince", "papaya"])
         self.assertEqual(a.split()[:5], ["tang", "lime", "kn-tang-infra", "4", "papaya,quince"])
-        self.assertNotEqual(a.split()[5], tangkeys.line("k2", "lime", "kn-tang-infra", 4, ["papaya", "quince"]).split()[5])
+        self.assertNotEqual(a.split()[6], tangkeys.line("k2", "lime", "kn-tang-infra", 4, ["papaya", "quince"]).split()[6])
         self.assertEqual(tangkeys.line("k", "lime", "kn-tang-infra", 4, []).split()[4], "-")
 
     def servers(self, f):

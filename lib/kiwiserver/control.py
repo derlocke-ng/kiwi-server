@@ -12049,7 +12049,8 @@ class Control:
             servers = unlock.ring_servers(fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None)
             out = {}
             for ring, s in tangkeys.servers_of(servers):
-                out.setdefault(s.name, []).append((ring, ringsmod.container(s, ring), tangkeys.allowed(fleet, ring, ring in ringsmod.stopped(s))))
+                out.setdefault(s.name, []).append((ring, ringsmod.container(s, ring), tangkeys.allowed(fleet, ring, ring in ringsmod.stopped(s),
+                                                                                                             self.clock())))
             return out
         return self._read_once("tangs", read, also=(json.dumps(self.group_times(), sort_keys=True),))
 

@@ -771,9 +771,9 @@ def signature(key_text, host, container, number, names, at):
     return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
 
 
-def line(key_text, host, container, number, names, at):
-    """`tang MACHINE CONTAINER NUMBER NAMES AT SIGNATURE`, for the answer to that machine's report. `at`: the time now."""
-    names = sorted(names)
+def line(key_text, host, container, number, names, at=None):
+    """`tang MACHINE CONTAINER NUMBER NAMES AT SIGNATURE`, for the answer to that machine's report. AT: the time now."""
+    names, at = sorted(names), time.time() if at is None else at
     return "tang %s %s %d %s %d %s" % (host, container, int(number), ",".join(names) or "-", int(at),
                                        signature(key_text, host, container, number, names, at))
 

@@ -20,7 +20,8 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
 - One setting, not two mechanisms, and settable from the start: in the wizard and wherever a machine is added.
 - Off means that the Tang server stays silent, not that the disk is changed: "just block its access to the tang servers itself"
   (23 November).
-- Groups of devices with one switch each come later. Everything that turns, pauses or unlocks takes a set of machines.
+- Groups of devices with one switch each: a VPN group's PCs and laptops (29 December 2026, below). Everything that turns, pauses or
+  unlocks takes a set of machines.
 
 ## What there is
 
@@ -48,8 +49,8 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
 
 ## When it may unlock: one setting
 
-`unlock.at_boot`, *At boot*, for each machine and each PC; under `defaults:` for the whole network (a machine's own
-setting, then the network's; a group's will go between the two).
+`unlock.at_boot`, *At boot*, for each machine and each PC; under `defaults:` for the whole network. A machine's own setting counts,
+then the network's. For a PC or laptop its VPN groups' (`defaults.unlock.groups`) comes between the two.
 
 | At boot | Unlocks without a person | Waits for *Unlock disk* |
 |---|---|---|
@@ -73,6 +74,31 @@ setting, then the network's; a group's will go between the two).
 - A **Tang server's own switch** (`tang.stopped`) makes it silent for every machine it unlocks. Unlock disk still works.
 
 Nothing of this touches a disk, so it holds for a machine that is off or stolen as well.
+
+### A VPN group for some hours
+
+The owner (25 and 29 December 2026) has computers for secure development in one VPN group, On demand. While he works on them he starts
+a time: *Automatic for 8 h*, or 1, 4 or 24 hours, or until he switches it off. Until then they unlock after every restart. *Stop* ends it.
+
+- It is for the PCs and laptops of the group (`clients:`), at the group's members of now. **Never for a machine**, also when
+  a machine has an address of the group.
+- A running time counts above At boot and above the pause: a person started it for these computers. Of several groups the time that
+  ends last counts. It gives the Tang servers' keys only, never the emergency key.
+- `defaults.unlock.groups: {secure-dev: on-demand}` is At boot of the group's computers. A computer's own At boot counts before it. In
+  several groups with a setting the strictest counts (On demand, Planned restarts, Automatic).
+- **The Tang server ends the time itself.** Its list names such a computer `NAME@UNTIL`, and the signed line has the control node's time
+  now. The Tang server counts the rest by its machine's uptime. So its clock does not matter, and the time ends without the
+  control node. It ends with the look of every minute before the end, at most 65 seconds early and never late.
+- The same end told again never makes a time longer, and none is longer than a day.
+- **Only the control node's word begins one.** After a restart of its machine a Tang server answers for these computers
+  with the control node's next answer, about a minute later. It never does so by its own list or another Tang host's: somebody may
+  have pressed Stop meanwhile. Another Tang host's newer list can end one.
+- Start and Stop are no job, because a job waits for the ones before it. The time is in what the network remembers
+  (`.kiwi-state.json`, `unlock_groups`), beside the minutes of Unlock disk; a restored network backup does not bring it back.
+- Who may: as Unlock disk, an operator. The group's At boot: an admin. Activity has who, which group and until when, and who pressed Stop.
+- What stays: a Tang server that is cut off from the control node hears a Stop late, as every change (*Not heard yet*). While
+  the control node does not answer, nobody can press Stop; the end holds. If the control node's own clock is set back by less than two
+  minutes and the Tang server's machine restarts then, the time is that much longer. Set back by more, the control node takes the time as over.
 
 ## How a Tang server is silent for one machine: a key for each
 
@@ -223,16 +249,25 @@ Tang unlocks 4. quince waits for you.
 
 Pause automatic unlock                              (off)      (the network's switch)
 
-papaya      Tang on lychee or lime                    Tang
-lychee      Tang on lime and medlar, both needed      Tang
-quince      Tang on lychee and lime, when you allow   On demand   [Unlock disk]
-medlar      papaya sends its LUKS password            Boot SSH
-sorbet      Tang on papaya or lime, by tunnel         Tang
-damson      No Tang yet: you unlock it in Kiwi        By you
+VPN groups
+secure-dev  2 PCs, 1 laptop · On demand               [Automatic for 8 h] ⋮
+office      2 PCs · Automatic until 17:12 · mira      [Stop]
+
+Machines
+papaya      via lychee or lime                        Tang
+lychee      via lime and medlar                       Tang
+quince      On demand · via lychee or lime            Tang        [Unlock disk]
+medlar      via papaya                                Boot SSH
+sorbet      via papaya or lime, by tunnel             Tang
+damson      Manual                                    Boot SSH
 ```
 
+- A VPN group with PCs or laptops is a row (`unlock.group_rows`, `ui.unlock_group`). Inside, each computer by name and one chip: *Tang*,
+  *Tang off*, *LUKS password* or *Not encrypted*. Where its computers are not all On demand the line counts them (*2 of 3 On demand*), and
+  ⋮ has *On demand* for the group. A network without such a group shows nothing of this.
+
 - While a machine waits its chip is *Waiting for unlock*, with the button.
-- *Planned restarts*: the line ends *after planned restarts*; while the pause is on, Automatic machines say so too.
+- *Planned restarts*: the line begins with it; while the pause is on, Automatic machines say so too.
 - Inside a machine, the ways in the order they are tried: *At boot* (the three values, one line each); 1 *Tang*
   (`lychee or lime, 1 needed`); 2 *Boot SSH* (`If Tang is silent: LUKS password from papaya`, or `Not used: both Tang servers are
   required`); 3 *Self-unlock* (`Off. TPM: once, or for updates`, opening to *Self-unlock once* and *Self-unlock for
@@ -252,7 +287,6 @@ damson      No Tang yet: you unlock it in Kiwi        By you
   when off `Off: papaya, lychee and sorbet wait for you`. One on a disk that is not encrypted says *Not encrypted: its Tang
   keys are readable*. One that has not heard a change says so.
 - Last line: *Machine stolen? Rotate the Tang keys.* with **Rotate keys**.
-- Room for a group's heading above its machines (backlog 460); no group settings yet.
 
 ## The first-run wizard and every Add
 

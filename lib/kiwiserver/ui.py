@@ -909,7 +909,8 @@ def joining_parts(j, overview=False):
     j, parts = j or {}, []
 
     def about(r):
-        return " · ".join(x for x in (r.get("person") or "", r.get("kind") or "", "from %s" % r["from"] if r.get("from") else "") if x)
+        return " · ".join(x for x in ("Tried a second time" if r.get("again") else "", r.get("person") or "", r.get("kind") or "",
+                                      "from %s" % r["from"] if r.get("from") else "") if x)
     waiting = []
     for r in j.get("waiting") or []:
         at = "%s:%s" % (r["name"], r["fingerprint"])
@@ -5671,9 +5672,9 @@ def controllers(net):
     parts = []
     if not accounts and (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
+    parts += joining_parts(net.get("joining"))          # (what waits for a person first)
     if "admins" in net:
         parts.append(admins_group(net["admins"] or {}))
-    parts += joining_parts(net.get("joining"))
     parts.append(group("Controllers", rows, info=CONTROLLERS_INFO,
                        buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")]))
     inv = net.get("invites")

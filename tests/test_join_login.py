@@ -251,7 +251,8 @@ class TestJoins(Joins):
         self.assertIn("Allow it on laptop.", body)
         self.assertNotIn("omar", body)                                          # nobody is told who the admins are
         self.assertNotIn('name="password"', body)
-        self.assertIn("pixel asks to join: allow or refuse it", [x["text"] for x in self.c.odd("laptop")])
+        watch = {"Authorization": "Bearer " + self.c.watch_token("laptop")}      # Kiwi, closed on her other phone, tells it
+        self.assertEqual([j["name"] for j in self.send("/api/watch", **watch)[1]["joining"]], ["pixel"])
         self.assertEqual(self.says("waiting/pixel", {"allow": True}, who="laptop"), (200, {"name": "pixel", "allowed": True}))
         self.assertEqual(self.comes_in(ident=ident), "admin")
 

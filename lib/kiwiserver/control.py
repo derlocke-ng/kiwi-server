@@ -13953,7 +13953,6 @@ class Control:
     # certain: each is a line of the audit log. The text is for a lock screen: machines, no addresses, no names of people
     ODD = {"joined as controller with a controller invite": "A new controller joined the network",
            "joined as controller by a login": "New device, by a login: %s",
-           "asks to manage the network, by a login": "%s asks to join: allow or refuse it",
            "changed the control password": "The network password was changed",
            "the recovery key set a new control password": "The network password was changed with the recovery key",
            "stopped the credential reset": "The credential reset was stopped",

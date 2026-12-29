@@ -85,6 +85,41 @@ others are in the store's `controllers.json`. So the list of
 controllers travels with the network data and every change of it is in the audit log. Scopes will
 need more than a name there.
 
+### Joining is logging in (29 December 2026; the control node's half is built, Kiwi's is not)
+
+A person has the role, a controller is a device of theirs. So a device joins by their login, without a code
+(`lib/kiwiserver/joinlogin.py`). A code from *Add controller* works as before.
+
+1. `POST /api/join` {name, key, client, "login": true} answers {name, waits: true, fingerprint, login: "/join/ID"}. ID has 256
+   random bits, and only that device gets it. The request is an entry in the control node's memory: three for one address,
+   fifteen minutes. Nobody is told of it before the login.
+2. `/join/ID` leads to the accounts, which always ask anew. Then it says *Add this phone?* with name and fingerprint. The page
+   works only from the address the request came from, and gives that browser no login of the control page.
+3. With a second factor the login is the yes: *Require 2FA* is on for that person, and their account has one. Kanidm 1.12.4 goes
+   on letting in an account that had a password alone before the rule was switched on, so the rule alone does not count
+   (`accounts.sh login NAME`, tried on 29 December 2026). When it cannot be read, it does not count either.
+4. Else the request waits for a yes: from a device of that person, another admin, or the recovery key typed on the new device. The
+   person's own login of the control page can only refuse: it is the same password a second time. In a network with one password that
+   password is the login. With accounts beside it, it is a yes only for an admin whom nobody else could let in.
+5. The device gets its person and that person's role at once, also with *Controller roles* off (`login` in its record). An
+   admin's key opens the secret store, any other opens nothing. An account without a role adds no device.
+6. While the secret store is closed nobody joins. The recovery key opens it and says yes. The login still says who, and the
+   emergency login gets that name.
+7. *Not me* (*New devices*, for seven days) puts the device out at once and removes its key when no job runs. No other device joins by a
+   login of that account until its password changed (Kanidm gives it a new id) or another admin allows it. The recovery key
+   still lets one in.
+
+`POST /api/controller/hello` with {name, "join": ID} says beside its answer how the request stands: `join`: {state: login, yes,
+closed, refused or over, until, by, reason}. Without the ID, or with a wrong one, it says no more than for any waiting device.
+
+**A shared computer** asks with "session": true: a login, and no device. Five minutes, no waiting list, no key anywhere. hello then gives
+{"challenge", "session": true} once, to the address that asked: the person's login of the control page, encrypted to the key of the
+request.
+
+Tried: `tests/drills/join-login-kanidm.sh`, with Kanidm 1.12.4 and Chromium. Not tried: a passkey.
+
+Not built: the old entry of a phone that joins again is not removed. It is taken off by hand (*Remove…*).
+
 ## Whose a controller is (22 December 2026)
 
 The owner, 19 December 2026: a phone or a laptop usually has one person, a company's computer can have

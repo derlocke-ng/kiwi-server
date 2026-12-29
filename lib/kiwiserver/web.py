@@ -12461,8 +12461,9 @@ def make_app(control: Control):
                "restarted": control.restarted(),
                # a device that asks to manage the network: somebody must say yes within fifteen minutes (read only here;
                # for who may answer it)
-               "joining": [{k: j[k] for k in ("name", "fingerprint", "since")} for j in control.joining()]
-               if maymod.allows(control.role_of(who, controller=True, watch=True), "controllers") else []}
+               "joining": [{k: j[k] for k in ("name", "fingerprint", "since")} for j in (
+                   control.joining() if maymod.allows(control.role_of(who, controller=True, watch=True), "controllers") else [])
+                   + control.join_logins.waiting(who, True, control.controller_persons().get(who) or "")]}
         # ?device=NAME: that device's vpn_next too (a master's next WireGuard key: addresses and public keys, as GET
         # /api/devices/NAME gives it), so Kiwi follows a key rotation while it is closed; noted like a fetch of it, so
         # a master's switch knows the phone was told (backlog 213, the Kiwi session's idea, 18 Dec 2026)

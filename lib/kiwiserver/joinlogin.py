@@ -523,7 +523,7 @@ JOIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="l
 {% if name %}<p class="muted"><b>{{ name }}</b></p>{% endif %}</div>
 {% if refresh %}<meta http-equiv="refresh" content="5;url=/join/{{ id }}">{% endif %}
 <div class="card">{% for line in lines %}<p>{{ line }}</p>{% endfor %}
-{% if fingerprint %}<p class="muted">Fingerprint<br><code>{{ fingerprint }}</code></p>{% endif %}
+{% if fingerprint %}<p><span class="muted">Fingerprint</span><br><code>{{ fingerprint }}</code></p>{% endif %}
 {% if error %}<p class="bad" role="alert">{{ error }}</p>{% endif %}
 {% if proof %}<form method="post" action="/join/{{ id }}/add"><input type="hidden" name="proof" value="{{ proof }}">
 <div class="actions ends"><a href="/join/{{ id }}">Another account</a><button class="primary">{{ go }}</button></div></form>{% endif %}

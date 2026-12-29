@@ -349,3 +349,49 @@ A server that no longer starts can be started into netcup's rescue system
 (`vps rescue fleet.yaml sorbet --name on --yes`, then `--name off`). Its
 disk stays as it is; root logs in with a password netcup makes, which goes
 into the network's secret store (`secrets/rescue/`), not onto the screen.
+
+## A server at another provider
+
+Kiwi can also log in at five other providers, on the control page, in Kiwi
+Server and with `kiwi-server vps`. **All five are untested**: they were written
+from the public descriptions of the providers' APIs and tested against
+stand-ins. Nobody has tried them with an account yet. The word *untested*
+stands beside their names until somebody has.
+
+| `--provider` | Log in with | What Kiwi can do there |
+|---|---|---|
+| `hetzner` (Hetzner Cloud) | a project token | list servers, restart, server snapshots, rescue system |
+| `contabo` (Contabo) | client ID, client secret, API user, API password | list servers, restart, server snapshots, rescue system |
+| `digitalocean` (DigitalOcean) | an access token | list servers, restart, server snapshots |
+| `aws` (Amazon EC2) | an access key, its secret, a region | list servers, restart, server snapshots |
+| `ionos` (IONOS Cloud) | an API token, or user and password | list servers, restart |
+
+```bash
+kiwi-server vps login fleet.yaml --provider hetzner    # asks for the token
+kiwi-server vps list fleet.yaml --provider hetzner
+kiwi-server vps offers fleet.yaml --provider hetzner   # what it rents, as its API names it
+```
+
+Rent the server at the provider. Kiwi does not order one. Kiwi does not install
+these servers either: make the install media, upload the ISO at the provider and
+start the server from it. Not every provider takes an ISO of your own. Check
+that before you rent a server.
+
+- The key is kept in the secret store of the network, as netcup's login is. A
+  script gives it to `vps login` as JSON on standard input, for example
+  `{"token": "…"}`.
+- `vps offers` says *price not named* or *RAM not named* where the API has no
+  such value. Look at the price at the provider before you order.
+- If a provider refuses a request, the error shows its own reason.
+- Contabo's login user is `admin`, not `root`. `vps probe` shows it.
+- A new Cube at IONOS has no network card, so it has no IP address. The list
+  says so. Add the card in the IONOS Cloud Console.
+- Hetzner names the root password of its rescue system only once. Kiwi puts it
+  into the secret store at once. Contabo's rescue system takes the SSH key of
+  the instance.
+
+The programs that talk to these providers are the
+[kiwi-providers](https://github.com/derlocke-ng/kiwi-providers) repository.
+Each release of kiwi-server contains a copy of one reviewed commit. Kiwi never
+downloads one while it runs, and there is no setting for programs from another
+place.

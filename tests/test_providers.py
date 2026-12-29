@@ -63,6 +63,15 @@ class Shed(providers.Provider):
         self.calls.append(("order", sid, order))
 
 
+def app_logins(env):
+    """The app's own functions of a login at a provider, in `env`."""
+    import ast
+    tree = ast.parse(util.read_text(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")))
+    exec(compile(ast.Module([f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name in ("hoster_login", "ask_hoster_keys")], []),
+                 "app", "exec"), env)
+    return env
+
+
 class TestShed(unittest.TestCase):
     def setUp(self):
         kiwi_test.own_network(self)
@@ -347,11 +356,11 @@ class TestShed(unittest.TestCase):
         glib.idle_add.side_effect = lambda fn, *args: fn(*args)
         sub.Popen.return_value.stdout = []
         sub.Popen.return_value.wait.return_value = 0
-        threads.Thread.side_effect = lambda target, **kw: mock.Mock(start=target)
+        threads.Thread.side_effect = lambda target, **kw: mock.Mock(start=lambda: target(*kw.get("args", ())))
         rows = mock.Mock(return_value=(0, json.dumps(self.shed.servers()), ""))
         dialog = types.SimpleNamespace(win=mock.Mock())
-        bind(dialog, dict(Gtk=gtk, GLib=glib, Adw=mock.Mock(), os=os, json=json, subprocess=sub, threading=threads,
-                          run_cli=rows, providersmod=providers), "AddMachineDialog", "hoster")
+        bind(dialog, app_logins(dict(Gtk=gtk, GLib=glib, Adw=mock.Mock(), os=os, json=json, subprocess=sub, threading=threads,
+                                     run_cli=rows, providersmod=providers)), "AddMachineDialog", "hoster")
         first, second = {}, {}
         for picked in (first, second):
             dialog.hoster({"title": "", "desc": ""}, self.shed, picked, mock.Mock())
@@ -370,8 +379,8 @@ class TestShed(unittest.TestCase):
         sub.Popen.return_value.wait.return_value = 0
         threads.Thread.side_effect = lambda target, args, **kw: mock.Mock(start=lambda: target(*args))
         env = dict(Gtk=gtk, GLib=glib, Adw=mock.Mock(), os=os, json=json, subprocess=sub, threading=threads,
-                   run_cli=lambda *a, **kw: (0, json.dumps(self.shed.servers()), ""))
-        bind(wizard, env, "SetupWizard", "row_for", "lookup_row")
+                   run_cli=lambda *a, **kw: (0, json.dumps(self.shed.servers()), ""), providersmod=providers)
+        bind(wizard, app_logins(env), "SetupWizard", "row_for", "lookup_row")
         opts = [{"label": p.name, "value": p.id} for p in (self.shed, providers.get("netcup"))]
         choice = wizard.row_for({"id": "where", "type": "choice", "label": "Where", "options": opts})
         choice.get_selected.return_value = 0

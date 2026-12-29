@@ -317,6 +317,7 @@ class Plugin(Provider):
 
     # ---- its login ----
     _secrets = ()
+    list_fields = ("id", "name", "address", "label", "login", "note")
 
     def _login(self):
         try:
@@ -674,7 +675,7 @@ def offer_line(p, o):
         except ValueError:
             price = None
     elif price is not None:
-        price = str(price)
+        price = price if isinstance(price, str) else "%.2f" % price
     return (str(row["id"] or ""), str(row["title"] or row["id"] or ""), size(row["memory_mb"], "%g GB RAM", 1024) or "RAM not named",
             size(row["disk_gb"], "%g GB disk") or "disk not named", price + " a month" if price else "price not named")
 

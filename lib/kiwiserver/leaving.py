@@ -46,8 +46,16 @@ def end_link(fleet, name, sync=None):
         raise util.KiwiError("no linked network called %s" % name)
     path, own = fleet.resolve_path(NOTE), store.Store.for_fleet(fleet.path)
     with util.dir_lock(os.path.dirname(path)):
-        util.write_text(path, json.dumps(dict(_read(path), **{"network/" + name: {}})), 0o600)
-        (sync or own.sync)()
+        before = _read(path)
+        util.write_text(path, json.dumps(dict(before, **{"network/" + name: {}})), 0o600)
+        try:
+            (sync or own.sync)()
+        except (util.KiwiError, OSError):       # (who is told that it failed finds the link as it was, not ended by the next save)
+            if before:
+                util.write_text(path, json.dumps(before), 0o600)
+            else:
+                os.remove(path)
+            raise
         links(fleet.path)
         if sync is None and not by_page():
             finish(fleet.path)

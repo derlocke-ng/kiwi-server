@@ -234,6 +234,17 @@ class TestThisSide(Base):
         os.remove(os.path.join(reports, "papaya.txt"))
         self.assertEqual(servers(reports), ([], ""))                    # without a linked network: as it was
 
+    def test_a_store_that_cannot_be_written_leaves_the_link_as_it_was(self):
+        self.f.seed()
+
+        def full():
+            raise OSError(28, "No space left on device")
+        with self.assertRaises(OSError):
+            leaving.end_link(config.Fleet.load(self.path), "corp", full)
+        self.assertFalse(leaving.waits(self.tmp))
+        cli.load(argparse.Namespace(fleet=self.path, roles_dir=None, cmd="list"))
+        self.assertIn("corp", federation.partners(self.tmp))
+
 
 @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
 class TestTheOtherSide(unittest.TestCase):
@@ -338,7 +349,8 @@ esac
 
     def test_a_change_that_ends_no_link_tells_nobody(self):
         renamed = [dict(self.rows[0], name="kiwi-two", tell={})] + self.rows[1:]
-        for new in (self.rows, renamed):
+        renumbered = [dict(self.rows[0], at="10.77.0.1", mesh="10.77.0.0/16", tell={})] + self.rows[1:]
+        for new in (self.rows, renamed, renumbered):
             self.assertEqual(self.run_it(new), ("", self.rows))
         self.assertFalse(os.path.exists(self.at + ".new"))
         os.remove(self.at)

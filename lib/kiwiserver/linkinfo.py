@@ -404,7 +404,7 @@ def forget(fleet):
 # ---- the last words over a link that ends ---------------------------------------------------------
 # Part of a master's role and of every machine's agent (each applies a stack, roles.goodbye_lines, machineagent.run_pieces). The stack
 # that goes on next has no peer for a linked network that the running one has: that network's master is told once, while the link is
-# still there. It asks every minute (facts.py), so the running fed-link answers it for a little longer than that. One that has not
+# still there (one of the same name with another VPN subnet was renumbered: its link goes on). It asks every minute (facts.py), so the running fed-link answers it for a little longer than that. One that has not
 # shaken hands for three minutes is away or never joined: nobody waits for it.
 GOODBYE = r'''
 link_goodbye() { # DIR PREFIX RUNTIME < the next stack's fed-link.json (nothing: it has no linked network)
@@ -415,7 +415,7 @@ import ipaddress, json, sys
 def mesh(r):
     return str(ipaddress.ip_network(r["mesh"], strict=False))
 rows, new = json.load(open("/app/fed-link.json")), json.loads(sys.stdin.read().strip() or "[]")
-gone = [r for r in rows if mesh(r) not in [mesh(x) for x in new]]
+gone = [r for r in rows if mesh(r) not in [mesh(x) for x in new] and r["name"] not in [x["name"] for x in new]]
 for r in gone:
     r["tell"] = {"ended": True}
 if gone:

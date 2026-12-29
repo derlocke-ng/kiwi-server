@@ -3089,13 +3089,28 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 continue
             argv = _initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via)
             # With more than one installer, try the known boot key first. A new one gets only its one-time password below.
-            if (host.target == "debian" and "StrictHostKeyChecking=accept-new" in argv and os.path.isfile(_known_hosts(host))
+            # (the first of an option counts: remote.ssh_opts brings accept-new again, for the running system)
+            strict = next((i for i, x in enumerate(argv) if x.startswith("StrictHostKeyChecking=")), 0)
+            pinned = _known_hosts(host)
+            if (host.target == "debian" and os.path.isfile(pinned)
                     and (luks.supplied_key(host) or luks.current_key(host) or luks.earlier_keys(host))):
-                argv[argv.index("StrictHostKeyChecking=accept-new")] = "StrictHostKeyChecking=yes"
-            sent = key
-            r = _send_password(host, runner, argv, sent)
+                argv[strict] = "StrictHostKeyChecking=yes"
+            on_record, first_meeting = (argv[strict] == "StrictHostKeyChecking=" + x for x in ("yes", "accept-new"))
+            sent, seen = key, []
+            if host.target == "debian" and first_meeting:
+                # Whoever answers first is only on record once this password opened the disk: else the next try would take a
+                # stranger for the machine and give it the others.
+                with tempfile.TemporaryDirectory() as d:
+                    met = os.path.join(d, "known_hosts")
+                    before = util.read_text(pinned) if os.path.isfile(pinned) else ""
+                    util.write_text(met, before, 0o600)
+                    argv[argv.index("UserKnownHostsFile=%s" % pinned)] = "UserKnownHostsFile=%s" % met
+                    r = _send_password(host, runner, argv, sent)
+                    seen = [x for x in util.read_text(met).splitlines() if x not in before.splitlines()]
+            else:
+                r = _send_password(host, runner, argv, sent)
             # Never give another password to a boot key that SSH just accepted for the first time.
-            if host.target == "debian" and "StrictHostKeyChecking=yes" in argv and r.returncode not in (0, 255):
+            if host.target == "debian" and on_record and r.returncode not in (0, 255):
                 others = [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)]
                 for other in dict.fromkeys(others + luks.earlier_keys(host)[::-1]):
                     if r.returncode in (0, 255) or "Timeout reached" in _last_words(r, sent):
@@ -3111,6 +3126,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 continue
             answered = True
             if took(r, a, sshport, via, sent):
+                record_boot_key(host, seen)
                 return True
         if strangers and not answered and (luks.one_time_key(host) or luks.supplied_key(host)):
             a, sshport = strangers.pop(0)

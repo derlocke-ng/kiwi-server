@@ -265,9 +265,9 @@ def row(r, ctx):
         attrs += ' id="%s"' % esc(r["anchor"])
     if r.get("copy") and r.get("value") is None:
         sub = '<span class="sel">%s</span>' % sub
-    return ('<div class="adw-row%s%s%s"%s>%s%s<span class="adw-rt"><span class="title">%s</span>%s</span>%s</div>' % (
+    return ('<div class="adw-row%s%s%s"%s>%s%s<span class="adw-rt"><span class="title"%s>%s</span>%s</span>%s</div>' % (
         " activatable" if go is not None or r.get("arrow") else "", " even" if r.get("gap") or r.get("menu") else "",
-        " property" if r.get("property") else "", attrs, dot(r["dot"]) if r.get("dot") else "", pic, esc(r["title"]),
+        " property" if r.get("property") else "", attrs, dot(r["dot"]) if r.get("dot") else "", pic, " data-password" if r.get("password") else "", esc(r["title"]),
         ('<span class="subtitle">%s</span>' % sub) if sub else "", ('<span class="adw-rs">%s</span>' % tail) if tail else ""))
 
 

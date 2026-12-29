@@ -1152,8 +1152,11 @@ class Form:
             opts = list(self.targets)
         elif field["path"] == ("role",):
             opts = [r["name"] for r in self.roles]
-        inh = self.inherited(field)
-        cur = self.current(field)
+        inh, cur = self.inherited(field), self.current(field)
+        if inh is not None:
+            inh = str(inh)
+        if cur is not None:
+            cur = str(cur)
         words = field.get("labels") or {}      # (At boot: Automatic, not by-itself, as the control page says it)
         labels = [words.get(o, o) for o in opts]
         if self.scope != "defaults":
@@ -7882,6 +7885,7 @@ class Window(Adw.ApplicationWindow):
         self.watching, self.watcher, self.watch_due, self.last_poll = None, None, False, 0     # control watch
         self.following = False    # a fetch after the control node said something changed (follow_there)
         self.writers = []         # the app's own commands that write the network's file right now (writing())
+        self.emergency_logins = None    # the emergency logins nobody confirmed, as this controller sees them (emergencylogin.py)
         self.unsaved = None       # what waits to be saved on the control node (Control.unsaved)
         self.reset = None         # a credential reset as this controller sees it (credreset.py)
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
@@ -8729,7 +8733,7 @@ class Window(Adw.ApplicationWindow):
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
             self.saved_at, self.settings_wrong = {}, {}
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
-            self.checked = self.reset = self.unsaved = self._last_live = None
+            self.checked = self.reset = self.unsaved = self.emergency_logins = self._last_live = None
             self._control_said = 0
             self.down, self.node_away = ({}, 0), False
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
@@ -11947,6 +11951,7 @@ class Window(Adw.ApplicationWindow):
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
                 "reset": self.reset if self.doc.path else None, "unsaved": self.unsaved if self.doc.path else None,
+                "emergency_logins": self.emergency_logins if self.doc.path else None,
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
                 **({"admins": self._admins[1]} if getattr(self, "_admins", None) and self._admins[0] == self.doc.path
                    and self._admins[1] else {}),
@@ -12129,6 +12134,8 @@ class Window(Adw.ApplicationWindow):
             "spare-take": lambda typed: (self.spawn(["control", "take-over", path], "The spare control node takes over…",
                                                     secret=str((typed or {}).get("password") or "")),
                                          setattr(self, "_controllers_asked", False)),
+            "emergency-mine": lambda: self.emergency_answer("mine", rest), "emergency-not-mine": lambda: self.emergency_answer("not-mine", rest),
+            "emergency-dismiss": lambda: self.emergency_answer("dismiss", rest),
             "reset-ask": lambda: self.reset_do("ask"), "reset-confirm": lambda: self.reset_do("confirm", rest),
             "reset-stop": lambda: self.reset_do("stop", rest), "reset-finish": lambda: self.reset_finish(),
             "network-password": lambda: self.new_network_password(), "recovery-try": self.try_recovery_key,
@@ -12460,6 +12467,25 @@ class Window(Adw.ApplicationWindow):
             got = run_cli(self.cli, ["control", "credential-reset", path, what] + ([which.replace(":", "@")] if which else []) + ["--porcelain"],
                           timeout=150)
             GLib.idle_add(done, *got)
+        threading.Thread(target=work, daemon=True).start()
+
+    def emergency_answer(self, what, ident):
+        """That was me, Not me or Dismiss for an emergency login, with this controller's key (`control emergency-logins`)."""
+        path, gen = self.doc.path, self.generation
+
+        def done(rc, out, err):
+            if gen != self.generation:
+                return False
+            if rc == 0:
+                self.emergency_logins = json.loads(out)["logins"]
+                self.toast({"mine": "Confirmed", "not-mine": "Denied: the other admins are told"}.get(what, "Dismissed"))
+                self.render_current()
+            else:
+                self.alert("Emergency login", (err or out).strip().replace("error: ", ""))
+            return False
+
+        def work():
+            GLib.idle_add(done, *run_cli(self.cli, ["control", "emergency-logins", path, what, ident, "--porcelain"], timeout=60))
         threading.Thread(target=work, daemon=True).start()
 
     def reset_finish(self):
@@ -14254,6 +14280,7 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(self.answer_fleet, gen, store, listing, err)
             if os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):       # (to a control node)
                 GLib.idle_add(self.answer_reset, gen, ask(["control", "credential-reset", path, "--porcelain"], 60)[0])
+                GLib.idle_add(self.answer_logins, gen, ask(["control", "emergency-logins", path, "--porcelain"], 60)[0])
             if isinstance(self.doc.data.get("clients"), dict) and self.doc.data["clients"] and self.doc.path == path:
                 # the desktops, for the Machines table: what the control node last heard of each
                 got, cerr = ask(["client", "list", path, "--porcelain"], 60)
@@ -14321,6 +14348,13 @@ class Window(Adw.ApplicationWindow):
         No answer: what was known stays shown."""
         if gen == self.generation and reset and reset != self.reset:
             self.reset = reset
+            self.render_current()
+        return False
+
+    def answer_logins(self, gen, got):
+        """Like the credential reset, independent of how old the machines' answers are."""
+        if gen == self.generation and got and got["logins"] != self.emergency_logins:
+            self.emergency_logins = got["logins"]
             self.render_current()
         return False
 

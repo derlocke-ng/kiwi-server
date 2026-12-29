@@ -45,6 +45,9 @@ class WordsTest(unittest.TestCase):
         self.assertEqual((seen["luks"], seen["logins"]), ({"fig": "2026-12-20"}, {"fig": "2026-12-18"}))
         self.assertEqual(offboard.knew("carla", [], self.LOG)["logins"], {})        # that computer is not known as theirs
         self.assertEqual(offboard.knew("anna", ["pixel"], self.LOG)["luks"], {"olive": "2026-12-19"})
+        mine = [{"time": "2026-12-21T09:00:00+0100", "user": "emergency (%s)" % who, "what": "LUKS password shown", "hosts": ["quince"]} for who in ("carla", "Jo")]
+        self.assertEqual(offboard.knew("carla", [], mine[:1])["luks"], {"quince": "2026-12-21"})        # (an emergency login in her name)
+        self.assertEqual(offboard.knew("carla", [], mine[1:])["luks"], {})
 
     def test_a_controller_means_everything_a_login_only_what_was_shown(self):
         seen = offboard.knew("carla", [], self.LOG)

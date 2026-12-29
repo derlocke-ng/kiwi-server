@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from . import providers, store as storemod, util
+from . import emergencylogin, providers, store as storemod, util
 from .util import KiwiError
 
 NAME = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
@@ -45,7 +45,8 @@ def knew(name, controllers, log):
     out = {"luks": {}, "logins": {}, "media": {}, "rescue": {}, "devices": {}, "desktops": {}, "at": {}, "signed": "", "copy": "",
            "fleet": "", "worked": "", "recovery": "", "onion": "", "scim": "", "provider": ""}
     for e in reversed(log or []):
-        if e.get("person") != name and e.get("user") != "account:" + name and \
+        # (an emergency login in their name counts: too much is rotated then, never too little)
+        if e.get("person") != name and e.get("user") not in ("account:" + name, emergencylogin.user(name)) and \
                 not (e.get("user") in controllers and not e.get("person")):
             continue
         what, day, hosts = str(e.get("what") or ""), str(e.get("time") or "")[:10], e.get("hosts") or []

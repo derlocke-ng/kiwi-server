@@ -236,6 +236,7 @@ class HowLongALoginCounts(StoreBase):
         self.assertEqual(self.c.session(again), "account:mira")
 
     def test_changed_at_the_accounts_it_is_found_within_ten_minutes(self):
+        self.c.lock_after = lambda: 30          # (the page does not lock in between: test_page_lock)
         mira = self.c.login_person("mira", groups=["admins"])
         self.c.session(mira)
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("mira", "ben")):

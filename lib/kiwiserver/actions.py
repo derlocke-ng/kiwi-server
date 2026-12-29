@@ -139,6 +139,7 @@ ACTIONS = {
         "new-password": ("", "a new network password for a forgotten one, with the recovery key (asked for, or on stdin)", "--identity"),
         "credential-reset": ("[ask|confirm|stop|finish]", "network password and recovery key both lost: new ones after 24 hours",
                              "--identity --porcelain"),
+        "emergency-logins": ("[mine|not-mine|dismiss ID]", "emergency logins with the network password that nobody confirmed", "--identity --porcelain"),
         "charge": ("register|look|hand|undo|finish|swap|forget", "the control node's own steps of a takeover",
                    "--name --force --dir --ssh"),
         "spare-send": ("", "the control node's own step: its data to the spare, every minute", ""),

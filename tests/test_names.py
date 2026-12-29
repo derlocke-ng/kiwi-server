@@ -447,6 +447,11 @@ class TestNames(unittest.TestCase):
         rc, out, err = self.run_cli("control", "order", self.path, "desk", "update")
         self.assertEqual((rc, err.names), (1, ("not-joined",)), err)
 
+    def test_age_failed(self):
+        """age itself did not run: the login page says so, and it is no wrong password."""
+        broken = types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"age: error: failed to open input file: permission denied\n")
+        self.assertEqual(self.raised(store._decrypted, broken, "this secret store"), "age-failed")
+
     def test_store_in_use(self):
         st = store.Store(self.tmp, ram=self.tmp)
         util.write_text(st.recipients, "age1" + "x" * 58)

@@ -651,6 +651,14 @@ class Restarted(WebBase):
         self.assertIn("damaged", self.c.login_why)
         self.assertTrue(self.c.login(self.PW, "192.168.1.7"))
 
+    def test_a_failure_of_age_is_no_wrong_password(self):
+        self.c.lock_store()
+        with mock.patch.object(self.c, "_open", side_effect=util.NamedError("age-failed", "The age program could not open the file.")):
+            for _ in range(6):
+                self.assertIsNone(self.c.login(self.PW, "192.168.1.7"))
+        self.assertIn("age program", self.c.login_why)
+        self.assertTrue(self.c.login(self.PW, "192.168.1.7"))
+
     def test_a_busy_store_is_no_wrong_password(self):
         """Six logins while another process held the store locked the person out for ten minutes."""
         c = self.c

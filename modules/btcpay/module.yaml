@@ -4,7 +4,7 @@ module:
   name: btcpay
   title: BTCPay Server
   summary: "Take Bitcoin payments, with a shop page"
-  version: 1.2.1
+  version: 1.4.1
   description: "BTCPay Server: take Bitcoin payments yourself, with its own Bitcoin node, invoices, a point-of-sale page as a shop. At pay.<hostname> for the VPN; with the onion app, an onion service for strangers. The Bitcoin node talks to the world through the VPN, not through the machine's own line"
   category: productivity
   node_types: [node]
@@ -28,9 +28,13 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   start: start.sh.j2
+  db: db.sh.j2
+  db_access: pg_hba.conf.j2
 
 outputs:
   start: { path: "{{ container_prefix }}-btcpay/start.sh", mode: 0755 }
+  db: { path: "{{ container_prefix }}-btcpay/db.sh", mode: 0755 }
+  db_access: { path: "{{ container_prefix }}-btcpay/pg_hba.conf", mode: 0644 }
 
 derived:
   pay_host: "{{ pay_hostname or 'pay.' ~ hostname }}"
@@ -58,7 +62,7 @@ logins:
     site: pay
     user: "{{ admin_address }}"
     password: admin_password
-    note: "Keep BTCPay private until you verify the first account. It becomes the admin. BTCPay keeps later password changes."
+    note: "With a public name or a Tor address, BTCPay opens once it has an admin. BTCPay keeps later password changes."
 
 # how this part is named on the network: the setting that holds its name, and its own word.
 # By default it is pay.<machine>.<domain>; kiwi-server can name it pay.<domain> and keeps
@@ -117,6 +121,13 @@ settings:
     type: secret
     generate: true
     help: "The admin's first password. Empty: generated from the network's seed."
+  - key: db_password
+    group: Advanced
+    label: Database password
+    type: secret
+    generate: true
+    rotate: restart
+    help: "Empty: generated from the network's seed."
   - key: image
     group: Advanced
     label: Image

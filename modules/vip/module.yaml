@@ -4,7 +4,7 @@ module:
   name: vip
   title: Virtual IP (VRRP)
   summary: "One address that a second machine takes over"
-  version: 1.1.1
+  version: 1.2.3
   description: "A virtual IP on the LAN that two machines of a site share (keepalived): one holds it while it is OK, the other takes it within seconds when it is not. Devices on the LAN get it as their DNS server and default gateway and keep it (kiwi-server docs/design/basics-twice.md)."
   category: network
   node_types: [node]
@@ -23,9 +23,22 @@ firewall:
 
 templates:
   compose: docker-compose.yml.j2
+  firewall_script: vip-firewall.sh.j2
+  firewall_service: kn-vip-firewall.service.j2
+  firewalld_service: kn-vip-firewalld.service.j2
+
+outputs:
+  firewall_script: { path: "kiwi/vip-firewall.sh", mode: 0755 }
+  firewall_service: { kind: host_unit, name: kn-vip-firewall.service }
+  firewalld_service: { kind: host_unit, name: kn-vip-firewalld.service }
 
 storage:
   bind_mounts: []
+
+# VRRP sends it in clear on the LAN: it keeps two pairs apart, and the source addresses of vip-firewall.sh do the rest
+validate:
+  - when: "not password | string | replace('\"', '')"
+    error: "vip.password is empty. Give both machines of the pair the same password of up to 8 characters."
 
 settings:
   - key: address
@@ -71,4 +84,4 @@ settings:
   - key: image
     group: Advanced
     help: "The container image this app runs, pinned by tag. The default is this repository's build (images/keepalived)."
-    default: ghcr.io/derlocke-ng/keepalived:2.3-kiwi5
+    default: ghcr.io/derlocke-ng/keepalived:2.3-kiwi6

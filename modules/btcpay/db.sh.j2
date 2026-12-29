@@ -1,0 +1,25 @@
+#!/bin/bash
+# Starts BTCPay's PostgreSQL and gives its account the password of the settings, at every start: a database made before it had one, and
+# one from a backup, take today's. The apps beside it in the VPN client's network reach 127.0.0.1 too (pg_hba.conf asks them for it);
+# the socket used here is inside this container only.
+# A first start and an upgrade between PostgreSQL's versions run servers of their own before the one that stays: only that one answers
+# at 127.0.0.1, so a login there is the end of it.
+[ -n "$POSTGRES_PASSWORD" ] || { echo "kiwi: btcpay.db_password is empty: BTCPay's database needs a password" >&2; exit 1; }
+login() { PGCONNECT_TIMEOUT=5 PGPASSWORD=$POSTGRES_PASSWORD psql -w -q -h 127.0.0.1 -U postgres -d postgres -c 'select 1' 2>&1 >/dev/null; }
+password() {
+    local why said='' pause=0.5
+    until why=$(login); do
+        if [ -z "$said" ] && [ "$SECONDS" -ge 60 ]; then
+            said=yes pause=5
+            echo "kiwi: after a minute the database still does not take BTCPay's password. It is tried again until it does. Last answer: ${why##*$'\n'}" >&2
+        fi
+        # (an error must not bring the statement into the log)
+        printf '%s\n' 'SET log_min_error_statement = panic;' '\set pw `printf %s "$POSTGRES_PASSWORD"`' "ALTER USER postgres PASSWORD :'pw';" \
+            | psql -q -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres >/dev/null 2>&1
+        sleep "$pause"
+    done
+}
+password &
+# (BTCPay's own image. Its upgrade of the database writes into the folder it is started in: under podman nobody may write into /)
+if [ -x /scripts/migrate-docker-entrypoint.sh ]; then cd /tmp && exec /scripts/migrate-docker-entrypoint.sh "$@"; fi
+exec docker-entrypoint.sh "$@"

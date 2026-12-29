@@ -1,0 +1,22 @@
+[Unit]
+Description=kiwi stack: VRRP between the pair in firewalld and ufw
+# Before the containers: Docker starts them by itself when the machine starts. ufw does not keep the chain, and a standby that hears
+# nothing takes the address. Not after the network (kn-vip-firewalld.service waits for it): a late one never holds the stack up.
+After=firewalld.service ufw.service
+Before={{ 'docker.service' if runtime == 'docker' else container_prefix ~ '-vip.service' }} kiwi-stack.service
+# (its disk may open later: kiwi-stack starts this one again then)
+ConditionPathExists={{ docker_dir }}/kiwi/vip-firewall.sh
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/bin/bash {{ docker_dir }}/kiwi/vip-firewall.sh early
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
+
+[X-Kiwi]
+# The bundle may already be gone. Keep any rule we could not remove for the next try.
+Gone=s=/var/lib/kiwi-vip/vrrp.firewalld; if [ -s "$s" ]; then /bin/bash "$s.sh" gone "$s"; fi
+Gone=mkdir -p /var/lib/kiwi-vip && exec 8</var/lib/kiwi-vip && flock -w 20 8; rm -f /var/lib/kiwi-vip/peers; if iptables -w 5 -S kiwi-vip >/dev/null 2>&1; then while iptables -w 5 -D INPUT -p 112 -j kiwi-vip 2>/dev/null; do :; done; iptables -w 5 -F kiwi-vip; iptables -w 5 -X kiwi-vip; fi

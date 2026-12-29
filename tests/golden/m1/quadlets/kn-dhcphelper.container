@@ -12,6 +12,11 @@ Label=kiwi.update.go-back=true
 AddCapability=NET_ADMIN
 Environment=IP=172.128.0.4
 Environment=TZ=Europe/Berlin
+HealthCmd="grep -qsx dhcp-helper /proc/[0-9]*/comm"
+HealthInterval=60s
+HealthTimeout=10s
+HealthStartPeriod=30s
+HealthRetries=3
 LogDriver=journald
 
 [Service]

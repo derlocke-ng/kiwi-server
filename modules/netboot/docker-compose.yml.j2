@@ -26,6 +26,13 @@ services:
     volumes:
       - {{ docker_dir }}/{{ container_prefix }}-netboot:/data:z
     restart: unless-stopped
+    # the web server and TFTP (UDP port 69) are open, also while no machine waits
+    healthcheck:
+      test: ["CMD-SHELL", "{{ http_port | listening }} && grep -qsE '^ *[0-9]+: [[:xdigit:]]+:0045 ' /proc/net/udp"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
     labels:
       kiwi.update.go-back: "true"

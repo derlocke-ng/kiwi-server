@@ -1,0 +1,14 @@
+[Unit]
+Description=kiwi stack: VRRP between the pair in the zone of the LAN card
+# firewalld keeps the rule over a restart of the machine. Only this second step can wait for the network, to ask for the card's zone.
+Wants=network-online.target
+After=network-online.target kn-vip-firewall.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/bin/bash {{ docker_dir }}/kiwi/vip-firewall.sh
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

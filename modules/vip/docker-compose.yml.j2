@@ -15,7 +15,7 @@ services:
       VIP_PEERS: "{{ peers | join(' ') }}"
       VIP_PRIORITY: "{{ priority or 100 }}"
       VIP_ROUTER_ID: "{{ router_id or (address.split('/')[0].split('.')[-1] | int) }}"
-      VIP_PASSWORD: "{{ password }}"
+      VIP_PASSWORD: {{ password | string | tojson }}
       VIP_CHECK_DNS: "{{ '1' if check_dns and 'dns' in modules else '0' }}"
 {% set target = ((module_config.get('dns') or {}).get('listen') or '') | trim %}
 {% if check_dns and 'dns' in modules and target and target != '0.0.0.0' %}
@@ -24,6 +24,13 @@ services:
       # a list; a string from a kiwi-server that fills in one address as before stays one address
       VIP_CHECK_PING: "{{ check_ping if check_ping is string else check_ping | join(' ') }}"
     restart: unless-stopped
+    # keepalived and its VRRP process run: that one ends with a configuration it cannot read. Holder or standby, both are well
+    healthcheck:
+      test: ["CMD-SHELL", "grep -lsx keepalived /proc/[0-9]*/comm | sed -n 2p | grep -q ."]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
     labels:
       kiwi.update.go-back: "true"

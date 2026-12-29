@@ -1,0 +1,13 @@
+[Unit]
+Description=Kiwi Network: the first Mullvad SOCKS5 records after a boot without any (gate.home)
+Documentation=https://github.com/derlocke-ng/kiwi-server
+Wants=network-online.target
+After=network-online.target
+# on a disk they are there from before, and km-mullvad-socks.timer is early enough. A master in RAM starts without
+ConditionPathExists=!/home/user/docker/km-pihole/mullvad-socks/mullvad-socks.hosts
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl start km-mullvad-socks.service
+
+# no [Install]: km-mullvad-socks-first.timer starts it (and the apply, once)

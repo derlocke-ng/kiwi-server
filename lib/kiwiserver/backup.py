@@ -147,17 +147,35 @@ def _below(fleet, roots, skip):
         return rel
 
     # Even backup.extra may name the control directory, a spare copy, or a link into either.
-    private = ("/" + storeopen.FILE, "/control/auto.key", "/control/auto.jwe")
+    private = ("/" + storeopen.FILE, "/control/auto.key", "/control/auto.jwe", "/fleet/.key")
+    # A cut swap can still hold the box and even the disk key, under numbers. The RAM key and the
+    # finished files can also have another name (a hard link below backup.extra).
+    keys = [os.path.join(fleet.dir, n[1:]) for n in private[:-1]] + [os.path.join(os.path.dirname(os.path.realpath(fleet.path)), ".key")]
+    identities = set()
+    for path in keys:
+        if os.path.isfile(path):
+            s = os.stat(path)
+            if s.st_nlink > 1:
+                identities.add((s.st_dev, s.st_ino))
+
+    def held(path):
+        return path.endswith(private) or "/" + storemod.SWAP + "/" in path or "/.restore-staging/" in path or (
+            "/before-save-" in path and os.path.basename(path) in ("open.json", "auto.key", "auto.jwe"))
+
     for f in files:
         real = os.path.realpath(f)
-        if not (f.endswith(private) or real.endswith(private)) and real not in seen and not skip(name(f), real):
+        if identities:
+            s = os.stat(f)
+            if (s.st_dev, s.st_ino) in identities:
+                continue
+        if not (held(f) or held(real)) and real not in seen and not skip(name(f), real):
             seen.add(real)
             out.append((f, name(f)))
     taken = tuple(os.path.realpath(r) + os.sep for r in roots)
     for p in left:
         there = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
         folder = os.path.islink(p) and os.path.isdir(p) and (os.path.realpath(p) + os.sep).startswith(taken)     # (taken by its own name)
-        if not folder and not there.endswith(private) and name(p) not in without and not skip(name(p), there):
+        if not folder and not held(there) and not held(os.path.realpath(p)) and name(p) not in without and not skip(name(p), there):
             without.append(name(p))
     return out, sorted(without)
 

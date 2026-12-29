@@ -397,6 +397,9 @@ class TestCredentialReset(WebBase):
         self.assertTrue(self.c.locked())
         self.assertEqual(self.finish(key=self.keys["laptop"], password="short")[0], 409)
         self.assertTrue(self.c.locked())
+        with mock.patch.object(self.c, "_pushed", return_value=True):
+            self.assertEqual(self.finish(key=self.keys["laptop"])[0], 409)
+        self.assertTrue(self.c.locked())
         self.assertEqual(self.finish(key=self.keys["laptop"])[0], 200)
         self.all_new()
 

@@ -955,6 +955,10 @@ class Store:
         self._keep_unrecorded()
         self._unchanged_on_disk()       # (before even the list: a rollback could put an older list over another controller's)
         before, opened = util.read_text(self.recipients), self.written()
+        from . import storeopen
+        due = os.path.join(self.dir, storeopen.DUE)
+        if os.path.lexists(os.path.join(self.dir, storeopen.FILE)) and not os.path.exists(due):
+            util.write_text(due, "", 0o600)     # the running control page, or the next opening, must check its seals
         util.write_text(self.changing, "", 0o600)
         listed = self._write_ways(ways, store_id)
         try:
@@ -2046,6 +2050,10 @@ class Store:
         util.write_text(self._digest_file(), digest, 0o600)
 
     def _decrypt(self, identity, blob=None):
+        if not identity:
+            # A push replaced the control key. Let age check the header before calling it a change of password.
+            _decrypt_blob(keygen()[0], blob if blob is not None else util.read_bytes(self.file), self.ram)
+            raise WrongKey("that key does not open this secret store")
         if blob is not None:
             return _decrypt_blob(identity, blob, self.ram)
         return _decrypted(_decrypt(identity, self.file), "this secret store")
@@ -2108,7 +2116,7 @@ class Store:
             except OSError as e:
                 util.warn("The secret store is closed. Check the files left in memory in %s before deleting them (%s)" % (gone, e))
 
-    def _open(self, data, kept=None):
+    def _open(self, data, kept=None, check=None):
         # A folder that belongs to another copy of this network stays.
         old = self._linked_runtime()
         home = self._home_runtime()
@@ -2123,6 +2131,8 @@ class Store:
             util.write_text(os.path.join(work, "fleet-dir"), self.dir, 0o600)
             tree = os.path.join(work, "secrets")
             extract(data, tree)
+            if check:
+                check(tree)         # a closed node's copy of whose device it is can predate an encrypted push
             util.write_text(os.path.join(work, "digest"), hashlib.sha256(snapshot(tree)).hexdigest(), 0o600)
             # A broken archive or a full RAM must leave the open store and the fleet files beside it in place.
             if kept is not None:
@@ -2251,14 +2261,14 @@ class Store:
         gone = [d for d, _why in left if d == begun.get("aside")]       # (the copy keys went with their folder)
         return left + [x for x in run.undo(begun["sums"]) if not (gone and os.path.dirname(x[0]) == self.link)]
 
-    def unlock(self, identity, kept=None):
+    def unlock(self, identity, kept=None, check=None):
         self.recover_move()
         with self.alone():
             if kept is None and self.changed():          # the file opened below must include what was still in RAM, in either session
                 self.sync()
-            self._unlock(identity, kept)
+            self._unlock(identity, kept, check)
 
-    def _unlock(self, identity, kept=None):
+    def _unlock(self, identity, kept=None, check=None):
         from . import answers
         if os.path.exists(self.link) and not os.path.islink(self.link):     # (asked before anything is decrypted into RAM)
             raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
@@ -2271,7 +2281,7 @@ class Store:
         data = self._decrypt(identity, blob)
         pairs = answers.Answers(self)
         had = pairs._state()
-        home = self._open(data, kept)
+        home = self._open(data, kept, check)
         try:
             self._remember_file(hashlib.sha256(blob).hexdigest())
             if os.path.islink(self.link):

@@ -3302,11 +3302,10 @@ def make_app(control: Control):
             token = auth.startswith("Bearer ")
             if not independent and not (path in LAN_SIGNED and "x-kiwi-sign" in request.headers) and not bearer(request):
                 # (an open route answers an old token as it answers none: the login itself, controller/hello, is one)
-                if path == "/api/store/open" and (token or request.method == "POST"):
+                if token and path == "/api/store/open":
                     try:
                         if control.network_mode() == "accounts":
-                            if token:
-                                control._failed(address(request))
+                            control._failed(address(request))
                         else:
                             return JSONResponse({"error": "who?"}, status_code=401)
                     except storeopen.Damaged as e:       # outside the route exception handlers
@@ -4845,7 +4844,7 @@ def make_app(control: Control):
         if not control.setup_code_ok(sent.get("code", "").strip(), address(request)):
             await asyncio.sleep(1)
             return None, not_back(request, wrong_code, "code")
-        if any(k in body and k not in sent for k in ("password", "new_password")):
+        if any(body.get(k) is not None and k not in sent for k in ("password", "new_password")):
             return None, not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
         return sent, None
 
@@ -5006,7 +5005,7 @@ def make_app(control: Control):
             account = control.account_login() or (control.locked() and control.recovery_login())
         here, there = (request.url.hostname or "").split("."), accounts_out()
         return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=damage or control.damaged(), account_login=account,
-                    error=error, out=out, accounts_out=there,
+                    error=error, out=out, accounts_out=there, keys_wait=control.OPENING_DUE if control._opening_due() else "",
                     same_site=len(here) > 2 and here[1:] == (urllib.parse.urlsplit(there).hostname or "").split(".")[1:],
                     domain=(control.fleet_info() or {}).get("domain") or "")
 

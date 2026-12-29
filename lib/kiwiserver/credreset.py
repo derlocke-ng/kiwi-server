@@ -138,7 +138,7 @@ class CredentialReset:
         """`key`: the controller's own secret key, for a closed store only (finish): the notification settings are in it, and
         who closed it first and asked then would be told of nowhere."""
         self.look()
-        with self._alone():
+        with self.control._password_check():
             c, mine = self.control, self._admin(name)
             if c.network_mode() != "password":
                 raise KiwiError("This network has no password to reset.")
@@ -324,9 +324,9 @@ class CredentialReset:
             if self.wait.left():
                 raise KiwiError("the credential reset still waits: nothing changed")
             opened = self._open(mine, key)
-            if c._pushed():
-                raise KiwiError("the network data was just pushed: try again")
             try:
+                if c._pushed():
+                    raise KiwiError("the network data was just pushed: try again")
                 self._replace(name, password, recovery, copy_key)
             except BaseException as e:
                 if util.error_name(e) == "swap-begun":

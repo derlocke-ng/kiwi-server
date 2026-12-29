@@ -158,21 +158,30 @@ def remote_state(tgt, rdir, then=""):
 
 
 def _store(fleet_dir, key=None):
+    return _store_and_key(fleet_dir, key)[0]
+
+
+def _store_and_key(fleet_dir, key):
     """This side's store, saved, with a salt only for a password network."""
     st = storemod.Store(fleet_dir)
     if not st.exists():
         raise KiwiError("the control node takes the secrets only as the secret store: %s first" % util.do("Protect", "kiwi-server secrets init"))
     st.sync()               # what the open tree holds is in secrets.age now
     salt = os.path.isfile(os.path.join(fleet_dir, "control", "salt"))
-    if st.is_open() or not salt:
+    if st.is_open():
+        mode = storeopen.mode(st)
+    elif not salt and "control" in dict(st.ways()):
+        # A controller has no opening file. Read the encrypted record once and keep the key for this sync only.
         from . import merge
-        mode = storeopen.mode(st) if st.is_open() else storeopen.tree_mode(
-            merge.local_tree(fleet_dir, "", (), identity=key or storemod.keyring_key(st.store_id())))
-        if salt and mode == "accounts":
-            raise KiwiError("The opening file does not match the network.")
-        if not salt and mode == "password":
-            raise KiwiError("no network password yet: %s" % util.do("set it first", "kiwi-server serve <network> --set-password"))
-    return st
+        key = key or storemod.keyring_key(st.store_id())
+        mode = storeopen.tree_mode(merge.local_tree(fleet_dir, "", (), identity=key))
+    else:
+        mode = "password"
+    if salt and mode == "accounts":
+        raise KiwiError("The opening file does not match the network.")
+    if not salt and mode == "password":
+        raise KiwiError("no network password yet: %s" % util.do("set it first", "kiwi-server serve <network> --set-password"))
+    return st, key
 
 
 def _fetch(tgt, rdir):
@@ -193,7 +202,7 @@ def _fetch(tgt, rdir):
 def push(fleet, host, tgt, force=False, identity=None, keep=None):
     fleet_dir, fleet_name = os.path.dirname(fleet.path), os.path.basename(fleet.path)
     rdir = remote_dir(host)
-    st = _store(fleet_dir, identity)
+    st, identity = _store_and_key(fleet_dir, identity)
     _here, then = _stamp(fleet_dir)
     there, knows = remote_state(tgt, rdir, then)
     if there and there != then and not force:
@@ -227,11 +236,16 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
               "exec 9>>\"$d/.push.lock\"; kiwi_push_lock 9 \"$d/.push.lock\"; install -d -m 0700 \"$d\" \"$d/control\"; "
               "%(now)scd \"$d\"; "
               "way=control/salt; if [ -f secrets.age ] && [ ! -e control/salt ]; then "
-              "kiwi_node_keys() { awk '/^# (control|recovery|emergency) /{n=$2; getline; print n, $0}' \"$1\" | sort; }; "
+              # Read the name as list_ways does. The parenthesised note is optional, even for the recovery key.
+              "kiwi_node_keys() { awk '/^# / && !/who can open/ && !/^# (removed|store): / "
+              "{n=substr($0,3); sub(/[(].*/,\"\",n); sub(/^[[:space:]]+/,\"\",n); sub(/[[:space:]]+$/,\"\",n)} "
+              "/^age1/{if(n ~ /^(control|recovery|emergency)$/) print n, $0; n=\"\"}' \"$1\" | sort; }; "
               "[ ! -e \"$incoming/control/salt\" ] && [ \"$(kiwi_node_keys secrets.recipients)\" = \"$(kiwi_node_keys \"$incoming/secrets.recipients\")\" ] "
               "|| { echo 'Change the keys on the control node.' >&2; exit 1; }; way=; fi; "
               "for f in fleet.yaml.age secrets.age secrets.recipients $way; do [ -s \"$incoming/$f\" ] || { "
               "echo 'the push came incomplete' >&2; exit 1; }; done; "
+              "if [ -z \"$way\" ] && ! (cmp -s secrets.age \"$incoming/secrets.age\" && cmp -s secrets.recipients \"$incoming/secrets.recipients\"); "
+              "then touch control/open-due; sync -f control/open-due 2>/dev/null || sync; fi; "
               "for f in %(files)s; do if [ -f \"$incoming/$f\" ]; then mv -f \"$incoming/$f\" \"$f\"; else rm -f \"$f\"; fi; done; "
               # nothing of an older layout stays in the clear: a plain fleet file, job logs on disk
               "for f in %(plain)s; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then rm -f \"$f\"; fi; done; "
@@ -242,7 +256,7 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
     if remote.run(tgt, script, pack(blobs)).strip() == b"changed":
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
     _set_stamp(fleet_dir, here, d)
-    _save_base(fleet_dir, fleet_name, st)
+    _save_base(fleet_dir, fleet_name, st, identity)
     st.drop_before()                # a move to combined keys made here: the node has it now
     return len(blobs)
 
@@ -250,7 +264,7 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
 def pull(fleet, host, tgt, force=False, identity=None, keep=None):
     fleet_dir, fleet_name = os.path.dirname(fleet.path), os.path.basename(fleet.path)
     rdir = remote_dir(host)
-    st = _store(fleet_dir, identity)
+    st, identity = _store_and_key(fleet_dir, identity)
     here, then = _stamp(fleet_dir)
     changed_here = here_digest(fleet_dir, fleet_name) != here and not force        # (no last sync: nothing says it is not)
     there, knows = remote_state(tgt, rdir, then)
@@ -268,7 +282,7 @@ def pull(fleet, host, tgt, force=False, identity=None, keep=None):
         return push(fleet, host, tgt, identity=key, keep=keep)
     n, put = _take(fleet_dir, fleet_name, st, got, key, force=force)
     _set_stamp(fleet_dir, put, there)
-    _save_base(fleet_dir, fleet_name, st)
+    _save_base(fleet_dir, fleet_name, st, key)
     return n
 
 
@@ -1154,6 +1168,8 @@ def _blobs_now(fleet_dir, fleet_name, st):
         path = _local(fleet_dir, fleet_name, name)
         if os.path.isfile(path):
             blobs[name + ".age"] = storemod.encrypt_bytes(st.recipients, util.read_bytes(path))
+        elif os.path.isfile(path + ".age") and os.path.isfile(os.path.join(fleet_dir, storeopen.FILE)):
+            blobs[name + ".age"] = util.read_bytes(path + ".age")
     for name in AS_IS:
         if os.path.isfile(os.path.join(fleet_dir, name)):      # (control/salt: only a fleet with a control node)
             blobs[name] = util.read_bytes(os.path.join(fleet_dir, name))
@@ -1213,6 +1229,16 @@ def _api_files(out):
     return got
 
 
+def _accounts_node(st, accounts, listed):
+    """A folder may bring another controller. As over SSH, only the node can replace its own keys and seals."""
+    if not os.path.lexists(os.path.join(st.dir, storeopen.FILE)):
+        return False
+    before, after = dict(st.ways()), dict(st.ways_checked(listed))
+    if not accounts or any(before.get(n) != after.get(n) for n in storemod.OWN_WAYS):
+        raise KiwiError("Change the store keys on the control node.")
+    return True
+
+
 def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None):
     """What came from the node or the folder (`way`), opened with this computer's key and put in place."""
     listed = _received(got)
@@ -1253,6 +1279,8 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
             nothing_here()
         before = _tree(fleet_dir, fleet_name, key) if had and way == FOLDER_STAMP and remote_of(fleet_dir) else None
         files, in_ram = {}, {}
+        if _accounts_node(st, accounts, listed) and not os.path.exists(os.path.join(fleet_dir, storeopen.DUE)):
+            files[os.path.join(fleet_dir, storeopen.DUE)] = (b"", 0o600)
         if force and had and original != _stamp(fleet_dir, way)[0]:
             # The public pull commands save first. Even a change just saved must survive a forced replacement.
             disk = util.read_bytes(st.file)
@@ -1325,6 +1353,11 @@ def _tree(fleet_dir, fleet_name, key=None):
     memory with `key`), and the two files that say who may open it."""
     from . import merge
     tree = merge.local_tree(fleet_dir, fleet_name, PLAIN, identity=key)
+    if key and not os.path.isfile(_local(fleet_dir, fleet_name, "fleet.yaml")) and os.path.isfile(os.path.join(fleet_dir, storeopen.FILE)):
+        for name in PLAIN:
+            path = _local(fleet_dir, fleet_name, name) + ".age"
+            if os.path.isfile(path):
+                tree[name] = storemod.decrypt_file(key, path)
     for name in ("secrets.recipients", "control/salt"):
         path = os.path.join(fleet_dir, name)
         if os.path.isfile(path):
@@ -1572,6 +1605,10 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         # A local save during the merge belongs in the next comparison, before even the record of what came.
         if _tree(fleet_dir, fleet_name, key) != here:
             raise util.NamedError("changed-here", "The network data changed here during the sync. Sync again")
+        accounts = storeopen.tree_mode(merged) == "accounts"
+        if accounts and "control/salt" in merged:
+            raise KiwiError("The network data has two ways to open the store.")
+        node = _accounts_node(st, accounts, merged[merge.WAYS].decode())
         if folder:
             _note_came(fleet_dir, st, merge.came(here, merged, note))
             if merge.FOLDER_KEYS in merged:         # (written last: until then this side still asks)
@@ -1581,14 +1618,26 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         # that is closed (put_tree encrypts all of that one)
         listed = merged.get("secrets.recipients")
         other_keys = listed is not None and listed != here.get("secrets.recipients")
+        if node and not os.path.exists(os.path.join(fleet_dir, storeopen.DUE)):
+            util.write_text(os.path.join(fleet_dir, storeopen.DUE), "", 0o600)
         if other_keys:
             util.write_text(st.changing, "", 0o600)
             util.write_bytes(st.recipients, listed, 0o644)
-        merge.put_tree(fleet_dir, fleet_name, PLAIN, merged, st=st)
+        if node:         # a closed node has no link into RAM. Never put a plain fleet file on its disk.
+            for name in PLAIN:
+                path = _local(fleet_dir, fleet_name, name) + ".age"
+                if name in merged:
+                    util.write_bytes(path, storemod.encrypt_bytes(st.recipients, merged[name]), 0o600)
+                elif os.path.isfile(path):
+                    os.remove(path)
+        plain = [n for n in PLAIN if st.is_open() and os.path.islink(_local(fleet_dir, fleet_name, n))] if node else PLAIN
+        merge.put_tree(fleet_dir, fleet_name, plain, merged, st=st)
+        dest = os.path.join(fleet_dir, "control/salt")
         if "control/salt" in merged:
-            dest = os.path.join(fleet_dir, "control/salt")
             os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
             util.write_bytes(dest, merged["control/salt"], 0o600)
+        elif accounts and os.path.lexists(dest):
+            os.remove(dest)
         if st.is_open():
             st.sync()               # (and what the note says)
         elif other_keys:
@@ -2468,7 +2517,7 @@ SPARE_KNOWS = 180       # seconds for a push that waits for the spare control no
 
 
 def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None, spare=None):
-    st = _store(fleet_dir, key)
+    st, key = _store_and_key(fleet_dir, key)
     if api:
         _key = key
     else:

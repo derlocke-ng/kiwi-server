@@ -36,6 +36,7 @@ NETWORK = controlsync.ON_NODE + (storeopen.FILE,)
 KNOWN = (".kiwi-state.json", ".kiwi-state-times.json", storemod.CHANGING)
 STAYS = {
     "open.json": "It travels with the store itself. A second copy in state.age could be out of date.",
+    "open-due": "The node finishes updating the opening keys before it sends a copy.",
     "auto.key": "opens the store at boot, on this machine alone", "auto.jwe": "opens the store at boot, on this machine alone",
     "auto.jwe.json": "opens the store at boot, on this machine alone",
     "charge": "each machine's own role", "spares.json": "who has this machine's data", "spare-has": "what this machine's spare has",
@@ -247,6 +248,8 @@ def stage(fleet_dir, work, identity=None, now=None, files=None):
     """The network data as it goes to the spare, laid out in `work` (RAM): its digest. `identity`, the control page's key,
     has to open every encrypted file of it: a state caught in the middle of a change of the store's keys, or saved for other
     keys, would be a spare nobody can use, and the one before stays."""
+    if os.path.exists(os.path.join(fleet_dir, storeopen.DUE)):
+        raise KiwiError("The opening keys must be updated before the spare can take this copy.")
     out = os.path.join(work, "out")
     files, digest = bundle(fleet_dir, work, now, files)
     sums = os.path.join(out, SUMS)

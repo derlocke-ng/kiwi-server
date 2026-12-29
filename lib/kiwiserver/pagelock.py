@@ -146,6 +146,7 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 <div class="card"><p><strong>Restore it.</strong> From a controller: the Kiwi Server app offers
 <em>Send this controller's data</em> at its next sync.</p>
 <p>Without a controller: start the control page anew, <em>Restore network…</em>, recovery key.</p></div>{% endif %}
+{% if keys_wait %}<p class="warn">{{ keys_wait }}</p>{% endif %}
 {% set ask_out = out and accounts_out and not same_site %}
 {% set other_account %}<p class="muted">Asked for another account? <a href="{{ accounts_out }}" target="_blank" rel="noopener">Log out there</a>.</p>{% endset %}
 {% set closed %}{% if locked %}<p class="warn"><strong>Secret store closed.</strong>{{ info("After a restart. No automation until it is open.") }}</p>

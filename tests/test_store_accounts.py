@@ -491,6 +491,359 @@ class Accounts(tk.StoreBase):
             c.set_person("pixel", "mira")
         self.assertNotIn("pixel", dict(c.controllers()))
 
+    def pushed(self, change):
+        c = self.c
+        rev, files = c.export()
+        with tempfile.TemporaryDirectory(dir=self.tmp) as tree:
+            store.extract(store.snapshot(c.store.link), tree)
+            record, ways = c._whose(), dict(c.store.ways())
+            change(record["controllers"], ways)
+            util.write_bytes(os.path.join(tree, c.WHOSE), storeopen.encode(record))
+            listed = os.path.join(self.tmp, "pushed.recipients")
+            util.write_text(listed, c.store._next_text(list(ways.items()), self.network, accounts=True))
+            files[store.RECIPIENTS] = util.read_bytes(listed)
+            files[store.FILE] = store.encrypt_bytes(listed, store.snapshot(tree))
+            files["fleet.yaml.age"] = store.encrypt_bytes(listed, util.read_bytes(c.fleet_path))
+        return rev, files
+
+    def ssh_push(self, files):
+        def run(_target, script, data=None):
+            return subprocess.run(["sh", "-c", script], input=data, capture_output=True, check=True).stdout
+        with mock.patch.object(controlsync, "remote_dir", return_value=self.tmp), mock.patch.object(controlsync.remote, "run", run), \
+                mock.patch.object(controlsync, "_blobs", return_value=files), mock.patch.object(controlsync, "_save_base"):
+            controlsync.push(self.f, None, None, force=True, identity=self.keys["pixel"])
+
+    def test_pushed_keys_already_match_the_list(self):
+        c = self.c
+        c.switch_to_accounts()
+
+        def laptop(people, ways):
+            self.keys["laptop"], ways["laptop"] = store.keygen(c.store.pq())
+            people["laptop"] = {"person": "anna", "keys": [c._key_sum(ways["laptop"])]}
+
+        def aside(people, ways):
+            people["laptop"].update(person="max", key=ways.pop("laptop"))
+
+        def remove(people, ways):
+            del people["laptop"], ways["laptop"]
+
+        for change, lost in ((laptop, True), (aside, True), (laptop, False), (remove, True), (laptop, False)):
+            old = c._key()
+            rev, files = self.pushed(change)
+            self.assertTrue(c.replace(rev, files, "pixel"))
+            self.assertEqual(set(storeopen.read(self.tmp)["for"]), set(c._open_devices()))
+            self.assertEqual(c._whose(), c._whose_read(c._persons_file()))
+            if lost:
+                self.assertNotEqual(c._control_key(), store.public_of(old))
+                for path in (c.store.file, c.fleet_path + ".age"):
+                    with self.assertRaises(store.WrongKey):
+                        store.decrypt_file(old, path)
+            if change == laptop:
+                self.request_key(c, "laptop")
+
+    def list_only(self, closed):
+        c = self.c
+        c.switch_to_accounts()
+        old, request = c._control_key(), self.request_key(c, "laptop")
+        rev, files = c.export()
+        ways = [(n, k) for n, k in c.store.ways() if n != "laptop"]
+        files[store.RECIPIENTS] = c.store._next_text(ways, self.network, accounts=True).encode()
+        if closed:
+            c.lock_store()
+        self.assertTrue(c.replace(rev, files, "pixel"))
+        if closed:
+            self.assertTrue(c.unsaved())
+            self.assertFalse(c.open_with_key("laptop", **request))
+            self.assertTrue(c.open_with_key("pixel", **self.request_key(c)))
+        self.assertNotEqual(c._control_key(), old)
+        self.assertNotIn("laptop", c._whose()["controllers"])
+        self.assertEqual(set(storeopen.read(self.tmp)["for"]), {"pixel"})
+        self.assertIsNone(c.unsaved())
+
+    def test_list_only_open(self):
+        self.list_only(False)
+
+    def test_list_only_closed(self):
+        self.list_only(True)
+
+    def test_ssh_before_the_next_tick(self):
+        c = self.c
+        c.switch_to_accounts()
+        old, request = c._control_key(), self.request_key(c, "laptop")
+        _, files = self.pushed(lambda people, ways: people["laptop"].update(person="mira"))
+        self.ssh_push(files)
+        self.assertFalse(c.open_with_key("laptop", **request))
+        self.assertNotEqual(c._control_key(), old)
+        self.assertEqual(c.person_of("laptop"), "mira")
+        self.request_key(c, "laptop")
+
+    def test_ssh_node_keys_without_comments(self):
+        c = self.c
+        c.switch_to_accounts()
+        for way in store.OWN_WAYS:
+            rev, files = c.export()
+            files[store.RECIPIENTS] += ("# %s\n%s\n" % (way, store.keygen(c.store.pq())[1])).encode()
+            with self.subTest(way=way), self.assertRaises(subprocess.CalledProcessError):
+                self.ssh_push(files)
+            self.assertEqual(c.revision(), rev)
+
+    def test_closed_ssh_demotion_before_open(self):
+        c = self.c
+        c.switch_to_accounts()
+        old, request = c._control_key(), self.request_key(c, "laptop")
+        _, files = self.pushed(lambda people, ways: people["laptop"].update(person="max"))
+        c.lock_store()
+        self.ssh_push(files)
+        c = self.node(self.tmp)
+        self.assertFalse(c.open_with_key("laptop", **request))
+        self.assertTrue(c.locked())
+        self.assertTrue(c.unsaved())
+        self.assertTrue(c.open_with_key("pixel", **self.request_key(c)))
+        self.assertIsNone(c.unsaved())
+        self.assertNotEqual(c._control_key(), old)
+        self.assertEqual(c.controller_persons()["laptop"], "max")
+        self.assertNotIn("laptop", dict(c.store.ways()))
+        self.assertNotIn("laptop", storeopen.read(self.tmp)["for"])
+
+    def test_ssh_removal_waits_for_disk(self):
+        c = self.c
+        c.switch_to_accounts()
+        old = c._control_key()
+        _, files = self.pushed(lambda people, ways: (people.pop("laptop"), ways.pop("laptop")))
+        self.ssh_push(files)
+        with self.full_disk(), mock.patch.object(util, "warn"):
+            self.assertEqual(c.reload_if_pushed(), "reloaded")
+            self.assertTrue(c.unsaved())
+            self.assertIsNone(c.open_blob("laptop"))
+            with self.assertRaisesRegex(util.KiwiError, "opening keys"):
+                spare.stage(self.tmp, os.path.join(self.tmp, "work"), c._key())
+            c.lock_store()
+        c = self.node(self.tmp)
+        self.assertTrue(c.unsaved())
+        self.assertTrue(c.open_with_key("pixel", **self.request_key(c)))
+        self.assertNotEqual(c._control_key(), old)
+        self.assertEqual(set(storeopen.read(self.tmp)["for"]), {"pixel"})
+        self.assertIsNone(c.unsaved())
+
+    def test_change_beside_the_page(self):
+        c = self.c
+        c.switch_to_accounts()
+        old = c._control_key()
+        c.store.remove("laptop")
+        self.assertTrue(c.unsaved())
+        c.keys_follow()
+        self.assertNotEqual(c._control_key(), old)
+        self.assertEqual(set(storeopen.read(self.tmp)["for"]), {"pixel"})
+        self.assertNotIn("laptop", c._whose()["controllers"])
+        self.assertEqual(c._whose(), c._whose_read(c._persons_file()))
+
+    def test_closed_role_change_is_due_after_restart(self):
+        c = self.c
+        c.switch_to_accounts()
+        old, request = c._control_key(), self.request_key(c)
+        c.lock_store()
+        c.role_note("mira")
+        c = self.node(self.tmp)
+        self.assertTrue(c.unsaved())
+        self.assertFalse(c.open_with_key("pixel", **request))
+        self.assertTrue(c.open_with_key("laptop", **self.request_key(c, "laptop")))
+        self.assertIsNone(c.unsaved())
+        self.assertNotEqual(c._control_key(), old)
+        self.assertEqual(set(storeopen.read(self.tmp)["for"]), {"laptop"})
+
+    def test_closed_roles_file_full(self):
+        c = self.c
+        c.switch_to_accounts()
+        old, request = c._control_key(), self.request_key(c)
+        c.lock_store()
+        with mock.patch.object(util, "write_bytes", side_effect=OSError(errno.ENOSPC, "disk full")), mock.patch.object(util, "warn"):
+            c.role_note("mira")
+        c = self.node(self.tmp)
+        self.assertFalse(c.open_with_key("pixel", **request))
+        c.role_note("mira", "admins", True)
+        c = self.node(self.tmp)
+        self.assertTrue(c.open_with_key("laptop", **self.request_key(c, "laptop")))
+        self.assertNotEqual(c._control_key(), old)
+        self.assertEqual(set(storeopen.read(self.tmp)["for"]), set(self.keys))
+        self.assertFalse(c.unsaved())
+
+    def test_person_gone_while_closed(self):
+        c = self.c
+        c.switch_to_accounts()
+        old, request = c._control_key(), self.request_key(c)
+        c.lock_store()
+        c.persons_over(["mira"], ["old-account"])
+        c = self.node(self.tmp)
+        self.assertTrue(c.unsaved())
+        self.assertFalse(c.open_with_key("pixel", **request))
+        self.assertTrue(c.open_with_key("laptop", **self.request_key(c, "laptop")))
+        self.assertNotEqual(c._control_key(), old)
+        self.assertEqual(c._whose()["controllers"]["pixel"]["person"], c.NOBODY)
+        self.assertEqual(c._whose(), c._whose_read(c._persons_file()))
+        self.assertEqual(set(storeopen.read(self.tmp)["for"]), {"laptop"})
+        self.assertIsNone(c.unsaved())
+
+    def test_password_checks_beside_a_job(self):
+        c = self.c
+        c.MOVE_WAIT = 0
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            with c.lock.machines(["a"]), mock.patch.object(c.cred_reset(), "_tell"):
+                calls = [pool.submit(f, *args) for f, args in (
+                    (c.set_password_emergency, (True,)), (c.cred_reset().ask, ("pixel",)),
+                    (c.reset_password, ("bad", NEW)), (c.reset_password, (self.recovery, "short")))]
+                self.assertFalse(concurrent.futures.wait(calls, timeout=3).not_done)
+                for call in calls[:3]:
+                    self.assertIsNone(call.result())
+                with self.assertRaisesRegex(util.KiwiError, "12"):
+                    calls[3].result()
+        self.assertTrue(c.cred_reset().waits())
+        self.assertTrue(c.password_emergency())
+
+    def test_password_roles_beside_a_job(self):
+        c = self.c
+        with c.lock.machines(["a"]):
+            c._roles_put(dict(c.role_groups(), max=["viewers"]))
+            self.assertFalse(c._renew_due)
+            with mock.patch.object(util, "write_bytes", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                c._roles_put({})
+            self.assertIsNone(c._roles_pending)
+
+    def test_closed_sync_prompts_once(self):
+        c = self.c
+        c.switch_to_accounts()
+        c.lock_store()
+        wrapped = store.wrap(self.keys["pixel"], NEW)
+        with mock.patch.object(store, "keyring_get", return_value=wrapped), mock.patch.object(store.Store, "password", return_value=NEW) as ask, \
+                mock.patch.object(controlsync, "remote_of", return_value={"store": self.network, "name": "pixel", "url": "https://node"}), \
+                mock.patch.object(controlsync, "network_ca"), mock.patch.object(controlsync.Api, "login"), \
+                mock.patch.object(controlsync, "_revision", side_effect=Cut), self.assertRaises(Cut):
+            controlsync._push_api(self.tmp, "fleet.yaml")
+        ask.assert_called_once()
+
+    def test_closed_before_set_password(self):
+        folder = os.path.join(self.tmp, "new")
+        st = store.Store(folder)
+        os.makedirs(st.link)
+        util.write_text(os.path.join(st.link, "seed"), "S" * 32)
+        st.init()
+        st.lock()
+        with mock.patch.object(store, "keyring_key", return_value=None) as ask, self.assertRaisesRegex(util.KiwiError, "no network password yet"):
+            controlsync._store(folder)
+        ask.assert_not_called()
+
+    def test_restore_refuses_non_backup(self):
+        new = self.node(os.path.join(self.tmp, "restore"))
+        with self.assertRaises(util.NamedError) as error:
+            new.restore_run(new.setup_code(), "", b"not a backup", self.recovery)
+        self.assertEqual(error.exception.name, "copy")
+
+    def test_folder_reconcile_takes_away_the_salt(self):
+        c, key = self.c, self.keys["pixel"]
+        with tempfile.TemporaryDirectory(dir=self.tmp) as folder:
+            local = store.Store(folder, ram=folder)
+            controlsync._take(folder, "fleet.yaml", local, c.export()[1], key)
+            self.assertTrue(os.path.isfile(os.path.join(folder, "control/salt")))
+            c.switch_to_accounts()
+            controlsync._reconcile(folder, "fleet.yaml", local, c.export()[1], key, "folder", "there", controlsync.FOLDER_STAMP, folder=folder)
+            self.assertEqual(storeopen.mode(local), "accounts")
+            self.assertNotIn("control/salt", controlsync._blobs(folder, "fleet.yaml", local))
+            self.assertTrue(controlsync._store(folder))
+            local.lock()
+
+    def test_folder_pull_to_a_closed_node(self):
+        c = self.c
+        c.switch_to_accounts()
+        old = c._control_key()
+        _, files = self.pushed(lambda people, ways: (people.pop("laptop"), ways.pop("laptop")))
+        c.lock_store()
+        controlsync._take(self.tmp, "fleet.yaml", c.store, files, self.keys["pixel"], controlsync.FOLDER_STAMP, force=True)
+        c = self.node(self.tmp)
+        self.assertTrue(c.unsaved())
+        self.assertFalse(os.path.lexists(c.fleet_path))
+        self.assertTrue(c.open_with_key("pixel", **self.request_key(c)))
+        self.assertNotEqual(c._control_key(), old)
+        self.assertEqual(set(storeopen.read(self.tmp)["for"]), {"pixel"})
+
+    def test_folder_merge_on_a_closed_node(self):
+        c = self.c
+        c.switch_to_accounts()
+        old, request = c._control_key(), self.request_key(c, "laptop")
+        _, files = self.pushed(lambda people, ways: people["laptop"].update(person="max"))
+        c.lock_store()
+        controlsync._reconcile(self.tmp, "fleet.yaml", c.store, files, self.keys["pixel"], "folder", "there", controlsync.FOLDER_STAMP, folder=self.tmp)
+        self.assertFalse(os.path.lexists(c.fleet_path))
+        self.assertTrue(c.unsaved())
+        self.assertFalse(c.open_with_key("laptop", **request))
+        self.assertTrue(c.open_with_key("pixel", **self.request_key(c)))
+        self.assertNotEqual(c._control_key(), old)
+        self.assertNotIn("laptop", storeopen.read(self.tmp)["for"])
+
+    def test_folder_merge_on_an_open_node(self):
+        c = self.c
+        c.switch_to_accounts()
+        old = c._control_key()
+        _, files = self.pushed(lambda people, ways: people["laptop"].update(person="max"))
+        changed = util.read_bytes(c.fleet_path) + b"\n# From the other controller.\n"
+        files["fleet.yaml.age"] = store.encrypt_bytes(c.store.recipients, changed)
+        controlsync._reconcile(self.tmp, "fleet.yaml", c.store, files, self.keys["pixel"], "folder", "there", controlsync.FOLDER_STAMP, folder=self.tmp)
+        self.assertTrue(os.path.islink(c.fleet_path))
+        self.assertEqual(util.read_bytes(c.fleet_path), changed)
+        c.keys_follow()
+        self.assertNotEqual(c._control_key(), old)
+        self.assertNotIn("laptop", storeopen.read(self.tmp)["for"])
+        self.assertIsNone(c.unsaved())
+        self.assertEqual(store.decrypt_file(c._key(), c.fleet_path + ".age"), changed)
+
+    def test_restore_uses_roles_from_the_copy(self):
+        c = self.c
+        c.switch_to_accounts()
+        # A demotion arrived after the last encryption. The node kept the roles with its backup.
+        self.f.defaults["backup"] = {"extra": ["control/roles.json"]}
+        with c.lock.machines(["a"]):
+            c.role_note("mira")
+            archive = backup.create_copy(self.f)
+        c.lock_store()
+        new = self.node(os.path.join(self.tmp, "restore"))
+        new._roles_put({"mira": ["admins"]})
+        new.restore_run(new.setup_code(), "", archive, self.recovery)
+        self.assertEqual(set(storeopen.read(new.fleet_dir)["for"]), {"laptop"})
+        self.assertNotIn("pixel", dict(new.store.ways()))
+        new.lock_store()
+        new = self.node(new.fleet_dir)
+        self.assertIsNone(new.open_blob("pixel"))
+        self.assertTrue(new.open_with_key("laptop", **self.request_key(new, "laptop")))
+        new._roles_put({"mira": ["admins"]})
+        self.assertEqual(set(storeopen.read(new.fleet_dir)["for"]), {"pixel"})
+        new.lock_store()
+
+    def test_restore_does_not_promote_a_key_set_aside(self):
+        c = self.c
+        c.switch_to_accounts()
+        with c.lock:
+            c._let_in("other", store.keygen(c.store.pq())[1])
+        record = c._whose()
+        record["controllers"]["other"]["person"] = "mira"
+        util.write_bytes(c._whose_file(), storeopen.encode(record))
+        archive = backup.create_copy(self.f)
+        phone = store.keygen(c.store.pq())[1]
+        c.lock_store()
+        new = self.node(os.path.join(self.tmp, "restore"))
+        new.restore_run(new.setup_code(), "", archive, self.recovery, controller=("phone", phone))
+        for restart in (False, True):
+            if restart:
+                new.lock_store()
+                new = self.node(new.fleet_dir)
+                self.assertTrue(new.open_with_key("pixel", **self.request_key(new)))
+            new.keys_follow()
+            self.assertEqual(set(storeopen.read(new.fleet_dir)["for"]), {"pixel", "laptop"})
+            for name in ("other", "phone"):
+                self.assertIn(name, dict(new.controllers()))
+                self.assertNotIn(name, dict(new.store.ways()))
+                self.assertFalse(new.role_of(name, controller=True))
+        new._roles_put({"mira": ["admins"], "anna": ["admins"]})
+        self.assertIn("other", storeopen.read(new.fleet_dir)["for"])
+        new.lock_store()
+
     def test_sync_and_backup(self):
         c = self.c
         c.switch_to_accounts()
@@ -553,6 +906,18 @@ class Accounts(tk.StoreBase):
             takeover.settle(out)
         self.assertFalse(os.path.exists(os.path.join(out, storeopen.FILE)))
 
+    def test_backups_skip_key_aliases_and_unfinished_swaps(self):
+        c = self.c
+        c.switch_to_accounts()
+        safe = os.path.join(self.tmp, "more")
+        os.makedirs(safe)
+        os.link(c.open_file, os.path.join(safe, "another"))
+        os.symlink(c._ram_key(), os.path.join(safe, "memory"))
+        util.write_bytes(os.path.join(self.tmp, store.SWAP, "3"), util.read_bytes(c.open_file), 0o600)
+        self.f.defaults["backup"] = {"extra": ["more", store.SWAP]}
+        for listing in (backup.fleet_files, backup.copy_files):
+            self.assertFalse({"more/another", "more/memory", store.SWAP + "/3"} & {n for _, n in listing(self.f)})
+
     def test_push_cannot_switch_kind(self):
         c = self.c
         c.switch_to_accounts()
@@ -577,13 +942,27 @@ class Accounts(tk.StoreBase):
             files[store.FILE] = store.encrypt_bytes(c.store.recipients, store.snapshot(tree))
             self.assertTrue(c.replace(rev, files, "pixel"))
         self.assertEqual(c.controller_persons()["laptop"], "mira")
-        self.assertEqual(storeopen.read(self.tmp), before)
+        self.assertNotEqual(storeopen.read(self.tmp)["gen"], before["gen"])
         c.switch_to_password(NEW)
         rev, files = c.export()
         files.pop("control/salt")
         with self.assertRaises(util.KiwiError):
             c.replace(rev, files, "pixel")
         self.assertTrue(c.login(NEW))
+
+    def test_failed_password_or_recovery_login_closes_again(self):
+        c = self.c
+        c.lock_store()
+        with mock.patch.object(c, "audit", side_effect=OSError("disk full")), mock.patch.object(util, "warn"):
+            self.assertIsNone(c.login(OLD))
+        self.assertTrue(c.locked())
+        self.assertIsNone(c._ident)
+        with mock.patch.object(c, "_set_password", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            c.reset_password(self.recovery, NEW)
+        self.assertTrue(c.locked())
+        self.assertIsNone(c._ident)
+        self.assertFalse(os.path.lexists(c.fleet_path))
+        self.assertTrue(c.login(OLD))
 
     def test_closed_push_cannot_switch_kind(self):
         c = self.c
@@ -595,6 +974,13 @@ class Accounts(tk.StoreBase):
             files[store.FILE] = store.encrypt_bytes(c.store.recipients, store.snapshot(tree))
         c.lock_store()
         self.assertTrue(c.replace(rev, files, "pixel"))
+        for error in (util.LockBusy(), OSError("disk full")):
+            with mock.patch.object(c, "_sync_store", side_effect=error), mock.patch.object(util, "warn"):
+                self.assertIsNone(c.login(OLD))
+            self.assertTrue(c.locked())
+            self.assertIsNone(c._ident)
+            self.assertFalse(os.path.lexists(c.fleet_path))
+            self.assertEqual(c.network_mode(), "password")
         self.assertTrue(c.login(OLD))
         self.assertEqual(c.network_mode(), "password")
         self.assertFalse(os.path.exists(c.open_file))
@@ -661,7 +1047,11 @@ class Accounts(tk.StoreBase):
                 self.assertNotEqual(new._control_key(), old)
                 self.assertEqual(new.network_mode(), "accounts")
                 self.assertFalse(os.path.exists(new.salt_file))
-                self.assertEqual(set(storeopen.read(folder)["for"]), {"laptop"} if via == "machine" else set())
+                self.assertEqual(set(storeopen.read(folder)["for"]), {"pixel", "laptop"})
+                new.lock_store()
+                new = self.node(folder)
+                self.assertTrue(new.open_with_key("pixel", **self.request_key(new)))
+                self.assertEqual(new.role_of("pixel", controller=True), "admin")
                 new.lock_store()
                 self.assertFalse(new.login(NEW))
                 self.assertTrue(new.open_with_recovery(self.recovery))
@@ -693,11 +1083,47 @@ class Accounts(tk.StoreBase):
                     with mock.patch.object(copylogin, "fetch", return_value=archive), \
                             mock.patch.object(offsite, "network_backup", return_value=("copy", archive)):
                         status, reply = controlsync.Api(self.url).call("POST", "/api/setup/" + via,
-                                                                      dict(form, machine="papaya", url="https://example.org"))
+                                                                      dict(form, machine="papaya", url="https://example.org", password=None, new_password=None))
                 self.assertIn(status, (200, 303), reply)
                 self.assertFalse(new.fresh())
                 self.assertEqual(new.network_mode(), "accounts")
                 new.lock_store()
+
+    @unittest.skipUnless(tk._have_web(), "no web server")
+    def test_pending_keys_on_the_login_page(self):
+        import urllib.request
+        from kiwiserver import web
+        c = self.c
+        c.switch_to_accounts()
+        c.lock_store()
+        c.role_note("mira")
+        _, port = tk.serve_app(self, web.make_app(c), log_level="error")
+        with urllib.request.urlopen("http://127.0.0.1:%d/login" % port, timeout=5) as reply:
+            self.assertIn(c.unsaved()["text"], reply.read().decode())
+
+    def test_a_stray_opening_file_cannot_switch_kind(self):
+        c = self.c
+        c.lock_store()
+        util.write_text(c.open_file, "{}", 0o600)
+        self.assertTrue(c.login(OLD))
+        self.assertEqual(c.network_mode(), "password")
+        self.assertTrue(os.path.exists(c.salt_file))
+
+    def test_ssh_cannot_write_a_password_mode(self):
+        c = self.c
+        c.switch_to_accounts()
+        _, files = c.export()
+        with tempfile.TemporaryDirectory(dir=self.tmp) as tree:
+            store.extract(store.snapshot(c.store.link), tree)
+            util.write_bytes(os.path.join(tree, c.WHOSE), storeopen.encode(dict(c._whose(), mode="password", roles=False)))
+            files[store.FILE] = store.encrypt_bytes(c.store.recipients, store.snapshot(tree))
+        self.ssh_push(files)
+        c.keys_follow()
+        self.assertEqual(c.network_mode(), "accounts")
+        self.assertTrue(c.roles_on())
+        self.assertEqual(c._whose(), c._whose_read(c._persons_file()))
+        self.assertFalse(os.path.exists(c.salt_file))
+        self.assertIsNone(c.unsaved())
 
     def test_accounts_restore_undo(self):
         self.c.switch_to_accounts()

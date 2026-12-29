@@ -11,6 +11,7 @@ from .util import KiwiError
 
 FILE = "control/open.json"
 COPY = "control/controller-persons.json"
+DUE = "control/open-due"        # a change outside the swap, to check against the last sealed devices
 GEN = re.compile(r"[0-9a-f]{32}")
 KEY = re.compile(r"[0-9a-f]{64}")
 

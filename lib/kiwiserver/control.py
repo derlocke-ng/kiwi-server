@@ -5457,8 +5457,8 @@ class Control:
     def may_own(self, controller, method, path, name=""):
         """What a controller without the role for it may do with its own phone all the same (may.OWN); the group, the key and the
         tunnel of a new one: add_own_device."""
-        if path == "/api/controllers/{name}":
-            return bool(self.role_of(controller, controller=True)) and self.theirs(controller, name)
+        if path in ("/api/controllers", "/api/controllers/{name}"):
+            return bool(self.role_of(controller, controller=True)) and (method == "GET" or self.theirs(controller, name))
         own = self.own_device(controller)
         if own is None:
             return False
@@ -5849,9 +5849,34 @@ class Control:
                        host=o["name"], fingerprint=o["fingerprint"])
         return name
 
-    def remove(self, name, user="admin", own=False):
+    def told_of_removal(self, name, user):
+        """Whose device `name` was, and the others of that person by their keys' sums, for the line in the audit log: they hear of it (odd).
+        A device that joins later was not there."""
+        persons, sums = self.controller_persons(), self._key_sums()
+        whose = persons.get(name) or ""
+        if whose in ("", self.SHARED, self.NOBODY):
+            return {}
+        return {"whose": whose, "others": sorted(sums[n][:16] for n, p in persons.items() if p == whose and n not in (name, user) and n in sums)}
+
+    def hears_removal(self, who, e):
+        """Does the controller `who` hear of the removal in the line `e`? The person's other devices of then that are still in and have a role;
+        where there is none, the admins' controllers. A device alone could otherwise take out every other one unheard."""
+        persons, sums, out = self.controller_persons(), self._key_sums(), self.barred()[0]
+        there = [n for n, p in persons.items() if p == e.get("whose") and (sums.get(n) or "")[:16] in (e.get("others") or ()) and n not in out
+                 and self.role_of(n, controller=True, kept=True)]
+        return who in there if there else self.role_of(who, controller=True, kept=True) == "admin"
+
+    @staticmethod
+    def removal_words(name, e):
+        user, person = str(e.get("user") or ""), str(e.get("person") or "")
+        by = "" if user in ("", "control") else " by %s" % user[8:] if user.startswith("account:") else " with the network password" if user == "admin" \
+            else " by an emergency login" if emergencylogin.is_one(user) else " by %s, on %s" % (person, user) if person else ", on %s" % user
+        return "%s was removed from this network%s." % (name, by)
+
+    def remove(self, name, user="admin", own=False, told=False):
         """Its key leaves the store: it reads nothing newer. What it read before, it knows
-        (design/controllers.md, Rotation). `own`: `user` may only because it is their own (theirs), which counts until it is done."""
+        (design/controllers.md, Rotation). `own`: `user` may only because it is their own (theirs), which counts until it is done. `told`: it was
+        refused before, while the store was closed, and that was told."""
         if name == user and user not in OWN_USERS:      # (the page's own login is called admin, and so may a controller be: web.py asks which)
             raise KiwiError("that is the computer asking: remove it from another one")
         if name == "control":
@@ -5865,6 +5890,7 @@ class Control:
         with self._changing_controllers(), self.lock:
             if own and not self.may_own(user, "DELETE", "/api/controllers/{name}", name):       # (another one has the name by now, or a role ended)
                 raise util.NamedError("not-yours", "%s is not yours any more." % name)
+            hear = {} if told else self.told_of_removal(name, user)
             accounts = self.network_mode() == "accounts"
             if accounts:
                 self._renew_if_due()
@@ -5886,7 +5912,7 @@ class Control:
             if not accounts:
                 self._whose_put(lambda got: got["controllers"].pop(name, None))      # (another of this name is asked about anew)
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery plan: "
-                         "Controller lost)" % name)
+                         "Controller lost)" % name, **hear, **({"told": True} if told else {}))
         self._joins_used = {h: j for h, j in self._joins_used.items() if j["name"] != name}     # (its invite answers no more)
         with self._watch_lock:          # its watch token: gone from watch.json, not only refused (watch_of)
             got = self._watch_load()
@@ -14190,6 +14216,10 @@ class Control:
                 if not str(what).endswith(", on " + who):       # (the phone it was done on knows)
                     out.append({"key": "emergency-%s:%s" % ("denied" if denied else "login", e.get("emergency_id") or int(t)), "at": int(t),
                                 "text": "The person it names denied an emergency login" if denied else emergencylogin.TOLD})
+            elif str(what).startswith("removed controller "):
+                name = str(what)[19:].partition(":")[0]
+                if not e.get("told") and e.get("user") != who and (not who or self.hears_removal(who, e)):
+                    out.append({"key": "removed-%s:%d" % (name, t), "text": self.removal_words(name, e), "at": int(t)})
             elif what in self.ODD and e.get("user") != who:
                 text = self.ODD[what]
                 out.append({"key": "%s:%s:%d" % (re.sub(r"[^a-z]+", "-", what)[:24], host if "%s" in text else "network", t),

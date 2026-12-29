@@ -685,6 +685,51 @@ class TestOwnDevice(Joins):
         self.assertEqual((line["user"], line["person"]), ("pixel-9-2", "jonas"))
         self.assertEqual(self.c.role_of("pixel-9-2", controller=True), "operator")
 
+    def told(self, who, of):
+        return [x["text"] for x in self.c.odd(who) if x["text"].startswith(of + " was removed")]
+
+    def test_the_persons_other_devices_hear_of_it(self):
+        for name in ("old", "pixel", "tab"):
+            self.joined(name)
+        self.joined("omars", person="omar")
+        self.assertEqual(self.takes_out("old", "pixel")[0], 200)
+        said = ["old was removed from this network by jonas, on pixel."]
+        self.assertEqual({n: self.told(n, "old") for n in ("tab", "pixel", "omars", "laptop")}, {"tab": said, "pixel": [], "omars": [], "laptop": []})
+        got = self.send("/api/watch", **{"Authorization": "Bearer " + self.c.watch_token("tab")})[1]
+        self.assertIn(said[0], [x["text"] for x in got["odd"]])
+        # the last other one goes too, and another joins: nobody of then is left, so the admins hear of both
+        self.assertEqual(self.takes_out("tab", "pixel")[0], 200)
+        self.joined("new")
+        for name in ("old", "tab"):
+            self.assertEqual({n: len(self.told(n, name)) for n in ("pixel", "new", "omars", "laptop")}, {"pixel": 0, "new": 0, "omars": 1, "laptop": 1}, name)
+
+    def test_whoever_removes_it(self):
+        self.joined("pixel")
+        self.joined("tab")
+        self.joined("omars", person="omar")
+        self.assertEqual(self.takes_out("pixel", "laptop")[0], 200)
+        self.assertEqual(self.told("tab", "pixel"), ["pixel was removed from this network by mira, on laptop."])
+        self.c.remove("tab", "account:mira")
+        self.assertEqual({n: self.told(n, "tab") for n in ("omars", "laptop")}, dict.fromkeys(("omars", "laptop"), ["tab was removed from this network by mira."]))
+        self.c._let_in("desk", storemod.keygen(self.c.store.pq())[1])                       # nobody's: the admins
+        self.c.remove("desk", "control")
+        self.assertEqual(self.told("omars", "desk"), ["desk was removed from this network."])
+
+    def test_with_the_store_closed(self):
+        """One that asked for a credential reset is refused at once, and its key goes when the store opens: told once."""
+        self.joined("tab", person="omar")
+        self.joined("omars", person="omar")
+        self.c.cred_reset().wait.last = {"name": "omars", "by": ""}
+        self.c.lock_store()
+        self.assertEqual(self.takes_out("omars", "laptop")[0], 200)
+        said = ["omars was removed from this network by mira, on laptop."]
+        self.assertEqual((self.told("tab", "omars"), self.told("laptop", "omars")), (said, []))
+        self.assertTrue(self.c.open_with_recovery(self.recovery) if self.MODE == "accounts" else self.c.login(self.PW))
+        self.c.cred_reset()._out.acquire()
+        self.c.cred_reset()._take_out()
+        self.assertNotIn("omars", dict(self.c.controllers()))
+        self.assertEqual(self.told("tab", "omars"), said)
+
     def test_nobody_elses_and_never_its_own(self):
         self.joined("pixel")
         self.joined("omars", person="omar")

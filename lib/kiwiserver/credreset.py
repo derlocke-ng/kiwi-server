@@ -221,9 +221,10 @@ class CredentialReset:
         if not c.locked() or key is None or name not in asked:
             c.remove(name, by, own=own)
         else:
+            hear = c.told_of_removal(name, by)
             w.put_out(name, key, by)
             c.withdraw_invites_of(name)
-            self.audit(by, "removed controller %s: refused from now on, its key leaves the secret store when it opens" % name)
+            self.audit(by, "removed controller %s: refused from now on, its key leaves the secret store when it opens" % name, **hear)
         self.look()
 
     def _take_out(self):
@@ -232,7 +233,7 @@ class CredentialReset:
         try:
             for name, (key, by) in list(self.wait.out.items()):
                 if dict(c.controllers()).get(name) == key:
-                    c.remove(name, by)
+                    c.remove(name, by, told=True)
                 self.wait.back(name)
         except Exception as e:      # noqa: BLE001 -- said; it stays refused, and the next look tries again
             util.warn("control: a removed controller is still in the secret store: %s" % e)

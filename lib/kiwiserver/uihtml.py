@@ -1053,7 +1053,8 @@ if(e&&e.name!='AbortError'){var x=w.querySelector('b');if(x&&w.isConnected){x.te
 var at='',on2={},n2=0,T='input[type=checkbox][name=pick]';
 function put(k,v){if(!(k in on2))n2++;on2[k]=v}function drop(k){if(k in on2){n2--;delete on2[k]}}
 function size(n){var u=['B','kB','MB','GB','TB'];while(n>=999.5&&u.length>1){n/=1000;u.shift()}return (n<9.95&&u[0]!='B'&&u[0]!='kB'?n.toFixed(1):n.toFixed(0))+' '+u[0]}
-function draw(){var f=document.querySelector('form.fb[data-at]');if(!f)return;if(f.dataset.at!=at){at=f.dataset.at;on2={};n2=0}
+function fresh(f){if(f.dataset.at!=at){at=f.dataset.at;on2={};n2=0}}
+function draw(){var f=document.querySelector('form.fb[data-at]');if(!f)return;fresh(f);
 var here=0,b=f.querySelectorAll(T),a=f.querySelector('[data-page]'),t=f.querySelector('.fb-foot');if(!t)return;
 b.forEach(function(x){x.checked=x.value in on2;if(x.checked)here++;x.closest('tr').classList.toggle('sel',x.checked)});
 if(a){a.hidden=!b.length;a.checked=here&&here==b.length;a.indeterminate=here&&here<b.length}
@@ -1061,7 +1062,7 @@ var k=Object.keys(on2),sum=0,folders=0;k.forEach(function(x){if(on2[x]==null)fol
 t.classList.toggle('on',n2>0);t.querySelector('b').textContent=n2+' selected';
 t.querySelector('small').textContent=(files?size(sum):'')+(files&&folders?' + ':'')+(folders?folders+(folders>1?' folders':' folder'):'');
 t.querySelector('.go').textContent=n2==1&&files?'Download':'Download as ZIP'}
-document.addEventListener('change',function(e){var x=e.target;if(!x.closest||!x.closest('form.fb'))return;
+document.addEventListener('change',function(e){var x=e.target;if(!x.closest||!x.closest('form.fb'))return;fresh(x.form);
 function one(x){if(x.checked)put(x.value,x.dataset.bytes==null?null:+x.dataset.bytes);else drop(x.value)}
 if(x.name=='pick')one(x);else if(x.dataset.page!=null)x.form.querySelectorAll(T).forEach(function(y){y.checked=x.checked;one(y)});draw()});
 document.addEventListener('reset',function(e){if(e.target.matches('form.fb')){on2={};n2=0;setTimeout(draw,0)}});
@@ -1079,7 +1080,7 @@ var n=setInterval(function(){if(document.cookie.indexOf('kiwi-download='+m)>=0){
 w.querySelector('span').textContent=Math.round((Date.now()-t)/1000)+' s'},300);
 r.onload=function(){if(!on)return;var d,x;try{d=r.contentDocument;if(!d||d.URL=='about:blank')return;x=d.getElementById('said')}catch(e){}
 done();w.querySelector('b').textContent=x?x.textContent:'The download did not start. Log in again, then try again.';w.querySelector('span').textContent='';w.querySelector('button').textContent='Close'}}
-draw();history.replaceState({kiwi:[s.url,s.q]},'');
+draw();addEventListener('DOMContentLoaded',draw);history.replaceState({kiwi:[s.url,s.q]},'');
 document.addEventListener('submit',function(e){var f=e.target,b=e.submitter,u=b&&b.getAttribute('formaction')||f.getAttribute('action')||'',q=b&&b.name=='q'?b.value:f.elements.q&&f.elements.q.value;
 if(/^\/api\/machines\/[a-z0-9-]+\/backups\/download$/.test(u)&&!e.defaultPrevented)return get(f,b.className=='go');
 if(!own(u)||!q||e.defaultPrevented)return;e.preventDefault();go(u,q,true)});
@@ -1428,7 +1429,7 @@ box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb
 .fb-foot{display:none;z-index:50}.fb-wait{display:flex}.fb-foot.on,.fb:has(input[name=pick]:checked) .fb-foot{display:flex}body:has(.fb-wait) .fb .fb-foot{display:none}
 .fb-foot .n{display:flex;gap:14px;align-items:baseline}.fb-foot b,.fb-wait b{font-weight:600}.fb-foot small{font-size:1em;opacity:.75}.fb .fb-foot button{font-weight:600;padding:6px 8px}.fb .fb-foot .go{background:var(--adw-accent-bg);border-radius:9px;padding:8px 15px;font-weight:700}
 .fb:has(.fb-foot.on){padding-bottom:64px}@media(min-width:701px){.fb-foot,.fb-wait{left:calc(50% + 159px)}}.fb th button{font-weight:700}.fb td{padding:0 10px;height:41px;border-top:1px solid var(--adw-shade)}.fb td.r,.fb th.r{text-align:right;white-space:nowrap}
-.fb td.w{opacity:.65;white-space:nowrap;font-size:.93em}.fb td.c{width:30px;padding-right:0}.fb td.c.folder{color:var(--adw-accent-bg)}.fb .nm{overflow-wrap:anywhere}.fb button.nm{display:block;width:100%;padding:10px 0}
+.fb td.w{color:color-mix(in srgb,currentColor 65%,transparent);white-space:nowrap;font-size:.93em}.fb td.c{width:30px;padding-right:0}.fb td.c.folder{color:var(--adw-accent-bg)}.fb .nm{overflow-wrap:anywhere}.fb button.nm{display:block;width:100%;padding:10px 0}
 .fb tr.mon td{height:30px;background:color-mix(in srgb,currentColor 4%,transparent);font-weight:700;font-size:.86em}
 .fb-pages{display:flex;gap:8px;justify-content:center;margin:14px 0 0}
 .fb-wait span{opacity:.75;min-width:2.5em}.fb-wait button{min-height:0;background:none;border:0;color:#fff;font:inherit;font-weight:600;padding:6px 8px;cursor:pointer}

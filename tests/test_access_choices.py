@@ -38,7 +38,7 @@ class Choices(unittest.TestCase):
         data = rules()
         parts = ui.access(data)["parts"]
         group = parts[0]["parts"][1]
-        self.assertEqual(group["info"], "Blocked wins over what another group of the device allows.")
+        self.assertTrue(group["info"].endswith("Blocked wins over what another group of the device allows."), group["info"])
         fields = {r["field"]["name"]: r["field"] for row in group["rows"] for r in [row] + row.get("expand", []) if r.get("field")}
         self.assertNotIn("b.kids", fields)
         for key in ("s.kids.papaya.cloud", "s.kids.papaya.paste", "admin.kids", "internet.kids", "peers.kids"):

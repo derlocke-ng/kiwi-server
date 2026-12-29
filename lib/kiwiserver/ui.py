@@ -4563,11 +4563,7 @@ def access(rules, hidden=None, loose=(), error="", saved="", follow=False):
                 more.append(said)
             else:
                 desc = desc + (" " if desc.endswith(".") else ". ") + said
-        more = info_of(*more, ("Devices: " + devices) if devices else "")
-        if kind == "group":
-            if more:
-                rows.append(row("Group details", more, lines=0))
-            more = BLOCK_INFO
+        more = info_of(*more, ("Devices: " + devices) if devices else "", BLOCK_INFO if kind == "group" else "")
         inner.append(group(n, rows, desc=desc, info=more, key="who:" + n, fold=len(who) > 2))
     if hidden is not None:
         rows = []

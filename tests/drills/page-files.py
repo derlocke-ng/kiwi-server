@@ -86,8 +86,9 @@ def write(out, n, path, code, body):
             json.dumps(tick.split(",")), {"menu": "document.querySelector('#mbx').open=true",
                                           "ask": "document.querySelector('#mbf button:not([hidden])').click()"}.get(what, "")))
     fold = os.environ.get("KIWI_SHOTS_UNFOLD")
-    if fold:                    # (as a person's click on its title would)
-        body = body.replace("</body>", "<script>(function(){var e=document.getElementById(%s);if(e)e.open=true})()</script></body>" % json.dumps(fold))
+    if fold:                    # (as a person's clicks on their titles would: ID,ID, and what each is in)
+        body = body.replace("</body>", "<script>%s.forEach(function(i){for(var e=document.getElementById(i);e;e=e.parentElement)if(e.tagName=='DETAILS')e.open=true})"
+                                       "</script></body>" % json.dumps(fold.split(",")))
     with open(os.path.join(out, name), "w") as fh:
         fh.write(body)
     print("wrote %s (%d)" % (name, code), flush=True)

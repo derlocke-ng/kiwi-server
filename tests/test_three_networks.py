@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import yaml  # noqa: E402
 from test_kiwiserver import _have_web, have  # noqa: E402
 from test_page_lock import LockBase  # noqa: E402
-from kiwiserver import setup, util  # noqa: E402
+from kiwiserver import adminlogin, setup, ui, util  # noqa: E402
 
 ALONE = {"master_where": "none", "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1", "this_address": "192.168.1.57",
          "nodes": [{"name": "mango", "preset": "minimal", "address": "192.168.1.57"}]}
@@ -77,6 +77,18 @@ class NoMasterTest(LockBase):
         self.assertIn("First put the phone or PC you hold on the VPN.", body)
         self.assertIn("VPN subnet", body)
         self.assertNotIn("in your local network only", body)
+
+
+class SecondFactorRowTest(unittest.TestCase):
+    def test_it_leads_to_the_setting(self):
+        """*Use accounts for admins* said "Require a second factor for admins" and did not say where."""
+        c = mock.Mock(**{"accounts.return_value": {"required": False, "enrolled": ["mira"], "people": [
+            {"name": ["mira"], "memberof": ["admins@id.mango.home"]}]}, "fleet_info.return_value": {"hosts": [
+                {"name": "sorbet", "modules": ["dns"]}, {"name": "mango", "modules": ["accounts", "control"]}]}, "dir": self.enterContext(tempfile.TemporaryDirectory())})
+        row = adminlogin.Switch(c).second_factor(True)
+        self.assertEqual((row["state"], row["line"]), ("missing", "Not required yet"))
+        drawn = ui.login_checks([row])["rows"][0]
+        self.assertEqual([(b["label"], b["do"]) for b in drawn["buttons"]], [("Require 2FA…", "/hosts/mango?tab=settings&section=mod:accounts")])
 
 
 if __name__ == "__main__":

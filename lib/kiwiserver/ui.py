@@ -6024,8 +6024,9 @@ def login_checks(checks):
                 rows.append(row(r["title"], "%s has no person" % name, dot=dot,
                                 buttons=[button("Set person…", "controller-person:" + name)]))
         else:
-            rows.append(row(r["title"], r["line"], dot=dot,
-                            buttons=[button("Log in", "/login/account?unlock=1&back=/controllers/accounts")] if r.get("login") else []))
+            does = [button("Log in", "/login/account?unlock=1&back=/controllers/accounts")] if r.get("login") else \
+                [button("Require 2FA…", "/hosts/%s?tab=settings&section=mod:accounts" % r["host"])] if r.get("host") else []
+            rows.append(row(r["title"], r["line"], dot=dot, buttons=does))
             for name in r.get("reset", []):
                 rows.append(row(name, "No second factor", dot="warn", buttons=[button("Reset link", "account-link:" + name)]))
     return group("", rows, key="login-checks")

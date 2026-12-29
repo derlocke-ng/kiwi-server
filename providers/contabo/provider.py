@@ -445,7 +445,7 @@ class Contabo:
         """The ID of its newest Debian image. The list also has images with an application on them."""
         found = {}
         for image in self._list("/compute/images", standardImage="true"):
-            match = re.fullmatch(r"debian[- ]?([0-9]+)(?: \([a-z]+\))?", str(image.get("name")).strip().lower())
+            match = re.fullmatch(r"debian[- ]?([0-9]+)(?: \((?:bullseye|bookworm|trixie|forky|duke)\))?", str(image.get("name")).strip().lower())
             if match and image.get("standardImage") is True:
                 found.setdefault(int(match[1]), image["imageId"])
         if not found:

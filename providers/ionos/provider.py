@@ -250,7 +250,7 @@ class Ionos:
 
     def _cards(self, id):
         """(the addresses, which are on the network cards and not in the server's record; what a person has to know of them)"""
-        cards = self._items(server_path(id) + "/nics")
+        cards = list(self._items(server_path(id) + "/nics"))
         return [ip for nic in cards for ip in nic["properties"].get("ips") or []], {} if cards else {"note": NO_CARD}
 
     def _addresses(self, id):

@@ -18,7 +18,6 @@ from .util import KiwiError
 APP = r"[a-z0-9][a-z0-9-]{0,62}"
 RUNTIMES = ("docker", "podman")
 ITEM = re.compile(r"without-backup:(%s)|data-from:(%s):(docker|podman)" % (APP, APP))
-KEYS = ("backup-waits", "which-data")       # its problems (facts.asked_of)
 MOST = 40               # answers in one apply
 LOG = "/var/log/kiwi-server-role.log"       # lib.sh's KS_LOG
 WAITS = "/etc/kiwi-server/backup-waits"     # lib.sh's KS_WAITING: "APP SINCE WHY", for as long as an app waits

@@ -8221,10 +8221,9 @@ def make_app(control: Control):
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
         asked = ""
         if j["action"] in ("apply", "update", "setup") and j["state"] not in ("waiting", "running") and allowed(request, "settings"):
-            net = page_net()[0]
-            items = [(m["name"], p) for m in net["machines"] if m["name"] in (j.get("hosts") or []) for p in m["problems"] if p.get("key") in applyask.KEYS]
+            items = [(h, p) for h in j.get("hosts") or [] for p in facts.asked_of(control.asked_by(h))]
             if items:
-                asked = markupsafe.Markup(uihtml.draw([uimod.group("", uimod.problem_rows(items, True))], PageCtx(request, net, {}, "/jobs/" + j["id"], None)))
+                asked = markupsafe.Markup(uihtml.draw([uimod.group("", uimod.problem_rows(items, True))], PageCtx(request, page_net()[0], {}, "/jobs/" + j["id"], None)))
         return page("job.html", request, "/activity", asked=asked, job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
                     retry=retry, may_log=may_log, archive=archive, adoption=adoption)
 
@@ -8703,7 +8702,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "a JSON object: {host, what, target}"}, status_code=400)
         need(request, maymod.order_needs(str(body.get("what") or "")) or "jobs")
         try:
-            o = control.order(str(body.get("host") or ""), str(body.get("what") or ""), str(body.get("target") or ""), user=who)
+            o = await run_in_threadpool(control.order, str(body.get("host") or ""), str(body.get("what") or ""), str(body.get("target") or ""), user=who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return o

@@ -510,6 +510,17 @@ class TestThePage(tk.WebBase):
             code, page = self.ask("/hosts/%s/data" % name)
             self.assertIn('name="answer" value="data-from:paste:docker"', page)
 
+    def test_the_failed_jobs_page_has_the_answers(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        name = sorted(self.f.hosts)[0]
+        job = {"id": "20261229-100000-abcdef", "action": "apply", "hosts": [name], "state": "failed", "user": "admin", "asked": 1, "started": 1, "ended": 2, "rc": 1, "ask": {}}
+        for asks, there in ((ASKS, True), (None, False)):
+            for state in ("failed", "running"):
+                with mock.patch.object(self.c, "job", lambda jid: dict(job, state=state)), mock.patch.object(self.c, "asked_by", lambda host: asks):
+                    code, page = self.ask("/jobs/" + job["id"])
+                self.assertEqual(code, 200)
+                self.assertEqual(("Update without backup…" in page, "/hosts/%s/data" % name in page), (there and state == "failed",) * 2, (asks, state))
+
     def test_the_order_is_signed_with_the_answer_in_it(self):
         self.ask("/login", {"password": self.PW})
         name = sorted(self.c._agent_keys())[0]

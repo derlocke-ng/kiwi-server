@@ -123,7 +123,9 @@ looks after takes it by itself:
 **The way back:** before the switch, *Cancel* forgets the new key. After it, *Use old key* puts
 the old key on the master again, and the machines and desktops that took the new one
 go back the same way: silent for 150 seconds, the other key. The control node does not switch
-again by itself after that: *Switch now* does.
+again by itself after that: *Switch now* does. When the new key is forgotten before a desktop went back, its
+profile's config is the one it had all along: its agent makes a connection anew whose key neither that
+config nor an announcement names.
 
 ### The change on the master
 

@@ -639,12 +639,8 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 <input id="f-at" name="machine" value="{{ back_machine }}" autocapitalize="off" spellcheck="false" required>
 <label for="f-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
 <input id="f-key" name="recovery" autocomplete="off" required>
-{% if back_password %}<label for="f-pw">Last network password</label>
-<input id="f-pw" type="password" name="password" autocomplete="current-password" required>
-{% else %}<label for="f-new">New network password</label><p class="muted" style="margin:0 0 4px">Choose at least 12 characters for this page.</p>
-<input id="f-new" type="password" name="new_password" autocomplete="new-password">
-<label for="f-again">The password again</label><input id="f-again" type="password" name="again" autocomplete="new-password">
-{% endif %}
+<label for="f-pw">Network password</label><p class="muted" style="margin:0 0 4px">As it was last. It stays the same. Leave empty if admins log in with accounts.</p>
+<input id="f-pw" type="password" name="password" autocomplete="current-password">
 <label for="f-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="f-code" name="code" value="{{ back_code }}" required>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
@@ -3402,7 +3398,7 @@ def make_app(control: Control):
     # what a node that another one replaced goes on answering: whether it is one, a login, and a person's word that the
     # other one is gone (Control.act_again)
     STAYS_OPEN = ("/healthz", "/api/charge", "/api/charge/again", "/api/controller/hello", "/login", "/login/who", "/login/account",
-                  "/login/back", "/page-lock", "/page-used", "/lock-page", "/unlock-page", "/logout", "/lock", "/controllers/act-again")
+                  "/login/back", "/login/recovery", "/page-lock", "/page-used", "/lock-page", "/unlock-page", "/logout", "/lock", "/controllers/act-again")
 
     @app.middleware("http")
     async def in_charge_only(request: Request, call_next):
@@ -4433,7 +4429,7 @@ def make_app(control: Control):
         from . import setup as setupmod
         return [{"address": found["this"], "name": setupmod.free_name("node")}] if found.get("this") else []
 
-    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None, back_offsite=None, back_password=False):
+    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None, back_offsite=None):
         """The questionnaire of `kiwi-server init`, as the terminal and the app ask it; above it,
         the way back for a network that exists (back_error: what went wrong with that; back_machine: the address it was
         to come from, None for a file; back_offsite: {url, user, error, fingerprints} of the way from an offsite copy)."""
@@ -4453,7 +4449,7 @@ def make_app(control: Control):
         return page("setup.html", steps=steps, values=values, errors=errors, error=error, machines=machines,
                     blank=blank, free=free, open=opened, hoster_js=HOSTER_JS, guess=not values and found["timezone"] in ("UTC", "Etc/UTC"),
                     back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None,
-                    back_offsite=back_offsite, back_password=back_password)
+                    back_offsite=back_offsite)
 
     def setup_answers(form):
         """The posted form as the answers `setup.make` takes; a question that does not apply is left out."""
@@ -4942,17 +4938,13 @@ def make_app(control: Control):
         form = await request.form()
         machine, code = (str(form.get(k, "")).strip() for k in ("machine", "code"))
         try:
-            new = str(form.get("new_password", ""))
-            if new != str(form.get("again", "")):
-                raise KiwiError("The two passwords differ.")
             _recovery, token = await fetched(control.restore_from, code, str(form.get("password", "")), machine,
-                                            str(form.get("recovery", "")), address(request), None, new)
+                                            str(form.get("recovery", "")), address(request))
         except KiwiError as e:
             await asyncio.sleep(1)
             said = str(e)
             return await run_in_threadpool(setup_page, None, None, None, request.headers.get("host", ""),
-                                           said[:1].upper() + said[1:] + ("" if said.endswith((".", "?")) else "."), code, machine,
-                                           back_password=util.named(e, "copy-login-refused"))
+                                           said[:1].upper() + said[1:] + ("" if said.endswith((".", "?")) else "."), code, machine)
         if not token:
             return login_page()
         return network_is_back(request, RedirectResponse("/", status_code=303), token)
@@ -5349,7 +5341,12 @@ def make_app(control: Control):
         """Redirect even on failure. History holds a GET, and only the single-use question survives the POST."""
         if control.network_mode() != "accounts":
             raise HTTPException(404)
-        mark = control.open_with_recovery(recovery, address(request), login=True)
+        try:
+            mark = control.open_with_recovery(recovery, address(request), login=True)
+        except storeopen.Damaged:
+            raise
+        except KiwiError:               # (files are missing: the login page says which)
+            return RedirectResponse("/login", status_code=303)
         r = RedirectResponse("/login/recovery" if mark else "/login/recovery?wrong=1", status_code=303, headers={"Cache-Control": "no-store"})
         if mark:
             r.set_cookie(RECOVERY_MARK, mark, path="/login/recovery", httponly=True, samesite="strict",
@@ -9909,18 +9906,19 @@ def make_app(control: Control):
     def controller_rows(me=None):
         kinds, persons, admin_here = control.controller_kinds(), control.controller_persons(), control.admin_here()
         logins = control.controller_logins()
-        accounts = control.network_mode() == "accounts"
+        accounts, out = control.network_mode() == "accounts", set(control.cred_reset().wait.out) | control.join_logins.out      # (their keys go next)
         return [dict({"name": n, "words": "Control node" if accounts and n == "control" else areasmod.controller_words(n, kinds.get(n)), "kind": kinds.get(n) or "", "me": n == me,
                       "removable": n not in areasmod.NOT_REMOVED and n != me},
                      **({} if n in areasmod.NOT_REMOVED else {"person": persons.get(n) or ""}),
                      **({"can": logins[n]["can"], "at": logins[n]["at"]} if n in logins else {}),
                      # a shared one: whether an account named there has its own role in full ("Admin here")
                      **({"admin_here": n in admin_here} if persons.get(n) == control.SHARED else {}))
-                for n, _key in control.controllers() if n not in control.cred_reset().wait.out]
+                for n, _key in control.controllers() if n not in out]
 
     def own_rows(who):
         """Of the rows those of the one who asks and of their other devices that they may remove (Control.theirs)."""
-        return [r for r in controller_rows(who) if r["me"] or control.theirs(who, r["name"])]
+        kept = control._persons_kept()
+        return [r for r in controller_rows(who) if r["me"] or control.theirs(who, r["name"], kept)]
 
     def links_shown(request, admins):
         """The first admin's password link is on this place for its day: into the audit log, once for each who saw it."""
@@ -12830,7 +12828,8 @@ def make_app(control: Control):
         False: allowed with a password alone, so the device waits for another yes (JoinLogins._theirs)."""
         who, person, _by_key, controller = emergency_asker(request)
         ones, admin, theirs = control.join_logins, role(request) == "admin", bool(controller)
-        if control.cred_reset().waits() and what != "refuse":
+        # ("Not me" goes on during a credential reset, but never from the controller that asked for the reset: the others can stop it)
+        if control.cred_reset().waits() and what != "refuse" and (what != "not-me" or who == (control.cred_reset().wait.request or {}).get("name")):
             raise Frozen()
         if what == "not-me":
             ones.not_me(name, who, theirs, person, admin, address(request))
@@ -12903,6 +12902,8 @@ def make_app(control: Control):
             done = join_answer(request, what, name, fingerprint)
         except KiwiError as e:
             return went(request, back, error=e)
+        if what == "not-me" and not user(request):      # (their own logins ended with it)
+            return login_view(request, "%s is out. Change the password now, then rotate the keys." % name)
         if not done:
             return went(request, back, "%s waits for a yes: on another device of yours, or from another admin." % name)
         return went(request, back, {"allow": "%s is in." % name, "refuse": "%s is refused." % name, "again": "Logins of %s can add devices again." % name,

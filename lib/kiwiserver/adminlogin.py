@@ -37,7 +37,10 @@ class Switch:
         self.starting = threading.Lock()
         self.delivering = threading.Lock()
         self.current = self.asked = None
-        self.pending = {n[12:-5] for n in os.listdir(control.dir) if re.fullmatch(r"admin-login-\d{8}-\d{6}-[a-f0-9]{6}\.json", n)}
+        self.pending = self.receipts()
+
+    def receipts(self):
+        return {n[12:-5] for n in os.listdir(self.c.dir) if re.fullmatch(r"admin-login-\d{8}-\d{6}-[a-f0-9]{6}\.json", n)}
 
     def probe(self, key, read, fresh):
         """One outstanding call per slow check across all tabs. Only the display uses these answers."""
@@ -154,7 +157,7 @@ class Switch:
         with self.starting:
             current = self.current
             if current and current["mode"] == mode and current["state"] in ("waiting", "running", "ok"):
-                if mode == "accounts" or asked == self.asked:
+                if mode == "accounts" or asked == self.asked and (current["state"] != "ok" or self.opens(password)):
                     return current["id"]
                 if current["state"] != "ok":
                     raise util.KiwiError("The network password is being set already.")
@@ -169,6 +172,13 @@ class Switch:
             self.current, self.asked = meta, asked
             thread.start()
             return meta["id"]
+
+    def opens(self, password):
+        """Is it the network password now? (Set once more after another one, the same words are no success of before.)"""
+        try:
+            return store.public_of(self.c._password_key(password)) == self.c._control_key()
+        except (util.KiwiError, OSError):
+            return False
 
     def worker(self, meta, token, address, recovery, password):
         c, jid = self.c, meta["id"]
@@ -187,13 +197,13 @@ class Switch:
                     else:
                         c.switch_to_password(password, job=job)
         except Exception as e:  # noqa: BLE001 -- every failed job needs an end, even on a full disk
-            if not c.store.swap_begun() and not os.path.exists(self.receipt(jid)):
+            if not c.store.swap_brings(self.receipt(jid)) and not os.path.exists(self.receipt(jid)):      # (another change's swap decides nothing here)
                 meta.update(state="stopped" if jid in c._stopped else "failed", error=str(e), ended=c.clock(), rc=1)
                 c._write(meta)
                 c._keep(meta)
                 return
         finally:
-            begun = c.store.swap_begun()        # decided, and its files wait for the disk: it runs until retry() finds the receipt
+            begun = c.store.swap_brings(self.receipt(jid))      # decided, and its files wait for the disk: it runs until retry() finds the receipt
             if not begun and meta["state"] in ("waiting", "running") and os.path.exists(self.receipt(jid)):
                 meta.update(state="ok", ended=c.clock(), stage="tell", rc=0)
             c._release_job(dict(meta, state="saving") if begun else meta)
@@ -233,12 +243,15 @@ class Switch:
 
     def retry(self, deliver=True):
         """Finish a committed job even if the process died before the switch returned."""
-        if not self.pending or self.c.store.swap_begun() or not self.delivering.acquire(False):
+        if self.c.store.swap_begun() or not self.delivering.acquire(False):
             return
         try:
+            self.pending |= self.receipts()         # (a swap that was finished only now brought one)
             for jid in sorted(self.pending):
                 try:
                     self.finish(jid, deliver)
+                except FileNotFoundError:           # (its receipt is gone: nothing is left to say)
+                    self.pending.discard(jid)
                 except (OSError, ValueError, TypeError, KeyError, util.KiwiError) as e:
                     util.warn("control: admin login notification: %s" % e)
         finally:

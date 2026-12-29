@@ -1491,6 +1491,9 @@ class OffboardTest(WebBase):
         self.assertTrue(v["last_admin"])
         self.assertIn("Last admin", json.dumps(ui.offboard_place(v)))
         self.assertIn("last admin", "\n".join(cli.offboard_lines(v)).lower())
+        warned = "\n".join(cli.offboard_lines(dict(v, mode="accounts", warning=" Only the recovery key is left.")))
+        self.assertIn("Only the recovery key is left.", warned)
+        self.assertNotIn("last admin", warned.lower())
         # the network password logs in daily: said as well (the owner, 28 Dec 2026), in other words
         self.c.password_emergency = lambda: False
         v = offboard.Offboarding(self.c).view("carla")

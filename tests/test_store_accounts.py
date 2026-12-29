@@ -346,6 +346,212 @@ class Accounts(tk.StoreBase):
             c.lock_store()
             self.assertIsNone(c.login(OLD))
 
+    # ---- the last outside reviews (29 Dec 2026)
+    def stops_at(self, n):
+        """The disk is full at the n-th file that a change of the keys puts in place."""
+        settle, left = util.settle, [n]
+
+        def full(new, path):
+            if os.sep + store.SWAP + os.sep in new and store.SWAP not in path:
+                if not left[0]:
+                    raise OSError(errno.ENOSPC, "disk full")
+                left[0] -= 1
+            return settle(new, path)
+        return mock.patch.object(util, "settle", full)
+
+    def a_round(self, c):
+        """The loop's first step, as it begins a round."""
+        node = mock.Mock()
+        node.finish_change.side_effect, node._say_owed.side_effect = c.finish_change, Cut
+        with contextlib.suppress(Cut):
+            control.Control.loop(node, threading.Event())
+
+    def test_a_change_that_a_full_disk_stopped_ends_once_there_is_room(self):
+        """Without a restart, and the store is open as before. Until then nothing else is changed."""
+        c = self.c
+        for n in (0, 1, 3):
+            with self.subTest(files=n), mock.patch.object(util, "warn"):
+                login = c.login(NEW if n else OLD)
+                with self.stops_at(n), self.assertRaises(util.KiwiError) as e:
+                    c.switch_to_accounts()
+                self.assertEqual(util.error_name(e.exception), "swap-begun")
+                self.assertTrue(c.store.swap_begun())
+                with self.stops_at(0):
+                    self.a_round(c)
+                    self.assertEqual((c.store.swap_begun(), c.locked()), (True, False))
+                    with self.assertRaises(util.Unsaved), c.lock:
+                        self.fail("a change began on top of it")
+                self.a_round(c)
+                self.assertFalse(c.store.swap_begun())
+                self.assertFalse(c.locked())
+                self.assertEqual((c.network_mode(), c.session(login)), ("accounts", None))
+                self.assertTrue(c._key())
+                self.assertIn("hosts", util.read_text(c.fleet_path))
+                c.lock_store()
+                self.assertTrue(c.open_with_key("pixel", **self.request_key(c)))
+                c.switch_to_password(NEW)
+
+    def test_the_same_with_one_password_and_a_new_recovery_key(self):
+        c = self.c
+        secret, public = store.keygen(c.store.pq())
+        with self.stops_at(1), mock.patch.object(util, "warn"), self.assertRaisesRegex(util.KiwiError, "keep both recovery keys"):
+            c.recovery_take(OLD, public, store.copy_key_from(secret))
+        self.a_round(c)
+        self.assertFalse(c.locked())
+        self.assertEqual(c.session(self.login), "admin")            # (a password's login goes on, as after any new recovery key)
+        self.assertTrue(c.try_recovery(secret))
+        c.lock_store()
+        self.assertTrue(c.login(OLD))
+
+    def test_full_memory_after_the_change_says_keep_both_keys(self):
+        c = self.c
+        secret, public = store.keygen(c.store.pq())
+        with mock.patch.object(c.store, "_refresh", side_effect=OSError(errno.ENOSPC, "memory full")), mock.patch.object(util, "warn"), \
+                self.assertRaisesRegex(util.KiwiError, "keep both recovery keys"):
+            c.recovery_take(OLD, public, store.copy_key_from(secret))
+        self.a_round(c)
+        self.assertFalse(c.locked())
+        self.assertTrue(c.store.is_recovery(secret))
+
+    def test_a_push_during_a_new_recovery_key_is_not_written_over(self):
+        c = self.c
+        from kiwiserver import answers
+        path, sealed = c.fleet_path + ".age", answers.Answers.sealed
+        pushed = store.encrypt_bytes(c.store.recipients, util.read_bytes(c.fleet_path) + b"# from a controller\n")
+        secret, public = store.keygen(c.store.pq())
+
+        def push(*a):
+            util.write_bytes(path, pushed, 0o600)
+            return sealed(*a)
+        with mock.patch.object(answers.Answers, "sealed", push), self.assertRaisesRegex(util.KiwiError, "just pushed"):
+            c.recovery_take(OLD, public, store.copy_key_from(secret))
+        self.assertEqual(util.read_bytes(path), pushed)
+        self.assertTrue(c.store.is_recovery(self.recovery))
+        c.reload_if_pushed()
+        self.assertIn("# from a controller", util.read_text(c.fleet_path))
+
+    def test_a_wrong_password_is_said_beside_a_running_job(self):
+        c, said = self.c, []
+        _secret, public = store.keygen(c.store.pq())
+
+        def tries():
+            for change in (lambda: c.recovery_take("not the password", public, "0" * 64), lambda: c._keys_move("not the password", "admin", "?", None, public, "0" * 64, {})):
+                try:
+                    change()
+                except util.KiwiError as e:
+                    said.append(str(e))
+        with c.lock.anyway():
+            t = threading.Thread(target=tries, daemon=True)
+            t.start()
+            t.join(10)
+            self.assertEqual(said, ["the password is not right: nothing changed"] * 2)
+
+    def test_one_password_makes_no_key_for_the_recovery_key_alone(self):
+        with mock.patch.object(copylogin, "pair", side_effect=AssertionError("openssl was asked")):
+            self.c._note_copy_login()
+        self.c.switch_to_accounts()
+        with mock.patch.object(copylogin, "pair", wraps=copylogin.pair) as pair:
+            self.c._note_copy_login()
+            pair.assert_called_once()
+
+    def test_the_recovery_key_on_data_that_is_not_complete(self):
+        c = self.c
+        for mode, gone in (("password", c.salt_file), ("accounts", c.store.recipients)):
+            c.lock_store()
+            os.rename(gone, gone + ".away")
+            for login in (False, True):
+                with self.subTest(mode=mode, login=login), self.assertRaisesRegex(util.KiwiError, "^The network data on this control node is not complete.$"):
+                    c.open_with_recovery(self.recovery, login=login)
+            os.rename(gone + ".away", gone)
+            if mode == "password":
+                c.login(OLD)
+                c.switch_to_accounts()
+
+    def test_a_try_of_the_automatic_opening_that_fails_is_noted_and_holds_nothing_up(self):
+        c = self.c
+        c.switch_to_accounts()
+        c.lock_store()
+        with mock.patch.object(c, "arm_auto", side_effect=OSError("Tang")) as arm, mock.patch.object(util, "warn"):
+            self.assertTrue(c.open_with_recovery(self.recovery))
+            self.assertTrue(self.node(self.tmp)._arm_due)               # a spare that takes over starts anew right after
+            arm.reset_mock()
+            with mock.patch.object(c, "_boot_keys_follow") as rest:
+                c.keys_follow()
+                c.keys_follow()
+                self.assertEqual((arm.call_count, rest.call_count), (1, 2))
+                c._arm_again = 0
+                c.keys_follow()
+                self.assertEqual(arm.call_count, 2)
+        with mock.patch.object(c, "audit") as audit:
+            for why in ("away", "away", "refused"):
+                c._not_armed(why)
+            self.assertEqual(audit.call_count, 2)
+
+    def test_the_disk_key_follows_a_rekey_at_once(self):
+        """No password opens an accounts network after a cut there."""
+        c = self.c
+        c.switch_to_accounts()
+        _secret, public = store.keygen(c.store.pq())
+        moved = {"dropped": [], "old": []}
+        with mock.patch.object(c, "_second_look"), mock.patch.object(c, "_disk_encrypted", return_value=True), \
+                mock.patch.object(c.store, "move_pq", return_value=moved) as move, mock.patch.object(c.answers, "write_for"), \
+                mock.patch.object(store, "keygen", side_effect=lambda pq=False, _k=store.keygen: _k(False)):
+            c._keys_move(None, "account:mira", "?", None, public, "0" * 64, {}, fresh=mock.Mock())
+            self.assertEqual(util.read_text(c.disk_key_file).strip(), move.call_args.args[0]["control"])
+            self.assertTrue(c._arm_due)
+
+    def test_a_key_in_a_folder_of_its_own_is_made_again(self):
+        c = self.c
+        util.write_text(c.disk_key_file, "old", 0o600)
+        stat = os.stat
+
+        def other(path, *a, **kw):
+            got = stat(path, *a, **kw)
+            return mock.Mock(wraps=got, st_dev=-1, st_mode=got.st_mode) if path == c.dir else got
+        with mock.patch.object(c, "_disk_encrypted", return_value=True), mock.patch.object(control.os, "stat", other):
+            c.switch_to_accounts()
+        self.assertFalse(os.path.exists(c.disk_key_file))
+        self.assertTrue(c._arm_due)
+
+    def test_a_line_that_others_hear_of_waits_for_room(self):
+        c = self.c
+        with mock.patch.object(c, "audit", side_effect=OSError(errno.ENOSPC, "disk full")), mock.patch.object(util, "warn"):
+            c.remove("laptop")
+        self.assertNotIn("laptop", dict(c.controllers()))
+        self.assertNotIn("removed controller laptop", str(c.audit_tail(5)))
+        c._say_owed()
+        self.assertIn("removed controller laptop", str(c.audit_tail(5)))
+        self.assertEqual(c._owed, [])
+
+    def test_a_copy_says_its_kind_by_its_list_of_keys(self):
+        """One restored from a network backup has no salt in either kind."""
+        c = self.c
+        c.lock_store()
+        here = os.path.join(self.tmp, "copy")
+        for kind in ("password", "accounts"):
+            os.makedirs(here)
+            for name in ("secrets.age", "secrets.recipients"):
+                shutil.copy(os.path.join(self.tmp, name), here)
+            self.assertEqual((controlsync.kind_here(here), controlsync.by_accounts(here)), (kind, kind == "accounts"))
+            st = store.Store(here)
+            if kind == "accounts":          # (a controller writes the list too)
+                st._write_ways([w for w in st.ways() if w[0] != "laptop"], st.store_id())
+                self.assertEqual(controlsync.kind_here(here), kind)
+            shutil.rmtree(here)
+            if kind == "password":
+                c.login(OLD)
+                c.switch_to_accounts()
+
+    def test_a_merged_list_keeps_whose_the_control_key_is(self):
+        from kiwiserver import merge
+        self.c.switch_to_accounts()
+        base = {merge.WAYS: util.read_bytes(self.c.store.recipients)}
+        ways, network = self.c.store.ways(), self.c.store.store_id()
+        sides = [{merge.WAYS: store.Store._ways_text(ways + [(n, store.keygen(self.c.store.pq())[1])], network, None, True).encode()} for n in ("one", "two")]
+        text = merge.merge_ways(base, *sides)[0].decode()
+        self.assertEqual({"one", "two"} - set(dict(store.list_ways(text))), set())
+        self.assertIn(store.CONTROL_OWN, text)
+
     def test_the_role_counts_while_the_keys_wait(self):
         c = self.c
         c.switch_to_accounts()

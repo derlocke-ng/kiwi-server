@@ -1001,11 +1001,12 @@ class PlacesTest(unittest.TestCase):
         quince = next(r for r in rows if r["title"] == "quince")
         self.assertEqual([(b["label"], b["do"]) for b in quince["buttons"]], [("Open…", "backup-open:quince"), ("Restore…", "snapshots:quince")])
         # in its ⋮ Back up now (29 Dec 2026: three buttons a machine are too many), then where else it could back up to
-        # (backlog 114), each with its question; four at most
+        # (backlog 114): each with its question, or from five on one entry that opens their list (710)
         now, *more = quince["menu"]
         self.assertEqual((now["label"], now["do"], now["ask"]), ("Back up now", "backup-now:quince", None))
-        self.assertTrue(1 <= len(more) <= 4, more)
-        self.assertTrue(all(e["label"].startswith("Back up to ") and e["do"].endswith(":quince") and e["ask"] for e in more), more)
+        self.assertEqual([(e["label"], e["do"], e["ask"]) for e in more], [("Back up to…", "/backups/quince/to", None)])
+        each = [r["buttons"][0] for r in ui.backup_to_place(made_up_net(), "quince")["parts"][0]["rows"]]
+        self.assertTrue(len(each) > 4 and all(b["do"].startswith("backup-to:") and b["do"].endswith(":quince") and b["ask"] for b in each), each)
         self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 3)
         # where they are kept is a list of its own: whose backups, the space left, and the way to the offsite copy
         kept = next(p for p in place["parts"] if p.get("title") == "Backup servers")["rows"]

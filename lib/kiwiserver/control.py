@@ -667,6 +667,7 @@ class Control:
         self._saved = {}                      # name -> sha256 of the fleet file as it was last saved or opened
         self._age = {}                        # name -> sha256 of its encrypted file on disk, as this process left it
         self._arming = threading.Lock()       # see arm_auto
+        self._arm_due = self._renew_due = False     # keys_follow retries while the store stays open
         self._joins = {}                      # the invites that are out: sha256 of the code -> {id, expires, made, by, meta}
         self._joins_used = {}                 # ...and the used ones, for their time: sha256 of the code -> {name, key, expires}
         # a new controller waits for a yes from a device that is in (docs/design/controllers.md): off until a Kiwi that
@@ -1549,19 +1550,15 @@ class Control:
         self.audit(user, "wrote the documents for audits", lang=lang)
         return compliance.archive_name(lang), r.stdout
 
-    def _open(self, identity, kept=None, plain=None):
+    def _open(self, identity, kept=None):
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there. Both or none: a change of the
         password cut off between the two leaves files that this key does not open, and the recovery key opens both."""
         was_locked = self.locked()
-        if plain is None:
-            self.store.unlock(identity, kept=kept)
-        else:
-            self.store.open_copy(identity, plain)
+        self.store.unlock(identity, kept=kept)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
             self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
         try:
-            if self.network_mode() == "accounts" and os.path.lexists(self.salt_file):
-                raise KiwiError("This network has both a salt and an opening key.")
+            accounts = self.network_mode() == "accounts"
             ram = os.path.join(self.store.runtime(), "fleet")
             os.makedirs(ram, mode=0o700, exist_ok=True)
             for name in FLEET_FILES:
@@ -1574,7 +1571,7 @@ class Control:
                     if os.path.islink(path):
                         os.remove(path)
                     continue
-                data = storemod.decrypt_file(identity, path + ".age") if plain is None else plain[name + ".age"]
+                data = storemod.decrypt_file(identity, path + ".age")
                 util.write_bytes(os.path.join(ram, name), data, 0o600)
                 if os.path.islink(path) or os.path.exists(path):
                     os.remove(path)
@@ -1598,14 +1595,16 @@ class Control:
                 self._for_the_keys_now()
             except (KiwiError, OSError) as e:       # (a full disk: open all the same, and the note stays)
                 util.warn("control: the network's files are not encrypted for the store's new keys yet: %s" % e)
-        try:
-            if was_locked:
-                self._renew_open()
-            self._whose_copy()
-        except (KiwiError, OSError):
-            if was_locked and not self.store.swap_begun():
-                self._close()
-            raise
+        if accounts and os.path.lexists(self.salt_file):
+            try:
+                os.remove(self.salt_file)
+                util.warn("control: removed the unused control/salt from the accounts network")
+            except OSError as e:
+                util.warn("control: could not remove the unused control/salt: %s" % e)
+        if was_locked and accounts:
+            self._renew_due = True
+            self._renew_if_due()
+        self._whose_copy()
 
     # what _saved and _age say lies beside the open files, in RAM as they are: the open store outlives a restart of the
     # container (KIWI_STORE_RAM, 12 Dec 2026), and a process that did not know these two saved no change of the network's
@@ -1616,7 +1615,10 @@ class Control:
     def _note_files(self):
         ram = os.path.join(self.store.runtime(), "fleet")
         if os.path.isdir(ram):
-            util.write_text(os.path.join(ram, self.NOTE), json.dumps({"saved": self._saved, "age": self._age}) + "\n", 0o600)
+            note = {"saved": self._saved, "age": self._age}
+            if self._renew_due or self._arm_due:
+                note.update(renew=self._renew_due, arm=self._arm_due, roles=self._roles_pending)
+            util.write_text(os.path.join(ram, self.NOTE), json.dumps(note) + "\n", 0o600)
 
     def _adopt_open(self):
         """A new process, and the store is open already: its files as the process before left them. A change it did not
@@ -1628,6 +1630,8 @@ class Control:
             got = json.loads(util.read_text(os.path.join(ram, self.NOTE)))
             self._saved = {str(k): str(v) for k, v in got["saved"].items()}
             self._age = {str(k): str(v) for k, v in got["age"].items()}
+            self._renew_due, self._arm_due = bool(got.get("renew")), bool(got.get("arm"))
+            self._roles_pending = got.get("roles")
             self._whose_copy()
         except (OSError, ValueError, KeyError, AttributeError, TypeError):
             # a process from before 2.369.0 left no note: what is open is what the network runs on. The file on the disk
@@ -1956,7 +1960,7 @@ class Control:
 
     def _bind_auto(self, identity, writes=None):
         r = subprocess.run(list(self.kiwi) + ["control", "ring", self.fleet_path], capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
+                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env(), timeout=60 if writes is not None else None)
         try:
             pin = json.loads(r.stdout) if r.returncode == 0 else None
         except ValueError:
@@ -1973,6 +1977,7 @@ class Control:
                     writes[f] = None
                 elif os.path.exists(f):
                     os.remove(f)
+            self._arm_due = False
             return None
         rings = pin.get("rings") or [pin]
         t = max(1, min(int(pin.get("threshold") or 1), len(rings)))
@@ -1997,6 +2002,7 @@ class Control:
         else:
             util.write_bytes(self.auto_file, c.stdout, 0o600)
             util.write_text(self.auto_file + ".json", note, 0o600)
+            self._arm_due = False
         return names
 
     def try_auto(self):
@@ -2114,13 +2120,19 @@ class Control:
         inside[self.WHOSE] = writes[self._persons_file()] = storeopen.encode(whose)
         also = {self._fleet_file(n) + ".age": util.read_bytes(self._fleet_file(n)) for n in self._saved}
         with self.answers.steady(), self._arming:
+            rearm = False
             if ways["control"] != self._control_key():
                 if self._disk_encrypted() and os.stat(st.dir).st_dev == os.stat(self.dir).st_dev:
                     writes[self.disk_key_file] = (identity + "\n").encode()
                 elif os.path.exists(self.disk_key_file):
                     writes[self.disk_key_file] = None
                 if os.path.exists(self.auto_file):
-                    self._bind_auto(identity, writes)
+                    try:
+                        self._bind_auto(identity, writes)
+                    except Exception as e:       # noqa: BLE001 -- no binding for the old key may survive the swap
+                        writes[self.auto_file] = writes[self.auto_file + ".json"] = None
+                        rearm = True
+                        util.warn("control: Tang could not protect the new key, will try again: %s" % e)
                 blob, held = self.answers.sealed([ways["control"], ways["recovery"]])
                 if blob:
                     writes[self.answers.own] = inside[os.path.basename(self.answers.file)] = blob
@@ -2133,6 +2145,7 @@ class Control:
 
             def installed():
                 self._identity = identity
+                self._arm_due |= rearm
                 if held:
                     self.answers.hold(held)
                 for n in self._saved:
@@ -2186,22 +2199,49 @@ class Control:
         with self.store.alone():
             self.store.swap({self.open_file: (data, 0o600)})
 
+    def _renew_later(self, error):
+        if self.store.swap_begun():
+            raise                 # only finishing this swap can decide which files to use
+        self._renew_due = True
+        util.warn("control: the store opening keys could not be renewed, will try again: %s" % error)
+
+    def _renew_if_due(self):
+        """Under the store lock. A role learned during the renewal can make another one due."""
+        if not self._renew_due:
+            return
+        self._renew_due = False
+        try:
+            with self._roles_lock:
+                if self._roles_pending:
+                    util.write_bytes(self._roles_file(), self._roles_pending.encode(), 0o600)
+                    self._roles_pending = None
+            self._renew_open()
+        except Exception as e:       # noqa: BLE001 -- an already open store stays open
+            self._renew_later(e)
+        with contextlib.suppress(OSError):
+            self._note_files()
+
     def renew_open(self):
         with self.lock:
             if self.locked():
                 raise KiwiError("Open the secret store first.")
-            self._renew_open()
+            self._renew_due = True
+            self._renew_if_due()
 
     def _switch_ready(self, mode):
         if self.locked():
             raise KiwiError("Open the secret store first.")
+        self._renew_if_due()
+        whose = self._whose()
+        if self._renew_due or whose is None:
+            raise KiwiError("The controller records and store keys must be up to date first.")
         if self.network_mode() == mode:
             raise KiwiError("The network already uses this way to log in.")
         if self.cred_reset().waits():
             raise KiwiError("Finish the credential reset first.")
         if not self._control_key() or not dict(self.store.ways()).get("recovery") or self._twice():
             raise KiwiError("Check the control and recovery keys first.")
-        return dict(self._whose(), mode=mode)
+        return dict(whose, mode=mode)
 
     def _copy_access(self, password):
         from . import copylogin
@@ -3651,6 +3691,8 @@ class Control:
                 self.audit(who, "opened the secret store", address=address)
             elif storemod.public_of(identity) != self._control_key():
                 raise KiwiError("wrong password")
+        except storeopen.Damaged:
+            raise
         except KiwiError as e:
             if isinstance(e, util.LockBusy) or util.named(e, "store-in-use"):       # (says nothing about the password: no wrong try)
                 util.warn("login: %s" % e)
@@ -3769,9 +3811,10 @@ class Control:
         with self.lock.anyway():
             if len(self._tries(address, self.clock())) >= 5:
                 return None
-            if self.network_mode() == "accounts" and who in self._open_devices():
+            if self.network_mode() == "accounts":
                 try:
-                    return storeopen.blob(storeopen.read(self.fleet_dir), who)
+                    if who in self._open_devices():
+                        return storeopen.blob(storeopen.read(self.fleet_dir), who)
                 except KiwiError:
                     pass
             self._failed(address)
@@ -3797,6 +3840,8 @@ class Control:
                     if asked <= opened and current == got["gen"] and proof == previous:
                         return True             # another device answered while this one waited
                 identity = storeopen.unseal(got, gen, key, self._control_key())
+            except storeopen.Damaged:
+                raise
             except KiwiError:
                 self._failed(address)
                 self.audit(who, "login failed", address=address)
@@ -3804,11 +3849,27 @@ class Control:
             if not self.locked():
                 return True
             self._open(identity)
-            self._last_open = time.monotonic(), storeopen.read(self.fleet_dir)["gen"], proof
-            self._held_closed = False
-            self.audit(who, "opened the secret store", address=address)
-        self.arm_auto()
+            self._last_open = None if self._renew_due else (time.monotonic(), storeopen.read(self.fleet_dir)["gen"], proof)
+            self._note_open(who, address)
+        self._arm_after_open()
         return True
+
+    def _note_open(self, who, address):
+        self._held_closed = False
+        try:
+            self.audit(who, "opened the secret store", address=address)
+        except OSError as e:
+            util.warn("control: could not log the opening of the secret store: %s" % e)
+
+    def _arm_after_open(self):
+        if self._arm_due or not self._identity:
+            self._arm_due = True
+            return
+        try:
+            self.arm_auto()
+        except (KiwiError, OSError, subprocess.SubprocessError) as e:
+            self._arm_due = True
+            util.warn("control: automatic opening was not set up: %s" % e)
 
     def open_with_recovery(self, key, address="?"):
         key = "".join(str(key or "").split()).upper()
@@ -3825,10 +3886,9 @@ class Control:
                 return False
             if self.locked():
                 self._open(key)
-                self._held_closed = False
-                self.audit("recovery", "opened the secret store", address=address)
+                self._note_open("recovery", address)
         if self.network_mode() == "accounts":
-            self.arm_auto()
+            self._arm_after_open()
         return True
 
     def open_store(self, password, who, address="?"):
@@ -3981,6 +4041,8 @@ class Control:
             return None
         try:
             right = storemod.public_of(self._password_key(password)) == self._control_key()
+        except storeopen.Damaged:
+            raise
         except KiwiError:
             right = False
         if not right:
@@ -4532,7 +4594,7 @@ class Control:
             return self._whose_read(self._persons_file())
         except FileNotFoundError:
             # an open store without it, and no copy: a network where nobody was asked yet
-            return {"controllers": {}} if whole and self.store.is_open() else None
+            return {"controllers": {}} if whole and self.store.is_open() and not os.path.lexists(self.open_file) else None
 
     def _whose_copy(self):
         """The copy for a closed store, as the store has it now (each time it opens, and after a change)."""
@@ -4562,11 +4624,12 @@ class Control:
         that are no controller's any more go with it. One that cannot be read starts anew, with the roles on."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
+        self._renew_if_due()
         path = self._whose_file()
         before = util.read_bytes(path) if os.path.isfile(path) else None
         got = self._whose()
         if got is None:
-            # Repair of the old record. Only a readable copy can say which kind it was.
+            # Repair of an old password network's record.
             if storeopen.mode(self.store, copy=True) != "password" or os.path.lexists(self.open_file):
                 raise KiwiError("The controller records cannot be read.")
             got = {"roles": True, "controllers": {}}
@@ -4679,10 +4742,15 @@ class Control:
         (a job runs, the store is closed) the next tick does; until then the role refuses what the key would open."""
         if self.locked() or not self.store.exists():
             return
-        if any(self._follow_due()) or self._twice():
+        if self._renew_due or any(self._follow_due()) or self._twice():
             if not self.lock.acquire(timeout=wait):
                 return
             try:
+                if self.locked() or self._pushed():
+                    return
+                self._renew_if_due()
+                if self._renew_due:
+                    return
                 add, drop = self._keys_follow()
             finally:
                 self.lock.release()
@@ -4691,6 +4759,8 @@ class Control:
             for n in drop:
                 self.audit("control", "%s does not open the secret store any more: not an admin's controller. What it saw before "
                                       "it knows" % n, host=n)
+        if self._arm_due and self._key():
+            self.arm_auto()
         self._boot_keys_follow()
 
     def _boot_keys_follow(self):
@@ -5337,9 +5407,12 @@ class Control:
         with self._changing_controllers(), self.lock:
             accounts = self.network_mode() == "accounts"
             if accounts:
+                self._renew_if_due()
                 if name not in dict(self.controllers()):
                     raise util.NamedError("no-such-controller", "no such controller: %s" % name)
                 whose = self._whose()
+                if whose is None:
+                    raise KiwiError("The controller records cannot be read.")
                 whose["controllers"].pop(name, None)
                 self._account_keys(whose, remove=name)
             elif name in dict(self.store.ways()):
@@ -5569,6 +5642,7 @@ class Control:
     _at_work = 0            # when a controller with a person last asked
     _cred_reset = None      # (credreset.py; made with the rest, for a Control with its files)
     _roles_lock = threading.Lock()
+    _roles_pending = None       # even roles.json did not fit, retry with the opening keys
 
     def _roles_file(self):
         return os.path.join(self.dir, "roles.json")
@@ -5578,7 +5652,7 @@ class Control:
         only), so it counts while the accounts do not answer and after a restart."""
         if self._roles is None:
             try:
-                got = json.loads(util.read_text(self._roles_file()))
+                got = json.loads(self._roles_pending or util.read_text(self._roles_file()))
                 self._roles = {str(n): sorted(str(g) for g in gs) for n, gs in got["groups"].items() if gs}
                 self._roles_read = float(got.get("at") or 0)
                 self._roles_said = {str(n): float(t) for n, t in (got.get("said") or {}).items()}
@@ -5592,19 +5666,44 @@ class Control:
         from . import may
         groups = {n: sorted(set(gs)) for n, gs in groups.items() if gs}
         accounts = getattr(self, "store", None) is not None and self.store.exists() and self.network_mode() == "accounts"
-        with self.lock if accounts else contextlib.nullcontext(), self._roles_lock:
+        # Always take the gate before the roles lock. A running job can delay the keys, never a demotion.
+        with contextlib.ExitStack() as locks:
+            free = accounts and self.lock.acquire(blocking=False)
+            if free:
+                locks.callback(self.lock.release)
+                if not self.locked() and not self._pushed():
+                    self._renew_if_due()
+            locks.enter_context(self._roles_lock)
             admins = {n for n, gs in self.role_groups().items() if may.role_of_groups(gs) == "admin"}
             now = self.clock()
             read = now if said is None else self._roles_read
             learned = {} if said is None else dict({n: t for n, t in self._roles_said.items() if n in groups}, **{said: now})
             data = storeopen.encode({"at": int(read), "groups": groups, "said": learned})
-            if accounts and not self.locked() and groups != self._roles:
+            changed = accounts and not self.locked() and groups != self._roles
+            saved = False
+            if changed and free:
                 lost = admins - {n for n, gs in groups.items() if may.role_of_groups(gs) == "admin"}
-                self._account_keys(self._whose(), groups, {self._roles_file(): data}, rotate=bool(lost))
-            else:
-                os.makedirs(self.dir, exist_ok=True)
-                util.write_bytes(self._roles_file(), data, 0o600)
+                try:
+                    self._account_keys(self._whose(), groups, {self._roles_file(): data}, rotate=bool(lost))
+                    saved = True
+                except Exception as e:       # noqa: BLE001 -- keep the roles even if only their file fits
+                    self._renew_later(e)
+            self._roles_pending = None
+            if not saved:
+                try:
+                    os.makedirs(self.dir, exist_ok=True)
+                    util.write_bytes(self._roles_file(), data, 0o600)
+                except OSError as e:
+                    if not accounts:
+                        raise
+                    self._roles_pending = data.decode()
+                    self._renew_later(e)
             self._roles, self._roles_read, self._roles_said = groups, read, learned
+            if changed and not saved:
+                self._renew_due = True
+                if free:
+                    with contextlib.suppress(OSError):
+                        self._note_files()
         for n in sorted(n for n in admins if may.role_of_groups(groups.get(n) or []) != "admin"):
             self.withdraw_invites_of("account:" + n, n)
 
@@ -7540,8 +7639,7 @@ class Control:
         try:
             info = self.fleet_info() or {}
             chargemod.note_holder(self.fleet_dir, name, self._page_urls(info), info.get("spare_at") or [])
-            devices = self._open_devices() if "control/salt" in files and self._whose() else {}
-            spare.stage(self.fleet_dir, work, self._key(), self.clock(), files, devices)
+            spare.stage(self.fleet_dir, work, self._key(), self.clock(), files)
             r = subprocess.run(list(self.kiwi) + ["control", "spare-send", self.fleet_path, "--dir", work, "--at", str(at),
                                                   "--number", str(self.charge.now()["number"])], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
@@ -14316,7 +14414,12 @@ class Control:
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: what people may do in the apps: %s" % e)
                 try:                            # who is at work with an account: the role it has now
-                    self.roles_tick()
+                    try:
+                        self.roles_tick()
+                    except Exception:
+                        if self._renew_due or self._arm_due:
+                            self.keys_follow()
+                        raise
                     self.keys_follow()
                     self.allow_follow()
                     self.allow_log_tick()

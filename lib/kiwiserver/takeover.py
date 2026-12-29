@@ -1,8 +1,8 @@
-"""The spare control node takes over (docs/design/control-twice.md), started by a person with the network password.
+"""The spare control node takes over (docs/design/control-twice.md), with a password, admin device or recovery key.
 
 On the spare, in this order:
 
-1. The password opens the received data, in RAM. What a newer release wrote in a form this one cannot read is refused before
+1. The key opens the received data, in RAM. What a newer release wrote in a form this one cannot read is refused before
    that, and again for the newest data of step 2 (readable).
 2. The control node is asked over SSH. When it answers it hands over: no job runs there, it stops, its newest data comes
    here. Stopped it starts again by itself after BACK minutes, whatever happens here, and sooner once this machine answers
@@ -282,6 +282,8 @@ class Taker:
         got = spare.received(self.dir)
         if not got or got["wrong"] or not isinstance(name, str) or name in storemod.OWN_WAYS:
             return None
+        if not os.path.isfile(os.path.join(got["dir"], storeopen.FILE)):
+            return None
         public = dict(storemod.Store(got["dir"]).ways()).get(name)
         if not public:
             return None
@@ -298,12 +300,7 @@ class Taker:
             entry = self.tokens.get(token)
         if not entry or entry[0] <= self.clock() or not got or got["wrong"] or got["digest"] != entry[1]:
             raise KiwiError("Log in with the device again.")
-        folder = got["dir"]
-        if os.path.isfile(os.path.join(folder, storeopen.FILE)):
-            seal = storeopen.read(folder)
-        else:
-            seal = storeopen.checked(util.read_bytes(os.path.join(folder, spare.TAKE)))
-        return entry[2], entry[3], seal
+        return entry[2], entry[3], storeopen.read(got["dir"])
 
     def blob(self, token):
         try:
@@ -333,7 +330,7 @@ class Taker:
                 raise KiwiError("the network data here cannot be used: %s" % got["wrong"])
             files = {n: util.read_bytes(os.path.join(got["dir"], n)) for n in controlsync.ON_NODE + (spare.STATE_FILE,)
                      if os.path.isfile(os.path.join(got["dir"], n))}
-            identity, plain, device = None, None, None
+            identity = device = None
             try:
                 ways = dict(storemod.list_ways(files[storemod.RECIPIENTS].decode()))
                 if recovery is not None:
@@ -344,21 +341,14 @@ class Taker:
                     name, public, seal = self._device(token, got)
                     device = name, public
                     storeopen.blob(seal, name)
-                    accounts = storeopen.FILE in files
-                    identity = storeopen.unseal(seal, gen, key, ways.get("control"), spare_copy=not accounts)
-                    if not accounts:
-                        data = storemod.decrypt_file(identity, os.path.join(got["dir"], spare.DATA))
-                        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-                            plain = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
-                        if plain.pop(spare.SUMS) != spare._sums(files):
-                            raise KiwiError("The copy changed.")
-                identity = opened(net, files, password, identity, device, plain)
+                    identity = storeopen.unseal(seal, gen, key, ways.get("control"))
+                identity = opened(net, files, password, identity, device)
             except (KiwiError, OSError, ValueError, KeyError, tarfile.TarError):
                 recent.append(now)
                 raise util.NamedError("wrong-password", "wrong password" if password is not None else "The key did not open the store.")
             readable(net, self.me)
             config.Fleet.load(os.path.join(net, "fleet.yaml"))
-            t = threading.Thread(target=self._run, args=(tmp, net, password, got, anyway, identity, device, plain), daemon=True)
+            t = threading.Thread(target=self._run, args=(tmp, net, password, got, anyway, identity, device), daemon=True)
             t.start()
             return t
         except BaseException:
@@ -372,7 +362,7 @@ class Taker:
         if tmp:                     # (all of it is in RAM: the open copies too, Aside)
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def _run(self, tmp, net, password, got, anyway, identity, device, plain):
+    def _run(self, tmp, net, password, got, anyway, identity, device):
         handed, said, number = False, {}, None
         try:
             self.step = "Asking %s" % (got["control"] or "the control node")
@@ -391,11 +381,9 @@ class Taker:
                 files = laid(out)
                 readable(out, self.me)          # (before the password: another form may not open with it at all)
                 try:
-                    if plain is not None and spare.net_files(net) != spare.net_files(out):
-                        raise KiwiError("The copy changed.")
-                    if device and plain is None and files.get(storeopen.FILE) != util.read_bytes(os.path.join(net, storeopen.FILE)):
+                    if device and files.get(storeopen.FILE) != util.read_bytes(os.path.join(net, storeopen.FILE)):
                         raise KiwiError("The opening key changed.")
-                    identity = opened(source, files, password, identity if password is None else None, device, plain)
+                    identity = opened(source, files, password, identity if password is None else None, device)
                 except KiwiError:
                     if password is None:
                         raise KiwiError("The newest copy has changed. Wait for the next copy and try again.")
@@ -416,7 +404,7 @@ class Taker:
                     if self._cli(net, "finish", "--number", str(number), "--name", self.me).get("state") == "spare":
                         chargemod.write(self.dir, **dict(chargemod.read(self.dir), free=True))
             self.done = True
-            self._open(identity, device, plain)
+            self._open(identity, device)
         except Exception as e:      # noqa: BLE001 -- whatever it is: said, and one of the two goes on
             now = chargemod.read(self.dir)
             if now["role"] == chargemod.ACTING and now["number"] == number:     # it is the control node: the start finishes the rest
@@ -434,14 +422,14 @@ class Taker:
         if self.done:
             self.again()
 
-    def _open(self, identity, device, plain):
+    def _open(self, identity, device):
         """The store in its place, open in RAM, as after a login: the process that follows finds it open."""
         from . import control
         c = control.Control(self.path)
         c.store.recover_move()
-        c._open(identity, plain=plain)
+        c._open(identity)
         if c.network_mode() == "accounts":
-            c.arm_auto()
+            c._arm_after_open()
         elif c._identity:
             c._arm_disk()
         c.audit(device[0] if device else "admin" if c._identity == identity else "recovery", "this spare control node took over")
@@ -463,7 +451,7 @@ class Aside(storemod.Store):
         return os.path.join(self.dir + ".ram", "kiwi-server-%s" % self.store_id())
 
 
-def opened(net, files, password=None, identity=None, device=None, plain=None):
+def opened(net, files, password=None, identity=None, device=None):
     """Open this copy in private memory and check the device against its own records before taking over."""
     for name, data in files.items():
         if name != spare.STATE_FILE:
@@ -474,22 +462,21 @@ def opened(net, files, password=None, identity=None, device=None, plain=None):
         if password is None or storeopen.FILE in files or "control/salt" not in files:
             raise KiwiError("This copy needs an opening key.")
         identity = storemod.password_identity(password.strip(), files["control/salt"].decode().strip(), pq=st.pq())
-    if not device and storemod.public_of(identity) != dict(st.ways()).get("control" if password is not None else "recovery"):
+    if device and storeopen.FILE not in files:
+        raise KiwiError("This device cannot take over.")
+    if storemod.public_of(identity) != dict(st.ways()).get("control" if device or password is not None else "recovery"):
         raise KiwiError("The key does not match the copy.")
-    if plain is None:
-        st.unlock(identity)
-    else:
-        st.open_copy(identity, plain)
+    st.unlock(identity)
     if (storeopen.mode(st) == "accounts") != (storeopen.FILE in files):
         raise KiwiError("The network's kind does not match the copy.")
     for name in ("fleet.yaml", "federation.yaml"):
         if os.path.isfile(os.path.join(net, name + ".age")):
-            data = storemod.decrypt_file(identity, os.path.join(net, name + ".age")) if plain is None else plain[name + ".age"]
+            data = storemod.decrypt_file(identity, os.path.join(net, name + ".age"))
             util.write_bytes(os.path.join(net, name), data, 0o600)
     if spare.STATE_FILE in files:
         path = os.path.join(net, spare.STATE_FILE)
         util.write_bytes(path, files[spare.STATE_FILE], 0o600)
-        data = storemod.decrypt_file(identity, path) if plain is None else plain[spare.STATE_FILE]
+        data = storemod.decrypt_file(identity, path)
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             for info in tar:
                 if info.isfile() and spare.travels(info.name):

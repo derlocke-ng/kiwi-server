@@ -2194,14 +2194,7 @@ class Store:
                 self.sync()
             self._unlock(identity, kept)
 
-    def open_copy(self, identity, plain):
-        """The password network's spare copy opened in RAM with its one-use key (spare.stage)."""
-        with self.alone():
-            if self.is_open():
-                raise KiwiError("The store is already open.")
-            self._unlock(identity, plain=plain[FILE])
-
-    def _unlock(self, identity, kept=None, plain=None):
+    def _unlock(self, identity, kept=None):
         from . import answers
         if os.path.exists(self.link) and not os.path.islink(self.link):     # (asked before anything is decrypted into RAM)
             raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
@@ -2211,7 +2204,7 @@ class Store:
             blob = util.read_bytes(self.file)
         except OSError as e:
             raise KiwiError("%s could not be read: %s" % (self.file, e.strerror or e))
-        data, pairs = self._decrypt(identity, blob) if plain is None else plain, answers.Answers(self)
+        data, pairs = self._decrypt(identity, blob), answers.Answers(self)
         had = pairs._state()
         home = self._open(data, kept)
         try:

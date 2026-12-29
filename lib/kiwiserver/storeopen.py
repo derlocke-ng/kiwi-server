@@ -15,6 +15,14 @@ GEN = re.compile(r"[0-9a-f]{32}")
 KEY = re.compile(r"[0-9a-f]{64}")
 
 
+class Damaged(KiwiError):
+    """The control page can name this file even before login."""
+
+    def __init__(self, name):
+        self.file = name
+        super().__init__("The network data is damaged. The network's kind cannot be read from %s." % name)
+
+
 def record(path):
     """The controller record or its copy. None means unreadable. A missing file raises FileNotFoundError."""
     try:
@@ -32,14 +40,18 @@ def record(path):
 
 def mode(st, *, copy=False):
     """The network's kind. Older networks have no mode, and may have no controller record either."""
-    path = os.path.join(st.dir, "secrets/controllers.json" if not copy and st.is_open() else COPY)
+    name = "secrets/controllers.json" if not copy and st.is_open() else COPY
     try:
-        got = record(path)
+        got = record(os.path.join(st.dir, name))
     except FileNotFoundError:
         got = None if copy or os.path.lexists(os.path.join(st.dir, FILE)) else {}
     if got is not None:
         return got.get("mode", "password")
-    raise KiwiError("The network's kind cannot be read from %s." % path)
+    # These files tell us only the kind. They say nothing about anyone's role.
+    opening = os.path.lexists(os.path.join(st.dir, FILE))
+    if opening != os.path.lexists(os.path.join(st.dir, "control/salt")):
+        return "accounts" if opening else "password"
+    raise Damaged(name)
 
 
 def encode(got):
@@ -88,11 +100,11 @@ def blob(got, name):
     return {"gen": got["gen"], "blob": got["for"][name]}
 
 
-def unseal(got, gen, key, public, *, spare_copy=False):
+def unseal(got, gen, key, public):
     if gen == got["gen"] and isinstance(key, str) and KEY.fullmatch(key):
         try:
             identity = store.unwrap(got["box"], key)
-            if store.is_identity(identity) and (spare_copy or store.public_of(identity) == public):
+            if store.is_identity(identity) and store.public_of(identity) == public:
                 return identity
         except (ValueError, KiwiError):
             pass

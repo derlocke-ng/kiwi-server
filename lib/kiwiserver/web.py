@@ -33,7 +33,7 @@ from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
 from . import VERSION, charge as chargemod, credreset, datadisk, emergencylogin, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, pagelock, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
-from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
+from . import facts, may as maymod, scim as scimmod, store as storemod, storeopen, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -3055,7 +3055,7 @@ def make_app(control: Control):
         if rule in (maymod.OPEN, maymod.SELF, maymod.JOB, maymod.ORDER):    # (a job, an order: the route, by what is asked)
             return
         if getattr(route, "path", "") == "/api/store/open":
-            if request.method == "POST" and bearer(request) and control.network_mode() == "password":
+            if bearer(request) and control.network_mode() == "password" and request.method == "POST":
                 return
             if not allowed(request, rule):
                 control._failed(address(request))
@@ -3076,6 +3076,12 @@ def make_app(control: Control):
     # (openapi_url: the list of every route was served without a login, and outside the gate)
     app = FastAPI(title="Kiwi control node", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None,
                   dependencies=[Depends(gate)])
+
+    @app.exception_handler(storeopen.Damaged)
+    async def damaged(request: Request, exc):
+        if request.url.path.startswith("/api/") or wants_json(request) or "authorization" in request.headers:
+            return JSONResponse({"error": str(exc)}, status_code=503, headers={"Cache-Control": "no-store"})
+        return await run_in_threadpool(login_view, request, damage=[exc.file])
 
     @app.exception_handler(Refused)
     async def refused(request: Request, exc):
@@ -3287,8 +3293,12 @@ def make_app(control: Control):
             token = auth.startswith("Bearer ")
             if not independent and not (path in LAN_SIGNED and "x-kiwi-sign" in request.headers) and not bearer(request):
                 # (an open route answers an old token as it answers none: the login itself, controller/hello, is one)
-                if token and path == "/api/store/open" and control.network_mode() == "accounts":
-                    control._failed(address(request))
+                if token and path == "/api/store/open":
+                    try:
+                        if control.network_mode() == "accounts":
+                            control._failed(address(request))
+                    except storeopen.Damaged as e:       # outside the route exception handlers
+                        return await damaged(request, e)
                 if token and path and path not in LAN_OPEN and path != "/recover" and not path.startswith(("/login", "/setup", "/api/setup")):
                     return JSONResponse({"error": "who?"}, status_code=401)
                 if path not in LAN_OPEN and path not in LAN_SIGNED:
@@ -4972,12 +4982,12 @@ def make_app(control: Control):
         at = urllib.parse.urlsplit((control.admin_client() or {}).get("issuer") or "")
         return "https://%s/ui/logout" % at.netloc if at.scheme == "https" and at.netloc else ""
 
-    def login_view(request, error=None, account=None, out=False):
+    def login_view(request, error=None, account=None, out=False, damage=None):
         """After logout, end the accounts' sign-in too. Its cookie goes only to the same site."""
         if account is None:
             account = control.account_login() or (control.locked() and control.recovery_login())
         here, there = (request.url.hostname or "").split("."), accounts_out()
-        return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged(), account_login=account,
+        return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=damage or control.damaged(), account_login=account,
                     error=error, out=out, accounts_out=there,
                     same_site=len(here) > 2 and here[1:] == (urllib.parse.urlsplit(there).hostname or "").split(".")[1:],
                     domain=(control.fleet_info() or {}).get("domain") or "")
@@ -5154,6 +5164,8 @@ def make_app(control: Control):
             return page("recover.html", key_only=key_only, error="The two passwords are not the same.")
         try:
             token = control.reset_password(recovery, password, address(request))
+        except storeopen.Damaged:
+            raise
         except KiwiError as e:
             return page("recover.html", key_only=key_only, error=str(e))
         if not token:

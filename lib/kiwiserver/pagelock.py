@@ -142,7 +142,7 @@ ARRIVED = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>K
 # the login page, in the same look. What it shows of the network password: Control.password_shown
 LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="lk-h">""" + PERSON_ICON + """<h1>Log in</h1><p class="muted">Kiwi{% if domain %} · .{{ domain }}{% endif %}</p></div>
 {% if damaged %}<div class="banner bad">This machine's network data is damaged: {{ damaged | join(", ") }}
-{{ "is" if damaged|length == 1 else "are" }} empty{{ info("Left by a power cut during a change, on older versions. No password opens it.") }}</div>
+{% if damaged[0].endswith(".json") %}cannot be read.{% else %}{{ "is" if damaged|length == 1 else "are" }} empty{{ info("Left by a power cut during a change, on older versions. No password opens it.") }}{% endif %}</div>
 <div class="card"><p><strong>Restore it.</strong> From a controller: the Kiwi Server app offers
 <em>Send this controller's data</em> at its next sync.</p>
 <p>Without a controller: start the control page anew, <em>Restore network…</em>, recovery key.</p></div>{% endif %}

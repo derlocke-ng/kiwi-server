@@ -8452,7 +8452,7 @@ def cmd_serve_public(args):
 
 def cmd_serve(args):
     """The control node's pages and API (needs fastapi, uvicorn; the control image has them)."""
-    from . import charge as chargemod, control as controlmod
+    from . import charge as chargemod, control as controlmod, storeopen
     if not args.set_password:
         from . import takeover
         folder = os.path.dirname(os.path.abspath(args.fleet))
@@ -8473,18 +8473,25 @@ def cmd_serve(args):
         c.set_password(pw)
         util.say("the network password opens the secret store now; kiwi-server control push %s takes it to the control node" % typed_path(args.fleet))
         return
+
+    def ready():
+        try:
+            return c.ready()
+        except storeopen.Damaged:
+            return True                     # start the page so it can name the damaged file
+
     if c.fresh() and args.wait:
         # nothing here yet: the page asks the questions of `init`. The code proves that the
         # person at the page is the one who started this
         util.say("no network here yet: the page sets one up. Its setup code: %s" % c.setup_code())
-    elif not c.ready():
+    elif not ready():
         if not args.wait:
             raise util.Worded("nothing to serve yet: the network needs its secret store (kiwi-server secrets init) and "
                               "a network password (kiwi-server serve %s --set-password)" % typed_path(args.fleet),
                               "nothing to serve yet: the network needs its secret store and a network password")
         util.say("waiting for the network data: kiwi-server control push <network>, from a controller")
         sys.stdout.flush()
-        while not c.ready():
+        while not ready():
             time.sleep(10)
     if not c.fresh() and c.locked():
         util.say("the secret store is closed: the first login on the page opens it")

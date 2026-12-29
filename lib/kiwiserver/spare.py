@@ -30,8 +30,6 @@ FOLDER = "spare"
 ABOUT = "about.json"
 SUMS = "SUMS"
 STATE_FILE = "state.age"
-TAKE = "take.json"
-DATA = "take.age"
 # What the control node knows besides the network's settings (who did what, what waits, who is refused) goes along: these two and
 # every file in its folder control/ and the folders there, also one that only a later release writes. But not these, because:
 KNOWN = (".kiwi-state.json", ".kiwi-state-times.json", storemod.CHANGING)
@@ -248,42 +246,22 @@ for d in spare/*/; do d=${d%%/}; case ${d#spare/} in %(digest)s|"$was") ;; *) rm
 echo kept'''
 
 
-def stage(fleet_dir, work, identity=None, now=None, files=None, devices=None):
+def stage(fleet_dir, work, identity=None, now=None, files=None):
     """The network data as it goes to the spare, laid out in `work` (RAM): its digest. `identity`, the control page's key,
     has to open every encrypted file of it: a state caught in the middle of a change of the store's keys, or saved for other
     keys, would be a spare nobody can use, and the one before stays."""
     out = os.path.join(work, "out")
     files, digest = bundle(fleet_dir, work, now, files)
-    devices = devices if "control/salt" in files else None
-    if os.path.isfile(os.path.join(out, SUMS)):
-        was = util.read_bytes(os.path.join(out, SUMS))
-        if not devices and hashlib.sha256(was).hexdigest() == digest:
-            return digest
-        if devices and os.path.isfile(os.path.join(out, TAKE)):
-            previous = _read(out, (TAKE, DATA))
-            if _sums({**files, **previous}) == was and set(storeopen.checked(previous[TAKE])["for"]) == set(devices):
-                return hashlib.sha256(was).hexdigest()
+    sums = os.path.join(out, SUMS)
+    if os.path.isfile(sums) and util.sha256_file(sums) == digest:
+        return digest
     fresh = out + ".new"
     shutil.rmtree(fresh, ignore_errors=True)
-    plain = {}
     for name, data in files.items():
         os.makedirs(os.path.dirname(os.path.join(fresh, name)), mode=0o700, exist_ok=True)
         util.write_bytes(os.path.join(fresh, name), data, 0o600)
         if identity and name.endswith(".age"):
-            data = storemod.decrypt_file(identity, os.path.join(fresh, name))
-            if devices:
-                plain[name] = data
-    if devices and identity:
-        # Never give a device the password's identity. This key opens only this spare copy.
-        listed = files[storemod.RECIPIENTS].decode()
-        secret, public = storemod.keygen(storemod.is_pq(identity))
-        plain[SUMS] = files[SUMS]
-        files[TAKE] = storeopen.make(storemod.list_id(listed), secret, devices)
-        files[DATA] = storemod.encrypt_to(public, _tar(plain))
-        files[SUMS] = _sums(files)
-        digest = hashlib.sha256(files[SUMS]).hexdigest()
-        for name in (TAKE, DATA, SUMS):
-            util.write_bytes(os.path.join(fresh, name), files[name], 0o600)
+            storemod.decrypt_file(identity, os.path.join(fresh, name))
     shutil.rmtree(out, ignore_errors=True)
     os.rename(fresh, out)
     return digest

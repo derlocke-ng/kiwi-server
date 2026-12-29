@@ -1,6 +1,7 @@
 """Opening the control node without a network password, including a restart at every swap step."""
 import base64
 import concurrent.futures
+import errno
 import json
 import os
 import shutil
@@ -27,6 +28,7 @@ class Accounts(tk.StoreBase):
     def setUp(self):
         super().setUp()
         self.enterContext(mock.patch.dict(store.SCRYPT, n=1024))
+        self.arm_auto = control.Control.arm_auto
         self.enterContext(mock.patch.object(control.Control, "arm_auto", return_value=None))
         self.enterContext(mock.patch.object(control.Control, "_disk_encrypted", return_value=False))
         self.enterContext(mock.patch.object(util, "swaps_in_clear", return_value=False))
@@ -121,13 +123,30 @@ class Accounts(tk.StoreBase):
         self.assertTrue(c.login(NEW))
         self.assertEqual(c.answers.held(), held)
 
+    def test_a_damaged_copy_keeps_the_password(self):
+        c = self.c
+        c.lock_store()
+        util.write_text(c._persons_file(), "{")
+        self.assertEqual(c.network_mode(), "password")
+        self.assertTrue(c.whose_unknown())
+        self.assertEqual(c.role_of("pixel", controller=True), "")
+        self.assertTrue(c.login(OLD))
+        util.write_text(c._persons_file(), "{")
+        self.assertTrue(c.login(OLD))
+        util.write_text(c._whose_file(), "{")
+        self.assertTrue(c.login(OLD))
+        self.assertEqual(c.role_of("pixel", controller=True), "")
+        os.remove(c.salt_file)
+        with self.assertRaises(util.KiwiError):
+            c.network_mode()
+
     def test_damage_is_not_a_password(self):
         c = self.c
         c.switch_to_accounts()
         self.assertEqual(stat.S_IMODE(os.stat(c.open_file).st_mode), 0o600)
         util.write_text(c._whose_file(), "{")
-        with self.assertRaises(util.KiwiError):
-            c.network_mode()
+        self.assertEqual(c.network_mode(), "accounts")
+        self.assertTrue(c.whose_unknown())
         util.write_bytes(c._whose_file(), util.read_bytes(c._persons_file()), 0o600)
         c.lock_store()
         data = storeopen.read(self.tmp)
@@ -138,9 +157,142 @@ class Accounts(tk.StoreBase):
         self.assertEqual(c.damaged(), [storeopen.FILE])
         self.assertIsNone(c.open_blob("pixel"))
         util.write_text(c._persons_file(), '{"mode":"other","controllers":{}}')
+        self.assertEqual(c.network_mode(), "accounts")
+        self.assertEqual(c.damaged(), [storeopen.FILE])
+        self.assertIsNone(c.open_blob("pixel"))
+        self.assertEqual(c.role_of("pixel", controller=True), "")
+        util.write_text(c.salt_file, "old")
         self.assertEqual(c.damaged(), [storeopen.COPY])
         with self.assertRaises(util.KiwiError):
             c.network_mode()
+        os.remove(c.salt_file)
+        self.assertTrue(c.open_with_recovery(self.recovery))
+        self.assertEqual(c.damaged(), [])
+
+    def test_only_a_valid_key_removes_a_leftover_salt(self):
+        c = self.c
+        c.switch_to_accounts()
+        c.lock_store()
+        util.write_text(c.salt_file, "old")
+        request = self.request_key(c)
+        with mock.patch.object(util, "warn") as warn:
+            self.assertFalse(c.open_with_key("pixel", request["gen"], "0" * 64))
+            self.assertTrue(os.path.exists(c.salt_file))
+            self.assertTrue(c.open_with_key("pixel", **request))
+            self.assertFalse(os.path.exists(c.salt_file))
+            c.lock_store()
+            self.assertTrue(c.open_with_recovery(self.recovery))
+        self.assertEqual(sum("salt" in str(call) for call in warn.call_args_list), 1)
+
+    def full_disk(self):
+        write = util.write_bytes
+
+        def full(path, *args, **kw):
+            if os.path.dirname(path) == os.path.join(self.tmp, store.SWAP):
+                raise OSError(errno.ENOSPC, "disk full")
+            return write(path, *args, **kw)
+        return mock.patch.object(util, "write_bytes", full)
+
+    def test_full_disk_at_open(self):
+        c = self.c
+        c.switch_to_accounts()
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery):
+                c.lock_store()
+                old, request = c._control_key(), self.request_key(c)
+                with self.full_disk(), mock.patch.object(util, "warn") as warn:
+                    self.assertTrue(c.open_with_recovery(self.recovery) if recovery else c.open_with_key("pixel", **request))
+                    self.assertFalse(c.locked())
+                    self.assertIn("disk full", str(warn.call_args_list))
+                    self.assertEqual(storeopen.read(self.tmp)["gen"], request["gen"])
+                    c.keys_follow()
+                c.keys_follow()
+                after = storeopen.read(self.tmp)
+                self.assertNotEqual(after["gen"], request["gen"])
+                self.assertEqual(old != c._control_key(), recovery)
+                self.assertEqual(store.public_of(c._key()), c._control_key())
+                c.keys_follow()
+                self.assertEqual(storeopen.read(self.tmp), after)
+
+    def test_restart_with_renewal_due(self):
+        c = self.c
+        c.switch_to_accounts()
+        c.lock_store()
+        old = c._control_key()
+        with self.full_disk(), mock.patch.object(c, "audit", side_effect=OSError(errno.ENOSPC, "audit full")), \
+                mock.patch.object(util, "warn") as warn:
+            self.assertTrue(c.open_with_recovery(self.recovery))
+            self.assertIn("audit full", str(warn.call_args_list))
+        after = self.node(self.tmp)
+        # A failed look at Accounts must not skip the next chance to renew.
+        node = mock.Mock()
+        node.locked.return_value = node.charge.holds.return_value = False
+        node._renew_due, node._arm_due = after._renew_due, after._arm_due
+        node.roles_tick.side_effect = util.KiwiError("Accounts down")
+        node.keys_follow.side_effect = after.keys_follow
+        node.offboarding.side_effect = Cut
+        with mock.patch.object(util, "warn"), self.assertRaises(Cut):
+            control.Control.loop(node, threading.Event())
+        self.assertNotEqual(after._control_key(), old)
+        self.assertFalse(after.locked())
+
+    def test_renew_before_changing_access(self):
+        c = self.c
+        c.switch_to_accounts()
+        for change in (lambda: c.set_person("pixel", "max"), lambda: c.remove("pixel"),
+                       lambda: c.role_note("max"), lambda: c.switch_to_password(NEW)):
+            c.lock_store()
+            with self.full_disk(), mock.patch.object(util, "warn"):
+                self.assertTrue(c.open_with_key("laptop", **self.request_key(c, "laptop")))
+            with mock.patch.object(c.store, "swap", wraps=c.store.swap) as swap:
+                change()
+                self.assertEqual(len(swap.call_args_list), 2)
+                self.assertEqual(list(swap.call_args_list[0].args[0]), [c.open_file])
+
+    def test_a_written_swap_still_raises(self):
+        c = self.c
+        c.switch_to_accounts()
+        c.lock_store()
+        with mock.patch.object(c.store, "_swap_in", side_effect=OSError("disk full")), self.assertRaises(util.KiwiError):
+            c.open_with_recovery(self.recovery)
+        self.assertTrue(c.store.swap_begun())
+        self.assertTrue(c.store.finish_swap())
+        self.assertTrue(c.open_with_recovery(self.recovery))
+
+    def test_the_role_counts_while_the_keys_wait(self):
+        c = self.c
+        c.switch_to_accounts()
+        old, request = c._control_key(), self.request_key(c)
+        with self.full_disk(), mock.patch.object(util, "warn") as warn:
+            c.role_note("mira")
+            self.assertIn("disk full", str(warn.call_args_list))
+        self.assertNotIn("mira", json.loads(util.read_text(c._roles_file()))["groups"])
+        self.assertFalse(c.account_role("mira"))
+        self.assertFalse(c.open_with_key("pixel", **request))
+        self.assertEqual(c._control_key(), old)
+        c.keys_follow()
+        self.assertNotIn("pixel", dict(c.store.ways()))
+        self.assertNotEqual(c._control_key(), old)
+        with c.lock.anyway():
+            t = threading.Thread(target=c.role_note, args=("mira", "admins", True))
+            t.start()
+            t.join(2)
+            self.assertFalse(t.is_alive(), "roles waited for a job holding the store lock")
+            self.assertEqual(c.account_role("mira"), "admin")
+        c.keys_follow()
+        self.assertIn("pixel", storeopen.read(self.tmp)["for"])
+
+    def test_no_room_even_for_roles(self):
+        c = self.c
+        c.switch_to_accounts()
+        with mock.patch.object(util, "write_bytes", side_effect=OSError(errno.ENOSPC, "disk full")), mock.patch.object(util, "warn"):
+            c.role_note("mira")
+            self.assertFalse(c.account_role("mira"))
+        c = self.node(self.tmp)
+        self.assertFalse(c.account_role("mira"))
+        c.keys_follow()
+        self.assertNotIn("mira", json.loads(util.read_text(c._roles_file()))["groups"])
+        self.assertNotIn("pixel", dict(c.store.ways()))
 
     def test_client_checks_both_plaintexts(self):
         c = self.c
@@ -313,15 +465,18 @@ class Accounts(tk.StoreBase):
             self.assertNotEqual(after._key(), before)
             self.assertEqual(util.read_text(after.disk_key_file).strip(), after._key())
 
-    def test_tang_follows_the_control_key(self):
-        c = self.c
-        util.write_bytes(c.auto_file, b"old binding", 0o600)
+    def tang(self):
         kept, real = {}, subprocess.run
+        self.down = ""
 
         def ring(cmd, **kw):
             if cmd[-3:-1] == ["control", "ring"]:
+                if self.down == "ring":
+                    return subprocess.CompletedProcess(cmd, 1, "", "Tang is down")
                 return subprocess.CompletedProcess(cmd, 0, '{"url":"here","adv":{},"ring":"A","server":"one"}')
             if cmd[:2] == ["clevis", "encrypt"]:
+                if self.down == "clevis":
+                    raise subprocess.TimeoutExpired(cmd, 60)
                 blob = os.urandom(16)
                 kept[blob] = kw["input"]
                 return subprocess.CompletedProcess(cmd, 0, blob)
@@ -329,15 +484,47 @@ class Accounts(tk.StoreBase):
                 return subprocess.CompletedProcess(cmd, 0, kept[kw["input"]])
             return real(cmd, **kw)
 
-        with mock.patch.object(subprocess, "run", ring):
-            c.switch_to_accounts()
-            c.remove("laptop")
-            key = c._key()
-            self.assertEqual(kept[util.read_bytes(c.auto_file)], key.encode())
-            c.lock_store()
-            after = self.node(self.tmp)
-            self.assertTrue(after.try_auto())
-            self.assertEqual(after._key(), key)
+        self.enterContext(mock.patch.object(subprocess, "run", ring))
+        self.enterContext(mock.patch.object(control.Control, "arm_auto", self.arm_auto))
+        self.c.arm_auto()
+        return kept
+
+    def test_tang_follows_the_control_key(self):
+        c = self.c
+        kept = self.tang()
+        c.switch_to_accounts()
+        c.remove("laptop")
+        key = c._key()
+        self.assertEqual(kept[util.read_bytes(c.auto_file)], key.encode())
+        c.lock_store()
+        after = self.node(self.tmp)
+        self.assertTrue(after.try_auto())
+        self.assertEqual(after._key(), key)
+
+    def test_tang_down_at_removal_and_recovery(self):
+        c = self.c
+        c.switch_to_accounts()
+        kept = self.tang()
+        for failure in ("ring", "clevis"):
+            self.down = failure
+            old = c._control_key()
+            with mock.patch.object(c.store, "swap", wraps=c.store.swap) as swap, mock.patch.object(util, "warn") as warn:
+                if self.down == "ring":
+                    c.remove("pixel")
+                else:
+                    c.lock_store()
+                    self.assertTrue(c.open_with_recovery(self.recovery))
+                self.assertIn("Tang", str(warn.call_args_list))
+            swap.assert_called_once()
+            for path in (c.auto_file, c.auto_file + ".json"):
+                self.assertIsNone(swap.call_args.args[0][path][0])
+                self.assertFalse(os.path.exists(path))
+            self.assertNotEqual(c._control_key(), old)
+            self.assertNotIn("pixel", dict(c.store.ways()))
+            self.assertNotIn("pixel", storeopen.read(self.tmp)["for"])
+            self.down = ""
+            c.keys_follow()
+            self.assertEqual(kept[util.read_bytes(c.auto_file)], c._key().encode())
 
     @unittest.skipUnless(tk._have_web(), "no web server")
     def test_spare_takes_the_right_copy(self):
@@ -347,8 +534,8 @@ class Accounts(tk.StoreBase):
             if accounts:
                 c.switch_to_accounts()
             work = os.path.join(self.tmp, "work")
-            digest = spare.stage(self.tmp, work, c._key(), devices=c._open_devices())
-            self.assertEqual(spare.stage(self.tmp, work, c._key(), devices=c._open_devices()), digest)
+            digest = spare.stage(self.tmp, work, c._key())
+            self.assertEqual(spare.stage(self.tmp, work, c._key()), digest)
             gen = storeopen.read(self.tmp)["gen"] if accounts else None
             c.lock_store()
             for how in ("recovery", "device", "password"):
@@ -366,6 +553,10 @@ class Accounts(tk.StoreBase):
                         _, port = tk.serve_app(self, spareweb.make_app(t.path, taker=t), log_level="error")
                         api = controlsync.Api("http://127.0.0.1:%d" % port)
                         self.assertEqual(api.call("GET", "/api/spare/take")[0], 403)
+                        if not accounts:
+                            self.assertEqual(api.call("POST", "/api/spare/hello", {"name": "pixel"})[0], 404)
+                            self.assertFalse(t.done)
+                            continue
                         api.login("pixel", self.keys["pixel"], self.tmp, spare=True)
                         controlsync.take_over(api, key=self.keys["pixel"], network=self.network)
                     elif how == "password" and accounts:

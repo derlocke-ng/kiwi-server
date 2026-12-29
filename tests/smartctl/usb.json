@@ -1,0 +1,17 @@
+{
+  "json_format_version": [1,0],
+  "smartctl": {
+    "version": [7,3],
+    "svn_revision": "5338",
+    "platform_info": "aarch64-linux-6.1.84-6-rk2410",
+    "build_info": "(local build)",
+    "argv": ["smartctl","--info","--json","-T","permissive","/dev/sda"],
+    "messages": [
+      {
+        "string": "/dev/sda: Unknown USB bridge [0x0411:0x01f7 (0x001)]",
+        "severity": "error"
+      }
+    ],
+    "exit_status": 1
+  }
+}

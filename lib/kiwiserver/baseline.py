@@ -83,7 +83,7 @@ def ssh_port(host):
 
 class Renderer(modmod.Renderer):
     """kiwi-modules' renderer, which also notes the module each opened port is for (bundle.port_modules): the
-    firewall names it beside the port. Nothing it renders differs."""
+    firewall names it beside the port."""
     _OPEN = re.compile(r"^modules/([^/]+)/module\.yaml network\.open_ports$")
 
     def render(self, spec):
@@ -91,6 +91,14 @@ class Renderer(modmod.Renderer):
         b = super().render(spec)
         b.port_modules = dict(self._owners)
         return b
+
+    def add_host_names(self, spec, base, services):
+        super().add_host_names(spec, base, services)
+        # The control node (its spare too) needs the order even when the runtime names only its own resolver.
+        control = services.get("%s-control" % base["container_prefix"])
+        asked = spec.name_servers
+        if control and len(asked) > 1 and asked[0] not in base["master_ips"] and not base.get("dns_container_ip"):
+            control["environment"].append("KIWI_SITE_DNS=%s %s" % (spec.hostname, " ".join(asked)))
 
     def expand(self, s, ctx, what):
         out = super().expand(s, ctx, what)

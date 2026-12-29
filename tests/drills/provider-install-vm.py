@@ -18,6 +18,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -134,7 +135,8 @@ class Hetzner(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"servers": [self.row()], "meta": {"pagination": {"page": 1, "next_page": None}}})
         if path == "/v1/servers/7":
             return self.answer(200, {"server": self.row()})
-        return self.answer(200, {"action": {"id": 88, "status": "success"}}) if path == "/v1/actions/88" else self.answer(404, {})
+        busy = getattr(self.server, "work", None) and self.server.work.is_alive()
+        return self.answer(200, {"action": {"id": 88, "status": "running" if busy else "success"}}) if path == "/v1/actions/88" else self.answer(404, {})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -143,12 +145,14 @@ class Hetzner(http.server.BaseHTTPRequestHandler):
         what = self.path.removeprefix("/v1/servers/7/actions/")
         if what == "rebuild":
             assert body["image"] == "debian-13"
-            erase("debian-13.qcow2", "cloud-init", body["user_data"])
+            # (answered at once and done in the background, as Hetzner does it: a slow disk is no broken connection)
+            self.server.work = threading.Thread(target=erase, args=("debian-13.qcow2", "cloud-init", body["user_data"]))
+            self.server.work.start()
         elif what in ("poweron", "shutdown", "poweroff"):
             virsh({"poweron": "start", "shutdown": "shutdown", "poweroff": "destroy"}[what], VM)
         else:
             return self.answer(404, {})
-        self.answer(201, {"action": {"id": 88, "status": "success"}})
+        self.answer(201, {"action": {"id": 88, "status": "running"}})
 
 
 def amazon():

@@ -53,7 +53,7 @@ def age(argv, input=None, **_kw):
     else:
         keys, _n, out = util.read_bytes(argv[-1]).partition(b"\n")
         if public_of(data.decode()) not in json.loads(keys):
-            return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"no identity matched")
+            return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"age: error: no identity matched any of the recipients\n")
     return types.SimpleNamespace(returncode=0, stdout=out.decode() if text else out, stderr=b"")
 
 

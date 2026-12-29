@@ -4017,10 +4017,16 @@ class Control:
         entry = (self.rotation_state().get("wireguard") or {}).get(master) or {}
         if not entry.get("put"):
             return False
+        if asks == "keeps_its_key" and self._key_change_runs():     # (the key is being sent now: no report knows of it yet)
+            return True
         path, text, came = os.path.join(self.reports_dir, master + ".txt"), "", 0
         with contextlib.suppress(OSError):
             text, came = clientagent.read_report(path), os.path.getmtime(path)
         return getattr(rotatemod, asks)(entry, text, came)
+
+    def _key_change_runs(self):
+        """Does a job that changes a master's WireGuard key run or wait?"""
+        return any(j.get("action") == "rotate-wireguard" and j.get("state") in ("waiting", "running") for j in self.jobs(200))
 
     def rotation_tick(self, now=None):
         """The steps of a rotation the control node takes by itself (rotation_steps), as jobs of the user "control": a
@@ -4063,8 +4069,8 @@ class Control:
                                       why="finished by the control node: every machine and desktop had the new CA for %s"
                                       % _hours(self.finish_after)))
         # (a person's change that runs now is not one that was cut off: a step beside it counted as the try of this half hour)
-        busy = any(j.get("action") == "rotate-wireguard" and j.get("state") in ("waiting", "running") for j in self.jobs(40))
-        for master, row in sorted((steps.get("wireguard") or {}).items() if not busy else ()):
+        wireguard = steps.get("wireguard") or {}
+        for master, row in sorted(wireguard.items() if wireguard and not self._key_change_runs() else ()):
             key = "wireguard:" + master
             if row.get("switches") is not None and now >= row["switches"] and due(key):
                 if row.get("runs_new"):

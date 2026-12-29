@@ -1302,8 +1302,9 @@ def plain_devices(fleet, key, kiwi=()):
 
 def carried_by_kiwi(path, fleet, now=None):
     """The devices that Kiwi is known to carry (kiwi-phones.json at `path`, the control node's), not those it only may carry."""
-    now = time.time() if now is None else now
-    kept = phones_kept(path, fleet, now) if path else {}
+    now, kept = time.time() if now is None else now, {}
+    with contextlib.suppress(KiwiError):        # (an unreadable list of desktops: every device counts as plain, as before)
+        kept = phones_kept(path, fleet, now) if path else {}
     return [n for n in kiwi_phones(kept, now) if "unsure" not in kept[n]]
 
 
@@ -1445,6 +1446,8 @@ def _change_key(fleet, state, entry, h, to, reach, runner, say, keep):
                 raise
         with wgplain.vpn_lock(fleet):       # (nobody's peer is added or taken out between the look at them and the push)
             now = wgplain.Peers(fleet, h).state
+            entry["put"]["at"] = _stamp()       # (keep() can take a minute: a report from before this says nothing of the key sent now)
+            _save(fleet, state)
             try:
                 wgplain.push(h, tgt, runner, state=dict(now, server=dict(now["server"], **wgplain.server_key(private, number))))
             except KiwiError as e:
@@ -1900,9 +1903,11 @@ def switch_unsure(entry, report, came):
 def keeps_its_key(entry, report, came):
     """Did a change of this master's key not end, and may the master have the key it was sent (`report`: its last one, `came`: when)?
     The network's data and so its pieces name the other one: they would put that back on the master. Its pieces wait until the change
-    ended, or until the master says that the key never arrived. Not a report that was on its way while the key was sent."""
+    ended, or until the master says that the key never arrived. Not a report that was on its way while the key was sent, nor one that
+    does not say which key it has (its VPN server was just starting)."""
     put, t = entry.get("put") or {}, told(report)
-    return bool(put) and (not came or came < put_at(entry) + TAKES or entry.get(put.get("to")) in (t["runs"], t["server"]))
+    return bool(put) and (not came or came < put_at(entry) + TAKES or None in (t["runs"], t["server"])
+                          or entry.get(put.get("to")) in (t["runs"], t["server"]))
 
 
 def _agent_why(t, desktop):

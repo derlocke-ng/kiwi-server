@@ -880,6 +880,15 @@ class TestChecks(Base):
         self.assertTrue(0 < met < of)
         self.assertEqual(set(got["score"]) - set(conformity.FAMILIES), set())
 
+    def test_an_audit_log_that_a_power_cut_tore_is_not_called_changed(self):
+        from kiwiserver import conformity
+        fleet, _roles, _ms = self.load()
+        for torn, broken, want in (([4], [], ("partly", "A power cut took its newest entries")), ([4, 90], [], ("partly", "A power cut took its newest entries 2 times")),
+                                   ([4], [(7, "not an entry")], ("open", "Changed: 1 lines do not match"))):
+            audit = {"lines": 99, "chained": 98, "signed": 98, "since": "", "broken": broken, "torn": torn}
+            c = next(c for c in conformity.checks({}, {}, fleet, audit=audit) if c["key"] == "audit")
+            self.assertEqual((c["state"], c["line"]), want)
+
     def test_the_cyberrisikocheck_says_what_the_network_answers_and_leaves_the_rest_to_a_person(self):
         """Its 27 points (DIN SPEC 27076; the owner, 16 Dec 2026): each once, a measure behind each that the network answers,
         the others named as a person's, on the page and in the sheet. Never the catalogue's own words."""

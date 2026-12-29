@@ -526,6 +526,24 @@ class TestWireguardRotation(Base):
         self.assertEqual([x[:2] for x in asked], [(entry["new"],) * 2, (self.old,) * 2])
         self.assertEqual((self.gate.keys(), self.data(), self.entry()["put"]), ((self.old, self.old), (self.old, self.old), entry["put"]))
 
+    def test_the_change_counts_from_the_moment_the_key_goes_out(self):
+        """What comes before it (the store to the other control node) can take a minute; a report of that minute names the old key."""
+        from kiwiserver import wgplain
+        self.rotate()
+        clock, seen, push = ["2026-12-30T00:30:00+0100"], [], wgplain.push
+
+        def later():
+            seen.append(rotate.load(self.f)["wireguard"]["gate"]["put"]["at"])
+            clock[0] = "2026-12-30T00:31:00+0100"
+
+        def sent(*a, **kw):
+            put = rotate.load(self.f)["wireguard"]["gate"]["put"]
+            seen.append(put and put["at"])
+            return push(*a, **kw)
+        with mock.patch.object(rotate, "_stamp", lambda: clock[0]), mock.patch.object(wgplain, "push", sent):
+            self.rotate(switch=True, keep=later)
+        self.assertEqual(seen[:2], ["2026-12-30T00:30:00+0100", "2026-12-30T00:31:00+0100"])
+
     def test_the_record_is_kept_before_the_master_is_touched(self):
         self.rotate()
         kept = []
@@ -1824,11 +1842,19 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         for want, was, came, keys in (
                 (True, None, 60, (new, new)), (False, put, None, ()), (False, put, -5, (self.old, self.old)), (False, put, 3, (self.old, self.old)),
                 (False, put, 60, (new, new)), (False, put, 60, (new, self.old)), (False, put, 60, (new, "off")), (True, put, 60, (self.old, self.old)),
-                (True, put, 60, (self.old, "off")), (False, back, 60, (self.old, self.old)), (True, back, 60, (new, new))):
+                (True, put, 60, (self.old, "off")), (False, back, 60, (self.old, self.old)), (True, back, 60, (new, new)),
+                (False, put, 60, (self.old,)), (False, put, 60, ())):           # (its VPN server was just starting: it does not say)
             with self.subTest(put=was and was["to"], came=came, keys=keys):
                 self.assertEqual(offered(was, came, *keys), want)
         self.assertFalse(offered(put, None))
+        with mock.patch.object(self.c, "jobs", lambda n=20: [{"id": "j", "action": "rotate-wireguard", "state": "running"}]):
+            self.assertFalse(offered(put, 60, self.old, self.old))      # (the key goes out at this moment)
+            self.assertTrue(offered(None, 60, self.old, self.old))
         self.assertTrue(self.c.want("gateb"))           # (the other master's pieces do not wait)
+
+    def test_an_unreadable_list_of_desktops_refuses_no_step(self):
+        self.f.raw["clients"] = ["invalid"]
+        self.assertEqual(rotate.carried_by_kiwi(self.f.resolve_path("secrets/none.json"), self.f), [])
 
     def cut_off(self, hand=True, **put):
         """A switch that ended after the new key was sent, half an hour ago; deb2 is away, and the master runs with the new key."""

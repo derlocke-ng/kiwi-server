@@ -251,6 +251,7 @@ for f in "$H/.ssh/authorized_keys" "$H"/.ssh/authorized_keys.d/*; do
     [ -f "$f" ] || continue
     grep -qF -- "$old" "$f" || continue
     # The login probe was a separate connection. Check what will remain before replacing the file.
+    f=$(readlink -f -- "$f")            # (a link stays one)
     t=$(mktemp "${f%/*}/.kiwi.XXXXXX")
     grep -vF -- "$old" "$f" > "$t" && grep -qF -- "$blob" "$t" &&
         cp --attributes-only --preserve=mode,ownership "$f" "$t" && mv -fT "$t" "$f" || { rm -f "$t"; exit 1; }

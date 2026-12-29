@@ -9709,7 +9709,7 @@ def make_app(control: Control):
             shown, said = accounts_done(body["op"], who, str(body.get("name") or ""), str(body.get("note") or ""),
                                         last=body.get("last") is True, hint=str(body.get("hint") or ""), uses=uses, days=days)
         except KiwiError as e:
-            return JSONResponse(dict({"error": str(e)}, **({"reason": "last-admin"} if util.named(e, "last-admin") else {})), status_code=400)
+            return JSONResponse(dict({"error": str(e)}, **({"reason": e.name} if getattr(e, "name", None) else {})), status_code=400)
         return JSONResponse({"done": body["op"], "shown": shown or None, "said": said}, headers={"Cache-Control": "no-store"})
 
     @app.post("/devices/{what}")

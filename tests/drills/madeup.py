@@ -704,7 +704,7 @@ def recovery(status_file):
             for_fleet = classmethod(lambda cls, _path: cls())
             exists = lambda self: True          # noqa: E731
             ways = lambda self: [("control", "age1a"), ("desktop", "age1b"), ("office-laptop", "age1c"), ("recovery", "age1r")]  # noqa: E731
-        with mock.patch.object(recoverymod, "storemod", types.SimpleNamespace(Store=Kept)), \
+        with mock.patch.object(recoverymod, "storemod", types.SimpleNamespace(**dict(vars(recoverymod.storemod), Store=Kept))), \
                 mock.patch.object(luks, "shown_key", lambda h: "on record"), contextlib.redirect_stdout(out):
             cli.main(["recovery", path, "--porcelain", "--status", status_file])
         return json.loads(out.getvalue())

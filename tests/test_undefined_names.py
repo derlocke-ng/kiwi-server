@@ -1,0 +1,39 @@
+"""A name that no import and no line gives: Python says so only when somebody runs that line. `rotate --porcelain` (Rotate keys in Kiwi
+Server) and `control join --login` ended so, with a NameError (29 Dec 2026)."""
+import builtins
+import glob
+import os
+import symtable
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KNOWN = set(dir(builtins)) | {"__file__", "__path__", "__spec__"}
+
+
+def inner(table):
+    for t in table.get_children():
+        yield t
+        yield from inner(t)
+
+
+def undefined(text, name="x"):
+    """[(function, line, name)]: read as a global and given nowhere in the file."""
+    module = symtable.symtable(text, name, "exec")
+    given = KNOWN | {s.get_name() for s in module.get_symbols() if s.is_assigned() or s.is_imported() or s.is_namespace()}
+    given |= {s.get_name() for t in inner(module) for s in t.get_symbols() if s.is_declared_global() and s.is_assigned()}
+    return [(t.get_name(), t.get_lineno(), s.get_name()) for t in inner(module) for s in t.get_symbols()
+            if s.is_global() and s.is_referenced() and s.get_name() not in given]
+
+
+class TestUndefinedNames(unittest.TestCase):
+    def test_every_name_is_given(self):
+        for path in [*glob.glob(os.path.join(ROOT, "lib", "**", "*.py"), recursive=True), os.path.join(ROOT, "gui", "kiwi-server-gui")]:
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(undefined(fh.read()), [], path)
+
+    def test_it_sees_one(self):
+        self.assertEqual(undefined("def a():\n    import os\n\ndef b():\n    return os.path\n"), [("b", 4, "os")])
+
+
+if __name__ == "__main__":
+    unittest.main()

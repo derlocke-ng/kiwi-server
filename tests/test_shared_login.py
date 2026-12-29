@@ -71,6 +71,7 @@ class TestBothHalves(Joins):
         self.assertEqual(nodeview.Asking(self.api, "office-pc").look()[0]["state"], "closed")
 
     def test_an_own_computer_joins_by_its_persons_login_and_opens_the_store(self):
+        self.sealed()
         self.factor, here, keyring = True, os.path.join(self.tmp, "desk"), {}
         said = []
 
@@ -84,10 +85,10 @@ class TestBothHalves(Joins):
         with mock.patch.object(controlsync, "by_address", return_value=(self.url, {"ca": "PEM", "store": self.c.store.store_id(), "pq": self.c.store.pq()})), \
                 mock.patch.object(storemod, "keyring_held", side_effect=keyring.get), \
                 mock.patch.object(storemod, "keyring_change", side_effect=lambda s, _h, k: keyring.update({s: k}) or True), \
-                mock.patch.object(storemod.Store, "_home_runtime", lambda st: home(st) + ("-desk" if os.path.realpath(st.dir) == new else "")), \
-                mock.patch.object(controlsync, "pull_api", return_value=1):
+                mock.patch.object(storemod.Store, "_home_runtime", lambda st: home(st) + ("-desk" if os.path.realpath(st.dir) == new else "")):
             name = controlsync.join_by_login(here, "control.test", "desk", said=heard, every=0.05)
         self.assertEqual((name, said[:2]), ("desk", ["asked", "login"]))
+        self.assertEqual(util.read_bytes(os.path.join(here, "fleet.yaml")), util.read_bytes(self.c.fleet_path))     # (its first sync)
         self.assertEqual(json.loads(util.read_text(os.path.join(here, controlsync.REMOTE)))["name"], "desk")
         key = keyring[self.c.store.store_id()]
         with mock.patch.object(controlsync, "kind_here", return_value="accounts"):

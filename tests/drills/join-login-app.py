@@ -205,7 +205,7 @@ def shared(win):
     got = yield from asked("asks", "tablet")
     yield from asked("elsewhere", "tablet")
     view.open("/controllers")
-    yield from settled(2500)
+    yield from until("his Controllers", lambda: "Waiting devices" in words(view.column.widget), 20000)
     say("Nobody logged in yet" in words(view.column.widget) and got["fingerprint"] in words(view.column.widget), "his Controllers show the device that waits")
     yield from shot("24-shared-elsewhere", win)
     view.do({"post": "/join-request/allow", "fields": {"name": got["name"], "fingerprint": got["fingerprint"], "back": "/controllers"}}, {})

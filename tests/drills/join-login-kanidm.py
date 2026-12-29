@@ -88,6 +88,7 @@ def serve():
     case.c.clock = time.time
     case.network()
     case.c.accounts = case.asked_accounts
+    case.sealed()
     with open(LAB + "page.crt") as fh:
         pem = fh.read()
     case.c.ca_pem = lambda: pem

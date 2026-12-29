@@ -69,6 +69,7 @@ done & loop=$!
   "pip install -q --break-system-packages --root-user-action=ignore playwright==1.55.0 2>&1 | grep -v notice; python3 tests/drills/join-login-kanidm.py walk" || [ "${ONLY:-}" = app ] || { podman logs "$run-page" 2>&1 | tail -n 20; tail -n 5 loop.log; exit 1; }
 A=${APP_IMAGE:-localhost/kiwi-suite:app}
 if podman image exists "$A"; then       # Kiwi Server, without a network but the control page's door
+    echo mfa > policy
     cat /etc/ssl/certs/ca-certificates.crt page.crt > trust.pem 2>/dev/null || cp page.crt trust.pem
     podman run -d --name "$run-browse" --memory 2g --ipc=host "${py[@]}" "$B" sh -c \
       "pip install -q --break-system-packages --root-user-action=ignore playwright==1.55.0 >/dev/null 2>&1; python3 tests/drills/join-login-kanidm.py browse" >/dev/null

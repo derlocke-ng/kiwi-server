@@ -1,5 +1,6 @@
 """A phone or computer joins the network by its person's login (docs/design/controllers.md, "Joining is logging in")."""
 import base64
+import os
 import re
 import unittest
 import urllib.parse
@@ -130,6 +131,15 @@ class Joins(locks.LockBase):
             with mock.patch.object(storemod, "makes_pq", return_value=False):
                 c.switch_to_accounts()
         self.cookie = ""
+
+    def sealed(self):
+        """The network's file encrypted beside the store and the open one in RAM, as a control node has it: a computer that joins fetches it."""
+        c = self.c
+        util.write_bytes(c.fleet_path + ".age", storemod.encrypt_bytes(c.store.recipients, util.read_bytes(c.fleet_path)), 0o600)
+        c.lock_store()
+        os.remove(c.fleet_path)
+        self.assertTrue(c.open_with_recovery(self.recovery))
+        self.assertTrue(os.path.islink(c.fleet_path))
 
     def asked_accounts(self, *argv, user="admin"):
         if argv[0] != "login" or self.factor is None:

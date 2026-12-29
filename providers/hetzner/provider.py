@@ -238,7 +238,8 @@ class Hetzner:
         size = record.get("primary_disk_size", plan["disk"])
         return {"id": sid, "name": record["name"], "addresses": self._addresses(record),
                 "state": self._state(record), "arch": self._arch(plan), "memory_mb": int(plan["memory"] * 1024),
-                "disks": [{"name": "primary", "size_gb": size, "key": [sid, record.get("created"), size]}],
+                "disks": [{"name": "primary", "size_gb": size, "key": [sid, record.get("created"), size]}]
+                + [{"name": "volume %s" % v, "size_gb": None, "key": str(v)} for v in record.get("volumes") or []],
                 "raw": record}
 
     def servers(self):
@@ -435,11 +436,8 @@ class Hetzner:
         image = self._snapshot(id, name)
         self._api("DELETE", "/images/" + number(image["id"]))
 
-    def reinstall(self, id, start):
-        # https://docs.hetzner.cloud/cloud.spec.json, rebuild (image, user_data), read 2026-12-29
-        script = start["cloud-init"]
-        if not script or len(script.encode()) > 32768:
-            raise Error("refused", "The start configuration is empty or too long.")
+    def reinstall_ready(self, id):
+        """What stops a rebuild, found before anything is erased."""
         record = self._get(id)
         if record.get("locked"):
             raise Error("busy", "The server is locked.")
@@ -448,6 +446,13 @@ class Hetzner:
         # Either would start instead of the new system.
         if record.get("iso") is not None:
             raise Error("refused", "An ISO is attached to the server, so nothing was erased. Detach it at Hetzner first.")
+
+    def reinstall(self, id, start):
+        # https://docs.hetzner.cloud/cloud.spec.json, rebuild (image, user_data), read 2026-12-29
+        script = start["cloud-init"]
+        if not script or len(script.encode()) > 32768:
+            raise Error("refused", "The start configuration is empty or too long.")
+        self.reinstall_ready(id)
         self.rescue_off(id)
         send(say="rebuilding the server with Debian 13")
         self._action(id, "rebuild", {"image": SYSTEM, "user_data": script})

@@ -250,13 +250,21 @@ class Contabo:
         ips.extend((item.get("v4") or {}).get("ip") for item in record.get("additionalIps") or [])
         return [ip for ip in ips if ip]
 
+    def _network(self, record):
+        """Its servers have their addresses written into them, without DHCP:
+        https://help.contabo.com/en/support/solutions/articles/103000341711, read 2026-12-29. The DNS servers are the page's."""
+        v4 = (record.get("ipConfig") or {}).get("v4") or {}
+        if not (v4.get("ip") and v4.get("gateway") and v4.get("netmaskCidr")):
+            return None
+        return {"address": "%s/%d" % (v4["ip"], int(v4["netmaskCidr"])), "gateway": v4["gateway"], "dns": ["8.8.8.8", "8.8.4.4"]}
+
     def _describe(self, record):
         sid = number(record["instanceId"])
         size = record["diskMb"] / 1024
         return {"id": sid, "name": record.get("displayName") or record["name"], "addresses": self._addresses(record),
                 "state": self._state(record), "arch": None, "memory_mb": record["ramMb"], "login": record.get("defaultUser"),
                 "disks": [{"name": "primary", "size_gb": size, "key": [sid, record.get("createdDate"), size]}],
-                "raw": record}
+                "network": self._network(record), "raw": record}
 
     def servers(self):
         rows = []
@@ -297,7 +305,7 @@ class Contabo:
     def state(self, id):
         return self._state(self._get(id))
 
-    def _await_ready(self, id):
+    def _await_ready(self, id, *on_the_way):
         while True:
             row = self._get(id)
             if row.get("cancelDate"):
@@ -307,7 +315,7 @@ class Contabo:
                     self.order_error = None
                     raise Error("busy", "Instance %s runs without an IP address, so check the Contabo Customer Control Panel." % id)
                 return
-            if row["status"] not in ("provisioning", "installing", "uninstalled", "unknown"):
+            if row["status"] not in ("provisioning", "installing", "uninstalled", "unknown") + on_the_way:
                 self.order_error = None
                 raise Error("busy", "Instance %s is not running, so check the order in the Contabo Customer Control Panel." % id)
             self._pause(POLL_SECONDS)
@@ -437,31 +445,36 @@ class Contabo:
         """The ID of its newest Debian image. The list also has images with an application on them."""
         found = {}
         for image in self._list("/compute/images", standardImage="true"):
-            match = re.fullmatch(r"debian[- ]?([0-9]+)", str(image.get("name")).strip().lower())
+            match = re.fullmatch(r"debian[- ]?([0-9]+)(?: \([a-z]+\))?", str(image.get("name")).strip().lower())
             if match and image.get("standardImage") is True:
                 found.setdefault(int(match[1]), image["imageId"])
         if not found:
             raise Error("not-found", "Contabo lists no Debian image, so nothing was erased.")
         return found[max(found)]
 
+    def reinstall_ready(self, id):
+        """What stops a reinstall, found before anything is erased. Back: the image it takes."""
+        before = self._get(id)
+        if before.get("cancelDate"):
+            raise Error("refused", "The instance is cancelled, so nothing was erased.")
+        if self._state(before) not in ("on", "off"):
+            raise Error("busy", "The instance is busy, so nothing was erased.")
+        return self._system()
+
     def reinstall(self, id, start):
         # https://api.contabo.com/, reinstallInstance (imageId, userData, defaultUser), read 2026-12-29
         script = start["cloud-init"]
         if not script:
             raise Error("refused", "The start configuration is empty.")
-        before = self._get(id)
-        if before.get("cancelDate"):
-            raise Error("refused", "The instance is cancelled, so nothing was erased.")
-        if self._state(before) not in ("on", "off"):
-            raise Error("busy", "The instance is busy.")
-        image = self._system()
+        image = self.reinstall_ready(id)
         send(say="reinstalling the instance with Debian")
         reply = unique(self._api("PUT", COLLECTION + "/" + id, {"imageId": image, "userData": script, "defaultUser": "root"})["data"])
         if number(reply["instanceId"]) != id:
             raise Error("away", "Contabo did not confirm the reinstall of this instance.")
-        # The status can still be the one from before for a moment. Kiwi checks the new system itself at its first login.
+        # The status can still be the one from before, and "stopped" on the way (its description names no order of them, read
+        # 2026-12-29). Kiwi checks the new system itself at its first login.
         self._pause(POLL_SECONDS)
-        self._await_ready(id)
+        self._await_ready(id, "stopped")
 
     def offers(self):
         result = {pid: {"id": pid, "title": title, "price": None, "memory_mb": None, "disk_gb": disk, "arch": None,

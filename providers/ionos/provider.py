@@ -348,6 +348,23 @@ class Ionos:
             return "debian:latest"
         raise Error("not-found", "IONOS lists no Debian image there, so nothing was erased.")
 
+    def reinstall_ready(self, id):
+        """What stops a reinstall, found before anything is made, switched off or erased. Back: (its record, its volume, the image)."""
+        record = self._available(id)
+        p = record["properties"]
+        volumes = list(self._items(server_path(id) + "/volumes"))
+        if p.get("type") == "CUBE" or any(v["properties"].get("type") == "DAS" for v in volumes):
+            raise Error("not-able", "The disk of a Cube comes with the Cube, so Kiwi cannot install there. Take a vCPU or Dedicated Core server.")
+        if len(volumes) != 1:
+            raise Error("refused", "The server has %d volumes, so nothing was erased. Kiwi installs on a server with one." % len(volumes))
+        # It is the boot device in place of a volume (bootCdrom and bootVolume exclude each other):
+        # https://docs.ionos.com/golang-sdk/models/serverproperties, read 2026-12-29
+        if (p.get("bootCdrom") or {}).get("id"):
+            raise Error("refused", "The server starts from a CD-ROM, so nothing was erased. Choose its volume as the boot device at IONOS first.")
+        if state_of(record) not in ("on", "off"):
+            raise Error("busy", "The server is between power states, so nothing was erased.")
+        return record, volumes[0], self._system(id.split("/")[0])
+
     def reinstall(self, id, start):
         # User data only goes onto a new volume: https://docs.ionos.com/cloud/compute-services/compute-engine/how-tos/boot-cloud-init
         # and VolumeProperties of its API (userData, imageAlias; DAS only together with a Cube), read 2026-12-29
@@ -355,28 +372,26 @@ class Ionos:
         if not script or not key:
             raise Error("refused", "The start configuration is empty.")
         dc = id.split("/")[0]
-        record = self._available(id)
-        volumes = list(self._items(server_path(id) + "/volumes"))
-        if record["properties"].get("type") == "CUBE" or any(v["properties"].get("type") == "DAS" for v in volumes):
-            raise Error("not-able", "The disk of a Cube comes with the Cube, so Kiwi cannot install there. Take a vCPU or Dedicated Core server.")
-        if len(volumes) != 1:
-            raise Error("refused", "The server has %d volumes, so nothing was erased. Kiwi installs on a server with one." % len(volumes))
-        old = volumes[0]
+        _record, old, image = self.reinstall_ready(id)
         body = {"name": old["properties"].get("name") or "kiwi", "type": old["properties"]["type"], "size": old["properties"]["size"],
-                "bus": "VIRTIO", "imageAlias": self._system(dc), "sshKeys": [key],
+                "bus": "VIRTIO", "imageAlias": image, "sshKeys": [key],
                 "userData": base64.b64encode(script.encode()).decode()}
         if old["properties"].get("availabilityZone"):
             body["availabilityZone"] = old["properties"]["availabilityZone"]
+        # First what can fail without a new cost: the server off.
+        self.power(id, False)
         send(say="making a new volume with Debian")
         try:
             # Every step waits until IONOS has done it (_call).
             self.order_error = "Check the IONOS Cloud Console for a new volume that is attached to no server. It costs money until you delete it."
             new = uuid(self._call("POST", "/datacenters/%s/volumes" % dc, {"properties": body})["id"])
+            send(made="volume " + new)
             self.order_error = "The new volume %s costs money until you delete it in the IONOS Cloud Console." % new
-            self.power(id, False)
             self._call("POST", server_path(id) + "/volumes", {"id": new})
             self._call("PATCH", server_path(id), {"bootVolume": {"id": new}})
             self.order_error = "The old volume %s may still be there. It costs money until you delete it in the IONOS Cloud Console." % uuid(old["id"])
+            # An attached volume is detached first: https://docs.ionos.com/cloud/tools-cli/subcommands/compute-engine/volume/delete, read 2026-12-29
+            self._call("DELETE", server_path(id) + "/volumes/" + uuid(old["id"]))
             self._call("DELETE", "/datacenters/%s/volumes/%s" % (dc, uuid(old["id"])))
         except Error as e:
             left, self.order_error = self.order_error, None

@@ -38,19 +38,19 @@ def take_out(fleet, key, what, text):
             st.sync()
 
 
-def end_link(fleet, name):
+def end_link(fleet, name, sync=None):
     """The link with the network `name` ends on this side: out of federation.yaml and of the groups' rules, then what this network kept
-    of it. The machines let go of it with their next apply."""
+    of it. The machines let go of it with their next apply. `sync`: how the caller has its store written (the control node's own)."""
     if name not in federation.partners(fleet.dir):
         raise util.KiwiError("no linked network called %s" % name)
-    st, path = store.Store.for_fleet(fleet.path), fleet.resolve_path(NOTE)
+    path, sync = fleet.resolve_path(NOTE), sync or store.Store.for_fleet(fleet.path).sync
     with util.dir_lock(os.path.dirname(path)):
         util.write_text(path, json.dumps(dict(_read(path), **{"network/" + name: {}})), 0o600)
-        st.sync()
+        sync()
         links(fleet.path)
         if not by_page():
             finish(fleet.path)
-            st.sync()
+            sync()
 
 
 def links(path):

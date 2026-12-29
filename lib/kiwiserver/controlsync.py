@@ -597,6 +597,19 @@ def link_accept_api(fleet_dir, card, key=None):
     return out
 
 
+def link_end_api(fleet_dir, name, key=None):
+    """The link with a linked network ends on the control node, as *End link…* of its Linked networks (POST /api/federation/end): the
+    node's data changes, not a copy. {ended, apply: the machines that take it with their Apply}."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/federation/end", {"name": name})
+    if status in (404, 405) and not (out or {}).get("error"):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or end the link on its control page "
+                        "(Linked networks)")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def link_invite_api(fleet_dir, key=None):
     """This network's link file, made by the control node as its *Download link file* does (POST
     /api/federation/invite): from the node's data, not a copy (authority.md §1b, step 2). Its text; nothing changes."""

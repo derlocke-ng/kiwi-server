@@ -1207,8 +1207,11 @@ class Renderer:
         # a machine whose agent holds the zone asks the network's DNS servers for its names, and its containers too
         # (zone.asks; backlog 4, 18 Dec 2026)
         ask = zonemod.asks(self, host, role, spec)
-        if ask:
-            _domain, _own, gateway, masters = zonemod.asked(ask)
+        # (a linked network's names are in no records, only its servers know them: the containers ask from the first apply on, or
+        # Nextcloud found the other network's cloud with the second alone, once its agent held a zone. Lab, 29 Dec 2026)
+        around = ask or (zonemod.servers(self, host, role, spec) if linked else "")
+        if around:
+            _domain, _own, gateway, masters = zonemod.asked(around)
             spec.name_servers = [x for x in [gateway] + masters if x]
         # (kiwi-modules' renderer, which notes the module each opened port is for: the firewall names it, baseline.py)
         b = baselinemod.Renderer(self.ms).render(spec)
@@ -13554,13 +13557,48 @@ def invite_on_node(args):
     return True
 
 
+def end_link(args):
+    """`link NETWORK --end NAME`: the link with a linked network ends on this side, after the question that says what stops (--yes:
+    asked before, as Kiwi Server does it). On the control node where the network has one."""
+    from . import controlsync, ui
+    name = args.end
+    fleet, roles, ms = load(args)
+    found = fedmod.partners(fleet.dir, expand=False)
+    if name not in found:
+        raise KiwiError("no linked network called %s (%s)" % (name, ", ".join(sorted(found)) or "none"))
+    groups = list(dict.fromkeys(at[-2] for at, _v in fedmod.named_in(util.read_text(fleet.path), name)))
+    title, text, _verb = ui.link_end_ask(name, found[name], None, groups)
+    if not args.yes:
+        util.say(text)
+        if not sys.stdin.isatty():
+            raise KiwiError("%s --yes ends it" % title)
+        if input("%s [y/N] " % title).strip().lower() not in ("y", "yes"):
+            raise KiwiError("Nothing changed")
+
+    def said(apply):
+        util.say("the link with %s ended" % name)
+        if apply:
+            util.say("apply %s: with the master its peer goes, and %s is told if it is online:\n    kiwi-server apply %s %s"
+                     % (", ".join(apply), name, typed_path(fleet.path), " ".join(apply)))
+    if to_control_node(fleet.dir):
+        controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.link_end_api(fleet.dir, name),
+                            lambda out: said(out.get("apply") or []))
+        return
+    leaving.end_link(fleet, name)
+    fleet, roles, ms = load(args)
+    changed, _newer = since_apply(fleet, roles, Renderer(fleet, roles, None, None, ms))
+    said(sorted(changed, key=lambda n: fleet.hosts[n].role not in roles or roles[fleet.hosts[n].role].node_type != "master"))
+
+
 def cmd_federate(args):
-    """Link two networks this computer holds both fleets of: each master's link key, address,
+    """Link two networks this computer holds both fleets of, or end a link (--end): each master's link key, address,
     mesh and DNS into the other's federation.yaml. What each shares stays empty until written.
     Between two operators: --invite writes this network's card for the other one, --accept
     takes theirs (and writes this network's card for them, when there is none yet)."""
     if args.ca:
         return _partner_ca(args)
+    if args.end:
+        return end_link(args)
     if args.invite or args.accept:
         if args.other:
             raise KiwiError("--invite and --accept take one fleet file: the other network is the link file")
@@ -13588,7 +13626,7 @@ def cmd_federate(args):
                 _say_seen(them, seen)
             else:
                 seen = _seen_as(fleet, entry, them, theirs)
-                them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen), our_name=name)
+                them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen), our_name=name, now=fedmod.addresses(fleet))
                 _say_seen(them, seen)
                 if fedmod.partners(fleet.dir)[them]["share"]:
                     util.say("%s is a linked network of %s. Shares kept. Apply the master." % (them, name))
@@ -13624,8 +13662,8 @@ def cmd_federate(args):
         on = bool(args.exit)
         flags_a, flags_b = {"exit": groups or on}, {"internet": on}
     # A refused exit, or a group missing from a new link file, must leave both networks as they were.
-    (nb, text_a), (na, text_b) = (fedmod.proposed(fa.dir, nb, dict(eb, seen_as=seen_b), na, flags_a),
-                                  fedmod.proposed(fb.dir, na, dict(ea, seen_as=seen_a), nb, flags_b))
+    (nb, text_a), (na, text_b) = (fedmod.proposed(fa.dir, nb, dict(eb, seen_as=seen_b), na, flags_a, fedmod.addresses(fa)),
+                                  fedmod.proposed(fb.dir, na, dict(ea, seen_as=seen_a), nb, flags_b, fedmod.addresses(fb)))
     # A full disk on the second side must not leave the first using an exit that cannot let it out.
     run, first = util.Made(), os.path.join(fa.dir, fedmod.FILE)
     try:
@@ -17664,6 +17702,8 @@ def build_parser():
     s.add_argument("--exit", nargs="?", const=True, metavar="GROUPS",
                    help="exit: the first network reaches the Internet through the second, over the link; with GROUPS (family,phones): only those VPN groups")
     s.add_argument("--no-exit", action="store_true", help="the first network goes out to the Internet by its own master again")
+    s.add_argument("--end", metavar="NETWORK", help="end the link with this linked network, also one it never joined; says first what stops")
+    s.add_argument("--yes", action="store_true", help="--end: without the question")
     s.add_argument("--ca", metavar="NETWORK", help="print the linked network's CA certificate, for your devices to import, "
                    "when it can sign only the linked network's own names")
     s = sub("warm-standby", cmd_standby, aliases=["standby"]); s.add_argument("fleet", metavar="network")

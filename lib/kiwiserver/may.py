@@ -243,6 +243,7 @@ ROUTES.update(_routes(
     "PUT:/api/desktops/{name}/install PUT:/api/desktops/{name}/settings POST:/api/client/invite",
     # access rules, hidden services, linked networks
     "POST:/access POST:/api/access POST:/onion POST:/api/onion POST:/federation POST:/federation/card",
+    "POST:/federation/end POST:/api/federation/end",
     "GET:/federation/card.yaml POST:/api/federation POST:/api/federation/accept POST:/api/federation/invite",
     # the network's data as a whole: a controller's push, what the network remembers, a restored network published
     "PUT:/api/fleet POST:/api/v1/state POST:/restored/publish POST:/api/restored/publish POST:/api/v1/restored/publish"))

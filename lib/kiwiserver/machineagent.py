@@ -315,9 +315,9 @@ run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is a
         fi
     else
         [ -x "$stack" ] || { echo "kiwi-stack is not on this machine, and these pieces bring no role"; return 1; }
-        x() { sed -n "s/^KS_STACK_$1=//p" "$2/stack.sh" | tr -d "'\""; }
-        link_goodbye "$(x DIR "$1")" "$(x PREFIX "$1")" "$(x RUNTIME "$1")" \
-            < <(cat "$1/$(x PREFIX "$1")-vpn-server/fed-link/fed-link.json" 2>/dev/null) || true
+        of_stack() { sed -n "s/^KS_STACK_$1=//p" "$2/stack.sh" | tr -d "'\""; }
+        link_goodbye "$(of_stack DIR "$1")" "$(of_stack PREFIX "$1")" "$(of_stack RUNTIME "$1")" \
+            < <(cat "$1/$(of_stack PREFIX "$1")-vpn-server/fed-link/fed-link.json" 2>/dev/null) || true
         KS_HOLD_RESTARTS=$3 apply_pieces "$stack" apply "$1" || return $?
         # its maintenance window, a step of its own beside the stack's (roles.window_lines; a window moved alone)
         if [ -f "$1/role.sh" ]; then ${KIWI_ROLE_BASH:-bash} "$1/role.sh" --window || true; fi

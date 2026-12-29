@@ -108,7 +108,8 @@ def choice(c, ctx, title):
 def posted(a, ask, button, ctx, cls="adw-f"):
     """A button that posts: in a form of its own; inside another form (Settings) the form goes after it, and the
     button names it (HTML has no form in a form)."""
-    inner = str(ctx.tok) + "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items())
+    inner = str(ctx.tok) + "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, vs in a.get("fields", {}).items()
+                                   for v in (vs if isinstance(vs, list) else [vs]))
     outside = getattr(ctx, "outside", None)
     if outside is not None:
         ident = "xf%d" % len(outside)
@@ -118,7 +119,7 @@ def posted(a, ask, button, ctx, cls="adw-f"):
 
 
 # the verbs Kiwi Server's alert dialog shows in red (ui_then): the page's says them the same way
-DESTRUCTIVE = ("Remove", "Revoke", "Delete", "Skip", "Prune", "Restore", "Reboot", "Power off", "Reinstall")
+DESTRUCTIVE = ("Remove", "Revoke", "End link", "Delete", "Skip", "Prune", "Restore", "Reboot", "Power off", "Reinstall")
 
 
 def asks(ask=None, confirm="", label=""):
@@ -381,7 +382,8 @@ def group(p, ctx):
     head = ""
     heads = "".join(control(b, ctx, "adw-btn adw-hbtn") for b in p.get("buttons") or [])
     if p.get("title") or p.get("desc") or p.get("info") or heads:
-        suffix = (help_mark(p["info"], p.get("link") or "") if p.get("info") else "") + heads
+        suffix = (help_mark(p["info"], p.get("link") or "") if p.get("info") else "") + heads + (
+            menu(p["menu"], ctx, "More for %s" % p["title"]) if p.get("menu") else "")
         head = '<div class="adw-gh"><div class="adw-gl">%s%s</div>%s</div>' % (
             ('<h2 class="heading">%s</h2>' % esc(p["title"])) if p.get("title") else "",
             ('<p class="adw-desc dim">%s</p>' % esc(p["desc"])) if p.get("desc") else "",
@@ -1351,7 +1353,7 @@ dialog.adw-alert{border:0;border-radius:13px;padding:24px 24px 18px;width:min(37
 background:#fafafb;color:var(--adw-fg);box-shadow:0 0 0 1px rgb(0 0 6/5%),0 2px 14px 4px rgb(0 0 6/20%)}
 :root[data-theme=dark] dialog.adw-alert{background:#36363a}@media (prefers-color-scheme:dark){:root:not([data-theme=light]) dialog.adw-alert{background:#36363a}}
 dialog.adw-alert::backdrop{background:rgb(0 0 6/32%)}dialog.adw-alert h2{font-size:123%;font-weight:800;margin:0 0 10px}
-dialog.adw-alert p{margin:0 0 6px;overflow-wrap:anywhere}.adw-alert-b{display:flex;gap:12px;margin-top:18px}.adw-alert-b>.adw-btn{flex:1;border-radius:999px;min-height:40px}
+dialog.adw-alert p{margin:0 0 6px;white-space:pre-line;overflow-wrap:anywhere}.adw-alert-b{display:flex;gap:12px;margin-top:18px}.adw-alert-b>.adw-btn{flex:1;border-radius:999px;min-height:40px}
 .adw-alert-b .destructive-t{color:var(--adw-destructive)}.adw-alert-b .suggested-t{color:var(--adw-accent)}
 .adw-alert-sw{display:flex;align-items:center;gap:12px;margin:14px 0 0;padding:0 12px;min-height:50px;border-radius:12px;text-align:left;
 background:var(--adw-card);box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb(0 0 6/3%);cursor:pointer}.adw-alert-sw[hidden]{display:none}.adw-alert-sw>span{flex:1}

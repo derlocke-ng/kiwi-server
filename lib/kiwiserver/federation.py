@@ -613,10 +613,11 @@ def dump(data):
     return HEAD + yaml.dump(data, Dumper=_Dumper, sort_keys=False, default_flow_style=None, allow_unicode=True)
 
 
-def proposed(fleet_dir, partner, entry, our_name=None, flags=None):
+def proposed(fleet_dir, partner, entry, our_name=None, flags=None, now=None):
     """One partner's entry, its share and from kept when it is there already (by its name, or by
     its mesh and endpoint or key when its folder was renamed). `our_name`: the name this network's link file gave it
-    (network_name), kept in this link and in each one that kept none yet; the one a link has stays.
+    (network_name), kept in this link and in each one that kept none yet; the one a link has stays. `now`: the address each link has
+    (addresses): it keeps that beside the new one.
     The name it is written under and the checked text, so both sides can be checked before either changes."""
     p = os.path.join(fleet_dir, FILE)
     data = (yaml.safe_load(util.read_text(p)) or {}) if os.path.isfile(p) else {}
@@ -624,7 +625,7 @@ def proposed(fleet_dir, partner, entry, our_name=None, flags=None):
     old = data.get(partner) or {}
     if old and all(old.get(k) != entry.get(k) for k in ("mesh", "endpoint", "public_key")):
         raise KiwiError("%s is already the name of the linked network at %s. Give the other one a different name, or, when "
-                        "it is the same network set up anew, take the old link away first." % (partner, old.get("endpoint")))
+                        "it is the same network set up anew, end the old link first." % (partner, old.get("endpoint")))
     entry = dict(entry, share=old.get("share") or [], **{"from": old.get("from") or []})
     if not entry.get("ca"):                 # a card without one keeps the CA there
         entry.pop("ca", None)
@@ -653,12 +654,13 @@ def proposed(fleet_dir, partner, entry, our_name=None, flags=None):
         for x in data.values():             # links from before names were kept: made with the name it has now
             if isinstance(x, dict) and not x.get("our_name"):
                 x["our_name"] = str(our_name)
+    keep_addresses(data, now or {})
     checked(p, data)
     return partner, dump(data)
 
 
-def write(fleet_dir, partner, entry, our_name=None):
-    partner, text = proposed(fleet_dir, partner, entry, our_name)
+def write(fleet_dir, partner, entry, our_name=None, now=None):
+    partner, text = proposed(fleet_dir, partner, entry, our_name, now=now)
     util.write_text(os.path.join(fleet_dir, FILE), text, 0o644)
     return partner
 

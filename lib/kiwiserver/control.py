@@ -2095,6 +2095,8 @@ class Control:
         def beside(name, path):         # (a push over SSH waits for the lock above: looked at right before the rename too)
             if name in self._age and (not os.path.isfile(path + ".age") or util.sha256_file(path + ".age") != self._age[name]):
                 raise util.Unsaved("not-saved", self.NOT_SAVED % self.IN_BETWEEN)
+        if leaving.waits(self.fleet_dir):       # (a link whose end was cut off: out of both files before they are written)
+            leaving.links(self.fleet_path)
         for name, was in list(self._saved.items()):
             path = self._fleet_file(name)
             if not os.path.isfile(path):
@@ -8100,6 +8102,36 @@ class Control:
             self.save_fleet()
         self.audit(user, "linked networks changed", partners=sorted(changes))
         self.fleet_info(fresh=True)
+
+    def link_opened(self, name):
+        """What a linked network shares with this one, as its DNS last told this one's master ([]: nothing); None: it did not say."""
+        said = [((x.get("facts") or {}).get("opened") or {}).get(name) for x in (self.status() or {}).get("hosts") or []]
+        return next((x for x in said if x is not None), None)
+
+    def link_groups(self, name):
+        """The VPN groups whose rules name a linked network."""
+        from . import federation as fedmod
+        return list(dict.fromkeys(at[-2] for at, _v in fedmod.named_in(util.read_text(self.fleet_path), name)))
+
+    def end_link(self, name, user="admin"):
+        """The link with a linked network ends on this side (leaving.end_link), also one the other network never joined. The machines
+        whose Apply takes it off them, the master first: with it that network's peer goes, and it is told so (linkinfo.GOODBYE)."""
+        from . import config
+        with self.lock:
+            if name not in self.federation():
+                raise KiwiError("no linked network called %s" % name)
+            leaving.end_link(config.Fleet.load(self.fleet_path), name, self._sync_store)
+            self._save()
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(self.links_dir, name + ".json"))
+            self._links_new.discard(name)
+            self._links_refused.pop(name, None)
+            self._links_said.pop(("network", name), None)
+        self.audit(user, "ended the link with another network", partners=[name])
+        self._gen += 1
+        info = self.fleet_info(fresh=True) or {}
+        waits = [h for h in info.get("hosts") or [] if h.get("name") in (info.get("changed") or []) and not h.get("standby_of")]
+        return [h["name"] for h in sorted(waits, key=lambda h: h.get("role") != "master")]
 
     # ---- reads that are kept until the fleet changes (docs/design/ui.md: fast) ---------------
     def _rev(self):

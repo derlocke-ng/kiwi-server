@@ -5164,7 +5164,29 @@ LINK_DESC = ("Exchange link files (public: master IP, WireGuard key, VPN subnet,
 LINKED_INFO = ("Shared targets (machine, machine:port, service) from its Allowed IPs. Exit: enable here, Allow as exit there. Apply after changes.")
 
 
-def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=None, apply=()):
+def link_end_ask(n, p, theirs=None, groups=()):
+    """The question before the link with the network `n` ends, on both sides alike: what stops, as this network knows it. `theirs`:
+    what that one shares with this one ([]: nothing; None: it did not say); `groups`: the VPN groups whose rules name it."""
+    p = p or {}
+    share, ex, by_range = p.get("share") or [], p.get("exit"), {v: k for k, v in (p.get("groups") or {}).items()}
+    who = [by_range.get(x, x) for x in p.get("from") or []]
+    lines = ["%s%s no longer reaches %s." % (n, " (%s)" % facts.listed(who) if who else "", facts.listed(share))] if share else []
+    if theirs:
+        lines.append("You no longer reach %s there." % facts.listed(theirs))
+    elif theirs is None:
+        lines.append("What it shares with you is not known.")
+    elif not share:
+        lines.append("Nothing is shared.")
+    if groups:
+        lines.append("VPN groups that lose it: %s." % facts.listed(groups))
+    if ex:
+        lines.append("Your master is the exit again%s." % (" for %s" % facts.listed(ex) if isinstance(ex, list) else ""))
+    if p.get("internet"):
+        lines.append("%s loses its exit through your master." % n)
+    return ["End the link with %s?" % n, "\n".join(lines), "End link"]
+
+
+def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=None, apply=(), opened=None, groups=None, ended=""):
     """Linked networks as Kiwi Server has them: how to link one (this network's link file, theirs), then each linked network
     with what is shared with it, its Allowed IPs, exit both ways and its CA certificate, one Save for all. `partners`:
     federation.yaml ({name: {share, from, exit, internet, mesh, domain, endpoint}}); `cas`: {name: {offered, why, mark}}
@@ -5172,6 +5194,9 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
     `said`: Link network's lines (control.link_said); `apply`: the machines whose Apply brings the link to them, their
     Apply beside the last line, which says so; after a Save (`saved`) the machines whose Apply brings that
     (control.linked_apply), their Apply beside Saved.
+    `opened`: {name: what that network shares with this one (None: it did not say)}; `groups`: {name: the VPN groups whose rules
+    name it}, both for the question of End link… (link_end_ask); `ended`: the network whose link just ended here, `apply` the
+    machines whose Apply takes it off them.
     `signed`: {file, for, text}, the certificates this network's CA just signed for a network that has its domain
     (control.take_card), shown once: Kiwi Server's `link --accept` writes them beside the link file it opened."""
     cas, parts = cas or {}, []
@@ -5197,6 +5222,11 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
                                     "%s: at next apply" % who if apply else "", icon=["emblem-ok-symbolic", "ok", ""],
                                     lines=0, buttons=[button("Apply" if len(apply) == 1 else "Apply %s" % m, "apply:" + m, "suggested")
                                                       for m in apply])], where="page"))
+    if ended:           # (one Apply for all of them: the master lets the peer go, the others its CA, its way and its rules)
+        parts.append(group("", [row("Link with %s ended" % ended, "%s: at next apply" % facts.listed(apply) if apply else "", lines=0,
+                                    icon=["emblem-ok-symbolic", "ok", ""], info="%s's page says so if it is online then." % ended,
+                                    buttons=[button("Apply", "apply-these:" + ",".join(apply), "suggested")] if apply else [])],
+                           where="page"))
     if error:
         parts.append(group("", [failed("Not read", error)]))
     if not partners:
@@ -5232,7 +5262,10 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
         ca = row("CA certificate", said, info=info_of(why, "Fingerprint %s" % c["mark"] if c and c.get("mark") else ""),
                  buttons=[button("Save…", "partner-ca:" + n)] if not c or c["offered"] and not c.get("other") else
                  [button("Their link file…", "link")] if c.get("missing") or c.get("other") else [], mark=("ca", n))
-        inner.append(group(n, [
+        ask = link_end_ask(n, p, (opened or {}).get(n), (groups or {}).get(n) or ())
+        gone = [row("%s ended the link" % n, "On %s" % _day(p["ended"]), icon=["dialog-warning-symbolic", "warn", ""], lines=0,
+                    buttons=[button("End link…", "link-end:" + n, ask=ask)], mark=("ended", n))] if p.get("ended") else []
+        inner.append(group(n, gone + [
             field("Shared here", "share." + n, "entry", " ".join(p.get("share") or []), hint="e.g. cloud.papaya",
                   info="What %s may reach of this network: the same as its row under Access rules." % n),
             field("Allowed IPs", "from." + n, "entry", " ".join(p.get("from") or []), hint="empty: all of %s" % n,
@@ -5247,7 +5280,8 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
                   sub="%s egress via your master" % n,
                   info="To the Internet only, never to your machines."),
             ca], desc=".%s · VPN %s%s" % (p.get("domain") or "?", p.get("mesh") or "?",
-                                                                   " · at %s" % p["endpoint"] if p.get("endpoint") else ""), key="partner:" + n))
+                                                                   " · at %s" % p["endpoint"] if p.get("endpoint") else ""), key="partner:" + n,
+            menu=[{"label": "End link…", "line": "What is shared stops", "do": "link-end:" + n, "ask": ask, "apart": True}]))
     parts.append(sheet(inner, "federation-save"))
     return shown_back({"key": "federation", "title": "Linked networks", "sub": "", "parts": parts}, signed)
 

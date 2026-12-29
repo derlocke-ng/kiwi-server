@@ -76,6 +76,12 @@ class Skips:
                 del data[name]
                 self._write(data)
 
+    def put(self, name, record):
+        """Its record as it was before; None: it had none."""
+        with self.lock:
+            data = {n: r for n, r in self._read().items() if n != name}
+            self._write(dict(data, **{name: record}) if record else data)
+
     def skip(self, host, now):
         with self.lock:
             data = self._current(now)

@@ -105,7 +105,8 @@ class TestTurns(Base):
 
     def run_it(self, *words):
         r = subprocess.run(["bash", self.d + "/script.sh"] + [str(w) for w in words], capture_output=True, text=True, timeout=60,
-                           env=dict(os.environ, PATH=self.d + "/bin:" + os.environ["PATH"], KIWI_STACK_ENV=self.d + "/stack.env"))
+                           env=dict(os.environ, PATH=self.d + "/bin:" + os.environ["PATH"], KIWI_STACK_ENV=self.d + "/stack.env",
+                                    KIWI_AGENT_STATE=self.d))
         waits = r.stderr.strip().splitlines()
         self.assertEqual([x for x in waits if not x.startswith("waiting: ")], [])       # (nothing else goes wrong)
         return r.returncode, "\n".join(waits + r.stdout.strip().splitlines())
@@ -210,6 +211,16 @@ class TestTurns(Base):
         self.assertEqual(self.run_it("images")[0], 1)
         self.assertTrue(1800 <= self.waited() < 1860 + 200, self.waited())
         self.assertIn("systemctl start --no-block kiwi-stack-update.service", util.read_text(self.d + "/calls"))
+
+    def test_a_window_left_out_while_it_waits_for_its_turn(self):
+        """Not this time, pressed while the other master updates: the weekly image update does not begin when that one is done."""
+        self.machine()
+        self.other_is(turn="192.0.2.1\n", state="up 5 51823 gate-b\n")
+        self.then("onsleep", "echo %d > updates-skip; rm -f turn" % (self.now + 86400))
+        self.assertEqual(self.run_it("images"), (1, "waiting: gate-b reboots or updates\nthis maintenance window is left out"))
+        self.assertFalse(self.word())                                       # its turn is free again
+        util.write_text(self.d + "/updates-skip", "%d\n" % (self.now - 1))  # over: as before
+        self.assertEqual(self.run_it("images")[0], 0)
 
     def test_the_job_gives_its_turn_back_and_nobody_reads_it_any_more(self):
         """The control node asks this master right after `done` whether it has its turn (careful.look, before the other master's):

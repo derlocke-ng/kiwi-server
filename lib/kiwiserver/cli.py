@@ -7308,6 +7308,7 @@ def cmd_apply(args):
         for i, h in enumerate(todo):
             if automatic:
                 from . import updateskip
+                util.say("%s: its update begins" % h.name)      # said first, then asked: control.skip_updates writes, then reads this
                 if updateskip.held(fleet, h.name, time.time()):
                     util.say("%s skips this maintenance window." % h.name)
                     continue

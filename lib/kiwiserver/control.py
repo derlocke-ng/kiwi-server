@@ -6156,7 +6156,7 @@ class Control:
             meta["named_one"] = named_one
             # its own update of a machine that was off (_apply_who_is_back): one skipped meanwhile keeps its skip
             waits = self.waiting() if automatic and not network_update else {}
-            if any((waits.get(h) or {}).get("user") == "control" for h in hosts):
+            if any((waits.get(h) or {}).get("user") == "control" or (waits.get(h) or {}).get("own_update") for h in hosts):
                 meta["keep_skips"] = True
         if self_job:
             meta["self_job"] = self_job
@@ -6577,6 +6577,7 @@ class Control:
         mine = self._machines_of(meta)
         if meta["id"] in self._stopped:         # stopped while it waited for another job: not begun at all
             refuse = "stopped by %s before it began" % self._stopped[meta["id"]]
+        left_out = False        # the control node's own update, its window skipped while the job waited
         erased = ""             # an account the job erased: its logins and invites end after the lock
         # its turn in the queue, then the lock (which what changes the network's data holds too); one stopped while it
         # waited takes neither and ends at once
@@ -6594,6 +6595,7 @@ class Control:
                 ask = meta.get("ask") or {}
                 if meta["action"] == "self-update" and set(meta["hosts"]) & self.skips.current(self.clock()).keys():
                     refuse = "The control node skips this window."
+                    self._release_started, left_out = "", True      # its next window starts it anew
                 if (meta["action"] == "rotate-wireguard" and ask.get("at") == "switch"
                         and ask.get("module") in self.skips.current(self.clock())
                         # (cut off after the new key was sent: the master may have it, so it goes on)
@@ -6751,7 +6753,7 @@ class Control:
                         # (one this node stopped itself, because it said nothing any more, failed: as any other)
                         person = meta["id"] in self._stopped and not self._stopped[meta["id"]].startswith("control (")
                         if (selfupdate.read(self.dir) or {}).get("self_job") == meta["id"]:
-                            selfupdate.done(self.dir) if person else selfupdate.ended(self.dir, time.time())
+                            selfupdate.done(self.dir) if person or left_out else selfupdate.ended(self.dir, time.time())
                 if meta["action"] == "update":          # the update a self-update handed over has ended: taken
                     with contextlib.suppress(OSError, ValueError):
                         if (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
@@ -10221,7 +10223,8 @@ class Control:
         kept = off | left | waiting
         # ... nor had one the job stopped before
         stopped = {n for names in re.findall(r"Not touched: ([a-z0-9, -]+?)\.?\s*$", said, re.M) for n in re.split(r",\s*", names)}
-        kept |= stopped | set(re.findall(r"^:: (\S+) skips this maintenance window\.", said, re.M))
+        skips = set(re.findall(r"^:: (\S+) skips this maintenance window\.", said, re.M))
+        kept |= stopped | skips
         away = off | left | set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
@@ -10239,6 +10242,8 @@ class Control:
             # An update brings the settings too. A plain apply, even one that went through, leaves the images to update.
             if h not in names or h in done and (meta["action"] == "update" or data[h].get("action") != "update"):
                 del data[h]
+            elif h in done and data[h].pop("own_update", None):     # a person's settings are on it: what is left is this node's own
+                data[h]["user"] = "control"
         for h in wanted:
             if h in done:
                 continue
@@ -10246,14 +10251,17 @@ class Control:
             if own and h not in data and (h not in off | left | waiting or h in self._retrying):
                 continue
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
+            persons = own and e.get("action") != "update" and e.get("user") != "control"
             if h in waiting:
                 e["action"] = "update"
                 # Let the machine's own timer have its turn. A person's Retry still works at once.
                 from . import jobsummary
                 if ":: %s: update waits: %s" % (h, jobsummary.AGAIN) in said:
                     e["after"] = int(self.clock()) + 6 * 3600
-            if meta["action"] == "update" and h not in stopped:     # even where an apply waited already, with its tries so far
+            if meta["action"] == "update" and h not in stopped | skips:     # even where an apply waited already, with its tries so far
                 e["action"] = "update"
+            if persons and e["action"] == "update":     # a person asked for the settings alone: Not this time holds the update back
+                e["own_update"] = True
             if own and h not in kept:
                 e["tries"] = int(e.get("tries") or 0) + 1
             if e["tries"] >= self.RETRIES:
@@ -10272,9 +10280,16 @@ class Control:
             return None
         busy = self._busy
         skipped = self.skips.current(self.clock())
+
+        def due(h):     # (action, is it this node's own?)
+            e = data[h]
+            if e.get("own_update") and h in skipped:
+                return "apply", None
+            action = e.get("action") or "apply"
+            return action, None if action == "apply" else bool(e.get("own_update")) or e.get("user") == "control"
         with self._book:                    # two looks at once must not both start a try for one machine
             back = [h for h in sorted(data) if (rows.get(h) or {}).get("state") in ("ok", "warn", "bad")
-                    and not (h in skipped and data[h].get("action") == "update" and data[h].get("user") == "control")
+                    and not (h in skipped and due(h) == ("update", True))
                     and data[h].get("after", 0) <= self.clock() and h not in self._retrying and busy is not EVERY and h not in (busy or ())]
             # two masters in use: one waits while the other does not answer (it carries everyone: never both away at once);
             # when that one is back both go in one job, one after the other (careful.py)
@@ -10289,8 +10304,7 @@ class Control:
         # what waited: its apply, or its part of an update (in steps, as that was); a person's update apart from the control
         # node's own, which leaves out a machine that skips its window
         for action, own in (("apply", None), ("update", False), ("update", True)):
-            mine = [h for h in back if ((data.get(h) or {}).get("action") or "apply") == action
-                    and own in (None, (data.get(h) or {}).get("user") == "control")]
+            mine = [h for h in back if due(h) == (action, own)]
             if not mine:
                 continue
             try:
@@ -12038,13 +12052,26 @@ class Control:
         if host is None:
             raise KiwiError("There is no machine of that name.")
         if on:
+            before = self.skips.current(self.clock()).get(name)
             until = self.skips.skip(host, self.clock())
+            if self._updates_now(name):         # (a restart may be a moment away: too late for this window)
+                self.skips.put(name, before)
+                raise KiwiError("%s is updating now." % name)
             self.audit(user, "skipped a maintenance window", hosts=[name], until=until)
         else:
             self.skips.forget(name)
             until = 0
             self.audit(user, "undid the update skip", hosts=[name])
         return {"machine": name, "until": until}
+
+    def _updates_now(self, name):
+        """Is an update that nobody asked for at this machine at the moment?"""
+        for jid in list(self._procs):
+            job = self.job(jid) or {}
+            if job.get("action") in ("update", "self-update") and job.get("user") == "control" and name in (job.get("hosts") or []) and (
+                    job["action"] == "self-update" or any(s["name"] == name and s["state"] == "running" for s in self.summary(job)["steps"])):
+                return True
+        return False
 
     def update_windows(self, info):
         """For the page, the phone and Kiwi Server. The report alone says what the machine has taken."""

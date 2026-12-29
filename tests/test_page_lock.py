@@ -657,6 +657,20 @@ class LoginPageTest(LockBase):
         self.assertRegex(body, r'<details open><summary>Network password</summary>\s*<form method="post" action="/login"')
         self.assertIn('name="password"', body)
 
+    def test_a_closed_store_with_accounts_asks_for_the_password_at_once(self):
+        """After a restart: nobody can log in with an account, so the form is open and has the focus, as without accounts."""
+        self.accounts()
+        self.c.lock_store()
+        for back in (False, True):              # (True: back from an account's login that was under way when the store closed)
+            with self.subTest(back=back), mock.patch.object(self.c, "account_login", lambda back=back: back):
+                body = self.send("/login")[1]
+                self.assertIn("Secret store closed.", body)
+                self.assertIn('autocomplete="current-password" autofocus>', body)
+                self.assertIn('<button class="primary">Open and log in</button>', body)
+                self.assertNotIn("<summary>Network password</summary>", body)
+                self.assertNotIn("Open the store to log in with your account", body)
+        self.assertEqual(self.send("/login", form={"password": self.PW})[0], 303)
+
     def test_the_network_password_is_there_while_it_would_be_taken(self):
         self.assertEqual(self.shown(), (False, True, False))            # (no accounts)
         self.accounts()

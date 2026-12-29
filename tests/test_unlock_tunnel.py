@@ -656,6 +656,29 @@ class TestAnAddressNotKnown(Tunnel):
             self.peers[3] = (other, self.now - 5)
             self.assertIn("from another address", self.look("allow", "damson", "192.168.2.118", ok=False)[0], other)
 
+    def test_a_machine_that_runs_in_the_lan_lets_no_second_one_in_there(self):
+        """The machine itself is on the VPN from the LAN: whoever dials with its key from another address of that LAN has a copy."""
+        self.dials("damson", "192.168.2.118")
+        self.peers[1] = ("192.168.2.42", self.now - 5)
+        self.assertIn("from another address", self.look("allow", "damson", "192.168.2.118", ok=False)[0])
+        self.assertNotIn("192.168.2.118", self.let_in("damson"))
+
+    def test_an_allowed_address_of_the_lan_stays_when_the_gateway_shakes_hands(self):
+        self.dials("damson", "192.168.2.118")
+        keys = read(self.path("keys"))                                         # (plain is its site's gateway)
+        write(self.path("keys"), keys.replace("damson\t%s\t" % public(1), "damson\t%s,%s\t" % (public(1), public(3)), 1))
+        self.assertNotEqual(read(self.path("keys")), keys)
+        self.peers[3] = ("192.168.2.42", self.now - 5)
+        self.look("allow", "damson", "192.168.2.118")
+        for _ in range(3):
+            self.goes_on(30)
+            self.peers[3] = ("192.168.2.42", self.now - 2)
+            self.look()
+            self.assertIn("192.168.2.118", self.let_in("damson"))
+        self.peers[1] = ("192.168.2.174", self.now)       # it runs: what was allowed has done its work
+        self.look()
+        self.assertNotIn("192.168.2.118", self.let_in("damson"))
+
     def test_an_address_is_allowed_once_for_one_machine_and_ends(self):
         self.look()
         self.dials("damson", self.NEW)
@@ -1493,6 +1516,10 @@ class TestAllowOnce(Tunnel):
                          ((self.knock(lan), "up damson %s 1" % self.THIEF), ()), ((self.knock(lan), self.knock("10.0.0.5")), ())):
             asks = self.dials(f, self.says(*one), self.says(*two))["asks"]
             self.assertTrue(any(z["copied"] for z in asks), (one, two))
+        # it runs at home, at the master there: whoever dials the other master with its key is not let in, nor is one beside it
+        runs = "seen damson 192.168.2.42 %d" % (self.NOW - 5)
+        for asks in (self.dials(f, self.says(runs), self.says(self.knock(self.THIEF)))["asks"], self.dials(f, self.says(runs, self.knock(lan)))["asks"]):
+            self.assertEqual([(z["here"], z["site"]) for z in asks], [(False, [{"machine": "damson", "address": "192.168.2.42"}])])
         # one of its site on the VPN from elsewhere, at the master that sees this one: nothing is allowed, as before
         x = self.dials(f, self.says(self.knock(lan), "seen plain %s %d" % (self.OLD, self.NOW - 20)))["asks"][0]
         self.assertEqual(x["site"], [{"machine": "plain", "address": self.OLD}])
@@ -1508,6 +1535,12 @@ class TestAllowOnce(Tunnel):
         a, b = self.masters([], crumble=self.says(self.knock(self.THIEF, first=40), up), crumble_b=self.says())
         with a, b, self.assertRaisesRegex(KiwiError, "its connection from another address may have just ended: allow it from"):
             bootrelay.allow(f.hosts["damson"], self.THIEF)
+        # that master was heard a while ago: what it said then counts, and the time named is still to come
+        x = bootrelay.dials(f, {"crumble": (self.says(self.knock(self.THIEF, first=70), up), self.NOW)}, now=self.NOW + 60)["asks"][0]
+        self.assertEqual((x["copied"], x["wait"]), (False, {"machine": "damson", "address": self.OLD, "until": self.NOW + 61}))
+        # another one of its site is on the VPN from elsewhere: nothing is allowed, and no time is named beside it
+        x = self.dials(f, self.says(self.knock(self.THIEF, first=40), up, "seen plain %s %d" % (self.OLD, self.NOW - 5)))["asks"][0]
+        self.assertEqual((x["wait"], [z["machine"] for z in x["site"]]), (None, ["plain"]))
         # open still after that: two at once
         x = self.dials(f, self.says(self.knock(self.THIEF, first=bootrelay.REDIAL + 1), up))["asks"][0]
         self.assertEqual((x["copied"], x["others"], x["wait"]), (True, [self.OLD], None))

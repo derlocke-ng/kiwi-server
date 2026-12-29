@@ -739,7 +739,7 @@ class TestBootSSHIsInEveryBootSystem(Machine, unittest.TestCase):
         part = self.with_boot_ssh(bootrelay.debian_part)
         with mock.patch.object(unlock.remote, "run", lambda tgt, script, data=b"", **k: m.run(script, data)), \
                 mock.patch.object(unlock, "dropbear_conf", lambda host: 'DROPBEAR_OPTIONS="-p 2222 -s -j -k"'), \
-                mock.patch.object(unlock, "authorized_lines", lambda host, servers=None: ["no-pty ssh-ed25519 AAAAunlock kiwi"]), \
+                mock.patch.object(unlock, "authorized_lines", lambda host, servers=None, controllers=None: ["no-pty ssh-ed25519 AAAAunlock kiwi"]), \
                 mock.patch.object(unlock, "controller_keys", lambda fleet: {"pixel": "ssh-ed25519 AAAApixel"}), \
                 mock.patch.object(unlock.remote, "addresses", lambda host: ["192.0.2.7"]), \
                 mock.patch.object(bootrelay, "boot_targets", lambda host: TARGETS), \

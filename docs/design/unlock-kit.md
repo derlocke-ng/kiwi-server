@@ -246,8 +246,9 @@ its line out the same way.
   the keys of now is due. A restart of the control node forgets nothing, and a machine that was installed
   anew is judged by its new boot system.
 - **A key that went** comes before one that is missing. While a machine that is away still has it, the answer
-  to the removal and the audit log name the machine: "Its key is still in node1's boot system". The audit
-  log says when it is out.
+  to the removal and the audit log name the machine: "Its key is still in node1's boot system". One that goes
+  away only after the removal, or whose job ended without writing its boot system, is named in the audit log
+  then. The audit log also says when the key is out.
 
 ## The masters' login for Allow once
 

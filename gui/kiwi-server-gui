@@ -2779,8 +2779,6 @@ class AccessDialog(Area):
         threading.Thread(target=work, daemon=True).start()
 
     def build(self, rc, out, err, onion):
-        if CLASSIC_UI:
-            return self.build_classic(rc, out, err, onion)
         try:
             data = json.loads(out) if rc == 0 else {}
         except ValueError:
@@ -2791,9 +2789,7 @@ class AccessDialog(Area):
         except (ValueError, KeyError, TypeError):
             self.hidden = None
         self.rules = data or None
-        grouped = {d for w in data.get("who") or [] for d in w.get("devices") or []}
-        loose = sorted(d for d in machtable.device_names(os.path.join(self.win.doc.dir, "secrets", "devices")) if d not in grouped) \
-            if data and not self.win.locked() else []
+        loose = accessmod.loose_devices(data) if data and not self.win.locked() else []
         place = uimod.access(self.rules, self.hidden, loose, "" if data else "The rules could not be read: %s" % (
             (err.strip().splitlines() or ["no answer"])[-1]))
         self.fields, col = {}, Column()
@@ -2821,7 +2817,7 @@ class AccessDialog(Area):
         # each machine's row says what the group reaches of it as the switches stand (with Every app on, a row said
         # "nothing" for a machine whose every service the group opens)
         rows = {getattr(w, "ks_machine"): w for w in below(widget) if getattr(w, "ks_machine", None)}
-        switches = [w for w in below(widget) if isinstance(w, Adw.SwitchRow) and getattr(w, "ks_field", "")[:2] in ("al", "ap", "m.", "s.")]
+        switches = [w for w in below(widget) if isinstance(w, (Adw.SwitchRow, Adw.ComboRow)) and getattr(w, "ks_field", "")[:2] in ("al", "ap", "m.", "s.")]
 
         def says(*_a):
             on = {n for n, g in self.fields.items() if g() == "yes"}
@@ -2836,181 +2832,7 @@ class AccessDialog(Area):
                            "services": [x for x in m["services"] if "s.%s.%s.%s" % (n, m["name"], x) in on]}
                     r.set_subtitle(uimod.reaches(dict(w, open=dict(w["open"], all="all." + n in on, apps="apps." + n in on)), m, now))
         for w in switches:
-            w.connect("notify::active", says)
-
-    def build_classic(self, rc, out, err, onion):
-        try:
-            data = json.loads(out) if rc == 0 else {}
-        except ValueError:
-            data = {}
-        self.who, self.machines = data.get("who") or [], [m for m in data.get("machines") or [] if not m["master"]]
-        self.masters = list(data.get("masters") or [])     # the masters in use, the network's first first
-        page = Adw.PreferencesPage()
-        intro = Adw.PreferencesGroup(description=(
-            "A device on the VPN belongs to a group: you choose it when you add the device. A linked network is another "
-            "Kiwi network. Switch on what each may open. A machine: all of it. A service: only that one.")
-            if data else "The rules could not be read: %s" % ((err.strip().splitlines() or ["no answer"])[-1]))
-        intro.set_header_suffix(help_button("The master lets through what is given here and drops the rest; a machine that "
-                                            "is reached for single services refuses the others itself. The master is always "
-                                            "reachable: it answers the names. Apply the machines after a change.",
-                                            DOCS + "docs/network.md"))
-        page.add(intro)
-        self.rows = {}
-        for w in self.who:
-            group = w["kind"] in ("group", "lan")       # a group of the local network is given things as a VPN group
-            g = Adw.PreferencesGroup(title=w["name"], description="%s · %s%s. Now: %s." % (
-                {"group": "group", "lan": "LAN group"}.get(w["kind"], "linked network"), w["range"],
-                (" · " + ", ".join(w["devices"])) if w["devices"] else "", w["says"]))
-            r = {"all": None, "machines": {}, "flags": {}}
-            r["apps"] = None
-            if group:
-                r["all"] = Adw.SwitchRow(title="All VPN", active=w["open"]["all"])
-                g.add(r["all"])
-                r["apps"] = Adw.SwitchRow(title="Every app", active=w["open"].get("apps", False),
-                                          subtitle="The services of every machine: no admin services, nothing else of the machines")
-                g.add(r["apps"])
-            shown = {}
-            for m in self.machines:
-                o = w["open"]["machines"].get(m["name"]) or {"whole": False, "services": [], "ports": []}
-                exp = Adw.ExpanderRow(title=m["name"])
-                whole = Adw.SwitchRow(title="All of it", active=o["whole"])
-                exp.add_row(whole)
-                svc = {}
-                for name in m["services"]:
-                    svc[name] = Adw.SwitchRow(title=name, active=name in o["services"], subtitle=(
-                        "an admin service: only with this, or with “Admin services”" if name in m.get("admin", [])
-                        else "only this service"))
-                    exp.add_row(svc[name])
-                r["machines"][m["name"]] = (whole, svc)
-                shown[m["name"]] = (exp, [":" + x for x in o["ports"]], [s for s in m["services"] if s not in m.get("admin", [])])
-                g.add(exp)
-
-            def says(*_a, r=r, shown=shown):
-                """Each machine's row, from the switches as they stand: with Every app on, a row said
-                "nothing" for a machine whose every page the group opens."""
-                everything = bool(r["all"] and r["all"].get_active())
-                apps = bool(r["apps"] and r["apps"].get_active())
-                for name, (exp, ports, pages) in shown.items():
-                    whole, svc = r["machines"][name]
-                    if everything or whole.get_active():
-                        exp.set_subtitle("all of it" + ("" if whole.get_active() else ", with Everything on the VPN"))
-                        continue
-                    single = [s for s, row in svc.items() if row.get_active() and not (apps and s in pages)] + ports
-                    exp.set_subtitle(", ".join((["its services, with Every app"] if apps and pages else []) + single) or "nothing")
-            says()
-            for row in [r["all"], r["apps"]] + [x for whole, svc in r["machines"].values() for x in [whole] + list(svc.values())]:
-                if row is not None:
-                    row.connect("notify::active", says)
-            extra = ["%s:%s" % (n, x) for n, o in w["open"]["machines"].items() for x in o["ports"]] + w["open"]["other"]
-            r["extra"] = Adw.EntryRow(title="Single ports, like lychee:22" + (", or a linked network by its name" if group else ""),
-                                      text=" ".join(extra))
-            g.add(r["extra"])
-            if group:
-                for key, title in (("peers", "Reach other devices"), ("internet", "Internet egress"),
-                                   ("admin", "Admin services (control page, Portainer, Pi-hole, backups)")):
-                    if w["kind"] == "lan" and key != "admin":       # the site's router decides those
-                        continue
-                    r["flags"][key] = Adw.SwitchRow(title=title, active=bool(w[key]))
-                    g.add(r["flags"][key])
-            if w["kind"] == "group" and len(self.masters) > 1:
-                # two masters in use: the one the group's devices leave through to the Internet
-                r["exit"] = Adw.ComboRow(title="Exit through")
-                r["exit"].set_model(Gtk.StringList.new(self.masters))
-                r["exit"].set_selected(self.masters.index(w.get("exit")) if w.get("exit") in self.masters else 0)
-                r["exit"].add_suffix(help_button("The master its devices use as exit. When that master "
-                                                 "is unreachable, a desktop moves to the other by itself. A phone gets a new WireGuard "
-                                                 "config: scan its QR code again."))
-                g.add(r["exit"])
-            self.rows[w["name"]] = r
-            page.add(g)
-            # With several groups the page ran to five windows of switches. Each group stands as its name and
-            # what it reaches now ("Now: every app."), and opens to its switches; what was open stays open.
-            body = next((x for x in below(g) if isinstance(x, Gtk.ListBox)), None)
-            if body is not None and len(self.who) > 2:
-                opened = self.win.access_open if hasattr(self.win, "access_open") else set()
-                self.win.access_open = opened
-                fold = Gtk.ToggleButton(icon_name="pan-down-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
-                                        active=w["name"] in opened, tooltip_text="What %s may open" % w["name"])
-
-                def turned(b, body=body, name=w["name"]):
-                    body.set_visible(b.get_active())
-                    b.set_icon_name("pan-up-symbolic" if b.get_active() else "pan-down-symbolic")
-                    (opened.add if b.get_active() else opened.discard)(name)
-                fold.connect("toggled", turned)
-                turned(fold)
-                g.set_header_suffix(fold)
-                r["fold"] = fold
-        # hidden services: a site for anyone with Tor Browser, or for named people (kiwi-server onion)
-        rc, out = onion
-        try:
-            self.hidden = {"%s.%s" % (x["service"], x["host"]): x for x in json.loads(out)["services"]} if rc == 0 else {}
-        except (ValueError, KeyError):
-            self.hidden = {}
-        self.onion = {}
-        tor = Adw.PreferencesGroup(title="Onion services", description=(
-            "An address that anyone opens with Tor Browser, without your VPN: for people you do not know. Without authorized clients, "
-            "anyone with the address gets in. With them, only who holds a client authorization key finds it: Show key gives what a person types "
-            "into Tor Browser. Tor never leaves through a home connection: it leaves at the master."))
-        for m in [x for x in (data.get("machines") or []) if x["services"]]:
-            exp = Adw.ExpanderRow(title=m["name"], subtitle=", ".join(
-                sv for sv in m["services"] if "%s.%s" % (sv, m["name"]) in self.hidden) or "none")
-            # the sites their modules mark as usable over Tor, and what is a hidden service already
-            usable = set(m.get("tor") if m.get("tor") is not None else m["services"])
-            usable |= {k[:-len(m["name"]) - 1] for k in self.hidden if k.endswith("." + m["name"])}
-            for sv in sorted(usable):
-                what = "%s.%s" % (sv, m["name"])
-                has = self.hidden.get(what)
-                on = Adw.SwitchRow(title=sv, subtitle=("http://" + has["address"]) if has else "not an onion service",
-                                   active=bool(has))
-                who = Adw.EntryRow(title="%s: authorized clients (empty: anyone)" % sv, text=" ".join(has["clients"]) if has else "")
-                if has:         # its next address: the old one stops with the machine's next apply
-                    renew = Gtk.Button(label="New address", valign=Gtk.Align.CENTER, css_classes=["flat"])
-                    renew.connect("clicked", lambda _b, w=what, row=on: self.new_address(w, row))
-                    on.add_suffix(renew)
-                exp.add_row(on)
-                exp.add_row(who)
-                for person in (has or {}).get("clients") or []:
-                    kr = Adw.ActionRow(use_markup=False, title=person, subtitle="%s: may open it with a client authorization key" % sv)
-                    show = Gtk.Button(label="Show key", valign=Gtk.Align.CENTER, css_classes=["flat"])
-                    show.connect("clicked", lambda _b, w=what, p=person: self.show_key(w, p))
-                    kr.add_suffix(show)
-                    exp.add_row(kr)
-                self.onion[what] = (on, who)
-            tor.add(exp)
-        if data and self.onion:
-            page.add(tor)
-        more = Adw.PreferencesGroup(title="New group", description="It starts with nothing. A device joins it under "
-                                                                      "Devices, Add device.")
-        self.new = Adw.EntryRow(title="Name, like staff")
-        more.add(self.new)
-        self.new_lan = Adw.EntryRow(title="LAN subnet (optional)")
-        more.add(self.new_lan)
-        if data:
-            page.add(more)
-        save = Gtk.Button(label="Save", css_classes=["suggested-action"], sensitive=bool(data))
-        save.connect("clicked", lambda *_: self.save())
-        head = Adw.HeaderBar()
-        head.pack_end(save)
-        tb = Adw.ToolbarView(content=page)
-        tb.add_top_bar(head)
-        self.set_child(tb)
-
-    def wanted(self, w):
-        """(reach, {flag: bool}) as the switches of one group or linked network stand."""
-        r = self.rows[w["name"]]
-        if r["all"] is not None and r["all"].get_active():
-            reach = ["all"]
-        else:
-            reach = ["apps"] if r["apps"] is not None and r["apps"].get_active() else []
-            for m in self.machines:
-                whole, svc = r["machines"][m["name"]]
-                if whole.get_active():
-                    reach.append(m["name"])
-                else:
-                    reach += ["%s.%s" % (s, m["name"]) for s, row in svc.items() if row.get_active()]
-            reach += [e for e in r["extra"].get_text().split() if e not in reach]
-            reach = accessmod.from_ticks(reach, [m["name"] for m in self.machines])
-        return reach, {k: row.get_active() for k, row in r["flags"].items()}
+            w.connect("notify::selected" if isinstance(w, Adw.ComboRow) else "notify::active", says)
 
     def show_key(self, what, person):
         """What one person types into Tor Browser for a hidden service (`onion … --show NAME`)."""
@@ -3070,40 +2892,6 @@ class AccessDialog(Area):
         dlg.present(self)
 
     def save(self):
-        if not CLASSIC_UI:
-            return self.save_shared()
-        calls = []
-        new = self.new.get_text().strip().lower()
-        lan = self.new_lan.get_text().strip()
-        if new:
-            calls.append([new, "--new"] + (["--lan", lan] if lan else []))
-        for w in self.who:
-            reach, flags = self.wanted(w)
-            args = []
-            if sorted(reach) != sorted(w["reach"]):
-                args = [w["name"]] + (reach or ["nothing"])
-            diff = [x for k, v in flags.items() if v != bool(w[k]) for x in ("--" + k, "yes" if v else "no")]
-            way = self.rows[w["name"]].get("exit")
-            if way is not None and self.masters[way.get_selected()] != (w.get("exit") or self.masters[0]):
-                diff += ["--exit", self.masters[way.get_selected()]]
-            if diff:
-                args = (args or [w["name"], "--add"]) + diff
-            if args:
-                calls.append(args)
-        tor = []                    # the same for the hidden services: `kiwi-server onion`
-        for what, (on, who) in self.onion.items():
-            has, names = self.hidden.get(what), who.get_text().lower().split()
-            if not on.get_active():
-                if has:
-                    tor.append([what, "--remove"])
-                continue
-            if not has:
-                tor.append([what])
-            tor += [[what, "--client", n] for n in names if not has or n not in has["clients"]]
-            tor += [[what, "--remove", "--client", n] for n in (has["clients"] if has else []) if n not in names]
-        self.run_steps([("access", a) for a in calls] + [("onion", a) for a in tor])
-
-    def save_shared(self):
         """The fields by the page's names, read back the same way (ui.access_changes, access.change_argv: the control
         node runs the same commands), then the onion services."""
         if not self.rules:
@@ -6800,8 +6588,11 @@ class DeviceDialog(Area):
         desks = [{"name": n, "kind": have[n].get("kind") or "",
                   "report": None if reports is None or why else reports.get(n),
                   "why": why or ("no report of it yet" if reports is not None and n not in reports else "")} for n in sorted(have)]
-        net = {"devices": [] if locked or not folder else machtable.device_rows(folder, machtable.device_names(folder), info),
-               "info": info, "locked": locked, "desktops_seen": desks}
+        try:
+            devices = [] if locked or not folder else machtable.device_rows(folder, machtable.device_names(folder), info)
+        except accessmod.DeviceError as e:
+            return self.col.show([Adw.StatusPage(title="Devices unavailable", description=GLib.markup_escape_text(str(e)))])
+        net = {"devices": devices, "info": info, "locked": locked, "desktops_seen": desks}
         self.col.show(self.win.ui_long(self, uimod.devices(net, self.q.get_text()), "/devices", self.draw_shared, entry=self.q))
 
     def use_network(self):
@@ -6962,30 +6753,19 @@ class DeviceDialog(Area):
             self.have.remove(row)
         self.have_rows = []
         folder = os.path.join(self.win.doc.dir, "secrets", "devices")
-        # (NAME@MASTER.conf is a device's config from a second master, not a device of its own)
-        names = sorted(n[:-5] for n in os.listdir(folder) if n.endswith(".conf") and "@" not in n) if os.path.isdir(folder) else []
-        two = machtable.masters_in_use(self.win.fleet_info)
-        if not names:
+        try:
+            devices = machtable.device_rows(folder, machtable.device_names(folder), self.win.fleet_info)
+        except accessmod.DeviceError as e:
+            return self.win.toast(str(e), "warn")
+        if not devices:
             row = plain_row("No device yet", "A phone or computer you add above shows here, with its QR code again and a way off the VPN.")
             self.have.add(row)
             self.have_rows.append(row)
-        for name in names:
-            whole = self.everything(os.path.join(folder, name + ".conf"))
-            row = Adw.ActionRow(use_markup=False, title=name,
-                                subtitle="VPN traffic: %s" % ("Full tunnel" if whole else "Split tunnel"))
-            if two:             # two masters in use: its address on each, and the one that carries its Internet
-                configs = {}
-                for x, stem in zip(two, [name] + ["%s@%s" % (name, x["name"]) for x in two[1:]]):
-                    try:
-                        with open(os.path.join(folder, stem + ".conf"), encoding="utf-8") as fh:
-                            configs[x["name"]] = fh.read()
-                    except OSError:
-                        pass
-                # a computer's first connection goes to its group's exit, as the control page says it
-                through = machtable.internet_of(configs, two, self.win.fleet_info.get("groups"), self.win.fleet_info.get("exits"))
-                row.set_subtitle(" · ".join([row.get_subtitle()] + ["%s on %s" % (a or "none", ", ".join(on))
-                                                                    for a, on in machtable.places_by(machtable.device_places(configs, two))]
-                                            + (["Exit through %s" % through] if through else [])))
+        for d in devices:
+            name, whole = d["name"], not d["split"]
+            cells = uimod.device_row(d)["cells"]
+            line = " · ".join(cells[k]["text"] for k in ("group", "address", "traffic") if cells[k]["text"])
+            row = Adw.ActionRow(use_markup=False, title=name, subtitle=("Waits for Apply · " if d["waits"] else "") + line)
             # one ⋮ per row, as on the control page (the owner, 8 Dec 2026: popup menus), each entry asking first as before
             more = menu_button(lambda n=name, w=whole: [
                 (None, "Show QR code", "Its WireGuard config again, to scan or save", lambda: self.done(0, "", n)),
@@ -7332,18 +7112,6 @@ class DeviceDialog(Area):
         dlg.connect("response", resp)
         dlg.present(self)
 
-    def moved(self, rc, text, name, group):
-        """Its VPN group changed (Window.vpn_group): its new QR code and config, as after a change of its traffic."""
-        if rc != 0:
-            self.win.toast((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1], "warn")
-            return False
-        own = self.own_key(os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf"))
-        self.win.toast("%s is in the VPN group %s now%s" % (name, group, "" if own else ": scan its new QR code on the device"))
-        self.win.sync(after_save=True)
-        self.done(0, "", name)
-        self.fill()
-        return False
-
     def changed(self, rc, text, name):
         if rc != 0:
             self.note.set_label((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1])
@@ -7357,14 +7125,12 @@ class DeviceDialog(Area):
         return False
 
     def group_page(self, name):
-        """Its VPN group, a page of its own (kiwiserver.ui.vpn_group_place, as the control page's /devices/NAME/group): its
-        address and group now, the groups, Move (Window.vpn_group)."""
-        folder = os.path.join(self.win.doc.dir, "secrets", "devices") if self.win.doc.path else ""
-        row = next(iter(machtable.device_rows(folder, [name], self.win.fleet_info or {})), None) \
-            if folder and os.path.isfile(os.path.join(folder, name + ".conf")) else None
-        if row is None:
-            return self.win.toast("%s has no place on the VPN here" % name)
-        place = uimod.vpn_group_place(name, row, self.win.vpn_choices())
+        """Its VPN groups, a page of its own (kiwiserver.ui.vpn_group_place, as the control page's /devices/NAME/group): its
+        address and groups now, a tick for each group, Save (Window.vpn_group)."""
+        row = self.win.vpn_row(name)
+        if not row:
+            return
+        place = uimod.vpn_group_place(name, row, self.win.vpn_choices(), (self.win.fleet_info or {}).get("group_exits"))
         col = Column()
         col.show(self.win.ui_draw(place["parts"]))
         self.nav.pop_to_tag("devices")
@@ -11334,7 +11100,11 @@ class Window(Adw.ApplicationWindow):
     def render_desktop(self, name):
         """A person's computer, as a machine is shown: who it is and how it is on top, then Overview,
         Settings and History, and its menu (Install media, Join code, Remove)."""
-        if not CLASSIC_UI:
+        try:
+            accessmod.check_device(name)
+        except accessmod.DeviceError as e:
+            return self.toast(str(e), "warn")
+        if not CLASSIC_UI or ((self.fleet_info or {}).get("groups_wait") or {}).get(name):
             return self.render_desktop_shared(name)
         block = self.clients_of().get(name)
         if block is None:                   # removed meanwhile
@@ -11607,9 +11377,9 @@ class Window(Adw.ApplicationWindow):
              "locked": self.locked(), "orders": None, "why": "Loading…" if not self.locked() and self.doc.path
              else "The secret store is closed: open it to ask the control node."}
         v["luks_kept"] = not self.locked() and clientagent.disk_by_network(block)
-        if v["on_vpn"] and not self.locked():       # its VPN group, and the ones it may be moved to (vpn_group_form)
-            v.update(vpn=next(iter(machtable.device_rows(os.path.dirname(conf), [name], self.fleet_info or {})), None),
-                     groups=self.vpn_choices())
+        if v["on_vpn"] and not self.locked():       # its VPN groups, and the ones there are (vpn_group_form)
+            v.update(vpn=self.vpn_row(name),
+                     groups=self.vpn_choices(), exits=(self.fleet_info or {}).get("group_exits"))
         place = uimod.desktop_place(v)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18, margin_start=4, margin_end=4)
         top = Gtk.Box(spacing=8)
@@ -11636,7 +11406,7 @@ class Window(Adw.ApplicationWindow):
         sheet = next(p for p in settings if p["kind"] == "sheet")
         self.desk_fields = {}
         # (its VPN group above the form: a step of its own, its Move not the form's Save)
-        sbox = column([p for p in settings if p["kind"] == "form"] + sheet["parts"], self.desk_fields)
+        sbox = column([p for p in settings if p is not sheet] + sheet["parts"], self.desk_fields)
         foot = Gtk.Box(spacing=12)
         for b in sheet["buttons"]:
             w = self.ui_button(b)
@@ -11711,46 +11481,47 @@ class Window(Adw.ApplicationWindow):
         known = [c for c in getattr(area, "choices", None) or [] if c["name"] != accessmod.JOIN_GROUP]
         return known if [c["name"] for c in known] == names else addone.groups([], names, info.get("default_group") or "")
 
+    def vpn_row(self, name):
+        folder = os.path.join(self.doc.dir, "secrets", "devices")
+        try:
+            accessmod.check_device(name)
+            if self.doc.path and os.path.isfile(os.path.join(folder, name + ".conf")):
+                return machtable.device_rows(folder, [name], self.fleet_info or {})[0]
+            self.toast("%s has no place on the VPN here." % name)
+        except accessmod.DeviceError as e:
+            self.toast(str(e), "warn")
+
     def vpn_group(self, name, typed):
-        """Its VPN group, changed (kiwiserver.ui.vpn_group_form's Move, asked first; the control page's does the same through
-        control.set_device_group): every master gives it an address in the group's range and keeps its key, split or full
-        tunnel as it was (`enroll --existing --group`, as Devices' change of its traffic runs `enroll --existing`). A device
-        shows its new QR code; a desktop takes it with its next profile."""
-        group = str((typed or {}).get("group") or "").strip()
+        """Its VPN groups, changed (kiwiserver.ui.vpn_group_form; the control page's does the same through
+        control.set_device_groups): `device groups`. Its VPN address and config stay; the machines take it with their next Apply."""
         if not self.doc.path:
             return
-        folder = os.path.join(self.doc.dir, "secrets", "devices")
-        row = next(iter(machtable.device_rows(folder, [name], self.fleet_info or {})), {}) \
-            if os.path.isfile(os.path.join(folder, name + ".conf")) else {}
+        row = self.vpn_row(name)
         if not row:
-            return self.toast("%s has no place on the VPN here" % name)
-        if not group:
-            return self.toast("Pick a VPN group")
-        if group == row.get("group"):
-            return self.toast("%s is in the VPN group %s already" % (name, group))
+            return
+        groups = uimod.vpn_groups_typed(typed or {}, row)
+        if groups == machtable.device_groups(row) and row.get("reaches") != "everything":
+            return self.toast("%s: nothing changed" % name)
         desk, path, cli = name in self.clients_of(), self.doc.path, self.cli
-        self.toast("Moving %s to the VPN group %s…" % (name, group))
+        self.toast("Changing the VPN groups of %s…" % name)
 
         def work():
-            rc, out, err = run_cli(cli, ["enroll", path, name, "--existing", "--group", group] + (["--split"] if row.get("split") else []),
-                                   timeout=300)
-            GLib.idle_add(done, rc, err or out)
+            rc, out, err = run_cli(cli, ["device", "groups", path, name] + (groups or [accessmod.NONE]), timeout=300)
+            GLib.idle_add(done, rc, err if rc else out)
 
         def done(rc, text):
-            if not desk:
-                self.area_do("devices", lambda a: a.moved(rc, text, name, group))
-                return False
             if rc != 0:
                 self.toast((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1], "warn")
                 return False
-            self.toast("%s is in the VPN group %s now. Its next profile brings the new VPN address." % (name, group))
+            wait = next((line for line in text.splitlines() if "Waits for Apply" in line), "")
+            self.toast(wait or "The VPN groups of %s were saved." % name)
             self.sync(after_save=True)
             holder = self.area_bins.get("devices")
             area = holder.get_child() if holder is not None else None
-            if isinstance(area, DeviceDialog):      # (moved from Devices: its group page is done)
+            if isinstance(area, DeviceDialog):      # (changed from Devices: its groups page is done)
                 area.nav.pop_to_tag("devices")
                 area.fill()
-            if self.desk_now() == name and self.doc.path == path:
+            if desk and self.desk_now() == name and self.doc.path == path:
                 self.render_desktop(name)
             return False
         threading.Thread(target=work, daemon=True).start()
@@ -12730,14 +12501,14 @@ class Window(Adw.ApplicationWindow):
 
             def work():
                 rc, out, err = run_cli(self.cli, ["control", "controllers", path, "--remove", name, "--porcelain"], timeout=120)
-                GLib.idle_add(done, rc, out, (err.strip().replace("error: ", "").splitlines() or [""])[-1])
+                GLib.idle_add(done, rc, out, err.strip().replace("error: ", "").splitlines())
             threading.Thread(target=work, daemon=True).start()
 
         def done(rc, out, said):
             if self.doc.path != path:
                 return False
             if rc != 0:
-                self.alert("%s was not removed" % name, said)
+                self.alert("%s was not removed" % name, (said or [""])[-1])
                 return False
             try:
                 was = self._controllers if self._controllers and self._controllers[0] == path else (path, None, "", [])
@@ -12746,8 +12517,9 @@ class Window(Adw.ApplicationWindow):
                 self._controllers = None
             self.toast("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
                        "Recovery plan, Controller lost" % name)
-            if said.startswith("warning: "):        # (a boot system that still has its SSH key)
-                self.toast(said[len("warning: "):], "warn")
+            for ln in said:                         # (a boot system that still has its SSH key)
+                if ln.startswith("warning: "):
+                    self.toast(ln[len("warning: "):], "warn")
             from kiwiserver import controlsync          # (loaded here only)
             if controlsync.folder_too(os.path.dirname(path)):
                 self.toast(controlsync.folder_too(os.path.dirname(path)), "warn")
@@ -13075,7 +12847,7 @@ class Window(Adw.ApplicationWindow):
                 os.path.join(self.doc.dir, "secrets", "devices", host + ".conf")))),
             "device-choice": lambda: self.spawn(["control", "device", path, host, "--tunnel-choice", rest.split(":")[0]], "Changing %s…" % host),
             "device-remove": lambda: self.area_do("devices", lambda a: a.ask_remove(host)),
-            # its VPN group: a page of its own in Devices; its Move (there, and on a desktop's Settings)
+            # its VPN groups: a page of its own in Devices; its Save (there, and on a desktop's Settings)
             "device-group": lambda: self.area_do("devices", lambda a: a.group_page(host)),
             "vpn-group": lambda typed: self.vpn_group(host, typed),
             # its local AI's Model row: the model chosen, loaded now and kept as ai.model (backlog 41, 18 Dec 2026)

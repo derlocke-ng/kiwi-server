@@ -3822,7 +3822,7 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, agent=None, page=
         # its first connection goes to the master its Internet goes through: its group's exit (vpn-server.groups.NAME
         # .exit), else the network's first master; the agent moves the Internet to the other when that one is gone
         from . import access as accessmod
-        order = fleet.exit_order(accessmod.device_address(util.read_text(conf), fleet.mesh_of(every[0])))
+        order = fleet.exit_order(accessmod.device_address(util.read_text(conf), fleet.mesh_of(every[0])), name)
         if not os.path.isfile(at(order[0])):
             order = every           # no place on its exit yet: as before
     first = at(order[0]) if order else conf

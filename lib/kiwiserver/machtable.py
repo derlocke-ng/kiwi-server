@@ -619,11 +619,14 @@ def device_names(folder):
     """The devices of a network by their WireGuard configs in secrets/devices (NAME@MASTER.conf is a device's config
     from a second master, not a device of its own)."""
     import os
+    from . import access
     try:
         files = os.listdir(folder)
-    except OSError:
+    except FileNotFoundError:
         return []
-    return sorted(f[:-5] for f in files if f.endswith(".conf") and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", f[:-5]))
+    except OSError as e:
+        raise access.DeviceError("The list of VPN devices could not be read.") from e
+    return sorted(f[:-5] for f in files if f.endswith(".conf") and access.DEVICE.fullmatch(f[:-5]))      # (a sync's conflict copy is no device)
 
 
 def device_rows(folder, names, info):
@@ -636,7 +639,11 @@ def device_rows(folder, names, info):
     import json
     import os
     from . import util, wgconf
+    from . import access
     groups = (info or {}).get("groups") or {}
+    member_of, closed = (info or {}).get("member_of") or {}, (info or {}).get("no_group") or ""
+    admin, never = set((info or {}).get("admin_groups") or []), set((info or {}).get("admin_blocked") or [])
+    waits, ways = (info or {}).get("groups_wait") or {}, (info or {}).get("group_exits") or {}
     two = masters_in_use(info)
     # the master a device connects to (its Endpoint) and that master's site
     masters = {str(h.get("wg_host")): (h["name"], h.get("site") or "home") for h in (info or {}).get("hosts") or [] if h.get("wg_host")}
@@ -653,15 +660,19 @@ def device_rows(folder, names, info):
         own = {}
     out = []
     for n in names:
+        access.check_device(n, temporary=True)
         try:
             text = util.read_text(os.path.join(folder, n + ".conf"))
-        except OSError:
+        except (OSError, UnicodeError):
             text = ""
-        m = re.search(r"^\s*Address\s*=\s*([0-9A-Fa-f.:]+)", text, re.M)
+        try:
+            addr = access.checked_address(n, access.device_address(text, (info or {}).get("mesh")))
+        except access.DeviceError:          # one broken config: its own row says so, the other devices stay in the list
+            addr = ""
         allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", text, re.M)
         end = re.search(r"^\s*Endpoint\s*=\s*(\S+)", text, re.M)
         at = masters.get(end.group(1).rsplit(":", 1)[0].strip("[]") if end else "", ("", ""))
-        addr, group = (m.group(1) if m else ""), ""
+        group = ""
         # with two masters its config has an address on each, its exit's first: the group is by the one in the groups' range
         every = re.search(r"^\s*Address\s*=\s*(.*)$", text, re.M)
         for a in [addr] + [x.strip().split("/")[0] for x in (every.group(1).split(",") if every else [])]:
@@ -672,7 +683,14 @@ def device_rows(folder, names, info):
                 continue
             if group:
                 break
-        row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
+        # its groups: the ones named for it, else the one of its address's range; in none it reaches nothing, or, from before, everything
+        mine, reaches = ([group], "") if group and n not in member_of else \
+            access.its_groups({}, member_of, n, addr, closed) if addr else (list(member_of.get(n) or []), "unknown")
+        wait = waits.get(n)
+        row = {"name": n, "address": addr, "group": ", ".join(mine), "groups": mine, "reaches": reaches,
+               "admin": reaches == "everything" or bool(admin & set(mine) and not never & set(mine)),
+               "exit_from": next((g for g in mine if ways.get(g)), "") if len({ways[g] for g in mine if ways.get(g)}) > 1 else "",
+               "waits": wait, "master": at[0], "site": at[1],
                "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
                "tunnel_choice": own.get(n),
                "own_key": wgconf.own_key(text)}         # its key made on the phone: nothing here to scan
@@ -684,9 +702,14 @@ def device_rows(folder, names, info):
                 except OSError:
                     pass
             row.update(places=device_places(configs, two),
-                       internet=internet_of(configs, two, groups, (info or {}).get("exits")))
+                       internet=internet_of(configs, two, groups, (info or {}).get("exits"), mine))
         out.append(row)
     return out
+
+
+def device_groups(d):
+    """The VPN groups in a device's row, the first one first."""
+    return list(d["groups"] if d.get("groups") is not None else [d["group"]] if d.get("group") else [])
 
 
 def device_table(rows, q=""):
@@ -708,19 +731,19 @@ def device_table(rows, q=""):
             words.append(word.lower())
 
     def ok(d):
-        if wanted and (d.get("group") or "").lower() not in wanted:
+        if wanted and not {g.lower() for g in device_groups(d)} & set(wanted):
             return False
         if sites and slug(d.get("site") or "") not in sites:
             return False
         mine = [d.get("address") or ""] + [x.get("address") or "" for x in d.get("places") or []]     # (a place it has not yet is empty)
         return all(w in d["name"].lower() or any(a.startswith(w) for a in mine if a) for w in words)
     shown = sorted((d for d in rows if ok(d)), key=lambda d: ((d.get("group") or "~"), d["name"]))
-    names = sorted({d.get("group") or "" for d in rows})
+    names = sorted({g for d in rows for g in device_groups(d)})
     by = {}
     for d in shown:
         by.setdefault(d.get("site") or "", []).append(d)
     return {"all": len(rows), "shown": len(shown), "q": " ".join(str(q or "").split()), "filtered": len(shown) != len(rows),
-            "devices": shown, "groups": [{"group": g, "n": sum(1 for d in rows if (d.get("group") or "") == g)} for g in names if g],
+            "devices": shown, "groups": [{"group": g, "n": sum(1 for d in rows if g in device_groups(d))} for g in names if g],
             "sites": [{"site": s, "slug": slug(s), "devices": by[s]} for s in sorted(by, key=lambda s: (s == "", s.lower()))],
             "site_names": sorted({d.get("site") for d in rows if d.get("site")}, key=str.lower)}
 
@@ -869,11 +892,11 @@ def internet_master(text, masters, owner=""):
     return peer_masters(text, masters)[0] or (owner if len(peers) == 1 else "")
 
 
-def internet_of(configs, masters, groups=None, exits=None):
+def internet_of(configs, masters, groups=None, exits=None, mine=None):
     """The master that carries a device's Internet, from its configs ({master: config text}, the network's first
     master's under its name). A phone's one config has a peer per master: its first peer says it (internet_master).
     A computer has a config per master, and its agent makes its first connection to its group's exit
-    (`exits`: {group: master}, `groups`: {group: subnet}), else to the network's first master."""
+    (`exits`: {group: master}, `groups`: {group: subnet}; `mine`: its groups where they are named), else to the network's first master."""
     first = (configs or {}).get(masters[0]["name"], "") if masters else ""
     if not first:
         return ""
@@ -881,7 +904,7 @@ def internet_of(configs, masters, groups=None, exits=None):
         return internet_master(first, masters)
     addr = (_addresses(first) or [""])[0]
     group = next((g for g, net in (groups or {}).items() if _in(addr, net)), "")
-    way = (exits or {}).get(group) or masters[0]["name"]
+    way = next((exits[g] for g in ([group] if mine is None else mine) if (exits or {}).get(g)), masters[0]["name"])
     if not configs.get(way):
         way = masters[0]["name"]
     return internet_master(configs[way], masters, way)

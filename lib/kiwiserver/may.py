@@ -236,7 +236,7 @@ ROUTES.update(_routes(
     "DELETE:/api/machines/{name}/netboot POST:/hosts/{name}/media/{what} POST:/api/machines/{name}/media",
     "POST:/api/desktops/{name}/media POST:/unlock/pause POST:/unlock/at-boot POST:/unlock/set",
     # devices and desktops (a new one's VPN configuration or enrolment code is shown once to who made it)
-    "GET:/add POST:/add/{what} GET:/api/add POST:/api/add POST:/devices/{what} GET:/devices/{name}/group",
+    "GET:/add POST:/add/{what} GET:/api/add POST:/api/add POST:/devices/{what} GET:/devices/{name}/group POST:/devices/{name}/group",
     "POST:/api/devices PUT:/api/devices/{name} DELETE:/api/devices/{name} DELETE:/api/desktops/{name}",
     "PUT:/api/desktops/{name}/install PUT:/api/desktops/{name}/settings POST:/api/client/invite",
     # access rules, hidden services, linked networks

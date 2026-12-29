@@ -648,7 +648,7 @@ recorded() { # PATH: as restic names it among a snapshot's paths in its JSON: cl
     printf '%s' "${s//>/\\u003e}"
 }
 
-put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT [look]      2: it did not begin, what is here is as it was
+put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT [look]      2: it did not begin, what is here is as it was (look: 3 when the server did not say)
     local module=$1 kind=$2 m list held mounts=() left=()
     IFS=$'\t' read -ra list <<<"$3"
     [[ -n ${list[*]:-} ]] || return 0
@@ -657,9 +657,10 @@ put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT [look]      2: it did not begi
     # module has it since that snapshot: a folder shared later, the sign-up page's) is left as it
     # is. Mounted with the others, restore --delete would empty it: it lies in a folder of the
     # snapshot's tree, and the snapshot does not know it.
-    held=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "$5")
+    held=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "$5") || held=''
     if [[ $held != *'"paths"'* ]]; then
         echo "backup: $module ($kind): what snapshot $5 holds could not be read" >&2
+        [[ ${6:-} != look ]] || return 3
         return 2
     fi
     for m in "${list[@]}"; do
@@ -1582,7 +1583,8 @@ test_size() { # SNAPSHOT on $TARGET: "ENTRIES BYTES" a restore of it gives, as r
 
 test_time() { # SNAPSHOT on $TARGET: when it was made, in seconds
     local t
-    t=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "$1" | grep -o '"time": *"[^"]*"' | head -n 1 | sed 's/^"time": *"//; s/"$//')
+    t=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "$1") || return 1
+    t=$(grep -o '"time": *"[^"]*"' <<<"$t" | head -n 1 | sed 's/^"time": *"//; s/"$//')
     [[ -n $t ]] && date -d "$t" +%s 2>/dev/null
 }
 
@@ -1613,8 +1615,8 @@ unpaired() { # MODULE EPOCH
 
 restore_test() { # [MODULE]: one module's newest copy restored into a scratch folder, checked, deleted
     local list=() m t kind snap found folders ids='' server='' at=0 when size free reserve left need dumped='' why=''
-    local how=restored dump=- files=0 bytes=0 kept=0 n b got rc f      # kept: the bytes the copy holds
-    local -A SNAP=() WANT=()
+    local how=restored dump=- files=0 bytes=0 kept=0 n b got rc f astray      # kept: the bytes the copy holds
+    local -A SNAP=() WANT=() APP=()
     if [[ -n ${1:-} ]]; then
         [[ $1 =~ ^[a-z0-9][a-z0-9_-]*$ && -v "BULK[$1]" ]] || { echo "backup: no module $1 here (${MODULES[*]})" >&2; return 1; }
         [[ -z ${ASIDE[$1]} ]] || { echo "backup: $1 has only its own export in the backup: no restore test takes it" >&2; return 1; }
@@ -1678,6 +1680,20 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
             return 2
         fi
         if (( at == 0 || t < at )); then at=$t; fi
+        # the folders by their paths, as a restore looks before it begins: a copy from before a folder setting changed reads
+        # back whole, and a restore of it puts nothing back. What this script itself keeps there is none of the app's data
+        [[ $kind == frozen ]] && folders=${FROZEN[$m]} || folders=${BULK[$m]}
+        IFS=$'\t' read -ra list <<<"$folders"
+        folders=''
+        for f in "${list[@]}"; do [[ $f == "$DIR"/dumps/* || $f == "$DIR"/holds/* ]] || folders+=$f$'\t'; done
+        APP[$kind]=$folders
+        put_back "$m" "$kind" "$folders" "$TARGET" "$snap" look; rc=$?
+        if (( rc != 0 )); then
+            why="its newest copy holds none of the folders it has now: a restore would put nothing back"
+            (( rc != 3 )) || why="what the copy holds could not be read"
+            test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "$why" || return 1
+            return 2
+        fi
     done
     # a folder of its own, root's alone (what an earlier test left went before, test_run)
     if ! TEST_WORK=$(mktemp -d "$TEST_PLACE/kiwi-restore-test.XXXXXX"); then
@@ -1708,6 +1724,11 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
             rc=$?
             # regular files, each one once however many names it has
             got=$(find "$TEST_WORK/$kind" -type f -printf '%D:%i %s\n' | sort -u | awk '{n++; s += $2} END {print n + 0, s + 0}')
+            # files, and none where the app has its folders now
+            t="$TEST_WORK/$kind/source$DIR"
+            astray=$(find "$TEST_WORK/$kind" -type f ! -path "$t/dumps/*" ! -path "$t/holds/*" -printf x -quit)
+            IFS=$'\t' read -ra list <<<"${APP[$kind]}"
+            for f in "${list[@]}"; do [[ -z $(find "$TEST_WORK/$kind${f##*:}" -type f -printf x -quit 2>/dev/null) ]] || astray=''; done
         elif [[ $kind == frozen && -n $dumped ]]; then
             test_clean
             test_note "$m" untested "$at" "$ids" "$server" 0 0 - - "no room in $TEST_PLACE to restore its database part" \
@@ -1716,15 +1737,25 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         else
             how="read"
             got=$( { LIMIT=$TEST_LIMIT restic -- dump --archive tar "$snap" /; echo $? > "$TEST_WORK/rc"; } \
-                   | tar --numeric-owner -tvf - 2>/dev/null | awk '$1 ~ /^-/ {n++; s += $3} END {print n + 0, s + 0}')
+                   | tar --numeric-owner --quoting-style=literal -tvf - 2>/dev/null | APP=${APP[$kind]} OWN=/source$DIR awk '
+                        BEGIN {k = split(ENVIRON["APP"], app, "\t"); for (i = 1; i <= k; i++) sub(/.*:/, "", app[i])}
+                        $1 ~ /^-/ {
+                            n++; s += $3; f = $0; sub(/^([^ ]+ +)([^ ]+ +)([^ ]+ +)([^ ]+ +)([^ ]+ +)[.\/]*/, "/", f)
+                            if (index(f, ENVIRON["OWN"] "/dumps/") == 1 || index(f, ENVIRON["OWN"] "/holds/") == 1) next
+                            for (i = 1; i <= k; i++) if (app[i] != "" && (f == app[i] || index(f, app[i] "/") == 1)) {here = 1; next}
+                            astray = "x"
+                        }
+                        END {print n + 0, s + 0, here ? "" : astray}')
+            read -r _ _ astray <<<"$got"
             rc=$(cat "$TEST_WORK/rc" 2>/dev/null || echo 1)
         fi
         if (( rc == 124 || rc == 137 )); then why="it did not finish within $TEST_LIMIT"; break; fi
         if (( rc != 0 )); then why="the copy could not be read back"; break; fi
-        read -r n got <<<"$got"
+        read -r n got _ <<<"$got"
         files=$(( files + n ))
         bytes=$(( bytes + got ))
         if (( got < b )); then why="fewer bytes came back than the copy holds ($got of $b)"; break; fi
+        if [[ $astray ]]; then why="its newest copy holds files, but none in the folders the app has now: a restore would put none of them back"; break; fi
     done
     if [[ -z $why && -n $dumped ]]; then
         dump=whole

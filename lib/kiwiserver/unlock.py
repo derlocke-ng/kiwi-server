@@ -1463,6 +1463,7 @@ CONTROLLER_KEYS_IN = "secrets/unlock_controllers.installed.json"    # {machine: 
 # {key print: {name, device, still}}: the controllers' keys that went, whose they were, while a boot system still has one of them.
 # `still`: the machines that were away then, as the audit log named them
 CONTROLLER_KEYS_GONE = "secrets/unlock_controllers.gone.json"
+RECORDS = "secrets/unlock_records.d"        # one writer at a time of these, of BOOT_DROPBEAR and of the boot systems' known_hosts (_recording)
 BOOT_DROPBEAR = "secrets/boot_dropbear.json"                          # {machine: dropbear's version in its boot system}
 # Kiwi's SSH takes hybrid post-quantum key exchange only (the owner, 13 Dec 2026: "post quantum+asymmetric algos
 # combined"): sntrup761x25519-sha512 since dropbear 2022.83 (Debian 12), mlkem768x25519-sha256 since 2025.88
@@ -1482,6 +1483,12 @@ def _json_at(fleet, rel):
         return got if isinstance(got, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _recording(fleet):
+    """One writer at a time of what is on record of the boot systems: each file has every machine in it, and jobs of several machines run
+    side by side. Only these files are read and written inside, never a machine asked. The lock is the kernel's: it ends with its process."""
+    return util.dir_lock(fleet.resolve_path(RECORDS), timeout=30, busy="another job writes down what the boot systems have: try again")
 
 
 def controller_keys(fleet):
@@ -1510,25 +1517,33 @@ def boot_keys_left(fleet, names):
 def boot_keys_out(fleet):
     """The keys that went, looked through again: [(whose, machine)] of those that are out of a boot system that was named with them
     (`still`). A key that no machine of the network has any more is forgotten."""
-    has, gone, out = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), []
-    keep = {}
-    for p, e in gone.items():
-        there = [m for m in fleet.hosts if p in (has.get(m) or [])]
-        out += [(e.get("name") or "", m) for m in e.get("still") or [] if m in fleet.hosts and m not in there]
-        if there:
-            keep[p] = dict(e, still=[m for m in e.get("still") or [] if m in there])
-    if keep != gone:
-        _keep_json(fleet, CONTROLLER_KEYS_GONE, keep)
-    return sorted(out)
+    with _recording(fleet):
+        has, gone, out = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), []
+        keep = {}
+        for p, e in gone.items():
+            there = [m for m in fleet.hosts if p in (has.get(m) or [])]
+            out += [(e.get("name") or "", m) for m in e.get("still") or [] if m in fleet.hosts and m not in there]
+            if there:
+                keep[p] = dict(e, still=[m for m in e.get("still") or [] if m in there])
+        if keep != gone:
+            _keep_json(fleet, CONTROLLER_KEYS_GONE, keep)
+    return sorted(set(out))
 
 
-def boot_keys_named(fleet, who, machines):
-    """The audit log names these machines with the key of `who` that went: it says so again when it is out (boot_keys_out)."""
-    gone = _json_at(fleet, CONTROLLER_KEYS_GONE)
-    for e in gone.values():
-        if who in (e.get("name"), e.get("device")):
-            e["still"] = sorted(set(e.get("still") or []) | set(machines))
-    _keep_json(fleet, CONTROLLER_KEYS_GONE, gone)
+def boot_keys_named(fleet, machines, who=None):
+    """Which of `machines` still have a key that went (`who`: that controller's or device's), noted: the audit log names them, and says it
+    when the key is out (boot_keys_out). [(whose, machine)] of those not noted before. A controller that only has another key now is none."""
+    with _recording(fleet):
+        has, gone, now, new = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), controller_keys(fleet), []
+        for p, e in gone.items():
+            noted = e.get("still") or []
+            there = [m for m in machines if p in (has.get(m) or []) and m not in noted]
+            if there and e.get("name") not in now and (who is None or who in (e.get("name"), e.get("device"))):
+                e["still"] = sorted(noted + there)
+                new += [(e.get("name") or "", m) for m in there]
+        if new:
+            _keep_json(fleet, CONTROLLER_KEYS_GONE, gone)
+    return sorted(set(new))
 
 
 def still_in(machines):
@@ -1544,25 +1559,28 @@ def set_controller_key(fleet, name, public, device=""):
     """A controller's SSH key for the boot systems (None: it goes). True when something changed. Only an Ed25519
     public key, as OpenSSH writes it: the line goes into authorized_keys files. `device`: the controller's own device, for what is
     said of a key that went (CONTROLLER_KEYS_GONE)."""
-    keys = controller_keys(fleet)
     if public is not None:
         one = str(public).strip()
         public = " ".join(one.split()[:2])              # (its comment is not kept)
         if "\n" in one or "\r" in one or not _SSH_PUBLIC.match(public):
             raise KiwiError("not an Ed25519 SSH public key (ssh-ed25519 AAAA…)")
-    if keys.get(name) == public or (public is None and name not in keys):
-        return False
-    was = keys.get(name)
-    if was and any(key_print(was) in (x or []) for x in _json_at(fleet, CONTROLLER_KEYS_IN).values()):
-        # (before the keys: a cut between the two names a key that is still one of the network's, which nobody asks about)
-        gone = _json_at(fleet, CONTROLLER_KEYS_GONE)
-        gone[key_print(was)] = {"name": name, "device": device or "", "still": []}
-        _keep_json(fleet, CONTROLLER_KEYS_GONE, gone)
-    if public is None:
-        del keys[name]
-    else:
-        keys[name] = public
-    util.write_text(fleet.resolve_path(CONTROLLER_KEYS), json.dumps(keys, indent=1, sort_keys=True) + "\n", 0o600)
+    with _recording(fleet):
+        keys = controller_keys(fleet)
+        if keys.get(name) == public or (public is None and name not in keys):
+            return False
+        was, gone = keys.get(name), _json_at(fleet, CONTROLLER_KEYS_GONE)
+        before = dict(gone)
+        if was and any(key_print(was) in (x or []) for x in _json_at(fleet, CONTROLLER_KEYS_IN).values()):
+            gone[key_print(was)] = {"name": name, "device": device or "", "still": []}
+        if public is not None:
+            gone.pop(key_print(public), None)           # (it is back)
+        if gone != before:      # (before the keys: a cut between the two names a key that is still one of the network's, which nobody asks about)
+            _keep_json(fleet, CONTROLLER_KEYS_GONE, gone)
+        if public is None:
+            del keys[name]
+        else:
+            keys[name] = public
+        _keep_json(fleet, CONTROLLER_KEYS, keys)
     return True
 
 
@@ -1679,8 +1697,9 @@ def _initramfs_ssh(host, tgt, servers=None, images=None):
     else:
         part, say = bootrelay.coreos_part(host, relay)
         script = PREPARE_DRACUT_SSHD.replace("# KIWI_RELAY_PART", part).replace("# KIWI_RELAY_SAY", say)
-    now = sorted(key_print(k) for k in controller_keys(host.fleet).values())        # (as written: one that goes meanwhile is in it)
-    keys = ("\n".join(authorized_lines(host, servers)) + "\n").encode()
+    mine = controller_keys(host.fleet)              # (read once: one that goes meanwhile is in its boot system, and on record so)
+    now = sorted(key_print(k) for k in mine.values())
+    keys = ("\n".join(authorized_lines(host, servers, mine)) + "\n").encode()
     if not debian_like(host):       # CoreOS: the script leaves early when it set the machine up with exactly this before
         script = "MARK=%s\n" % hashlib.sha256(script.encode() + b"\0" + keys).hexdigest()[:32] + script
     raw = _boot_run(host, tgt, script, keys) if debian_like(host) else remote.run(tgt, script, keys)
@@ -1690,25 +1709,24 @@ def _initramfs_ssh(host, tgt, servers=None, images=None):
     if not key:
         raise KiwiError("%s: the initramfs has no SSH host key" % host.name)
     said = next((ln.split(None, 1)[1].strip() for ln in out if ln.startswith("dropbear ") and len(ln.split()) > 1), "")
-    if said:                    # which key exchanges its boot system offers (the unlock kit's `pq`)
-        got = _json_at(host.fleet, BOOT_DROPBEAR)
-        if got.get(host.name) != said:
-            got[host.name] = said
-            util.write_text(host.fleet.resolve_path(BOOT_DROPBEAR), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
-    path = _known_hosts(host)
-    lines = util.read_bytes(path).decode().splitlines() if os.path.isfile(path) else []
-    for address in remote.addresses(host):
-        name = "[%s]:%d" % (address, ssh_port(host))
-        lines = [ln for ln in lines if not ln.startswith(name + " ")] + ["%s %s" % (name, key)]
-    lines = bootrelay.named(host, lines, key)       # and under its boot name (docs/design/one-address.md)
-    util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
-    # which controllers' keys its boot system has now: the kit says `ready` by it (a kernel's that was not made has the ones of
-    # before, and may still let a controller in that is gone)
-    if takes_password(host) and not left:
-        got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
-        if got.get(host.name) != now:
-            got[host.name] = now
-            util.write_text(host.fleet.resolve_path(CONTROLLER_KEYS_IN), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
+    with _recording(host.fleet):
+        if said:                # which key exchanges its boot system offers (the unlock kit's `pq`)
+            got = _json_at(host.fleet, BOOT_DROPBEAR)
+            if got.get(host.name) != said:
+                _keep_json(host.fleet, BOOT_DROPBEAR, dict(got, **{host.name: said}))
+        path = _known_hosts(host)
+        lines = util.read_bytes(path).decode().splitlines() if os.path.isfile(path) else []
+        for address in remote.addresses(host):
+            name = "[%s]:%d" % (address, ssh_port(host))
+            lines = [ln for ln in lines if not ln.startswith(name + " ")] + ["%s %s" % (name, key)]
+        lines = bootrelay.named(host, lines, key)   # and under its boot name (docs/design/one-address.md)
+        util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
+        # which controllers' keys its boot system has now: the kit says `ready` by it (a kernel's that was not made has the ones of
+        # before, and may still let a controller in that is gone)
+        if takes_password(host) and not left:
+            got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
+            if got.get(host.name) != now:
+                _keep_json(host.fleet, CONTROLLER_KEYS_IN, dict(got, **{host.name: now}))
     # its tunnel key on record, and on the masters it dials (backlog 209)
     bootrelay.took(host, out, relay)
     return left
@@ -2008,10 +2026,11 @@ def boot_ssh_off(host, tgt, images=None):
     bootrelay.no_boot_ssh(host)
     if debian_like(host) and images_left(host)[0]:
         return False          # a failed purge or an old boot image can still let those controllers in
-    got = _json_at(host.fleet, CONTROLLER_KEYS_IN)          # (no controller's key is in its boot system any more)
-    if host.name in got:
-        del got[host.name]
-        util.write_text(host.fleet.resolve_path(CONTROLLER_KEYS_IN), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
+    with _recording(host.fleet):
+        got = _json_at(host.fleet, CONTROLLER_KEYS_IN)      # (no controller's key is in its boot system any more)
+        if host.name in got:
+            del got[host.name]
+            _keep_json(host.fleet, CONTROLLER_KEYS_IN, got)
     if went:
         util.say("%s: Boot SSH is out of its boot system%s" % (host.name, "" if debian_like(host) else " from its next boot on" + (
             "; its previous deployment, kept for a rollback, has it until the next OS update" if b"kept for a rollback" in out else "")))
@@ -2932,12 +2951,12 @@ def record_boot_key(host, entries):
     entries = [" ".join(e.split()) for e in entries if len(e.split()) >= 3]       # (an Apply that changed the disk's password never ends at an empty line)
     if not entries:
         return
-    path = _known_hosts(host)
-    lines = util.read_text(path).splitlines() if os.path.isfile(path) else []
-    names = {e.split(" ", 1)[0] for e in entries}
-    lines = [ln for ln in lines if ln.split(" ", 1)[0] not in names] + entries
-    lines = bootrelay.named(host, lines, entries[0].split(" ", 1)[1])
-    util.write_text(path, "\n".join(lines) + "\n", 0o600)
+    path, names = _known_hosts(host), {e.split(" ", 1)[0] for e in entries}
+    with _recording(host.fleet):
+        lines = util.read_text(path).splitlines() if os.path.isfile(path) else []
+        lines = [ln for ln in lines if ln.split(" ", 1)[0] not in names] + entries
+        lines = bootrelay.named(host, lines, entries[0].split(" ", 1)[1])
+        util.write_text(path, "\n".join(lines) + "\n", 0o600)
 
 
 def _key_not_on_record(r):
@@ -3644,12 +3663,13 @@ def opener_line(host, opener, via_port):
     return "%s %s" % (",".join(options), public)
 
 
-def authorized_lines(host, servers=None):
-    """Every line of the boot system's authorized_keys: the fleet's unlock key, and one per opener."""
+def authorized_lines(host, servers=None, controllers=None):
+    """Every line of the boot system's authorized_keys: the fleet's unlock key, one per opener, and one per controller (`controllers`: their
+    keys as the caller read them, controller_keys)."""
     lines = [authorized_line(host)]
     for opener, _ring, via, _port in (openers(host, servers) if servers else []):
         lines.append(opener_line(host, opener, via))
     # each controller phone's own key: the command `unlock` only (the unlock kit)
     lines += [controller_line(k, coreos=not debian_like(host), allowed=host.cfg["unlock"].get("ssh_from") or [])
-              for _n, k in sorted(controller_keys(host.fleet).items())]
+              for _n, k in sorted((controller_keys(host.fleet) if controllers is None else controllers).items())]
     return lines

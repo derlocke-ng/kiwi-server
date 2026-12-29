@@ -12,9 +12,22 @@ DOCKER_SUBNET="172.128.0.0/24"
 VPN_SUBNET="10.8.0.0/16"
 OWN_MESH_IP="10.8.0.6"
 PROXY_IP="172.128.0.5"
+VPN_RANGES=""
+shut=''
 state=${KIWI_GW_STATE:-/var/lib/kiwi-gateway}
+# CHAIN: whether FORWARD leads into it. 4: somebody keeps the lock, nobody knows
+jumps() {
+    local status=0
+    iptables -w 5 -t mangle -C FORWARD -j "$1" 2>/dev/null || status=$?
+    [[ $status != 4 ]] || echo "iptables: another app is holding the xtables lock" >&2
+    return $status
+}
+# ENDPOINTS [shut]. With LAN groups the VPN is closed for the LAN, whatever the machine's own firewall lets through, except for what
+# went through the groups' chain (gw.sh): that has the mark 0x2000. At boot, and when something takes the chain out (a reload of
+# firewalld with its iptables backend), nothing has it. shut: closed for all of it.
 guard() {
-    local ip port
+    local ip port net there=0 marked='meta mark & 0x2000 == 0 ' unmarked='-m mark --mark 0/0x2000 '
+    [[ ${2:-} != shut ]] || marked='' unmarked=''
     # Both loaders read a rules file. Never let a name end a quoted argument.
     [[ $PUB_IFACE != *[\"$'\n'$'\r']* && $PUB_IFACE != *\\* ]] || return 1
     if nft list tables >/dev/null 2>&1; then     # (there, and the kernel takes it)
@@ -25,23 +38,38 @@ guard() {
             echo 'table inet kiwi_gateway { chain lan { type filter hook forward priority -10; policy accept;'
             echo "iifname != \"$PUB_IFACE\" return"
             echo "ip daddr $DOCKER_SUBNET ct state new ct status & dnat == 0 drop"
+            for net in $VPN_RANGES; do echo "ip daddr $net ${marked}drop"; done
+            [[ -z $VPN_RANGES || -z $PROXY_IP || -z $OWN_MESH_IP ]] || echo "ip daddr $PROXY_IP ct original ip daddr $OWN_MESH_IP ${marked}drop"
+            [[ -z $VPN_RANGES ]] || echo 'meta mark set meta mark & 0xffffdfff'
             echo "oifname != \"$PUB_IFACE\" return"
             while read -r ip port; do
                 [[ -z $ip ]] || echo "ip daddr $ip udp dport $port return"
             done <<< "${1:-}"
             echo 'drop'
             echo '}; }'
-        } | nft -f -
+        } | nft -f - || return 1
+        # The one of iptables, from when nftables was not there yet, would hold what it held then
+        if jumps KIWI_GW_GUARD 2>/dev/null; then
+            iptables -w 5 -t mangle -D FORWARD -j KIWI_GW_GUARD && iptables -w 5 -t mangle -F KIWI_GW_GUARD &&
+                iptables -w 5 -t mangle -X KIWI_GW_GUARD || return 1
+        fi
     else
         # mangle runs before filter, even when Docker inserts an ACCEPT at the head of FORWARD.
+        jumps KIWI_GW_GUARD || there=$?
+        [[ $there != 4 ]] || return 1
         {
             echo '*mangle'
             echo ':KIWI_GW_GUARD - [0:0]'
-            if iptables -t mangle -C FORWARD -j KIWI_GW_GUARD 2>/dev/null; then
-                echo '-D FORWARD -j KIWI_GW_GUARD'
-            fi
+            [[ $there != 0 ]] || echo '-D FORWARD -j KIWI_GW_GUARD'
             echo '-I FORWARD 1 -j KIWI_GW_GUARD'
+            if [[ -n $VPN_RANGES ]] && jumps KIWI_GW_IN; then       # (the groups' chain stays the first)
+                echo '-D FORWARD -j KIWI_GW_IN'
+                echo '-I FORWARD 1 -j KIWI_GW_IN'
+            fi
             echo "-A KIWI_GW_GUARD -i \"$PUB_IFACE\" -d $DOCKER_SUBNET -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP"
+            for net in $VPN_RANGES; do echo "-A KIWI_GW_GUARD -i \"$PUB_IFACE\" -d $net ${unmarked}-j DROP"; done
+            [[ -z $VPN_RANGES || -z $PROXY_IP || -z $OWN_MESH_IP ]] ||
+                echo "-A KIWI_GW_GUARD -i \"$PUB_IFACE\" -d $PROXY_IP -m conntrack --ctorigdst $OWN_MESH_IP ${unmarked}-j DROP"
             while read -r ip port; do
                 [[ -z $ip ]] || echo "-A KIWI_GW_GUARD -d $ip/32 -p udp --dport $port -j RETURN"
             done <<< "${1:-}"
@@ -89,7 +117,7 @@ endpoints_del() {
 endpoints_add() {
     local ip port there want
     want=$(endpoints)
-    guard "$want" || return 1
+    guard "$want" "$shut" || return 1
     there=$(endpoints_there)
     if [[ $there != "$want" ]]; then endpoints_del; fi
     # A return from our guard still goes through the host's FORWARD chain (Docker's policy can be DROP).
@@ -105,12 +133,6 @@ endpoints_add() {
 rules_del() {
     if [[ ${1:-} != keep ]]; then endpoints_del; fi
     iptables -D FORWARD -i "$PUB_IFACE" ! -o "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT 2>/dev/null || true
-    # the groups' chain from every place that leads into it: to the second master's range too, which only a gateway with `mesh` knows
-    local r
-    while read -r r; do
-        # shellcheck disable=SC2086   # a rule as iptables -S prints it, word by word
-        iptables -D $r 2>/dev/null || true
-    done < <(iptables -S FORWARD 2>/dev/null | sed -n 's/^-A \(.* -j KIWI_GW_LAN\)$/\1/p')
     # the machine's own WireGuard (`mesh`), also where it goes through the VPN client now: switched back, it kept these until its next
     # restart (found on paper, 13 Dec 2026)
     iptables -D FORWARD -i "$PUB_IFACE" -o kiwi-mesh-+ -j ACCEPT 2>/dev/null || true
@@ -119,8 +141,6 @@ rules_del() {
     iptables -D FORWARD -i kiwi-mesh-+ -o kiwi-mesh-site -j ACCEPT 2>/dev/null || true
     iptables -t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE 2>/dev/null || true
     iptables -t mangle -D FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
-    iptables -F KIWI_GW_LAN 2>/dev/null || true
-    iptables -X KIWI_GW_LAN 2>/dev/null || true
     if [[ -n $BRIDGE ]]; then
         iptables -D FORWARD -i "$PUB_IFACE" -o "$BRIDGE" -m conntrack ! --ctorigdst "$DOCKER_SUBNET" -j ACCEPT 2>/dev/null || true
         iptables -D FORWARD -i "$BRIDGE" -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
@@ -217,7 +237,7 @@ remove() {
             systemctl disable "${unit##*/}" || return 1
             rm -f "$unit"
         fi
-        rm -f "$state/remove.sh" "$state/remove.sh.new" "$state/first"
+        rm -f "$state/remove.sh" "$state/remove.sh.new" "$state/first" "$state/firewall.state" "$state/firewall.state.new"
         rmdir "$state" 2>/dev/null || true
     elif [[ $action = retry ]]; then
         return 1
@@ -241,6 +261,13 @@ previous() (
     else                    # (nothing of an earlier gateway here: rules like these are somebody else's)
         return 0
     fi
+    local r                 # (the groups' chain was in FORWARD, behind a jump for each range)
+    while read -r r; do
+        # shellcheck disable=SC2086   # a rule as iptables -S prints it, word by word
+        iptables -D $r 2>/dev/null || true
+    done < <(iptables -S FORWARD 2>/dev/null | sed -n 's/^-A \(.* -j KIWI_GW_LAN\)$/\1/p')
+    iptables -F KIWI_GW_LAN 2>/dev/null || true
+    iptables -X KIWI_GW_LAN 2>/dev/null || true
     iptables -D FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT 2>/dev/null || true
     if [[ -n $BRIDGE ]]; then
         iptables -D FORWARD -i "$PUB_IFACE" -o "$BRIDGE" -j ACCEPT 2>/dev/null || true
@@ -259,18 +286,18 @@ stays() (
         systemctl disable kiwi-gateway-remove.service || return 1
         rm -f "$state/kiwi-gateway-remove.service"
     fi
-    [[ -s $state/remove.sh ]] || { touch "$state/first" && record; }
+    [[ -s $state/remove.sh ]] || { touch "$state/first" && record true; }
 )
 
 # Read back the old arguments, including a bridge that may have disappeared by now. Keep the routes on a restart.
 remember() (
     umask 077
     exec 8<"$state" && flock 8 || return 1
-    if [[ -f $state/first ]]; then previous
-    else /bin/bash "$state/remove.sh" replace "$PUB_IFACE" "$DOCKER_SUBNET" "$VPN_SUBNET" || return 1; fi
-    record && rm -f "$state/first"
+    if [[ -f $state/first ]]; then record previous && rm -f "$state/first"
+    else record /bin/bash "$state/remove.sh" replace "$PUB_IFACE" "$DOCKER_SUBNET" "$VPN_SUBNET"; fi
 )
 
+# COMMAND...: takes out what was there. Only when the new record is written: a full disk leaves the LAN what it has
 record() {
     {
         declare -p state PUB_IFACE BRIDGE DOCKER_SUBNET VPN_SUBNET OWN_MESH_IP PROXY_IP ENDPOINT_PREF LAN_PREF REPLY_PREF REPLY
@@ -283,7 +310,8 @@ else
     remove "$1"
 fi
 END
-    } > "$state/remove.sh.new" && sync "$state/remove.sh.new" && mv -f "$state/remove.sh.new" "$state/remove.sh" && sync "$state"
+    } > "$state/remove.sh.new" && sync "$state/remove.sh.new" || { rm -f "$state/remove.sh.new"; return 1; }
+    "$@" && mv -f "$state/remove.sh.new" "$state/remove.sh" && sync "$state"
 }
 
 firewall_add() {
@@ -350,7 +378,7 @@ if [[ ${1:-start} = stop ]]; then
     fi
     if [[ -s $state/remove.sh ]]; then /bin/bash "$state/remove.sh" gone
     elif [[ -n $PUB_IFACE ]]; then bridge; rules_del; fi
-    nft delete table inet kiwi_gateway 2>/dev/null || true; iptables -t mangle -D FORWARD -j KIWI_GW_GUARD 2>/dev/null || true; iptables -t mangle -F KIWI_GW_GUARD 2>/dev/null || true; iptables -t mangle -X KIWI_GW_GUARD 2>/dev/null || true
+    nft delete table inet kiwi_gateway 2>/dev/null || true; iptables -w 5 -t mangle -D FORWARD -j KIWI_GW_GUARD 2>/dev/null || true; iptables -w 5 -t mangle -F KIWI_GW_GUARD 2>/dev/null || true; iptables -w 5 -t mangle -X KIWI_GW_GUARD 2>/dev/null || true; iptables -w 5 -t mangle -D FORWARD -j KIWI_GW_IN 2>/dev/null || true; for c in KIWI_GW_IN KIWI_GW_LAN; do iptables -w 5 -t mangle -F $c 2>/dev/null || true; done; for c in KIWI_GW_IN KIWI_GW_LAN; do iptables -w 5 -t mangle -X $c 2>/dev/null || true; done
     echo "[kiwi-gw] routing removed"
     exit 0
 fi
@@ -376,6 +404,8 @@ esac
 guard "$(endpoints)" || exit 1
 bridge
 stays || exit 1
+iptables -w 5 -t mangle -D FORWARD -j KIWI_GW_IN 2>/dev/null || true; for c in KIWI_GW_IN KIWI_GW_LAN; do iptables -w 5 -t mangle -F $c 2>/dev/null || true; done; for c in KIWI_GW_IN KIWI_GW_LAN; do iptables -w 5 -t mangle -X $c 2>/dev/null || true; done
+rm -f "$state/firewall.state" "$state/firewall.state.new"
 [[ -n $BRIDGE ]] || { echo "[kiwi-gw] no bridge for $DOCKER_SUBNET yet"; exit 1; }
 # the VPN client must be up: wait for it rather than fail the boot
 for _ in $(seq 60); do
@@ -389,8 +419,9 @@ fi
 
 if systemctl is-active -q firewalld 2>/dev/null; then
     firewall_add || { echo "[kiwi-gw] could not set the LAN policy" >&2; exit 1; }
+    guard "$(endpoints)" "$shut" || exit 1      # (with its iptables backend a reload takes out all of iptables' rules)
 fi
-# Only now, with everything there that can fail or take long: until here a group of the home network is held to its rules
+# Only now, with everything there that can fail or take long
 remember || exit 1
 # Only clear the old exit when switching between the mesh and a VPN client.
 if ip route show table 128 default | grep -q '^default dev '; then ip route flush table 128; fi

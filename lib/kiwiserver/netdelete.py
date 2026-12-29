@@ -223,7 +223,7 @@ def look(fleet, roles, ms, say=None, near_kept=None):
     # (one erased already says again what its erase did not take: wipe.kept)
     rows = [_row(h, asked[h.name], end, offsite) if h.name in asked else
             {"host": h.name, "why": "", "disks": [], "lost": [], "end": h in end, "erased": True, "kept": list(wipe.record(state, h).get("kept") or []),
-             "copy": str(wipe.record(state, h).get("copy") or "")}
+             "copy": str(wipe.record(state, h).get("copy") or ""), "isos": list(wipe.record(state, h).get("isos") or [])}
             for h in first + end]
     desktops = sorted(n for n, b in clientagent.names(fleet).items() if (b.get("unlock") or {}).get("rings"))
     return {"name": federation.network_name(fleet.dir, fleet.defaults.get("domain")) or os.path.basename(fleet.dir), "rows": rows,

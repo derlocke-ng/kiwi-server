@@ -181,15 +181,23 @@ def _runs_the_system(objects, drive):
     return ""
 
 
-def which(objects, path):
+def _looks(objects, path, mounted=True):
+    """What UDisks2 and what lsblk find on a drive, two lists of (block, label, kind): its partitions, else the whole of it with a file
+    system on it (`mounted`: also one whose kind nobody knows, which only its mount shows)."""
+    b = (objects.get(path) or {}).get(BLOCK) or {}
+    return [(os.path.basename(_text(x.get("Device"))), x.get("IdLabel") or "", x.get("IdType") or "")
+            for x in _content(objects, path) or ([b] if mounted and mounted_on(objects, path) else [])], \
+        [(x.get("name") or "", x.get("label") or "", x.get("fstype") or "") for x in _parts(_lsblk(b), mounted)]
+
+
+def which(objects, path, mounted=True):
     """What tells the drive of this block object from the next one plugged in under its name, a stick of the same make without a
     serial number too: its drive, its size, and since when it (its card, in a reader) is there. And what is on it, for UDisks2 and for
-    lsblk: a drive that was empty when a person was asked is not written once its partitions show (udev was not through yet), or got
-    some meanwhile."""
+    lsblk (_looks): a drive that was empty when a person was asked is not written once its partitions show (udev was not through yet), or got
+    some meanwhile. `mounted` False: without what only its mount shows, for the looks after it is unmounted."""
     b = (objects.get(path) or {}).get(BLOCK) or {}
     drive = (objects.get(b.get("Drive")) or {}).get(DRIVE) or {}
-    said = [b.get("Drive"), b.get("Size"), drive.get("TimeDetected"), drive.get("TimeMediaDetected")] + _named(_content(objects, path))
-    said.append([x.get("name") for x in _parts(_lsblk(b))])      # (never its mounts: they go before the write)
+    said = [b.get("Drive"), b.get("Size"), drive.get("TimeDetected"), drive.get("TimeMediaDetected"), *_looks(objects, path, mounted)]
     return hashlib.sha256(repr(said).encode()).hexdigest()[:16]
 
 
@@ -220,16 +228,16 @@ def _content(objects, path):
     return found or ([b] if b.get("IdUsage") or b.get("IdType") else [])
 
 
-def _named(blocks):
-    return ["%s (%s)" % (x.get("IdLabel") or os.path.basename(_text(x.get("Device"))), x.get("IdType") or "no file system") for x in blocks]
-
-
 def on_it(objects, device):
     """What is on the drive, ["KIWI (vfat)", "sdb2 (ext4)", …]: its partitions, or a file system on the whole of it (also a mounted one
     whose kind nobody knows). UDisks2 and lsblk can differ for a moment: what either of them finds is on it. [] is empty."""
-    path, b, _drive = _drive_of(objects, device)
-    return _named(_content(objects, path) or ([b] if mounted_on(objects, path) else [])) or [
-        "%s (%s)" % (x.get("label") or x.get("name"), x.get("fstype") or "no file system") for x in _parts(_lsblk(b), mounted=True)]
+    path, _b, _drive = _drive_of(objects, device)
+    found = {}
+    for look in _looks(objects, path):          # (lsblk's second: the kernel's word is the newer one)
+        for name, label, kind in look:
+            was = found.get(name, ("", ""))
+            found[name] = (label or was[0], kind or was[1])
+    return ["%s (%s)" % (label or name, kind or "no file system") for name, (label, kind) in found.items()]
 
 
 def about(devices, bus=None):
@@ -323,17 +331,18 @@ def write_open(src, device, bus=None, progress=None, drive=None):
     changed = KiwiError("%s is another drive now than the one asked about (a stick was changed, or what is on it): nothing written" % device)
     if which(objects, path) != drive:
         raise changed
+    drive = which(objects, path, mounted=False)
     for fs in mounted_on(objects, path):
         # Another partition may have been mounted by hand while the desktop asked about the first one, or something on it opened.
         objects = bus.objects()
-        if check(objects, device, total) != path or which(objects, path) != drive or fs not in mounted_on(objects, path):
+        if check(objects, device, total) != path or which(objects, path, mounted=False) != drive or fs not in mounted_on(objects, path):
             raise changed
         bus.unmount(fs)
     fd = bus.open_for_writing(path)
     done, step = 0, max(total // 10, CHUNK)
     try:
         objects = bus.objects()
-        if check(objects, device, total) != path or which(objects, path) != drive:
+        if check(objects, device, total) != path or which(objects, path, mounted=False) != drive:
             raise changed
         while done < total:
             chunk = src.read(min(CHUNK, total - done))

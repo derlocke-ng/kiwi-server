@@ -122,8 +122,10 @@ class FormTest(unittest.TestCase):
         names = ["m%03d" % i for i in range(n)]
         machines = [{"name": x, "services": ["cloud", "git"] if i % 2 else ["dns"], "admin": [], "tor": [], "master": False} for i, x in enumerate(names)]
         reach = {x: {"whole": i % 7 == 0, "services": ["git"] if i % 7 and i % 3 == 1 and i % 2 else [], "ports": []} for i, x in enumerate(names)}
+        words = [x for x, o in reach.items() if o["whole"]] + ["git." + x for x, o in reach.items() if o["services"]] + ["kiwi2"]
         return {"machines": machines, "masters": ["gate"], "who": [{
             "name": "family", "kind": "group", "range": "10.9.3.0/24", "says": "some", "devices": [], "peers": True, "internet": False, "admin": False,
+            "reach": words, "block": ["dns.m118", "cloud.m001", "internet"],            # (one on the last machine: not among the first 50)
             "open": {"all": False, "apps": False, "machines": reach, "other": ["kiwi2"]}}]}
 
     def sent(self, html):
@@ -135,6 +137,9 @@ class FormTest(unittest.TestCase):
                 continue
             self.assertNotIn(a["name"], out)
             out[a["name"]] = a.get("value", "yes")
+        for name, options in re.findall(r'<select [^>]*name="([^"]*)"[^>]*>(.*?)</select>', html, re.S):
+            self.assertNotIn(name, out)
+            out[name] = (re.findall(r'<option value="([^"]*)"[^>]*\sselected', options) or re.findall(r'<option value="([^"]*)"', options))[0]
         return out
 
     def test_a_save_changes_nothing_that_is_not_shown(self):
@@ -142,11 +147,12 @@ class FormTest(unittest.TestCase):
         full = ui.access(rules)
         before = ui.access_changes(rules, self.sent(str(uihtml.draw(full["parts"], Ctx()))))
         self.assertEqual(before["family"]["reach"][-1], "kiwi2")
+        self.assertEqual(set(before["family"]["block"]), {"dns.m118", "cloud.m001", "internet"})
         for view in ({}, {"q-who-family": "m11"}, {"q-who-family": "nothing"}, {"n-who-family": "100"}, {"q-who-family": "git", "n-who-family": "100"}):
             html = str(uihtml.draw(ui.long_lists(full, "/access", view)["parts"], Ctx()))
             got = ui.access_changes(rules, self.sent(html))
-            self.assertEqual({k: sorted(v) if k == "reach" else v for k, v in got["family"].items()},
-                             {k: sorted(v) if k == "reach" else v for k, v in before["family"].items()}, view)
+            self.assertEqual({k: sorted(v) if k in ("reach", "block") else v for k, v in got["family"].items()},
+                             {k: sorted(v) if k in ("reach", "block") else v for k, v in before["family"].items()}, view)
         html = str(uihtml.draw(ui.long_lists(full, "/access")["parts"], Ctx()))
         self.assertLess(html.count("<details"), 60)
         self.assertRegex(html, r'<input type="search" name="q-who-family"[^>]* form="xf\d+">')       # (no form in a form)
@@ -171,7 +177,7 @@ class FormTest(unittest.TestCase):
     def test_what_is_typed_stays_in_kiwi_server(self):
         rules = self.rules()
         full = ui.access(rules)
-        typed = {"m.family.m119": "yes", "p.family": "m001:22", "peers.family": None}
+        typed = {"m.family.m119": "yes", "p.family": "m001:22", "apps.family": None, "peers.family": "no", "s.family.m119.git": "block"}
         parts = ui.with_typed(full["parts"], {k: v for k, v in typed.items() if v})
         fields = {}
 
@@ -183,7 +189,7 @@ class FormTest(unittest.TestCase):
                         if x.get("field"):
                             fields[x["field"]["name"]] = x["field"]["value"]
         walk(ui.long_lists(dict(full, parts=parts), "/access")["parts"])
-        self.assertEqual((fields["m.family.m119"], fields["p.family"], fields["peers.family"]), ("yes", "m001:22", False))
+        self.assertEqual([fields[k] for k in typed], ["yes", "m001:22", False, "no", "block"])
 
 
 class TablesTest(unittest.TestCase):

@@ -708,6 +708,9 @@ def snapshots(host):
         for i, m in enumerate(apps) for n in range(7)]}]}
 
 
+VIDEO = 182000000       # bytes of VID_2069.mp4 in the made-up backup
+
+
 def in_backup(path, app="cloud", night=0, **more):
     """The question for a folder ("anna/files/Photos") of one of open_backup's backups."""
     import hashlib
@@ -730,7 +733,7 @@ def open_backup(host, asked):
              "kind": "bulk", "paths": [data, "/source/mnt/data/family"] if m == "cloud" else ["/source/x"], "size": int(size)}
             for i, (m, size) in enumerate(sizes.items()) for n in range(31)]
     photos = [("IMG_%04d.jpg" % (2071 - i), "file", 3700000 + i * 7919 % 1400000, night - 30000 - i * 21600 - i * i * 420) for i in range(460)]
-    photos[2], photos[8] = ("VID_2069.mp4", "file", 182000000, photos[2][3]), ("Packing list.pdf", "file", 88000, photos[8][3])
+    photos[2], photos[8] = ("VID_2069.mp4", "file", VIDEO, photos[2][3]), ("Packing list.pdf", "file", 88000, photos[8][3])
     there = {data: [("anna", "dir", None, night), ("ben", "dir", None, night), ("appdata_x", "dir", None, night)],
              data + "/anna/files": [("Documents", "dir", None, night - 9e5), ("Photos", "dir", None, night - 3e4), ("Notes.md", "file", 3100, night - 2e6)],
              data + "/anna/files/Photos/Scans": [("scan.pdf", "file", 640000, night - 4e6)],

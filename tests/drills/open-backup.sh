@@ -122,17 +122,14 @@ for _ in range(45): sys.stdin.buffer.read(1000000); time.sleep(1)') & slow=$!
     is "it went: no container, no lock" "0 0" "$(left)"
     # all of it, its bytes checked against what was backed up
     python3 - "$tmp" "$GB" "$new" "$root" "$here" <<'P'
-import hashlib, json, os, resource, subprocess, sys, time
+import json, struct, subprocess, sys, time
 tmp, gb, new, root, here = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), sys.argv[5]
 q = {"what": "download", "app": "cloud", "source": "pear", "id": new, "root": root, "path": ["ben", "files"], "names": ["large"]}
 p = subprocess.Popen(["bash", here + "/bin/kiwi-server", "backups", tmp + "/fleet.yaml", "lime", "--open"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 p.stdin.write(json.dumps(q).encode()); p.stdin.close(); began = time.monotonic()
 head = json.loads(p.stdout.readline())["answer"]; first = time.monotonic() - began
-n, h, most, look = 0, hashlib.sha256(), 0, 0
-want = hashlib.sha256()
+n, most, own = 0, 0, 0
 with open(tmp + "/block", "rb") as f: block = f.read()
-data, at = None, 0
-import struct
 def exactly(k):
     global n
     out = p.stdout.read(k); n += len(out); return out
@@ -143,11 +140,12 @@ for _ in range(gb):
     exactly(16)
     for x in subprocess.run("ps -eo rss,args", shell=True, capture_output=True, text=True).stdout.splitlines():
         if "restic -r" in x and " dump" in x: most = max(most, int(x.split()[0]))
+        if " backups " in x and x.endswith("--open"): own = max(own, int(x.split()[0]))
 while exactly(1 << 16): pass
 rc = p.wait(); took = time.monotonic() - began
 ok = rc == 0 and n == head["length"] and good == 10 * gb
 print("%s %d GB whole" % ("ok   " if ok else "WRONG", gb), "(%.1f GB in %d s, first byte after %.1f s, at most kiwi-server %d MB, restic %d MB)" % (
-    n / 1e9, took, first, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024, most / 1024))
+    n / 1e9, took, first, own / 1024, most / 1024))
 sys.exit(not ok)
 P
     [[ $? == 0 ]] || fails=$((fails + 1))

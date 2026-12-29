@@ -645,6 +645,17 @@ class TestAnAddressNotKnown(Tunnel):
         self.peers[3] = (self.OLD, self.now - 5)
         self.assertIn("from another address", self.look("allow", "damson", self.NEW, ok=False)[0])
 
+    def test_a_master_in_the_machines_own_lan_takes_another_address_of_that_lan(self):
+        """There each machine has an address of its own: another one of its site at another one of that LAN is at the same place."""
+        self.dials("damson", "192.168.2.118")
+        self.peers[3] = ("192.168.2.42", self.now - 5)
+        self.look("allow", "damson", "192.168.2.118")
+        self.assertIn("192.168.2.118", self.let_in("damson"))
+        self.look("end", "damson")
+        for other in ("10.0.0.42", "172.32.2.118", self.OLD):                   # another LAN, no LAN, the Internet
+            self.peers[3] = (other, self.now - 5)
+            self.assertIn("from another address", self.look("allow", "damson", "192.168.2.118", ok=False)[0], other)
+
     def test_an_address_is_allowed_once_for_one_machine_and_ends(self):
         self.look()
         self.dials("damson", self.NEW)
@@ -1467,6 +1478,39 @@ class TestAllowOnce(Tunnel):
         self.assertEqual(self.status(f, self.says(self.knock("198.18.1.1"), self.knock("198.18.7.9")))["problems"][0]["key"], "new-address")
         # a tunnel of it was open, and it stopped there
         self.assertFalse(self.dials(f, self.says(self.knock(self.THIEF, last=200), "up damson 198.51.100.7 1"))["asks"][0]["copied"])
+
+    def test_a_master_in_its_lan_and_one_on_the_internet_see_it_at_two_addresses(self):
+        """One machine: its boot system's LAN address there, its router's here (node1, 29 Dec 2026: "its disk may have been copied")."""
+        f, lan = self.carried(), "192.168.2.118"
+        seen = "seen plain 192.168.2.42 %d" % (self.NOW - 20)
+        x, y = sorted(self.dials(f, self.says(self.knock(lan), seen, "up damson 192.168.2.174 1"), self.says(self.knock()))["asks"],
+                      key=lambda x: x["address"])
+        self.assertEqual([(z["address"], z["copied"], z["site"], z["wait"]) for z in (x, y)], [(lan, False, [], None), (self.NEW, False, [], None)])
+        self.assertEqual((x["here"], y["here"], y["others"]), (True, False, []))
+        self.assertIn("Another machine of its site is on the VPN from the same place.", bootrelay.dial_words(x))
+        # two at one master are two, and so are two on the Internet, whatever a master in the LAN sees
+        for one, two in (((self.knock(lan), self.knock(self.THIEF)), ()), ((self.knock(lan),), (self.knock(), self.knock(self.THIEF))),
+                         ((self.knock(lan), "up damson %s 1" % self.THIEF), ()), ((self.knock(lan), self.knock("10.0.0.5")), ())):
+            asks = self.dials(f, self.says(*one), self.says(*two))["asks"]
+            self.assertTrue(any(z["copied"] for z in asks), (one, two))
+        # one of its site on the VPN from elsewhere, at the master that sees this one: nothing is allowed, as before
+        x = self.dials(f, self.says(self.knock(lan), "seen plain %s %d" % (self.OLD, self.NOW - 20)))["asks"][0]
+        self.assertEqual(x["site"], [{"machine": "plain", "address": self.OLD}])
+
+    def test_the_tunnel_from_before_may_be_dead_already(self):
+        """A router that got another address: its master holds the dead tunnel for a minute. Until that is known nothing is allowed,
+        and nothing is called a copy."""
+        f, up = self.carried(), "up damson %s 1" % self.OLD
+        x = self.dials(f, self.says(self.knock(self.THIEF, first=40), up))["asks"][0]
+        until = self.NOW - 40 + bootrelay.REDIAL + 1
+        self.assertEqual((x["copied"], x["others"], x["wait"]), (False, [], {"machine": "damson", "address": self.OLD, "until": until}))
+        self.assertIn("Its connection from %s may have just ended: it can be allowed from %s on." % (self.OLD, util.at(until)), bootrelay.dial_words(x))
+        a, b = self.masters([], crumble=self.says(self.knock(self.THIEF, first=40), up), crumble_b=self.says())
+        with a, b, self.assertRaisesRegex(KiwiError, "its connection from another address may have just ended: allow it from"):
+            bootrelay.allow(f.hosts["damson"], self.THIEF)
+        # open still after that: two at once
+        x = self.dials(f, self.says(self.knock(self.THIEF, first=bootrelay.REDIAL + 1), up))["asks"][0]
+        self.assertEqual((x["copied"], x["others"], x["wait"]), (True, [self.OLD], None))
 
     def test_the_other_machines_of_its_site_at_the_same_address_are_named(self):
         f = self.carried()

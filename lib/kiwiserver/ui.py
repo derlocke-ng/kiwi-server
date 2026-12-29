@@ -2833,7 +2833,7 @@ def new_address_place(name, got, now=None):
         if x["near"]:
             rows.append(row("Same address as before" if x["near"] == "same" else "Same range as before", "Often the same provider"))
         if x["here"]:
-            rows.append(row("On the VPN from here", "Another machine of its site"))
+            rows.append(row("On the VPN from here", "Another machine of its site"))      # (from this address, or this LAN)
         if x["beside"]:
             rows.append(row(facts.listed(x["beside"]), "Of its site, dials from here too"))
         if x["let"]:
@@ -2843,8 +2843,9 @@ def new_address_place(name, got, now=None):
                             info="No other address is allowed then. Is %s elsewhere? Set its site. Both here (carrier NAT)? Unlock over the LAN." % y["machine"],
                             buttons=[button("Site…", "/hosts/%s?tab=settings" % y["machine"])] if y["machine"] != name else []))
         if x["wait"]:
-            rows.append(row("Allow from %s on" % clock_at(x["wait"]["until"], now), "%s was on the VPN from %s a moment ago" % (
-                x["wait"]["machine"], x["wait"]["address"]), lines=0))
+            own = x["wait"]["machine"] == name
+            rows.append(row("Allow from %s on" % clock_at(x["wait"]["until"], now), "Its connection from %s may have just ended" % x["wait"]["address"]
+                            if own else "%s was on the VPN from %s a moment ago" % (x["wait"]["machine"], x["wait"]["address"]), lines=0))
         elif not x["site"]:
             rows.append(row("Allow once", "Its unlock tunnel only, 30 minutes at most", buttons=[
                 button("Allow…", "address-allow:%s:%s" % (x["address"], name), "", new_address_ask(name, x))]))

@@ -704,8 +704,10 @@ seen() {        # PEERS TIME [ADDRESS]: "ADDRESS HANDSHAKE" of each of these pee
 }
 peers_of() { awk -F"$tab" -v n="$1" '$1 == n { print $2; exit }' $d/keys; }
 elsewhere() {   # KEYS ADDRESS TIME: is one of these machines on the VPN since then, and all of them from other addresses?
-    # (an address of the other family says nothing about this one)
-    seen "$1" "$3" "$2" | awk -v a="$2" '{ n++ } $1 == a { here = 1 } END { exit !(n && !here) }'
+    # (an address of the other family says nothing about this one. In one LAN with this master each has an address of its own)
+    seen "$1" "$3" "$2" | awk -v a="$2" '
+        function lan(x,    g) { split(x, g, "."); return x ~ /^(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\./ ? g[1] "." g[2] : x }
+        { n++ } lan($1) == lan(a) { here = 1 } END { exit !(n && !here) }'
 }
 fail=
 asks=$ask
@@ -1075,8 +1077,8 @@ function sentences(copied, changes, more, site, whose, till, here, beside, near,
     if (more) got = got more " more address" (more == 1 ? " is" : "es are") " not named here.\n"
     n = split(site, y, " ")
     for (i = 1; i <= n; i++) { split(y[i], w, "!"); got = got w[1] " stands at the same place and is on the VPN from " w[2] ": nothing is allowed. If it stands elsewhere, set its site. @BOTH@.\n" }
-    if (whose != "") { split(whose, w, "!"); got = got w[1] " was on the VPN from " w[2] " a moment ago: it can be allowed " when(till) ".\n" }
-    if (here) got = got "Another machine of its site is on the VPN from this address.\n"
+    if (whose != "") { split(whose, w, "!"); got = got (w[1] == "" ? "Its connection from " w[2] " may have just ended" : w[1] " was on the VPN from " w[2] " a moment ago") ": it can be allowed " when(till) ".\n" }
+    if (here) got = got "Another machine of its site is on the VPN from the same place.\n"
     if (beside != "") got = got commas(beside) " of its site wait" (split(beside, y, " ") == 1 ? "s" : "") " at this address too.\n"
     return got (near == "same" ? "It had this address before." : near == "range" ? "Same range as before: " commas(was) "." : \
         was != "" ? "Another range than before: " commas(was) "." : "Its address before is not known.")
@@ -1089,13 +1091,22 @@ function refusal(site, whose, till,    n, i, y, w, by) {
         by = commas(by)
         return by " stands at the same place and is on the VPN from another address: nothing is allowed. If " by " stands elsewhere, set its site. @BOTH@"
     }
-    if (whose != "") { split(whose, w, "!"); return w[1] " was on the VPN from another address a moment ago: allow it " when(till) }
+    if (whose != "") { split(whose, w, "!"); return (w[1] == "" ? "its connection from another address may have just ended" : w[1] " was on the VPN from another address a moment ago") ": allow it " when(till) }
     return ""
 }
 function range(a,    g) {       # the /16 of an IPv4 address, the /32 of an IPv6 one
     split(a, g, a ~ /:/ ? ":" : "."); return a ~ /:/ ? "6:" (g[1] == "" ? 0 : g[1]) ":" (g[2] == "" || g[1] == "" ? 0 : g[2]) : "4:" g[1] "." g[2]
 }
 function family(a) { return a ~ /:/ ? 6 : 4 }
+function inside(a) { return a ~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|[fF][cdCD]|[fF][eE][89abAB])/ }     # of a LAN
+function same(a, b) { return a == b || inside(a) && inside(b) && range(a) == range(b) }      # one place: each machine of a LAN has its own address there
+# One machine at two masters, one in its LAN and one on the Internet: they see it at two addresses, a LAN's and its router's. That
+# says nothing. One master that sees both says that there are two (by1, by2: the masters that saw it at a and at b)
+function apart(a, b, by1, by2,    n, i, w) {
+    if (inside(a) == inside(b)) return 0
+    n = split(by1, w, " "); for (i = 1; i <= n; i++) if (has(by2, w[i])) return 0
+    return 1
+}
 function near(a, before,    n, i, w, got) {
     n = split(before, w, " "); got = ""
     for (i = 1; i <= n; i++) { if (w[i] == a) return "same"; if (range(w[i]) == range(a)) got = "range" }
@@ -1122,8 +1133,8 @@ $1 == "speaks" { speaks[$2] = add(speaks[$2], $3) }
 $1 == "typed" { typed_name = $2; typed_at = $3 }
 $1 == "master" { m = $2; at = $3; heard = add(heard, m) }
 $1 == "more" { if (!($2 in more) || $3 > more[$2]) more[$2] = $3 + 0; if (!($2 in ranges) || $4 > ranges[$2]) ranges[$2] = $4 + 0 }
-$1 == "up" { k = $2 " " $3; if (!(k in up)) { ups[$2] = add(ups[$2], $3); up[k] = at + 0 } else if (at > up[k]) up[k] = at + 0 }
-$1 == "seen" { gsub(/[][]/, "", $3); n_seen++; s_who[n_seen] = $2; s_at[n_seen] = $3; s_time[n_seen] = $4 + 0 }
+$1 == "up" { k = $2 " " $3; up_by[k] = add(up_by[k], m); if (!(k in up)) { ups[$2] = add(ups[$2], $3); up[k] = at + 0 } else if (at > up[k]) up[k] = at + 0 }
+$1 == "seen" { gsub(/[][]/, "", $3); n_seen++; s_who[n_seen] = $2; s_at[n_seen] = $3; s_time[n_seen] = $4 + 0; s_by[n_seen] = m }
 !($2 in part) { next }
 # (as the gate says them: several addresses with a comma between)
 $1 == "open" { n = split($3, x, ","); for (i = 1; i <= n; i++) { k = $2 " " x[i]; lets[k] = add(lets[k], m); was[$2] = add(was[$2], x[i]) } }
@@ -1131,7 +1142,7 @@ $1 == "was" { n = split($3, x, ","); for (i = 1; i <= n; i++) was[$2] = add(was[
 $1 == "allowed" && $5 > now { k = $2 " " $3; if (!(k in until) || $5 > until[k]) until[k] = $5 + 0; let_by[k] = add(let_by[k], m); lets[k] = add(lets[k], m) }
 # (one that is ending is let in no more, so it may be a question again. Until it is done with it has to go before another one)
 $1 == "ending" && $5 > now { k = $2 " " $3; if (!(k in until) || $5 > until[k]) until[k] = $5 + 0; let_by[k] = add(let_by[k], m) }
-$1 == "knock" { n_knock++; k_of[n_knock] = $2 " " $3; k_first[n_knock] = $4 + 0; k_last[n_knock] = $5 + 0; k_by[n_knock] = m; k_still[n_knock] = $5 > at - REDIAL }
+$1 == "knock" { n_knock++; k_of[n_knock] = $2 " " $3; k_seen[k_of[n_knock]] = add(k_seen[k_of[n_knock]], m); k_first[n_knock] = $4 + 0; k_last[n_knock] = $5 + 0; k_by[n_knock] = m; k_still[n_knock] = $5 > at - REDIAL }
 END {
     if (only == "near") exit
     if (only == "tell") {
@@ -1170,10 +1181,10 @@ END {
         k = ask[i]; split(k, x, " "); name = x[1]; a = x[2]
         here = live = recent = 0; site = ""
         for (s = 1; s <= n_seen; s++) {
-            if (!index(" " speaks[name] " ", " " s_who[s] " ") || family(s_at[s]) != family(a)) continue
-            if (s_time[s] > first[k]) { live = 1; site = add(site, s_who[s] "!" s_at[s]); if (s_at[s] == a) here = 1 }
+            if (!index(" " speaks[name] " ", " " s_who[s] " ") || family(s_at[s]) != family(a) || apart(a, s_at[s], k_seen[k], s_by[s])) continue
+            if (s_time[s] > first[k]) { live = 1; site = add(site, s_who[s] "!" s_at[s]); if (same(s_at[s], a)) here = 1 }
             if (s_time[s] > now - LIVE) {
-                if (s_at[s] == a) here = 1
+                if (same(s_at[s], a)) here = 1
                 w = s_who[s] "!" s_at[s]
                 if (!recent || s_time[s] > recent || (s_time[s] == recent && w "" > whose "")) { recent = s_time[s]; whose = w }
             }
@@ -1181,18 +1192,27 @@ END {
         others = beside = ""
         for (j = 1; j <= n; j++) {
             o = ask[j]; split(o, y, " ")
-            if (y[1] == name && y[2] != a && (((o in still) && (k in still)) || (last[o] >= first[k] && last[k] >= first[o]))) others = add(others, y[2])
+            if (y[1] == name && y[2] != a && (((o in still) && (k in still)) || (last[o] >= first[k] && last[k] >= first[o])) && !apart(a, y[2], k_seen[k], k_seen[o])) others = add(others, y[2])
             if (y[1] != name && y[2] == a && index(" " speaks[name] " ", " " y[1] " ")) beside = add(beside, y[1])
         }
         n_ups = split(ups[name], y, " ")
-        for (j = 1; j <= n_ups; j++) if (y[j] != a && last[k] > up[name " " y[j]] - REDIAL) others = add(others, y[j])
+        ended = ""
+        for (j = 1; j <= n_ups; j++) {
+            o = name " " y[j]
+            if (y[j] == a || last[k] <= up[o] - REDIAL || apart(a, y[j], k_seen[k], up_by[o])) continue
+            # (a router that got another address: the master holds the tunnel from the one before for up to 75 s after it is dead)
+            if (now > first[k] + REDIAL) others = add(others, y[j])
+            else ended = y[j]
+        }
         n_more = (name in more) ? more[name] : 0
         copied = (name in ranges) && ranges[name] > 1
         n_others = split(others, y, " ")
         for (j = 1; j <= n_others; j++) if (range(y[j]) != range(a)) copied = 1
         site = here ? "" : sorted(site)
+        till = recent + LIVE + 1
         if (here || live || !recent) whose = ""
-        if (name == typed_name && a == typed_at) why = refusal(site, whose, recent + LIVE + 1)
+        if (ended != "" && (whose == "" || first[k] + REDIAL + 1 > till)) { whose = "!" ended; till = first[k] + REDIAL + 1 }
+        if (name == typed_name && a == typed_at) why = refusal(site, whose, till)
         if (only != "") continue
         changes = (others != "" || n_more) && !copied
         printf "%s{\"machine\": %s, \"address\": %s, \"first\": %d, \"last\": %d, \"masters\": %s, \"let\": %s, \"was\": %s, \"here\": %s, \"site\": [", \
@@ -1201,11 +1221,11 @@ END {
         for (j = 1; j <= n_site; j++) { split(y[j], w2, "!"); printf "%s{\"machine\": %s, \"address\": %s}", (j > 1 ? ", " : ""), text(w2[1]), text(w2[2]) }
         printf "], \"wait\": "
         if (whose == "") printf "null"
-        else { split(whose, w2, "!"); printf "{\"machine\": %s, \"address\": %s, \"until\": %d}", text(w2[1]), text(w2[2]), recent + LIVE + 1 }
+        else { split(whose, w2, "!"); printf "{\"machine\": %s, \"address\": %s, \"until\": %d}", text(w2[1] == "" ? name : w2[1]), text(w2[2]), till }
         printf ", \"beside\": %s, \"others\": %s, \"more\": %d, \"copied\": %s, \"changes\": %s, \"near\": %s", \
             list(sorted(beside)), list(sorted(others)), n_more, truth(copied), truth(changes), text(near(a, was[name]))
         if (asks == "addresses") {
-            w = sentences(copied, changes, n_more, site, whose, recent + LIVE + 1, here, sorted(beside), near(a, was[name]), was[name], sorted(lets[k]), by[k])
+            w = sentences(copied, changes, n_more, site, whose, till, here, sorted(beside), near(a, was[name]), was[name], sorted(lets[k]), by[k])
             gsub(/\n/, "\", \"", w); printf ", \"words\": [\"%s\"]", w
         }
         printf "}"
@@ -1325,7 +1345,8 @@ def dials(fleet, said, now=None, typed=None):
     ask, the last heard first: {machine, address, first, last, masters: where it dials, was: its addresses before, near:
     nearness(), site: [{machine, address}]: the machines that stand where it does and are on the VPN from elsewhere since it
     dials (evidence; then nothing is allowed), wait: {machine, address, until}: one was a moment ago, which may be from before
-    the power cut: allowed from `until` on, here: one of them is on the VPN from this address, beside: those that wait and
+    the power cut: allowed from `until` on (the machine itself: its connection from before may have just ended), here: one of
+    them is on the VPN from this address, or this one is of the same LAN, beside: those that wait and
     dial from this address too, let: the masters that let it in from there already (masters: those that do not; who comes over
     one of these does not reach it), others: its other addresses at the same time, also one its tunnel is open from, more: how many
     more there are than are named, copied: they are of several ranges: its disk may have been copied, changes: of one range
@@ -1361,7 +1382,8 @@ def dial_words(x):
     rows = [["tell", k] for k in ("copied", "changes", "here") if x[k]] + [["tell", "near", x["near"]], ["tell", "more", x["more"] or 0]]
     rows += [["tell", k] + list(x[k]) for k in ("beside", "was", "let", "masters")] + [["tell", "site"] + ["%s!%s" % (y["machine"], y["address"]) for y in x["site"]]]
     if x["wait"]:
-        rows += [["tell", "wait", "%s!%s" % (x["wait"]["machine"], x["wait"]["address"])], ["tell", "until", int(x["wait"]["until"])]]
+        who = "" if x["wait"]["machine"] == x["machine"] else x["wait"]["machine"]      # (its own connection, from before)
+        rows += [["tell", "wait", "%s!%s" % (who, x["wait"]["address"])], ["tell", "until", int(x["wait"]["until"])]]
     return _judge(rows, x["wait"]["until"] if x["wait"] else None).splitlines()
 
 

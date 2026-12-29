@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
 from kiwiserver import certs, cli, config, control as controlmod, controlsync, federation, leaving, linkinfo, machineagent, rotate, ui, uihtml, util, zone  # noqa: E402
+from kiwiserver import roles as roles_mod  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, write  # noqa: E402
 from test_link_ca import Net, cut_at  # noqa: E402
@@ -234,6 +235,14 @@ class TestThisSide(Base):
         os.remove(os.path.join(reports, "papaya.txt"))
         self.assertEqual(servers(reports), ([], ""))                    # without a linked network: as it was
 
+    def test_a_block_that_is_a_word_or_a_machine_too_stays(self):
+        text = yaml.safe_dump({"hosts": {"papaya": {}}, "defaults": {"master": {"vpn-server": {"groups": {
+            "a": {"reach": ["Internet", "nodes"], "block": ["internet"]}, "b": {"reach": ["papaya"], "block": ["papaya", "corp"]}}}}}})
+        at = ["defaults", "master", "vpn-server", "groups"]
+        self.assertEqual(federation.named_in(text, "internet"), [(at + ["a", "reach"], ["nodes"])])
+        self.assertEqual(federation.named_in(text, "papaya"), [(at + ["b", "reach"], [])])      # (it named the network: never opens the machine)
+        self.assertEqual(federation.named_in(text, "corp"), [(at + ["b", "block"], ["papaya"])])
+
     def test_a_store_that_cannot_be_written_leaves_the_link_as_it_was(self):
         self.f.seed()
 
@@ -359,10 +368,11 @@ esac
 
     def test_both_ways_to_a_machine_say_it_before_the_stack_goes_on(self):
         agent = machineagent.SCRIPT
-        self.assertLess(agent.index("\n        link_goodbye "), agent.index('apply_pieces "$stack" apply "$1"'))
+        self.assertLess(agent.index('|| link_goodbye "$(of_stack'), agent.index('apply_pieces "$stack" apply "$1"'))
         self.assertIn(linkinfo.GOODBYE.strip("\n"), agent)
         write(os.path.join(self.t, "new", "stack.sh"), "KS_STACK_DIR=%s\nKS_STACK_PREFIX=km\nKS_STACK_RUNTIME=%s/rt\n" % (self.t, self.t))
         write(os.path.join(self.t, "new", "km-vpn-server", "fed-link", "fed-link.json"), json.dumps(self.rows[1:]))
+        write(os.path.join(self.t, "new", "km-vpn-server", "start.sh"), "#!/bin/sh\n")
         write(os.path.join(self.t, "stack"), "#!/bin/bash\ngrep -c '\"ended\": true' %s > %s/told\n" % (self.at, self.t))
         os.chmod(os.path.join(self.t, "stack"), 0o755)
         part = agent[agent.index("whole() {"):agent.index("ssh_cert() {")]
@@ -383,11 +393,29 @@ class TestTheRole(Base):
         self.assertIn("ks_role_apply() {\n    ks_goodbye\n", gate)
         self.assertNotIn("goodbye", papaya)
         step = gate[gate.index("ks_goodbye() {"):gate.index("\n}\n", gate.index("ks_goodbye() {")) + 3]
-        row = [x for x in gate.splitlines() if x.startswith("KS_FILES[stack/km-vpn-server/fed-link/fed-link.json]=")]
-        got = subprocess.run(["bash", "-euc", "declare -A KS_FILES=(); KS_STACK_PREFIX=km KS_STACK_DIR=/d KS_STACK_RUNTIME=podman\n%s\n"
-                              'link_goodbye() { echo "$*"; cat; }\n%s\nks_goodbye' % (row[0], step)], capture_output=True, text=True)
-        self.assertEqual(got.stdout.splitlines()[0], "/d km podman", got.stderr)
-        self.assertEqual([x["name"] for x in json.loads(got.stdout.split("\n", 1)[1])], ["beet"])
+        rows = {k: next(x for x in gate.splitlines() if x.startswith("KS_FILES[stack/km-vpn-server/%s]=" % k)) for k in ("fed-link/fed-link.json", "start.sh")}
+
+        def says(step, *rows):
+            got = subprocess.run(["bash", "-euc", "declare -A KS_FILES=(); KS_STACK_PREFIX=km KS_STACK_DIR=/d KS_STACK_RUNTIME=podman\n%s\n"
+                                  'link_goodbye() { echo "$*"; cat; }\n%s\nks_goodbye' % ("\n".join(rows), step)], capture_output=True, text=True)
+            self.assertEqual((got.returncode, got.stderr), (0, ""))
+            return got.stdout
+        whole = says(step, *rows.values())
+        self.assertEqual(whole.splitlines()[0], "/d km podman")
+        self.assertEqual([x["name"] for x in json.loads(whole.split("\n", 1)[1])], ["beet"])
+        self.assertEqual(says(step, rows["start.sh"]), "/d km podman\n")             # (the last link went)
+        self.assertEqual(says(step), "")                                             # (not read: nobody is told that a link ended)
+        # the same script beside its files, as a machine's pieces bring it
+        h = fleet.hosts["gate"]
+        pieces = r.bundle(h, r.prepare(h))
+        folded = roles_mod.render_script(h, roles["master"], "1", bundle=pieces, folder=True)
+        folded = folded[0] if isinstance(folded, tuple) else folded
+        beside = folded[folded.index("ks_goodbye() {"):folded.index("\n}\n", folded.index("ks_goodbye() {")) + 3]
+        self.assertEqual(says("KS_BUNDLE_DIR=%s/nothing\n" % self.tmp + beside), "")
+        for k, v in pieces.files.items():
+            if "vpn-server/" in k:
+                write(os.path.join(self.tmp, "pieces", k), v[0].decode() if isinstance(v[0], bytes) else v[0])
+        self.assertEqual(says("KS_BUNDLE_DIR=%s/pieces\n" % self.tmp + beside), whole)
 
 
 class TestTheControlNode(test_unsaved.Restarted):

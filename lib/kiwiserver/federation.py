@@ -721,7 +721,9 @@ def without(fleet, partner):
 
 
 def named_in(text, partner):
-    """[(where in the fleet file, the list without it)]: the VPN groups' rules (reach, block) that name a linked network."""
+    """[(where in the fleet file, the list without it)]: the VPN groups' rules (reach, block) that name a linked network. A block that is
+    also a word of the rules (internet, admin …) or a machine's name stays: it goes on blocking that one."""
+    from .access import RESERVED
     data, out = yaml.safe_load(text) or {}, []
     defaults = data.get("defaults") if isinstance(data.get("defaults"), dict) else {}
     blocks = [(["defaults"], defaults)] + [(["hosts", n], h) for n, h in (data.get("hosts") or {}).items()]
@@ -732,8 +734,11 @@ def named_in(text, partner):
             for g, rules in groups.items() if isinstance(groups, dict) else ():
                 for k in ("reach", "block"):
                     had = rules.get(k) if isinstance(rules, dict) else None
-                    if isinstance(had, list) and partner in had:
-                        out.append((at + [role, "vpn-server", "groups", g, k], [x for x in had if x != partner]))
+                    if k == "block" and (partner in RESERVED or partner in (data.get("hosts") or {})):
+                        continue
+                    left = [x for x in had if str(x).strip().lower() != partner] if isinstance(had, list) else had
+                    if left != had:
+                        out.append((at + [role, "vpn-server", "groups", g, k], left))
     return out
 
 

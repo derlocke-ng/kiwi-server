@@ -381,9 +381,9 @@ def group(p, ctx):
     Server's header); then its rows in a boxed list."""
     head = ""
     heads = "".join(control(b, ctx, "adw-btn adw-hbtn") for b in p.get("buttons") or [])
-    if p.get("title") or p.get("desc") or p.get("info") or heads:
+    if p.get("title") or p.get("desc") or p.get("info") or heads or p.get("menu"):
         suffix = (help_mark(p["info"], p.get("link") or "") if p.get("info") else "") + heads + (
-            menu(p["menu"], ctx, "More for %s" % p["title"]) if p.get("menu") else "")
+            menu(p["menu"], ctx, "More for %s" % (p.get("title") or "this")) if p.get("menu") else "")
         head = '<div class="adw-gh"><div class="adw-gl">%s%s</div>%s</div>' % (
             ('<h2 class="heading">%s</h2>' % esc(p["title"])) if p.get("title") else "",
             ('<p class="adw-desc dim">%s</p>' % esc(p["desc"])) if p.get("desc") else "",

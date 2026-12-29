@@ -13589,11 +13589,11 @@ def end_link(args):
     name = args.end
     fleet, roles, ms = load(args)
     found = fedmod.partners(fleet.dir, expand=False)
-    if name not in found:
+    if name not in found and not to_control_node(fleet.dir):       # (the control node may know a link that this copy does not have yet)
         raise KiwiError("no linked network called %s (%s)" % (name, ", ".join(sorted(found)) or "none"))
     groups = list(dict.fromkeys(at[-2] for at, _v in fedmod.named_in(util.read_text(fleet.path), name)))
-    title, text, _verb = ui.link_end_ask(name, found[name], None, groups)
-    if not args.yes:
+    title, text, _verb = ui.link_end_ask(name, found.get(name), None, groups)
+    if args.dry_run or not args.yes:
         util.say(text)
         if args.dry_run:
             return

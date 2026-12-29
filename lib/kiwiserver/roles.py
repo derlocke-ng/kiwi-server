@@ -937,8 +937,10 @@ def goodbye_lines(folder):
     (linkinfo.GOODBYE)."""
     from . import linkinfo
     read = 'cat "$KS_BUNDLE_DIR/$fed" 2>/dev/null || true' if folder else 'printf %s "${KS_FILES[stack/$fed]:-}" | base64 -d'
+    # (nothing read means "no linked network any more" only where the rest of the VPN server is found: else nobody is told anything)
+    there = '[ -s "$KS_BUNDLE_DIR/$vpn/start.sh" ]' if folder else '[ -n "${KS_FILES[stack/$vpn/start.sh]:-}" ]'
     return linkinfo.GOODBYE.strip("\n").split("\n") + [
-        "ks_goodbye() {", "    local fed=$KS_STACK_PREFIX-vpn-server/fed-link/fed-link.json",
+        "ks_goodbye() {", "    local vpn=$KS_STACK_PREFIX-vpn-server", "    local fed=$vpn/fed-link/fed-link.json", "    %s || return 0" % there,
         '    { %s; } | link_goodbye "$KS_STACK_DIR" "$KS_STACK_PREFIX" "$KS_STACK_RUNTIME" || true' % read, "}", ""]
 
 

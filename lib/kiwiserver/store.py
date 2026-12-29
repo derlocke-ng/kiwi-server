@@ -1069,7 +1069,8 @@ class Store:
         return self._ways_text(ways, store_id, list_removals(list_ways(was), ways, list_removed(was)), accounts)
 
     def _write_ways(self, ways, store_id):
-        text = self._next_text(ways, store_id)
+        from . import storeopen
+        text = self._next_text(ways, store_id, os.path.lexists(os.path.join(self.dir, storeopen.FILE)))
         tmp = util.tmp_name(self.recipients)
         with open(tmp, "w") as f:
             f.write(text)

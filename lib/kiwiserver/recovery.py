@@ -1110,14 +1110,15 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     # the control node: its spare takes over when a person says so, else the network comes back from a network backup
     from . import spare as sparemod
     control = next((h for h in there if sparemod._has(h, "control")), None)
-    back = restore_command(fleet, state, kept)
+    back, accounts, fetch = restore_command(fleet, state, kept), by_accounts(storemod.Store.for_fleet(fleet.path)), fetch_from(fleet, state)
+    also = " and the network password" if fetch and not accounts else ""        # (what fetches it from a machine: copylogin.pair)
     if control is not None:
         n, spare = control.name, sparemod.machine(fleet)
         spare = spare if spare is not None and spare.name not in new else None
         rebuilt = "data from its backups" if n in left else "starts empty: %s" % ("its backups were on it" if n in backs_up else "no backups")
         if spare is not None:
             page = sparemod.url(fleet, ms)
-            way = "recovery key" if by_accounts(storemod.Store.for_fleet(fleet.path)) else "network password"
+            way = "recovery key" if accounts else "network password"
             you = ("Open %s on the VPN, enter the %s and press Take over. Kiwi Server has it under Controllers while "
                    "the control node does not answer. Then rebuild %s: it is the spare from then on. If the spare is lost too, "
                    "restore the network from a network backup." % (page or "its page", way, n))
@@ -1128,10 +1129,10 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                         "Then it is the spare, %s" % rebuilt, "The disk it is installed on is erased."),
                    _how("Restore network", back, None, "restore-copy", "Only if the spare is lost too")]
         else:
-            you = ("Start a new machine from the starter stick and choose Restore network… on its page, with the recovery key. "
+            you = ("Start a new machine from the starter stick and choose Restore network… on its page, with the recovery key%s. "
                    "Look whether all machines are there, press Publish network, then Set up on the card that says it takes the place "
                    "of %s. Never switch the lost machine on again after that. For the next time: a spare control node, a second "
-                   "machine that has the network data and can take over." % n)
+                   "machine that has the network data and can take over." % (also, n))
             how = [_how("Restore network", back, None, "restore-copy", "On a new machine, with the recovery key", _backup_at(fleet, state, kept)),
                    _how("Publish network", line="On its Overview, once all machines are there"),
                    _how("Set up %s" % n, line="On the card that says it takes its place", info="Never switch the lost machine on again after that.")]
@@ -1198,14 +1199,13 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
 
     # the network itself
     holders = [WAY_WORDS.get(n, n) for n in ways if n not in ("recovery", storemod.EMERGENCY)]
-    fetch = fetch_from(fleet, state)
     out.append({"id": "network", "title": "Network data lost", "auto": "Machines keep running and backing up",
                 "more": "%s can open it too." % names(holders) if len(holders) > 1 else "",
                 "by_itself": "The machines keep running and keep backing up; nothing on them changes. Nobody can "
                              "change the network until it is back."
                 + (" %s can open it too: there it goes on as before." % names(holders) if len(holders) > 1 else ""),
                 "you": ("Start a new machine from the starter stick, and choose Restore network… on its page: the address of %s (%s) "
-                        "and the recovery key. " % fetch if fetch else
+                        "and the recovery key%s. " % (*fetch, also) if fetch else
                         "Restore the network from a network backup, with the recovery key: on a new machine from the starter stick, "
                         "on its page (Restore network…). ")
                 + "A computer with Kiwi Server can do it too (Restore network…). "

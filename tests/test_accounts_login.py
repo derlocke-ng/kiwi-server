@@ -91,13 +91,64 @@ class AccountsLogin(locks.LockBase):
         status, body, _ = self.send("/login")
         self.assertEqual(status, 200)
         self.assertEqual(body.count("Log in with account"), 1)
-        self.assertIn("mira", body)
+        self.assertNotIn("mira", body)
         self.assertNotIn("jonas", body)
         self.assertIn("Can't log in?", body)
         self.assertNotIn('name="password"', body)
         self.assertNotIn("network password", body.lower())
         self.assertEqual(self.by_account(), (303, "/"))
         self.assertEqual(self.c.session(self.token), "account:mira")
+
+    def test_the_login_page_names_who_logged_in_with_this_browser(self):
+        """It showed every admin's name to anybody (outside review, 29 Dec 2026)."""
+        headers = self.send("/login/account")[2]
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["location"]).query))
+        self.at.update(person="mira", groups=["admins@x"], nonce=q.get("nonce"))
+        headers = self.send("/login/back?code=c&state=" + q["state"], cookie=headers["set-cookie"].split(";")[0] + "; kiwi_been=omar.mira.%3Cb%3E")[2]
+        been = next(v for k, v in headers.items() if k.lower() == "set-cookie" and v.startswith("kiwi_been="))
+        self.assertTrue(been.startswith("kiwi_been=mira.omar;"), been)
+        for word in ("httponly", "samesite=lax", "secure", "path=/login"):
+            self.assertIn(word, been.lower())
+        body = self.send("/login", cookie=been.split(";")[0])[1]
+        self.assertRegex(body, r"<b>mira</b>[^<]*<b>omar</b>")
+        self.assertNotIn("jonas", body)
+
+    def test_a_closed_store_shows_nothing_of_the_switch(self):
+        c = self.c
+        for mode in ("accounts", "password"):
+            if mode == "password":
+                c.switch_to_password(self.PW)
+            c.lock_store()
+            for path in ("/controllers/accounts", "/controllers/accounts?poll=1"):
+                for more in ({}, {"Accept": "application/json"}):
+                    body, headers = self.send(path, **more)[1:]
+                    self.assertTrue(headers["location"] == "/login" or "log in" in str(body).lower() or "locked" in str(body), (mode, path, more))
+                    self.assertNotIn("Machines", str(body))
+                    self.assertNotIn("missing", str(body))
+            self.assertTrue(c.open_with_recovery(self.key))
+
+    def test_logout_while_the_store_is_closed(self):
+        """The login went on when the store opened again: a login has its own end, whatever else is closed."""
+        self.by_account()
+        csrf = self.c.csrf(self.token)
+        self.c.lock_store()
+        self.assertFalse(self.send("/logout", form={"csrf": "x"}, cookie=self.cookie)[2].get("set-cookie"))
+        self.assertIn("kiwi_session=", str(self.send("/logout", form={"csrf": csrf}, cookie=self.cookie)[2]))
+        self.assertTrue(self.c.open_with_recovery(self.key))
+        self.assertIsNone(self.c.session(self.token))
+
+    def test_a_new_recovery_key_ends_the_logins_with_the_old_one(self):
+        c, waits = self.c, self.recover()
+        self.assertTrue(self.took(self.send("/login/who", form={"mark": waits, "person": "Someone"})[2]))
+        waits = self.recover()
+        mine = c.login_person("mira", groups=["admins"])
+        self.assertTrue(c.session(self.token))
+        new, public = store.keygen(c.store.pq())
+        with mock.patch.object(c, "_second_look"):
+            c.recovery_take(None, public, store.copy_key_from(new), "account:mira")
+        self.assertIsNone(c.session(self.token))
+        self.assertFalse(self.took(self.send("/login/who", form={"mark": waits, "person": "Someone"})[2]))
+        self.assertEqual(c.session(mine), "account:mira")
 
     def test_password_routes_are_gone(self):
         form = {"password": self.PW}
@@ -127,13 +178,9 @@ class AccountsLogin(locks.LockBase):
                 self.assertIn(words, body)
             self.assertEqual('name="password"' in body, not accounts)
             self.assertNotIn("mira", body)
+            # nobody is logged in: how many admins and devices there are is not said
             with mock.patch.object(c, "admin_accounts", return_value=["mira"]), mock.patch.object(c, "_open_devices", return_value={}):
-                body = self.send("/login/help")[1]
-                self.assertNotIn("Another admin", body)
-                self.assertNotIn("Your phone or computer", body)
-                self.assertIn("Recovery key", body)
-            with mock.patch.object(c.store, "ways", return_value=[]):
-                self.assertNotIn("Recovery key", self.send("/login/help")[1])
+                self.assertEqual(self.send("/login/help")[1], body)
             with mock.patch.object(c, "admin_client", return_value=None):
                 body = self.send("/login")[1]
                 self.assertIn("Can't log in?", body)

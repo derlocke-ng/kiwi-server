@@ -1605,6 +1605,18 @@ def enter_does(widget, button):
             w.connect("entry-activated", lambda *_: button.get_sensitive() and button.emit("clicked"))
 
 
+def file_dialogs_end():
+    """A file dialog is a window of the desktop's: the one that is open is cancelled when its window is locked or changes hands
+    (Window.cover), or the next person would save or open with it."""
+    for how in ("open", "save", "select_folder"):
+        def asks(dialog, parent=None, cancellable=None, callback=None, real=getattr(Gtk.FileDialog, how)):
+            cancellable = cancellable or Gio.Cancellable()
+            if hasattr(parent, "file_dialogs"):
+                parent.file_dialogs.append(cancellable)
+            real(dialog, parent, cancellable, callback)
+        setattr(Gtk.FileDialog, how, asks)
+
+
 def enter_in_dialogs():
     """Every dialog: Enter in an entry row presses its one suggested button, where it has exactly one in sight when it
     opens (the UX review of 8 Dec 2026 found 5 of the app's 54 entry rows reacting to Enter). A row that does something
@@ -1613,7 +1625,7 @@ def enter_in_dialogs():
 
     def presented(dialog, parent=None):
         if getattr(parent, "covered", None) and not getattr(dialog, "ks_over", False):
-            parent.held.append(dialog)          # (the window is locked, or somebody else's: it comes when its person is back)
+            parent.held.append(lambda: dialog.present(parent))      # (the window is locked, or somebody else's: it comes when its person is back)
             return
         present(dialog, parent)
 
@@ -1627,6 +1639,7 @@ def enter_in_dialogs():
     Adw.Dialog.present = presented
 
 
+file_dialogs_end()
 enter_in_dialogs()
 
 
@@ -7983,18 +7996,16 @@ class JoinDialog(Adw.Dialog):
                 self.say(why, True)
                 return False
             gui_conf_set(shared=True)
+            self.win.doc = FleetDoc(None)           # (of a folder that is gone)
             self.close()
             self.win.show_start()
             return False
         here = load_recent()
         if not here:
             return begin()
-        dlg = Adw.AlertDialog(heading="Copy stays here", body="%s holds a copy of a network, and this computer has its key. A shared computer keeps "
-                              "neither: delete that folder, and remove this computer under Controllers." % tilde(os.path.dirname(here[0])))
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("go", "Go on")
-        dlg.set_close_response("cancel")
-        dlg.connect("response", lambda _d, r: r == "go" and begin())
+        dlg = Adw.AlertDialog(heading="Remove copy first", body="%s holds a copy of a network, and this computer has its key. A shared computer keeps "
+                              "neither: remove this computer under Controllers, and delete that folder." % tilde(os.path.dirname(here[0])))
+        dlg.add_response("close", "Close")
         dlg.present(self)
 
     def done(self, rc, out, path, asked=None):
@@ -8078,7 +8089,7 @@ class AskingLogin:
     def work(self, folder):
         login = None
         try:
-            self.request = nodeview.Asking(nodeview.api_of(folder), socket.gethostname().split(".")[0].lower())
+            self.request = nodeview.Asking(nodeview.api_of(folder), controlsync.own_name())
             self.tell(lambda: Gtk.UriLauncher.new(self.request.page).launch(self.win, None, None))
             last, silent = "", 0
             while not self.over.wait(2):
@@ -8448,9 +8459,7 @@ class NodeView:
         self.timer = 0
         self.column.show([])
         self.acts, self.trail, self.menu_entries = {}, [], []
-        if self.copied:
-            self.win.get_clipboard().set("")
-            self.copied = ""
+        self.win.forget_copied()
 
     # ---- places
     def entries(self):
@@ -8608,7 +8617,6 @@ class NodeView:
         self.win.over(dlg)
 
     def copy(self, text):
-        self.copied = text
         self.win.get_clipboard().set(text)
         self.say("Copied")
 
@@ -8754,6 +8762,7 @@ class Window(Adw.ApplicationWindow):
         # whose window it is: control me; what covers it (lock, start, view, view-lock), the login of somebody at the control node,
         # the dialogs that wait until its person is back
         self.me, self.covered, self.node_view, self.held = {}, None, None, []
+        self.file_dialogs, self.endings = [], []
         self.busy = False
         self.saving = False       # a save on its way to the control node (save_on_node)
         self.settings_wrong = {}  # scope -> {field: why}: what the control node refused, shown on its field
@@ -9627,7 +9636,8 @@ class Window(Adw.ApplicationWindow):
         if (self.doc.data or {}).get("module_sources"):     # their modules belong in the settings too
             self.load_schema()
         if path in (gui_conf().get("window_locked") or []) and self.me.get("locks") and not self.covered:
-            return self.lock_window()
+            self.lock_window()
+            return self.ask_me()        # (whose it is, where this computer does not know it any more)
         self.poll()
         if sync:
             self.sync()
@@ -9977,13 +9987,14 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def on_close(self, *_):
-        self.end_login()
-        if self.busy:
-            self.toast("A build is running — wait for it to finish")
+        dirty = self.doc.dirty or self.area_dirty
+        if self.busy or dirty and self.covered:         # (said on a locked window too, and the login that is open stays)
+            self.toasts.add_toast(Adw.Toast(title="A build is running — wait for it to finish" if self.busy else "Unsaved changes. Unlock to close."))
             return True
-        if self.doc.dirty or self.area_dirty:
+        if dirty:
             self.confirm_discard(lambda: (self.stop_watch(), self.destroy()))
             return True
+        self.end_login()
         self.stop_watch()
         return False
 
@@ -14867,15 +14878,15 @@ class Window(Adw.ApplicationWindow):
             self.store_label.set_tooltip_text("The secret store lies on this controller as plain files. Protect "
                                               "encrypts it; this controller then opens it by itself when you log in.")
             self.store_button.set_label("Protect")
-        elif self.locked() or accounts and there:
+        elif self.locked():
             self.store_icon.set_from_icon_name("changes-prevent-symbolic")
             self.store_label.set_label("Secret store closed")
             self.store_button.set_label("Open")
-            self.store_button.set_visible(not accounts)         # (one button for it: the banner's)
+            self.store_button.set_visible(not (accounts and there))     # (one button for both: the banner's)
         else:
             self.store_icon.set_from_icon_name("changes-allow-symbolic")
             detail = self.store_detail()
-            self.store_label.set_label("Secret store open")
+            self.store_label.set_label("Local copy open" if accounts and there else "Secret store open")
             self.store_label.set_tooltip_text("%sOpens with: %s" % (detail.capitalize() + ". " if detail else "",
                                                                     ", ".join(s.get("opens_with") or [])))
             self.store_button.set_label("Close")
@@ -14913,15 +14924,17 @@ class Window(Adw.ApplicationWindow):
                 except ValueError:
                     return
                 if got != self.me:
-                    self.me = got
+                    was, self.me = self.person_name(), got
                     self.update_store()
+                    if self.covered == "lock" and was != self.person_name():
+                        self.lock_window()
         run_cli_then(self.cli, ["control", "me", path, "--porcelain"], answer, timeout=90)
 
     def open_store(self):
         """The banner's button: this computer's store, and with accounts the control node's too, with this computer's key."""
         path = self.doc.path
         if self.locked():
-            self.toggle_store()
+            return self.toggle_store(self.open_store)       # (this computer's first: its key may ask for a password)
         if not self.me.get("opens"):
             return
         self.store_banner.set_sensitive(False)
@@ -14943,6 +14956,10 @@ class Window(Adw.ApplicationWindow):
         until uncover()."""
         if self.covered is None:
             self.stop_watch()
+        self.forget_copied()
+        for asked in self.file_dialogs:
+            asked.cancel()
+        self.file_dialogs = []
         before = self.toasts.get_child()
         if hasattr(before, "stop"):
             before.stop()
@@ -14966,9 +14983,22 @@ class Window(Adw.ApplicationWindow):
         self.set_actions_sensitive()
         self.render_current()
         held, self.held = self.held, []
-        for dlg in held:
-            dlg.present(self)
+        for what in held:
+            what()
         self.poll()
+
+    def when_back(self, what):
+        """Is the window locked, or somebody else's? Then `what` waits for its person: True."""
+        if getattr(self, "covered", None):
+            self.held.append(what)
+            return True
+        return False
+
+    def forget_copied(self):
+        """What this app put on the clipboard goes, by Copy or by Ctrl+C in it: it may be a password. What was copied elsewhere stays."""
+        for clip in (self.get_clipboard(), self.get_primary_clipboard()):
+            if clip.is_local():
+                clip.set_content(None)
 
     def over(self, dlg):
         """A dialog of the lock, the login or somebody's places."""
@@ -15001,20 +15031,35 @@ class Window(Adw.ApplicationWindow):
     def own_again(self, login):
         """The person of this computer is back: with a login at the control node, which has done its work and ends, or a key."""
         if login is not None:
-            threading.Thread(target=login.end, daemon=True).start()
+            self.ending(login.end)
         self.note_locked(False)
         self.uncover()
-        self.sync()
-        if getattr(self, "_closed_here", False):
-            self._closed_here = False
-            self.toggle_store()
+        closed, self._closed_here = getattr(self, "_closed_here", ""), ""
+        if closed == "closing":
+            self._closed_here = "open again"        # (once it is closed: close_here)
+        elif closed:
+            self.toggle_store(self.sync)
+        else:
+            self.sync()
 
     def close_here(self):
-        """This computer's open copy of the secret store goes from its memory (Log out, Switch user)."""
-        if (self.store or {}).get("store") and not self.locked():
-            path, self._closed_here = self.doc.path, True
-            self.store = dict(self.store, open=False)
-            run_cli_then(self.cli, ["secrets", "lock", path], lambda *_: None)
+        """This computer's open copy of the secret store goes from its memory (Log out, Switch user), also before the first look said
+        whether it is open. One that did not close is said on the locked window."""
+        if not self.doc.path or self.locked() or self.store and not self.store.get("store"):
+            return
+
+        def done(rc, _out, err):
+            again, self._closed_here = self._closed_here == "open again", "closed" if rc == 0 else ""
+            if rc != 0:
+                self.toasts.add_toast(Adw.Toast(title="The secret store did not close", use_markup=False, timeout=0))
+                self.remember("The secret store did not close", "bad", (err or "").strip())
+            else:
+                self.store = dict(self.store, store=True, open=False)
+            if again:
+                self._closed_here = ""
+                self.toggle_store(self.sync) if rc == 0 else self.sync()
+        self._closed_here = "closing"
+        run_cli_then(self.cli, ["secrets", "lock", self.doc.path], done)
 
     def log_out(self):
         if self.node_view is not None:
@@ -15058,7 +15103,13 @@ class Window(Adw.ApplicationWindow):
         def work():
             view.login.end()
             GLib.idle_add(lambda: (then(), False)[1])
-        threading.Thread(target=work, daemon=True).start()
+        self.ending(work)
+
+    def ending(self, work):
+        """A login ends at the control node, beside the window. The app waits for it when it closes (end_login)."""
+        t = threading.Thread(target=work, daemon=True)
+        self.endings = [x for x in self.endings if x.is_alive()] + [t]
+        t.start()
 
     def node_locked(self):
         """The login on show is locked: by its person, or by the control node after its minutes unused."""
@@ -15070,7 +15121,7 @@ class Window(Adw.ApplicationWindow):
 
         def again(login):
             self.locked_view = None
-            threading.Thread(target=view.login.end, daemon=True).start()        # (the locked one: the new one takes its place)
+            self.ending(view.login.end)         # (the locked one: the new one takes its place)
             self.show_view(login)
             self.node_view.open(view.where, stay=True)
 
@@ -15089,11 +15140,13 @@ class Window(Adw.ApplicationWindow):
         """The app closes: the login ends at the control node, also a locked one. A few seconds at most."""
         views = [v for v in (self.node_view, getattr(self, "locked_view", None)) if v is not None]
         self.node_view = self.locked_view = None
+        if views:
+            self.forget_copied()
         for v in views:
             v.gone = True
             v.login.api.timeout = 5
-            t = threading.Thread(target=v.login.end, daemon=True)
-            t.start()
+            self.ending(v.login.end)
+        for t in self.endings:
             t.join(6)
 
     def end_shared(self):
@@ -15180,7 +15233,8 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", resp)
         dlg.present(self)
 
-    def toggle_store(self):
+    def toggle_store(self, then=None):
+        """Open or close this computer's copy. `then`: once it is open."""
         if not (self.store or {}).get("store"):
             return self.protect()
         action = "unlock" if self.locked() else "lock"
@@ -15205,6 +15259,8 @@ class Window(Adw.ApplicationWindow):
                 if getattr(self, "_sync_waits", False):        # what waited for the store
                     self._sync_waits = False
                     self.sync()
+                if then:
+                    then()
             self.poll()
             return False
 
@@ -15606,6 +15662,8 @@ class Window(Adw.ApplicationWindow):
     def notify_waits(self):
         """A machine that waits for its unlock: a desktop notification, once per wait, gone when it no longer waits
         (backlog 74; the same words as Kiwi's and the control page's)."""
+        if getattr(self, "covered", None):          # (locked, or somebody else's: at the first look of its person)
+            return
         try:
             now = {m["name"] for m in self.table_machines() if machtable.state(m) == "unlock"}
         except Exception:       # noqa: BLE001     (a look that could not be read: nothing said)
@@ -16423,6 +16481,8 @@ class Window(Adw.ApplicationWindow):
     def spawn(self, args, msg, secret=None, on_name=None):
         """The command as the window's one job: True where it started. `secret` (a password, the recovery key) goes on its stdin
         once and is dropped then, also where the command ended before it read it."""
+        if self.when_back(lambda: self.spawn(args, msg, secret, on_name)):
+            return False
         if self.busy:
             # one job at a time. The press was dropped without a word: a button pressed during an
             # apply did nothing and said nothing (the review of 1 Dec 2026)
@@ -16500,6 +16560,8 @@ class Window(Adw.ApplicationWindow):
         return True
 
     def open_sign_in(self, url):
+        if self.when_back(lambda: self.open_sign_in(url)):
+            return False
         Gtk.UriLauncher.new(url).launch(self, None, None)
         self.toast("Log in at your hosting provider: its page is open in your browser", None,
                    "The job waits for it. The link is in the output too.")
@@ -16519,11 +16581,14 @@ class Window(Adw.ApplicationWindow):
             pass
         self.append_log("\n(stopped here%s)\n" % (", hard" if again else ""))
 
-    def after_spawn(self, rc, said="", args=()):
+    def after_spawn(self, rc, said="", args=(), what=""):
         """`said`: what the job said last (a Said: with the names said with it, for told)."""
+        what = what or getattr(self, "_busy_msg", "")
+        if self.when_back(lambda: self.after_spawn(rc, said, args, what)):
+            self.set_busy(False, "")        # (it ended: the window may close)
+            return False
         self._job_ok = rc == 0
         self._said_last = next((x[len("error: "):] for x in reversed(str(said).splitlines()) if x.startswith("error: ")), "")
-        what = getattr(self, "_busy_msg", "")
         self.set_busy(False, "")
         if rc != 0 and args[:1] == ["apply"] and told(said, said, "host-key-changed", "host key is not the one on record"):
             self.other_host_key(args, said)

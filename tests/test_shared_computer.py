@@ -219,8 +219,12 @@ class TestWhoseThisComputerIs(WebBase):
         with mock.patch.object(self.c, "person_of", return_value="mira"), mock.patch.object(self.c, "role_of", return_value="admin"):
             self.assertEqual(self.me(), {"kind": "accounts", "person": "mira", "role": "admin", "node": "open", "opens": False, "locks": True})
             self.c.lock_store()
-            self.assertEqual({k: self.me()[k] for k in ("node", "opens")}, {"node": "closed", "opens": True})
-            self.assertFalse(self.me("password")["opens"])          # (there the network password opens it, as before)
+            self.assertEqual({k: self.me()[k] for k in ("node", "opens")}, {"node": "closed", "opens": False})      # (the network password opens it)
+            # an admin's role alone does not (a shared computer with "Admin here"): what is sealed for this key does (outside review, 29 Dec 2026)
+            box = lambda _dir: {"for": {"pixel": "sealed"}}      # noqa: E731
+            for may, sealed, opens in ((True, box, True), (False, box, False), (True, lambda _dir: {"for": {}}, False)):
+                with mock.patch.object(self.c, "_may_open", return_value=may), mock.patch.object(storeopen, "read", sealed):
+                    self.assertIs(self.me()["opens"], opens)
         self.server.should_exit = True
         with mock.patch.object(controlsync, "api_for", side_effect=util.NamedError("control-node-silent", "does not answer")):
             self.assertEqual(self.me(), {"kind": "accounts", "person": "mira", "role": "admin", "node": "away", "opens": False, "locks": True})
@@ -236,12 +240,14 @@ class TestWhoseThisComputerIs(WebBase):
         copy = self.c.store.dir                     # (a copy with the salt and the list of keys: as every admin's computer has)
         self.server.should_exit = True              # the control node is away
         self.assertTrue(nodeview.unlocks(copy, password=self.PW))
+        self.assertTrue(nodeview.unlocks(copy, password=" %s\n" % self.PW))         # (as the control node takes it)
         for no in ({"password": "another password"}, {"password": ""}, {}, {"recovery": ""}, {"recovery": self.key}, {"recovery": "AGE-SECRET-KEY-1"}):
             self.assertFalse(nodeview.unlocks(copy, **no), no)
         key, public = storemod.keygen(self.c.store.pq())
         ways = [(n, public if n == "recovery" else k) for n, k in self.c.store.ways()]
         with mock.patch.object(storemod.Store, "ways", return_value=ways):
             self.assertTrue(nodeview.unlocks(copy, recovery=" %s\n" % key))
+            self.assertTrue(nodeview.unlocks(copy, recovery=key.lower()))
         self.assertFalse(nodeview.unlocks(self.here, password=self.PW))
 
     def test_somebody_else_logs_in_with_the_address_alone(self):
@@ -254,6 +260,12 @@ class TestWhoseThisComputerIs(WebBase):
         self.assertNotIn("pixel", util.read_text(os.path.join(shared, "shared.json")))
         with self.assertRaisesRegex(util.KiwiError, "no control node"):
             nodeview.from_copy(shared, self.tmp)
+
+    def test_this_computers_name(self):
+        """A host name with other characters could not log in at all: the control node refused the name."""
+        for host, name in (("desk", "desk"), ("Office_PC.lab.test", "office-pc"), ("a" * 40, "a" * 28), ("___", "computer")):
+            with mock.patch.object(controlsync.socket, "gethostname", return_value=host):
+                self.assertEqual(controlsync.own_name(), name)
 
     def test_the_networks_kind_by_this_copy(self):
         for salt, ways, kind in ((True, ["control"], "password"), (False, ["control"], "accounts"), (False, ["desktop"], "password")):
@@ -320,6 +332,11 @@ class TestJoinByLogin(WebBase):
         with self.assertRaisesRegex(util.KiwiError, "Nothing was joined"):
             self.join("login", over=lambda: len(self.said) > 6)
         self.assertEqual(self.cancelled, [ID])
+        gave_up = iter([False, True])   # (while the yes was on its way: outside review, 29 Dec 2026)
+        with self.assertRaisesRegex(util.KiwiError, "Nothing was joined"), \
+                mock.patch.object(controlsync, "_joined", side_effect=AssertionError):
+            self.join("in", over=lambda: next(gave_up))
+        self.assertFalse(os.path.exists(self.new))          # the next try joins into this folder again
         self.assertEqual(self.keyring, {})
         self.assertFalse(os.path.exists(os.path.join(self.new, controlsync.REMOTE)))
 

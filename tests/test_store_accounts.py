@@ -942,6 +942,18 @@ class Accounts(tk.StoreBase):
         self.f.defaults["backup"] = {"extra": ["more", store.SWAP]}
         for listing in (backup.fleet_files, backup.copy_files):
             self.assertFalse({"more/another", "more/memory", store.SWAP + "/3"} & {n for _, n in listing(self.f)})
+        self.assertLessEqual({"more/another", "more/memory", store.SWAP + "/3"}, set(backup.left_out(self.f)))
+        # files of the same names in other folders are ordinary ones: they were missing without a word (outside review, 29 Dec 2026)
+        for n in ("reports/control/open.json", "reports/fleet/.key", "reports/%s/3" % store.SWAP, "reports/spare/control/auto.key"):
+            os.makedirs(os.path.dirname(os.path.join(self.tmp, n)), exist_ok=True)
+            util.write_text(os.path.join(self.tmp, n), "mine")
+        self.f.defaults["backup"] = {"extra": ["reports", "control/open.json"]}
+        for listing in (backup.fleet_files, backup.copy_files):
+            self.assertEqual(sum(n.startswith("reports/") for _, n in listing(self.f)), 4)
+        self.assertEqual(backup.left_out(self.f), ["control/open.json"])
+        self.assertIn("never leaves the control node", backup.shortfalls(self.f, b"")[0])
+        self.f.defaults["backup"] = {}
+        self.assertEqual(backup.left_out(self.f), [])
 
     def test_push_cannot_switch_kind(self):
         c = self.c
@@ -1149,6 +1161,33 @@ class Accounts(tk.StoreBase):
         self.assertEqual(c._whose(), c._whose_read(c._persons_file()))
         self.assertFalse(os.path.exists(c.salt_file))
         self.assertIsNone(c.unsaved())
+
+    def test_a_backup_whose_owners_cannot_be_read(self):
+        """With one password it comes back and the owners are given again, as before there were accounts (outside review, 29 Dec 2026).
+        With accounts nobody could log in without them: refused, and the machine stays empty."""
+        c = self.c
+        c.lock_store()
+        self.assertTrue(c.login(OLD))
+        record = os.path.join(c.store.link, "controllers.json")
+        for accounts in (False, True):
+            if accounts:
+                c.switch_to_accounts()
+            was = util.read_bytes(record)
+            util.write_text(record, "{")
+            archive = backup.create_copy(self.f)
+            util.write_bytes(record, was)
+            new = self.node(os.path.join(self.tmp, "restore-%s" % accounts))
+            if accounts:
+                with self.assertRaises(storeopen.Damaged):
+                    new.restore_run(new.setup_code(), NEW, archive, self.recovery)
+                self.assertTrue(new.fresh())
+            else:
+                new.restore_run(new.setup_code(), NEW, archive, self.recovery)
+                self.assertEqual(new.network_mode(), "password")
+                self.assertIn("assign them again", str(new.audit_tail(9)))
+                new.lock_store()
+                self.assertTrue(new.login(NEW))
+                new.lock_store()
 
     def test_accounts_restore_undo(self):
         self.c.switch_to_accounts()

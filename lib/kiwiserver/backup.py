@@ -147,10 +147,13 @@ def _below(fleet, roots, skip):
         return rel
 
     # Even backup.extra may name the control directory, a spare copy, or a link into either.
-    private = ("/" + storeopen.FILE, "/control/auto.key", "/control/auto.jwe", "/fleet/.key")
+    # By their real place: a file of the same name in another folder is an ordinary one (outside review, 29 Dec 2026).
+    from . import takeover
+    home = os.path.realpath(fleet.dir)
+    keys = [os.path.join(home, "control", n) for n in ("open.json", "auto.key", "auto.jwe")] + [
+        os.path.join(os.path.dirname(os.path.realpath(fleet.path)), ".key")]
     # A cut swap can still hold the box and even the disk key, under numbers. The RAM key and the
     # finished files can also have another name (a hard link below backup.extra).
-    keys = [os.path.join(fleet.dir, n[1:]) for n in private[:-1]] + [os.path.join(os.path.dirname(os.path.realpath(fleet.path)), ".key")]
     identities = set()
     for path in keys:
         if os.path.isfile(path):
@@ -158,25 +161,24 @@ def _below(fleet, roots, skip):
             if s.st_nlink > 1:
                 identities.add((s.st_dev, s.st_ino))
 
-    def held(path):
-        path = storemod.unmoved(path)
-        return path.endswith(private) or "/" + storemod.SWAP + "/" in path or "/.restore-staging/" in path or (
-            "/before-save-" in path and os.path.basename(path) in ("open.json", "auto.key", "auto.jwe"))
+    def held(real):
+        real = storemod.unmoved(real)
+        top = os.path.relpath(real, home).split(os.sep)[0]
+        return real in keys or top in (storemod.SWAP, ".restore-staging") or os.path.basename(real) in ("open.json", "auto.key", "auto.jwe") and (
+            top in ("spare", takeover.TAKING) or top.startswith("before-save-"))
 
     for f in files:
-        real = os.path.realpath(f)
-        if identities:
-            s = os.stat(f)
-            if (s.st_dev, s.st_ino) in identities:
-                continue
-        if not (held(f) or held(real)) and real not in seen and not skip(name(f), real):
+        real, s = os.path.realpath(f), os.stat(f) if identities else None
+        if held(real) or s and (s.st_dev, s.st_ino) in identities:
+            left.append(f)          # (named: whoever chose its folder may count on it)
+        elif real not in seen and not skip(name(f), real):
             seen.add(real)
             out.append((f, name(f)))
     taken = tuple(os.path.realpath(r) + os.sep for r in roots)
     for p in left:
         there = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
         folder = os.path.islink(p) and os.path.isdir(p) and (os.path.realpath(p) + os.sep).startswith(taken)     # (taken by its own name)
-        if not folder and not held(there) and not held(os.path.realpath(p)) and name(p) not in without and not skip(name(p), there):
+        if not folder and name(p) not in without and not skip(name(p), there):
             without.append(name(p))
     return out, sorted(without)
 
@@ -390,7 +392,8 @@ def shortfalls(fleet, data):
     out = ["it is without %s: named in backup.extra, and not there" % x for x in missing(fleet)]
     left = left_out(fleet)
     if left:
-        out.append("it is without %s%s: not a file (a link that leads nowhere or to a folder, a socket), or a folder that cannot be read"
+        out.append("it is without %s%s: not a file (a link that leads nowhere or to a folder, a socket), a folder that cannot be read, or a key "
+                   "that never leaves the control node"
                    % (", ".join(left[:NAMED_MOST]), " and %d more" % (len(left) - NAMED_MOST) if len(left) > NAMED_MOST else ""))
     if len(data) > COPY_MOST:
         out.append("it is %d MB, more than the %d MB the control page takes: restore it with Kiwi Server or kiwi-server restore"

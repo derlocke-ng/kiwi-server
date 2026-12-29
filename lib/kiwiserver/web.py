@@ -3444,7 +3444,8 @@ def make_app(control: Control):
         return await call_next(request)
 
     # These API changes take the page's login too. The others ask for their own token or proof.
-    PAGE_WRITES = ("/api/controllers/accounts", "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}")
+    PAGE_WRITES = ("/api/controllers/accounts", "/api/controllers/waiting/{name}", "/api/controllers/joined/{name}", "/api/controllers/stopped/{person}",
+                   "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}")
 
     @app.middleware("http")
     async def own_pages_only(request: Request, call_next):
@@ -5144,10 +5145,14 @@ def make_app(control: Control):
         at = urllib.parse.urlsplit((control.admin_client() or {}).get("issuer") or "")
         return "https://%s/ui/logout" % at.netloc if at.scheme == "https" and at.netloc else ""
 
+    def names_here(request):
+        """Who logged in with this browser before, its own word alone: nothing here says which names there are (outside review, 29 Dec 2026)."""
+        return [n for n in (request.cookies.get(BEEN) or "").split(".") if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", n)][:5]
+
     def login_view(request, error=None, account=None, out=False, damage=None):
         """After logout, end the accounts' sign-in too. Its cookie goes only to the same site."""
         accounts = not damage and control.network_mode() == "accounts"
-        names = sorted((control.accounts_been() & control.role_groups().keys()) - control.barred()[1]) if accounts and not control.locked() else []
+        names = names_here(request) if accounts and not control.locked() else []
         if account is None:
             account = accounts or control.account_login()
         here, there = (request.url.hostname or "").split("."), accounts_out()
@@ -5165,23 +5170,14 @@ def make_app(control: Control):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
         accounts = control.network_mode() == "accounts"
-        admins = set(control.admin_accounts()) - control.barred()[1]
-        rows = []
-        if len(admins) > 1:
-            rows.append(uimod.row("Another admin", "Sends you a reset link",
-                                  info="In Accounts, choose your name and Reset link. It sets a new password and second factor."))
-        try:
-            devices = admins and control._open_devices()
-        except KiwiError:           # Unreadable controller records cannot vouch for a device.
-            devices = {}
-        if devices:
-            rows.append(uimod.row("Your phone or computer", "Makes a reset link in Kiwi or Kiwi Server",
-                                  info="Use your own device in Controllers. In Kiwi or Kiwi Server, choose your name and Reset link."))
-        recover = ""
-        if dict(control.store.ways()).get("recovery"):
-            recover = "/login/recovery" if accounts else "/recover"
-            line = "Logs you in once. All admins are told." if accounts else "Sets a new network password"
-            rows.append(uimod.row("Recovery key", line, go=recover))
+        # (nobody is logged in: the same rows for everybody, by what the login page shows, never how many admins or devices there are)
+        rows = [uimod.row("Another admin", "Sends you a reset link",
+                          info="In Accounts, choose your name and Reset link. It sets a new password and second factor."),
+                uimod.row("Your phone or computer", "Makes a reset link in Kiwi or Kiwi Server",
+                          info="Use your own device in Controllers. In Kiwi or Kiwi Server, choose your name and Reset link."),
+                ] if accounts or control.account_login() else []
+        recover = "/login/recovery" if accounts else "/recover"
+        rows.append(uimod.row("Recovery key", "Logs you in once. All admins are told." if accounts else "Sets a new network password", go=recover))
         return page("login-help.html", parts=uihtml.draw([uimod.group(rows=rows)], PageCtx(request, {"machines": []})), recover=recover,
                     domain=(control.fleet_info() or {}).get("domain"), password=not accounts and control.password_shown(), accounts_out=accounts_out())
 
@@ -5302,6 +5298,7 @@ def make_app(control: Control):
         return r
 
     ACCOUNT_STATE = "kiwi_login_state"
+    BEEN = "kiwi_been"                  # who logged in with this browser, for its login page
     confirmations = freshlogin.FreshLogins(control)
 
     def account_redirect(c, home, about):
@@ -5385,6 +5382,9 @@ def make_app(control: Control):
             "arrived.html", to=own_place(base64.urlsafe_b64decode(place).decode()) if place else "/",
             resume=not login and not place and control.network_mode() == "accounts")
         logged_in(r, token, True)
+        # (lax: the accounts' page sends the browser here, and a strict one would not come along with the names of before)
+        r.set_cookie(BEEN, ".".join([person] + [n for n in names_here(request) if n != person][:4]), path="/login", httponly=True, samesite="lax",
+                     secure=True, max_age=90 * 86400)
         r.delete_cookie(ACCOUNT_STATE)
         return r
 
@@ -5467,12 +5467,12 @@ def make_app(control: Control):
 
     @app.post("/logout")
     def logout(request: Request, csrf: str = Form("")):
-        """Log out, and Switch user on the lock screen: the login ends, locked or not."""
-        r, token = login_page(), own_mark(request, csrf)
-        if token:
+        """Log out, and Switch user on the lock screen: the login ends, locked or not, and while the store is closed too: it would go on
+        with the store's next opening (outside review, 29 Dec 2026)."""
+        r, token = login_page(), None if getattr(request.state, "lan_only", False) else request.cookies.get(COOKIE)
+        if token and util.same_mark(control.csrf(token), csrf):
             control.logout(token)
             r = RedirectResponse("/login?out=1", status_code=303)
-        if token or posted(request, csrf):
             r.delete_cookie(COOKIE)
             r.delete_cookie(pagelock.MARK)
         return r
@@ -11531,9 +11531,9 @@ def make_app(control: Control):
 
     @app.get("/controllers/accounts")
     def admin_login_page(request: Request, poll: bool = False, job: str = "", change: bool = False):
-        if not control.locked() and not user(request):
+        if not user(request):
             return login_page()
-        if job and user(request):
+        if job:
             meta = control.job(job)
             if not meta or meta["action"] != "admin-login":
                 raise HTTPException(404)
@@ -12352,7 +12352,8 @@ def make_app(control: Control):
         controller that waits for its person, `may` is empty then); `may`: every word of may.MAY that role has, all that this person can do
         here (an app hides by it and keeps no table); `name`: the controller, or the page's login; `person`: the
         account behind it, or "". `why`: "store-closed" when there is no role because whose the controllers are is in the
-        closed secret store and in no copy: POST /api/store/open first. `csrf`: only for a login of the page, what its forms send
+        closed secret store and in no copy: POST /api/store/open first. `opens`: while the store is closed, whether this controller's
+        own key opens it there. `csrf`: only for a login of the page, what its forms send
         along. 401 when nobody is logged in."""
         who = asking(request)
         if not who:
@@ -12370,6 +12371,8 @@ def make_app(control: Control):
                            "name": person or name, "emergency": not controller and emergencylogin.is_one(name)},
                  "account_login": bool(control.admin_client() and control.admin_back()),
                  "password": {"taken": bool(why), "why": why}, "lock_after": control.lock_after()}
+        if controller and control.locked():
+            shown["opens"] = control.opens_it(name)
         if not controller:              # (for a program that posts the page's forms with this login: Kiwi Server on a shared computer)
             shown["csrf"] = control.csrf(request.cookies.get(COOKIE))
         return JSONResponse(dict({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person, **shown},

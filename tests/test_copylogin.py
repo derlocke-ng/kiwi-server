@@ -157,6 +157,8 @@ class TestRecovery(unittest.TestCase):
             self.assertEqual(mine, {"recovery": "ssh-ed25519 next", "at": 9})
             state = {"copy": {"hosts": {"a": 8}}}
             self.assertTrue(copylogin.waits(mine, state))
+            self.assertTrue(copylogin.waits(mine, {"copy": {"hosts": {"a": 9}}}))       # (the same second: it may be the old one's)
+            self.assertFalse(copylogin.waits(mine, {"copy": {"hosts": {"a": 10}}}))
             copylogin.stored(state, "a", mine["recovery"])
             self.assertEqual(copylogin.ready(mine, state, ["a"]), ["a"])
 

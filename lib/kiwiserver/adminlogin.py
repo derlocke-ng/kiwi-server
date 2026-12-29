@@ -1,5 +1,7 @@
 """Choosing how admins log in. The page and the API read the same checks."""
 import contextlib
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -34,7 +36,7 @@ class Switch:
         self.reading = threading.Lock()
         self.starting = threading.Lock()
         self.delivering = threading.Lock()
-        self.current = None
+        self.current = self.asked = None
         self.pending = {n[12:-5] for n in os.listdir(control.dir) if re.fullmatch(r"admin-login-\d{8}-\d{6}-[a-f0-9]{6}\.json", n)}
 
     def probe(self, key, read, fresh):
@@ -147,10 +149,15 @@ class Switch:
                 raise util.KiwiError("The passwords differ.")
             if len(password.strip()) < MIN_PASSWORD:
                 raise util.KiwiError("Use at least %d characters for the password." % MIN_PASSWORD)
+        # (the same form sent twice is one job. Another password is another wish, and its sender must not hear that it was done)
+        asked = hmac.new(c._session_key, ("%s|%s|%s" % (who, mode, password)).encode(), hashlib.sha256).digest()
         with self.starting:
             current = self.current
             if current and current["mode"] == mode and current["state"] in ("waiting", "running", "ok"):
-                return current["id"]
+                if mode == "accounts" or asked == self.asked:
+                    return current["id"]
+                if current["state"] != "ok":
+                    raise util.KiwiError("The network password is being set already.")
             if mode == c.network_mode():
                 raise util.KiwiError("The network already uses this way to log in.")
             meta = dict(id=c.job_id(), action="admin-login", mode=mode, user=who, hosts=[], asked=c.clock(), priority="person",
@@ -159,7 +166,7 @@ class Switch:
             c._write(meta)
             thread = threading.Thread(target=self.worker, args=(meta, token, address, recovery, password), daemon=True)
             c._enqueue(meta, thread)
-            self.current = meta
+            self.current, self.asked = meta, asked
             thread.start()
             return meta["id"]
 
@@ -171,22 +178,25 @@ class Switch:
                     raise util.KiwiError(meta.get("refused") or "Stopped before it began.")
                 meta.update(started=c.clock(), state="running")
                 c._write(meta)
+                # (these wait for Accounts: before any lock, so that somebody can lose the admin role meanwhile)
+                seen, rows = c.role_groups(), [self.app(True), self.second_factor(True)] if meta["mode"] == "accounts" else []
                 with c._changing_controllers():
-                    job = (meta, token, address, recovery)
+                    job = (meta, token, address, recovery, seen, rows)
                     if meta["mode"] == "accounts":
                         c.switch_to_accounts(job=job)
                     else:
                         c.switch_to_password(password, job=job)
         except Exception as e:  # noqa: BLE001 -- every failed job needs an end, even on a full disk
-            if not os.path.exists(self.receipt(jid)):
+            if not c.store.swap_begun() and not os.path.exists(self.receipt(jid)):
                 meta.update(state="stopped" if jid in c._stopped else "failed", error=str(e), ended=c.clock(), rc=1)
                 c._write(meta)
                 c._keep(meta)
                 return
         finally:
-            if meta["state"] in ("waiting", "running") and os.path.exists(self.receipt(jid)):
+            begun = c.store.swap_begun()        # decided, and its files wait for the disk: it runs until retry() finds the receipt
+            if not begun and meta["state"] in ("waiting", "running") and os.path.exists(self.receipt(jid)):
                 meta.update(state="ok", ended=c.clock(), stage="tell", rc=0)
-            c._release_job(meta)
+            c._release_job(dict(meta, state="saving") if begun else meta)
         self.pending.add(jid)
         self.retry()
 
@@ -195,19 +205,18 @@ class Switch:
 
     @contextlib.contextmanager
     def verified(self, job, writes):
-        """The caller holds the store gate. Let demotions through while waiting for Accounts."""
+        """The caller holds the store gate. What waits for Accounts was asked before it did (worker)."""
         c = self.c
         if not job:
             with c._roles_lock, c.offboard_lock:
                 yield
             return
-        meta, token, address, recovery = job
+        meta, token, address, recovery, seen, rows = job
         who = meta["user"]
-        rows = [self.app(True), self.second_factor(True)] if meta["mode"] == "accounts" else []
         with c._roles_lock, c.offboard_lock:
             if c.session(token) != who or self.account(who)["state"] != "ok":
                 raise util.KiwiError("Log in with your own admin account first.")
-            if c._renew_due:
+            if c._renew_due or c.role_groups() != seen:
                 raise util.KiwiError("Roles changed. Check again.")
             if rows:
                 rows.extend([self.device(), self.key(recovery, who, address), self.backup(), self.persons()])
@@ -238,6 +247,8 @@ class Switch:
     def finish(self, jid, deliver):
         c, path = self.c, self.receipt(jid)
         meta = json.loads(util.read_text(path))
+        if self.current and self.current["id"] == jid:
+            self.current = meta
         who = meta["user"]
         if meta["mode"] == "accounts":
             title, text = "Admins log in with accounts now", "%s chose account login for admins." % who[8:]

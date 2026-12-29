@@ -922,8 +922,9 @@ def waiting_devices(j, overview=False):
             "It gets the role of %s." % r["person"] if r.get("person") else "It becomes a controller."
         buttons = {"allow": button("Allow", "join-allow:" + at, "suggested", ["Allow %s?" % r["name"], "Its screen shows %s? %s" % (r["fingerprint"], gets), "Allow"]),
                    "refuse": button("Refuse", "join-refuse:" + at)}
-        if r["can"] or not overview:
-            waiting.append(row(r["name"], "%s\n%s" % (_joins(r), r["fingerprint"]), dot="warn", lines=2, buttons=[buttons[w] for w in ("allow", "refuse") if w in r["can"]]))
+        can = r.get("can") or ()
+        if can or not overview:
+            waiting.append(row(r["name"], "%s\n%s" % (_joins(r), r["fingerprint"]), dot="warn", lines=2, buttons=[buttons[w] for w in ("allow", "refuse") if w in can]))
     return [group("Waiting devices", waiting, info="Compare the fingerprint with the one on the device's screen. Without an answer the request ends after 15 minutes.",
                   key="joining")] if waiting else []
 

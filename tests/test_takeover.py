@@ -210,6 +210,7 @@ class TestTakingOver(Two):
         t = self.take()
         self.assertEqual((t.error, self.starts), ("", [1]))
         self.assertEqual(util.read_text(os.path.join(self.new, "control", "open-due")), "{}")
+        os.remove(os.path.join(self.new, "control", "open-due"))
         roles = self.who()
         self.assertEqual((roles["quince"]["role"], roles["quince"]["number"], roles["quince"]["before"]), (charge.ACTING, 1, "papaya"))
         self.assertTrue(roles["quince"]["free"])            # it said so itself: nobody waits

@@ -19839,26 +19839,23 @@ class TestControl(StoreBase):
         key = store.copy_key_from(self.init())
         c = self.control()
         c.set_password(self.PW)
-        old, public = copylogin.pair(key, self.PW)[1], copylogin.pair(key)[1]
+        old = copylogin.pair(key, self.PW)[1]
         write(os.path.join(c.store.link, copylogin.FILE), json.dumps({"key": old, "at": 1}))
         write(c.disk_key_file, c._password_key(self.PW))
         c.lock_store()
         c = self.control()
         with mock.patch.object(c, "_disk_encrypted", return_value=True), mock.patch("hashlib.scrypt", side_effect=AssertionError):
             self.assertTrue(c.try_auto())
+        # (the machines go on asking for that password too; the key alone counts once admins have accounts: tests/test_store_accounts.py)
+        self.assertEqual(copylogin.read(c.store.link), {"key": old, "at": 1})
         state = {"copy_login": {"a": copylogin.key_print(old)}, "copy": {"hosts": {"a": 2}}}
-        mine = copylogin.read(c.store.link)
-        self.assertTrue(copylogin.waits(mine, state))
-        self.assertEqual(copylogin.ready(mine, state, ["a"]), ["a"])
         with mock.patch.object(remote, "run") as run, mock.patch.object(cli, "change_state", lambda f, change: change(state)):
             cli.copy_login(self.f, self.f.hosts["a"], "t")
-        self.assertEqual(run.call_args.args[2].decode().splitlines(), [copylogin.authorized_line(k) for k in (public, old)])
-        self.assertEqual(state["copy_login"]["a"], copylogin.key_print(public))
+        self.assertEqual(run.call_args.args[2].decode().splitlines(), [copylogin.authorized_line(old)])
         secret, pub = store.keygen(c.store.pq())
         c.recovery_take(self.PW, pub, store.copy_key_from(secret))
         mine = copylogin.read(c.store.link)
-        self.assertEqual(mine["recovery"], copylogin.pair(store.copy_key_from(secret))[1])
-        self.assertNotEqual(mine["key"], old)
+        self.assertEqual((mine["key"], mine.get("recovery")), (copylogin.pair(store.copy_key_from(secret), self.PW)[1], None))
         self.assertEqual(copylogin.ready(mine, state, ["a"]), [])
 
     def test_on_an_encrypted_disk_it_opens_by_itself_after_a_restart(self):
@@ -28670,13 +28667,22 @@ class TestFirstRunPage(StoreBase):
             text = r.read().decode()
             return r.status, json.loads(text) if text[:1] == "{" else {}, text, (r.headers.get("set-cookie") or "").split(";")[0]
 
-    def lost(self):
+    def lost(self, accounts=False):
         """A network made here with a phone named pixel, and lost: (its recovery key, its network backup, its machines, another
-        phone's controller key of the same kind)."""
+        phone's controller key of the same kind). `accounts`: its admins had accounts. self.lets_in: what its machines let fetch the backup."""
+        from kiwiserver import copylogin
         body = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))[1]
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
         pq = self.c.store.pq()
         self.c.store.add("pixel", store.keygen(pq)[1])
+        if accounts:
+            c = self.c
+            c.accounts_answer = c.has_accounts = lambda: True
+            c._roles_put({"mira": ["admins"]})
+            c.set_person("pixel", "mira")
+            self.assertTrue(c.login_person("mira", groups=["admins"]) and c.try_recovery(recovery))
+            c.switch_to_accounts()
+        self.lets_in = {v for k, v in copylogin.read(self.c.store.link).items() if k != "at"}
         data, machines = self.c.network_copy()[1], sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
         self.c.lock_store()
         return recovery, data, machines, store.keygen(pq)[1]
@@ -29108,8 +29114,7 @@ class TestFirstRunPage(StoreBase):
     @needs_setup_keys
     def test_fetch_with_the_recovery_key_alone(self):
         from kiwiserver import copylogin
-        recovery, data, machines, key = self.lost()
-        public = copylogin.pair(store.copy_key_from(recovery))[1]
+        recovery, data, machines, _key = self.lost(accounts=True)
         c, _folder, self.url = self.another_machine()
         new = "a new password for this page"
         form = dict(code=c.setup_code(), machine="papaya", recovery=recovery, new_password=new, again=new)
@@ -29118,20 +29123,16 @@ class TestFirstRunPage(StoreBase):
 
         def machine(argv, **kw):
             mine = argv[argv.index("-i") + 1]
-            self.assertEqual(subprocess.check_output(["ssh-keygen", "-y", "-f", mine], text=True).strip(), public)
+            self.assertEqual({subprocess.check_output(["ssh-keygen", "-y", "-f", mine], text=True).strip()}, self.lets_in)
             return subprocess.CompletedProcess(argv, 0, data, b"")
         with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)):
             self.assertEqual(self.ask("/setup/fetch", form)[:2], (303, "/"))
         self.assertEqual(sorted(config.Fleet.load(c.fleet_path).hosts), machines)
+        self.assertEqual(c.network_mode(), "accounts")
         c.lock_store()
-        self.assertTrue(c.login(new))
+        self.assertIsNone(c.login(new))
+        self.assertTrue(c.open_with_recovery(recovery))
         c.lock_store()
-
-        c, folder, self.url = self.another_machine("node3")
-        phone = dict(form, code=c.setup_code(), controller_name="phone", controller_key=key)
-        with mock.patch.object(copylogin, "fetch", return_value=data) as fetch:
-            self.back_for_the_phone(c, folder, "/api/setup/fetch", phone, machines, [new, recovery])
-            fetch.assert_called_once_with("papaya", recovery, None)
 
     @needs_setup_keys
     def test_the_first_page_asks_for_the_last_password_only_on_refusal(self):

@@ -335,10 +335,10 @@ def persons(win):
             if recent:
                 if asked or not isinstance(win.get_visible_dialog(), Adw.AlertDialog):
                     raise RuntimeError("a copy of a network stays here, and nothing says so")
-                win.get_visible_dialog().close()        # (Cancel)
+                win.get_visible_dialog().response("close")
                 yield from settled()
                 if asked:
-                    raise RuntimeError("Cancel set the shared computer up")
+                    raise RuntimeError("set up as shared beside a copy of a network")
                 close_dialogs(win)
             elif asked != ["control.example"] or win.covered != "start" or gui.gui_conf().get("shared") is not True:
                 raise RuntimeError("set up as shared: %s, the window shows %r" % (asked, win.covered))

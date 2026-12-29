@@ -58,7 +58,7 @@ def in_charge(fleet_dir):
 
 def by_accounts(got):
     """Is the network data here (spare.received) one whose admins have accounts? No password opens that: the recovery key or an admin's device."""
-    return bool(got) and os.path.isfile(os.path.join(got["dir"], storeopen.FILE))
+    return bool(got and got.get("dir")) and os.path.isfile(os.path.join(got["dir"], storeopen.FILE))
 
 
 def state(fleet_dir, now=None, taker=None):

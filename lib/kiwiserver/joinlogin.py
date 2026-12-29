@@ -233,7 +233,7 @@ class JoinLogins:
             if a.state != "in" or a.until < self.c.clock():
                 return dict(self.shown(a), fingerprint=a.fingerprint)
             self._asks.pop(a.id)                # (once: the answer that got lost is a new login)
-        if not self.c.session(a.token):         # (its role ended meanwhile, or its logins were)
+        if self._account(a) or not self.c.session(a.token):         # (its role ended meanwhile, or its logins were)
             self._end(a)
             return {"state": "refused", "until": int(a.until), "reason": "no-role", "fingerprint": a.fingerprint}
         return {"challenge": base64.b64encode(storemod.encrypt_to(a.key, a.token.encode())).decode(), "session": True}
@@ -639,10 +639,10 @@ class JoinLogins:
         self._keep(lambda got: got["stopped"].pop(person, None))
 
     def again(self, person, who, by, admin):
-        """Another admin lets this account's logins add devices again. `by`: the account of who asks."""
+        """Another admin lets this account's logins add devices again. `by`: the account of who asks; a shared controller names its person."""
         if person not in self.kept()["stopped"]:
             raise KiwiError("Joins by login of %s are not stopped." % person)
-        if not admin or by == person:
+        if not admin or person in (by, self.c.person_of(who)):
             raise util.NamedError("not-yours", "Another admin allows it, or a new password.")
         self._lift(person)
         self.c.audit(who, "allowed joins by login of %s again" % person)

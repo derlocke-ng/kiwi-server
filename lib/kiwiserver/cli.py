@@ -8141,7 +8141,7 @@ def cmd_control(args):
     if args.identity and args.action != "join":
         st_here = store.Store.for_fleet(fleet_path)
         key = store.key_in_file(args.identity, st_here.pq() if st_here.exists() else None)
-    me = args.name or socket.gethostname().split(".")[0].lower()
+    me = args.name or controlsync.own_name()
     folder = args.dir or (None if args.ssh else controlsync.folder_of(fleet_dir))
     if args.action == "join" and args.dir:      # through a synced folder: ask, then (once accepted) fetch
         if controlsync.folder_of(fleet_dir):

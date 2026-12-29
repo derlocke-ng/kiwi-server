@@ -1305,7 +1305,15 @@ class Control:
             util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain[fleet_name], 0o600)
             st.unlock(recovery)
             twice = st.one_key_each(recovery=storemod.public_of(recovery))
-            if storeopen.mode(st) == "accounts" and roles in left:
+            try:
+                accounts = storeopen.mode(st) == "accounts"
+            except storeopen.Damaged:       # its backup login tells the kind too (_copy_access). With a password the owners are given again, as ever
+                from . import copylogin
+                if not copylogin.read(st.link).get("key"):
+                    raise
+                accounts = os.remove(os.path.join(st.dir, "secrets/controllers.json"))
+                self.audit("admin", "whose the controllers are could not be read in the network backup: assign them again")
+            if accounts and roles in left:
                 left.remove(roles)
             identity = self._keep_restored(tmp, st, password, {names[n]: plain[n] for n in names if n in plain}, plain.get(state_name),
                                            backupmod.made_at(archive), controller, plain.get(roles))
@@ -2948,6 +2956,8 @@ class Control:
                     raise util.NamedError("recovery-not-sent", "keep both recovery keys: %s" % e)
                 raise
             self._copy_tried = -1e12
+            if accounts:                # whoever is logged in with the old one, or gives a name now: no longer
+                self._end_logins("admin")
             try:
                 self.audit(user, "a new recovery key", address=address)
                 self.cred_reset().proved(user)
@@ -3139,6 +3149,8 @@ class Control:
                 got = dict(got, dropped=list(got["dropped"]) + aside)       # (a key that only proves a controller is of the old kind too)
         finally:
             self.lock.release()
+        if fresh:                       # (as recovery_take: the recovery key is another one)
+            self._end_logins("admin")
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring held the old password's key
         self.audit(user, "rekeyed the secret store to hybrid keys (classical and post-quantum combined)%s" % (
             "; to join as controller again: %s" % ", ".join(got["dropped"]) if got["dropped"] else ""), address=address)
@@ -4151,6 +4163,13 @@ class Control:
             return False
         self._change_begins()        # an SSH push may have arrived just before the request
         return who in dict(self.store.ways()) and who in self._open_devices() and not self._lost_device([who], self._whose())
+
+    def opens_it(self, who):
+        """Does this controller's own key open the closed store? Only said: nothing is handed out and nothing counted."""
+        try:
+            return self._may_open(who) and who in storeopen.read(self.fleet_dir)["for"]
+        except (KiwiError, OSError):
+            return False
 
     def open_blob(self, who, address="?"):
         with self.lock.anyway():
@@ -6148,7 +6167,7 @@ class Control:
             if free and accounts and not self.locked() and not self._pushed():
                 self._renew_if_due()
             locks.enter_context(self._roles_lock)
-            admins = {n for n, gs in self.role_groups().items() if may.role_of_groups(gs) == "admin"}
+            admins, had = {n for n, gs in self.role_groups().items() if may.role_of_groups(gs) == "admin"}, set(self.role_groups())
             now = self.clock()
             read = now if said is None else self._roles_read
             learned = {} if said is None else dict({n: t for n, t in self._roles_said.items() if n in groups}, **{said: now})
@@ -6181,6 +6200,8 @@ class Control:
                     self._note_files()
         for n in sorted(n for n in admins if may.role_of_groups(groups.get(n) or []) != "admin"):
             self.withdraw_invites_of("account:" + n, n)
+        for n in sorted(had - set(groups) - {said}):        # (every login of theirs, also one a shared computer has not fetched yet)
+            self.sessions_end(n, "no role any more, or disabled")
 
     def roles_read(self):
         """The roles asked of the accounts and kept. KiwiError when they do not answer; an empty list is no answer
@@ -9380,6 +9401,7 @@ class Control:
         mine = {str(g).split("@")[0] for g in groups or ()} & set(may.GROUPS)
         if not mine:
             self.audit("account:" + person, "login refused: no role", address=address)
+            self._roles_looked = 0              # (it had one: the accounts say it for everybody at the next tick)
             return False
         if sorted(mine) != self.role_groups().get(person) or not self.account_role(person):    # (or read too long ago)
             self._roles_put(dict(self.role_groups(), **{person: mine}), said=person)

@@ -463,6 +463,16 @@ class TestJoins(Joins):
         for says, answer in (("mira", 404), ("", 404), ("omar", 200)):
             self.assertEqual(self.send("/api/controllers/waiting/pixel", body={"allow": True}, who="desk", **{"X-Kiwi-Person": says})[0], answer, says)
 
+    def test_a_yes_from_another_page_is_none(self):
+        """The page's login comes along with a request of another app at another port of this name: its mark is asked for."""
+        self.waits()
+        omar = self.account("omar")
+        for path, body in (("waiting/pixel", {"allow": True}), ("joined/laptop", {"mine": False}), ("stopped/mira", {"allow": True})):
+            for origin in ({"Origin": "null"}, {}):
+                self.assertEqual(self.send("/api/controllers/" + path, body=body, cookie=omar, **origin)[:2],
+                                 (403, {"error": "from this page only"}), (path, origin))
+        self.assertEqual(self.says("waiting/pixel", {"allow": True}, cookie=omar)[0], 200)
+
     def test_a_no(self):
         ident = self.waits()
         self.assertEqual(self.says("waiting/pixel", {"allow": False}, who="laptop"), (200, {"name": "pixel", "allowed": False}))
@@ -592,6 +602,16 @@ class TestNotMe(Joins):
         self.adds(self.ident())
         self.assertEqual(self.comes_in(), "admin")
 
+    def test_nobody_allows_it_for_themself_at_a_shared_computer(self):
+        self.out(who="laptop")
+        self.keys["desk"], public = storemod.keygen(self.c.store.pq())
+        with self.c.lock:
+            self.c._let_in("desk", public)
+        self.c.set_person("desk", self.c.SHARED)
+        self.c.set_admin_here("desk", True, user="omar")
+        for says, answer in (("mira", 403), ("omar", 200)):
+            self.assertEqual(self.send("/api/controllers/stopped/mira", body={"allow": True}, who="desk", **{"X-Kiwi-Person": says})[0], answer, says)
+
     def test_the_recovery_key_lets_the_only_admin_in(self):
         self.out(who="laptop")
         ident = self.ident()
@@ -687,6 +707,15 @@ class TestSession(Joins):
         ident = self.asks()
         self.adds(ident, person="omar")
         self.c.role_note("omar")
+        self.assertEqual(self.state(ident, name="office-pc")["reason"], "no-role")
+        # the accounts say it: a login nobody used yet ends with it, and so does any other
+        ident = self.asks()
+        self.adds(ident)
+        token, other = self.c.join_logins._asks[ident].token, self.c.login_person("mira", groups=["admins"])
+        self.c._live.clear()
+        self.c.accounts_read = lambda *_a, **_k: [{"name": ["omar"], "uuid": ["1"], "memberof": ["admins@x"]}]
+        self.assertTrue(self.c.roles_read())
+        self.assertEqual([self.c.session(t) for t in (token, other)], [None, None])
         self.assertEqual(self.state(ident, name="office-pc")["reason"], "no-role")
 
     def test_no_role_closed_store_and_no_recovery_key(self):

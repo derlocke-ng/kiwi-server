@@ -197,7 +197,7 @@ class Checklist(SwitchBase):
         self.cookie = "kiwi_session=" + self.c.login_person("kim", groups=["operators"])
         self.assertEqual(self.ask(URL)[0], 403)
         self.c.lock_store()
-        self.assertIn("Open the secret store first", self.ask(URL)[1])
+        self.assertEqual(self.ask(URL)[1], "/login")         # (nobody is logged in while it is closed)
 
     def test_an_account_login_counts_for_ten_minutes(self):
         """A page that was left open changes nobody's way in: the account signs in anew, then it goes on."""
@@ -301,12 +301,50 @@ class SwitchJob(SwitchBase):
         self.assertTrue(arrived.wait(3))
         demote = threading.Thread(target=c._roles_put, args=(dict(jonas=["admins"]),))
         demote.start()
-        tk.eventually(c.admin_accounts, lambda names: names == ["jonas"])
-        proceed.set()
         demote.join(3)
-        self.assertFalse(demote.is_alive())
-        self.assertEqual(self.ended(jid)["state"], "failed")
+        self.assertFalse(demote.is_alive())             # (while Accounts has not answered yet)
+        self.assertEqual(c.admin_accounts(), ["jonas"])
+        proceed.set()
+        self.assertEqual({k: self.ended(jid)[k] for k in ("state", "error")}, {"state": "failed", "error": "Log in with your own admin account first."})
         self.assertEqual(c.network_mode(), "password")
+
+    def test_two_admins_with_two_passwords(self):
+        """Both were told that theirs was set (outside review, 29 Dec 2026)."""
+        c = self.c
+        self.ready()
+        self.assertEqual(self.ended(self.send())["state"], "ok")
+        mira, jonas = ((w, c.login_person(w[8:], groups=["admins"])) for w in ("account:mira", "account:jonas"))
+        first, other = "the first password", "another password"
+
+        def asks(who, password):
+            return c.admin_login.start("password", *who, "here", "", password, password)
+        with c.lock:
+            jid = asks(mira, first)
+            self.assertEqual(asks(mira, first), jid)            # the same form twice
+            for who, password in ((jonas, other), (jonas, first), (mira, other)):
+                with self.assertRaisesRegex(util.KiwiError, "being set already"):
+                    asks(who, password)
+        self.assertEqual(self.ended(jid)["state"], "ok")
+        self.assertEqual((bool(c.login(first)), bool(c.login(other))), (True, False))
+
+    def test_a_disk_that_fails_after_the_change_is_decided(self):
+        c = self.c
+        self.ready()
+        settle = util.settle
+
+        def full(tmp, dest):
+            if "admin-login-" in dest and os.path.exists(os.path.join(c.fleet_dir, store.SWAP, "list")):
+                raise OSError(28, "No space left on device")
+            settle(tmp, dest)
+        with mock.patch.object(util, "settle", full), mock.patch.object(util, "warn"):
+            jid = self.send()
+            tk.eventually(lambda: jid in c.admin_login.pending)
+            self.assertTrue(c.store.swap_begun())
+            self.assertEqual(c.job(jid)["state"], "running")
+        self.assertTrue(c.store.finish_swap())
+        c.admin_login.retry()
+        self.assertEqual(self.ended(jid)["state"], "ok")
+        self.assertEqual((c.network_mode(), c.admin_login.current["state"], c.admin_login.pending), ("accounts", "ok", set()))
 
     def test_retry_owes_only_the_failed_channel(self):
         c = self.c

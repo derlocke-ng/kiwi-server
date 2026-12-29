@@ -100,9 +100,10 @@ def unlocks(fleet_dir, password=None, recovery=None):
     ways = dict(st.ways()) if st.exists() else {}
     try:
         if recovery is not None:
-            key = "".join(recovery.split())
+            key = "".join(recovery.split()).upper()
             return storemod.is_identity(key) and storemod.public_of(key) == ways.get("recovery")
         salt = util.read_text(os.path.join(fleet_dir, "control", "salt")).strip()
+        password = (password or "").strip()             # (as the control node takes it: Control._password_key)
         return bool(password) and storemod.public_of(storemod.password_identity(password, salt, st.pq())) == ways.get("control")
     except (OSError, ValueError, KiwiError):
         return False

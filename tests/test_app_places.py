@@ -191,13 +191,129 @@ class AppPlaces(unittest.TestCase):
     def test_the_banner_opens_what_is_closed(self):
         ran = []
         w = types.SimpleNamespace(doc=types.SimpleNamespace(path="/n/fleet.yaml"), cli="cli", store_banner=mock.Mock(), locked=lambda: w.shut,
-                                  toggle_store=lambda: ran.append("here"), shut=True, me={})
+                                  shut=True, me={}, alert=mock.Mock())
+        w.toggle_store = lambda then: (ran.append("here"), setattr(w, "shut", False), then())       # (one after the other: outside review, 29 Dec 2026)
         bind(w, dict(self.env, run_cli_then=lambda _c, args, _d, **_k: ran.append(args[1])), "Window", "open_store")
         for shut, opens, what in ((True, False, ["here"]), (False, True, ["open-store"]), (True, True, ["here", "open-store"])):
             w.shut, w.me = shut, {"opens": opens}
             ran.clear()
             w.open_store()
             self.assertEqual(ran, what)
+
+    def locked_window(self, *names, **more):
+        w = types.SimpleNamespace(covered=None, held=[], file_dialogs=[], endings=[], busy=False, doc=types.SimpleNamespace(dirty=False, path="/n/fleet.yaml"),
+                                  area_dirty={}, toasts=mock.Mock(), node_view=None, locked_view=None, store={}, cli="cli", ran=[], stop_watch=mock.Mock(),
+                                  confirm_discard=mock.Mock(), destroy=mock.Mock(), note_locked=mock.Mock(), poll=mock.Mock(), remember=mock.Mock(),
+                                  locked=lambda: bool(w.store.get("store")) and not w.store.get("open"), clips=[], sync=lambda: w.ran.append("sync"))
+        for local in (True, False):
+            w.clips.append(mock.Mock(**{"is_local.return_value": local}))
+        w.get_clipboard, w.get_primary_clipboard = lambda: w.clips[0], lambda: w.clips[1]
+        thread = mock.Mock(Thread=lambda target, daemon: types.SimpleNamespace(start=target, is_alive=lambda: False, join=lambda _s: None))
+        bind(w, dict(self.env, **dict({"threading": thread}, **more)), "Window", "when_back", "forget_copied", "ending", "end_login", *names)
+        return w
+
+    def test_closing_a_locked_window(self):
+        """With unsaved changes it said nothing, stayed, and the login that was open had ended (outside review, 29 Dec 2026)."""
+        view = types.SimpleNamespace(gone=False, login=mock.Mock())
+        w = self.locked_window("on_close")
+        for covered, dirty, busy, stays, says in (("view", True, False, True, True), ("view", False, True, True, True), (None, True, False, True, False),
+                                                  ("view", False, False, False, False)):
+            w.covered, w.doc.dirty, w.busy, w.node_view = covered, dirty, busy, view if covered else None
+            w.toasts.reset_mock()
+            view.login.reset_mock()
+            self.assertIs(w.on_close(), stays, (covered, dirty, busy))
+            self.assertEqual((w.toasts.add_toast.called, view.login.end.called), (says, not stays))
+        w.confirm_discard.assert_called_once()
+        self.assertEqual([c.set_content.called for c in w.clips], [True, False])           # (what was copied elsewhere stays)
+
+    def test_the_app_waits_for_a_login_that_ends(self):
+        joined = []
+        thread = mock.Mock(Thread=lambda target, daemon: types.SimpleNamespace(start=lambda: None, is_alive=lambda: True, join=joined.append))
+        w = self.locked_window(threading=thread)
+        w.ending(mock.Mock())
+        w.end_login()
+        self.assertEqual(joined, [6])
+
+    def test_what_a_locked_window_does_not_start(self):
+        """A job of the person before ended over the lock: its question, its button and the next job were there for whoever sat there."""
+        w = self.locked_window("spawn", "after_spawn", "open_sign_in", "notify_waits", "uncover")
+        w.set_busy, w.table_machines, w.get_application = mock.Mock(), mock.Mock(side_effect=AssertionError), mock.Mock()
+        w.set_up_in_a_minute = lambda args: w.ran.append(args)
+        w.covered, w._busy_msg = "view", "Setting up…"
+        self.assertIs(w.spawn(["unlock"], "Unlock disk…"), False)
+        w.open_sign_in("https://hoster.example")
+        w.notify_waits()
+        with mock.patch.dict(self.env, told=None):
+            w.after_spawn(0, "", ["next", "/n/fleet.yaml", "quince"])
+        w.set_busy.assert_called_once_with(False, "")
+        self.assertEqual((len(w.held), w.ran, w.toasts.add_toast.called), (3, [], False))
+        self.env["Gtk"].UriLauncher.new.assert_not_called()
+        # its person is back
+        w.held, came = [lambda: w.ran.append("held")], w.held
+        w.toasts.get_child.return_value, w.shortcuts, w.list_actions = object(), mock.Mock(), lambda: []
+        w.body, w.set_actions_sensitive, w.render_current = object(), mock.Mock(), mock.Mock()
+        w.uncover()
+        self.assertEqual((w.ran, w.held, w.covered), (["held"], [], None))
+        self.assertEqual(len(came), 3)
+
+    def test_a_file_dialog_goes_with_the_window(self):
+        asked = mock.Mock()
+        w = self.locked_window("cover")
+        w.toasts.get_child.return_value, w.get_visible_dialog, w.shortcuts, w.list_actions = object(), lambda: None, mock.Mock(), lambda: []
+        w.file_dialogs = [asked]
+        w.cover("lock", "lock")
+        asked.cancel.assert_called_once()
+        self.assertEqual((w.file_dialogs, [c.set_content.called for c in w.clips]), ([], [True, False]))
+
+    def test_the_local_copy_closes_before_the_first_look_and_opens_after_it_closed(self):
+        ends = []
+        w = self.locked_window("close_here", "own_again", run_cli_then=lambda _c, args, done, **_k: (w.ran.append(args[1]), ends.append(done)))
+        w.uncover = lambda: None
+        w.toggle_store = lambda then: (w.ran.append("open" if w.locked() else "close"), then())
+        w.close_here()                      # (nothing known of the store yet)
+        w.own_again(None)                   # back before it is closed
+        self.assertEqual(w.ran, ["lock"])
+        ends.pop()(0, "", "")
+        self.assertEqual(w.ran, ["lock", "open", "sync"])
+        w.ran.clear()
+        w.store = {"store": True, "open": True}
+        w.close_here()
+        ends.pop()(1, "", "busy")
+        self.assertTrue(w.toasts.add_toast.called)          # it did not close, and that is said
+        w.own_again(None)
+        self.assertEqual(w.ran, ["lock", "sync"])
+        w.ran.clear()
+        for store in ({"store": False}, {"store": True, "open": False}):
+            w.store = store
+            w.close_here()
+        self.assertEqual(w.ran, [])
+
+    def test_a_locked_window_learns_whose_it_is(self):
+        w = self.locked_window("ask_me", "person_name", run_cli_then=lambda _c, _a, done, **_k: done(0, json.dumps(got), ""))
+        w.update_store, w.lock_window, w.me, w.covered = mock.Mock(), mock.Mock(), {"kind": "accounts", "person": ""}, "lock"
+        got = {"kind": "accounts", "person": "mira"}
+        w.ask_me()
+        w.lock_window.assert_called_once()
+        w.ask_me()
+        w.lock_window.assert_called_once()
+
+    def test_each_store_line_says_its_own_store(self):
+        names = ("store_banner", "store_icon", "store_button", "store_label", "delete_banner")
+        for mine, there, kind, line, close, banner in (
+                (True, "closed", "accounts", "Local copy open", True, True), (False, "closed", "accounts", "Secret store closed", False, True),
+                (False, "open", "accounts", "Secret store closed", True, True), (True, "open", "accounts", "Secret store open", True, False),
+                (True, "closed", "password", "Secret store open", True, False)):
+            w = self.locked_window("update_store", fleetstate=mock.Mock(**{"read.return_value": {}}))
+            w.store, w.me, w.doc.dir, w.busy = {"store": True, "open": mine}, {"kind": kind, "node": there}, "/n", False
+            w.STORE_CLOSED, w.NODE_CLOSED, w.update_person, w.store_detail = "here", "there", mock.Mock(), lambda: ""
+            for n in names:
+                setattr(w, n, mock.Mock())
+            w.update_store()
+            self.assertEqual((w.store_label.set_label.call_args.args[0], w.store_button.set_visible.call_args.args[0],
+                              w.store_banner.set_revealed.call_args.args[0]), (line, close, banner), (mine, there, kind))
+
+    def test_a_device_that_waits_without_what_can_be_done(self):
+        self.assertIn("pixel", str(ui.waiting_devices({"waiting": [{"name": "pixel", "fingerprint": "AB", "person": "", "kind": "", "since": 1, "from": ""}]})))
 
     def test_a_place_of_somebodys_login_goes_by_its_own_acts(self):
         """Nothing a shared computer shows may fall back to this window's own commands."""

@@ -140,7 +140,7 @@ def waits(mine, state):
     """Was no network backup stored since the key is another one? (One is made then; a machine that was off meanwhile
     gets the key with a later one.)"""
     kept = [t for t in (((state or {}).get("copy") or {}).get("hosts") or {}).values() if isinstance(t, (int, float))]
-    return bool(mine.get("recovery") or mine.get("key")) and bool(kept) and max(kept) < (mine.get("at") or 0)
+    return bool(mine.get("recovery") or mine.get("key")) and bool(kept) and max(kept) <= (mine.get("at") or 0)      # (the same second: not known)
 
 
 def stored(state, name, public):

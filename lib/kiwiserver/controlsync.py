@@ -1264,6 +1264,11 @@ def by_address(url, address=None):
     return url, out
 
 
+def own_name():
+    """This computer's name as a controller has one: of a host name with other characters what is left (JoinLogins.begin refuses the rest)."""
+    return re.sub(r"[^a-z0-9-]+", "-", socket.gethostname().split(".")[0].lower()).strip("-")[:28] or "computer"
+
+
 def join_by_login(fleet_dir, where, name, address=None, key_file=None, said=lambda what: None, recovery=lambda: "", over=lambda: False, every=3,
                   force=False):
     """This computer joins as its person's: they log in at the control page, and that login is the yes (join_login). `said` hears
@@ -1280,12 +1285,13 @@ def join_by_login(fleet_dir, where, name, address=None, key_file=None, said=lamb
         raise util.NamedError("key-here", "This computer has a key for this network already. A copy of the network that it opens "
                                           "would not open any more. Join again with --force.",
                               page="This computer has a key for this network already. A copy of the network that it opens would not open any more.")
+    had_ca = os.path.exists(os.path.join(fleet_dir, CA))
     os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
     util.write_text(os.path.join(fleet_dir, CA), about["ca"], 0o644)
     api = Api(url, os.path.join(fleet_dir, CA) if url.startswith("https:") else None, address)
-    asked = join_login(api, name)
-    done = False
+    asked, done, joined = None, False, False
     try:
+        asked = join_login(api, name)
         if asked["store"] != about["store"]:
             raise KiwiError("%s answered for another network. Nothing was joined." % url)
         said({"state": "asked", "page": asked["page"], "name": asked["name"], "fingerprint": asked["fingerprint"]})
@@ -1302,8 +1308,10 @@ def join_by_login(fleet_dir, where, name, address=None, key_file=None, said=lamb
                     raise
                 time.sleep(every)
                 continue
+            if over():                  # (given up while the answer came: nothing of the network is kept here)
+                break
             if now["state"] == "in":
-                done = True
+                done = joined = True
                 return _joined(fleet_dir, url, address, asked["name"], asked["store"], asked["key"], held, key_file)
             if now != last:
                 said(now)
@@ -1315,11 +1323,14 @@ def join_by_login(fleet_dir, where, name, address=None, key_file=None, said=lamb
             time.sleep(every)
         raise util.NamedError("join-cancelled", "Nothing was joined.")
     finally:
-        if not done:
-            try:
+        if asked and not done:
+            with contextlib.suppress(KiwiError):
                 join_cancel(api, asked["id"])
-            except KiwiError:
-                pass
+        if not joined and not had_ca:           # (an empty folder is what the next try joins into)
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(fleet_dir, CA))
+                os.rmdir(os.path.join(fleet_dir, "control"))
+                os.rmdir(fleet_dir)
 
 
 JOIN_WHY = {"": "The control node refused this computer.", "no role": "This account has no role in this network. An admin gives it one.",
@@ -1947,7 +1958,7 @@ def me_api(fleet_dir, key=None):
         if new != {k: out[k] for k in new}:
             util.write_text(os.path.join(fleet_dir, PERSON), json.dumps(new) + "\n", 0o600)
         out.update(new)
-    return dict(out, node="closed" if closed else "open", opens=closed and out["kind"] == "accounts" and out["role"] == "admin")
+    return dict(out, node="closed" if closed else "open", opens=closed and me.get("opens") is True)
 
 
 def open_there(fleet_dir, key=None):

@@ -135,7 +135,7 @@ images described above. Without one it refuses and changes nothing.
 
 So that a controller left unlocked gives away as little as possible:
 
-- **After a while unused**: 30 minutes after your last command or action in
+- **After a while unused**: 5 minutes after your last command or action in
   Kiwi Server (Kiwi Server's automatic actions do not count).
 - **With the screen**: when your screen locks, every open secret store closes
   too, what changed in it saved first. Nothing reopens automatically.

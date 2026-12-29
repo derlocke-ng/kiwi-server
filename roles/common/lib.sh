@@ -81,7 +81,7 @@ ks_apt() { # package...
     ks_is_debian || { ks_warn "not Debian — cannot install: $*"; return 0; }
     local p missing=0
     for p in "$@"; do
-        dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q "ok installed" || missing=1
+        dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep "ok installed" >/dev/null || missing=1
     done
     (( missing )) || return 0       # all there: no lists fetched on every apply (newer ones: the OS's own updates)
     ks_apt_update
@@ -219,7 +219,7 @@ ks_add_to_group() { # USER GROUP
     if ! grep -q "^$2:" /etc/group && grep -q "^$2:" /usr/lib/group 2>/dev/null; then
         grep "^$2:" /usr/lib/group >> /etc/group
     fi
-    id -nG "$1" | tr ' ' '\n' | grep -qx "$2" && return 0
+    id -nG "$1" | tr ' ' '\n' | grep -x "$2" >/dev/null && return 0
     usermod -aG "$2" "$1"
 }
 
@@ -897,7 +897,7 @@ ks_vlans() { # the tagged interfaces of KS_STACK_VLANS, kept across reboots by k
     (( ! KS_WROTE )) || wrote=1
     while read -r _ _ addr name; do
         [[ -n ${name:-} ]] || continue
-        if [[ -z $(ip -o link show dev "$name" up 2>/dev/null) ]] || ! ip -o -4 addr show dev "$name" 2>/dev/null | grep -qF " $addr "; then there=0; fi
+        if [[ -z $(ip -o link show dev "$name" up 2>/dev/null) ]] || ! ip -o -4 addr show dev "$name" 2>/dev/null | grep -F " $addr " >/dev/null; then there=0; fi
     done <<<"$new"
     if (( wrote || ! there )); then
         if "$up" "$f"; then
@@ -1049,7 +1049,7 @@ ks_stack_host_prep() {
         # resolver holds port 53 until its network has no container left, so the whole
         # stack stops once and starts again; restarting only what changed left Pi-hole
         # with "address already in use" (an Odroid that became the home's ad blocker).
-        if [[ ! -f /etc/containers/containers.conf.d/50-kiwi-dns.conf ]] || ss -Hlunp 2>/dev/null | grep ':53 ' | grep -q aardvark-dns; then
+        if [[ ! -f /etc/containers/containers.conf.d/50-kiwi-dns.conf ]] || ss -Hlunp 2>/dev/null | grep ':53 ' | grep aardvark-dns >/dev/null; then
             KS_STACK_FROM_THE_START=1
         fi
         printf '%s\n' '# kiwi-server stack: podman'"'"'s own DNS off port 53, so the dns module may publish it' \
@@ -1115,7 +1115,7 @@ ks_resolved_setup() {
                 *) ln -sf /run/systemd/resolve/resolv.conf "${KS_RESOLV_CONF:-/etc/resolv.conf}"; due=1 ;;
             esac
             # (its listener still there: it has not read the setting, an apply was cut off before its restart)
-            if ss -Hlun 2>/dev/null | grep -Eq '(^|[[:space:]])127\.0\.0\.5[34](%[^:[:space:]]+)?:53[[:space:]]'; then due=1; fi
+            if ss -Hlun 2>/dev/null | grep -E '(^|[[:space:]])127\.0\.0\.5[34](%[^:[:space:]]+)?:53[[:space:]]' >/dev/null; then due=1; fi
         fi
         # As it was, and read: left alone. Until 0.9.86 every apply restarted systemd-resolved, changed or not: what it
         # had learnt was gone, and a name asked in that moment had no answer
@@ -1220,7 +1220,7 @@ ks_names_upstream() { # SERVER...: the DNS servers /etc/resolv.conf named before
     local s
     (( $# )) || return 0
     for s in "$@"; do [[ $s =~ ^[0-9A-Fa-f]*[.:][0-9A-Fa-f.:]*$ ]] || return 0; done
-    if resolvectl dns 2>/dev/null | grep -qE '^Link [0-9]+ \([^)]*\):[[:space:]]*[0-9A-Fa-f]'; then return 0; fi
+    if resolvectl dns 2>/dev/null | grep -E '^Link [0-9]+ \([^)]*\):[[:space:]]*[0-9A-Fa-f]' >/dev/null; then return 0; fi
     {
         echo '#!/bin/sh'
         echo "# kiwi-stack: this machine's DNS servers from before systemd-resolved, for the names outside the network"

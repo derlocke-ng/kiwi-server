@@ -147,6 +147,8 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
         stops.append("the two machines keep their Compose projects in different folders (docker_dir): the data would not "
                      "land where the app looks for it")
     backup = getattr(m, "backup", None)
+    if backup and backup.get("aside"):
+        backup = None           # (every machine's Pi-hole keeps the lists typed into it: a move takes none along, and needs no backup app)
     out["carry"] = bool(backup)
     if backup and backup.get("no_restore"):
         stops.append("%s is not restored from a backup: %s" % (part, backup.get("no_restore")))

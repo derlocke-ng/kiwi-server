@@ -487,7 +487,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
             s = _set(h, mod)
             kept = []
             if mod == "xmpp":
-                kept = [("history_days", s.get("history_days", 365)), ("file_days", s.get("file_days", 30))]
+                kept = [("history_days", s.get("history_days", 0)), ("file_days", s.get("file_days", 30))]
             elif mod == "paste":
                 kept = [("paste_expire", str(s.get("default_expire") or "1week"))]
             elif mod == "nostr-relay":

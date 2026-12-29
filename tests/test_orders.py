@@ -12,6 +12,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from kiwiserver import machineagent as agent  # noqa: E402
+from test_run_apart import AS_SYSTEMD  # noqa: E402
 
 KEY = "a-machine-key-of-the-test"
 
@@ -36,7 +37,9 @@ class TestAgentOrders(unittest.TestCase):
             "curl": 'o=; b=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; --data-binary) b=${2#@}; shift ;; esac; shift; done\n'
                     'n=$(ls %(t)s/run | grep -c sent); cp "$b" %(t)s/run/sent.$n; cp %(t)s/answer "$o" 2>/dev/null || : > "$o"; printf 200\n',
             "systemctl": 'echo "systemctl $*" >> %(t)s/said\n',
-            "systemd-run": 'echo "systemd-run $*" >> %(t)s/said\nwhile [[ $1 == -* ]]; do shift; done\n"$@"\nexit 0\n',
+            "systemd-run": 'echo "systemd-run $*" >> %(t)s/said\nwhile [[ $1 == -* ]]; do shift; done\n'
+                           # (what systemd does with the command first: test_run_apart.AS_SYSTEMD)
+                           'mapfile -d "" -t cmd < <(' + AS_SYSTEMD.replace("%", "%%") + '"$@")\n"${cmd[@]}"\nexit 0\n',
             "logger": 'echo "logger $*" >> %(t)s/logged\n',
             "flock": 'exit 0\n',
         }

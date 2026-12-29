@@ -1488,8 +1488,13 @@ class OffboardTest(WebBase):
         self.assertTrue(v["last_admin"])
         self.assertIn("Last admin", json.dumps(ui.offboard_place(v)))
         self.assertIn("last admin", "\n".join(cli.offboard_lines(v)).lower())
+        # the network password logs in daily: said as well (the owner, 28 Dec 2026), in other words
         self.c.password_emergency = lambda: False
-        self.assertFalse(offboard.Offboarding(self.c).view("carla")["last_admin"])
+        v = offboard.Offboarding(self.c).view("carla")
+        self.assertTrue(v["last_admin"])
+        for said in (json.dumps(ui.offboard_place(v)), "\n".join(cli.offboard_lines(v))):
+            self.assertIn(ui.LAST_ADMIN, said)
+            self.assertNotIn(ui.OFFBOARD_LAST, said)
         self.people = [person("anna", "admins"), person("carla", "admins")]
         self.c.password_emergency = lambda: True
         self.assertFalse(offboard.Offboarding(self.c).view("carla")["last_admin"])

@@ -1222,7 +1222,8 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
 - It takes four jobs: *Update OS* (rpm-ostree or apt), *Restart* (a managed desktop's; a person who is logged in
   is told and has five minutes), *Apply profile* and *Enforce again* (a managed desktop's, when its kill switch was
   set aside or is stopped: see [Auto-connect](#auto-connect)). They are buttons in the Devices area and on the desktop's page, or
-  `kiwi-server control order fleet.yaml NAME update` (`restart`, `profile`, `enforce`). Nothing else, never a
+  `kiwi-server control order fleet.yaml NAME update` (`restart`, `profile`, `enforce`). *Enforce again* takes an admin; the
+  others an operator. Nothing else, never a
   shell command.
 
 **Its disk:** a desktop with `unlock:` (`rings`, `threshold`, `switch`, as a machine's) gets its

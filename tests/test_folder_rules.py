@@ -518,7 +518,7 @@ class TestRandomOrders(unittest.TestCase):
         fake = types.SimpleNamespace(run=age, TimeoutExpired=TimeoutError, DEVNULL=None, PIPE=None)
         for what in (mock.patch.object(store, "subprocess", fake), mock.patch.object(store, "_tool", lambda name: name),
                      mock.patch.object(store, "keyring_get", lambda _id: self.world.at.key),
-                     mock.patch.object(store, "schedule_lock", lambda *_a: False), mock.patch.object(store, "cancel_lock", lambda *_a: None),
+                     mock.patch.object(store, "schedule_lock", lambda *_a, **_kw: False), mock.patch.object(store, "cancel_lock", lambda *_a: None),
                      mock.patch.object(os, "urandom", lambda n: self.world.keyrnd.randbytes(n)),
                      mock.patch.object(util, "settle", os.replace) if hasattr(util, "settle") else contextlib.nullcontext()):
             what.__enter__()

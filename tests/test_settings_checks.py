@@ -44,7 +44,7 @@ class Settings(server.Base):
         warnings = " ".join(json.loads(out)["warnings"])
         for what in ("defaults.install", "xyz", "fig.notify", "web_hook", "armbian.passphrase", "one-time"):
             self.assertIn(what, warnings)
-        self.assertIn("installed disk", warnings)
+        self.assertIn("first apply puts armbian.passphrase in its place", warnings)
         self.assertNotIn(board["passphrase"], out + err)
         rc, out, err = self.run_cli("preview", f.path, "fig", "--porcelain")
         self.assertEqual(rc, 0, out + err)
@@ -174,9 +174,13 @@ class Settings(server.Base):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(calls[0][1].decode().splitlines()[:2], [self.ONCE, new])
         self.assertEqual(calls[1], (luks.REENCRYPT_SCRIPT, (new + "\n/dev/mmcblk0p2\n").encode()))
-        self.assertIn((unlock.GROW_SCRIPT, (new + "\n").encode()), calls)
-        self.assertEqual(util.read_text(self.luks_file("key")), new)
-        for suffix in ("once", "next"):
+        # then the one of the settings, in place of the one the volume key was changed with
+        mine = board["passphrase"]
+        self.assertEqual(calls[2], (luks.SWAP_SCRIPT, ("%s\n%s\n\n" % (new, mine)).encode()))
+        self.assertIn((unlock.GROW_SCRIPT, (mine + "\n").encode()), calls)
+        self.assertEqual(util.read_text(self.luks_file("key")), mine)
+        self.assertNotIn(mine, out + err + "".join(s for s, _ in calls))
+        for suffix in ("once", "next", "own", "renew"):
             self.assertFalse(os.path.exists(self.luks_file(suffix)))
         rc, out, err, calls = self.luks_apply(f, pending=False)
         self.assertEqual(rc, 0, out + err)

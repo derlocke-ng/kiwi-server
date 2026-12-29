@@ -17,6 +17,8 @@
       - KIWI_ONION={{ onion_host }}
       - KIWI_ADMIN={{ admin_user }}
       - KIWI_ADMIN_PASSWORD={{ admin_password }}
+      # messages older than so many days are deleted once a day (0: none)
+      - KIWI_HISTORY_DAYS={{ history_days | int }}
       # where its accounts were before they had a folder of their own per name (data, public)
       - KIWI_OLD={{ data }}
       - KIWI_OTHER={{ 'public' if data == 'data' else 'data' }}

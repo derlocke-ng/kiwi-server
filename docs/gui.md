@@ -29,7 +29,7 @@ as they are.
 ## Good to know
 
 - **Where changes go.** If your network has a control node, changes are sent there, and the control node carries them out. You can close the app.
-- **When it locks.** After 30 minutes without use, or when your screen locks, it closes the network's keys again. Change that under
+- **When it locks.** After 5 minutes without use, or when your screen locks, it closes the network's keys again. Change that under
   **Controllers**, *Secret store*.
 - **The look.** Icon, colours, and light or dark are under *Preferences*.
 

@@ -40,7 +40,8 @@ AUTO_RESTORE={{ 'yes' if (restore or 'auto') == 'auto' else 'no' }}
 HAD_BACKUPS={{ 'yes' if had_backups else 'no' }}   # the network saw a backup of this machine succeed (kiwi-server says)
 
 MODULES=({{ backup_sources | map(attribute='name') | join(' ') }})
-declare -A FREEZE FROZEN BULK EXCLUDE SERVICES NO_RESTORE NOT_OVER UNDONE=()
+# (ASIDE: an app whose backup holds what it exports and nothing else. It runs on through its backup and its restore, and names no services)
+declare -A FREEZE FROZEN BULK EXCLUDE SERVICES NO_RESTORE NOT_OVER ASIDE UNDONE=()
 {% for s in backup_sources %}
 FREEZE[{{ s.name }}]="{{ s.freeze | join(' ') }}"
 FROZEN[{{ s.name }}]="{{ s.frozen | join(' ') }}"
@@ -49,6 +50,7 @@ EXCLUDE[{{ s.name }}]="{{ s.exclude | join(' ') }}"
 SERVICES[{{ s.name }}]="{{ s.services | join(' ') }}"
 NO_RESTORE[{{ s.name }}]="{{ s.no_restore }}"
 NOT_OVER[{{ s.name }}]="{{ s.not_over | join(' ') }}"
+ASIDE[{{ s.name }}]="{{ 'yes' if s.aside }}"
 {% endfor %}
 
 # What a module does before a run reads anything (its `before:`), one command a line. What it
@@ -67,21 +69,36 @@ before() { # MODULE
     esac
 }
 
+# A container's state in the runtime's words, "silent" when it says nothing in time: a runtime that hangs held up every app's backup,
+# and its silence is not "not running"
+INSPECT_LIMIT=${KIWI_INSPECT_LIMIT:-60}
+state_of() { # CONTAINER
+    local s
+    s=$(timeout -k 5 "$INSPECT_LIMIT" {{ runtime }} inspect --format '{% raw %}{{.State.Status}}{% endraw %}' "$1" 2>/dev/null)
+    case $? in 124|137) s=silent ;; esac
+    echo "$s"
+}
+
 # What COMMAND, run in CONTAINER, writes, into the module's DUMPS as NAME: a database's dump.
 # Root's alone (0600, its folders 0700), and whole or not at all. A container that is not running
-# changes nothing: the dump it made before stays.
+# changes nothing: the dump it made before stays. WHOLE: what a tar has to hold, no less.
 dump() { # NAME CONTAINER COMMAND...
-    local file=$DUMPS/$1 c=$2 tmp
+    local file=$DUMPS/$1 c=$2 tmp state
     shift 2
     { mkdir -p "$DUMPS" && chmod 0700 "$DIR/dumps" "$DUMPS"; } || return 1
-    if [[ $({{ runtime }} inspect --format '{% raw %}{{.State.Status}}{% endraw %}' "$c" 2>/dev/null) != running ]]; then
+    state=$(state_of "$c")
+    if [[ $state == silent ]]; then
+        echo "backup: {{ runtime }} did not say whether $c runs: no dump of it" >&2
+        return 1
+    elif [[ $state != running ]]; then
         if [[ -f $file ]]; then echo "backup: $c is not running: its dump of $(date -u -r "$file" '+%F %H:%M UTC') is kept" >&2
         else echo "backup: $c is not running and has no dump yet: its database's files alone are stored" >&2; fi
         return 0
     fi
     rm -f "$file".??????            # what a run killed half way left
     tmp=$(mktemp "$file.XXXXXX") || return 1
-    if ! timeout -k 60 "$DUMP_LIMIT" {{ runtime }} exec "$c" "$@" > "$tmp"; then
+    if ! timeout -k 60 "$DUMP_LIMIT" {{ runtime }} exec "$c" "$@" > "$tmp" \
+            || [[ -n ${WHOLE:-} && $(tar -tf "$tmp" 2>/dev/null | paste -sd ' ') != "$WHOLE" ]]; then
         rm -f "$tmp"
         echo "backup: $c: its dump did not work; the one it made before, if any, stays" >&2
         return 1
@@ -94,17 +111,19 @@ dump() { # NAME CONTAINER COMMAND...
 # differs from the day before's in what changed, and restic stores only that. As the image's own
 # user (its POSTGRES_USER), the variables read in the container.
 # What a module does after it came back and runs again (its `after_restore:`), one command a line.
-after_restore() { # MODULE
+after_restore() { # MODULE      (the exit code of the command that did not work)
+    local rc=0
     case $1 in
 {% for s in backup_sources if s.after_restore %}
         {{ s.name }})
 {% for c in s.after_restore %}
-            {{ c }} || echo "backup: $1: after the restore: {{ c.split()[0] }} did not work" >&2
+            {{ c }} || { rc=$?; echo "backup: $1: after the restore: {{ c.split()[0] }} did not work" >&2; }
 {% endfor %}
             ;;
 {% endfor %}
         *) : ;;
     esac
+    return "$rc"
 }
 
 # Nextcloud takes in the files of a copy that its database does not know yet (uploaded while the copy was made: the
@@ -113,9 +132,10 @@ nc_scan() { # CONTAINER
     local _ state
     for _ in $(seq 1 60); do
         # (no such container: nothing to scan; one the runtime says nothing about: not one it knows)
-        state=$({{ runtime }} inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$1" 2>/dev/null) || return 0
+        state=$(timeout -k 5 "$INSPECT_LIMIT" {{ runtime }} inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$1" 2>/dev/null)
+        case $? in 0) ;; 124|137) continue ;; *) return 0 ;; esac
         [ -n "$state" ] || return 0
-        if [ "$state" = true ] && {{ runtime }} exec -u www-data "$1" php occ status 2>/dev/null | grep -q 'installed: true'; then
+        if [ "$state" = true ] && {{ runtime }} exec -u www-data "$1" php occ status 2>/dev/null | grep 'installed: true' >/dev/null; then
             {{ runtime }} exec -u www-data "$1" php occ files:scan --all >/dev/null 2>&1
             return
         fi
@@ -126,6 +146,144 @@ nc_scan() { # CONTAINER
 dump_postgres() { # CONTAINER
     # shellcheck disable=SC2016
     dump pg_dumpall.sql "$1" sh -c 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"; exec pg_dumpall --clean --if-exists --username="${POSTGRES_USER:-postgres}"'
+}
+
+# What a person typed into Pi-hole itself: allow and deny, clients, groups, blocklists, local names, settings (backlog 581). Pi-hole
+# exports it (its Teleporter) while it runs, once, and of that export two files are kept, in one: gravity.db with the typed tables
+# and pihole.toml. Its table of devices, the leases and its log are not. Left out of pihole.toml: the settings the container's
+# environment sets, which are Kiwi's, and what is named a hash, a secret or a password.
+PIHOLE_WAIT=${KIWI_PIHOLE_WAIT:-300}    # seconds a Pi-hole has to answer before its lists go in (its first start fetches the blocklist)
+# While its blocklists are fetched, Pi-hole builds a new gravity.db and swaps it in at the end: gravity.lock is held then. Waited for,
+# $0 seconds at most (busybox's flock does not wait by itself)
+# shellcheck disable=SC2016
+PIHOLE_LOCK='l=/etc/pihole/gravity.lock n=0
+        while [ -e $l ]; do
+            exec 8>>$l
+            ! flock -n 8 || break
+            n=$((n + 1)); [ $n -le "$0" ] || { echo "its blocklists are still being fetched" >&2; exit 5; }
+            sleep 1
+        done'
+
+dump_pihole() { # CONTAINER
+    local DUMP_LIMIT=5m WHOLE="gravity.db pihole.toml" get typed
+    case $(state_of "$1") in
+        running) ;;
+        silent) echo "backup: {{ runtime }} did not say whether $1 runs" >&2; return 1 ;;
+        *)  if [[ -f $DUMPS/pihole.tar ]]; then echo "backup: $1 is not running: its lists of $(date -u -r "$DUMPS/pihole.tar" '+%F %H:%M UTC') are kept" >&2
+            else echo "backup: $1 is not running: its lists are not in this backup" >&2; fi
+            return 0 ;;
+    esac
+    # shellcheck disable=SC2016
+    get='d=$(mktemp -d) && cd "$d" || exit 1
+        trap "rm -rf \"$d\"" EXIT; trap "exit 143" TERM INT
+        '"$PIHOLE_LOCK"'
+        said=$(timeout 60 pihole-FTL --teleporter 2>&1) || { echo "$said" | tail -n 2 >&2; exit 1; }
+        unzip -q ./*.zip etc/pihole/gravity.db etc/pihole/pihole.toml && [ -s etc/pihole/gravity.db ] || exit 1
+        awk "$1" etc/pihole/pihole.toml > pihole.toml && [ -s pihole.toml ] || exit 1
+        mv etc/pihole/gravity.db . && tar -cf - gravity.db pihole.toml'
+    # a setting and its value, a list with all its lines. `code`: the line without its strings and its comment
+    # shellcheck disable=SC2016
+    typed='{   bare = $0; gsub(/"([^"\\]|\\.)*"/, "", bare); code = bare; sub(/#.*/, "", code); key = $0; sub(/=.*/, "", key)
+            if (!open) {item = $0; secret = /=/ && key !~ /^[ \t]*#/ && tolower(key) ~ /hash|secret|password/}
+            else item = item "\n" $0
+            if (tolower(code) ~ /(hash|secret|password)[^=]*=/) secret = 1
+            if (open || code ~ /=[ \t]*\[/) {t = code; open += gsub(/\[/, "", t) - gsub(/\]/, "", t)}
+            if (open <= 0) {open = 0; if (!secret && bare !~ /### CHANGED \(env\)/) print item}
+        }
+        END {if (open) exit 1}'
+    dump pihole.tar "$1" sh -c "$get" 120 "$typed"
+}
+
+# The way back, into the running Pi-hole (take_in): its DNS is never stopped, the machine's own names can be the way to the backup
+# server. (A setting that is another one then has Pi-hole start its DNS anew, for about a second.) Pi-hole takes each file whole or
+# not at all, the settings first. Not asked for by name ($BEGAN), only a Pi-hole into which nobody has typed anything takes it:
+# asked where the import is, with nothing in between. A setting alone does not count. In Pi-hole's folder kiwi-import says that this
+# copy has begun to go in: cut off there, it goes on, also over what was typed until then.
+pihole_import() { # CONTAINER, with pihole.tar in $FROM      3: refused: it is over. 1: not now: it goes on at the next start
+    local until=$(( SECONDS + PIHOLE_WAIT )) work=$FROM.work put sql rc
+    if [[ $(tar -tf "$FROM/pihole.tar" 2>/dev/null | paste -sd ' ') != "gravity.db pihole.toml" ]]; then
+        echo "backup: $module: the backup's copy of it is not whole" >&2
+        return 3
+    fi
+    until timeout -k 5 20 {{ runtime }} exec "$1" dig +short +norecurse +retry=0 @127.0.0.1 pi.hole >/dev/null 2>&1; do
+        (( SECONDS < until )) || { echo "backup: $module: $1 does not answer: its lists could not go in" >&2; return 1; }
+        sleep 3
+    done
+    if ! rm -rf "$work" || ! mkdir "$work" || ! tar -C "$work" --no-same-owner -xf "$FROM/pihole.tar" gravity.db pihole.toml \
+            || ! zip_of "$work/zip" etc/pihole "$work/pihole.toml" "$work/gravity.db"; then
+        rm -rf "$work"
+        echo "backup: $module: what Pi-hole takes in could not be written (is $DIR full?)" >&2
+        return 1
+    fi
+    # shellcheck disable=SC2016
+    put='m=/etc/pihole/kiwi-import f=$(mktemp) || exit 1
+        trap "rm -f \"$f\"" EXIT; trap "exit 143" TERM INT
+        cat > "$f" && [ -s "$f" ] || exit 1
+        '"$PIHOLE_LOCK"'
+        id=$(cksum < "$f")
+        if [ -z "$1" ] && [ "$(cat $m 2>/dev/null)" != "$id" ]; then
+            typed=$(pihole-FTL sqlite3 /etc/pihole/gravity.db "$2") || exit 1
+            for k in dns.hosts dns.cnameRecords dhcp.hosts; do
+                ! env | grep -i "^FTLCONF_$(echo "$k" | tr . _)=" >/dev/null || continue
+                v=$(pihole-FTL --config "$k") || exit 1
+                [ "$v" = "[]" ] || typed=1
+            done
+            [ "$typed" = 0 ] || exit 4
+        fi
+        echo "$id" > $m && sync $m || exit 1
+        said=$(timeout 60 pihole-FTL --teleporter "$f" 2>&1); r=$?
+        [ $r -le 1 ] || exit 1
+        rm -f $m
+        [ $r = 0 ] || { echo "$said" | tail -n 2 >&2; exit 3; }'
+    # (the one blocklist Pi-hole has by its own installation is not typed in)
+    sql="select (select count(*) from domainlist) + (select count(*) from client) + (select count(*) from \"group\" where id != 0)
+        + (select count(*) from adlist where address != 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts')"
+    timeout -k 5 $(( PIHOLE_WAIT + 120 )) {{ runtime }} exec -i "$1" sh -c "$put" "$PIHOLE_WAIT" "$([[ ! -e $BEGAN ]] || echo asked)" "$sql" < "$work/zip" >&2
+    rc=$?
+    rm -rf "$work"
+    case $rc in
+        0)  ;;
+        3)  echo "backup: $module: Pi-hole refused them, or some of them (see above)" >&2; return 3 ;;
+        4)  echo "backup: $module is left as it is: what was typed into Pi-hole here is newer than its last backup (by hand: kiwi-stack restore $module)"
+            return 0 ;;
+        *)  echo "backup: $module: Pi-hole did not say that it has them" >&2; return 1 ;;
+    esac
+    # (from here on what is typed in is newer)
+    put_away "$module"
+    echo "backup: $module: Pi-hole has its lists and settings back"
+    # its new blocklists: not waited for, and what watches over the command does not keep this script's lock (9). Beside another
+    # fetch, or a backup that has the lock of gravity.db, Pi-hole refuses: tried again
+    # (not `exec -d`: podman's watcher of that ends with the unit of the nightly backup, and the fetch with it)
+    timeout -k 5 20 {{ runtime }} exec "$1" sh -c '(n=0; until timeout 900 pihole -g || [ $n -ge 3 ]; do n=$((n + 1)); sleep 20; done) >/dev/null 2>&1 </dev/null &' >/dev/null 2>&1 9>&- \
+        || echo "backup: $module: Pi-hole could not start to fetch its blocklists: it does once a week, or on its page (Update Gravity)" >&2
+}
+
+# A zip of these files, all of them under FOLDER in it. Neither the machine nor Pi-hole's image has the program: what gzip writes
+# is zip's own compression between a header of 10 bytes and 8 bytes at the end, the checksum and the size. (`head` first, then `tail`:
+# the other way round the writer is cut off by the end of the reader, and with pipefail that fails)
+zip_of() { # ZIP FOLDER FILE...
+    local zip=$1 folder=$2 f n small count=0 at
+    shift 2
+    { : > "$zip" && : > "$zip.list"; } || return 1
+    for f; do
+        n=$folder/${f##*/}
+        gzip -nc -- "$f" > "$zip.gz" || return 1
+        small=$(( $(stat -c %s "$zip.gz") - 18 ))
+        at=$(stat -c %s "$zip")
+        # version 2.0, no flags, deflate, 1 Jan 2026; checksum; both sizes; the name's length, nothing extra
+        { le 2 20 && le 2 0 && le 2 8 && le 4 $(( 0x5c210000 )) && head -c -4 "$zip.gz" | tail -c 4 && le 4 "$small" && le 4 "$(stat -c %s "$f")" \
+            && le 2 "{% raw %}${#n}{% endraw %}" && le 2 0; } > "$zip.head" || return 1
+        { printf 'PK\3\4' && cat "$zip.head" && printf %s "$n" && head -c -8 "$zip.gz" | tail -c +11; } >> "$zip" || return 1
+        { printf 'PK\1\2' && le 2 20 && cat "$zip.head" && le 2 0 && le 4 0 && le 4 0 && le 4 "$at" && printf %s "$n"; } >> "$zip.list" || return 1
+        count=$(( count + 1 ))
+    done
+    at=$(stat -c %s "$zip")
+    { cat "$zip.list" && printf 'PK\5\6' && le 4 0 && le 2 "$count" && le 2 "$count" && le 4 "$(stat -c %s "$zip.list")" && le 4 "$at" && le 2 0; } >> "$zip"
+}
+
+le() { # BYTES NUMBER: the lowest byte first
+    local i
+    for (( i = 0; i < $1; i++ )); do printf '%b' "\\x$(printf %02x $(( $2 >> 8 * i & 255 )))" || return 1; done
 }
 
 # A server that hangs instead of refusing keeps restic waiting for as long as it hangs. LIMIT
@@ -171,10 +329,13 @@ had() { # MODULE KIND PATH
     grep -qF -- "$3/" <<<"$some"
 }
 
-# Where a folder or a named volume lies on this machine; nothing when it is not there
+# Where a folder or a named volume lies on this machine; nothing when it is not there. 2: the runtime did not say
 lies() { # MOUNT
     local src=${1%%:*}
-    if [[ ${src:0:1} != / ]]; then src=$({{ runtime }} volume inspect -f '{% raw %}{{.Mountpoint}}{% endraw %}' "$src" 2>/dev/null) || return 0; fi
+    if [[ ${src:0:1} != / ]]; then
+        src=$(timeout -k 5 "$INSPECT_LIMIT" {{ runtime }} volume inspect -f '{% raw %}{{.Mountpoint}}{% endraw %}' "$src" 2>/dev/null)
+        case $? in 0) ;; 124|137) echo "backup: {{ runtime }} did not say where the volume ${1%%:*} lies" >&2; return 2 ;; *) return 0 ;; esac
+    fi
     [[ ! -e $src ]] || printf '%s' "$src"
 }
 
@@ -202,7 +363,7 @@ store() { # MODULE KIND MOUNTS
     for m in "${list[@]}"; do
         # A folder that is gone or empty, and the last backup has something in it: its disk is not there, say (what starts
         # the stack makes the folder anew). Stored like that, the next restore would take a backup without it
-        at=$(lies "$m")
+        at=$(lies "$m") || return 2
         if [[ ${m:0:1} == / ]] && gone=$(unmounted "${m%%:*}"); then
             echo "backup: $module: the disk of $gone is not mounted. Nothing of $module's ${m%%:*} is stored until it is" >&2
             return 2
@@ -272,8 +433,11 @@ thaw_left() {
     for m in "${MODULES[@]}"; do
         read -ra list <<<"${FREEZE[$m]}"
         for c in "${list[@]}"; do
-            [[ $({{ runtime }} inspect --format '{% raw %}{{.State.Status}}{% endraw %}' "$c" 2>/dev/null) == paused ]] || continue
-            echo "backup: $c was left frozen" >&2
+            case $(state_of "$c") in
+                paused) echo "backup: $c was left frozen" >&2 ;;
+                silent) echo "backup: {{ runtime }} did not say whether $c is still frozen" >&2; continue ;;
+                *) continue ;;
+            esac
             {{ runtime }} unpause "$c" >/dev/null || echo "backup: $c could not be unpaused" >&2
         done
     done
@@ -303,13 +467,18 @@ backup_to() { # every module to $TARGET
             failed+=("$m")
             continue
         fi
+        # what it exports is all there is of it: none yet, or one that would take the place of the lists it still has to get back
+        if [[ -n ${ASIDE[$m]} && ( -d $DIR/to-import/$m || -z $(ls -A "$DIR/dumps/$m" 2>/dev/null) ) ]]; then
+            echo "backup: $m: nothing of it is stored at $at this time" >&2
+            continue
+        fi
         ok=1 writes='' saved=()
         RUN_AT=$(date -u '+%F %T.%N')
         read -ra list <<<"${FREEZE[$m]}"
         for c in "${list[@]}"; do
             if {{ runtime }} pause "$c" >/dev/null 2>&1; then FROZEN_NOW+=("$c"); continue; fi
             # not running: its files are not changing either
-            [[ $({{ runtime }} inspect --format '{% raw %}{{.State.Status}}{% endraw %}' "$c" 2>/dev/null) != running ]] || writes+=" $c"
+            case $(state_of "$c") in running|silent) writes+=" $c" ;; esac
         done
         if [[ -n $writes ]]; then
             echo "backup: $m:$writes could not be stopped for it and goes on writing: its database is not stored like that" >&2
@@ -349,7 +518,11 @@ backup() { # to each server in turn: one that fails costs only its own copy
     for m in "${MODULES[@]}"; do
         # what its data holds goes with it: the ones in force too when they are not set in it yet
         [[ -e $DIR/not-back/$m ]] || set_secrets 0 "$m" || true
+        # (not waited for here: at the start of the stack and right before this run it was)
+        if [[ -n ${ASIDE[$m]} ]]; then PIHOLE_WAIT=0 take_in "$m"; (( $? != 1 )) || continue; fi
         before "$m" && continue
+        # (the other apps' backup does not fail for it)
+        if [[ -n ${ASIDE[$m]} ]]; then echo "backup: $m: it did not say what was typed into it (see above); the rest goes on" >&2; continue; fi
         echo "backup: $m: what it does before its backup did not work (see above); its files are stored, the run counts as failed" >&2
         UNDONE[$m]=1
     done
@@ -521,7 +694,8 @@ service() { # stop|start SERVICE...   stop: 1 when one of them still runs
     shift
     for s; do
 {% if runtime != 'podman' %}
-        docker container inspect "$s" >/dev/null 2>&1 || continue       # left out of the stack while it was kept down: stack_up makes it
+        timeout -k 5 "$INSPECT_LIMIT" docker container inspect "$s" >/dev/null 2>&1
+        case $? in 0|124|137) ;; *) continue ;; esac            # left out of the stack while it was kept down: stack_up makes it
 {% endif %}
 {% if runtime == 'podman' %}
         if [[ $verb == start ]] && masked "$s"; then continue; fi        # a person's mask (ours are gone before a start): it is not to run
@@ -549,8 +723,11 @@ runs() { # SERVICE
 ask() { # stop|start SERVICE
     docker "$1" "$2" >/dev/null
 }
-runs() { # SERVICE
-    [[ $(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$1" 2>/dev/null) == true ]]
+runs() { # SERVICE      (one docker says nothing about counts as running: nothing is put under it)
+    local s
+    s=$(timeout -k 5 "$INSPECT_LIMIT" docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$1" 2>/dev/null)
+    case $? in 124|137) return 0 ;; esac
+    [[ $s == true ]]
 }
 # One at a time with what starts the stack (kiwi-stack, in_turn): a `compose up` that had looked before the mark was there
 # started the app while its data was put back (tried on a machine, 24 Dec 2026). podman's masked unit refuses that
@@ -864,8 +1041,42 @@ start_late() { # MODULE...: what did not start by itself, once more now that the
     return "$rc"
 }
 
+# An app with `aside: true`: what it exported is all there is of it, and it runs on. Its copy comes beside it (to-import/MODULE, there
+# whole or not at all), and its `after_restore:` puts it into the running app. .MODULE.began: a person asked for it by name: it goes
+# in whatever has been typed into the app, also after a power cut. A copy that waits keeps its mark when Restore all fetches it anew.
+fetch_aside() { # MODULE TARGET SNAPSHOT
+    local at=$DIR/to-import
+    if mkdir -p "$at" && chmod 0700 "$at" && rm -rf "${at:?}/.$1" && put_back "$1" frozen "$at/.$1:/source$DIR/dumps/$1" "$2" "$3" \
+            && if [[ ${KIWI_RESTORE_ALL:-} != 1 ]]; then touch "$at/.$1.began"; elif [[ ! -d $at/$1 ]]; then rm -f "$at/.$1.began"; fi \
+            && rm -rf "${at:?}/$1" && mv -T "$at/.$1" "$at/$1" && sync "$at" "$DIR"; then
+        # (asked for by name: it came back once it is in. At Restore all the copy that waits keeps the app out of the backup)
+        [[ ${KIWI_RESTORE_ALL:-} != 1 ]] || came "$1" && return 0
+    fi
+    echo "backup: $1: its copy could not be fetched: it is as it was" >&2
+    return 1
+}
+
+take_in() { # MODULE      0: over: it is in, or what is there stays. 3: over: the app refused it. 1: it goes on at the next start
+    local module=$1 FROM=$DIR/to-import/$1 BEGAN=$DIR/to-import/.$1.began rc
+    if [[ ! -d $FROM ]]; then rm -rf "$FROM.old"; return 0; fi
+    after_restore "$1"; rc=$?
+    case $rc in
+        0)  came_back "$1" || came "$1" || true ;;
+        3)  echo "backup: $1: it is not tried again. By hand: kiwi-stack restore $1 (after the next backup with --at and a time before it)" >&2 ;;
+        *)  echo "backup: $1: it waits, and goes on at the next start of the stack or before the next backup" >&2; return 1 ;;
+    esac
+    put_away "$1"
+    return "$rc"
+}
+
+put_away() { # MODULE: its copy is done with. Renamed first: a power cut leaves no half of it to go in
+    local at=$DIR/to-import
+    [[ -d $at/$1 ]] || return 0
+    rm -rf "${at:?}/$1.old" && mv -T "$at/$1" "$at/$1.old" && rm -f "$at/.$1.began" && sync "$at" && rm -rf "${at:?}/$1.old"
+}
+
 restore() { # [--at TIME] MODULE...
-    local m list kind at when rc=0 exact='' run broke touched was again held gone back=() late=()
+    local m list kind at when rc=0 exact='' run broke touched was again held gone back=() late=() aside=() up=''
     declare -A SNAP=()
     AFTER=0
     if [[ ${1:-} == --after ]]; then    # a move: the backup made there after the app stopped, by that machine's clock
@@ -937,7 +1148,8 @@ restore() { # [--at TIME] MODULE...
             fi
             SNAP[$m,$kind]=$got
             if (( found != 0 )); then
-                if [[ -n $exact || -e $DIR/not-back/$m ]]; then
+                # (Restore all: a Pi-hole that was in no backup yet at that time keeps nothing else from its restore)
+                if [[ -n $exact && ! ( -n ${ASIDE[$m]} && ${KIWI_RESTORE_ALL:-} == 1 ) || -e $DIR/not-back/$m ]]; then
                     echo "backup: no snapshot of $m ($kind) from $when or before: kiwi-stack snapshots $m" >&2
                     return 1
                 fi
@@ -961,7 +1173,15 @@ restore() { # [--at TIME] MODULE...
     local mark=${KIWI_RESTORING:-/run/kiwi-stack/restoring}
     mkdir -p "${mark%/*}" 2>/dev/null && echo "$$" > "$mark" || true
     for m; do
+        [[ -n ${ASIDE[$m]} ]] || up=1
+        # (Restore all to a time before its first backup: there is nothing to bring back, and the machine does not wait for it)
+        if [[ -n ${ASIDE[$m]} && -n $exact && ! -v "SNAP[$m,frozen]" ]]; then came_back "$m" || came "$m" || rc=1; fi
         [[ -v "SNAP[$m,frozen]" || -v "SNAP[$m,bulk]" ]] || continue
+        if [[ -n ${ASIDE[$m]} ]]; then
+            # shellcheck disable=SC2086
+            if fetch_aside "$m" ${SNAP[$m,frozen]}; then aside+=("$m"); else rc=1; fi
+            continue
+        fi
         read -ra list <<<"${SERVICES[$m]}"
         was=''; [[ ! -e $DIR/not-back/$m ]] || was=1
         # whether the snapshots fit what the app has now is asked before anything stops, and whether its disks are there: without
@@ -1008,11 +1228,16 @@ restore() { # [--at TIME] MODULE...
         {% if runtime != 'podman' %}in_turn {% endif %}release "$m" "${list[@]}"
         case $? in 0) back+=("$m") ;; 2) back+=("$m"); late+=("$m") ;; *) rc=1 ;; esac
     done
-    stack_up || rc=1
+    # (nothing was stopped for an app that runs on)
+    [[ -z $up ]] || stack_up || rc=1
     [[ -z ${late[*]:-} ]] || start_late "${late[@]}" || rc=1
     set_secrets "$SET_WAIT" "${back[@]}" || rc=1
     rm -f "$mark"; touch "$mark.ended" 2>/dev/null || true
     for m in "${back[@]}"; do after_restore "$m"; done
+    for m in "${aside[@]}"; do
+        # (a rebuilt machine's other apps are backed up again without it)
+        take_in "$m" || [[ ${KIWI_RESTORE_ALL:-} == 1 ]] || rc=1
+    done
     set_secrets "$SET_WAIT" "${back[@]}" || rc=1        # (an apply that brought others meanwhile found the lock taken)
     settled || rc=1
     return "$rc"
@@ -1148,7 +1373,7 @@ restore_all() { # every module this machine may restore; not one whose data came
         list+=("$m")
     done
     if [[ -z ${list[*]:-} ]]; then settled; return; fi
-    restore "${list[@]}"
+    KIWI_RESTORE_ALL=1 restore "${list[@]}"
 }
 
 # A rebuilt machine finds snapshots of itself that it never made. Backed up now, its fresh and
@@ -1201,7 +1426,8 @@ snapshots() { # [--json] MODULE...      --json: a line "server<TAB>restic's JSON
         more=''
         [[ $found == null ]] || more=$(restic -- --no-lock --json snapshots --host "$HOST.pending" "${tags[@]}" 2>/dev/null) || more=''
         for m in "${@:-${MODULES[@]}}"; do
-            [[ $more == *"\"$m\""* && $found != *"\"$m\""* ]] || continue
+            # (by its tag, "tags":["MODULE","KIND"]: a machine may have an app's name)
+            [[ $more == *"\"tags\":[\"$m\""* && $found != *"\"tags\":[\"$m\""* ]] || continue
             if [[ -z $json ]]; then
                 echo "$m: no complete backup yet, only:"
                 restic -- --no-lock snapshots --host "$HOST.pending" --tag "$m"
@@ -1252,9 +1478,11 @@ test_missed() { # waited|stopped: a test that a backup or a restore kept from ru
 }
 
 testable() { # the modules a test takes, in their order: those restored from here, with folders to keep
+    # (asked with grep to /dev/null, never grep -q: that one ends at the first match, this loop's next echo is cut
+    # off, and with pipefail a module that is here counts as not here: 13 of 12000 tries on a busy core)
     local m
     for m in "${MODULES[@]}"; do
-        if [[ -z ${NO_RESTORE[$m]} && -n ${FROZEN[$m]}${BULK[$m]} ]]; then echo "$m"; fi
+        if [[ -z ${NO_RESTORE[$m]}${ASIDE[$m]} && -n ${FROZEN[$m]}${BULK[$m]} ]]; then echo "$m"; fi
     done
 }
 
@@ -1272,7 +1500,7 @@ test_next() { # the modules in the order the next test takes them
     local lines at='' part='' result='' fails='' m again=''
     lines=$(test_lines)
     read -r at part result fails _ < <(sort -n <<<"$lines" | tail -n 1)
-    if [[ $result == failed && $fails == 1 ]] && testable | grep -qx -- "$part"; then
+    if [[ $result == failed && $fails == 1 ]] && testable | grep -x -- "$part" >/dev/null; then
         again=$part
         echo "$part"
     fi
@@ -1362,7 +1590,8 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
     local -A SNAP=() WANT=()
     if [[ -n ${1:-} ]]; then
         [[ $1 =~ ^[a-z0-9][a-z0-9_-]*$ && -v "BULK[$1]" ]] || { echo "backup: no module $1 here (${MODULES[*]})" >&2; return 1; }
-        testable | grep -qx -- "$1" || { echo "backup: $1 is not restored from here, so it is not tested" >&2; return 1; }
+        [[ -z ${ASIDE[$1]} ]] || { echo "backup: $1 has only its own export in the backup: no restore test takes it" >&2; return 1; }
+        testable | grep -x -- "$1" >/dev/null || { echo "backup: $1 is not restored from here, so it is not tested" >&2; return 1; }
         list=("$1")
     else
         mapfile -t list < <(test_next)
@@ -1546,7 +1775,8 @@ case "${1:-}" in
 {% if runtime == 'podman' %}
                 unmask_left
 {% endif %}
-                set_secrets "${KIWI_SET_WAIT:-120}" "${MODULES[@]}" || true ;;
+                set_secrets "${KIWI_SET_WAIT:-120}" "${MODULES[@]}" || true
+                for m in "${MODULES[@]}"; do [[ -z ${ASIDE[$m]} ]] || take_in "$m" || true; done ;;
     thaw)       flock -w 120 9 || exit 0; thaw_left ;;
     backup)     test_yield || exit 1
                 if [[ ${2:-} == --new ]]; then rm -f "$DIR/held" "$DIR/came-back"; touch "$DIR/new-history"; fi
@@ -1583,7 +1813,7 @@ case "${1:-}" in
                 # (a part of its data came back, and maybe not what says which secrets it has: not known, never "those in force")
                 for k in $(in_force "$2" | cut -d' ' -f1); do [[ -n $(holds "$2" "$k") ]] || hold_line "$2" "$k" '?'; done
                 for m in ${FROZEN[$2]:-} ${BULK[$2]:-}; do
-                    path=$(lies "$m")
+                    path=$(lies "$m") || exit 1
                     [[ -z $path ]] || sync -f "$path" || { echo "backup: $2: $path could not be written to the disk" >&2; exit 1; }
                 done
                 read -ra list <<<"${SERVICES[$2]:-}"

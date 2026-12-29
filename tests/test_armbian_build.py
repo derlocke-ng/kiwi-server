@@ -38,6 +38,11 @@ class TestBoardBuild(unittest.TestCase):
         self.cfg.update(build_ref="main", kernel_build="false")
         self.assertIn("armbian.kernel_build", " ".join(self.host.validate(None)))
 
+    def met(self):
+        """The board was set up: its SSH host key is on record."""
+        util.write_text(self.host.fleet.resolve_path("secrets/known_hosts"), "10.0.0.9 ssh-ed25519 AAAA\n%s ssh-ed25519 AAAA\n"
+                        % remote.addresses(self.host)[0])
+
     def test_the_builder_uses_the_one_time_password_even_with_a_passphrase(self):
         typed = "a made-up password"
         h = self.host
@@ -56,6 +61,9 @@ class TestBoardBuild(unittest.TestCase):
         once = luks.install_key(h)
         self.assertNotEqual(once, typed)
         self.assertFalse(luks.at_first_boot(h))
+        # never set up: the new card opens with the one-time password. Set up before: the card in the board has the other
+        self.assertEqual((luks.shown_key(h), logins.disk(h)[0]["password"]), (once, once))
+        self.met()
         self.assertEqual(luks.shown_key(h), typed)
         self.assertEqual(logins.disk(h)[0]["password"], typed)
         self.assertTrue(unlock.password_over_ssh(h))
@@ -77,6 +85,7 @@ class TestBoardBuild(unittest.TestCase):
     def test_a_finished_or_failed_build_changes_nothing_for_the_card_in_the_board(self):
         h, old = self.host, " by hand "
         self.cfg["passphrase"] = old
+        self.met()
         for status in (1, 0):
             with mock.patch.object(unlock, "authorized_line", return_value="pub"), mock.patch.object(subprocess, "Popen") as ssh:
                 session = ssh.return_value.__enter__.return_value

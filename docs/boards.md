@@ -108,7 +108,7 @@ of=/dev/sdX bs=4M conv=fsync`.
 | `armbian.branch` | `current` | |
 | `armbian.variant` | `minimal` | or `server` |
 | `armbian.reencrypt` | on for a master | Ask for a new [volume key](#the-disks-volume-key) when replacing the builder's one-time LUKS password |
-| `armbian.passphrase` | — | A LUKS password for a board installed by hand, in plain text in the fleet file |
+| `armbian.passphrase` | — | Your own LUKS password for the board, in plain text in the fleet file. An image from a builder gets it at the first apply |
 | `armbian.image_url` | — | another `.img.xz`, its `.sha` beside it (Armbian's own image only) |
 
 A board with a static IP address (`network.address`, `dhcp: false`) gets that
@@ -122,15 +122,19 @@ Odroid N2/N2+: the boot switch must be on MMC, not SPI.
 ### The disk's volume key
 
 The builder uses a one-time LUKS password in `secrets/luks/NAME.once`, even
-when `armbian.passphrase` is set. A failed build can leave that file too.
-While the old card is in the board, Kiwi Server still shows and uses its
-password from `NAME.key` or `armbian.passphrase`. Changing the setting
-does not change the password on the disk.
+when `armbian.passphrase` is set. The board's first apply replaces it with
+`armbian.passphrase`, or with a generated password if none is set. Until then
+the new card opens only with the one-time password. A failed build can leave
+that file too.
+Before the first apply of a new board, Kiwi Server shows the one-time password.
+While a board that is already set up still runs on its old card, it shows and
+uses the password from `NAME.key` or `armbian.passphrase`. Changing the setting
+after the first apply does not change the password on the disk.
 
 **LUKS password…** in the machine's menu changes the password of the
 installed disk while Kiwi Server has its password on record. This leaves
-the image alone. On the new card, Apply replaces the one-time password
-with a generated one. If there is no installed password on record, you
+the image alone. On the new card, the first Apply replaces the one-time password
+as described above. If there is no installed password on record, you
 can choose that new password yourself before the first Apply.
 
 The disk image includes a copy of the LUKS header. Changing the password

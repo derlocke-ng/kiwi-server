@@ -1880,8 +1880,8 @@ class Store:
         """When the timer locks it again (epoch seconds), or None."""
         try:
             with open(self._locks_at_file()) as f:
-                return int(f.read())
-        except (OSError, ValueError):
+                return int(f.read().split()[0]) or None
+        except (OSError, ValueError, IndexError):
             return None
 
     def is_open(self):
@@ -2327,7 +2327,7 @@ class Store:
 
 # ---- locking by itself (docs/security.md): after a while unused, and with the screen -------
 
-AUTOLOCK_DEFAULT = {"idle": "30m", "screen": True}
+AUTOLOCK_DEFAULT = {"idle": "5m", "screen": True}         # (5 minutes, as Kiwi on the phone: the owner, 28 Dec 2026; it was 30)
 
 
 def _autolock_file():
@@ -2340,7 +2340,10 @@ def autolock():
         data = json.loads(util.read_text(_autolock_file()))
     except (OSError, ValueError):
         data = {}
-    return dict(AUTOLOCK_DEFAULT, **{k: v for k, v in (data if isinstance(data, dict) else {}).items() if k in AUTOLOCK_DEFAULT})
+    now = dict(AUTOLOCK_DEFAULT, **{k: v for k, v in (data if isinstance(data, dict) else {}).items() if k in AUTOLOCK_DEFAULT})
+    if not re.fullmatch(r"\d+[smhd]?", str(now["idle"])):       # (a file somebody edited: never "stays open")
+        now["idle"] = AUTOLOCK_DEFAULT["idle"]
+    return now
 
 
 def set_autolock(**changes):
@@ -2357,7 +2360,7 @@ def touch(store, fleet_path):
     """It is in use: it locks itself the idle time from now (not from when it was opened)."""
     idle = str(autolock()["idle"])
     try:            # the timer never stands in a command's way
-        if store.is_open() and not re.fullmatch(r"0+[smhd]?", idle):
+        if store.is_open() and not re.fullmatch(r"0+[smhd]?", idle) and not _asked_for(store, idle):
             schedule_lock(store, fleet_path, idle)
     except (KiwiError, OSError, AttributeError):
         pass
@@ -2366,17 +2369,19 @@ def touch(store, fleet_path):
 _KEEPER = []
 
 
-def keep_open(store, fleet_path, every=300):
+def keep_open(store, fleet_path, every=100):
     """While this process runs, the idle timer starts anew every few minutes: a command that
     runs longer than the idle time (an apply pulling a big image) is not left without its
-    secrets halfway. Once per process; the thread ends with it."""
+    secrets halfway. Once per process; the thread ends with it. `every`: well below the shortest idle time offered,
+    5 minutes; a shorter one of a person's own: three times within it. Where it would close sooner, before that."""
     if _KEEPER:
         return
     import threading
 
     def loop():
         while True:
-            time.sleep(every)
+            left = (store.locks_at() or time.time() + 2 * every) - time.time()
+            time.sleep(max(0.2, min(every, (_seconds(str(autolock()["idle"])) or 3 * every) / 3, left / 2)))
             touch(store, fleet_path)
     th = threading.Thread(target=loop, name="kiwi-store-keep-open", daemon=True)
     _KEEPER.append(th)
@@ -2538,18 +2543,36 @@ def cancel_lock(store):
         pass
 
 
-def schedule_lock(store, fleet_path, after):
-    """A user timer that locks the store again. False where there is none to set."""
+def _seconds(after):
+    return int(after.rstrip("smhd")) * {"m": 60, "h": 3600, "d": 86400}.get(after[-1], 1)
+
+
+def _asked_for(store, idle):
+    """A person opened it for a time of their own (`secrets open --for 8h`, or 0: stay open) that ends later than the idle time
+    would: no command shortens it."""
+    try:
+        with open(store._locks_at_file()) as f:
+            at, _, asked = f.read().partition(" ")
+        return asked == "asked" and (int(at) == 0 or int(at) > time.time() + _seconds(idle))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def schedule_lock(store, fleet_path, after, asked=False):
+    """A user timer that locks the store again. False where there is none to set. `asked`: a person named this time (_asked_for)."""
     if not re.fullmatch(r"\d+[smhd]?", after):
         raise KiwiError("--for takes a time like 8h, 30m or 0 (stay open)")
     cancel_lock(store)
-    if re.fullmatch(r"0+[smhd]?", after) or not util.host_which("systemd-run"):
+    never = re.fullmatch(r"0+[smhd]?", after)
+    if never and asked:
+        with open(store._locks_at_file(), "w") as f:
+            f.write("0 asked")
+    if never or not util.host_which("systemd-run"):
         return False
     r = subprocess.run(util.on_host(["systemd-run", "--user", "--quiet", "--unit", _lock_unit(store), "--on-active", after]
                                     + util.self_command() + ["secrets", "lock", os.path.abspath(fleet_path)]), capture_output=True)
     if r.returncode != 0:
         return False
-    seconds = int(after.rstrip("smhd")) * {"m": 60, "h": 3600, "d": 86400}.get(after[-1], 1)
     with open(store._locks_at_file(), "w") as f:
-        f.write(str(int(time.time()) + seconds))
+        f.write("%d%s" % (int(time.time()) + _seconds(after), " asked" if asked else ""))
     return True

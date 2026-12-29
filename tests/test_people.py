@@ -759,8 +759,12 @@ class TestPeople(unittest.TestCase):
         for do in does:
             self.assertIn(ui.OFFBOARD_LAST, said[do])
         self.assertNotIn(ui.OFFBOARD_LAST, said["account-disable:carla"])
-        for other in (asked(anna, ben, emergency_only=True), asked(anna)):          # somebody else is left, or the network password
-            self.assertNotIn(ui.OFFBOARD_LAST, " ".join(other.values()))
+        self.assertNotIn(ui.OFFBOARD_LAST, " ".join(asked(anna, ben, emergency_only=True).values()))        # somebody else is left
+        self.assertNotIn(ui.LAST_ADMIN, " ".join(asked(anna, ben).values()))
+        said = asked(anna, person(CARLA, "carla"))              # the network password is: asked all the same, in its own words
+        self.assertNotIn(ui.OFFBOARD_LAST, " ".join(said.values()))
+        for do in does + ("account-role:none:anna",):
+            self.assertIn(ui.LAST_ADMIN, said[do])
         rows = str(ui.access_rows({"unread": {"why": "Kanidm does not answer", "since": 1}, "open": [
             {"name": "carla", "id": CARLA, "machine": "mango", "app": "git", "title": "Forgejo", "day": "2026-12-23", "what": "shared", "n": 0}]}))
         self.assertIn("Kanidm does not answer", rows)

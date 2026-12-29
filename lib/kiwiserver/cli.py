@@ -1487,9 +1487,13 @@ def load(args, need_roles=True):
                               page=util.STORE_CLOSED)
     fleet = config.Fleet.load(args.fleet)
     ssh_configure(fleet)
-    if st.exists() and st.is_open() and not getattr(args, "porcelain", False):
-        store.touch(st, args.fleet)     # in use: it locks itself the idle time from now (the app's looks do not count)
-        store.keep_open(st, args.fleet)     # and stays open while this command runs (a long pull outlived 30m)
+    if st.exists() and st.is_open():
+        if not getattr(args, "porcelain", False):
+            store.touch(st, args.fleet)     # in use: it locks itself the idle time from now (the app's looks do not count)
+        # and stays open while this command runs (a long pull outlives the idle time). The app's too, but for the status it
+        # asks for by itself all the time: a machine that does not answer would keep the store open for good
+        if not getattr(args, "porcelain", False) or args.cmd != "status":
+            store.keep_open(st, args.fleet)
     roles = rolesmod.discover() if need_roles else None
     ms = modset(fleet) if need_roles else None
     if ms is not None:
@@ -5946,7 +5950,7 @@ def secrets_store(args):
                 store.remember_key(st.store_id(), key)      # its password once per unlock: gone when it locks
         auto = store.autolock()
         after = getattr(args, "for") or str(auto["idle"])      # unused that long: locked again
-        timed = store.schedule_lock(st, args.fleet, after)
+        timed = store.schedule_lock(st, args.fleet, after, asked=bool(getattr(args, "for")))
         if auto["screen"]:
             store.screen_watcher(True)      # and with the screen
         util.say("the secret store is open%s%s" % (" until it is unused for %s" % after if timed else "",
@@ -7601,7 +7605,7 @@ def offboard_lines(got):
     out += ["%-28s %-10s %s" % ("controller:" + c, "stays", "without a person") for c in got.get("unset") or []]
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "stays", uimod.offboard_named(c)) for c in got.get("named") or []]
     if got.get("last_admin"):
-        out.insert(0, "%-28s %-10s %s" % ("account", "last admin", uimod.OFFBOARD_LAST))
+        out.insert(0, "%-28s %-10s %s" % ("account", "last admin", uimod.OFFBOARD_LAST if got.get("emergency_only") else uimod.LAST_ADMIN))
     out += ["%-28s %-10s %s" % (s["key"], "rotate" if s["on"] else "stays", s["why"]) for s in got.get("steps") or []]
     out += ["%-28s %-10s %s: %s" % (h["key"], "by hand", h["title"], h["why"]) for h in got.get("hand") or []]
     return out
@@ -11367,9 +11371,10 @@ def cmd_rotate(args):
             if st.exists():
                 st.sync()
             luks.refuse_same(hosts[0], typed)
-            if not luks.current_key(hosts[0]) or luks.at_first_boot(hosts[0]):
+            if not luks.current_key(hosts[0]) or luks.unasked(hosts[0]):
                 spread(args.fleet)
-                util.say("%s: its first apply gives its disk %s" % (hosts[0].name, "this LUKS password" if luks.chosen(hosts[0]) else "a generated LUKS password"))
+                util.say("%s: its first apply gives its disk %s" % (hosts[0].name, "this LUKS password" if luks.chosen(hosts[0])
+                                                                        else "armbian.passphrase" if luks.unasked(hosts[0]) else "a generated LUKS password"))
                 return
         if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts] + names, ""):
             return
@@ -13575,8 +13580,9 @@ def _switch(args, held):
                 if w[:4] == ["kiwi-record", "taken", part, src.hostname] and not again and w[5:] != [(state.get(partstandby.LEFT) or {}).get(dst_name)]:
                     going = {"gone": True, "at": int(w[4]), "learned": True}
     if listed:                                          # the rest is applies
+        kept = getattr(ms.modules.get(part), "backup", None) or {}
         p = {"part": part, "from": src_name, "to": dst_name, "name": namesmod.name_of(fleet, dst, part, ms, namesmod.plan(fleet, ms)) or "",
-             "carry": bool(getattr(ms.modules.get(part), "backup", None)), "pins": [], "kept": [], "stops": [], "notes": [], "data": None}
+             "carry": bool(kept) and not kept.get("aside"), "pins": [], "kept": [], "stops": [], "notes": [], "data": None}
     else:
         p = partmove.plan(fleet, roles, ms, part, src_name, dst_name, applied=state.get("applied") or {},
                           render=lambda f, h: Renderer(f, roles, out_dir, None, ms).script(h), standby=True)
@@ -16369,7 +16375,7 @@ def build_parser():
                    help="init: classic keys (X25519) only, for controllers with an older age")
     s.add_argument("--hybrid", action="store_true", help="rekey: to hybrid keys (the only kind it rekeys to)")
     s.add_argument("host", nargs="?", metavar="machine"); s.add_argument("setting", nargs="?", help="e.g. dns.pihole_password, or pihole_password")
-    s.add_argument("--for", default=None, metavar="TIME", help="open: close again after this long unused (default: autolock's idle, 30m; 0: stay open)")
+    s.add_argument("--for", default=None, metavar="TIME", help="open: close again after this long unused (default: autolock's idle, 5m; 0: stay open)")
     s.add_argument("--idle", metavar="TIME", help="autolock: close after this long unused, e.g. 15m, 1h; 0: never")
     s.add_argument("--screen", metavar="on|off", help="autolock: close with the screen lock")
     s.add_argument("--password-stdin", action="store_true", help="open, password: the password(s) on stdin, one per line")

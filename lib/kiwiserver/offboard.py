@@ -246,8 +246,8 @@ class Offboarding:
                           if n in seen["at"] and persons.get(n) not in (None, "", name, self.c.SHARED, self.c.NOBODY)],
                 # nobody could log in at the page afterwards: said before it begins (the network password stays for
                 # when the accounts are down)
-                "last_admin": bool(person.get("admin")) and self.c.password_emergency()
-                and not any(p["admin"] and p["name"] != name for p in people),
+                "last_admin": bool(person.get("admin") and not person.get("off")) and not any(p["admin"] and not p.get("off") and p["name"] != name for p in people),
+                "emergency_only": bool(self.c.password_emergency()),
                 "devices": [d for d in devices if d in theirs],
                 "steps": rotations(all_data, seen, self.c.rotation(), machines + desks, desks),
                 "hand": by_hand(all_data, seen, bool(person.get("admin")), shared, bool(person.get("jabber")),

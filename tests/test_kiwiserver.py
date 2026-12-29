@@ -14306,7 +14306,7 @@ class StoreBase(Base):
         # (the page's tests read its former templates, KIWI_UI=classic; the shared look's: tests/test_ui.py)
         os.environ.update(XDG_RUNTIME_DIR=self.run_dir, FAKE_KEYRING=self.keyring, PATH=fakebin + os.pathsep + os.environ.get("PATH", ""),
                           KIWI_UI=os.environ.get("KIWI_UI") or "classic")
-        timer = mock.patch.object(store, "schedule_lock", lambda *_a: False)
+        timer = mock.patch.object(store, "schedule_lock", lambda *_a, **_kw: False)
         timer.start()
         self.addCleanup(timer.stop)
         cancel = mock.patch.object(store, "cancel_lock", lambda *_a: None)
@@ -14353,7 +14353,7 @@ class TestAutolock(StoreBase):
         self.assertEqual(list(store.screen_locked_lines(lines)), [True, True])   # GNOME's and KDE's, on only
 
     def test_this_computers_choice_and_its_defaults(self):
-        self.assertEqual(store.autolock(), {"idle": "30m", "screen": True})
+        self.assertEqual(store.autolock(), {"idle": "5m", "screen": True})
         rc, out, err = self.run_cli("secrets", "autolock", "-", "--idle", "15m")
         self.assertEqual(rc, 0, err)
         self.assertIn("after 15m unused, and with the screen", out)
@@ -14407,7 +14407,7 @@ class TestAutolock(StoreBase):
         store.Store.password_given = None
         self.assertEqual(store.keyring_key(sid), plain)                          # asked once per unlock: kept while open
         said = json.loads(self.run_cli("secrets", "status", self.f.path, "--porcelain")[1])
-        self.assertEqual((said["password"], said["autolock"]["idle"]), (True, "30m"))       # what the app's Locking shows
+        self.assertEqual((said["password"], said["autolock"]["idle"]), (True, "5m"))        # what the app's Locking shows
         rc, out, err = self.run_in("long enough 1\n", "secrets", "password", self.f.path, "--password-stdin", "--off")
         self.assertEqual(rc, 0, err)
         self.assertEqual(store.keyring_get(sid), plain)
@@ -14421,7 +14421,7 @@ class TestAutolock(StoreBase):
         with mock.patch.object(store, "schedule_lock", lambda st, fleet, after: moved.append(after) or True):
             self.run_cli("list", self.f.path)
             self.run_cli("list", self.f.path, "--porcelain")
-        self.assertEqual(moved, ["30m"])                                          # once: the person's, not the poll
+        self.assertEqual(moved, ["5m"])                                          # once: the person's, not the poll
 
 
 @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
@@ -31559,6 +31559,27 @@ class TestRecovery(Base):
         self.assertIn("vault", after["quince"]["node"]["modules"])
         self.assertNotIn("vault", after["papaya"]["node"]["modules"])
         self.assertIn("Should papaya be reachable again, apply it", buf.getvalue())
+
+    def test_what_was_typed_into_pihole_asks_no_machine_for_a_backup(self):
+        """Backlog 581: Pi-hole's typed-in lists go along where there is a backup (`aside: true`). A gateway or master that keeps
+        nothing else needs none, its Pi-hole moves without the backup app as before, and a warm standby fetches no folder of it."""
+        from kiwiserver import partmove, partstandby
+        block = {"aside": True, "before": ["dump_pihole kn-pihole"], "after_restore": ["pihole_import kn-pihole"]}
+        self.assertFalse(recovery.keeps_data(types.SimpleNamespace(name="dns", backup=block)))
+        self.assertFalse(recovery.keeps_data(types.SimpleNamespace(name="dns", backup=dict(block, paths=["/x"]))))
+        self.assertTrue(recovery.keeps_data(types.SimpleNamespace(name="dns", backup={"paths": ["/x"]})))
+        script = ('FROZEN[dns]="/d/kiwi/backup/dumps/dns:/source/d/kiwi/backup/dumps/dns"\nBULK[dns]=""\nASIDE[dns]="yes"\n'
+                  'FROZEN[vault]="/d/kn-vault:/source/d/kn-vault"\nBULK[vault]=""\nASIDE[vault]=""\n')
+        bundle = types.SimpleNamespace(files={"kiwi/backup.sh": (script, 0o700)})
+        self.assertIsNone(partstandby.folders(bundle, "dns"))
+        self.assertEqual(partstandby.folders(bundle, "vault")["frozen"], ["/d/kn-vault"])
+        both = {n: dict(self.network().raw["hosts"][n]) for n in ("papaya", "quince")}
+        both["papaya"]["node"] = dict(both["papaya"]["node"], modules=["vpn-client", "reverse-proxy", "dns"], dns={"pihole_password": "of-the-test"})
+        both["quince"]["node"] = dict(both["quince"]["node"], modules=["vpn-client", "reverse-proxy"])
+        f = self.network(**both)
+        with mock.patch.object(self.ms.get("dns"), "backup", block):
+            p = partmove.plan(f, self.roles, self.ms, "dns", "papaya", "quince")
+        self.assertEqual((p["carry"], p["stops"]), (False, []))
 
     def test_a_lost_machine_whose_backups_were_on_itself_gives_nothing(self):
         """The plan says so before anything is applied, and one that was never set up is refused."""

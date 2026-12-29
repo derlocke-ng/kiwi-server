@@ -239,7 +239,7 @@ version of kiwi-server, which the machines take over automatically.
 {% elif l.kind == "nextcloud" %}
 | Nextcloud's activity list | {{ l.machines|names("and") }} | what each user did to which file | {{ w.days(l.days, "check in Nextcloud") }} |
 {% elif l.kind == "xmpp" %}
-| XMPP's message history | {{ l.machines|names("and") }} | messages, for new devices | {{ w.days(l.days, w.OPEN) }} |
+| XMPP's message history | {{ l.machines|names("and") }} | messages, for new devices | {{ w.days(l.days, w.OPEN) if l.days != 0 else "until the account or the room goes" }} |
 {% elif l.kind == "audit" %}
 | The control page's audit log | {{ l.machines|names("and") }} | who did what on the page, when | {{ w.days(l.days, "until someone deletes it") }} |
 {% endif %}

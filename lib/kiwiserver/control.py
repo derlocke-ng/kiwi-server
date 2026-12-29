@@ -7567,6 +7567,10 @@ class Control:
         self.audit(user, "accounts: import", name="%d made, %d there already" % (len(made), sum(1 for p in people if p.get("exists"))))
         return people
 
+    def accounts_anew(self):
+        """The next accounts_read asks the accounts themselves: somebody else may have changed them in the last half minute."""
+        self._accounts_kept = {}
+
     def accounts_read(self, *argv):
         """What the Accounts page shows (list, invites, requests), kept 30 s. An accounts machine
         that is off answers after its time-out: once a look then, not once a list (the public accounts may run on another)."""
@@ -8613,7 +8617,7 @@ class Control:
             if had or luks.chosen(h):
                 self._sync_store()
             luks.refuse_same(h, password)
-            chosen, fresh = bool(luks.chosen(h)), not luks.current_key(h) or luks.at_first_boot(h)
+            chosen, fresh = bool(luks.chosen(h)), not luks.current_key(h) or luks.at_first_boot(h) or bool(password) and luks.unasked(h)
         if chosen:
             self.audit(user, "own LUKS password set", hosts=[name], address=address)
         if fresh:

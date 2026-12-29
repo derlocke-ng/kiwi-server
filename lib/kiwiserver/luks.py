@@ -264,9 +264,29 @@ def at_first_boot(host):
     return uses_one_time_key(host) and bool(one_time_key(host)) and not current_key(host)
 
 
+def _met(host):
+    """Was this machine ever set up? Then its SSH host key is on record for one of its addresses."""
+    from . import remote
+    path = host.fleet.resolve_path("secrets/known_hosts")
+    if not os.path.isfile(path):
+        return False
+    port = remote.ssh_port(host)
+    names = {n for a in remote.addresses(host) for n in (a, "[%s]:%d" % (a, port))}
+    return any(names & set(line.split(None, 1)[0].split(",")) for line in util.read_text(path).splitlines() if line.strip())
+
+
+def unasked(host):
+    """A board that was never set up, with an image from a builder and armbian.passphrase: until its first apply it opens with the
+    one-time password, not with that one. (A board that runs on its old card has been met: it keeps its own while an image waits.)"""
+    once = one_time_key(host) if uses_one_time_key(host) else ""
+    return bool(once) and not _read(key_file(host)) and not _met(host) \
+        and not _read(_path(host.fleet, host.name, "seen")).startswith(_mark(once) + " ")
+
+
 def shown_key(host):
-    """What a person types at the machine now: its LUKS password, and before its first apply the one-time one of its install."""
-    return one_time_key(host) if at_first_boot(host) else current_key(host)
+    """What a person types at the machine now: its LUKS password, and before its first apply the one-time one of its install
+    (also where armbian.passphrase is set: the new card opens with that one only after the apply, and who set it knows it)."""
+    return one_time_key(host) if at_first_boot(host) or unasked(host) else current_key(host)
 
 
 def key_file(host):
@@ -336,6 +356,11 @@ def own_problem(password):
     line, of characters every console has."""
     if len(password) < OWN_LENGTH:
         return "a LUKS password needs %d characters at least" % OWN_LENGTH
+    return untypable(password)
+
+
+def untypable(password):
+    """Why a boot screen, or Unlock disk, cannot give a disk this password, or ""."""
     if len(password) > 512:                             # (cryptsetup reads that much from a terminal)
         return "a LUKS password has 512 characters at most"
     if password != password.strip(" "):                  # (nobody sees one there: never cut off without a word)
@@ -379,6 +404,21 @@ def choose(host, password):
         _make(own_file(host), 0, password)
     elif os.path.isfile(own_file(host)):
         os.remove(own_file(host))
+
+
+def _set_in_the_settings(host, new):
+    """armbian.passphrase of a board whose image a builder made: the disk just took `new` in place of the one-time password, and
+    the one that is set goes in after it, as one a person chose (the owner, 28 Dec 2026: who set it relies on it). In two steps:
+    the installed card may have that very password while the image waits, and the first step tells the two cards apart. One typed
+    since (LUKS password… in the menu) is the newer word."""
+    typed = str((host.cfg.get("armbian") or {}).get("passphrase") or "") if host.target == "armbian" and uses_one_time_key(host) else ""
+    if not typed or typed == new or chosen(host):
+        return
+    why = untypable(typed)
+    if why:
+        util.warn("%s: armbian.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, why))
+        return
+    _make(own_file(host), 0, typed)
 
 
 def _chosen_is_on(host):
@@ -453,7 +493,8 @@ def _swap(host, tgt, keep):
         if disks and _read(seen_path) == "%s %s" % (mark, " ".join(disks)):
             return then()           # asked before: these disks are not the ones this key is for
     current, pending = current_key(host), _read(next_path)
-    new = pending or _make(next_path, KEY_LENGTH, chosen(host))
+    # (a chosen one that the disk in the machine may have already cannot tell that disk from the one of the install: it goes in after)
+    new = pending or _make(next_path, KEY_LENGTH, "" if chosen(host) == current else chosen(host))
     keep()
 
     def unused():       # no disk took the one made just now. One from a run cut off on another SD card may be that card's only password
@@ -494,9 +535,15 @@ def _swap(host, tgt, keep):
     # The previous system disk can still need that password even on a machine without a separate data disk.
     if current != new:
         keep_earlier(host, current)
+    waited = _path(host.fleet, host.name, "renew")
+    if once and _read(waited):              # a change that was cut off on the disk before this one: that disk may have it
+        keep_earlier(host, _read(waited))
+        os.remove(waited)
     if once and wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())
+    if once:
+        _set_in_the_settings(host, new)     # (before the one-time one goes: a run that is cut off comes by here again)
     util.settle(next_path, key_path)
     if once:
         os.remove(once_file(host))

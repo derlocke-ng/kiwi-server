@@ -1977,9 +1977,14 @@ class ServerDialog(Adw.Dialog):
         threading.Thread(target=self.load, daemon=True).start()
 
     def load(self):
+        self.path = self.win.doc.path
+        try:
+            self.server = providersmod.confirmed(self.path, self.host)
+        except (OSError, KiwiError) as e:
+            return GLib.idle_add(self.show_list, None, str(e))
         if not providersmod.allows(self.provider, "snapshots"):
             return GLib.idle_add(self.show_list, [], "")
-        rc, out, err = run_cli(self.win.cli, ["vps", "snapshots", self.win.doc.path, self.host, "--porcelain"], timeout=60)
+        rc, out, err = run_cli(self.win.cli, ["vps", "snapshots", self.path, self.host, "--porcelain", "--confirmed=" + self.server], timeout=60)
         try:
             rows = json.loads(out) if rc == 0 else None
         except ValueError:
@@ -1995,7 +2000,7 @@ class ServerDialog(Adw.Dialog):
         g = Adw.PreferencesGroup()
         new = plain_row("New server snapshot", "A copy of its disk now, while it runs")
         b = Gtk.Button(label="Take", valign=Gtk.Align.CENTER, css_classes=["flat"])
-        b.connect("clicked", lambda *_: (self.close(), self.win.spawn(["vps", "snapshot", self.win.doc.path, self.host],
+        b.connect("clicked", lambda *_: (self.close(), self.win.spawn(["vps", "snapshot", self.path, self.host, "--confirmed=" + self.server],
                                                                       "Taking a server snapshot of %s…" % self.host)))
         new.add_suffix(b)
         g.add(new)
@@ -2022,24 +2027,24 @@ class ServerDialog(Adw.Dialog):
         return False
 
     def ask_back(self, _b, name):
-        dlg = Adw.AlertDialog(heading="Put %s back to %s?" % (self.host, name), body="What it wrote since is gone.")
+        dlg = Adw.AlertDialog(heading="Put %s (%s) back to %s?" % (self.host, self.server, name), body="What it wrote since is gone.")
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Go back")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("cancel")
         dlg.connect("response", lambda _d, r: r == "go" and (self.close(), self.win.spawn(
-            ["vps", "revert", self.win.doc.path, self.host, "--name", name, "--yes"], "Putting %s back to %s…" % (self.host, name))))
+            ["vps", "revert", self.path, self.host, "--name", name, "--yes", "--confirmed=" + self.server], "Putting %s back to %s…" % (self.host, name))))
         dlg.present(self)
 
     def ask_rescue(self, _b, what):
-        dlg = Adw.AlertDialog(heading="Restart %s into %s?" % (self.host, "the rescue system" if what == "on" else "its own system"),
+        dlg = Adw.AlertDialog(heading="Restart %s (%s) into %s?" % (self.host, self.server, "the rescue system" if what == "on" else "its own system"),
                               body="Its services are away until it is off again." if what == "on" else "")
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Restart")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("cancel")
         dlg.connect("response", lambda _d, r: r == "go" and (self.close(), self.win.spawn(
-            ["vps", "rescue", self.win.doc.path, self.host, "--name", what, "--yes"], "Rescue system %s for %s…" % (what, self.host))))
+            ["vps", "rescue", self.path, self.host, "--name", what, "--yes", "--confirmed=" + self.server], "Rescue system %s for %s…" % (what, self.host))))
         dlg.present(self)
 
 
@@ -5764,7 +5769,6 @@ class AddMachineDialog(Adw.Dialog):
         """The rented master, as the first run and the page do it: log in, then pick from the account's servers
         (`init --provider-login`, `--provider-servers`)."""
         g = Adw.PreferencesGroup(title=part["title"], description=part["desc"])
-        token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-%s-%d.token" % (at.id, os.getpid()))
         pick = Adw.ActionRow(title="%s server" % at.name, subtitle="Not chosen yet", use_markup=False)
         go = Gtk.Button(label="Log in, pick…", valign=Gtk.Align.CENTER)
         pick.add_suffix(go)
@@ -5774,7 +5778,7 @@ class AddMachineDialog(Adw.Dialog):
             pick.set_subtitle("That did not work: %s. Type the address below." % why)
             go.set_sensitive(True)
 
-        def listed(rows):
+        def listed(rows, token):
             if not rows:
                 return failed("%s lists no server for this account" % at.name)
             names = Gtk.DropDown.new_from_strings([str(r.get("label") or r.get("id")) for r in rows])
@@ -5791,6 +5795,8 @@ class AddMachineDialog(Adw.Dialog):
             take()
 
         def work():
+            # Going back and opening Add again can leave the first browser login running.
+            token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-%s-%s.token" % (at.id, os.urandom(16).hex()))
             try:
                 proc = subprocess.Popen([self.win.cli, "init", "--provider", at.id, "--provider-login", token],
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
@@ -5810,7 +5816,7 @@ class AddMachineDialog(Adw.Dialog):
                 rows = None
             if rows is None:
                 return GLib.idle_add(lambda: (failed((err.strip().splitlines() or ["no answer"])[-1][:140]), False)[1])
-            GLib.idle_add(lambda: (listed(rows), False)[1])
+            GLib.idle_add(lambda: (listed(rows, token), False)[1])
 
         def sign_in(*_):
             go.set_sensitive(False)
@@ -5986,15 +5992,15 @@ class SetupWizard(Adw.Dialog):
             Gtk.UriLauncher.new(url).launch(self.win, None, None)
             return False
 
-        def listed(rows, token, name, provider):
-            if provider != picked.get("provider"):
-                return False
+        def listed(rows, token, name):
             if not rows:
                 return failed("%s lists no server for this account" % name)
             names = Gtk.DropDown.new_from_strings([r["label"] for r in rows])
             names.set_valign(Gtk.Align.CENTER)
 
             def take(*_):
+                if token != picked.get("attempt"):
+                    return
                 r = rows[names.get_selected()]
                 picked.update(id=r["id"], token=token)
                 if "master_address" in self.entries:
@@ -6007,35 +6013,39 @@ class SetupWizard(Adw.Dialog):
             take()
             return False
 
-        def work(provider, name):
-            token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-%s-%d.token" % (provider, os.getpid()))
+        def work(provider, name, token):
+            # The browser can finish after a second login at the very same provider.
+            def show(fn, *args):
+                GLib.idle_add(lambda: token == picked.get("attempt") and fn(*args))
+
             try:
                 proc = subprocess.Popen([self.win.cli, "init", "--provider", provider, "--provider-login", token],
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
                 for line in proc.stdout:
                     if line.startswith("http"):
-                        GLib.idle_add(opened, line.strip(), name)
+                        show(opened, line.strip(), name)
                 err = proc.stderr.read()
                 if proc.wait() != 0:
-                    return GLib.idle_add(failed, (err.strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:140])
+                    return show(failed, (err.strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:140])
             except OSError as e:
-                return GLib.idle_add(failed, str(e))
+                return show(failed, str(e))
             rc, out, err = run_cli(self.win.cli, ["init", "--provider", provider, "--provider-servers", token], timeout=120)
             try:
                 rows = json.loads(out) if rc == 0 else None
             except ValueError:
                 rows = None
             if rows is None:
-                return GLib.idle_add(failed, (err.strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:140])
-            GLib.idle_add(listed, rows, token, name, provider)
+                return show(failed, (err.strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:140])
+            show(listed, rows, token, name)
 
         def clicked(*_):
             provider = where()
-            picked["provider"] = provider
+            token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-%s-%s.token" % (provider, os.urandom(16).hex()))
+            picked.update(provider=provider, attempt=token)
             name = (q.get("names") or {}).get(provider, provider)
             btn.set_sensitive(False)
             row.set_subtitle("Asking %s…" % name)
-            threading.Thread(target=work, args=(provider, name), daemon=True).start()
+            threading.Thread(target=work, args=(provider, name, token), daemon=True).start()
         btn.connect("clicked", clicked)
         self.get["provider_token"] = lambda: picked.get("token", "")
         return row, lambda: picked.get("id", "")
@@ -15780,13 +15790,19 @@ class Window(Adw.ApplicationWindow):
 
     def vps_restart_ask(self, name):
         """A rented server that hangs: off and on at its hosting provider, as the control page's ⋮ does."""
-        dlg = Adw.AlertDialog(heading="Restart %s at its provider?" % name,
+        path = self.doc.path
+        try:
+            server = providersmod.confirmed(path, name)
+        except (OSError, KiwiError) as e:
+            self.toast(str(e), "bad")
+            return
+        dlg = Adw.AlertDialog(heading="Restart %s at %s?" % (name, server),
                               body="It is switched off and on: what it was doing stops, as with a power cut.")
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Restart")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("cancel")
-        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(["vps", "restart", self.doc.path, name],
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(["vps", "restart", path, name, "--confirmed=" + server],
                                                                          "Restarting %s at its provider…" % name))
         dlg.present(self)
 

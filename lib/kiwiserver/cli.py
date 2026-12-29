@@ -2839,8 +2839,10 @@ def cmd_next(args):
     ram = providers.ram_boot(ram_t.settings(h)["scratch_disk"]) if h.target == "coreos-ram" else ""
     util.say("%s (%d of %d machines still to set up)" % (h.name, len(todo), len(fleet.hosts)))
     plan = None
+    # Until we know that it needs an install, even a nickname must work without the provider.
+    resolve = args.confirmed is not None
     if where and phase in ("build", "install") and starter_host(fleet) != h.name:
-        plan = installmod.plan(h, folder)
+        plan = installmod.plan(h, folder, resolve=resolve)
         if args.confirmed is not None or not only and os.environ.get("KIWI_CONTROL_JOB"):
             installmod.check(plan, args.confirmed)
         if installmod.previous(plan):
@@ -2877,7 +2879,7 @@ def cmd_next(args):
             raise SystemExit(rc)
 
     def current():
-        now = installmod.saved(path, h.name, folder)
+        now = installmod.saved(path, h.name, folder, resolve=resolve)
         if not anew and never_unasked(fleet, h):
             raise util.NamedError("not-answering-yet", "another command installed %s at %s meanwhile: not installed again. %s" % (
                 h.name, where, util.do("Choose Set up.", "Try kiwi-server next %s %s --set-up." % (typed_path(path), h.name))))
@@ -3065,6 +3067,9 @@ def cmd_next(args):
                 raise
         now = current()
         installmod.check(now, installmod.confirmed(plan))
+        if not resolve:
+            resolve = True
+            plan = current()
         if not anew:
             _first_install(fleet, h, plan)
         question = installmod.question(plan, loud=True)
@@ -4314,9 +4319,10 @@ def _masked_script(args, made):
 def vps_server(client, fleet, name, override):
     """A server named directly, or the one a fleet host says it is."""
     h = fleet.hosts.get(name)
-    if override or h is None:
-        return client.find(override or name)
-    return client.find(installmod.reference(h))
+    ref = providers.reference(h, override) if h else override or name
+    if not isinstance(client, providers.Provider):       # the drill takes netcup's own answer
+        return client.find(ref)
+    return providers.lookup(h, client, ref)
 
 
 COREOS_LUKS_MIB = 3500
@@ -4385,9 +4391,9 @@ def _renewal(fleet, h, client, role=lambda: None, well=lambda: [], ready=lambda:
     return renewmod.Renewal(fleet, h, client, lambda: fleet_state(fleet), lambda fn: change_state(fleet, fn), role, well, keep, ready, reach=reach)
 
 
-def _image_store(fleet, h):
+def _image_store(fleet, h, where=None):
     """The client of the provider that holds a RAM master's image. KiwiError with what is missing."""
-    where = h.provider() or providers.DEFAULT
+    where = where or h.provider() or providers.DEFAULT
     if not providers.supports(where, "servers", "power", "media"):
         raise KiwiError("kiwi-server cannot reach %s: make its install media again and start it from them" % h.provider())
     who = providers.get(where)
@@ -4442,10 +4448,14 @@ def finish_image(args, fleet, h, role, well, ready=lambda: None, whole=True):
         rec = renewmod.record(fleet_state(fleet), h.name)
         if not rec:                         # finished before we took the lock: never start a record just to reset its tries
             return "over", ""
-        if rec.get("provider", providers.DEFAULT) != (h.provider() or providers.DEFAULT):
-            raise renewmod.Stuck("The hosting provider of %s changed. Check its OS image." % h.name)
         if not renewmod.ours(rec, renewmod.me(fleet)):
             raise renewmod.Taken("another controller changes the OS image of %s now" % h.name)
+        where = rec.get("provider", providers.DEFAULT)
+        if where != (h.provider() or providers.DEFAULT):
+            why = "The hosting provider of %s changed. Check its OS image." % h.name
+            if rec.get("off"):
+                _renewal(fleet, h, _image_store(fleet, h, where))._power_back(str(rec["server"]), why)
+            raise renewmod.Stuck(why)
         with contextlib.suppress(OSError):
             with _media_in_ram(fleet):
                 _drop_made(media_dir_for(args, fleet), h.name)
@@ -4501,8 +4511,7 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
             return False
         client = providers.using(_image_store(fleet, h))
         server = vps_server(client, fleet, h.name, None)
-        if providers.untouchable(server):
-            raise KiwiError("its server is listed in KIWI_NEVER: nothing is changed there")
+        providers.protect(server)
         media_dir, cache = media_dir_for(args, fleet), cache_dir_for(args)
     except KiwiError as e:
         raise renewmod.NotNow("its OS image stays as it is: %s" % str(e).splitlines()[-1])
@@ -4553,7 +4562,7 @@ def _needs_install_again(old, h):
 def installed_once(fleet, h):
     """A plain next must not restart even a RAM image whose previous start was interrupted."""
     state = fleet_state(fleet)
-    sid = installmod.number(state, h.name, installmod.reference(h), h.provider())
+    sid = installmod.number(state, h.name, providers.reference(h), h.provider())
     old = state.get("server_installs", {}).get(providers.server_key(h.provider(), sid))
     return bool(h.name in state.get("installed_media", {}) or _needs_install_again(old, h)
                 or any(r["pending"] and r["name"] == h.name for r in state.get("server_installs", {}).values()))
@@ -4591,12 +4600,11 @@ def vps_install(args, fleet, client, server):
     if h is None:
         raise KiwiError("vps install needs a machine of the network; %s is not one" % args.target)
     sid, folder = server["id"], media_dir_for(args, fleet)
-    p = installmod.plan(h, folder, override=args.server)
+    p = installmod.plan(h, folder, sid=sid, override=args.server)
     if args.first_install:
         _first_install(fleet, h, p)
     if args.confirmed is not None:
         installmod.check(p, args.confirmed)
-    p = installmod.resolved(h, folder, p, sid)
     ram = h.target == "coreos-ram"
     memory = server.get("memory_mb") or 0
     if h.target != "debian" and unlock.wanted(h) and memory and memory < COREOS_LUKS_MIB:
@@ -4612,10 +4620,6 @@ def vps_install(args, fleet, client, server):
     told, listed = [], set()
 
     def check_server(current):
-        if providers.untouchable(current):
-            raise KiwiError("%s is listed in KIWI_NEVER: nothing is changed there" % label)
-        if current["id"] != sid:
-            raise KiwiError("%s now names %s server %s. Check the install again." % (p["ref"], client.name, current["id"]))
         # A VPN host name can be set up later. A written public IPv4 address must already be the server's. For IPv6 the
         # provider names a prefix, and an address of a network of one's own is not in its list.
         try:
@@ -4634,7 +4638,7 @@ def vps_install(args, fleet, client, server):
                 told.append(said)
                 util.warn(said)
 
-    label = server.get("nickname") or server.get("name") or str(sid)
+    label = providers.label(client, server)
     check_server(server)
     iso = os.path.join(folder, h.name, h.name + ".iso")
     media = thin.find(iso)
@@ -4677,8 +4681,8 @@ def vps_install(args, fleet, client, server):
 
         def check_provider(restore=None):
             if restore:                 # the server this one switched off, back on the image it ran
-                return installmod.check_ram(fleet, previous, sid, client.id)
-            current = vps_server(client, config.Fleet.load(fleet.path), h.name, args.server)
+                return installmod.check_ram(fleet, previous, sid, client.id, restore=True)
+            current = providers.before(h, client, sid, args.server)
             check_server(current)
             # (the provider names them in any order)
             if disks is not None and sorted(repr(d["key"]) for d in client.disks(sid)) != sorted(repr(d["key"]) for d in disks):
@@ -4752,10 +4756,10 @@ def vps_install(args, fleet, client, server):
             raise KiwiError("Could not record the end of the install of %s (%s). Check the server at %s." % (h.name, e, client.name)) from e
         if ram:
             rec = renewmod.record(fleet_state(fleet), h.name)
-            if rec and rec.get("provider", providers.DEFAULT) == client.id:     # an update of its image broke off before
+            if rec and rec.get("provider", providers.DEFAULT) == client.id and str(rec["server"]) == sid:
                 renewal = _renewal(fleet, h, client)
                 # (it was switched off and on for this start: no request from before it is waited for)
-                renewal.note(phase="clean", server=p["sid"], off=False, starting=False,
+                renewal.note(phase="clean", off=False, starting=False,
                              drop=[k for k in [rec.get("new"), rec.get("old")] + (rec.get("drop") or []) if k])
                 renewal.clean([], force=True)
             util.say("%s: next: kiwi-server ram-watch %s applies its role once it answers" % (h.name, typed_path(fleet.path)))
@@ -4827,7 +4831,7 @@ def cmd_vps(args):
         providers.login(client, show)
         util.say("logged in; the token is in %s%s" % (client.token_path, who.login_lasts))
     elif args.action == "list":
-        rows = client.listed()
+        rows = [providers.public_row(client, s, client.list_fields) for s in client.listed()]
         if args.porcelain:
             print(json.dumps(rows, indent=2))
         for s in [] if args.porcelain else rows:
@@ -4836,19 +4840,25 @@ def cmd_vps(args):
         if not args.target:
             raise KiwiError("which server? kiwi-server vps %s <network> <machine or server>" % args.action)
         server = vps_server(client, fleet, args.target, args.server)
-        label = server.get("nickname") or server.get("name")
-        if args.action not in ("probe", "snapshots") and providers.untouchable(server):
-            raise KiwiError("%s is listed in KIWI_NEVER: nothing is changed there" % label)
+        label = providers.label(client, server)
+        if args.action != "install" and args.confirmed is not None and args.confirmed != providers.server_key(client.id, server["id"]):
+            raise KiwiError("The server changed. Check %s again." % args.target)
+        if args.action not in ("probe", "snapshots") or args.delete:
+            providers.protect(server)
+
+        def before():
+            providers.before(h, client, server["id"], args.server or (args.target if not h else None))
+
         if args.action == "snapshots":
-            vps_snapshots(args, client, server, label)
+            vps_snapshots(args, client, server, label, before)
         elif args.action == "snapshot":
             dry = getattr(args, "dry_run", False)       # (netcup is asked whether it can, as for the real one)
-            vps_snapshot(client, server, label, args.name, "kiwi-server %s, by hand" % VERSION, check_only=dry)
+            vps_snapshot(client, server, label, args.name, "kiwi-server %s, by hand" % VERSION, check_only=dry, before=before)
             vps_only_say(args, label)
         elif args.action == "revert":
-            vps_revert(args, client, server, label)
+            vps_revert(args, client, server, label, before)
         elif args.action == "rescue":
-            vps_rescue(args, fleet, client, server, label)
+            vps_rescue(args, fleet, client, server, label, before)
         elif args.action == "install":
             vps_install(args, fleet, client, server)
         elif args.action == "detach":
@@ -4857,11 +4867,12 @@ def cmd_vps(args):
                 if not args.name or installmod.attached(fleet, client, sid) != args.name:
                     raise KiwiError("Check the name of the install media still attached to %s server %s before detaching them." % (who.name, sid))
                 if not vps_only_say(args, label):
+                    before()
                     client.detach(sid)
                     util.say("Detached %s from %s server %s." % (args.name, who.name, sid))
         elif args.action == "restart":
             if not vps_only_say(args, label):
-                vps_restart(args, fleet, client, server, label)
+                vps_restart(args, fleet, client, server, label, before)
         elif args.porcelain:
             print(json.dumps(providers.probe(client, server), indent=2))
         else:
@@ -4873,7 +4884,7 @@ def snapshot_name(when=None):
     return time.strftime("kiwi-%Y%m%d-%H%M", time.gmtime(when or time.time()))
 
 
-def vps_snapshot(client, server, label, name=None, why="", check_only=False):
+def vps_snapshot(client, server, label, name=None, why="", check_only=False, *, before):
     """A snapshot of the server at netcup, while it runs when netcup allows that; otherwise
     nothing is done and the reason is said (an offline one would switch the server off).
     `check_only`: netcup is asked whether it can, and none is taken (a dry run)."""
@@ -4885,22 +4896,22 @@ def vps_snapshot(client, server, label, name=None, why="", check_only=False):
         return name
     util.say("%s: taking the server snapshot %s (it keeps running)" % (label, name))
     t0 = time.time()
+    before()
     client.snapshot(sid, name, why, online=True)
     util.say("%s: server snapshot %s taken in %d s" % (label, name, time.time() - t0))
     return name
 
 
-def vps_snapshots(args, client, server, label):
+def vps_snapshots(args, client, server, label, before):
     sid = server["id"]
     if args.delete:
-        if providers.untouchable(server):
-            raise KiwiError("%s is listed in KIWI_NEVER: nothing is changed there" % label)
         if vps_only_say(args, label):
             return
+        before()
         client.delete_snapshot(sid, args.delete)
         util.say("%s: server snapshot %s removed" % (label, args.delete))
         return
-    rows = client.snapshots(sid)
+    rows = [providers.public_row(client, s, ("name", "creationTime", "online", "description")) for s in client.snapshots(sid)]
     if args.porcelain:
         print(json.dumps(rows, indent=2))
         return
@@ -4911,22 +4922,32 @@ def vps_snapshots(args, client, server, label):
                                        "online" if r.get("online") else "offline", r.get("description") or ""))
 
 
-def vps_restart(args, fleet, client, server, label):
+def vps_restart(args, fleet, client, server, label, before):
     # Leaving rescue and the runbook can also boot an installer after a lost power-on reply.
+    rescue = args.action == "rescue" and args.name.lower() == "on"
     with one_install(fleet, server, args.target, client.id):
         sid = server["id"]
-        installmod.check_attached(fleet, client, sid, restart=True)
-        if client.state(sid) != "off":
+        if not rescue:
+            installmod.check_attached(fleet, client, sid, restart=True)
+        running = client.state(sid) != "off"
+        before()
+        if running:
             util.say("%s: powering off" % label)
             client.power(sid, False)
-        if args.action == "rescue":
-            client.rescue_off(sid)
-        installmod.check_attached(fleet, client, sid, restart=True)
+        if rescue:
+            client.rescue_on(sid)
+        else:
+            if args.action == "rescue":
+                client.rescue_off(sid)
+            installmod.check_attached(fleet, client, sid, restart=True)
         util.say("%s: powering on" % label)
-        client.power(sid, True)
+        if running:
+            client.power_back(sid)
+        else:
+            client.power(sid, True)
 
 
-def vps_rescue(args, fleet, client, server, label):
+def vps_rescue(args, fleet, client, server, label, before):
     """`vps rescue FLEET HOST on|off`: netcup's rescue system instead of the machine's own at its
     next start, for a machine that no longer starts. Its root password goes into the fleet's
     secrets (secrets/rescue/<server>.password), not onto the screen."""
@@ -4945,10 +4966,7 @@ def vps_rescue(args, fleet, client, server, label):
             raise KiwiError("this reboots %s into %s's rescue system: its services are away until it is off again. Add --yes" % (label, client.name))
         # netcup starts the rescue system only for a server that is off (it says so with a 400)
         util.say("%s: powering it off, then on into the rescue system" % label)
-        if client.state(sid) != "off":
-            client.power(sid, False)
-        client.rescue_on(sid)
-        client.power(sid, True)
+        vps_restart(args, fleet, client, server, label, before)
         password = (client.rescue(sid) or {}).get("password") or ""
         if password:
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
@@ -4963,13 +4981,13 @@ def vps_rescue(args, fleet, client, server, label):
                      % (label, address, typed_path(path) if password else "%s's panel" % client.name, typed_path(fleet.path), args.target))
         return
     util.say("%s: powering it off, then on into its own system" % label)
-    vps_restart(args, fleet, client, server, label)
+    vps_restart(args, fleet, client, server, label, before)
     if os.path.isfile(path):
         os.remove(path)
     util.say("%s: its own system starts; an encrypted disk unlocks by its Tang servers as after any reboot" % label)
 
 
-def vps_revert(args, client, server, label):
+def vps_revert(args, client, server, label, before):
     """The server's disk back to a snapshot: what it wrote since is gone."""
     name = args.name
     if not name:
@@ -4982,9 +5000,11 @@ def vps_revert(args, client, server, label):
     if not args.yes:
         if not sys.stdin.isatty():
             raise KiwiError("this puts %s's disk back to %s, and what it wrote since is gone: add --yes" % (label, name))
-        if input("%s's disk goes back to %s; what it wrote since is gone. Type its name to go ahead: " % (label, name)).strip() != label:
+        if input("%s (%s server %s) goes back to %s; what it wrote since is gone. Type its name to go ahead: " % (
+                label, client.id, server["id"], name)).strip() != label:
             raise KiwiError("not confirmed, nothing touched")
     util.say("%s: back to %s" % (label, name))
+    before()
     client.revert(server["id"], name)
     util.say("%s: its disk is as it was at %s; it starts as it was then" % (label, name))
 
@@ -5036,13 +5056,16 @@ def cmd_recover(args):
         # (one with Tang servers: only to the addresses on this node's LAN that fallback_refused found, never another of its)
         unlock.type_key(h, tunnels=False, ways=unlock.lan_ways(h, agentmod.control_host(h.fleet)) if (h.cfg.get("unlock") or {}).get("rings") else None)
 
+    checked = {}
+
     def where(name):
         return watchdog.rebootable(fleet.hosts[name])
 
     def restart(name):
         if args.dry_run:
             return
-        rc = main(["vps", "restart", args.fleet, name] + (["--api", args.api] if args.api else []))
+        more = ["--confirmed=" + checked[name]] if name in checked else []
+        rc = main(["vps", "restart", *more, args.fleet, name] + (["--api", args.api] if args.api else []))
         if rc:
             raise KiwiError("the hosting provider did not do it")
     from . import ddns
@@ -5092,6 +5115,7 @@ def cmd_recover(args):
                     return True, "%s, its warm standby, reaches it" % sb
                 notes.append("%s, its warm standby, does not reach it" % sb)
         return (False, "; ".join(notes)) if notes else None
+
     def provider(name):
         """What the machine's provider says of it (RUNNING, SHUTOFF), or None."""
         buf = io.StringIO()
@@ -5099,7 +5123,10 @@ def cmd_recover(args):
             if main(["vps", "probe", args.fleet, name, "--porcelain"] + (["--api", args.api] if args.api else [])):
                 return None
         try:
-            return json.loads(buf.getvalue() or "{}").get("state")
+            server = json.loads(buf.getvalue() or "{}")
+            if "id" in server:
+                checked[name] = providers.server_key(fleet.hosts[name].provider(), server["id"])
+            return server.get("state")
         except ValueError:
             return None
     events = watchdog.step(fleet, kinds, said, state, time.time(), restart, where, waits, open_it,

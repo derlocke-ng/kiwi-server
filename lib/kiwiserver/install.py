@@ -122,20 +122,16 @@ def saved_media(path, name, iso, sha=False):
     return {}
 
 
-def reference(h, override=None):
-    return str(override or (h.cfg.get("vps") or {}).get("server") or remote.public_address(h) or h.name)
-
-
 def record(state, name, sid, provider=providers.DEFAULT):
     return {"installed": state.get("installed_media", {}).get(name), "applied": state.get("applied", {}).get(name),
             "server": state.get("server_installs", {}).get(providers.server_key(provider, sid))}
 
 
 def number(state, name, ref, provider=providers.DEFAULT):
-    # Pages, the app and the queue use only what this network knows. A name can have had several servers.
+    # Only for a look without a login, never for a confirmation. A name can have had several servers.
     who = providers.PROVIDERS.get(provider or providers.DEFAULT)
     numeric = who and who.numeric_ids
-    if ref.isdecimal():
+    if ref and who and who.is_id(ref):
         return int(ref) if numeric else ref
     known = [int(sid) if numeric else sid for key, rec in state.get("server_installs", {}).items()
              for at, _, sid in [key.partition(":")] if at == (provider or providers.DEFAULT) and rec["name"] == name]
@@ -148,14 +144,17 @@ def used(before, image):
         before["installed"], server.get("media"), (server.get("finished") or {}).get("media"), *(server.get("tried") or []))
 
 
-def plan(h, folder, sid=None, override=None):
+def plan(h, folder, sid=None, override=None, resolve=True):
     """An existing image by id and sum, or a new build for exactly these disks. Keep the old image in the
     comparison even when rebuilding: an image that came in while a job waited belongs to somebody else."""
-    ref = reference(h, override)
+    ref = providers.reference(h, override)
     state = fleetstate.read(h.fleet.dir, strict=True)
     if sid is None:
-        sid = number(state, h.name, ref, h.provider())
-    elif str(sid).isdecimal() and providers.get(h.provider() or providers.DEFAULT).numeric_ids:
+        if resolve:
+            _where, sid = providers.identity(h, providers.for_host(h), ref)
+        else:
+            sid = number(state, h.name, ref, h.provider())
+    if str(sid).isdecimal() and providers.get(h.provider() or providers.DEFAULT).numeric_ids:
         # Keep a text id if the provider changed. The confirmation must fail and the ISO be detached.
         sid = int(sid)
     before = record(state, h.name, sid, h.provider())
@@ -172,18 +171,6 @@ def plan(h, folder, sid=None, override=None):
                 build=not matches(h, image) or bool(used(before, image)), join=join.wanted(h) and not os.path.isfile(join.path(h.fleet, h)))
 
 
-def resolved(h, folder, p, sid):
-    """The job can fill in a missing number. It cannot change a number or add an install to the question."""
-    if providers.get(p["provider"] or providers.DEFAULT).numeric_ids:
-        sid = int(sid)
-    if p["sid"] == sid:
-        return p
-    actual = plan(h, folder, sid, p["ref"])
-    if p["sid"] is not None or actual["before"]["server"]:
-        raise util.NamedError("install-changed", "Check vps.server and ask again. " + question(actual))
-    return dict(p, sid=sid)
-
-
 def ram_image(old, key):
     # The last update may have replaced the image of the last install. A failed install may have left either in place.
     for image in (old, old.get("updated"), old.get("fallback")):
@@ -192,11 +179,12 @@ def ram_image(old, key):
     return None
 
 
-def check_ram(fleet, image, sid=None, provider=providers.DEFAULT):
+def check_ram(fleet, image, sid=None, provider=providers.DEFAULT, restore=False):
     # (`sid`, the server it is about: an install with --server NUMBER noted the number, not the name in the settings)
     h = config.Fleet.load(fleet.path).hosts.get(image["name"])
-    if (image["target"] != "coreos-ram" or not h or not matches(h, image) or image.get("ref") not in (reference(h), str(sid))
-            or (h.provider() or providers.DEFAULT) != provider):
+    # On rollback we know which drive we took it out of. Today's settings can still rule out its disks.
+    if (image["target"] != "coreos-ram" or not h or not matches(h, image) or not restore and
+            (image.get("ref") not in (providers.reference(h), str(sid)) or (h.provider() or providers.DEFAULT) != provider)):
         raise util.KiwiError("The OS image %s no longer matches the machine or its disks. Check the settings before restarting." % image["key"])
 
 
@@ -264,8 +252,8 @@ def ask(question, name):
 
 def question(p, loud=False):
     media = "new install media" if p["build"] else "install media %s" % p["image"]["id"]
-    name = p["address"] if p["ref"].isdecimal() else p["ref"]
-    server = "%s (%s)" % (p["sid"], name) if p["sid"] and name else p["ref"]
+    name = p["address"] if p["ref"] == str(p["sid"]) or p["ref"].isdecimal() else p["ref"]
+    server = "%s (%s)" % (p["sid"], name) if name else str(p["sid"])
     media_settings = p if p["build"] else p["image"]
     target = media_settings["target"]
     warning = "Everything on that server is erased."
@@ -289,6 +277,7 @@ def _check_attached(client, sid, key):
 
 
 def _boot(client, server, iso_path, key, say, check, sha256, check_provider, live=False, previous=None):
+    providers.protect(server)
     sid = server["id"]
     order = server.get("bootorder") or ["HDD", "CDROM", "NETWORK"]
     say("uploading %s (%d MB)" % (thin.name_of(iso_path), thin.size(iso_path) >> 20))
@@ -297,6 +286,7 @@ def _boot(client, server, iso_path, key, say, check, sha256, check_provider, liv
     state = client.state(sid)
     check_provider()
     check()
+    providers.protect(server)
     if state != "off":
         say("powering off")
         client.power(sid, False)
@@ -323,7 +313,7 @@ def _boot(client, server, iso_path, key, say, check, sha256, check_provider, liv
                 check_provider(old)         # (its settings; asks the provider nothing: a lookup that fails now keeps no server off)
             _check_attached(client, sid, old)
             if state == "on":
-                client.power(sid, True)
+                client.power_back(sid)
         except (KiwiError, OSError) as e:
             say("The server is off. Check the attached ISO before starting the server. %s may still be attached (%s)." % (key, e))
         raise

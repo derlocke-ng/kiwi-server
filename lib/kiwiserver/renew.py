@@ -238,6 +238,8 @@ class Renewal:
         """The new image into the provider's storage, what the machine holds in RAM into the network's data; then `step`.
         Until the end of this the machine runs as before, and whatever fails here leaves nothing behind."""
         rec = self.rec()
+        if rec and str(rec["server"]) != str(server):
+            raise Stuck("The server of %s changed. Check its OS image." % self.host.name)
         if rec.get("off"):
             raise NotNow("the server must be switched back on before another OS image can be uploaded")
         image = install.manual(self.host, iso)
@@ -270,10 +272,11 @@ class Renewal:
         media = thin.find(iso)
         if not media or install.digest(media) != image["sha256"]:
             raise KiwiError(install.MAKE_AGAIN)
+        self._check_server(str(server))          # the build and the checks above can have taken minutes
         # A name chosen for the upload is no receipt. The provider can still refuse it because somebody else got there first.
         until = os.environ.get("KIWI_UNTIL") or ""      # (kept with it: also for whoever goes on with it later)
         self.note(phase="upload", server=int(server) if self.provider.numeric_ids else server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()),
-                  attached=attached, before=[careful.which(x) for x in before], image=dict(image, key=key, ref=install.reference(self.host)),
+                  attached=attached, before=[careful.which(x) for x in before], image=dict(image, key=key, ref=providers.reference(self.host)),
                   **({"until": int(until)} if own and until.isdigit() else {}))
         made = True             # (its name is a random one: whatever is there under it came from here, also when the reply was lost)
         try:
@@ -305,6 +308,15 @@ class Renewal:
             self.note(waiting=True)
             raise
 
+    def _check_server(self, sid):
+        # A refusal is no failed boot. Retrying it as a rollback could take down a different master.
+        try:
+            providers.before(self.host, self.provider, sid)
+        except (providers.Protected, providers.Changed) as e:
+            if self.rec().get("off") and self.provider.state(sid) == "off":
+                self._power_back(sid, str(e))
+            raise Stuck(str(e)) from e
+
     def _down(self, check, back):
         """Its own restart first, not only the power: it says goodbye to the control node and, of two masters, to its peers.
         What it starts into is cut off a moment later, and nothing of it is on a disk."""
@@ -317,6 +329,7 @@ class Renewal:
             self._ready()
         if not back:
             self.say("its OS update waits for a reboot: rebooting it from the new image")      # (jobsummary.py reads it)
+        self._check_server(str(self.rec()["server"]))
         self.note(down=True)
         try:
             self.run(tgt, careful.REBOOT_SCRIPT)
@@ -333,7 +346,10 @@ class Renewal:
     def _power_on(self, sid):
         # Only after seeing it off and asking for power can RUNNING mean it is back. The reply can be lost here too.
         self.note(starting=True)
-        self.provider.power(sid, True)
+        if self.rec().get("off"):
+            self.provider.power_back(sid)
+        else:
+            self.provider.power(sid, True)
         return self.provider.state(sid) == "on"
 
     def _power_back(self, sid, why):
@@ -404,6 +420,7 @@ class Renewal:
             self._changed(sid)
         if check:
             self._ready()
+        self._check_server(sid)
         # The request can outlive its caller. Only a refusal of this first request rules out a later power-off.
         self.note(off=True, stopping=int(self.clock()), starting=False, attached=attached)
         try:
@@ -442,6 +459,8 @@ class Renewal:
                 return True
             self._fits(rec, key)            # (while it still runs)
             self._switch_off(rec, attached)
+        elif not rec.get("off") or attached != key and key == rec["new"]:
+            self._check_server(sid)
         if self.rec().get("stopping"):
             self.note(stopping=False)       # confirmed off, even if the attachment or the start loses its reply
         if attached != key:
@@ -692,6 +711,7 @@ class Renewal:
             return False
         if state == "unreachable" and int(rec.get("offs") or 0) < TRIES and self.provider.state(str(rec["server"])) == "off":
             self.say("it is switched off at its provider: powering it on")        # (a power cut there while it started)
+            self._check_server(str(rec["server"]))
             self.note(offs=int(rec.get("offs") or 0) + 1, since=int(self.clock()))
             self.provider.power(str(rec["server"]), True)
             return False

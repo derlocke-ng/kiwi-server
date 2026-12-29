@@ -33,6 +33,20 @@ TASK_SECONDS = 2
 HTTP_TIMEOUT = 120
 
 
+def server_id(value, expected=None):
+    # The API can spell 7 as "007". A lock, a record and a power request must all name the same server.
+    from .providers import Changed
+    try:
+        if not isinstance(value, (str, int)) or not str(value).isdecimal():
+            raise ValueError
+        sid = int(value)
+    except ValueError:
+        raise Changed("netcup did not give a valid server number") from None
+    if expected is not None and sid != expected:
+        raise Changed("netcup returned server %s for %s. Check the server again." % (sid, expected))
+    return sid
+
+
 class _Told:
     """What is uploaded, read through this: how far it is, every few minutes (a job that says nothing for an hour is ended)."""
 
@@ -59,16 +73,21 @@ class Netcup:
         self.base = base.rstrip("/")
         self.access = None
         self._refresh = None
+        self._private = set()
         self.expires = 0.0
         self._user_id = None
 
     # ---- HTTP -----------------------------------------------------------------
 
+    def public(self, text):
+        if not isinstance(text, str) or any(x and x in text for x in self._private):
+            return ""
+        return text
+
     def _message(self, text):
         # A proxy can echo a header or the signed upload URL in its reason for a refusal.
-        if not isinstance(text, str) or any(x and x in text for x in (self.access, self._refresh)):
-            return ""
-        if any(x in text.lower() for x in ("authorization", "bearer ", "access_token", "refresh_token", "://", "x-amz-")):
+        text = self.public(text)
+        if any(x in text.lower() for x in ("authorization", "bearer ", "access_token", "refresh_token", "device_code", "://", "x-amz-")):
             return ""
         return text
 
@@ -123,8 +142,8 @@ class Netcup:
                 raise KiwiError("netcup's login is not available just now (%d)" % status)
             raise KiwiError("netcup's login answered %d with something that is not JSON" % status)
 
-    def api(self, method, path, body=None, query=None, content_type="application/json"):
-        if method != "GET":                     # nothing that changes a server listed in KIWI_NEVER
+    def api(self, method, path, body=None, query=None, content_type="application/json", restore=False):
+        if method != "GET" and not (restore and method == "PATCH" and body == {"state": "ON"}):
             sid = path.split("/")[2] if path.startswith("/servers/") else ""
             if sid and sid.split(":")[0] in never():
                 raise KiwiError("netcup server %s is listed in %s: nothing is changed there" % (sid.split(":")[0], NEVER))
@@ -135,7 +154,7 @@ class Netcup:
             headers["Content-Type"] = content_type
         status, payload = self._http(method, url, data, headers)
         if status >= 300:
-            raise KiwiError("netcup %s %s: %d %s" % (method, path, status, self._detail(payload)))
+            raise KiwiError("netcup %s %s: %d %s" % (method, self._message(path), status, self._detail(payload)))
         return json.loads(payload.decode()) if payload else None
 
     # ---- login ----------------------------------------------------------------
@@ -143,6 +162,7 @@ class Netcup:
     def login(self):
         """Pause while Kiwi shows the page and code. Only this connection needs the device code."""
         status, d = self._form("/auth/device", client_id=CLIENT_ID, scope="offline_access openid")
+        self._private.update((d.get("device_code"), d.get("user_code")))
         if status != 200:
             raise KiwiError("netcup refused the login: %d %s" % (status, self._message(d.get("error_description") or d.get("error"))))
         yield {"show": d["verification_uri_complete"], "code": str(d.get("user_code") or "")}
@@ -166,6 +186,8 @@ class Netcup:
 
     def _keep(self, t):
         self.access, self._refresh = t["access_token"], t["refresh_token"]
+        # A later refusal can still quote the credentials from before a refresh.
+        self._private.update((self.access, self._refresh))
         self.expires = time.time() + int(t.get("expires_in") or 300)
         try:
             was = json.loads(util.read_bytes(self.token_path).decode()).get("refresh_token")
@@ -183,6 +205,7 @@ class Netcup:
         if not os.path.isfile(self.token_path):
             raise util.Worded("not logged in to netcup: kiwi-server vps login <network>", "not logged in to netcup yet")
         self._refresh = json.loads(util.read_bytes(self.token_path).decode())["refresh_token"]
+        self._private.add(self._refresh)
         status, t = self._form("/token", grant_type="refresh_token", refresh_token=self._refresh, client_id=CLIENT_ID)
         if status != 200:
             raise util.Worded("the netcup login has expired: kiwi-server vps login <network>",
@@ -206,13 +229,15 @@ class Netcup:
         return self.api("GET", "/servers") or []
 
     def server(self, sid):
-        return self.api("GET", "/servers/%d" % sid, query={"loadServerLiveInfo": "true"})
+        server = self.api("GET", "/servers/%d" % sid, query={"loadServerLiveInfo": "true"})
+        server["id"] = server_id(server.get("id"), sid)
+        return server
 
     def find(self, ref):
         """A server by id, address, name, hostname or nickname."""
         ref = str(ref)
         if ref.isdecimal():
-            return self.server(int(ref))
+            return self.server(server_id(ref))
         try:
             ipaddress.ip_address(ref)
             rows = self.api("GET", "/servers", query={"ip": ref}) or []
@@ -222,7 +247,7 @@ class Netcup:
             raise util.Worded("%s names %s netcup server%s (kiwi-server vps list)"
                               % (ref, "no" if not rows else str(len(rows)), "" if len(rows) == 1 else "s"),
                               "%s names %s netcup server%s" % (ref, "no" if not rows else str(len(rows)), "" if len(rows) == 1 else "s"))
-        return self.server(rows[0]["id"])
+        return self.server(server_id(rows[0].get("id")))
 
     def disks(self, sid):
         return self.api("GET", "/servers/%d/disks" % sid) or []
@@ -248,9 +273,9 @@ class Netcup:
             time.sleep(TASK_SECONDS)
         raise KiwiError("netcup: %s did not finish" % what)
 
-    def power(self, sid, on):
+    def power(self, sid, on, restore=False):
         q = None if on else {"stateOption": "POWEROFF"}
-        self.wait(self.api("PATCH", "/servers/%d" % sid, {"state": "ON" if on else "OFF"}, q, "application/merge-patch+json"),
+        self.wait(self.api("PATCH", "/servers/%d" % sid, {"state": "ON" if on else "OFF"}, q, "application/merge-patch+json", restore=restore and on),
                   "powering %s" % ("on" if on else "off"))
 
     def boot_order(self, sid, order):
@@ -343,11 +368,14 @@ def never():
     return set(os.environ.get(NEVER, "").split())
 
 
+def addresses(server):
+    return [a[k] for group in ("ipv4Addresses", "ipv6Addresses") for a in server.get(group) or []
+            for k in ("ip", "networkPrefix") if isinstance(a.get(k), str) and a[k]]
+
+
 def untouchable(server):
     """Is this server one KIWI_NEVER names, by its id or one of its addresses?"""
-    names = never()
-    return bool(names) and (str(server.get("id")) in names
-                            or any(a.get("ip") in names for a in server.get("ipv4Addresses") or []))
+    return bool(never().intersection([str(server.get("id")), *addresses(server)]))
 
 
 def disk_key(disk):

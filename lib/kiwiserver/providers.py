@@ -14,7 +14,15 @@ class Provider:
     name = ""           # how people call it
     can = ()
     numeric_ids = False
+    list_fields = ("id", "name", "address", "label")
     login_lasts = ""
+
+    def is_id(self, word):
+        # A provider with text ids that also accepts nicknames can say how to tell them apart.
+        return not self.numeric_ids or word.isdecimal()
+
+    def public(self, value):
+        return value
 
     def listed(self):
         return self.servers()
@@ -51,6 +59,10 @@ class Provider:
 
     def power(self, sid, on):
         raise NotImplementedError
+
+    def power_back(self, sid):
+        """Only for a server Kiwi itself switched off."""
+        self.power(sid, True)
 
     def boot_order(self, sid, order):
         raise NotImplementedError
@@ -113,8 +125,9 @@ def _state(word):
 
 def _server(raw):
     live = raw.get("serverLiveInfo") or {}
-    return {"id": str(raw["id"]), "name": raw.get("name"), "nickname": raw.get("nickname"), "hostname": raw.get("hostname"),
-            "addresses": [a.get("ip") for a in raw.get("ipv4Addresses") or []], "state": _state(live.get("state")), "state_word": live.get("state"),
+    return {"id": str(netcup.server_id(raw.get("id"))), "name": raw.get("name"), "nickname": raw.get("nickname"), "hostname": raw.get("hostname"),
+            "addresses": netcup.addresses(raw),
+            "state": _state(live.get("state")), "state_word": live.get("state"),
             "arch": raw.get("architecture"), "memory_mb": live.get("maxServerMemoryInMiB"), "bootorder": live.get("bootorder"),
             "uefi": live.get("uefi"), "rescue": raw.get("rescueSystemActive"), "cpus": live.get("cpuCount"), "raw": raw}
 
@@ -123,6 +136,7 @@ class Netcup(Provider):
     id, name = "netcup", "netcup"
     can = ("servers", "disks", "power", "media", "snapshots", "rescue")
     numeric_ids = True
+    list_fields = ("id", "name", "hostname", "nickname")
     login_lasts = " and lasts while it is used once in 30 days"
 
     @functools.cached_property
@@ -137,27 +151,36 @@ class Netcup(Provider):
             return next(self._login)
         finally:
             # Listing the account uses the login we kept, as it does from a separate command.
-            del self._login, self._api
+            del self._login
+            self._api.access = None
 
     def account(self):
         return self._api.user_id()
 
+    def public(self, value):
+        return self._api.public(value) if isinstance(value, str) else value
+
     def listed(self):
-        # vps list also shows servers without an address, exactly as listed.
-        return self._api.servers()
+        # vps list also shows servers without an address.
+        return [dict(s, id=netcup.server_id(s.get("id"))) for s in self._api.servers()]
 
     def servers(self):
         rows = []
         for s in self._api.servers():
-            d = _server(self._api.server(s["id"]))
-            if d["addresses"]:
-                ip = d["addresses"][0]
-                rows.append({"id": d["id"], "name": str(d["nickname"] or d["name"] or d["id"]), "address": ip,
-                             "label": " · ".join(str(x) for x in (d["nickname"], d["name"], ip) if x)})
+            sid = netcup.server_id(s.get("id"))
+            d = _server(self._api.server(sid))
+            identity(None, self, str(sid), d)
+            # A network prefix protects a server, but is no address to install a master at.
+            ip = next((a.get("ip") for a in d["raw"].get("ipv4Addresses") or [] if a.get("ip")), None)
+            if ip:
+                names = public_row(self, d, ("name", "nickname"))
+                rows.append({"id": d["id"], "name": names["nickname"] or names["name"] or d["id"], "address": ip,
+                             "label": " · ".join(str(x) for x in (names["nickname"], names["name"], ip) if x)})
         return rows
 
     def server(self, sid):
         d = _server(self._api.server(int(sid)))
+        identity(None, self, str(sid), d)
         return dict(d, disks=self.disks(d["id"]))
 
     def find(self, word):
@@ -182,6 +205,12 @@ class Netcup(Provider):
             if re.match(r"netcup PATCH /servers/%s: (?:4[0-9][0-9]|503) " % int(sid), str(e)):
                 e.kind = "refused"
             raise
+
+    def power_back(self, sid):
+        if str(sid) in netcup.never():
+            self._api.power(int(sid), True, restore=True)
+        else:
+            self.power(sid, True)
 
     def boot_order(self, sid, order):
         self._api.boot_order(int(sid), order)
@@ -308,9 +337,94 @@ def login(p, show, code=None):
     p.sign_in(first["code"])
 
 
+def public_row(p, row, fields):
+    # The API can add fields at any time. Even a field we show is no place for a whole nested reply.
+    return {k: p.public(v) if isinstance(v, (str, int, float)) else None for k, v in row.items() if k in fields}
+
+
+def label(p, server):
+    row = public_row(p, server, ("nickname", "name"))
+    return row.get("nickname") or row.get("name") or str(server["id"])
+
+
 def choices(p):
-    rows = p.servers()
-    return [dict(s, id=int(s["id"])) for s in rows] if p.numeric_ids else rows
+    rows = [public_row(p, s, ("id", "name", "address", "label")) for s in p.servers()]
+    return [dict(s, id=netcup.server_id(s.get("id"))) for s in rows] if p.numeric_ids else rows
+
+
+class Protected(KiwiError):
+    """A refusal also rules out erasing the machine over SSH."""
+
+
+class Changed(KiwiError):
+    """A lookup that names another server is no reason to try another way either."""
+
+
+def reference(h, override=None):
+    from . import remote
+    return str(override or (h.cfg.get("vps") or {}).get("server") or remote.public_address(h) or h.name)
+
+
+def for_host(h):
+    who = get(h.provider() or DEFAULT)
+    return session(who, h.fleet.resolve_path(who.token_file()))
+
+
+def check_provider(h, p):
+    if h and (h.provider() or DEFAULT) != p.id:
+        raise Changed("The hosting provider of %s changed. Check the server again." % h.name)
+
+
+def identity(h, p, ref, server=None):
+    """The provider and its permanent server id. An explicit id needs no login to ask the question.
+    A name does. Once the provider answers, even an explicit id has to agree with the answer."""
+    check_provider(h, p)
+    ref = str(ref)
+    explicit = p.is_id(ref)
+    if server is None and not explicit:
+        server = p.find(ref)
+    sid = server.get("id") if server is not None else ref
+    if p.numeric_ids:
+        sid = str(netcup.server_id(sid))
+        if explicit:
+            ref = str(netcup.server_id(ref))
+    if not isinstance(sid, str) or not sid:
+        raise Changed("%s did not give a server id" % p.name)
+    if explicit and sid != ref:
+        raise Changed("%s returned server %s for %s. Check the server again." % (p.name, sid, ref))
+    return p.id, sid
+
+
+def confirmed(path, name):
+    from . import config
+    h = config.Fleet.load(path).select([name])[0]
+    return server_key(*identity(h, for_host(h), reference(h)))
+
+
+def lookup(h, client, ref, expected=None):
+    check_provider(h, client)
+    if expected and client.is_id(ref) and server_key(*identity(h, client, ref)) != expected:
+        raise Changed("The server changed to %s. Check it again." % ref)
+    server = client.find(ref)
+    where, sid = identity(h, client, ref, server)
+    if expected is not None and server_key(where, sid) != expected:
+        raise Changed("%s now names %s server %s. Check the server again." % (ref, where, sid))
+    return dict(server, id=sid)
+
+
+def before(h, client, sid, override=None):
+    """Right before changing the server. The fleet may have been replaced while a job waited."""
+    if h:
+        from . import config
+        h = config.Fleet.load(h.fleet.path).select([h.name])[0]
+    server = lookup(h, client, reference(h, override) if h else override or sid, server_key(client.id, sid))
+    protect(server)
+    return server
+
+
+def protect(server):
+    if untouchable(server):
+        raise Protected("Server %s is listed in %s: nothing is changed there" % (server["id"], NEVER))
 
 
 def untouchable(server):
@@ -321,11 +435,14 @@ def probe(p, s):
     """The public answer of vps probe, including the provider's own spelling of the state."""
     sid = s["id"]
     disks = p.disks(sid) if "disks" in p.can else []
-    return {"id": int(sid) if p.numeric_ids else sid, "name": s.get("name"), "hostname": s.get("hostname"), "nickname": s.get("nickname"),
-            "state": s.get("state_word", s.get("state")), "architecture": s.get("arch"), "uefi": s.get("uefi"), "rescue": s.get("rescue"),
-            "cpus": s.get("cpus"), "memory_mib": s.get("memory_mb"), "bootorder": s.get("bootorder"), "addresses": s.get("addresses", []),
-            "disks": [{k: d.get(k) for k in ("name", "mib", "driver", "device")} for d in disks],
-            "iso": p.attached(sid) if "media" in p.can else None}
+    details = {"id": int(sid) if p.numeric_ids else sid, "name": s.get("name"), "hostname": s.get("hostname"), "nickname": s.get("nickname"),
+               "state": s.get("state_word", s.get("state")), "architecture": s.get("arch"), "uefi": s.get("uefi"), "rescue": s.get("rescue"),
+               "cpus": s.get("cpus"), "memory_mib": s.get("memory_mb"), "iso": p.attached(sid) if "media" in p.can else None}
+    out = public_row(p, details, details)
+    out["disks"] = [public_row(p, d, ("name", "mib", "driver", "device")) for d in disks]
+    for k, default in (("bootorder", None), ("addresses", [])):
+        out[k] = [p.public(x) for x in s[k] if isinstance(x, str)] if isinstance(s.get(k), list) else default
+    return out
 
 
 def server_key(name, sid):

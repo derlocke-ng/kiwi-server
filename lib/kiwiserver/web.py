@@ -5372,7 +5372,7 @@ def make_app(control: Control):
         if not u:
             return login_page()
         try:
-            made, _moved, said = control.add_master(address, name, user=u, hoster=hoster, server=provider_server)
+            made, _moved, said = control.add_master(address, name, user=u, hoster=hoster, server=provider_server, way=way or providersmod.DEFAULT)
         except KiwiError as e:
             return back_to_add(request, "rented", way if providersmod.supports(way, "servers") else "elsewhere", e)
         return added(request, made, said, at_boot=at_boot)
@@ -5496,7 +5496,7 @@ def make_app(control: Control):
             values["modules"] = ok if ok or always else None      # (the VPN alone: no other app, not the preset's)
         return values, wrong
 
-    def add_by_way(kind, form, v, who, base):
+    def add_by_way(kind, way, form, v, who, base):
         """What the page's form of this way does (addflow.ROUTES), with the values checked: {kind, name, job, next}
         (and `machine` for a machine, `join_code` for a desktop). KiwiError says why not."""
         def text(k):
@@ -5518,7 +5518,7 @@ def make_app(control: Control):
             name = control.add_bare(text("name"), text("target") or "ucore", user=who)
         elif form == "master":
             name, _moved, _said = control.add_master(text("address"), text("name"), user=who, hoster=text("hoster"),
-                                                     server=text("provider_server"))
+                                                     server=text("provider_server"), way=way)
         elif form == "standby":
             name = control.add_standby(text("address"), text("name"), user=who)
         elif form == "board":
@@ -5562,7 +5562,7 @@ def make_app(control: Control):
         if wrong:
             return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
         try:
-            made = await run_in_threadpool(add_by_way, kind, w["form"], values, who, base_url(request))
+            made = await run_in_threadpool(add_by_way, kind, way, w["form"], values, who, base_url(request))
         except KiwiError as e:
             field = addflow.wrong_field(e, [f["name"] for f in flds])
             return JSONResponse({"error": str(e), "wrong": {field: str(e)} if field else {}},
@@ -10275,6 +10275,7 @@ def make_app(control: Control):
         """What a `do` of kiwiserver.ui is on this page: {href}, or {post, fields, confirm}, or None (Kiwi Server's own, or
         what the role `who` may not do: that one is in .refused, with the word of may.MAY it takes)."""
         by = {m["name"]: m for m in net["machines"]}
+        servers = {}
 
         def act(do, label=""):
             if not do:
@@ -10316,6 +10317,26 @@ def make_app(control: Control):
             kind = {"xmpp": "jabber-", "public": "public-"}.get(uimod.account_kind(rest)[0] or rest if verb in ("invite-make", "account-new")
                                                                 else uimod.account_kind(rest)[0], "")
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
+            if action in ("vps-restart", "vps-revert", "vps-rescue"):
+                # Every snapshot button on this page is about the same server.
+                if host not in servers:
+                    try:
+                        servers[host] = providersmod.confirmed(control.fleet_path, host)
+                    except (OSError, KiwiError):
+                        servers[host] = ""
+                server = servers[host]
+                machine = "%s (%s)" % (host, server) if server else host
+                fields = dict(action=action, host=host, confirmed=server)
+                if action == "vps-restart":
+                    ask = "Restart %s at its hosting provider? It is switched off and on: what it was doing stops, as with a power cut." % machine
+                elif action == "vps-revert":
+                    fields["at"] = rest.rsplit(":", 1)[0]
+                    ask = "Put %s back to %s? What it wrote since is gone." % (machine, fields["at"])
+                else:
+                    fields["at"] = rest.split(":")[0]
+                    ask = ("Restart %s into the rescue system? Its services are away until it is off again." % machine
+                           if fields["at"] == "on" else "Restart %s into its own system?" % machine)
+                return {"post": "/run", "fields": fields, "confirm": ask if server else "Cannot check the server of %s. %s" % (host, ask)}
             if verb == "run":
                 return run(rest.split(":")[0])
             if verb == "peer-remove":
@@ -10369,8 +10390,6 @@ def make_app(control: Control):
                 if key == "reboot-self":
                     return dict(run("reboot", at="self"), confirm=power_ask(dict(m, name=host), "restart", True), verb="Reboot")
                 ask = {"reboot": power_ask(dict(m, name=host), "restart"), "poweroff": power_ask(dict(m, name=host), "off"),
-                       "vps-restart": "Restart %s at its hosting provider? It is switched off and on: what it was doing "
-                                      "stops, as with a power cut." % host,
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host,
                        "update": "Update %s? Its OS and apps to the newest; apps restart for a moment, and it reboots "
                                  "where an update needs it." % host}.get(key)
@@ -10386,15 +10405,6 @@ def make_app(control: Control):
                         "confirm": "Allow %s for %s?" % (at, host)}     # (its row's own question says the rest)
             if verb == "address-typed":     # one that its place does not list, out of its form (field `at`)
                 return dict(run("address-allow"), confirm="Allow this address for %s? Its unlock tunnel only, 30 minutes at most." % host)
-            if verb == "vps-revert":        # Server snapshots: back to one (vps-revert:SNAPSHOT:MACHINE), asked first
-                snap = rest.rsplit(":", 1)[0]
-                return {"post": "/run", "fields": {"action": "vps-revert", "host": host, "at": snap},
-                        "confirm": "Put %s back to %s? What it wrote since is gone." % (host, snap)}
-            if verb == "vps-rescue":        # ...its provider's rescue system on or off (vps-rescue:on|off:MACHINE)
-                what = rest.split(":")[0]
-                return {"post": "/run", "fields": {"action": "vps-rescue", "host": host, "at": what},
-                        "confirm": "Restart %s into the rescue system? Its services are away until it is off again." % host
-                        if what == "on" else "Restart %s into its own system?" % host}
             if verb == "rescue" and HOST.fullmatch(rest or ""):    # its rescue password: shown on its place, logged
                 return {"href": "/hosts/%s/server?show=rescue" % rest}
             if verb == "luks" and HOST.fullmatch(rest or ""):      # a machine's LUKS password: shown on its page, logged

@@ -3634,7 +3634,7 @@ def disk_rows(q):
     words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
              "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
              "missing": "Not attached: stays as it is", "twice": "Two devices have its LUKS id: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
-    out = []
+    out = [("Server", q["server"])] if q.get("server") else []
     for d in q["disks"]:
         sub = (("Not known: %s does not answer" if not q.get("answers") else ERASE_UNREAD) % q.get("host") if d["what"] == "unknown" else
                "Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else

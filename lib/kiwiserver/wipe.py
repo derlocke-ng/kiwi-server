@@ -429,8 +429,7 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None, options=None):
         return {x.strip("/ ") for x in said(name, OFFSITE, 90) or []} if recovery._offsite(h) else set()
 
     def provider():
-        client, why = client_of(fleet, h)
-        return (at_provider_now(client, rented(fleet, h, client)), "") if client is not None else (None, why)
+        return _provider(fleet, h, *client_of(fleet, h))
 
     def quiet(do, *a):
         try:
@@ -448,7 +447,9 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None, options=None):
             "stores": {s: _unless(v, None) for (k, s), v in got.items() if k == "store"},
             "copies": {s: _unless(v, None) for (k, s), v in got.items() if k == "copy"},
             "theirs": {s: _unless(v, None) for (k, s), v in got.items() if k == "theirs"}, "moved": _unless(got["moved", ""], None),
-            "server": None if isinstance(at, Exception) else at[0], "why_not": str(at) if isinstance(at, Exception) else at[1]}
+            "server": None if isinstance(at, Exception) else at[0], "why_not": str(at) if isinstance(at, Exception) else at[1],
+            "refused": str(at) if isinstance(at, (providers.Protected, providers.Changed)) else "",
+            "key": "" if isinstance(at, Exception) else at[2]}
     return dict(seen, **({"why": str(got["machine", ""])} if isinstance(got["machine", ""], Exception) else got["machine", ""]))
 
 
@@ -718,7 +719,7 @@ def shown_as(fleet, host, seen):
     # (on a rented server its provider formats every disk: what else is on them goes too, so it is in the mark. A review, 25 Dec 2026)
     others = [sorted([d["dev"], d.get("uuid") or ""] for d in f["other"]), sorted([d["dev"], d["at"]] for d in f["plain"] + f["open"])] if rented and f is not None else []
     text = json.dumps([fleet.machine_mark(host), bool(seen["tgt"]), None if f is None else [f["ram"], sorted(d["uuid"] for d in f["system"]),
-                       sorted(d["uuid"] for d in f["data"]), sorted(f["also"])] + others, _inventory(seen["server"]) if rented else ""])
+                       sorted(d["uuid"] for d in f["data"]), sorted(f["also"])] + others, _inventory(seen["server"]) if rented else seen.get("key", "")])
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -754,7 +755,7 @@ def question(fleet, roles, ms, name, seen, last=False):
         "provider": provider_rows(seen["server"]), "apps": apps, "opens": opens(h), "erased": rec.get("step") == ERASED,
         "outside": outside(fleet, h, apps, seen["snaps"]), "offsite": sorted(seen["offsite"]),
         "part": rec.get("step") == PART, "seen": shown_as(fleet, h, seen), "kept": list(rec.get("kept") or []) if rec.get("step") in (ERASED, PART) else [],
-        "server": str((seen["server"] or {}).get("name") or (seen["server"] or {}).get("id") or "")})
+        "server": seen.get("key") or str((seen["server"] or {}).get("name") or (seen["server"] or {}).get("id") or "")})
 
 
 def stands_against(fleet, ms, host, seen, last=False):
@@ -763,6 +764,8 @@ def stands_against(fleet, ms, host, seen, last=False):
     def no(why, more=(), unsure=False, on_disk=()):
         return {"can": why, "instead": list(more), "stays": list(on_disk), "unsure": unsure}
     name, rec = host.name, {} if seen["tgt"] else record(fleet_state(fleet), host, seen["server"])
+    if seen.get("refused"):
+        return no(seen["refused"])
     if never(host) and not last:
         return no(never(host))
     if seen["tgt"]:
@@ -1157,11 +1160,7 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=Fals
     name, mark = host.name, fleet.machine_mark(host)
     client, why_not = client_of(fleet, host)
     seen = {"tgt": ssh or remote.answering(host), "found": None, "why": "", "server": None, "why_not": why_not}
-    if client is not None:
-        try:
-            seen["server"] = at_provider_now(client, rented(fleet, host, client))
-        except KiwiError as e:
-            seen["why_not"] = str(e)
+    seen["server"], seen["why_not"], seen["key"] = _provider(fleet, host, client, why_not)
     tgt, was = seen["tgt"], record(fleet_state(fleet), host, seen["server"])
     rec = was
     if tgt:                     # it runs: whatever the record says, its disks are looked at (it may be installed anew)
@@ -1186,6 +1185,13 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=Fals
         had = was["had"] if was.get("step") == SENT and isinstance(was.get("had"), dict) else slots
         reached(host, tgt, options)             # (only what was really sent counts as told: the lab, 25 Dec 2026)
         before = _as_it_is(fleet, name)
+        if server:
+            providers.before(host, client, server["id"])
+        else:
+            now = config.Fleet.load(fleet.path)
+            h = now.select([name])[0]
+            if _ssh_key(h) != seen["key"]:
+                raise KiwiError("The server of %s changed. Check it again." % name)
         note(fleet, host, SENT, server, had=had, data=dict(was.get("data") or {}, **{d["at"]: d["uuid"] for d in found["data"]}), boot=boot)
         cli.mark_off(fleet, name, True)         # (its silence is asked for: the watchdog restarts nothing and moves nothing)
         try:
@@ -1282,6 +1288,43 @@ def _written(h):
     return out + ([getattr(h, "standby_endpoint", "")] if h.standby_of else [((h.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host")])
 
 
+def _ssh_key(host):
+    """Even where only SSH can erase it, the question still names its server. A listing may be all its provider offers."""
+    if not host.provider():
+        return ""
+    p = providers.for_host(host)
+    ref = providers.reference(host)
+    if os.path.isfile(p.token_path) and "servers" in p.can:
+        try:
+            server = providers.lookup(host, p, ref)
+            providers.protect(server)
+            return providers.server_key(p.id, server["id"])
+        except (providers.Protected, providers.Changed):
+            raise
+        except KiwiError:
+            pass
+    if not p.is_id(ref):
+        raise providers.Changed("Check the server id of %s at %s before erasing it (vps.server)" % (host.name, p.name))
+    where, sid = providers.identity(host, p, ref)
+    providers.protect({"id": sid, "addresses": [ip for a in _written(host) for ip in _ips(a)]})
+    if os.environ.get(providers.NEVER, "").strip():
+        raise providers.Protected("Cannot check every address of %s against KIWI_NEVER at %s." % (host.name, p.name))
+    return providers.server_key(where, sid)
+
+
+def _provider(fleet, host, client, why):
+    """What its provider can erase, why not, and the same server for the SSH part."""
+    if client is not None:
+        try:
+            server = at_provider_now(client, rented(fleet, host, client))
+            return server, "", providers.server_key(client.id, server["id"])
+        except (providers.Protected, providers.Changed):
+            raise
+        except KiwiError as e:
+            why = str(e)
+    return None, why, _ssh_key(host)
+
+
 def rented(fleet, host, client):
     """The machine's server at its provider, when all of it agrees now: its settings name the server by its id (vps.server), every
     public address of its settings, a name resolved, is that server's, and no other machine of the network is on it. Else a
@@ -1296,12 +1339,11 @@ def rented(fleet, host, client):
     ours = {ip for a in written for ip in _ips(a) if _public(ip)}
     if not ours:
         raise KiwiError("%s has no public address in its settings to compare with the provider's" % host.name)
-    server = client.find(ref)
+    server = providers.lookup(host, client, ref)
+    providers.protect(server)
     label = server.get("nickname") or server.get("name") or server["id"]
-    if ref not in (str(server["id"]), str(server.get("name") or "")):       # (a nickname can be given to another one)
+    if not client.is_id(ref) and ref != server.get("name"):       # (a nickname can be given to another one)
         raise KiwiError("its settings name its server at the provider by a nickname (%s): put the id %s there (vps.server)" % (ref, server["id"]))
-    if providers.untouchable(server):
-        raise KiwiError("%s is listed in %s: nothing is changed there" % (label, providers.NEVER))
     theirs = set(server["addresses"])
     if not ours <= theirs:
         raise KiwiError("the server %s at the provider does not have the address %s of %s" % (label, sorted(ours - theirs)[0], host.name))
@@ -1349,10 +1391,12 @@ def at_provider(host, client, server, say=util.say, wait=True):
     while wait and client.state(sid) != "off" and time.time() < until:
         time.sleep(2)
     if client.state(sid) != "off":
+        providers.before(host, client, sid)
         client.power(sid, False)
     if _inventory(at_provider_now(client, server)) != _inventory(server):
         raise KiwiError("%s has other disks or server snapshots at the provider than were shown: none of them was touched there" % host.name)
     for s in server["snapshots"]:
+        providers.before(host, client, sid)
         client.delete_snapshot(sid, s["name"])
         say("%s: server snapshot %s deleted" % (host.name, s["name"]))
     done, names = [], [d["name"] for d in server["disks"]]
@@ -1369,6 +1413,7 @@ def at_provider(host, client, server, say=util.say, wait=True):
         if d not in another():
             raise KiwiError("%s: the disk %s at the provider is another one now than was shown: it was not formatted (formatted before: %s)" % (
                 host.name, d["name"], ", ".join(done) or "none"))
+        providers.before(host, client, sid)
         client.format_disk(sid, d["name"])
         done.append(d["name"])
         say("%s: disk %s formatted at the provider" % (host.name, d["name"]))

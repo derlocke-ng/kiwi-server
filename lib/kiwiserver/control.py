@@ -5458,7 +5458,9 @@ class Control:
         """What a controller without the role for it may do with its own phone all the same (may.OWN); the group, the key and the
         tunnel of a new one: add_own_device."""
         if path in ("/api/controllers", "/api/controllers/{name}"):
-            return bool(self.role_of(controller, controller=True)) and (method == "GET" or self.theirs(controller, name))
+            mine = self.controller_persons().get(controller) or ""
+            return mine not in ("", self.SHARED, self.NOBODY) and bool(self.role_of(controller, controller=True)) and (
+                method == "GET" or self.theirs(controller, name))
         own = self.own_device(controller)
         if own is None:
             return False

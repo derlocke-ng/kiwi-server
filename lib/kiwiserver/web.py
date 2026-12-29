@@ -9552,6 +9552,10 @@ def make_app(control: Control):
                      **({"admin_here": n in admin_here} if persons.get(n) == control.SHARED else {}))
                 for n, _key in control.controllers() if n not in control.cred_reset().wait.out]
 
+    def own_rows(who):
+        """Of the rows those of the one who asks and of their other devices that they may remove (Control.theirs)."""
+        return [r for r in controller_rows(who) if r["me"] or control.theirs(who, r["name"])]
+
     def links_shown(request, admins):
         """The first admin's password link is on this place for its day: into the audit log, once for each who saw it."""
         for p in (admins or {}).get("people") or []:
@@ -9564,10 +9568,13 @@ def make_app(control: Control):
     def api_controllers(request: Request):
         """{controllers: [{name, words, me, removable}], rotation}: as the Computers page lists them, for the app's "A
         computer was lost or stolen". `me`: the computer asking. `rotation`: the page's replacement of the keys and the
-        secrets (machines still waiting, when each was last done, the unlock rings): names and dates only."""
+        secrets (machines still waiting, when each was last done, the unlock rings): names and dates only. A controller whose person is no
+        admin gets {controllers, own: true}: that person's devices, nothing else (may.OWN)."""
         who = bearer(request)
         if not who and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
+        if not allowed(request, "controllers"):
+            return {"controllers": own_rows(who), "own": True}
         rot = control.rotation()        # the page's `rot`: names, dates and what waits, no keys
         try:
             admins = control.admins()
@@ -9642,8 +9649,7 @@ def make_app(control: Control):
             control.cred_reset().remove(name, who, own=own)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        mine = control.controller_persons().get(who)
-        return {"removed": name, "controllers": [r for r in controller_rows(who) if not own or r.get("person") == mine]}
+        return {"removed": name, "controllers": own_rows(who) if own else controller_rows(who)}
 
     @app.get("/api/devices/{name}/seen")
     def api_device_seen(request: Request, name: str):

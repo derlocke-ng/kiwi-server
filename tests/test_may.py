@@ -778,8 +778,11 @@ class WhoHasWhichRoleTest(WebBase):
             for path in ("/api/status", "/api/machines", "/api/jobs", "/api/timeline", "/api/devices", "/api/access"):
                 self.assertNotIn(self.get(path, way)[0], (401, 403), path)
             for path, needs in (("/api/jobs/%s/log" % JOB, "operator"), ("/api/settings", "admin"), ("/api/accounts", "admin"),
-                                ("/api/controllers", "admin"), ("/api/hosts/papaya/logins", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
+                                ("/api/hosts/papaya/logins", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
                 self.assertEqual(self.get(path, way), (403, {"error": "role", "needs": needs}), path)
+        self.assertEqual(self.get("/api/controllers", {"Cookie": vik}), (403, {"error": "role", "needs": "admin"}))
+        status, got = self.get("/api/controllers", token)                   # (their own device: test_join_login.TestOwnDevice)
+        self.assertEqual((status, got["own"], [r["name"] for r in got["controllers"]]), (200, True, ["pixel"]))
         started = []
         with mock.patch.object(self.c, "start", lambda *a, **kw: started.append(a) or JOB):
             for action, needs in (("status", "operator"), ("apply", "operator"), ("update", "operator"), ("rotate", "admin")):

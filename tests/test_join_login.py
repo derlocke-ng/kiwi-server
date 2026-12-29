@@ -685,6 +685,29 @@ class TestOwnDevice(Joins):
         self.assertEqual((line["user"], line["person"]), ("pixel-9-2", "jonas"))
         self.assertEqual(self.c.role_of("pixel-9-2", controller=True), "operator")
 
+    def test_the_list_of_ones_own(self):
+        for name in ("pixel", "tab"):
+            self.joined(name)
+        self.joined("omars", person="omar")
+        self.c._let_in("desk", storemod.keygen(self.c.store.pq())[1])
+        self.c.set_person("desk", "jonas")                                                  # (not by a login: an admin's to remove)
+        self.c._note_controller_login("tab", dict(self.c.controllers())["tab"], self.now[0], [])
+        status, got = self.send("/api/controllers", who="pixel")[:2]
+        self.assertEqual((status, sorted(got)), (200, ["controllers", "own"]), got)
+        self.assertEqual([(r["name"], r["me"], r["removable"]) for r in got["controllers"]], [("pixel", True, False), ("tab", False, True)])
+        self.assertEqual(got["controllers"][1]["at"], self.now[0])
+        self.assertEqual([r["name"] for r in self.send("/api/controllers", who="desk")[1]["controllers"]], ["desk", "pixel", "tab"])
+        got = self.send("/api/controllers", who="laptop")[1]                                # an admin's, as before
+        self.assertLess({"desk", "omars", "laptop", "pixel", "tab"}, {r["name"] for r in got["controllers"]})
+        self.assertNotIn("own", got)
+        self.assertIn("rotation", got)
+        # a shared computer, an account's login of the page and a role that is gone: nothing
+        self.c.set_person("tab", self.c.SHARED)
+        self.assertEqual(self.send("/api/controllers", who="tab", **{"X-Kiwi-Person": "jonas"})[0], 403)
+        self.assertEqual(self.send("/api/controllers", cookie="kiwi_session=" + self.c.login_person("jonas", groups=["operators"]))[0], 403)
+        self.c._roles_put({"mira": ["admins"], "omar": ["admins"], "jonas": []})
+        self.assertEqual(self.send("/api/controllers", who="pixel")[0], 403)
+
     def told(self, who, of):
         return [x["text"] for x in self.c.odd(who) if x["text"].startswith(of + " was removed")]
 

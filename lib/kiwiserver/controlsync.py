@@ -806,7 +806,12 @@ def controllers_api(fleet_dir, remove=None, key=None, person=None, admin_here=No
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or use its control page (Controllers)")
     if status != 200:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    if out.get("own") and not remove:
+        raise util.NamedError("not-an-admin", ADMINS_ONLY)
     return out.get("controllers") or []
+
+
+ADMINS_ONLY = "Only an admin sees the network's controllers."      # (the control node gives anybody else their own devices, for Kiwi)
 
 
 def offboard_api(fleet_dir, name, body=None, key=None):
@@ -837,6 +842,8 @@ def admins_api(fleet_dir, emergency=None, key=None, roles=None):
     status, out = api.call("GET", "/api/controllers")
     if status != 200:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    if out.get("own"):
+        raise util.NamedError("not-an-admin", ADMINS_ONLY)
     return out.get("admins") or {"state": "none"}
 
 
@@ -941,6 +948,8 @@ def rotation_api(fleet_dir, key=None):
     status, out = api.call("GET", "/api/controllers")
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node did not say who the rotation waits for (%s)" % _said(status, out))
+    if out.get("own"):
+        raise util.NamedError("not-an-admin", ADMINS_ONLY)
     rot = out.get("rotation") or {}
     if "ca" not in rot and "wireguard" not in rot:
         raise KiwiError("the control node is older than this kiwi-server: finish it on its control page, or bring it up to date")

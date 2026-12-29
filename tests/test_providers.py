@@ -123,7 +123,7 @@ class TestShed(unittest.TestCase):
             plan = install.saved(self.path, "gate")
             self.assertEqual(plan["sid"], "west-7")
             self.assertIsNone(plan["before"]["server"])
-            self.assertIn("shed server west-7", install.question(plan))
+            self.assertIn("The Shed server west-7", install.question(plan))
         self.shed.can += ("media", "disks")
         self.shed.find = mock.Mock(return_value={"id": "east-8"})
         self.shed.upload = mock.Mock()

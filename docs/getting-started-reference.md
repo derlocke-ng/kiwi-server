@@ -358,13 +358,13 @@ from the public descriptions of the providers' APIs and tested against
 stand-ins. Nobody has tried them with an account yet. The word *untested*
 stands beside their names until somebody has.
 
-| `--provider` | Log in with | What Kiwi can do there | How a master is installed there |
+| `--provider` | Log in with | What Kiwi can do there | What an install needs there |
 |---|---|---|---|
-| `hetzner` (Hetzner Cloud) | a project token | list servers, restart, server snapshots, rescue system | ISO through Hetzner's support: send them a direct link, they add it to your project |
-| `contabo` (Contabo) | client ID, client secret, API user, API password | list servers, restart, server snapshots, rescue system | ISO from a web address. Needs the add-on Custom Image Storage, which costs extra every month |
-| `digitalocean` (DigitalOcean) | an access token | list servers, restart, server snapshots | No install yet: DigitalOcean takes no ISO, only disk images |
-| `aws` (Amazon EC2) | an access key, its secret, a region | list servers, restart, server snapshots | No install yet: EC2 takes no ISO of a Linux system, only disk images |
-| `ionos` (IONOS Cloud) | an API token, or user and password | list servers, restart | ISO by FTP over TLS, to the server of your data center's location |
+| `hetzner` (Hetzner Cloud) | a project token | install, list servers, restart, server snapshots, rescue system | no rebuild protection and no attached ISO |
+| `contabo` (Contabo) | client ID, client secret, API user, API password | install, list servers, restart, server snapshots, rescue system | nothing more |
+| `ionos` (IONOS Cloud) | an API token, or user and password | install, list servers, restart | a vCPU or Dedicated Core server with one volume and a reserved IP address, not a Cube |
+| `aws` (Amazon EC2) | an access key, its secret, a region | install, list servers, restart, server snapshots | an Elastic IP address and the shutdown behavior *Stop* |
+| `digitalocean` (DigitalOcean) | an access token | list servers, restart, server snapshots | no install yet: the start configuration of a Droplet that exists cannot be changed |
 
 ```bash
 kiwi-server vps login fleet.yaml --provider hetzner    # asks for the token
@@ -372,14 +372,18 @@ kiwi-server vps list fleet.yaml --provider hetzner
 kiwi-server vps offers fleet.yaml --provider hetzner   # what it rents, as its API names it
 ```
 
-Rent the server at the provider. Kiwi does not order one, and it does not install
-these servers for you. Where the provider takes an ISO of your own, make the
-install media, bring the ISO there and start the server from it. The last column
-is what the providers' own documentation said on 29 December 2026.
+Rent the server at the provider, with 4 GB of memory or more. Kiwi does not order
+one. Then pick it in the list and choose *Install*, as at netcup. **Everything on
+that server is erased.** Kiwi installs CoreOS or uCore there, with an encrypted disk.
+A new master gets CoreOS. Debian and a master in RAM are not possible there yet.
 
-An ISO that Kiwi makes holds secrets of that machine. For Hetzner and Contabo it
-has to lie at a web address for a while: use an address that nobody can guess,
-and take the file away as soon as the provider has it.
+These providers have no drive for Kiwi's install media. So the provider first puts
+one of its own Linux systems on the server, Kiwi copies the install media there over
+SSH, and they start in RAM. If an install stops in the middle, Kiwi names the server.
+It costs money until you delete it at the provider. *Install* again starts from the
+beginning. The server has to accept SSH (port 22) in the provider's firewall.
+
+[How it works and what it protects against](design/provider-install.md).
 
 - The key is kept in the secret store of the network, as netcup's login is. A
   script gives it to `vps login` as JSON on standard input, for example

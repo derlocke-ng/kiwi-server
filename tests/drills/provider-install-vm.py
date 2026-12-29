@@ -22,6 +22,7 @@ SRC = os.path.dirname(os.path.dirname(HERE))
 LAB = "/mnt/nvme_2tb/share/virt"
 VM, MAC, DISK = "h714", "52:54:00:07:14:01", LAB + "/h714"
 TOKEN = "lab-token-of-the-stand-in"
+SIZE = "12G"            # the first apply writes the whole disk anew, so the file really gets this big
 
 
 # ---- the VM ----
@@ -46,7 +47,7 @@ def erase(base, form, text):
     virsh("destroy", VM, check=False)
     virsh("undefine", VM, "--nvram", check=False)
     subprocess.run(["cp", "--reflink=auto", "%s/kiwi-lab/%s" % (LAB, base), DISK + "/disk.qcow2"], check=True)
-    subprocess.run(["qemu-img", "resize", "-q", DISK + "/disk.qcow2", "20G"], check=True)
+    subprocess.run(["qemu-img", "resize", "-q", DISK + "/disk.qcow2", SIZE], check=True)
     more = []
     if form == "ignition":
         with open(DISK + "/config.ign", "w") as f:
@@ -217,7 +218,7 @@ def drill(company, port, work):
     if not check(r.returncode == 0, "installed at the stand-in (%d s)" % (time.time() - t0)):
         return
     secrets = work + "/net/secrets/"
-    known = [ln.split()[0] for ln in open(secrets + "known_hosts").read().splitlines()]
+    known = [ln.split()[0] for ln in open(secrets + "known_hosts").read().splitlines() if not ln.startswith("@")]
     where = known[-1] if known else ""
     check(len(known) == 1 and not os.path.exists(secrets + "first-login/quince"), "its proven SSH host key is on record")
     once = open(secrets + "luks/quince.once").read().strip()

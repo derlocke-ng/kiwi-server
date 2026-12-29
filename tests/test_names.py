@@ -629,7 +629,7 @@ class TestNames(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")) as f:
             app = f.read()
         offer = app.split("    def beside_button(self, h):", 1)[1].split("\n    def ", 1)[0]
-        for part in ('self.phase_of(h) != "install"', 'providersmod.installs(', '"Set up", lambda: self.confirm_apply(h)'):
+        for part in ('self.phase_of(h) != "install"', 'providersmod.installs_name(', '"Set up", lambda: self.confirm_apply(h)'):
             self.assertIn(part, offer)
         self.assertEqual(app.count("self.beside_button("), 3)       # Setup steps, a machine's Next step, its page
 
@@ -863,7 +863,7 @@ class TestNames(unittest.TestCase):
                 b.press()
                 self.assertEqual(app.mock_calls, [does[second]])
         # at a provider kiwi-server cannot install at: its media are made here, as for any other machine
-        app = mock.Mock(status={"gate": {"provider": "hetzner", "installed": False}})
+        app = mock.Mock(status={"gate": {"provider": "elsewhere", "installed": False}})
         app.phase_of.return_value, app.group_of.return_value = "build", "Masters"
         self.assertEqual(ns["guide_step"](app, "gate")[1], "Make install media")
         app.phase_of.return_value = "install"

@@ -5766,6 +5766,7 @@ class AddMachineDialog(Adw.Dialog):
                 except OSError as e:
                     win.toast("%s's login was not kept: %s" % (at.name, e))
                 win.doc.set(name, ("vps",), {"provider": at.id, "server": server})
+                from kiwiserver import setup as setupmod
                 if setupmod.master_target(at.id):
                     win.doc.set(name, ("target",), setupmod.master_target(at.id))
                 win.mark_dirty()

@@ -66,7 +66,8 @@ A controller is a phone or computer that manages the network, so it knows the ne
 
 ## The control node is lost and there is a spare
 
-Open `https://control-spare.<domain>` on the VPN, enter the network password and press **Take over**. The steps after it:
+Open `https://control-spare.<domain>` on the VPN, enter the network password (the recovery key where admins have accounts) and press
+**Take over**. The steps after it:
 [Take over](control-reference.md#take-over). Without a spare, go on with the next case.
 
 ## The controller or control node with the network data is lost

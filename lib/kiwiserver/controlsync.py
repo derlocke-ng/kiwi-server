@@ -890,6 +890,22 @@ def take_over(api, password=None, anyway=False, *, recovery=None, key=None, netw
     api.token = got.get("ticket")
 
 
+def take_over_here(fleet_dir, api, key=None, anyway=False):
+    """The same with this controller's own key, where admins have accounts. False: it is not the key of an admin's device."""
+    r = remote_of(fleet_dir) or {}
+    key = key or (storemod.keyring_key(r["store"]) if r.get("store") else None)
+    if not key:
+        return False
+    try:
+        api.login(r["name"], key, os.path.join(fleet_dir, "control"), spare=True)
+    except KiwiError as e:
+        if util.error_name(e) != "unknown-controller":
+            raise
+        return False
+    take_over(api, anyway=anyway, key=key, network=r["store"])
+    return True
+
+
 def gone_api(fleet_dir, key=None):
     """A person says that the other control node is off (POST /api/charge/again): True when this one had waited."""
     api, _key = api_for(fleet_dir, key, timeout=180, again=True)
@@ -1146,19 +1162,22 @@ SESSION_TOKEN = re.compile(r"[A-Za-z0-9%:._~-]+(\|[A-Za-z0-9._-]*){7}")      # (
 JOIN_STATES = ("login", "elsewhere", "yes", "closed", "refused", "over")
 
 
-def join_login(api, name, key=None, client="kiwi-server", session=False):
+def join_login(api, name, key=None, client="kiwi-server", session=False, replace=False):
     """Ask the control node to let this device in by its person's login. `api`: with the network's CA. `key`: the secret half of
     the key it asks with; without one a new key is made, of the store's kind. Returns {name (a taken one gets a number), id, page:
     the address its person logs in at, fingerprint, store, key}. Keep `key` only once join_state says "in", and `id` to this
     device: it answers for this request alone. The same key's next request ends this one.
     `session`: for a shared computer: its person logs in there and nothing joins, no controller and no key to the store. Its `key`
-    is for this one login (join_state), and never kept."""
+    is for this one login (join_state), and never kept.
+    `replace`: the person chose that this one takes the place of their device of that name (join_state's `yours`): its key goes out
+    once the new one was used. Without it that one stays, and this one gets the next free name."""
     status, about = api.call("GET", "/api/ca")
     if status != 200 or not isinstance(about, dict) or not isinstance(about.get("store"), str) or not about["store"]:
         raise KiwiError("%s is not a control node, or has no CA to show yet" % api.u.netloc)
     key = key or storemod.keygen(bool(about.get("pq")))[0]
     public = storemod.public_of(key)
-    status, got = api.call("POST", "/api/join", dict({"name": name, "key": public, "client": client, "login": True}, **({"session": True} if session else {})))
+    status, got = api.call("POST", "/api/join", dict({"name": name, "key": public, "client": client, "login": True},
+                                                  **({"session": True} if session else {}), **({"replace": True} if replace else {})))
     got = got if isinstance(got, dict) else {}
     page = JOIN_PAGE.fullmatch(got["login"]) if isinstance(got.get("login"), str) else None
     if status != 200 or not page or not isinstance(got.get("name"), str) or not got["name"]:
@@ -1172,25 +1191,28 @@ def join_login(api, name, key=None, client="kiwi-server", session=False):
 
 
 def join_state(api, name, ident, key=None):
-    """How the request stands, to ask every few seconds: {state, until, by, reason}. `state`: "in" (allowed: Api.login works
+    """How the request stands, to ask every few seconds: {state, until, by, reason, yours}. `state`: "in" (allowed: Api.login works
     now), "login" (nobody logged in yet), "elsewhere" (nor on another device, where it stands under Controllers), "yes" (waits for a yes from one of `by`: the person's own devices, "admin", "recovery"),
     "closed" (the secret store is closed), "refused" (`reason`: no-role, not-allowed or account-blocked, "" when it says none),
     or "over" (too late, cancelled, or the control node started anew: ask again). `key`: of a request with `session`. Its "in" comes
-    once, with `token`: the person's login at the control page, for the cookie the page's own logins have."""
+    once, with `token`: the person's login at the control page, for the cookie the page's own logins have.
+    `yours`: the person's device that has the name this one asked with ({name, last}: when it last came, 0: never), told after the login."""
     for wait in (1, 2, 4, 0):
         status, got = api.call("POST", "/api/controller/hello", {"name": name, "join": ident})
         if status != 429 or not wait:
             break
         time.sleep(wait)
-    out = {"state": "", "until": 0, "by": [], "reason": ""}
+    out = {"state": "", "until": 0, "by": [], "reason": "", "yours": None}
     got = got if isinstance(got, dict) else {}
+    said = got.get("join")
+    if isinstance(said, dict) and isinstance(said.get("yours"), dict):
+        out["yours"] = said["yours"]
     if status == 200 and got.get("challenge"):
         return dict(out, state="in", **({"token": _session_token(api, key, got["challenge"])} if got.get("session") is True else {}))
     if status == 404:
         return dict(out, state="over")
     if status != 403:
         raise util.NamedError("control-node-silent", "The control node at %s did not say how the request stands (%d)." % (api.u.netloc, status))
-    said = got.get("join")
     if not isinstance(said, dict) or said.get("state") not in JOIN_STATES:       # (not this request's: another one has the name now)
         return dict(out, state="refused" if got.get("error") == "refused" else "over")
     return dict(out, state=said["state"], until=said.get("until") or 0, by=[str(n) for n in said.get("by") or []],

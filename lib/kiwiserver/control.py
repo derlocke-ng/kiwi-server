@@ -2326,17 +2326,19 @@ class Control:
             return True                     # cannot tell who held the key
         return bool(set(sealed) - set(devices)) or self._lost_device(sealed, whose)
 
-    def _new_keys(self, ways, identity, whose, writes, inside):
-        """All the files that must agree on the control key, including both copies of the desktop signing keys."""
+    def _new_keys(self, ways, identity, whose, writes, inside, copy_key=None):
+        """All the files that must agree on the control key and the recovery key, including both copies of the desktop signing keys. `copy_key`:
+        a new recovery key's. `whose`: the controllers' record, None for the one there is."""
         st = self.store
         if not ways.get("recovery") or self.locked() or self._pushed():
             raise KiwiError("Open the current store and check its recovery key first.")
         ways["control"] = storemod.public_of(identity)
-        inside[self.WHOSE] = writes[self._persons_file()] = storeopen.encode(whose)
+        if whose:
+            inside[self.WHOSE] = writes[self._persons_file()] = storeopen.encode(whose)
         also = {self._fleet_file(n) + ".age": util.read_bytes(self._fleet_file(n)) for n in self._saved}
         with self.answers.steady(), self._arming:
-            rearm = False
-            if ways["control"] != self._control_key():
+            rearm, held, changed = False, None, ways["control"] != self._control_key()
+            if changed:
                 if self._disk_encrypted() and os.stat(st.dir).st_dev == os.stat(self.dir).st_dev:
                     writes[self.disk_key_file] = (identity + "\n").encode()
                 elif os.path.exists(self.disk_key_file):
@@ -2348,13 +2350,12 @@ class Control:
                         writes[self.auto_file] = writes[self.auto_file + ".json"] = None
                         rearm = True
                         util.warn("control: Tang could not protect the new key, will try again: %s" % e)
+            if changed or copy_key:
                 blob, held = self.answers.sealed([ways["control"], ways["recovery"]])
                 if blob:
                     writes[self.answers.own] = inside[os.path.basename(self.answers.file)] = blob
-                elif os.path.isfile(self.answers.own) or os.path.isfile(self.answers.file):
+                elif changed and (os.path.isfile(self.answers.own) or os.path.isfile(self.answers.file)):
                     raise KiwiError("The desktop signing keys could not be opened.")
-            else:
-                held = None
             if self.salt_file in writes:
                 writes[self.salt_file] = writes.pop(self.salt_file)
 
@@ -2369,7 +2370,8 @@ class Control:
                     self._age[n] = util.sha256_file(path + ".age")
                 self._note_files()
 
-            st.new_ways(list(ways.items()), None, identity, also, writes, inside, installed=installed, accounts=whose["mode"] == "accounts")
+            st.new_ways(list(ways.items()), copy_key, identity, also, writes, inside, installed=installed,
+                        accounts=(whose["mode"] if whose else self.network_mode()) == "accounts")
 
     def _account_keys(self, whose, groups=None, writes=None, inside=None, remove="", rotate=False, limited=None):
         """The record, its recipients and the devices' ways in move together. A lost way also costs the control key."""
@@ -2503,9 +2505,13 @@ class Control:
             raise KiwiError("Check the control and recovery keys first.")
         return dict(whose, mode=mode)
 
-    def _copy_access(self, password):
-        """What fetches a network backup after the switch: the recovery key alone, or with `password` where there is one again."""
+    def _copy_access(self, password, key=None):
+        """What fetches a network backup after the switch, or with a new copy `key`: the recovery key alone, or with `password` where there
+        is one."""
         from . import copylogin
+        if key:
+            return {copylogin.FILE: storeopen.encode(dict({"key": copylogin.pair(key, password)[1]} if password else
+                                                          {"recovery": copylogin.pair(key)[1]}, at=int(self.clock())))}
         try:
             key = util.read_text(os.path.join(self.store.link, storemod.COPY_KEY)).strip()
         except OSError:
@@ -2711,14 +2717,12 @@ class Control:
 
     def reset_password(self, recovery, new, address="?", user=None):
         """The recovery key in place of a forgotten password: it opens the store, and the page
-        gets a new password. With new=None the page asks for a name instead. True then and for a controller,
-        a session token for a new password on the page, None when the key is not the store's.
+        gets a new password. A session token for the page, True for a controller, None when the key is not the store's.
         Whatever else is in the way is said as what it is: whoever reads "not the recovery key" looks for another paper."""
         page = user is None                  # a controller itself may be called admin
         if page:
             user = "admin"
         recovery = "".join((recovery or "").split()).upper()
-        once = page and new is None
 
         def checked():
             if len(self._tries(address, self.clock())) >= 5:
@@ -2731,7 +2735,7 @@ class Control:
                 self._failed(address)
                 self.audit(user, "recovery failed", address=address)
                 return False
-            if not once and len((new or "").strip()) < MIN_PASSWORD:
+            if len((new or "").strip()) < MIN_PASSWORD:
                 raise KiwiError("the password needs %d characters at least" % MIN_PASSWORD)
             return True
 
@@ -2748,10 +2752,6 @@ class Control:
             if opening or self._pushed():
                 self._open(recovery)
             try:
-                if once:
-                    self.cred_reset().proved(user)
-                    self._held_closed = False
-                    return True
                 util.write_text(self._keys_note, "", 0o600)
                 self._set_password(new)
                 key = self._password_key(new)
@@ -2934,23 +2934,26 @@ class Control:
             self._second_look("recovery", password, user, address, fresh, key)
             if self._pushed():
                 raise KiwiError("the network data was just pushed: try again")
-            util.write_text(self._keys_note, "", 0o600)
-            self.store.take_recovery(public, copy_key)
-            failed = None                   # (from here on the new one is in place: whatever fails, both are kept)
-            self._note_copy_login(password)     # (the key that fetches a network backup comes from the new copy key too)
+            self.store.fits_recovery(public, copy_key)
+            accounts = self.network_mode() == "accounts"
+            identity = self._key() if accounts else self._password_key(password)
+            if not identity:                # (opened with the recovery key, and the store's new keys are not made yet)
+                raise KiwiError(self.OPENING_DUE)
+            # (the store, the network's settings and the line that fetches a network backup in one step: a power cut in between left a new
+            # key that opened the store and not the settings, and an old one that opened neither: outside review, 29 Dec 2026)
+            try:
+                self._new_keys(dict(self.store.ways(), recovery=public), identity, None, {}, self._copy_access(password, copy_key), copy_key)
+            except KiwiError as e:
+                if util.error_name(e) == "swap-begun":
+                    raise util.NamedError("recovery-not-sent", "keep both recovery keys: %s" % e)
+                raise
+            self._copy_tried = -1e12
             try:
                 self.audit(user, "a new recovery key", address=address)
                 self.cred_reset().proved(user)
             except (KiwiError, OSError) as e:
-                failed = e
-            try:
-                self._for_the_keys_now()    # (without them the new recovery key opened the store and not the network's settings)
-            except (KiwiError, OSError) as e:       # (a full disk; the note stays)
-                raise util.NamedError("recovery-not-sent", "keep both recovery keys: the new one is in place, but the network's settings are not encrypted for it "
-                                                           "yet (%s). The next change of a setting does it" % e)
-            if failed is not None:
                 raise util.NamedError("recovery-not-sent", "keep both recovery keys until the next sync: the new one is in place, but not all of it was "
-                                                           "noted here (%s)" % failed)
+                                                           "noted here (%s)" % e)
 
     MOVES_KEPT = "moves.json"   # in control/: the ids given up for good (no secret), across restarts
 
@@ -9201,15 +9204,6 @@ class Control:
     def account_login(self):
         return bool(self.admin_client() and self.admin_back() and self.back_here())
 
-    def recovery_login(self):
-        """The client itself is in the store. While closed, go by the connection at the last account login."""
-        if self.locked():
-            connected = self._password_kept().get("connected", True)
-        else:
-            connected = self.account_login()
-        admins = self.admin_accounts() if connected else []
-        return bool(admins and set(admins) & self.accounts_been())
-
     def admin_back(self):
         """Where the accounts send an admin back to: the control page's own address."""
         at = next((h.get("control_url") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("control_url")), "")
@@ -9363,8 +9357,6 @@ class Control:
             kept = dict(self._password_kept())
             kept["been"] = self.accounts_been()
             change(kept, kept["been"])
-            if kept["been"] and not self.locked():
-                kept["connected"] = bool(self.admin_client() and self.admin_back())
             util.write_text(os.path.join(self.dir, "password.json"), json.dumps(dict(kept, been=sorted(kept["been"]))) + "\n", 0o600)
 
     def password_emergency(self):

@@ -5597,6 +5597,7 @@ SPARE_INFO = "A second machine that can become the control node. It gets the net
 GONE_ASK = ("Is the other machine off?", "Automatic jobs then start here. Only when it is off or gone: two control nodes must not act at once.",
             "It is off")
 TAKE_INFO = "The spare becomes the control node. The control node before becomes the spare when it is back."
+TAKE_BY_ACCOUNTS = "The spare becomes the control node. An admin's own computer needs no recovery key."
 
 
 FORMER_INFO = "The control page had this name before. It is served until every desktop and controller asks at the present one."
@@ -5621,10 +5622,12 @@ def spare_parts(s):
     held = was + ([group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
                                          buttons=[button("Other is off…", "spare-gone", "", GONE_ASK)])])] if s.get("holds") else [])
     if s.get("silent"):
-        fields = [{"kind": "password", "name": "password", "label": "Network password", "required": True, "autocomplete": "current-password"}]
+        fields = [{"kind": "password", "name": "password", "label": "Recovery key", "autocomplete": "off"} if s.get("accounts") else
+                  {"kind": "password", "name": "password", "label": "Network password", "required": True, "autocomplete": "current-password"}]
         return was + [group("Spare control node", [row(s["machine"], s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", s["machine"]),
                                                  buttons=[button("Open its page", s["url"])] if s.get("url") else [])], info=SPARE_INFO)] + (
-            [{"kind": "form", "title": "Take over", "key": "take-over", "do": "spare-take", "info": TAKE_INFO,
+            [{"kind": "form", "title": "Take over", "key": "take-over", "do": "spare-take",
+              "info": TAKE_BY_ACCOUNTS if s.get("accounts") else TAKE_INFO,
               "submit": button("Take over", "spare-take", "suggested"), "fields": fields}] if s.get("ready") else [])
     now, options = s.get("machine") or "", [(x, x) for x in s.get("choices") or []]
     if now and now not in dict(options):
@@ -5740,7 +5743,7 @@ def controllers(net):
         if accounts:
             info = "Log in with your account and second factor."
         else:
-            if (not me and not net.get("key_only")) or "recover" in (net.get("viewer_own") or ()):
+            if not me or "recover" in (net.get("viewer_own") or ()):
                 rows.append(go_row("Network password", FORGOTTEN, "New…", "/recover"))
             rows.extend(reset_rows(net))
             info = ("Its key opens the secret store. The control page has none of its own: there the network password does."
@@ -6027,9 +6030,28 @@ def rotate_keys(net, rot):
 
 
 # ---- around every place: the sidebar, the main menu, Find ----
-def sidebar(net):
+ROLE_NAMES = {"admin": "Admin", "operator": "Operator", "viewer": "Viewer"}
+
+
+def logged_in(me, side):
+    """Whose login this is, at the foot of the sidebar: {name, role, menu: [(title, line, do)]}, None without one. `me`: {name; role: an
+    account's, or words; by: "account", "password", or "" where nothing could end a lock (no menu then); switch}. `side`: "app" (a
+    computer's own copy of the network), "shared" (Kiwi Server with somebody's login) or "page"."""
+    if not me:
+        return None
+    name, by = me["name"], me.get("by")
+    window = "This browser" if side == "page" else "This window"
+    menu = [("Lock now", "%s, until %s" % (window, "the network password" if by == "password" else "%s logs in again" % name), "lock-page"),
+            ("Switch user", "Ends %s's login %s" % (name, "in this browser" if side == "page" else "on this computer"), "switch-user"),
+            ("Log out", {"page": "Every tab of this browser", "shared": "Nothing stays on this computer"}.get(side) or
+             "Locks, and closes this computer's store", "logout")] if by else []
+    return {"name": name, "role": ROLE_NAMES.get(me.get("role")) or me.get("role") or "",
+            "menu": [e for e in menu if e[2] != "switch-user" or me.get("switch", by == "account")]}
+
+
+def sidebar(net, me=None, side="page"):
     """The areas (areas.NAV without Help: Help is in the main menu, as in Kiwi Server), the machines by their state at
-    the foot (a line leads to them), and the secret store's line with its one button."""
+    the foot (a line leads to them), the secret store's line with its one button, and under it who is logged in (`me`)."""
     ms, locked = net["machines"], net.get("locked")
     c = counts(net)                     # (the same numbers as Overview's and Machines')
     states, total = c["list"], c["all"]
@@ -6051,17 +6073,17 @@ def sidebar(net):
                        "machines": ("n", total) if total else None},
             "states": [{"dot": {"unlock": "warn", "installing": "new"}.get(c["key"], c["key"]), "words": c["words"],
                         "n": c["n"], "go": "/machines?q=state:%s" % c["key"]} for c in states],
-            "store": store}
+            "store": store, "person": logged_in(me, side)}
 
 
 def main_menu(side):
-    """The ☰ menu, Kiwi Server's: what each side has, in one order."""
+    """The ☰ menu, Kiwi Server's: what each side has, in one order. Lock now and Log out are the person's (logged_in)."""
     app = side == "app"
     out = []
     for x in (
         ("Open fleet file…", "open", app), ("Start a new network…", "new", app), ("Join as controller…", "join", app),
         ("Restore network…", "restore", app), None, ("Sync now", "sync", app), None,
-        ("Status page", "/status", not app), ("Lock now", "lock-page", not app), ("Log out", "logout", not app), None,
+        ("Status page", "/status", not app), None,
         ("Preferences", "preferences", True), ("Help", "/help", True), ("About Kiwi Server" if app else "About", "about", True)):
         if x is None:
             if out and out[-1] is not None:     # (a line between two groups, never two in a row or at the top)

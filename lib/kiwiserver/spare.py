@@ -30,14 +30,15 @@ FOLDER = "spare"
 ABOUT = "about.json"
 SUMS = "SUMS"
 STATE_FILE = "state.age"
-NETWORK = controlsync.ON_NODE + (storeopen.FILE,)
+# (open-due only at a hand-over: the node sends no copy before it is done, stage. A removal that waits in it must not be lost)
+NETWORK = controlsync.ON_NODE + (storeopen.FILE, storeopen.DUE)
 # What the control node knows besides the network's settings (who did what, what waits, who is refused) goes along: these two and
 # every file in its folder control/ and the folders there, also one that only a later release writes. But not these, because:
 KNOWN = (".kiwi-state.json", ".kiwi-state-times.json", storemod.CHANGING)
 STAYS = {
     "open.json": "It travels with the store itself. A second copy in state.age could be out of date.",
     "controller-logins.json": "Each device logs in anew at the control node it reaches.",
-    "open-due": "The node finishes updating the opening keys before it sends a copy.",
+    "open-due": "It goes with the store itself, at a hand-over only.",
     "auto.key": "opens the store at boot, on this machine alone", "auto.jwe": "opens the store at boot, on this machine alone",
     "auto.jwe.json": "opens the store at boot, on this machine alone",
     "charge": "each machine's own role", "spares.json": "who has this machine's data", "spare-has": "what this machine's spare has",
@@ -62,6 +63,7 @@ PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 def travels(name):
     """Does the file `name` (its path in the network folder) go along beside the network data?"""
+    name = storemod.unmoved(name)
     folder, *path = name.split("/")
     return name in KNOWN or (folder == "control" and bool(path) and all(PLAIN_NAME.fullmatch(x) for x in path)
                              and not name.endswith((".tmp", ".new")) and path[0] not in STAYS and name not in NETWORK)

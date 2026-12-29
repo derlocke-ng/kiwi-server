@@ -16,7 +16,8 @@ from kiwiserver import areas, card, cli, controlsync, machtable, qr, ui, util
 
 APP = os.path.join(t.ROOT, "gui", "kiwi-server-gui")
 with open(APP) as fh:
-    classes = {c.name: c for c in ast.parse(fh.read()).body if isinstance(c, ast.ClassDef)}
+    tree = ast.parse(fh.read())
+classes = {c.name: c for c in tree.body if isinstance(c, ast.ClassDef)}
 
 
 def bind(obj, env, cls, *names):
@@ -61,6 +62,7 @@ class AppPlaces(unittest.TestCase):
                         Gtk=mock.Mock(), Adw=mock.Mock(), GLib=mock.Mock(idle_add=lambda f, *a: f(*a)), Column=mock.Mock(),
                         KiwiError=util.KiwiError, DeviceDialog=type("DeviceDialog", (), {}), shared_column=mock.Mock(),
                         menu_button=mock.Mock(), svg_picture=mock.Mock(), threading=mock.Mock())
+        exec(compile(ast.Module([f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "person_menu"], []), APP, "exec"), self.env)
         self.env["threading"].Thread.side_effect = lambda target, daemon: types.SimpleNamespace(start=target)
         methods = [f.name for f in classes["Window"].body if isinstance(f, ast.FunctionDef)]
         self.w = w = mock.Mock(spec=methods + ["doc", "split", "b_add"], ui_local=None, status={}, fleet_info={}, area_bins={}, store={}, generation=1)
@@ -174,10 +176,10 @@ class AppPlaces(unittest.TestCase):
         w = types.SimpleNamespace(me={}, **{k: k for k in ("lock_window", "switch_user", "log_out")})
         bind(w, self.env, "Window", "person_name", "person_entries")
         for me, name, menu in (
-                ({"kind": "password", "locks": True}, "admin", ["Lock", "Log out"]),
-                ({"kind": "password", "person": "mira", "locks": True}, "admin", ["Lock", "Log out"]),
+                ({"kind": "password", "locks": True}, "admin", ["Lock now", "Log out"]),
+                ({"kind": "password", "person": "mira", "locks": True}, "admin", ["Lock now", "Log out"]),
                 ({"kind": "password", "locks": False}, "admin", []),                 # (nothing could end a lock there)
-                ({"kind": "accounts", "person": "mira", "locks": True}, "mira", ["Lock", "Switch user", "Log out"]),
+                ({"kind": "accounts", "person": "mira", "locks": True}, "mira", ["Lock now", "Switch user", "Log out"]),
                 ({"kind": "accounts", "person": "", "locks": True}, "No person", [])):
             w.me = me
             entries = w.person_entries()

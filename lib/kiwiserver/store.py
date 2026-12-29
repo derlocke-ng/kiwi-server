@@ -129,6 +129,11 @@ def kind(pq):
     return "post-quantum" if pq else "classic"
 
 
+def unmoved(name):
+    """The name a file has without a move to combined keys (OLD, NEW): what must not leave this machine must not leave it under those either."""
+    return name.removesuffix(OLD).removesuffix(NEW)
+
+
 OLD = ".classic"                    # beside each file a move to combined keys replaced: the file as it was
 OLD_LIST = "secrets.classic.json"   # which those are, so they are deleted together
 NEW = ".pq-new"                     # a file of a move, written whole beside the one it replaces
@@ -1168,9 +1173,8 @@ class Store:
                 raise util.NamedError("recovery-not-sent", "The secret store now uses the new recovery key. The check failed (%s). Keep both recovery keys and leave the secret store open" % e)
         return secret
 
-    def take_recovery(self, public, copy_key):
-        """The recovery key's public half and the copy key made from it, in place of the old ones (its secret half stays where
-        it was made: a controller's new_recovery through the control node)."""
+    def fits_recovery(self, public, copy_key):
+        """Raises when these cannot be this store's next recovery key, by its public half, and the copy key made from it."""
         if not is_public(public) or not re.fullmatch(r"[0-9a-f]{64}", str(copy_key or "")):
             raise KiwiError("that is not a recovery key's public half and its copy key")
         other = kind_error(public, self.pq())
@@ -1178,6 +1182,11 @@ class Store:
             raise KindError(other)
         if public in {k for _n, k in self.ways()}:
             raise KiwiError("that key opens the secret store already")
+
+    def take_recovery(self, public, copy_key):
+        """The recovery key's public half and the copy key made from it, in place of the old ones. A control node has more files that
+        must agree with it (Control.recovery_take)."""
+        self.fits_recovery(public, copy_key)
         with self.alone():
             self._put_recovery(public, copy_key)
 
@@ -1412,11 +1421,12 @@ class Store:
         return {"recovery": recovery, "dropped": dropped, "old": old}
 
     def _move(self, kept, copy_key, check, also, writes, keyring, keyfile, keep_before, before):
+        from . import storeopen
         self.sync()
         self._unchanged_on_disk()
         sid = self.store_id()
         tree = self._tree()
-        text = self._next_text(kept, sid)
+        text = self._next_text(kept, sid, any(self._rel(p) == storeopen.FILE for p in writes))
         watched = {p: util.sha256_file(p) if os.path.isfile(p) else None for p in [self.recipients, *also, *writes]}
         work = tempfile.mkdtemp(prefix="move-", dir=self.runtime())     # in RAM: the open tree as it will be
         try:

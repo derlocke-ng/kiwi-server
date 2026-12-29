@@ -115,20 +115,22 @@ A person has the role, a controller is a device of theirs. So a device joins by 
    allows it, with their role, or a lower one when theirs is lowered later. On a device of theirs that is enough. A login of the
    page counts as in 3 and 4: with a second factor the device is in, with a password alone it waits for a yes. `/join/ID` goes
    on working. The first of the two counts, the other says that the request is over.
-9. The same person's device joins again under the same name: it gets a number (`pixel-2`), and the old key goes out once the new one
-   was used. Only for an old one that joined by a login. The device that said yes stays, and so does one that was used since the
-   new one asked: that is another device of the same name.
+9. The same person's device joins again under the same name: it gets a number (`pixel-2`), and the old one stays. After the login,
+   never before, hello says so: `join`: {"name": "pixel-2", "yours": {"name": "pixel", "last": TIME}}. `last` is when that device
+   last came, 0 for never, and `yours` is null when the person has none of that name. With `"replace": true` in the request, the
+   person's own choice, the key of the one in `yours` goes out once the new one was used. Only one that joined by a login. The
+   device that said yes stays, and so does one that was used since the new one asked: that is another device of the same name. Of
+   several devices with one name it is the one that has not come for longest, and never more than one.
 
 `POST /api/controller/hello` with {name, "join": ID} says beside its answer how the request stands: `join`: {state: login, elsewhere,
 yes, closed, refused or over, until, by, reason}. Without the ID, or with a wrong one, it says no more than for any waiting device.
+A device that is in gets its challenge, and `join` with `name` and `yours` alone.
 
 **A shared computer** asks with "session": true: a login, and no device. Five minutes, no waiting list, no key anywhere. hello then gives
 {"challenge", "session": true} once, to the address that asked: the person's login of the control page, encrypted to the key of the
 request.
 
 Tried: `tests/drills/join-login-kanidm.sh`, with Kanidm 1.12.4 and Chromium. Not tried: a passkey.
-
-Not built: the old entry of a phone that joins again is not removed. It is taken off by hand (*Remove…*).
 
 ## Whose a controller is (22 December 2026)
 

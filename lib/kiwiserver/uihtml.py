@@ -52,6 +52,23 @@ def icon(name, cls="ico"):
     return ('<svg class="%s" viewBox="0 0 24 24" aria-hidden="true">%s</svg>' % (cls, body)) if body else ""
 
 
+# libadwaita's avatar: the text's colour is its g_str_hash over these (text, top, bottom)
+FACES = (("cfe1f5", "83b6ec", "337fdc"), ("caeaf2", "7ad9f1", "0f9ac8"), ("cef8d8", "8de6b1", "29ae74"), ("e6f9d7", "b5e98a", "6ab85b"),
+         ("f9f4e1", "f8e359", "d29d09"), ("ffead1", "ffcb62", "d68400"), ("ffe5c5", "ffa95a", "ed5b00"), ("f8d2ce", "f78773", "e62d42"),
+         ("fac7de", "e973ab", "e33b6a"), ("e7c2e8", "cb78d4", "9945b5"), ("d5d2f5", "9e91e8", "7a59ca"), ("f2eade", "e3cf9c", "b08952"),
+         ("e5d6ca", "be916d", "785336"), ("d8d7d3", "c0bfbc", "6e6d71"))
+
+
+def face(name):
+    """Somebody's picture as Kiwi Server's Adw.Avatar draws it: the first letters of the first and the last word, in the name's colour."""
+    n = 5381
+    for c in name.encode():
+        n = (n * 33 + (c - 256 if c > 127 else c)) & 0xffffffff
+    words = name.split()
+    return '<span class="adw-face" aria-hidden="true" style="color:#%s;background:linear-gradient(#%s,#%s)">%s</span>' % (
+        *FACES[n % len(FACES)], esc("".join(w[0] for w in words[:1] + words[1:][-1:]).upper()))
+
+
 def control(b, ctx, cls="adw-btn"):
     """A button: a link for a place, a form for something to do (with its question), nothing where the page has no way."""
     a = ctx.act(b["do"], b["label"])
@@ -1199,6 +1216,12 @@ details.adw-help>summary::-webkit-details-marker,details.adw-menu>summary::-webk
 .adw-states a:hover{background:color-mix(in srgb,currentColor 7%,transparent)}.adw-states a span:nth-child(2){flex:1}.adw-states a b{font-weight:400;opacity:.55}
 .adw-store{display:flex;align-items:center;gap:8px;margin:4px 6px 4px 12px}.adw-store span{flex:1;font-size:82%}.adw-store form{margin:0}
 .adw-store .ico{width:16px;height:16px}
+details.adw-me{display:block;margin:0 4px 4px}details.adw-me>summary,.adw-shell details.adw-me>summary{display:flex;align-items:center;justify-content:flex-start;gap:8px;width:100%;min-height:34px;
+height:auto;padding:5px 8px;box-sizing:border-box;border-radius:9px;background:none}
+details.adw-me>summary:hover,details.adw-me[open]>summary{background:color-mix(in srgb,currentColor 7%,transparent)}
+.adw-me summary b,.adw-me summary small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.adw-me summary small{flex:1;font-size:82%;opacity:.55}
+details.adw-me>summary .ico{width:16px;height:16px;flex:none;transform:rotate(-90deg);opacity:.55}.adw-me .mi b{font-weight:400;font-size:inherit}
+.adw-face{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:10px;font-weight:700}
 /* the content's header bar: AdwHeaderBar, 47 px, its buttons flat */
 header.hb{min-height:47px;padding:0 6px;background:var(--adw-bg)}header.hb .ib{width:34px;height:34px;border-radius:9px}header.hb .ib .ico{width:16px;height:16px}
 header.hb h1{font-size:1em;font-weight:700}.hb-t small{font-size:smaller;opacity:.55;color:inherit}
@@ -1274,6 +1297,7 @@ dialog.adw-alert .adw-alert-b>.adw-btn{min-height:48px}
 .adw-shell button,.adw-shell .btn,.adw-shell .adw-btn,.adw-shell input,.adw-shell select{min-height:44px}
 .adw-shell input[type=checkbox],.adw-shell input[type=radio]{min-height:0}.adw-shell .adw-entry input{min-height:26px}.adw-shell .adw-switch{min-height:26px}
 .adw-shell .adw-btn.circular,.adw-shell details.pm>summary,.adw-shell details.adw-help>summary{width:44px;min-width:44px;height:44px;min-height:44px}
+.adw-shell details.adw-me>summary{width:100%}
 .adw-shell .adw-hs>details.adw-help{height:44px}.adw-shell main details:not(.pm)>summary{min-height:44px}.adw-shell main details:not(.pm)>summary:not([class]){padding:11px 0}.adw-switch::before{content:"";position:absolute;inset:-9px -2px}
 .adw-counts{gap:6px 8px;padding:0}
 .adw-tr{grid-template-columns:44px minmax(96px,1fr) minmax(0,112px) minmax(0,72px);column-gap:8px;padding:7px 8px;min-height:48px}

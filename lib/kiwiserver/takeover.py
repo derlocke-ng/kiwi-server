@@ -187,8 +187,9 @@ def keep_unsent(fleet_dir, work, acked, now=None):
     digest = spare.net_digest(fleet_dir)
     try:
         files, _all = spare.bundle(fleet_dir, work, now)
-        if files.pop(storeopen.FILE, None):
-            files[spare.SUMS] = spare._sums(files)
+        for name in (storeopen.FILE, storeopen.DUE):
+            files.pop(name, None)
+        files[spare.SUMS] = spare._sums(files)
     except KiwiError:
         return ""
     folder = os.path.join(fleet_dir, UNSENT)
@@ -325,7 +326,7 @@ class Taker:
         recent = self.failures.setdefault(address, [])      # (always the same list: the try under way adds to it)
         recent[:] = [t for t in recent if 0 <= now - t < 600]
         if len(recent) >= 5:
-            raise util.NamedError("too-many-tries", "too many wrong passwords: wait ten minutes")
+            raise util.NamedError("too-many-tries", "too many wrong tries: wait ten minutes")
         if self.done or not self.lock.acquire(blocking=False):
             raise util.NamedError("taking-over", "it takes over already")
         tmp = None

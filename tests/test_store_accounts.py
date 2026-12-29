@@ -917,8 +917,12 @@ class Accounts(tk.StoreBase):
         self.f.defaults["backup"] = {"extra": ["control"]}
         util.write_text(c.disk_key_file, c._key(), 0o600)
         os.symlink(c.open_file, os.path.join(c.dir, "link"))
+        for name in ("open.json", "auto.key"):              # (a rekey to hybrid keys leaves them under these names too: outside review, 29 Dec 2026)
+            for more in (store.OLD, store.NEW):
+                shutil.copy(c.open_file, os.path.join(c.dir, name + more))
         for listing in (backup.fleet_files, backup.copy_files):
-            self.assertFalse({storeopen.FILE, "control/auto.key", "control/link"} & {n for _, n in listing(self.f)})
+            self.assertEqual([n for _, n in listing(self.f) if "open.json" in n or "auto.key" in n or n == "control/link"], [])
+        self.assertEqual([n for n in spare.state_files(self.tmp) if "open.json" in n or "auto.key" in n], [])
         out = os.path.join(self.tmp, "handover")
         takeover.unpack(controlsync.pack(spare.net_files(self.tmp)), out)
         self.assertEqual(storeopen.read(out), storeopen.read(self.tmp))
@@ -1348,6 +1352,40 @@ class Accounts(tk.StoreBase):
         self.assertIn("newest", t.error)
         self.assertFalse(os.path.exists(os.path.join(folder, store.FILE)))
 
+    def test_what_waits_for_the_opening_keys_is_handed_over(self):
+        """A role ended while the store was closed and the disk was full: in open-due alone, which stayed behind (outside review, 29 Dec 2026)."""
+        c = self.c
+        c.switch_to_accounts()
+        folder = os.path.join(self.tmp, "other")
+        digest = spare.stage(self.tmp, folder, c._key())
+        shutil.copytree(os.path.join(folder, "out"), os.path.join(folder, "spare", digest))
+        util.write_text(os.path.join(folder, "spare", "now"), digest)
+        done, request = threading.Event(), self.request_key(c)
+        c.lock_store()
+        with mock.patch.object(util, "write_bytes", side_effect=OSError(errno.ENOSPC, "disk full")), mock.patch.object(util, "warn"):
+            c.role_note("mira")
+        self.assertTrue(os.path.exists(c._opening_note))
+        t = takeover.Taker(os.path.join(folder, "fleet.yaml"), "spare", again=done.set)
+
+        def hand(_net, what, *more):
+            if what != "hand":
+                return {}
+            shutil.rmtree(more[1], ignore_errors=True)
+            takeover.unpack(controlsync.pack(takeover.laid(self.tmp)), more[1])
+            return {"state": "handed"}
+        t._cli = hand
+        token = store._decrypt_blob(self.keys["pixel"], t.challenge("pixel")).decode()
+        t.start(token=token, **storeopen.unwrap(t.blob(token), self.keys["pixel"], self.network)).join(20)
+        self.assertFalse(t.done)                            # (her own phone is no admin's any more)
+        t.start(recovery=self.recovery)
+        self.assertTrue(done.wait(20), t.error)
+        new = self.node(folder)
+        self.assertFalse(new.locked() or os.path.exists(new._opening_note))
+        self.assertEqual(set(storeopen.read(folder)["for"]), {"laptop"})
+        self.assertNotIn("pixel", dict(new.store.ways()))
+        new.lock_store()
+        self.assertFalse(new.open_with_key("pixel", **request))
+
     def test_spare_tokens(self):
         c = self.c
         c.switch_to_accounts()
@@ -1374,21 +1412,22 @@ class Accounts(tk.StoreBase):
         c.store.sync()
         c.lock_store()
         self.cuts("accounts")
+        self.cuts("recovery of a password network")
         self.assertTrue(c.login(OLD))
         c.switch_to_accounts()
         c.lock_store()
-        for change in ("password", "renew", "remove", "demote"):
+        for change in ("password", "renew", "remove", "demote", "recovery"):
             self.cuts(change)
 
     def cuts(self, change):
-        target = 0
+        target, by_password, new = 0, change in ("accounts", "recovery of a password network"), store.keygen(self.c.store.pq())
         while True:
             with self.subTest(change=change, target=target), tempfile.TemporaryDirectory(dir=self.tmp) as folder:
                 for name in ("fleet.yaml.age", "secrets.age", "secrets.recipients", ".kiwi-state.json"):
                     shutil.copy(os.path.join(self.tmp, name), folder)
                 shutil.copytree(self.c.dir, os.path.join(folder, "control"))
                 c = self.node(folder)
-                if change == "accounts":
+                if by_password:
                     self.assertTrue(c.login(OLD))
                 else:
                     self.assertTrue(c.open_with_key("pixel", **self.request_key(c)))
@@ -1419,11 +1458,15 @@ class Accounts(tk.StoreBase):
                     elif isinstance(path, str) and path in (c.open_file, c.salt_file):
                         step(path)
 
+                def renewed():
+                    with mock.patch.object(c, "_second_look"):
+                        c.recovery_take(OLD if by_password else None, new[1], store.copy_key_from(new[0]))
+
                 with mock.patch.object(util, "settle", put), mock.patch.object(os, "remove", drop):
                     try:
                         {"accounts": c.switch_to_accounts, "password": lambda: c.switch_to_password(NEW),
                          "renew": c.renew_open, "remove": lambda: c.remove("laptop"),
-                         "demote": lambda: c.role_note("anna")}[change]()
+                         "demote": lambda: c.role_note("anna")}.get(change, renewed)()
                     except Cut:
                         pass
                 if not target:
@@ -1439,14 +1482,27 @@ class Accounts(tk.StoreBase):
                 if not after.locked():
                     after.lock_store()
                 committed = target != 1
-                password = change == "accounts" and not committed or change == "password" and committed
+                password = change == "accounts" and not committed or change == "password" and committed or by_password and change != "accounts"
                 self.assertEqual(after.network_mode(), "password" if password else "accounts")
                 self.assertTrue(after.ready())
                 self.assertEqual(after.damaged(), [])
                 self.assertEqual(os.path.isfile(after.salt_file), password)
                 self.assertEqual(os.path.isfile(after.open_file), not password)
-                self.assertTrue(store.decrypt_file(self.recovery, after.store.file))
-                if change != "accounts" and not password:
+                keys = [self.recovery, new[0]][::-1 if committed and change.startswith("recovery") else 1]
+                for path in (after.store.file, after.fleet_path + ".age", after.answers.own):     # (one recovery key opens all of it, and no other any)
+                    self.assertTrue(store.decrypt_file(keys[0], path))
+                    with self.assertRaises(store.WrongKey):
+                        store.decrypt_file(keys[1], path)
+                if change.startswith("recovery"):
+                    self.assertTrue(after.open_with_recovery(keys[0]))
+                    self.assertEqual(copylogin.read(after.store.link)["key" if by_password else "recovery"],
+                                     copylogin.pair(store.copy_key_from(keys[0]), OLD if by_password else None)[1])
+                    self.assertFalse(store.copy_key_names_another(util.read_bytes(os.path.join(after.store.link, store.COPY_KEY_FOR)),
+                                                                  util.read_text(after.store.recipients)))
+                    after.lock_store()
+                    if not by_password:                     # (opened with the recovery key: the devices' ways in are made anew)
+                        old = storeopen.read(folder)
+                elif change != "accounts" and not password:
                     self.assertEqual(storeopen.read(folder)["gen"] != old["gen"], committed)
                 if committed and change in ("remove", "demote"):
                     self.assertNotIn("laptop", dict(after.store.ways()))
@@ -1460,7 +1516,7 @@ class Accounts(tk.StoreBase):
                         self.assertTrue(after.locked())
                         util.write_bytes(after.open_file, current, 0o600)
                 if password:
-                    self.assertTrue(after.login(OLD if change == "accounts" else NEW))
+                    self.assertTrue(after.login(OLD if by_password else NEW))
                 else:
                     self.assertTrue(after.open_with_key("pixel", **self.request_key(after)))
                 self.assertTrue(after.answers.held())

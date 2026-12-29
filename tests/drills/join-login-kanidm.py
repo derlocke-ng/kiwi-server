@@ -136,7 +136,7 @@ def device(what, name, *more):
         return
     if what == "asks":
         session = "session" in more
-        got = controlsync.join_login(api, name, session=session, client="kiwi-server" if session else "kiwi-app")
+        got = controlsync.join_login(api, name, session=session, client="kiwi-server" if session else "kiwi-app", replace="replace" in more)
         with open(kept, "w") as fh:
             json.dump(got, fh)
         print(json.dumps({k: got[k] for k in ("name", "id", "page", "fingerprint")}))
@@ -196,6 +196,24 @@ def gives(pg, name):
     return steps
 
 
+def foot(pg, name):
+    """The person's menu of the page, open, at a computer's and at a phone's width: [what it says, is all of it in sight and over the store's line]."""
+    said = []
+    for more, size in (("", (1180, 820)), ("-phone", (390, 780))):
+        pg.set_viewport_size({"width": size[0], "height": size[1]})
+        if more:
+            pg.click(".adw-sidemore")
+        pg.click("details.adw-me > summary")
+        pg.wait_for_timeout(500)
+        pop, me = pg.locator("details.adw-me > .pop"), pg.locator("details.adw-me > summary")
+        at, line, store = pop.bounding_box(), me.bounding_box(), pg.locator(".adw-store").bounding_box()
+        pg.screenshot(path=LAB + "shots/%s%s.png" % (name, more))
+        said.append([me.inner_text().split() + pop.inner_text().split("\n"),
+                     at["x"] >= 0 and at["y"] >= 0 and at["y"] + at["height"] <= size[1] and at["x"] + at["width"] <= size[0] and store["y"] < line["y"]])
+        pg.keyboard.press("Escape")
+    return said
+
+
 def browse():
     """The browser of the computer Kiwi Server runs on: each page it opens, with who logs in there, until "end"."""
     from playwright.sync_api import sync_playwright
@@ -208,14 +226,18 @@ def browse():
                 with open(LAB + "open/" + f) as fh:
                     want = json.load(fh)
                 os.remove(LAB + "open/" + f)
-                ctx = browser.new_context(ignore_https_errors=True)
+                ctx = browser.new_context(ignore_https_errors=True, viewport={"width": 1180, "height": 820})
                 pg = ctx.new_page()
                 pg.goto(want["page"])
-                steps = gives(pg, want["person"])
-                pg.click("button.primary")
-                pg.wait_for_load_state("load")
+                steps, corner = gives(pg, want["person"]), []
+                if want.get("corner"):              # the control page itself: who is logged in, at the foot of its sidebar
+                    pg.wait_for_url(SITE + "/", timeout=20000)
+                    corner = foot(pg, want["corner"])
+                else:
+                    pg.click("button.primary")
+                    pg.wait_for_load_state("load")
                 with open(LAB + "open/" + f[:-5] + ".new", "w") as fh:
-                    json.dump({"steps": steps, "text": pg.inner_text("body")}, fh)
+                    json.dump({"steps": steps, "text": pg.inner_text("body"), "corner": corner}, fh)
                 os.rename(LAB + "open/" + f[:-5] + ".new", LAB + "open/" + f[:-5] + ".done")
                 ctx.close()
             time.sleep(0.2)
@@ -381,8 +403,8 @@ def walk():
         print("--- on another device, with a second factor, and the same device again")
         for name in ("kims", "fresh", "miras"):                         # (three of one address wait at most)
             call("cancel", name)
-        ctx, pg, got, steps = phone("omars", "omar")                    # logged in on the phone, Add not pressed
-        say(got["name"] == "omars-2", "his phone asks again under its name (%s)" % got["name"])
+        ctx, pg, got, steps = phone("omars", "omar", "replace")         # logged in on the phone, Add not pressed
+        say(got["name"] == "omars-2", "his phone asks again under its name, to replace the old one (%s)" % got["name"])
         call("elsewhere", "omars")
         there = browser.new_context(ignore_https_errors=True, viewport={"width": 1180, "height": 820})
         page = there.new_page()
@@ -400,7 +422,8 @@ def walk():
         page.wait_for_timeout(2500)
         say({"omars", "omars-2"} <= listed(), "the old key is there until the new one is used (%s)" % sorted(listed()))
         said = call("state", "omars")
-        say(said["state"] == "in" and said["me"]["person"] == "omar", "the new one is his, and is used")
+        say(said["state"] == "in" and said["me"]["person"] == "omar" and (said["yours"] or {}).get("name") == "omars",
+            "the new one is his, hears of the old one (%s), and is used" % said["yours"])
         page.wait_for_timeout(3000)
         say("omars-2" in listed() and "omars" not in listed(), "the old key is out (%s)" % sorted(listed()))
         there.close()

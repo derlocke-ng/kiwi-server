@@ -464,8 +464,7 @@ button.hb{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font-s
 {#- Kiwi Server's sidebar (kiwiserver.ui.sidebar): its header bar (the main menu, +, the network, Preferences), Find,
     the areas, the machines by their state and the secret store at its foot -#}
 <div class="adw-shb"><details class="pm start" data-menu="main"><summary class="adw-btn flat" title="Menu" aria-label="Menu">{{ icon("open-menu-symbolic") }}</summary>
-<div class="pop" role="menu">{% for e in main_menu %}{% if e is none %}<hr>{% elif e[1] in ("logout", "lock-page") %}<form method="post" action="/{{ e[1] }}">{{ tok }}<button class="mi adw-mi" role="menuitem"><span>{{ e[0] }}</span></button></form>
-{% elif e[1] == "preferences" %}<a class="mi adw-mi" role="menuitem" href="#adw-prefs" onclick="document.getElementById('adw-prefs').open=true;event.preventDefault()"><span>{{ e[0] }}</span></a>
+<div class="pop" role="menu">{% for e in main_menu %}{% if e is none %}<hr>{% elif e[1] == "preferences" %}<a class="mi adw-mi" role="menuitem" href="#adw-prefs" onclick="document.getElementById('adw-prefs').open=true;event.preventDefault()"><span>{{ e[0] }}</span></a>
 {% else %}<a class="mi adw-mi" role="menuitem" href="{{ "/help#about" if e[1] == "about" else e[1] }}"><span>{{ e[0] }}</span></a>{% endif %}{% endfor %}</div></details>
 {{ addmenu("list-add-symbolic", sidebar=true) }}<div class="adw-wt"><b>{{ brand_name or "Kiwi" }}</b><small>{{ sh.domain or "control page" }}</small></div>
 <details class="pm" id="adw-prefs" data-menu="prefs"><summary class="adw-btn flat" title="Preferences" aria-label="Preferences">{{ icon("emblem-system-symbolic") }}</summary>
@@ -479,7 +478,9 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 <div class="adw-found" role="listbox" aria-label="Found"></div>
 <div class="adw-foot">{% if sd.states %}<div class="adw-states">{% for c in sd.states %}<a href="{{ c.go }}" title="Show {{ "this machine" if c.n == 1 else "these " ~ c.n ~ " machines" }}"><span class="ks-dot {{ c.dot }}"></span><span>{{ c.words }}</span><b>{{ c.n }}</b></a>{% endfor %}</div>{% endif %}
 {% if sd.store %}<div class="adw-store"{% if sd.store.tip %} title="{{ sd.store.tip }}"{% endif %}>{{ icon({"open": "changes-allow-symbolic", "warn": "dialog-warning-symbolic"}.get(sd.store.icon, "changes-prevent-symbolic")) }}<span>{{ sd.store.words }}</span>
-{% if sd.store.icon == "open" %}<form method="post" action="/lock">{{ tok }}<button class="adw-btn flat">{{ sd.store.button.label }}</button></form>{% else %}<a class="adw-btn flat" href="/login">{{ sd.store.button.label }}</a>{% endif %}</div>{% endif %}</div>
+{% if sd.store.icon == "open" %}<form method="post" action="/lock">{{ tok }}<button class="adw-btn flat">{{ sd.store.button.label }}</button></form>{% else %}<a class="adw-btn flat" href="/login">{{ sd.store.button.label }}</a>{% endif %}</div>{% endif %}
+{% if sd.person %}<details class="pm start adw-me" data-menu="person"><summary title="Logged in as {{ sd.person.name }}">{{ face(sd.person.name) }}<b>{{ sd.person.name }}</b><small>{{ sd.person.role }}</small>{{ icon("pan-end-symbolic") }}</summary>
+<div class="pop" role="menu">{% for title, line, do in sd.person.menu %}<form method="post" action="/{{ "logout" if do == "switch-user" else do }}">{{ tok }}<button class="mi" role="menuitem"><span><b>{{ title }}</b><small>{{ line }}</small></span></button></form>{% endfor %}</div></details>{% endif %}</div>
 <form id="adw-findpost" method="post" hidden>{{ tok }}</form></aside><div class="adw-scrim" data-side></div>""" + uihtml.FIND_JS + uihtml.SIDEBAR_JS + """
 {% else %}<aside class="side">{% if not open_frame %}<div class="brandrow">{{ brand() }}{{ addmenu() }}</div>{% else %}{{ brand() }}{% endif %}
 {{ links(navitems, "nav") }}
@@ -852,17 +853,17 @@ backups, not the backup passphrase.</p>{% endif %}
 {% if restored %}<p class="muted">Next, on the page that follows: are these your machines?</p>{% else %}
 <p class="muted">Next, set up the machines one after the other.{% if not alone %} Start with the master.
 Put your phone or computer on the VPN before you set up the first node.{% endif %}</p>{% endif %}{% endblock %}""",
-    "recover.html": """{% extends "base.html" %}{% set bar = {"title": "Log in with the recovery key" if key_only else "A new password with the recovery key", "back": "/login/help" if key_only else "/login", "to": "Log in"} %}{% block main %}
+    "recover.html": """{% extends "base.html" %}{% set bar = {"title": "A new password with the recovery key", "back": "/login", "to": "Log in"} %}{% block main %}
 <form method="post" action="/recover" class="card" autocomplete="off">
 <label for="rk">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
 <input id="rk" name="recovery" autocomplete="off">
-{% if not key_only %}<label for="pw">New password</label><p class="muted" style="margin:0 0 4px">12 characters at least.</p>
+<label for="pw">New password</label><p class="muted" style="margin:0 0 4px">12 characters at least.</p>
 <input id="pw" type="password" name="password" autocomplete="new-password">
-<label for="pw2">The password again</label><input id="pw2" type="password" name="again" autocomplete="new-password">{% endif %}
+<label for="pw2">The password again</label><input id="pw2" type="password" name="again" autocomplete="new-password">
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">{{ "Continue" if key_only else "Set password" }}</button></div></form>
-{% if not key_only %}<div class="card"><h2>Recovery key lost?</h2><p>A controller asks for a credential reset: Kiwi Server, <em>Controllers</em>.
-After 24 hours it sets a new network password and recovery key. A second admin controller can confirm it at once.</p></div>{% endif %}{% endblock %}""",
+<div class="actions"><button class="primary">Set password</button></div></form>
+<div class="card"><h2>Recovery key lost?</h2><p>A controller asks for a credential reset: Kiwi Server, <em>Controllers</em>.
+After 24 hours it sets a new network password and recovery key. A second admin controller can confirm it at once.</p></div>{% endblock %}""",
     "index.html": """{% extends "base.html" %}{% set bar = {"title": "Overview", "sub": checked_line(looked, looking),
 "tip": ("Checked " ~ ago(looked) ~ " ago. A status check runs every ten minutes by itself.") if looked else ""} %}{% block main %}
 {% set bad = machines|selectattr("state", "in", ["bad", "down"])|list %}{% set warn = machines|selectattr("state", "equalto", "warn")|list %}
@@ -3009,7 +3010,7 @@ def make_app(control: Control):
     env.globals.update(info=info, places_by=machtable.places_by, VPN_OPEN_INFO=machtable.VPN_OPEN_INFO)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
     env.globals.update(controller_words=areasmod.controller_words)
-    env.globals.update(main_menu=uimod.main_menu("page"), runbook_rest=uimod.runbook_rest, adw_look=lambda: os.environ.get("KIWI_UI") != "classic")
+    env.globals.update(main_menu=uimod.main_menu("page"), face=lambda name: markupsafe.Markup(uihtml.face(name)), runbook_rest=uimod.runbook_rest, adw_look=lambda: os.environ.get("KIWI_UI") != "classic")
     env.globals.update(add_menu=areasmod.ADD, add_section=areasmod.ADD_SECTION, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln, _s in areasmod.MACHINE_MENU},
                        machine_more={k: (n, ln) for k, n, ln, _s, _e in areasmod.MACHINE_SUBMENUS},
                        add_links={"phone": "/add?kind=phone", "pc": "/add?kind=pc", "node": "/machines/add?kind=home",
@@ -3595,7 +3596,7 @@ def make_app(control: Control):
         # the bar of a running job, on every page of the frame but the job's own (521 A)
         if nav and not kw.get("open_frame") and template != "job.html" and request is not None and user(request):
             kw["jobbar"] = markupsafe.Markup(uihtml.bar(applying_now()))
-        frame =({"counts": {}, "total": 0, "domain": ""} if kw.get("open_frame") else shell_state()) if nav else None
+        frame =({"counts": {}, "total": 0, "domain": ""} if kw.get("open_frame") else shell_state(request)) if nav else None
         # what the role of who looks may not do is not offered: the areas, the + menu, then every form and link (lacks)
         who = role(request) if request is not None and nav else None
         limited = who is not None and who != "admin"
@@ -3782,11 +3783,22 @@ def make_app(control: Control):
         full = {jid: control.job(jid) for jid in pick}
         return uimod.applying([full.get(j["id"]) or j for j in listed], control.engine())
 
-    def shell_state():
+    def logged_in_here(request):
+        """Whose login of the page this is, for the foot of its sidebar (ui.logged_in). With one password "admin"."""
+        who = request is not None and control.session(request.cookies.get(COOKIE))
+        if not who:
+            return None
+        account, once = who.startswith("account:"), emergencylogin.is_one(who)
+        return {"name": who[8:] if account else who[len("emergency ("):-1] if once else who,
+                "role": role(request) if account else "Emergency login" if once else "",
+                "by": "account" if account or control.network_mode() == "accounts" else "password",
+                "switch": account or bool(control.admin_client() and control.admin_back())}
+
+    def shell_state(request=None):
         """What every page's frame shows: how the machines are, and how many there are; Kiwi Server's sidebar
         (kiwiserver.ui.sidebar), but with KIWI_UI=classic."""
         info = control.fleet_info() or {}
-        side = uimod.sidebar(page_net()[0]) if os.environ.get("KIWI_UI") != "classic" else None
+        side = uimod.sidebar(page_net()[0], logged_in_here(request)) if os.environ.get("KIWI_UI") != "classic" else None
         states = [h.get("state") or "unknown" for h in machtable.as_planned(control.status() or {}, control.down()).get("hosts") or []]
         n = {k: states.count(k) for k in ("ok", "warn", "bad", "down")}
         wrong = n["bad"] + n["down"]
@@ -5137,7 +5149,7 @@ def make_app(control: Control):
         accounts = not damage and control.network_mode() == "accounts"
         names = sorted((control.accounts_been() & control.role_groups().keys()) - control.barred()[1]) if accounts and not control.locked() else []
         if account is None:
-            account = accounts or control.account_login() or (control.locked() and control.recovery_login())
+            account = accounts or control.account_login()
         here, there = (request.url.hostname or "").split("."), accounts_out()
         r = page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=damage or control.damaged(), account_login=account,
                     error=error, out=out, accounts_out=there, keys_wait=control.OPENING_DUE if control._opening_due() else "", names=names,
@@ -5168,7 +5180,7 @@ def make_app(control: Control):
         recover = ""
         if dict(control.store.ways()).get("recovery"):
             recover = "/login/recovery" if accounts else "/recover"
-            line = "Logs you in once. All admins are told." if accounts or control.recovery_login() else "Sets a new network password"
+            line = "Logs you in once. All admins are told." if accounts else "Sets a new network password"
             rows.append(uimod.row("Recovery key", line, go=recover))
         return page("login-help.html", parts=uihtml.draw([uimod.group(rows=rows)], PageCtx(request, {"machines": []})), recover=recover,
                     domain=(control.fleet_info() or {}).get("domain"), password=not accounts and control.password_shown(), accounts_out=accounts_out())
@@ -5424,29 +5436,26 @@ def make_app(control: Control):
             return RedirectResponse("/setup", status_code=303)
         if control.network_mode() == "accounts":
             raise HTTPException(404)
-        return page("recover.html", key_only=control.recovery_login())
+        return page("recover.html")
 
     @app.post("/recover")
     def recover(request: Request, recovery: str = Form(""), password: str = Form(""), again: str = Form("")):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
-        key_only = control.recovery_login()
-        if key_only:
-            password = None
-        elif len(password.strip()) < 12:
-            return page("recover.html", key_only=key_only, error="The password needs 12 characters at least.")
-        elif password.strip() != again.strip():
-            return page("recover.html", key_only=key_only, error="The two passwords are not the same.")
+        if len(password.strip()) < 12:
+            return page("recover.html", error="The password needs 12 characters at least.")
+        if password.strip() != again.strip():
+            return page("recover.html", error="The two passwords are not the same.")
         try:
             token = control.reset_password(recovery, password, address(request))
         except storeopen.Damaged:
             raise
         except KiwiError as e:
-            return page("recover.html", key_only=key_only, error=str(e))
+            return page("recover.html", error=str(e))
         if not token:
             time.sleep(1)
-            return page("recover.html", key_only=key_only, error="That is not this network's recovery key. After five wrong tries, wait ten minutes.")
-        pending = control.emergency_logins.begin("recovery-key", address(request), key_only=key_only) if key_only or control.password_emergency() else None
+            return page("recover.html", error="That is not this network's recovery key. After five wrong tries, wait ten minutes.")
+        pending = control.emergency_logins.begin("recovery-key", address(request)) if control.password_emergency() else None
         control.look()
         if pending:
             return who_view(pending)
@@ -11285,7 +11294,6 @@ def make_app(control: Control):
         me = bearer(request)            # (Kiwi draws this place too: its phone is in with its own key, not the password)
         net["session"] = control.session(request.cookies.get(COOKIE)) or ""
         net["mode"] = control.network_mode()
-        net["key_only"] = not me and control.recovery_login()
         if me:
             net["viewer"] = me
             # what this Kiwi has a screen of its own for: words, separated by commas
@@ -12207,10 +12215,11 @@ def make_app(control: Control):
 
     async def join_asked(request, body):
         """POST /api/join {name, key, client, "login": true}, without a code: the device's person logs in on the page `login`. With
-        "session": true it is a shared computer: a login of the page for five minutes' asking, and no controller."""
+        "session": true it is a shared computer: a login of the page for five minutes' asking, and no controller. With "replace": true
+        the person's device of that name goes out once the new one was used. Without it a taken name gets a number and nothing goes."""
         try:
             a = await run_in_threadpool(control.join_logins.begin, str(body.get("name") or ""), str(body.get("key") or ""), address(request),
-                                        str(body.get("client") or "")[:40], body.get("session") is True)
+                                        str(body.get("client") or "")[:40], body.get("session") is True, body.get("replace") is True)
         except storemod.KindError as e:
             return JSONResponse({"error": str(e)}, status_code=403)
         except KiwiError as e:
@@ -12294,7 +12303,7 @@ def make_app(control: Control):
             finally:
                 waiting_hellos[0] -= 1
         asked = str(body.get("name") or "") if isinstance(body, dict) else ""
-        ident = body.get("join") if isinstance(body, dict) else None
+        ident, own = body.get("join") if isinstance(body, dict) else None, None
         if isinstance(ident, str) and ident:        # (a device that joins by a login: how its request stands is for its id alone)
             said = await run_in_threadpool(control.join_logins.hello, ident, asked, who)
             if said and "challenge" in said:
@@ -12303,6 +12312,7 @@ def make_app(control: Control):
                 fp = said.pop("fingerprint")
                 return JSONResponse({"error": "waits" if said["state"] in ("login", "elsewhere", "yes", "closed") else "refused", "fingerprint": fp, "join": said},
                                     status_code=403, headers={"Cache-Control": "no-store"})
+            own = await run_in_threadpool(control.join_logins.came_in, ident, asked)
         state = control.join_state(asked)          # a joining device asks until a controller answered its request
         if state is not None:
             return JSONResponse({"error": state[0], "fingerprint": state[1]} if state[1] else {"error": state[0]}, status_code=403)
@@ -12321,7 +12331,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "unknown"}, status_code=404)
         # (`page`: the control page's address by the network's settings. A controller keeps the one it joined at until it knows this)
         page = await run_in_threadpool(control.page_named) if over is None else ""
-        return dict({"challenge": base64.b64encode(blob).decode()}, **({"page": page} if page else {}))
+        return dict({"challenge": base64.b64encode(blob).decode()}, **({"page": page} if page else {}), **({"join": own} if own else {}))
 
     def bearer(request):
         auth = request.headers.get("authorization") or ""

@@ -298,7 +298,7 @@ What is rotated and what is not yet:
 ## The controller or control node with the network data is lost
 
 The Recovery plan has this as two cases, *Control node lost* and *Network data lost*. When the control node is lost and there
-is a [spare control node](control-reference.md#a-spare-control-node), the spare takes over with the network password
+is a [spare control node](control-reference.md#a-spare-control-node), the spare takes over with the network password, or with the recovery key where admins have accounts
 ([Take over](control-reference.md#take-over)). If automatic jobs are paused, choose **Controllers → Other is off…**
 only after checking that the former control node is off.
 

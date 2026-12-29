@@ -176,6 +176,16 @@ def shared(win):
     say(view.title.get_title() == "Overview", "the control page's Overview is drawn")
     yield from shot("21-shared-mira", win)
 
+    print("--- the control page itself")
+    with open(LAB + "open/page.new", "w") as fh:
+        json.dump({"page": SITE + "/login/account", "person": "mira", "corner": "28-page-corner"}, fh)
+    os.rename(LAB + "open/page.new", LAB + "open/page.json")
+    yield from until("the page's corner", lambda: os.path.exists(LAB + "open/page.done"))
+    with open(LAB + "open/page.done") as fh:
+        wide, narrow = json.load(fh)["corner"]
+    menu = [e[1] for e in view.entries()]
+    say(wide == narrow and wide[1] and wide[0][1:3] == ["mira", "Admin"] and wide[0][3::2] == menu, "mira, Admin and the same menu at the foot of its sidebar (%s)" % wide)
+
     print("--- Lock")
     win.lock_window()
     yield from settled(1500)

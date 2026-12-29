@@ -58,7 +58,7 @@ class AdminsPageTest(WebBase):
     def accounts_on(self):
         self.c.has_accounts = lambda: True
         self.c.accounts_read = lambda *a: PEOPLE
-        self.c.admin_client = lambda: CLIENT
+        self.c.admin_client = lambda: None if self.c.locked() else CLIENT          # (it is in the store)
         self.c.admin_back = lambda: "https://control.papaya.example/login/back"
 
     def csrf(self):
@@ -230,19 +230,18 @@ class AdminsPageTest(WebBase):
         self.assertNotIn("Network password", body)
         self.assertIn('name="password"', self.ask("/login/help")[1])
         body = self.ask("/login")[1]                                  # the store is closed (as after a restart)
-        self.assertIn("Open the store to log in with your account.", body)
-        self.assertIn("Can't log in?", body)
-        self.assertNotIn('name="password"', body)
+        self.assertIn("Open and log in", body)
+        self.assertIn('name="password"', body)
 
-    def test_recovery_needs_a_prior_admin_login_on_this_page(self):
+    def test_the_recovery_key_sets_a_new_password_also_after_an_admins_own_login(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         self.accounts_on()
         self.c.role_note("anna", "admins", True)
         self.assertTrue(self.c.login_person("carla", groups=["viewers"]))
         self.assertIn('name="password"', self.ask("/recover")[1])
         self.c.login_person("anna", groups=["admins"])
-        self.assertNotIn('name="password"', self.ask("/recover")[1])
-        self.assertNotIn('href="/recover"', self.ask("/controllers?look=shared")[1])
+        self.assertIn('name="password"', self.ask("/recover")[1])
+        self.assertIn('href="/recover"', self.ask("/controllers?look=shared")[1])
         self.c.admin_client = lambda: None
         self.assertIn('name="password"', self.ask("/recover")[1])
 

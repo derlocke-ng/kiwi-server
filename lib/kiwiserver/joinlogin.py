@@ -4,8 +4,8 @@ The device sends its public key and gets the address of a page. There its person
 factor required for that person the login is the yes. Else the request waits for one: from a device of theirs, another admin, or the
 recovery key. A request is an entry in memory for fifteen minutes. Only its id, which that device alone knows, says how it stands.
 "Log in on another device" (`elsewhere`): the request stands under Controllers for whoever may let controllers in, and becomes a device
-of the person who allows it there. The same person's device that joins again under the same name puts its old key out, once the new one
-was used.
+of the person who allows it there. A taken name gets a number, and the device that has it stays. After the login the new one hears that
+its person has one of that name already (`yours`). Asked with `replace` it puts that one's key out, once its own was used.
 A shared computer asks for a login instead (`session`): a login of the control page, sealed to its key, and no controller.
 
 What joined within the last seven days ("That was not me") and whose joins are stopped is in joins.json beside the audit log."""
@@ -47,6 +47,7 @@ class Ask:
     proof: str = field(default="", repr=False)
     key_yes: bool = False       # the recovery key said yes
     asked: str = ""             # the name it asked with: a taken one got a number
+    replace: bool = False       # its person chose that it takes the place of their device of that name
     elsewhere: bool = False     # its person logs in on another device
     there: bool = False         # and did
     emergency: str = ""         # its emergency login, which has no name before the login
@@ -69,7 +70,7 @@ class JoinLogins:
 
     def _know(self, got):
         self.out = frozenset(r["name"] for r in got["joined"] if r.get("out"))      # put out, their keys not gone yet
-        self.again_in = any(r.get("instead") for r in got["joined"])                # joined again, their old keys not gone yet
+        self.again_in = any(r.get("instead") for r in got["joined"])                # replaced, their old keys not gone yet
 
     # ---- what stays on the disk ----
     def kept(self):
@@ -120,7 +121,7 @@ class JoinLogins:
         with self._lock:
             return {a.name for a in self._asks.values() if self._open(a) and not a.session}
 
-    def begin(self, name, key, address, client="", session=False):
+    def begin(self, name, key, address, client="", session=False, replace=False):
         """The request of a device, or None. NamedError "too-many": three of that address are open."""
         from .control import OWN_USERS
         c = self.c
@@ -145,7 +146,7 @@ class JoinLogins:
                 name, n = "%s-%d" % (base[:24], n), n + 1
             now = c.clock()
             a = Ask(secrets.token_urlsafe(32), name, key, client, address, now, now + (SESSION_SECONDS if session else SECONDS), session is True,
-                    asked=base)
+                    asked=base, replace=replace is True and not session)
             self._asks[a.id] = a
             return a
 
@@ -194,17 +195,30 @@ class JoinLogins:
         return own + (["admin"] if admin else []) + (["recovery"] if "recovery" in dict(c.store.ways()) else [])
 
     def shown(self, a):
-        """{state, until, by, reason} of a request, as its device is told."""
+        """{state, until, by, reason, name, yours} of a request, as its device is told."""
         out = {"state": "over" if a.until < self.c.clock() else a.state, "until": int(a.until)}
         if out["state"] in OPEN and self.c.locked():
             out["state"] = "closed"
         if out["state"] == "login" and a.elsewhere:
             out["state"] = "elsewhere"
         if out["state"] == "yes":
-            out["by"] = self.by(a)
+            out.update(self.named(a), by=self.by(a))
         if out["state"] == "refused":
             out["reason"] = a.reason
         return out
+
+    def named(self, a):
+        """For a device whose person logged in, never before: the name it got, and which device of theirs has the name it asked with:
+        {"name", "last": when it last came, 0: never}, or None. Several (two of one model): the one that has not come for longest."""
+        logins = self.c.controller_logins()
+        yours = min(({"name": n, "last": int(logins.get(n, {}).get("at", 0))} for n in self._same(a)), key=lambda x: (x["last"], x["name"]), default=None)
+        return {"name": a.name, "yours": yours}
+
+    def came_in(self, ident, name):
+        """`named` for the right id of a device that is in, else None."""
+        with self._lock:
+            a = self._asks.get(ident)
+        return self.named(a) if a is not None and a.name == name and a.state == "in" and not a.session else None
 
     def hello(self, ident, name, address):
         """What hello says to the right id beside its answer: `shown` with the fingerprint, or {"challenge"} once, a shared computer's login sealed
@@ -411,13 +425,17 @@ class JoinLogins:
             util.warn("control: %s joined, and Not me cannot be offered for it: %s" % (a.name, e))
         c._follow_now()
 
+    def _same(self, a):
+        """The same person's controllers that joined by a login too, under the name this one asked with: {name: its key}."""
+        keys = dict(self.c.controllers())
+        return {n: keys[n] for n, (p, e) in self.c._persons_kept().items() if a.person and p == a.person and n in keys
+                and e.get("login") is True and (e.get("asked") or n) == a.asked and n != a.name}
+
     def _instead_of(self, a, user):
-        """The controllers this one may stand in for: {name: sum of its key}. The same person's, joined by a login too, under the name this
-        one asked with. Never the one that said yes. They go once the new key was used (_remove_old)."""
-        c = self.c
-        entries, keys = {n: e for n, (p, e) in c._persons_kept().items() if p == a.person}, dict(c.controllers())
-        return {n: c._key_sum(keys[n]) for n, e in entries.items()
-                if e.get("login") is True and (e.get("asked") or n) == a.asked and n not in (a.name, user)}
+        """What this one takes the place of: {name: sum of its key}, the one that its person was told about (`named`) and only when they chose
+        so. Never the one that said yes. It goes once the new key was used (_remove_old)."""
+        old = self.named(a)["yours"] if a.replace else None
+        return {old["name"]: self.c._key_sum(self._same(a)[old["name"]])} if old and old["name"] != user else {}
 
     def _can(self, a, who, controller, person):
         """What `who` can do about this request: allow and refuse, refuse alone, or nothing. `person`: whose word it is by their own
@@ -582,7 +600,7 @@ class JoinLogins:
             self._going.release()
 
     def _remove_old(self, c):
-        """The old keys of a device that joined again, once its new one was used: until then the old one is what its person has. One used
+        """The old key of a device that was replaced, once the new one was used: until then the old one is what its person has. One used
         since the new one asked is another device of that name, and stays."""
         logins = c.controller_logins()
         for r in [r for r in self.kept()["joined"] if r.get("instead") and not r.get("out")]:

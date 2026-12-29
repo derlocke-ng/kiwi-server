@@ -226,7 +226,7 @@ def persons(win):
     """The person at the foot of the sidebar, the lock, the login of a shared computer and somebody's places (backlog 670)."""
     at("the person's menu")
     yield from until(lambda: win.me.get("kind"), "whose computer this is")
-    if win.person_name() != "admin" or [e[1] for e in win.person_entries()] != ["Lock", "Log out"]:
+    if win.person_name() != "admin" or [e[1] for e in win.person_entries()] != ["Lock now", "Log out"]:
         raise RuntimeError("with one password the person is %r, with %s" % (win.person_name(), win.person_entries()))
     if [w for w in labels(win.person) if "ccount" in w or "mergency" in w]:
         raise RuntimeError("a network with one password speaks of accounts: %s" % labels(win.person))
@@ -260,7 +260,7 @@ def persons(win):
     at("a computer of a person with an account")
     had, win.me = win.me, {"kind": "accounts", "person": "mira", "role": "admin", "node": "closed", "opens": True, "locks": True}
     win.update_store()
-    if [e[1] for e in win.person_entries()] != ["Lock", "Switch user", "Log out"] or not win.store_banner.get_revealed() \
+    if [e[1] for e in win.person_entries()] != ["Lock now", "Switch user", "Log out"] or not win.store_banner.get_revealed() \
             or win.store_banner.get_button_label() != "Open secret store" or win.pages.get_visible_child_name() == "empty":
         raise RuntimeError("the control node's closed store: the banner over the area, with one button")
     at("the login of a shared computer")

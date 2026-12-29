@@ -8024,7 +8024,11 @@ class JoinDialog(Adw.Dialog):
 # whose window it is (backlog 670): the person at the foot of the sidebar, the lock, the login of a shared computer
 # ---------------------------------------------------------------------------
 SHARED_DIR = os.path.join(os.path.dirname(RECENT), "shared")
-ROLE_WORDS = {"admin": "Admin", "operator": "Operator", "viewer": "Viewer"}
+
+
+def person_menu(me, side, **then):
+    """The person's menu (kiwiserver.ui.logged_in, the control page's too). `then`: what each entry does in this window."""
+    return [(None, title, line, then[do.replace("-", "_")]) for title, line, do in (uimod.logged_in(me, side) or {"menu": []})["menu"]]
 
 
 def person_button(fill):
@@ -8254,8 +8258,7 @@ class StartPage(Adw.Bin):
         for w in (rows, self.go, self.note, cant):
             box.append(w)
         self.page = Adw.StatusPage(child=Adw.Clamp(child=box, maximum_size=420))
-        host = urllib.parse.urlsplit(kept.get("url") or "").hostname or ""
-        self.set_child(bare_page(self.page, "." + host.partition(".")[2] if "." in host and not host.replace(".", "").isdigit() else host))
+        self.set_child(bare_page(self.page, urllib.parse.urlsplit(kept.get("url") or "").hostname or ""))     # (the sidebar's second line too)
         self.still()
 
     @staticmethod
@@ -8366,7 +8369,7 @@ class NodeView:
         host = login.api.u.hostname or ""
         side.add_top_bar(Adw.HeaderBar(title_widget=Adw.WindowTitle(title="Kiwi Server", subtitle=host)))
         self.person = person_button(self.entries)
-        self.person.name_it(login.name, ROLE_WORDS.get(login.role, "") if login.person else "")
+        self.person.name_it(login.name, uimod.ROLE_NAMES.get(login.role, "") if login.person else "")
         side.add_bottom_bar(self.person)
         self.title, self.column = Adw.WindowTitle(title=""), Column()
         bar = Adw.HeaderBar(title_widget=self.title)
@@ -8451,10 +8454,8 @@ class NodeView:
 
     # ---- places
     def entries(self):
-        name = self.login.name
-        return [(None, "Lock", "This window, until %s logs in again" % name, self.win.lock_window),
-                (None, "Switch user", "Ends %s's login on this computer" % name, self.win.switch_user),
-                (None, "Log out", "Nothing stays on this computer", self.win.log_out)]
+        return person_menu({"name": self.login.name, "by": "account"}, "shared", lock_page=self.win.lock_window,
+                           switch_user=self.win.switch_user, logout=self.win.log_out)
 
     def draw_areas(self, got):
         dark = Adw.StyleManager.get_default().get_dark()
@@ -14886,21 +14887,16 @@ class Window(Adw.ApplicationWindow):
         return "admin" if self.me.get("kind") != "accounts" else self.me.get("person") or "No person"
 
     def person_entries(self):
-        """The person's menu. Without anything that could end a lock (a network with neither password nor control node) there is none."""
-        name = self.person_name()
-        if not self.me.get("locks") or self.me.get("kind") == "accounts" and not self.me.get("person"):
-            return []                       # (no login could end the lock of a computer that is nobody's)
-        if self.me.get("kind") != "accounts":
-            return [(None, "Lock", "This window, until the network password", self.lock_window),
-                    (None, "Log out", "Locks, and closes this computer's store", self.log_out)]
-        return [(None, "Lock", "This window, until %s logs in again" % name, self.lock_window),
-                (None, "Switch user", "Ends %s's login on this computer" % name, self.switch_user),
-                (None, "Log out", "Locks, and closes this computer's store", self.log_out)]
+        """The person's menu. There is none where nothing could end a lock: a network with neither password nor control node, a computer
+        that is nobody's."""
+        by = "password" if self.me.get("kind") != "accounts" else "account" if self.me.get("person") else ""
+        return person_menu({"name": self.person_name(), "by": by if self.me.get("locks") else ""}, "app",
+                           lock_page=self.lock_window, switch_user=self.switch_user, logout=self.log_out)
 
     def update_person(self):
         self.person.set_visible(bool(self.doc.path and self.me))
         if self.me:
-            self.person.name_it(self.person_name(), ROLE_WORDS.get(self.me.get("role") or "", "") if self.me.get("kind") == "accounts" else "")
+            self.person.name_it(self.person_name(), uimod.ROLE_NAMES.get(self.me.get("role") or "", "") if self.me.get("kind") == "accounts" else "")
 
     def ask_me(self):
         """`control me`: beside the look, which waits for no control node that is away."""

@@ -765,10 +765,10 @@ With *Require 2FA* and a second factor on the account it is in after the login. 
 under **Waiting devices** on *Controllers* and the Overview: compare the fingerprint, then **Allow** or
 **Refuse**, on a device of that person or as another admin. After *Log in on another device* in Kiwi it stands
 on *Controllers* before anybody logged in to it, for every admin: **Allow** makes it your device, with your role. If you
-allow it on the control page with a password alone, it then waits for a second yes. A device that joins again under its
-old name replaces the old entry when it is used first. **New devices** lists what joined by a login in the
-last seven days. **Not me…** puts one out and stops joins by that login until the password is changed or another
-admin allows them. On the command line: `kiwi-server control joins <fleet>` lists them, then
+allow it on the control page with a password alone, it then waits for a second yes. A device whose name is taken gets
+the next free one, `pixel-2`, and the other one stays, unless its person chose to replace it. **New devices** lists
+what joined by a login in the last seven days. **Not me…** puts one out and stops joins by that login until the
+password is changed or another admin allows them. On the command line: `kiwi-server control joins <fleet>` lists them, then
 `allow NAME`, `refuse NAME`, `not-me NAME` or `again ACCOUNT` after it.
 
 **SSH logins.** The audit log also records who logged in to a machine by SSH and which
@@ -818,7 +818,7 @@ and its next proved login clears any earlier capabilities.
 | `PUT /api/desktops/{name}/settings` | `{managed, tunnel, tunnel_choice, rings, apps, auto_connect}` saves them as its Settings do, with the same checks, written in the audit log under the controller asking; gives the same as `GET`. A key left out stays as it is. Only a managed desktop takes a tunnel and apps. 400 gives `{error, wrong: {key: why}}`. Kiwi Server's *Save* and `kiwi-server desktop set` send it |
 | `GET /api/clients` | the desktops with their last report: `name`, `kind`, `state` (on, away, never: *Reporting*, *Away*, *Not enrolled*), `seen`, `facts`, `box_of` (its VM host), and `where`, the site the Machines area lists it under, or `elsewhere` when it reports from a place where no machine of the network stands |
 | `DELETE /api/desktops/{name}` | removes a desktop as *Remove…* in its ⋮ does: its reports are refused from now on and it goes off the VPN; written in the audit log under the controller asking. Gives `{removed, desktops}`, `desktops` as `GET /api/clients` lists them, and `still`, a sentence, when a master did not answer and has it on the VPN still. 404: no desktop of that name; 400: what the page says when it cannot |
-| `POST /api/join` with `{name, key, client, "login": true}` | a device joins by its person's login: `{name, waits: true, fingerprint, login}`. `login` is the page to open, `/join/ID`. 429: three requests from that address wait already. With `"session": true` it is a shared computer: a login for five minutes' asking, no controller. How it goes: [Joining is logging in](design/controllers.md) |
+| `POST /api/join` with `{name, key, client, "login": true}` | a device joins by its person's login: `{name, waits: true, fingerprint, login}`. `login` is the page to open, `/join/ID`. 429: three requests from that address wait already. With `"session": true` it is a shared computer: a login for five minutes' asking, no controller. With `"replace": true` the person's device of that name, one that joined by a login, goes out once the new one was used. How it goes: [Joining is logging in](design/controllers.md) |
 | `POST /api/join/{ID}/recovery` with `{recovery}` | the recovery key as the yes to this request: `{good: true}`. 400: a wrong key, or five wrong ones in ten minutes. 404: no such request |
 | `POST /api/join/{ID}/elsewhere` | its person logs in on another device: `{state: "elsewhere"}`, and the request stands under *Controllers* there. `/join/ID` goes on working, and the first of the two counts. 404: no such request, or a shared computer's |
 | `POST /api/join/{ID}/cancel` | the device takes its request back. 404: no such request |
@@ -896,8 +896,8 @@ and its next proved login clears any earlier capabilities.
 | `POST /api/accounts` with `{op: erase, name, parts}` | *Erase everywhere*'s button: the apps by their `key` (`cloud@papaya`), then the account; gives `{done, job}` |
 | `GET /api/scim/token` | the SCIM API's tenant URL and its token's state: `{url, made}`, `made` being `{made, by}` or `null`. Never the token |
 | `POST /api/scim/token` | a new SCIM token: `{token, url}`, shown once; only its hash is kept. It replaces the token before; it opens `/scim/v2` and nothing else. In the audit log. `DELETE /api/scim/token` withdraws it (`{dropped}`). [SCIM](accounts.md#from-entra-id-or-okta-scim) |
-| `GET /api/spare` | on the control node: `{spare: false, machine, url, sent, words, level, why, behind, choices}`, `behind` naming both releases while the spare runs an older one, `sent` being when the spare last had the newest data and `choices` the machines that can be the spare. On the spare, without a login: `{spare: true, name, copy_at}` and no more: its machine, and when its copy of the network data is from (seconds since 1970; `null`: it has none that it could take over with) |
-| `POST /api/spare/take` | on the spare only, at `control-spare.<domain>`: `{password, anyway}` as `application/json`, the network password. 202 `{taking: true, url, ticket}` and it takes over: `url` is where to go on, and `GET /api/spare` there with the ticket (`Authorization: Bearer …`) also says `taking`, `step`, `error` and `busy`. 403 wrong password, 429 too many tries, 409 it cannot now. `anyway`: without the newest changes |
+| `GET /api/spare` | on the control node: `{spare: false, machine, url, sent, words, level, why, behind, choices}`, `behind` naming both releases while the spare runs an older one, `sent` being when the spare last had the newest data and `choices` the machines that can be the spare. On the spare, without a login: `{spare: true, name, copy_at}` and no more: its machine, and when its copy of the network data is from (seconds since 1970; `null`: it has none that it could take over with); `accounts: true` where no password takes over |
+| `POST /api/spare/take` | on the spare only, at `control-spare.<domain>`: `{password, anyway}` as `application/json`, the network password. Where admins have accounts `{recovery, anyway}`, or an admin's own device: `POST /api/spare/hello` `{name}` gives a challenge as `POST /api/controller/hello` does, `GET /api/spare/take` with its token what that device opens the store with, and `{gen, key, anyway}` takes over. 202 `{taking: true, url, ticket}` and it takes over: `url` is where to go on, and `GET /api/spare` there with the ticket (`Authorization: Bearer …`) also says `taking`, `step`, `error` and `busy`. 403 wrong password, 429 too many tries, 409 it cannot now. `anyway`: without the newest changes |
 | `GET /api/charge` | no login: `{role, number, name, acts, unsent, url, version}`: `acting` or `spare`, whether automatic jobs run there, and its kiwi-server release. The spare also says `taking`: whether a takeover runs there. `url`: where the control node's page answers now. After a takeover that is the spare's address first, then `https://control.<domain>`, once every master that answers leads that name to the new control node. A control node that was replaced and whose last jobs still end answers as the spare already, with the new control node's `number` and `name`; `ending` `{role, number, name}` is what it still is, for the machine that took over: its automatic jobs wait until this one stopped |
 | `POST /api/charge/again` | the other control node is off: automatic jobs start on this one. `{again: true}`, or `false` when they run already |
 | `POST /api/spare` | `{machine}`: the spare control node from now on, `""` for none. Gives the state and `job`, the apply it takes |
@@ -1360,15 +1360,16 @@ Then the app *Spare control node* (`control-spare`) runs there. A network has on
 
 ### Take over
 
-When the control node is off or broken, open `https://control-spare.<domain>` on the VPN, enter the network password and
-press **Take over**. Kiwi Server offers the same under *Controllers* while the control node does not answer. On the command line:
+When the control node is off or broken, open `https://control-spare.<domain>` on the VPN, enter the network password (the
+recovery key where admins have accounts) and press **Take over**. Kiwi Server offers the same under *Controllers* while the control node does not answer. On the command line:
 
 ```bash
-kiwi-server control take-over ~/kiwi/fleet.yaml            # asks for the network password
+kiwi-server control take-over ~/kiwi/fleet.yaml            # asks for the network password or the recovery key
 kiwi-server control take-over ~/kiwi/fleet.yaml --force    # without the newest changes, when it does not hand over
 ```
 
-It takes the network password also where that is set to emergencies only, not a login with an account.
+It takes the network password also where that is set to emergencies only, not a login with an account. Where admins have accounts,
+the command and Kiwi Server take over with the key of an admin's own computer. Only another computer needs the recovery key.
 
 1. If the control node still answers, it hands over its newest data and becomes the spare. This is also the way to change the
    control node on purpose. While a job runs there it does not hand over: wait, or go on without its newest changes.

@@ -159,6 +159,7 @@ def _below(fleet, roots, skip):
                 identities.add((s.st_dev, s.st_ino))
 
     def held(path):
+        path = storemod.unmoved(path)
         return path.endswith(private) or "/" + storemod.SWAP + "/" in path or "/.restore-staging/" in path or (
             "/before-save-" in path and os.path.basename(path) in ("open.json", "auto.key", "auto.jwe"))
 

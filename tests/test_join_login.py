@@ -62,7 +62,7 @@ class TestClientPart(unittest.TestCase):
             return got
         self.assertEqual(state(200, {"challenge": "x"})["state"], "in")
         self.assertEqual(state(403, {"error": "waits", "join": {"state": "yes", "until": 9, "by": ["phone", "admin"]}}),
-                         {"state": "yes", "until": 9, "by": ["phone", "admin"], "reason": ""})
+                         {"state": "yes", "until": 9, "by": ["phone", "admin"], "reason": "", "yours": None})
         self.assertEqual(state(403, {"error": "refused", "join": {"state": "refused", "until": 9, "reason": "no-role"}})["reason"], "no-role")
         self.assertEqual(state(404, {"error": "unknown"})["state"], "over")
         self.assertEqual(state(403, {"error": "waits"})["state"], "over")       # another request has the name
@@ -987,17 +987,18 @@ class TestElsewhereWithAPassword(Marked):
 
 @unittest.skipUnless(AGE, "age not installed")
 class TestTheSameAgain(Joins):
-    """The same person's device joins again under the same name: its old key goes once the new one was used."""
+    """The same person's device joins again under the same name: the old one stays, unless they chose `replace`."""
     def setUp(self):
         super().setUp()
         self.network()
         self.factor = True
 
-    def joins(self, name="pixel", person="mira", key=None, at=PHONE):
+    def joins(self, name="pixel", person="mira", key=None, at=PHONE, **more):
         """Asks as `name` and is let in by its login: the name it got."""
-        got = self.begin(name=name, at=at, key=key)[1]
+        got = self.begin(name=name, at=at, key=key, **more)[1]
         self.keys[got["name"]] = self.keys[name]
-        self.adds(got["login"].rpartition("/")[2], person=person, at=at)
+        self.id = got["login"].rpartition("/")[2]
+        self.adds(self.id, person=person, at=at)
         self.assertIn(got["name"], dict(self.c.controllers()))
         self.now[0] += 1
         return got["name"]
@@ -1008,11 +1009,63 @@ class TestTheSameAgain(Joins):
         self.c.join_logins.tick()
         return set(dict(self.c.controllers())) - {"laptop", "desktop", "control", "recovery"}
 
+    def test_without_a_word_the_old_one_stays(self):
+        for replace in ({}, {"replace": False}, {"replace": "true"}, {"replace": 1}):
+            with self.subTest(replace):
+                self.joins(**replace)
+        self.assertEqual(self.after("pixel-4"), {"pixel", "pixel-2", "pixel-3", "pixel-4"})
+        self.now[0] += 60
+        self.assertEqual(self.after("pixel-4"), {"pixel", "pixel-2", "pixel-3", "pixel-4"})
+
+    def test_whose_the_name_is_only_after_the_login(self):
+        """The name it got, and the person's own device of the name it asked with: for its id alone, and nobody else's device."""
+        self.joins()
+        self.comes_in("pixel")
+        came = self.c.controller_logins()["pixel"]["at"]
+        self.now[0] += 60
+        self.factor = False
+        for person, yours in (("mira", {"name": "pixel", "last": int(came)}), ("omar", None)):
+            with self.subTest(person):
+                got = self.begin()[1]
+                self.assertEqual((got["name"], "yours" in got), ("pixel-2", False))
+                ident = got["login"].rpartition("/")[2]
+                self.assertEqual(set(self.hello(ident, "pixel-2")[1]["join"]), {"state", "until"})
+                self.adds(ident, person=person)
+                said = self.hello(ident, "pixel-2")[1]["join"]
+                self.assertEqual((said["state"], said["name"], said["yours"]), ("yes", "pixel-2", yours))
+                for other in (None, "x" * 43):
+                    self.assertNotIn("join", self.hello(other, "pixel-2")[1])
+                self.assertEqual(self.send("/api/join/%s/cancel" % ident, body={})[0], 200)
+        self.factor = True
+        self.assertEqual(self.joins(), "pixel-2")
+        status, said = self.hello(self.id, "pixel-2")
+        self.assertEqual((status, said["join"]), (200, {"name": "pixel-2", "yours": {"name": "pixel", "last": int(came)}}))
+        self.assertIn("challenge", said)
+        for other in (None, "x" * 43):
+            status, said = self.hello(other, "pixel-2")
+            self.assertEqual((status, "join" in said), (200, False))
+        self.joins("tab")
+        self.assertEqual(self.hello(self.id, "tab")[1]["join"], {"name": "tab", "yours": None})
+
+    def test_of_several_the_one_that_has_not_come_for_longest(self):
+        """Two phones of one model, the second one set up anew: the first one is in use, and nobody was asked about it."""
+        self.joins()
+        first = self.keys["pixel"]
+        self.assertEqual(self.joins(), "pixel-2")
+        self.comes_in("pixel-2")
+        self.now[0] += 60
+        self.keys["pixel"] = first
+        self.comes_in("pixel")
+        self.now[0] += 60
+        self.assertEqual(self.joins(replace=True), "pixel-3")
+        self.assertEqual(self.hello(self.id, "pixel-3")[1]["join"]["yours"]["name"], "pixel-2")
+        self.assertEqual(self.after("pixel-3"), {"pixel", "pixel-3"})
+
     def test_the_old_key_goes_once_the_new_one_was_used(self):
         self.assertEqual(self.joins(), "pixel")
         self.assertEqual(self.after("pixel"), {"pixel"})
         old = self.keys["pixel"]
-        self.assertEqual(self.joins(), "pixel-2")
+        self.assertEqual(self.joins(replace=True), "pixel-2")
         self.c.join_logins.tick()
         self.assertIn("pixel", dict(self.c.controllers()))                      # the new one has not come yet
         self.c.join_logins = joinlogin.JoinLogins(self.c)                       # (a restart in between)
@@ -1022,31 +1075,32 @@ class TestTheSameAgain(Joins):
         self.assertNotIn("pixel", self.c._open_devices())
         self.assertIn("pixel-2", self.c._open_devices())
         self.assertIn("removed controller pixel: it gets nothing new; what it saw before it knows (Recovery plan: Controller lost)", self.log())
-        self.assertEqual(self.joins(), "pixel")                                 # the third time: the name is free again
+        self.assertEqual(self.joins(replace=True), "pixel")                     # the third time: the name is free again
         self.assertEqual(self.after("pixel"), {"pixel"})
 
     def test_a_strangers_device_of_that_name_replaces_nothing(self):
         self.joins()
         self.after("pixel")
-        self.assertEqual(self.joins(person="omar", at=OTHER), "pixel-2")
+        self.assertEqual(self.joins(person="omar", at=OTHER, replace=True), "pixel-2")
         self.assertEqual(self.after("pixel-2"), {"pixel", "pixel-2"})
         self.assertEqual({n: p for n, p in self.c.controller_persons().items() if n != "laptop"}, {"pixel": "mira", "pixel-2": "omar"})
 
     def test_one_that_did_not_join_by_a_login_stays(self):
-        self.assertEqual(self.joins("laptop"), "laptop-2")
+        self.assertEqual(self.joins("laptop", replace=True), "laptop-2")
+        self.assertIsNone(self.hello(self.id, "laptop-2")[1]["join"]["yours"])
         self.after("laptop-2")
         self.assertIn("laptop", dict(self.c.controllers()))
 
     def test_another_name_replaces_nothing(self):
         self.joins()
-        self.joins("tab")
+        self.joins("tab", replace=True)
         self.assertEqual(self.after("tab"), {"pixel", "tab"})
 
     def test_one_that_is_in_use_stays(self):
         """Two phones of one model: the first one proved its key while the second one joined."""
         self.joins()
         first = self.keys["pixel"]
-        self.assertEqual(self.joins(), "pixel-2")
+        self.assertEqual(self.joins(replace=True), "pixel-2")
         self.keys["pixel"] = first
         self.comes_in("pixel")
         self.assertEqual(self.after("pixel-2"), {"pixel", "pixel-2"})
@@ -1057,7 +1111,7 @@ class TestTheSameAgain(Joins):
         self.joins()
         first = self.keys["pixel"]
         self.now[0] += 60
-        got = self.begin()[1]
+        got = self.begin(replace=True)[1]
         self.keys["pixel-2"], self.keys["pixel"] = self.keys["pixel"], first
         ident = got["login"].rpartition("/")[2]
         self.assertEqual(self.send("/api/join/%s/elsewhere" % ident, body={})[0], 200)
@@ -1067,12 +1121,12 @@ class TestTheSameAgain(Joins):
 
     def test_a_job_that_runs_and_not_me(self):
         self.joins()
-        self.joins()
+        self.joins(replace=True)
         with mock.patch.object(self.c, "remove", side_effect=util.KiwiError("a job runs")):
             self.assertEqual(self.after("pixel-2"), {"pixel", "pixel-2"})
         self.c.join_logins.tick()
         self.assertNotIn("pixel", dict(self.c.controllers()))
-        self.joins()                                                            # "pixel" again, over pixel-2; and her: not me
+        self.joins(replace=True)                                                # "pixel" again, over pixel-2; and her: not me
         self.assertEqual(self.says("joined/pixel", {"mine": False}, who="laptop")[0], 200)
         self.assertTrue(eventually(lambda: "pixel" not in dict(self.c.controllers())))
         self.c.join_logins.tick()

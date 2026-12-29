@@ -17,7 +17,8 @@ On an accounts network, **Use recovery key** gives you one emergency login. Give
 
 The page locks after 5 minutes without a click or a key, in every tab. Unlock with the same account or shared password to keep
 what you typed. After an emergency login on an accounts network, **Unlock with account** starts a new session.
-**Switch user** logs you out and shows the login page. **Lock now** is in the ☰ menu. 12 hours after the login
+**Lock now**, **Switch user** and **Log out** are in the menu under your name at the foot of the sidebar. **Switch user** ends your
+login and shows the login page. 12 hours after the login
 you are logged out. Another time, or never: **Network settings**, *Security*, **Lock after**.
 
 If you lost the shared network password, choose **Forgot the password?** on the login page or

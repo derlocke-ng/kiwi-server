@@ -136,7 +136,7 @@ ACTIONS = {
                    "--remove --yes --identity --porcelain"),
         "publish": ("[--remove name,name]", "a network restored from a network backup reaches the machines (without --yes: only shown)",
                     "--remove --yes --identity --porcelain"),
-        "take-over": ("", "the spare becomes the control node, with the network password (a person's step)",
+        "take-over": ("", "the spare becomes the control node, with the network password; where admins have accounts, with this controller's key or the recovery key",
                       "--force --identity"),
         "new-password": ("", "a new network password for a forgotten one, with the recovery key (asked for, or on stdin)", "--identity"),
         "credential-reset": ("[ask|confirm|stop|finish]", "network password and recovery key both lost: new ones after 24 hours",

@@ -7794,8 +7794,9 @@ def control_spare(args, fleet_dir, key):
                 got = {"machine": h.name, "url": url, "choices": [], "level": "warn", "words": "", "holds": str(e)}
             elif want is None and h is not None and util.named(e, "control-node-silent", "does not answer"):
                 # the control node is silent: its spare says how old its copy is, and can take over
-                at = controlsync.spare_says(controlsync.spare_way(fleet_dir, url, agentmod.places(h))).get("copy_at")
-                got = {"machine": h.name, "url": url, "silent": True, "ready": bool(at), "choices": [], "level": "warn",
+                says = controlsync.spare_says(controlsync.spare_way(fleet_dir, url, agentmod.places(h)))
+                at = says.get("copy_at")
+                got = {"machine": h.name, "url": url, "silent": True, "ready": bool(at), "choices": [], "level": "warn", "accounts": says.get("accounts") is True,
                        "words": "the control node does not answer. This spare %s" % (
                            "last heard from it %s" % sparemod.heard(at) if at else "has no usable copy of the network data")}
             else:
@@ -7883,17 +7884,24 @@ def control_publish(args, fleet_dir, key):
 
 
 def control_take_over(args, fleet_dir, key):
-    """control take-over NETWORK [--force]: asks the spare control node, with the network password. Works while the
-    control node does not answer: the spare's address comes from the network data here."""
+    """control take-over NETWORK [--force]: asks the spare control node, with the network password, or where admins have accounts with this
+    controller's key, else the recovery key (Kiwi Server: a line on stdin, empty for its own key). Works while the control node does not
+    answer: the spare's address comes from the network data here."""
     from . import controlsync
     fleet, _roles, ms = load(args)
     h = sparemod.machine(fleet)
     if h is None:
         raise util.Worded("this network has no spare control node: kiwi-server control spare %s MACHINE" % typed_path(args.fleet),
                           "this network has no spare control node: choose one under Controllers")
-    password = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+    asks = sys.stdin.isatty()
+    typed = "" if asks else sys.stdin.readline().rstrip("\n")
     api = controlsync.spare_way(fleet_dir, sparemod.url(fleet, ms), agentmod.places(h))
-    controlsync.take_over(api, password, args.force)
+    if controlsync.spare_says(api).get("accounts") is not True:
+        controlsync.take_over(api, getpass.getpass("network password: ") if asks else typed, args.force)
+    elif typed or not controlsync.take_over_here(fleet_dir, api, key, args.force):
+        if not (typed or asks):
+            raise KiwiError("This controller is no admin's own device. Enter the recovery key.")
+        controlsync.take_over(api, anyway=args.force, recovery=typed or getpass.getpass("recovery key: "))
     was = None
     while True:
         got = controlsync.spare_says(api)

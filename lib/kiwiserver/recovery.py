@@ -17,6 +17,7 @@ Two parts:
   gui/kiwi-server-gui): snapshots:<host>, rebuild:<host>, unlock:<host>, copy, restore-copy,
   rotate or device.
 """
+import contextlib
 import getpass
 import hashlib
 import json
@@ -917,6 +918,14 @@ def key_check(fleet, state, now):
                    "Find it on paper or in your password manager and type it in once. That changes nothing.", (("Try…", "recovery-try"),))]
 
 
+def by_accounts(st):
+    """Do the admins of this network log in with accounts? No network password then."""
+    from . import storeopen
+    with contextlib.suppress(KiwiError, OSError, ValueError):       # (closed here, or from before networks had a kind)
+        return storeopen.mode(st) == "accounts"
+    return False
+
+
 def ways_in(fleet, roles, hosts):
     """Every key and password that opens something, what it opens and where it is looked up: [{id, title, line, info}].
     No secret in it, only names and counts (docs/design/ways-in.md)."""
@@ -924,12 +933,13 @@ def ways_in(fleet, roles, hosts):
     st = storemod.Store.for_fleet(fleet.path)
     out = []
     if st.exists():
+        password = any(n == "control" for n, _k in st.ways()) and not by_accounts(st)
         out.append({"id": "recovery", "title": "Recovery key", "line": "The network data and the network backups made with it",
                     "info": "Keep it on paper or in a password manager that does not run on this network. "
-                            + ("Lost: the network password sets a new one." if any(n == "control" for n, _k in st.ways()) else
+                            + ("Lost: the network password sets a new one." if password else
                                "Lost: a controller sets a new one.")})
         names_ = [n for n, _k in st.ways() if n not in storemod.OWN_WAYS]
-        if any(n == "control" for n, _k in st.ways()):
+        if password:
             out.append({"id": "password", "title": "Network password", "line": "The control page and its secret store",
                         "info": "Forgotten: the recovery key sets a new one."})
             if names_:
@@ -1107,11 +1117,12 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
         rebuilt = "data from its backups" if n in left else "starts empty: %s" % ("its backups were on it" if n in backs_up else "no backups")
         if spare is not None:
             page = sparemod.url(fleet, ms)
-            you = ("Open %s on the VPN, enter the network password and press Take over. Kiwi Server has it under Controllers while "
+            way = "recovery key" if by_accounts(storemod.Store.for_fleet(fleet.path)) else "network password"
+            you = ("Open %s on the VPN, enter the %s and press Take over. Kiwi Server has it under Controllers while "
                    "the control node does not answer. Then rebuild %s: it is the spare from then on. If the spare is lost too, "
-                   "restore the network from a network backup." % (page or "its page", n))
+                   "restore the network from a network backup." % (page or "its page", way, n))
             how = [_how("Take over", "kiwi-server control take-over %s" % f, "/controllers", None,
-                        "By %s, the spare, with the network password" % spare.name, "On the VPN: %s. In Kiwi Server: Controllers." % page if page
+                        "By %s, the spare, with the %s" % (spare.name, way), "On the VPN: %s. In Kiwi Server: Controllers." % page if page
                         else "In Kiwi Server: Controllers."),
                    rebuild(control, "Rebuild %s" % n,
                         "Then it is the spare, %s" % rebuilt, "The disk it is installed on is erased."),

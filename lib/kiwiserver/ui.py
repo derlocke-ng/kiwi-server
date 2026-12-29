@@ -5002,9 +5002,9 @@ def add_machine_place(kind="", way=None, alone=False, master="", fields=(), cata
     parts = [group("", [add_rows(f, given.get(f["name"])) for f in own if not f.get("advanced")])]
     if any(f["type"] == "sign-in" for f in fields):         # (a login in the browser, then the server picked: each side's own)
         desc = "Pick it after the login." + (" It is erased." if providers.installs(way["key"]) else "")
-        parts.insert(0, {"kind": "slot", "name": "hoster", "title": "Your server", "desc": desc})
         if way.get("untested"):
-            parts.insert(0, {"kind": "note", "text": "Untested: nobody has tried %s with an account yet." % way["title"]})
+            desc += " Untested: nobody has tried %s with an account yet." % way["title"]
+        parts.insert(0, {"kind": "slot", "name": "hoster", "title": "Your server", "desc": desc})
     if any(f.get("advanced") for f in own):
         parts.append(group("More settings", [add_rows(f, given.get(f["name"])) for f in own if f.get("advanced")]))
     if preset:

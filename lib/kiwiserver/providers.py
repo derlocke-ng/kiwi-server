@@ -539,7 +539,9 @@ def shipped(folder=None):
     """{name: Plugin} of the plug-ins this release carries, in the order of their titles. A folder that is not as kiwi-providers'
     own check wants it is left out: tests/test_provider_plugins.py finds that before a release."""
     import yaml
-    folder = folder or os.path.join(util.home_dir(), "providers")
+    # (beside this package where it is installed: Kiwi Server starts without bin/kiwi-server and its KIWI_SERVER_HOME)
+    beside = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "providers")
+    folder = folder or (beside if os.path.isdir(beside) else os.path.join(util.home_dir(), "providers"))
     out = []
     for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
         try:

@@ -2240,7 +2240,7 @@ HOSTER_JS = """
     var at = box.querySelector(".hoster-keys"); at.textContent = "";
     fields.forEach(function (f) { var l = document.createElement("label"), p = document.createElement("p"), i = document.createElement("input");
       l.textContent = f.title; p.className = "muted"; p.style.margin = "0 0 4px"; p.textContent = f.help; i.dataset.key = f.key;
-      i.type = f.secret ? "password" : "text"; i.autocomplete = "off"; i.setAttribute("aria-label", f.title); at.append(l, p, i); });
+      i.type = f.secret ? "password" : "text"; i.autocomplete = "off"; i.setAttribute("aria-label", f.title); i.style.marginBottom = "10px"; at.append(l, p, i); });
   }
   function hosterTyped(box) { var out = {}; box.querySelectorAll(".hoster-keys input").forEach(function (i) { out[i.dataset.key] = i.value; }); return out; }
   function hosterForget(box) { box.querySelectorAll(".hoster-keys input").forEach(function (i) { i.value = ""; }); }

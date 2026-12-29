@@ -1135,6 +1135,71 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     return got["name"]
 
 
+# ---- a phone or computer joins by logging in (docs/design/controllers.md, "Joining is logging in") ----
+JOIN_PAGE = re.compile(r"/join/([A-Za-z0-9_-]{32,128})")
+JOIN_STATES = ("login", "yes", "closed", "refused", "over")
+
+
+def join_login(api, name, key=None, client="kiwi-server"):
+    """Ask the control node to let this device in by its person's login. `api`: with the network's CA. `key`: the secret half of
+    the key it asks with; without one a new key is made, of the store's kind. Returns {name (a taken one gets a number), id, page:
+    the address its person logs in at, fingerprint, store, key}. Keep `key` only once join_state says "in", and `id` to this
+    device: it answers for this request alone. The same key's next request ends this one."""
+    status, about = api.call("GET", "/api/ca")
+    if status != 200 or not isinstance(about, dict) or not isinstance(about.get("store"), str) or not about["store"]:
+        raise KiwiError("%s is not a control node, or has no CA to show yet" % api.u.netloc)
+    key = key or storemod.keygen(bool(about.get("pq")))[0]
+    public = storemod.public_of(key)
+    status, got = api.call("POST", "/api/join", {"name": name, "key": public, "client": client, "login": True})
+    got = got if isinstance(got, dict) else {}
+    page = JOIN_PAGE.fullmatch(got["login"]) if isinstance(got.get("login"), str) else None
+    if status != 200 or not page or not isinstance(got.get("name"), str) or not got["name"]:
+        said = got.get("error")
+        raise KiwiError(said if isinstance(said, str) and said != "refused" else
+                        "The control node did not take the request. Try again, or join with a controller invite.")
+    if got.get("fingerprint") != storemod.fingerprint(public):
+        raise KiwiError("%s answered for another key. Nothing was joined." % api.u.netloc)
+    return {"name": got["name"], "id": page.group(1), "page": urllib.parse.urlunsplit(api.u[:2] + (api.u.path + page.group(), "", "")),
+            "fingerprint": got["fingerprint"], "store": about["store"], "key": key}
+
+
+def join_state(api, name, ident):
+    """How the request stands, to ask every few seconds: {state, until, by, reason}. `state`: "in" (allowed: Api.login works
+    now), "login" (nobody logged in yet), "yes" (waits for a yes from one of `by`: the person's own devices, "admin", "recovery"),
+    "closed" (the secret store is closed), "refused" (`reason`: no-role, not-allowed or account-blocked, "" when it says none),
+    or "over" (too late, cancelled, or the control node started anew: ask again)."""
+    for wait in (1, 2, 4, 0):
+        status, got = api.call("POST", "/api/controller/hello", {"name": name, "join": ident})
+        if status != 429 or not wait:
+            break
+        time.sleep(wait)
+    out = {"state": "", "until": 0, "by": [], "reason": ""}
+    got = got if isinstance(got, dict) else {}
+    if status == 200 and got.get("challenge"):
+        return dict(out, state="in")
+    if status == 404:
+        return dict(out, state="over")
+    if status != 403:
+        raise util.NamedError("control-node-silent", "The control node at %s did not say how the request stands (%d)." % (api.u.netloc, status))
+    said = got.get("join")
+    if not isinstance(said, dict) or said.get("state") not in JOIN_STATES:       # (not this request's: another one has the name now)
+        return dict(out, state="refused" if got.get("error") == "refused" else "over")
+    return dict(out, state=said["state"], until=said.get("until") or 0, by=[str(n) for n in said.get("by") or []],
+                reason=str(said.get("reason") or ""))
+
+
+def join_recovery(api, ident, recovery):
+    """The recovery key as the yes, typed into this device's own window. True: taken; the request goes on (join_state)."""
+    status, _got = api.call("POST", "/api/join/%s/recovery" % urllib.parse.quote(ident, safe=""), {"recovery": recovery})
+    return status == 200
+
+
+def join_cancel(api, ident):
+    """The request ends now, and no longer counts. True as well when it was over already."""
+    status, _got = api.call("POST", "/api/join/%s/cancel" % urllib.parse.quote(ident, safe=""), {})
+    return status in (200, 404)
+
+
 def remember(fleet_dir, url, key=None):
     """The first computer pushed over SSH: from now on it can sync through the control node's
     page like every other one, as the store's way whose key it holds (its keyring's, or `key`).

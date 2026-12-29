@@ -391,7 +391,12 @@ def job_ended(what, ok, said=""):
             return what + ": " + jobsummary.untold_words(untold)
         kept = next((x[x.index(w):] for x in reversed(lines) for w in JOB_KEPT if w in x), "")
         return what + (": " + kept if kept else ": done")
-    why = jobsummary.reason(lines) or jobsummary.plain(lines[-1] if lines else "")
+    why = jobsummary.reason(lines)
+    if not why:
+        for step in jobsummary.summarize([], lines, "failed", update=True)["steps"]:
+            if step.get("said") == "Update unfinished":
+                return "Update unfinished on %s: %s" % (step["name"], step["error"])
+        why = jobsummary.plain(lines[-1] if lines else "")
     return what + ": failed" + (": " + why if why else "")
 
 
@@ -429,7 +434,8 @@ def bar_job(job):
             else timeline.FAILED.get(action) or "%s failed" % capital(action)
         title = title if len(title) <= TEXT_LIMITS["title"] else title[:TEXT_LIMITS["title"] - 1] + "…"
         count = "waiting" if job.get("state") == "waiting" else ""
-    if job.get("rc") == 75 and job.get("state") == "stopped":
+    if job.get("rc") == 75 and job.get("state") == "stopped" or (not running and not failed_n and any(
+            s.get("said") == "Update unfinished" for s in (job.get("summary") or {}).get("steps") or [])):
         title = "Update unfinished"
     return {"level": "run" if running else "bad", "title": title, "count": count,
             "failed": "%d failed" % failed_n if failed_n else "", "fraction": (done / total) if total and running else None,
@@ -726,6 +732,8 @@ def home(net):
         parts.append(group("", [failed(net["unsaved"]["title"], net["unsaved"]["text"])]))
     if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
+    if net.get("emergency_logins"):
+        parts.append(emergency_part(net["emergency_logins"]))
     # what waits for a person first, then the counts (521 B1: "Only the problems maybe could move up")
     waiting = {m["name"] for m in ms if machtable.state(m) == "unlock"}
     attention = [(name, p) for name, p in n["attention"] if name not in waiting]     # (listed with its Unlock disk)
@@ -865,6 +873,27 @@ def reset_part(r, side="app"):
                                                    and (x, side) != ("finish", "page")])],
                  desc="Replaces the network password and the recovery key", info="Not one of you? Stop it, then remove that controller.",
                  key="reset")
+
+
+def emergency_part(logins):
+    """The emergency logins that nobody confirmed (emergencylogin.py): whose, when, why the network password was taken and from where.
+    `can`: That was me and Not me for the person it names, Dismiss for another admin."""
+    def one(r):
+        denied, at = r["state"] == "not-me", ":" + r["id"]
+        buttons = {"mine": button("That was me", "emergency-mine" + at, "suggested"),
+                   "not-mine": button("Not me", "emergency-not-mine" + at, "destructive", ["Was it not you?", "The other admins are told.", "Not me"]),
+                   "dismiss": button("Dismiss", "emergency-dismiss" + at)}
+        name = r["name"] or "No name"
+        return row(name if r["known"] or not r["name"] else "%s · unknown name" % name,
+                   " · ".join(x for x in ("Not %s" % name if denied else "", util.at(r["at"], "%d %b %H:%M"), r["text"], r.get("controller") or "", r.get("address") or "") if x),
+                   dot="bad" if denied else "warn", lines=2, buttons=[buttons[x] for x in ("mine", "not-mine", "dismiss") if x in r["can"]])
+    # The reader's own answers first, then dismissals. Fill up to five without hiding an answer.
+    ordered = sorted(logins, key=lambda r: (not r["can"], "dismiss" in r["can"]))
+    rows = [one(r) for i, r in enumerate(ordered) if i < 5 or r["can"]]
+    if len(logins) > len(rows):
+        rows.append(row("%d more" % (len(logins) - len(rows))))
+    return group("Emergency login", rows, desc="With the network password, not confirmed yet",
+                 info="The name is what somebody typed. That person confirms it with their own account.", key="emergency-logins")
 
 
 def incident_row(e):
@@ -1408,7 +1437,7 @@ def silenced_row(s):
 
 
 ADOPTED_WORDS = ("It is adopted and not set up yet.", "Set up installs its apps. Its system and its data stay.")
-NOT_ADOPTED_WORDS = ("It runs Debian already and is not adopted yet.", "Adopt it with the password of its login. It keeps its system and its data.")
+NOT_ADOPTED_WORDS = ("It runs Debian already and is not adopted yet.", "Adopt it with an SSH key or password. It keeps its system and its data.")
 
 
 def first_step(m, first=""):
@@ -1663,6 +1692,23 @@ def disk_fill(drive, filesystems):
     return (1024 * sum(u for u, _s in seen), 1024 * sum(s for _u, s in seen)) if seen else None      # (reported in KiB)
 
 
+def disk_health(h):
+    if not h:
+        return ""
+    words = ["Health OK" if h["state"] == "OK" else h["state"], h["reason"]]
+    worn = h.get("worn")
+    if worn is not None:
+        if h.get("emmc"):
+            words.append("Over 100 % worn" if worn == 100 else "%d–%d %% worn" % (worn, worn + 10))
+        else:
+            words.append("%d %% worn" % worn)
+    if h.get("reallocated"):
+        words.append(util.count(h["reallocated"], "reallocated sector"))
+    if h.get("temperature") is not None:
+        words.append("%d °C" % h["temperature"])
+    return " · ".join(x for x in words if x)
+
+
 def disks_group(drives, host="", filesystems=()):
     """A machine's Disks: each whole disk it reported by what it is for (System disk, Data disk NAME, not used), how full it is
     (`filesystems`: facts' disks), with its model, size and connection, and whether it is encrypted. USB sticks are not listed:
@@ -1680,7 +1726,7 @@ def disks_group(drives, host="", filesystems=()):
         locked = any(x.get("fstype") == "crypto_LUKS" for x in d.get("holds") or [])
         said = [d.get("model") or d.get("name") or "", size_word(d.get("size")) if d.get("size") else "",
                 TRAN.get(d.get("tran") or "", (d.get("tran") or "").upper()) if d.get("tran") not in (None, "", "usb") else "",
-                "encrypted" if locked else ""]
+                "encrypted" if locked else "", disk_health(d.get("health"))]
         rows.append(row(title, ("%s of %s used\n" % (size_word(fill[0]), size_word(fill[1])) if fill else "") + " · ".join(x for x in said if x),
             pills=[] if kind in ("system", "data") else [DISK_IS.get(kind) or (kind or "?", "dim")], lines=0,
             # (a data disk's mount is changed at Disks…: the setting Data disks' own button opens the same; 514 step 2)
@@ -1689,7 +1735,7 @@ def disks_group(drives, host="", filesystems=()):
             buttons=[button("Use for data…", "disks:" + host)] if host and kind in ("empty", "has-data") else
             [button("Disks…", "disks:" + host, "flat")] if host and kind == "data" else []))
     return group("Disks", rows or [row("No disk reported yet")],
-                 info="From the last status report. A data disk separates app data from the system.")
+                 info="From the last status report. A data disk separates app data from the system. Disk health needs smartmontools or nvme-cli (NVMe).")
 
 
 # a machine's Disks place (/hosts/NAME/disks) and its Use for data… (/hosts/NAME/disks/use), as data for a controller: the
@@ -2827,7 +2873,7 @@ def server_place(name, server, shown=None):
                   buttons=[button("Leave" if on else "Start…", "vps-rescue:%s:%s" % ("off" if on else "on", name))])]
     parts.append(group("Rescue system", rescue))
     if on:      # (a group of its own: a group with a secret gives Kiwi only that address)
-        parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0) if shown else
+        parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0, password=True) if shown else
                                              row("Show", "Each time in the audit log", buttons=[button("Show", "rescue:%s" % name)])],
                            secret="/api/hosts/%s/rescue-password" % name))
     return {"key": "server", "title": "Server snapshots", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
@@ -3984,7 +4030,7 @@ def desktop_overview(v, said, now):
         # (secret: a controller gets it only on asking, shown once, never in a place it keeps)
         # (True: kept, and not asked for yet; each time it is shown is in the audit log)
         shown = row("Show", go="/desktops/%s?show=luks" % name, mark=("luks", name)) if v["luks"] is True \
-            else row(v["luks"], copy=True, lines=0, mark=("luks", name))
+            else row(v["luks"], copy=True, lines=0, password=True, mark=("luks", name))
         parts.append(group("LUKS password", [shown],
                            desc=enrol[2] if enrol else DESK_LUKS_WAITS if v.get("luks_waits") else "",
                            info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
@@ -5484,7 +5530,8 @@ def controllers(net):
     if side_page:
         me = net.get("viewer")          # (a controller that shows this place itself, Kiwi: no login of the page to end)
         parts.append(group("This controller", [row(me, "logged in with its controller key") if me else
-                                                row("This page", ("Logged in as %s" % net["session"][8:]) if str(net.get("session") or "").startswith("account:")
+                                                row("This page", ("Logged in as %s" % net["session"].partition(":")[2]) if str(net.get("session") or "").startswith("account:")
+                                                    else "Logged in: %s" % net["session"] if str(net.get("session") or "").startswith("emergency (")
                                                     else "Network password", buttons=[button("Log out", "logout")]),
                                                 # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
                                                 go_row("Recovery key", "Opens the store if all controllers are lost",
@@ -5691,7 +5738,9 @@ def rotate_keys(net, rot):
     if ca:
         kinds = dict((k, n) for k, n, _l in CA_KINDS)
         kind = kinds.get(ca.get("kind") or "", ca.get("kind") or "")
-        if ca.get("under_way"):
+        if ca.get("finishing"):
+            rows = [row("CA certificate", "Finish was interrupted", buttons=[button("Finish now", "rotate:ca:finish", "suggested")])]
+        elif ca.get("under_way"):
             rows = [row("CA certificate", "Under way since %s: old and new CA trusted" % _day(ca.get("begun")),
                         info=info_of("Finish waits for %s" % _who_why(ca["waits"])) if ca.get("waits") else "",
                         menu=[{"label": "Undo…", "line": "The old CA signs again", "do": "rotate:ca:undo",
@@ -5809,7 +5858,7 @@ def main_menu(side):
     for x in (
         ("Open fleet file…", "open", app), ("Start a new network…", "new", app), ("Join as controller…", "join", app),
         ("Restore network…", "restore", app), None, ("Sync now", "sync", app), None,
-        ("Status page", "/status", not app), ("Log out", "logout", not app), None,
+        ("Status page", "/status", not app), ("Lock now", "lock-page", not app), ("Log out", "logout", not app), None,
         ("Preferences", "preferences", True), ("Help", "/help", True), ("About Kiwi Server" if app else "About", "about", True)):
         if x is None:
             if out and out[-1] is not None:     # (a line between two groups, never two in a row or at the top)

@@ -189,6 +189,12 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(sys.stdin, "isatty", lambda: False), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.raised(cli.offsite_host_key, "sftp://sftp.example.org:23/kiwi", None, Sftp({})), "offsite-host-key")
 
+    def test_person_missing(self):
+        """The name of an emergency login that a controller without a person made (Kiwi asks for it): an empty one."""
+        from kiwiserver import emergencylogin
+        c = mock.Mock(dir=self.tmp)
+        self.assertEqual(self.raised(emergencylogin.EmergencyLogins(c).give_name, "x", " ", "pixel"), "person-missing")
+
     def test_code(self):
         """The setup code is asked for again when the restore begins: the fifth wrong try can have come meanwhile."""
         from kiwiserver import control
@@ -440,6 +446,11 @@ class TestNames(unittest.TestCase):
         self.assertEqual(self.run_cli("client", "invite", self.path, "desk", "--code")[2].names, ("not-joined",))
         rc, out, err = self.run_cli("control", "order", self.path, "desk", "update")
         self.assertEqual((rc, err.names), (1, ("not-joined",)), err)
+
+    def test_age_failed(self):
+        """age itself did not run: the login page says so, and it is no wrong password."""
+        broken = types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"age: error: failed to open input file: permission denied\n")
+        self.assertEqual(self.raised(store._decrypted, broken, "this secret store"), "age-failed")
 
     def test_store_in_use(self):
         st = store.Store(self.tmp, ram=self.tmp)

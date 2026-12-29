@@ -1119,7 +1119,7 @@ class TestRemoveAndErase(Base):
         self.assertEqual([wipe.luks_stays([x]) for x in wipe.remains(None, rented=True, had=[gone])], [True])      # (its provider erased it, and it did not answer)
 
     def test_midnight_between_the_cut_and_the_next_try_keeps_one_password(self):
-        """The day names the folder it is set aside in: the first try's day has none of it, the next try's has it once."""
+        """Even across midnight the password ends up once in the machine's folder."""
         real, day = time.strftime, [""]
         with mock.patch.object(time, "strftime", lambda fmt, *a: day[0] if (fmt, a) == ("%Y-%m-%d", ()) else real(fmt, *a)):
             for first, then in (("2026-12-26", "2026-12-26"), ("2026-12-27", "2026-12-28")):
@@ -1132,7 +1132,7 @@ class TestRemoveAndErase(Base):
                     rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
                     self.assertEqual(rc, 0, said)
                     self.assertEqual(self.passwords(f), {"aside": ["its-password"]}, said)
-                    self.assertEqual(os.listdir(f.resolve_path("secrets/luks/removed")), [then])
+                    self.assertEqual(os.listdir(f.resolve_path("secrets/luks/removed")), ["quince"])
 
     def test_every_word_for_a_luks_disk_that_stays_is_known(self):
         found = {"missing": ["/mnt/a"], "twice": ["/mnt/b"], "other": [{"dev": "/dev/sdc1", "at": ""}, {"dev": "/dev/sdd1", "at": "/srv"}],

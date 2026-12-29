@@ -2,8 +2,8 @@
 system, then what it does (its parts) and its name. Every way is a form the control node does itself,
 never a command to type (2 Dec 2026: the page had three loose forms that wrote a line into the file
 and stopped, then ways that ended in kiwi-server commands): `stick` (the starter stick's take-in),
-`media` (added; its page's next steps make its install media), `debian` (taken over as it runs, its
-login's password given once), `bare`, `master` (at netcup or elsewhere), `standby` (a second rented
+`media` (added; its page's next steps make its install media), `debian` (taken over as it runs, with
+a key or a password given once), `bare`, `master` (at netcup or elsewhere), `standby` (a second rented
 server), `board` (an Armbian image made for it), `router` (its script run on it, its password given
 once), `desktop` (a person's computer)."""
 
@@ -239,8 +239,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
     if form == "debian":
         return [_f("address", "IP address", required=True, placeholder="192.168.1.40", help="It keeps it as its static IP address."),
                 _f("login", "User name", required=True, default="root"),
-                _f("password", "Password", "password", "Used once to put the network's SSH key on it, and for sudo. Kept nowhere.",
-                   required=True)] + picker() + [name,
+                _f("password", "Password", "password", "Leave blank with an SSH key and passwordless sudo. Used once and never kept.")] + picker() + [name,
                 _f("gateway", "Default gateway", default=router if router and router != "?" else "", placeholder="192.168.1.1",
                    help="The router of the LAN it is in now, filled in with your network's."),
                 _f("plain", "Accept unencrypted disk", "check", default=False, info=PLAIN_DISK), at_boot_field()]

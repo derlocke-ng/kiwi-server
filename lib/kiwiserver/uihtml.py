@@ -265,9 +265,9 @@ def row(r, ctx):
         attrs += ' id="%s"' % esc(r["anchor"])
     if r.get("copy") and r.get("value") is None:
         sub = '<span class="sel">%s</span>' % sub
-    return ('<div class="adw-row%s%s%s"%s>%s%s<span class="adw-rt"><span class="title">%s</span>%s</span>%s</div>' % (
+    return ('<div class="adw-row%s%s%s"%s>%s%s<span class="adw-rt"><span class="title"%s>%s</span>%s</span>%s</div>' % (
         " activatable" if go is not None or r.get("arrow") else "", " even" if r.get("gap") or r.get("menu") else "",
-        " property" if r.get("property") else "", attrs, dot(r["dot"]) if r.get("dot") else "", pic, esc(r["title"]),
+        " property" if r.get("property") else "", attrs, dot(r["dot"]) if r.get("dot") else "", pic, " data-password" if r.get("password") else "", esc(r["title"]),
         ('<span class="subtitle">%s</span>' % sub) if sub else "", ('<span class="adw-rs">%s</span>' % tail) if tail else ""))
 
 
@@ -1166,7 +1166,7 @@ text-decoration:none;font-weight:700}.adw-vs a:hover{background:color-mix(in srg
 /* the "?" of a group, and a row's ⋮: popovers */
 details.adw-help,details.adw-menu{position:relative;display:inline-flex;margin:0}
 details.adw-help>summary,details.adw-menu>summary{list-style:none;width:34px;height:34px;min-height:34px}
-details.adw-help>summary{width:22px;height:22px;min-height:22px;min-width:22px;font-weight:700}
+details.adw-help>summary,details.adw-help>summary.adw-btn{width:22px;height:22px;min-height:22px;min-width:22px;font-weight:700}
 details.adw-help>summary::-webkit-details-marker,details.adw-menu>summary::-webkit-details-marker{display:none}
 .adw-pop{width:min(420px,80vw);padding:10px 12px}.adw-pop p{margin:0 0 8px}
 /* the frame: Kiwi Server's sidebar (its own header bar, Find under it, the areas, the machines by state, the store) */

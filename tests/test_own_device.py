@@ -161,7 +161,8 @@ class OwnDeviceTest(WebBase):
 
     def test_a_phone_whose_person_is_not_set(self):
         name = self.join(person="")
-        self.assertEqual(self.call("GET", "/api/me", name), (200, {"role": None, "may": [], "name": name, "person": ""}))
+        status, got = self.call("GET", "/api/me", name)
+        self.assertEqual((status, got["role"], got["may"], got["name"], got["person"]), (200, None, [], name, ""))
         self.assertEqual(self.call("POST", "/api/watch", name, {})[0], 403)                     # (no place of its own yet)
         self.assertEqual(self.make(name)[0], 200)
         status, got = self.call("POST", "/api/watch", name, {})

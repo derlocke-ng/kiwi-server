@@ -45,8 +45,13 @@ After a power cut at a site all its machines are off at once. The page says whic
 
 Each admin logs in to the control page with their own account (the accounts' group `admins`, with its second factor); the
 audit log names them. Controllers lists them with their last login; **Add admin…** makes one. The network password
-stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed
-or the accounts are down, and each use is in the audit log.
+stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed,
+the accounts are down or no admin has logged in with an account yet.
+
+An emergency login belongs to a person, too. After the password the page asks **Who are you?**, and everything done in that
+login stands in the audit log as *emergency (mira)*. Any name is taken, so nobody is locked out; one that is no known admin is marked *unknown
+name*. The other admins are told at once. The Overview shows the login until mira, logged in with her own account, says **That was me** or
+**Not me**: until then the name is only what somebody typed.
 
 The audit log also has who logged in to a machine by SSH, and which programs they ran there with `sudo`. It names the
 controller and its person. The [security reference](security-reference.md#ssh-logins-in-the-audit-log) says
@@ -84,6 +89,11 @@ What a role does not do:
   days. After that, log in with the network password or the recovery key.
 - **A log can hold a secret.** An app that writes a password into its log shows it to operators too.
 - **A shared computer** counts as an operator's at most, unless an admin turns on **Admin here** for it.
+
+## The control page locks
+
+After 5 minutes without a click or a key the control page locks ([how](control-reference.md)). It does not replace the screen lock of your
+computer: lock that too when you leave it.
 
 ## Keys that may be known
 

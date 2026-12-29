@@ -171,6 +171,10 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
         if not by_service or hand:
             out["name_setting"] = nb["setting"]
             out["name_value"] = str(hand) if hand else (("https://" + name) if nb["url"] else name)
+    elif part == "accounts":            # named after its machine unless a person named it, and people's passkeys belong to the name
+        hand = ((src.role_settings_raw or {}).get(part) or {}).get("accounts_hostname")
+        out["name"] = str(hand or "id." + src.hostname)
+        out["name_setting"], out["name_value"] = "accounts_hostname", out["name"]
     out["pins"] = [s.key for s in m.settings if getattr(s, "generate", False)]
     out["kept"] = kept_of(fleet, part, src, m)
     # a public name answers only where the proxy is open to the Internet (20 Nov 2026: the pastebin

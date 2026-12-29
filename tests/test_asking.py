@@ -22,12 +22,15 @@ var META = true, up = true, streams = [], timers = {}, count = 0, loads = 0, bod
 function el() { return {children: [], textContent: "", setAttribute: function () {}, contains: function () { return true; },
   remove: function () { body = body.filter((x) => x !== this); }, append: function () { this.children.push(...arguments); },
   replaceChildren: function () { this.children = [...arguments]; }}; }
-var main = el(), location = {href: "http://127.0.0.1/", reload: function () { loads++; }}, localStorage = {getItem: () => null, setItem: () => null};
+var main = el(), location = {href: "http://127.0.0.1/", replace: function () { loads++; }}, localStorage = {getItem: () => null, setItem: () => null};
 var document = {hidden: false, body: {appendChild: (x) => body.push(x)}, createElement: el, getElementById: (id) => body.find((x) => x.id === id) || null,
   querySelector: (s) => s === "main" ? main : META ? {content: "m"} : null, addEventListener: (t, f) => (listeners[t] = listeners[t] || []).push(f)};
 function EventSource() { this.on = {}; this.readyState = 1; streams.push(this); }
 EventSource.prototype = {addEventListener: function (t, f) { this.on[t] = f; }, close: function () { this.readyState = 2; }};
-var window = {EventSource: EventSource, fetch: 1, DOMParser: function () {}};
+var window = {EventSource: EventSource, fetch: 1, DOMParser: function () {}}, events = {};
+function addEventListener(t, f) { (events[t] = events[t] || []).push(f); }
+window.addEventListener = addEventListener;
+function dispatchEvent(e) { (events[e.type] || []).forEach((f) => f(e)); }
 function fetch() { return up ? Promise.resolve({ok: true, status: 200}) : Promise.reject(new Error("refused")); }
 function setInterval(f) { timers[++count] = f; return count; }
 function clearInterval(n) { delete timers[n]; }
@@ -114,6 +117,7 @@ class AskingTest(WebBase):
     def test_one_that_stays_silent_is_said_as_it_is_after_a_few_minutes(self):
         for x in self.names[1:]:
             self.report(x)
+        self.c.lock_after = lambda: 0           # (the page does not lock meanwhile: test_page_lock)
         self.now[0] += self.c.ASKING + 1
         self.assertEqual(self.c.asking(), [])
         self.assertIn(self.n, json.loads(self.ask("/api/machines")[1])["waiting"]["changed"])
@@ -184,6 +188,12 @@ class DownOnThePageTest(WebBase):
                 got = ""
                 while "event: down" not in got or not got.endswith("\n\n"):
                     got += r.readline().decode()
+                # End the stream before stopping the test server. The locked page gets no second down event.
+                self.assertTrue(self.c.lock_page(cookie.partition("=")[2]))
+                self.c._came_up(n, "b2")
+                rest = r.read()
+                self.assertIn(b"event: gone", rest)
+                self.assertNotIn(b"event: down", rest)
         said = json.loads(re.search(r"event: down\ndata: (.*)\n", got).group(1))
         self.assertEqual([x["name"] for x in said["down"]], [n])
         self.assertEqual(said["say"]["title"], "%s restarts" % n)
@@ -194,13 +204,19 @@ class OpenPageTest(unittest.TestCase):
     def test_what_an_open_page_shows_from_the_word_to_the_way_back(self):
         """The page's script with a made-up browser: `ev` sends an event of the stream, `tick` lets the next question go out."""
         web = web_module()
+        # the page's own function, from its head (a stand-in under the name of before would never have been called)
+        reload = re.search(r"<script>(function kiwiReload\(\)\{.*\}\n)", web.BASE).group(1)
 
         def shown(*steps, typed=False, mark=True, first=""):
-            js = (DOM if mark else DOM.replace("META = true", "META = false")) + web.LIVE.removeprefix("<script>").removesuffix("</script>") + "\n(async function () {" + "".join(
+            js = (DOM if mark else DOM.replace("META = true", "META = false")) + reload + web.LIVE.removeprefix("<script>").removesuffix("</script>") + "\n(async function () {" + "".join(
                 "%s; await settle();" % x for x in (["type()"] if typed else []) + ([first] if first else []) + list(steps)) + "console.log(JSON.stringify(state()))})();"
             r = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
             return json.loads(r.stdout)
+        shown("dispatchEvent({type:'kiwi-locked'})",
+              "if (streams.length !== 1 || streams[0].readyState !== 2) throw Error('stream still open')",
+              "dispatchEvent({type:'kiwi-unlocked'})", "dispatchEvent({type:'kiwi-unlocked'})",
+              "if (streams.length !== 2 || streams[1].readyState !== 1) throw Error('expected one new stream')")
         say = json.dumps({"down": [1], "say": {"title": "papaya restarts", "line": "Planned by anna, since 15:02."}})
         told, none, cut = "ev('down', %s)" % say, "ev('down', {down: [], say: null})", "broken()"
         self.assertEqual(shown(told), {"text": "papaya restarts|Planned by anna, since 15:02.", "loads": 0, "asks": True})

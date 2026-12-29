@@ -56,7 +56,7 @@ def disk(host):
     ring opens it (a power cut with the rings away, or a machine alone with none). Without it
     written down somewhere, a lone machine is lost after a power cut."""
     try:
-        key = luks.shown_key(host) if host.target == "armbian" else luks.current_key(host)
+        key = luks.shown_key(host)
     except (OSError, KiwiError, KeyError, TypeError, AttributeError):
         key = ""
     if not key:

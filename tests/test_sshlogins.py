@@ -208,6 +208,8 @@ class FoldTest(unittest.TestCase):
 def entry(n, comm, message, at=1797950000, uid=0, **more):
     """One line of `journalctl -o json`. `uid`: whose process wrote it, as journald itself says (_UID): sshd's monitor
     and logind are root's, sudo writes with the user id of who called it."""
+    if comm == "sudo":
+        more.setdefault("_EXE", "/usr/bin/sudo")
     return json.dumps(dict({"__CURSOR": "s=1;i=%d" % n, "__REALTIME_TIMESTAMP": "%d123456" % at, "MESSAGE": message,
                             "_PID": str(more.pop("pid", 100 + n)), "_COMM": comm, "_UID": str(uid)}, **more),
                       separators=(",", ":") if n % 2 else (", ", " : "))      # (as journalctl writes it, now and before)
@@ -344,6 +346,14 @@ class AgentTest(AgentBase):
         who = "core 10.8.0.5 publickey SHA256:%s kiwi:carlas-pc/carla" % ("a" * 43)
         self.assertEqual(self.run_(), ["kiwi-login in 1797950000 " + who, "kiwi-login sudo 1797950000 bash " + who,
                                        "kiwi-login in 1797950000 " + who.replace("10.8.0.5", "10.8.0.6")])
+
+    def test_sudo_in_a_real_session(self):
+        self.journal(JOURNAL[:3] + [
+            entry(4, "sudo", sudo("/bin/other"), uid=1000, _SYSTEMD_SESSION="7", _EXE="/home/core/sudo"),
+            entry(5, "sudo", sudo("/bin/root"), _SYSTEMD_SESSION="7", _EXE=""),
+            entry(6, "sudo", sudo("/bin/short"), uid=1000, _SYSTEMD_SESSION="7", _EXE="")])
+        self.assertEqual([x.split()[3] for x in self.run_() if x.startswith("kiwi-login sudo ")], ["systemctl", "root", "short"])
+        self.assertIn("_EXE", self.asked()[0])
 
     def test_a_text_is_no_record_of_its_own(self):
         """Any user writes journal entries, with any text. One with blank lines and fields in it made up a login that

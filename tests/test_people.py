@@ -774,9 +774,10 @@ class TestPeople(unittest.TestCase):
         """`accounts disable` on a computer or in a terminal here writes the state file: the next request sees it."""
         from kiwiserver import control as controlmod, fleetstate
         c = controlmod.Control.__new__(controlmod.Control)
+        c._last_unlock = {}
         now = int(time.time())
         c.fleet_dir, c._ended, c._people_kept, c.clock = self.net.tmp, {}, (None, {}), lambda: now
-        c._session_key, c._logged_out, c._logout_lock = b"k", set(), threading.Lock()
+        c._session_key, c._logged_out, c._logout_lock, c._logins, c._page_locked = b"k", set(), threading.Lock(), {}, set()
         def signed_in(user):
             return c._parts(c._token(user, now))
         login = signed_in("account:anna")

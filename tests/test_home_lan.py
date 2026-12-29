@@ -137,6 +137,16 @@ class TestNamed(AtHome):
         self.run_agent()
         self.assertFalse(self.there("state/near"))
 
+    def test_the_nodes_have_to_match_the_sum_in_the_answer(self):
+        self.name(GATEWAY)
+        self.w("answer", "near %s\n" % ("0" * 64))
+        self.run_agent()
+        self.assertEqual(self.read("state/near"), GATEWAY + ELSEWHERE)
+        self.w("replay.near", "")
+        self.name(GATEWAY)
+        self.run_agent()
+        self.assertEqual(self.read("state/near"), GATEWAY + ELSEWHERE)
+
     def test_its_tickets_come_with_the_answer_and_lie_in_ram(self):
         line = "home 10.10.0.1 10.10.0.40 1766620800 %s %s" % (G, "cd" * 32)
         self.w("answer", "profile %s\n%s\nhome not a ticket; rm -rf\nhome 10.11.0.2 x\n" % (hashlib.sha256(self.body).hexdigest(), line))

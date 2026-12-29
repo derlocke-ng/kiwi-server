@@ -67,7 +67,9 @@ LIMIT = 64 * 1024
 # address shut for ten minutes, and a key that wg_next turned stays turned there too
 # 61: the keys' HMACs by kiwi_hmac (unitsh.HMAC), never on a command line (hardening)
 # 62: the watch stays awake when the bus goes just as a round ends
-VERSION = 63        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 64: each answer signed for its request, and the result of an update once it ends
+# 65: read the answer's headers in any case and keep whole letters in the result of an update
+VERSION = 66        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -422,7 +424,16 @@ asks() {        # WHAT [SUM OF THE BODY]: a request's headers (hdr), signed with
     # checks the answer with
     local when sig; when=$(date +%%s)
     sig=$(printf 'client-%%s\n%%s\n%%s\n%%s\n%%s' "$1" "$NAME" "$when" "$hs" "${2:--}" | openssl dgst -sha256 -sign "$d/sign.pem" 2>/dev/null | base64 | tr -d '\n')
+    nonce=$sig          # openssl makes a fresh signature even for two questions in the same second
     hdr=(-H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Time: $when" -H "X-Kiwi-Answers: $hs" -H "X-Kiwi-Sign: $sig"); [ -n "$sig" ]
+}
+answered() {    # WHAT HEADERS SUM: the answer to this request, including every line that came with a report
+    local got
+    got=$(kiwi_header reply "$2")
+    [ -n "$nonce" ] && [ -n "$got" ] && printf 'client-%%s-is\n%%s\n%%s\n%%s' "$1" "$NAME" "$nonce" "$3" | by_control "$got" || return 1
+    [ "$1" != report ] || return 0
+    got=$(kiwi_header sign "$2")
+    printf 'client-%%s-is\n%%s\n%%s' "$1" "$NAME" "$3" | by_control "$got"
 }
 say() { logger -t kiwi-client-agent "$*"; }
 # NAME FILE: its VPN connection anew from FILE, beside the one it has, which carries the computer until the new one is in;
@@ -2305,14 +2316,15 @@ every_way() {   # FILE: a master's config: its ranges and the Internet (never-de
     grep -qi '^[[:space:]]*PersistentKeepalive' "$1" || sed -i 's|^[[:space:]]*AllowedIPs[[:space:]]*=.*$|&\nPersistentKeepalive = 25|' "$1"
 }
 renew() {       # VERSION: a newer agent from the control node, signed for this computer, installs itself
-    local p h code got sum hdr
+    local p h code sum hdr version
     p=$(mktemp); h=$(mktemp); asks agent
     code=$(curl -sS "${lan_opt[@]}" --max-time 30 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' "${hdr[@]}" "$URL/api/client/agent" 2>/dev/null)
-    got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); sum=$(sha256sum < "$p" | cut -d' ' -f1)
+    sum=$(sha256sum < "$p" | cut -d' ' -f1)
     if [ "$code" != 200 ]; then say "its new agent ($1): $code"
-    elif ! printf 'client-agent-is\n%%s\n%%s' "$NAME" "$sum" | by_control "$got"; then say "its new agent is not signed by the control node: left"
+    elif ! answered agent "$h" "$sum"; then say "its new agent is not signed by the control node: left"
+    elif ! version=$(sed -n 's/^VERSION=\([0-9][0-9]*\)$/\1/p' "$p") || ! [ "$version" -ge "$1" ] 2>/dev/null; then say "its new agent needs to be version $1 or later"
     elif sh "$p" < /dev/null > "$err" 2>&1; then           # (it keeps the keys it has)
-        say "its agent is version $1 now (it was $VERSION)"
+        say "its agent is version $version now (it was $VERSION)"
         rm -f "$st/profile.sum"     # the new agent applies the profile once more: what it does better counts at once
     else say "its new agent did not install: $(tail -n 2 "$err" | tr '\n' ' ' | cut -c1-160)"; fi
     rm -f "$p" "$h"
@@ -2359,25 +2371,32 @@ report() {      # its report, into $out. The control page has another address (i
 }
 page_ca() { curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' "$URL/api/client/ca" 2>"$err"; }
 profile() {     # the profile from the control node, signed for this computer; applied when it is new
-    local p h code got sum hdr ak
+    local p h code sum hdr ak av DISK_WAITS= rc=1
+    PROFILE_WHY=
     p=$(mktemp); h=$(mktemp); asks profile
     code=$(curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' "${hdr[@]}" "$URL/api/client/profile" 2>/dev/null)
-    got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); sum=$(sha256sum < "$p" | cut -d' ' -f1)
-    if [ "$code" != 200 ]; then say "its profile: $code"
-    elif ! printf 'client-profile-is\n%%s\n%%s' "$NAME" "$sum" | by_control "$got"; then say "its profile is not signed by the control node: left"
+    sum=$(sha256sum < "$p" | cut -d' ' -f1)
+    if [ "$code" != 200 ]; then PROFILE_WHY="its profile: $code"
+    elif ! answered profile "$h" "$sum"; then PROFILE_WHY="its profile is not signed by the control node: left"
+    elif [ -n "${1:-}" ] && [ "$sum" != "$1" ]; then PROFILE_WHY="the profile changed before it arrived"
     else
         # the service secrets were rotated: another key for the control node's answers, from the next run on, and that at once
         ak=$(sed -n 's/^answers_key //p' "$p" | head -n 1 | tr -cd 'A-Za-z0-9+/=')
         if [ -n "$ak" ] && [ "$ak" != "$held" ]; then (umask 077; printf '%%s' "$ak" > "$d/answers.pub.new") && put "$d/answers.pub" && AGAIN=1; fi
         page_said "$p"
         NETWORK=$(sed -n 's/^network //p' "$p" | tr -cd 'a-z0-9-'); NETWORK=${NETWORK:-kiwi}
-        if apply "$p" && [ -z "${DISK_WAITS:-}" ]; then echo "$sum" > "$st/profile.sum"; say "its profile is applied (${sum:0:12})"; fi
+        if ! apply "$p"; then PROFILE_WHY="the profile could not be applied"
+        elif [ -n "$DISK_WAITS" ]; then PROFILE_WHY="the disk still needs its new LUKS password"
+        elif echo "$sum" > "$st/profile.sum"; then rc=0; say "its profile is applied (${sum:0:12})"
+        else PROFILE_WHY="the profile was applied but its checksum could not be saved"; fi
         av=$(sed -n 's/^agent_version //p' "$p" | tr -cd '0-9')
         # the newer agent its profile names: asked for now, and with every report until it runs (a fetch that
         # failed once, the control node restarting, was not asked again while the profile stayed the same)
         if [ -n "$av" ] && [ "$av" -gt "$VERSION" ]; then echo "$av" > "$st/agent.want"; renew "$av"; else rm -f "$st/agent.want"; fi
     fi
+    [ -z "$PROFILE_WHY" ] || say "$PROFILE_WHY"
     rm -f "$p" "$h"
+    return "$rc"
 }
 people() {      # who is logged in at its screen (the login screen itself is none)
     loginctl list-sessions --no-legend 2>/dev/null | while read -r s _uid who _rest; do
@@ -2396,7 +2415,7 @@ notice() {      # a notification on each of their desktops
 }
 near_take() {   # the nodes at its site, named by the control node's answer ("near SUM", "-" for none): fetched, signed for this computer,
     # kept for the watch (near_turn). Root's alone: each line holds a pre-shared key
-    local want p h code got sum
+    local want p h code sum hdr
     want=$(sed -n 's/^near //p' "$1" | head -n 1)
     case $want in
         "") return 0 ;;
@@ -2406,10 +2425,11 @@ near_take() {   # the nodes at its site, named by the control node's answer ("ne
     [ -s "$st/near" ] && [ "$(sha256sum < "$st/near" | cut -d' ' -f1)" = "$want" ] && return 0
     p=$st/near.new; h=$(mktemp); asks near; rm -f "$p"
     code=$(umask 077; curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' "${hdr[@]}" "$URL/api/client/near" 2>/dev/null)
-    got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); rm -f "$h"
-    if [ "$code" = 200 ] && sum=$(sha256sum < "$p" | cut -d' ' -f1) && printf 'client-near-is\n%%s\n%%s' "$NAME" "$sum" | by_control "$got"; then
-        chmod 0600 "$p"; mv -f "$p" "$st/near"
+    if [ "$code" = 200 ] && sum=$(sha256sum < "$p" | cut -d' ' -f1) && answered near "$h" "$sum"; then
+        if [ "$sum" = "$want" ]; then chmod 0600 "$p" && put "$st/near"
+        else rm -f "$p"; say "the nodes at its site changed before the answer arrived"; fi
     else rm -f "$p"; [ "$code" != 200 ] || say "the nodes at its site are not signed by the control node: left"; fi
+    rm -f "$h"
 }
 orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE"
     local kind id what target at sign said rc now mode
@@ -2426,15 +2446,26 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
         if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then echo "kiwi-done $id 2 too old" >> "$st/told"; continue; fi
         case $what in
             update)
-                if command -v rpm-ostree >/dev/null 2>&1; then
-                    said=$(systemd-run --quiet --collect --unit="kiwi-order-$id" rpm-ostree upgrade 2>&1); rc=$?
-                elif command -v apt-get >/dev/null 2>&1; then
-                    said=$(systemd-run --quiet --collect --unit="kiwi-order-$id" --setenv=DEBIAN_FRONTEND=noninteractive \
-                        sh -c 'apt-get update -q && apt-get upgrade -y -q' 2>&1); rc=$?
+                local upgrade=()
+                if command -v rpm-ostree >/dev/null 2>&1; then upgrade=(rpm-ostree upgrade)
+                elif command -v apt-get >/dev/null 2>&1; then upgrade=(sh -c 'apt-get update -q && apt-get upgrade -y -q')
                 else said="no rpm-ostree, no apt-get here"; rc=2; fi
-                [ $rc = 0 ] && said="started (journalctl -u kiwi-order-$id); a new system image counts from the next start" ;;
+                if [ "${#upgrade[@]}" != 0 ]; then
+                    # Only the unit knows how the update ended. systemd turns $$ into $.
+                    said=$(systemd-run --quiet --collect --unit="kiwi-order-$id" --setenv=DEBIAN_FRONTEND=noninteractive bash -c '
+                        f=$$1/update-$$2; id=$$2; shift 2
+                        "$$@" 2>&1 | tee "$$f.log"
+                        rc=$${PIPESTATUS[0]}
+                        LC_ALL=C.UTF-8          # cut can split a letter in two
+                        last=$$(tail -n 1 "$$f.log")
+                        echo "kiwi-done $$id $$rc $${last:0:90} (journalctl -u kiwi-order-$$id). A new OS image takes effect at the next start." > "$$f.new" && mv "$$f.new" "$$f.done"
+                        rm -f "$$f.log"
+                        exit "$$rc"
+                    ' bash "$st" "$id" "${upgrade[@]}" 2>&1); rc=$?
+                    [ $rc != 0 ] || continue
+                fi ;;
             profile)
-                rm -f "$st/profile.sum"; profile; rc=0; said="applied again" ;;
+                rm -f "$st/profile.sum"; profile "${want:-}"; rc=$?; said=${PROFILE_WHY:-applied again} ;;
             restart)        # a managed desktop's only. Whoever is logged in is told and has five minutes to save
                 if [ "$(cat "$st/kind" 2>/dev/null)" != managed ]; then said="only a managed desktop restarts from here"; rc=2
                 elif [ -n "$(people)" ]; then
@@ -2655,13 +2686,27 @@ esac
 # does not run (written only when that changes it; review of 18 Dec 2026)
 ks_again
 d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
-[ -s "$st/told" ] && cat "$st/told" >> "$body"          # what its orders came to, since the last report taken
+echo >> "$body" || exit 1
+# Only those results that went with this report can go once the control node answers.
+updates=()
+for f in "$st"/update-*.done; do
+    [ -s "$f" ] || continue
+    cat "$f" >> "$body" || exit 1
+    updates+=("$f")
+done
+if [ -s "$st/told" ]; then cat "$st/told" >> "$body" || exit 1; fi
 now=$(date +%%s)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
 send() {        # its report: the answer's code
+    local h code
     asks report "$sum" || { echo "no signature (is openssl there?)"; return 0; }
-    curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' -X POST -H "Content-Type: text/plain" \
-        "${hdr[@]}" -H "X-Kiwi-Orders: 1" --data-binary @"$body" "$URL/api/client/report" 2>"$err"
+    h=$(mktemp) || return 1
+    code=$(curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -D "$h" -w '%%{http_code}' -X POST -H "Content-Type: text/plain" \
+        "${hdr[@]}" -H "X-Kiwi-Orders: 1" --data-binary @"$body" "$URL/api/client/report" 2>"$err")
+    if [ "$code" = 200 ] && ! answered report "$h" "$(sha256sum < "$resp" | cut -d' ' -f1)"; then
+        echo "the answer to its report is not signed by the control node" > "$err"; code=000
+    fi
+    rm -f "$h"; echo "$code"
 }
 first() {       # the first contact, with its public half ($pub), signed with the one-time key its enrolment code brought: the answer's code
     curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' -X POST -H "Content-Type: text/plain" \
@@ -2777,9 +2822,10 @@ systemctl is-active -q kiwi-client-watch.service 2>/dev/null || look
 joined_over_vpn
 if [ "$out" = 200 ]; then
     : > "$st/told"
+    [ "${#updates[@]}" = 0 ] || rm -f "${updates[@]}"
     [ -s "$st/disk.old" ] && oldkey_gone
     want=$(sed -n 's/^profile //p' "$resp" | head -n 1)
-    if [ -n "$want" ] && [ "$want" != "$(cat "$st/profile.sum" 2>/dev/null)" ]; then profile
+    if [ -n "$want" ] && [ "$want" != "$(cat "$st/profile.sum" 2>/dev/null)" ]; then profile "$want"
     # (every five minutes: what comes after it, a new agent too, has its turn in between)
     elif [ -s "$st/unlock.slot" ] && [ -s "$st/unlock.json" ] && [ -z "$(find "$st/unlock.tried" -mmin -5 2>/dev/null)" ] \
             && [ "$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)" != "$(cat "$st/unlock.sum" 2>/dev/null)" ]; then
@@ -2818,31 +2864,32 @@ install -d -m 0700 %(dir)s
 key=$(cat)
 umask 077
 if [ -n "$key" ]; then
-    printf '%%s' "${key#* }" > %(dir)s/answers.pub.new && mv %(dir)s/answers.pub.new %(dir)s/answers.pub
+    printf '%%s' "${key#* }" | kiwi_put %(dir)s/answers.pub 0600
     rm -f %(dir)s/sign.next         # (a pair made for an earlier code: every code makes a new one)
-    printf '%%s' "${key%%%% *}" > %(dir)s/first.new && mv %(dir)s/first.new %(dir)s/first
+    printf '%%s' "${key%%%% *}" | kiwi_put %(dir)s/first 0600
 fi
 if [ -n "$key" ] || ! grep -q '^URL=https://.' %(dir)s/conf 2>/dev/null; then       # (a newer agent keeps the address that took its reports)
-    cat > %(dir)s/conf <<'KIWI_EOF'
+    kiwi_put %(dir)s/conf 0600 <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
 AT="%(at)s"
 KIWI_EOF
     rm -f /var/lib/kiwi-client/control.next /var/lib/kiwi-client/control.before
 fi
-cat > %(dir)s/salt <<'KIWI_EOF'
+kiwi_put %(dir)s/salt 0600 <<'KIWI_EOF'
 %(salt)s
 KIWI_EOF
-cat > %(dir)s/ca.pem <<'KIWI_EOF'
+kiwi_put %(dir)s/ca.pem 0600 <<'KIWI_EOF'
 %(ca)sKIWI_EOF
-cat > %(dir)s/facts.sh <<'KIWI_FACTS_EOF'
+kiwi_put %(dir)s/facts.sh 0600 <<'KIWI_FACTS_EOF'
 %(facts)s
 KIWI_FACTS_EOF
+kiwi_sync %(dir)s
 umask 022
 mkdir -p "$(dirname %(path)s)"
-cat > %(path)s.new <<'KIWI_EOF'
+kiwi_put %(path)s 0755 <<'KIWI_EOF'
 %(script)sKIWI_EOF
-chmod 0755 %(path)s.new && mv %(path)s.new %(path)s
+kiwi_sync "$(dirname %(path)s)"
 kiwi_unit %(unit)s.service <<'KIWI_EOF'
 %(service)sKIWI_EOF
 kiwi_unit %(unit)s.timer <<'KIWI_EOF'
@@ -2864,7 +2911,9 @@ REMOVE = ("systemctl disable --now -q %s.timer 2>/dev/null || true; systemctl di
 
 def names(fleet):
     """The fleet's clients: {name: its block} from `clients:` at the top of the fleet file."""
-    raw = (getattr(fleet, "raw", None) or {}).get("clients") or {}
+    raw = (getattr(fleet, "raw", None) or {}).get("clients")
+    if raw is None:
+        raw = {}            # (`clients:` with nothing behind it yet)
     if not isinstance(raw, dict):
         raise KiwiError("clients: must be a mapping of a name to its settings")
     out = {}
@@ -3163,6 +3212,11 @@ def report_path(folder, name):
     return os.path.join(folder, "clients", name + ".txt")
 
 
+def read_report(path):
+    """An update can say something outside UTF-8. Keep the rest of the report readable."""
+    return util.read_bytes(path).decode(errors="replace")
+
+
 def keep(folder, name, body):
     """The report, kept as the client's state: the last one only."""
     path = report_path(folder, name)
@@ -3192,7 +3246,7 @@ def rows(folder, clients, boxes=None, now=None):
         path = report_path(folder, name)
         try:
             came = os.path.getmtime(path)
-            facts = parse(util.read_text(path))
+            facts = parse(read_report(path))
         except OSError:
             out.append({"name": name, "state": "never", "seen": None, "facts": {}, "box_of": None, "kind": kind(name),
                         **refused(name)})
@@ -3203,9 +3257,9 @@ def rows(folder, clients, boxes=None, now=None):
     return out
 
 
-def answer_text(what, name, body):
-    """What the control node signs (answers.py) with a client's `what`: its "profile", or a newer "agent". For this client only."""
-    return "client-%s-is\n%s\n%s" % (what, name, hashlib.sha256(body).hexdigest())
+def answer_text(what, name, body, nonce=""):
+    """The answer for this desktop. Its request signature as nonce ties the answer to this one question."""
+    return "client-%s-is\n%s\n%s%s" % (what, name, nonce + "\n" if nonce else "", hashlib.sha256(body).hexdigest())
 
 
 def order_text(name, oid, what, target, at):

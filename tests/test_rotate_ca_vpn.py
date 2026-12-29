@@ -294,7 +294,7 @@ class TestWireguardRotation(Base):
 
     def test_cancel_before_the_switch_and_refusals(self):
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
-        rotate.wireguard(self.f, "gate", cancel=True, say=lambda *a: None)
+        self.rotate(cancel=True)
         self.assertEqual(rotate.next_lines(self.f), "")
         with self.assertRaisesRegex(KiwiError, "announce the new WireGuard key first"):
             rotate.wireguard(self.f, "gate", switch=True)
@@ -330,8 +330,48 @@ class TestWireguardRotation(Base):
         self.assertEqual(util.read_bytes(path), announced)
         with self.assertRaisesRegex(KiwiError, "nothing to go back from"):
             rotate.wireguard(self.f, "gate", back=True)
-        rotate.wireguard(self.f, "gate", cancel=True, say=said.append)
+        self.rotate(cancel=True, say=said.append)
         self.assertFalse(os.path.exists(path))
+
+    def test_cancel_asks_which_key_is_on_the_master(self):
+        self.rotate()
+        new = self.entry()["new"]
+        self.gate.away = True
+        with self.assertRaisesRegex(KiwiError, "gate"):
+            self.rotate(cancel=True)
+        self.gate.away = False
+        write(os.path.join(self.gate.dir, "key"), new + "\n")       # changed by hand, only on the running interface
+        with self.assertRaisesRegex(KiwiError, "old"):
+            self.rotate(cancel=True)
+        self.assertEqual(self.gate.keys(), (new, self.old))
+        self.assertTrue(self.entry()["put"])
+        self.rotate(back=True)
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+        self.rotate(cancel=True)
+
+    def test_a_switch_that_stops_before_the_push_remembers_the_new_key_on_disk(self):
+        self.rotate()
+        private = util.read_text(self.f.resolve_path("secrets/wg-easy/gate.next.key")).strip()
+        write(self.gate.conf, self.gate.text().replace(self.old_private, private))
+        with self.assertRaises(OSError):
+            self.rotate(switch=True, keep=mock.Mock(side_effect=OSError("the disk is full")))
+        self.assertEqual(self.gate.keys(), (self.old, self.entry()["new"]))
+        self.assertTrue(self.entry().get("put"))
+        with self.assertRaises(KiwiError):
+            self.rotate(cancel=True)
+        self.rotate(back=True)
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+
+    def test_a_damaged_private_key_does_not_hide_the_rotations_copy(self):
+        self.rotate()
+        self.rotate(switch=True)
+        path = self.f.resolve_path("secrets/wg-easy/gate.json")
+        state = json.loads(util.read_text(path))
+        state["server"]["privateKey"] = {"broken": True}
+        write(path, json.dumps(state))
+        self.rotate(back=True)
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+        self.assertEqual(json.loads(util.read_text(path))["clients"], state["clients"])
 
     def test_a_switched_key_is_neither_switched_twice_nor_cancelled(self):
         self.rotate()
@@ -750,9 +790,21 @@ class TestRotationRowsOnThePage(WebBase):
         job = ui.rotate_job("wireguard:gate:switch-anyway:a-phone")
         self.assertEqual((job["fields"]["at"], job["argv"]), ("switch-anyway:a-phone", ["wireguard", "gate", "--switch", "--named=a-phone"]))
 
+    def test_the_page_offers_finish_again_after_the_certificate_work(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        certs.ensure_ca(rotate.ca_dir(self.f))
+        rotate.ca(self.f, say=lambda *a: None)
+        certs.finish_rotation(rotate.ca_dir(self.f))
+        page = self.ask("/controllers")[1]
+        self.assertIn("Finish was interrupted", page)
+        self.assertRegex(page, r'<details class="lf" open><summary class="li"><span><b>\d+\. CA certificate</b>')
+        self.assertIn('name="at" value="finish"', page)
+        self.assertNotIn('name="at" value="undo"', page)
+
     def test_the_rows_and_their_steps(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         d = self.c.fleet_dir
+        write(self.c._seen_path(), "{}")      # nobody reported yet, and we know that
         write(os.path.join(d, "secrets", "ca", "kiwiCA.pem"), "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n")
         write(os.path.join(d, "secrets", "wg-easy", "gate.json"), "{}")
         write(os.path.join(d, "secrets", "devices", "phone.conf"), "[Peer]\nPublicKey = %s\n" % ("O" * 43 + "="))
@@ -788,6 +840,13 @@ class TestRotationRowsOnThePage(WebBase):
         self.assertEqual(self.c.argv("rotate-ca", [], "finish", ""), list(self.c.kiwi) + ["rotate", self.c.fleet_path, "ca", "--finish"])
         self.assertEqual(self.c.argv("rotate-ca", [], "", "ecdsa-p384"),
                          list(self.c.kiwi) + ["rotate", self.c.fleet_path, "ca", "--key-type", "ecdsa-p384"])
+        # A file for gate alone says nothing about who can switch. Put the master in the network too.
+        with self.assertRaisesRegex(KiwiError, "switch"):
+            self.c.argv("rotate-wireguard", [], "switch", "gate")
+        y = yaml_load(self.f.path)
+        y["hosts"]["gate"] = {"role": "master", "target": "debian", "master": self.master()}
+        write(self.f.path, __import__("yaml").safe_dump(y))
+        write(self.c._phones_path(), "{}")
         self.assertEqual(self.c.argv("rotate-wireguard", [], "switch", "gate"),
                          list(self.c.kiwi) + ["rotate", self.c.fleet_path, "wireguard", "gate", "--switch"])
         with self.assertRaisesRegex(KiwiError, "which step"):
@@ -816,7 +875,7 @@ class TestAgentsSayWhatTheyHave(unittest.TestCase):
         self.both = _pem(self.t, "new") + _pem(self.t, "old")
 
     def test_the_machine_agent_says_its_ca_keys_and_its_vpn_servers_key(self):
-        self.assertIn('echo "kiwi-engine agent 11"', machineagent.SCRIPT)
+        self.assertIn('echo "kiwi-engine agent 12"', machineagent.SCRIPT)
         stack, eng, d = (os.path.join(self.t, n) for n in ("stack", "eng", "agent"))
         write(os.path.join(d, "ca.pem"), self.both)
         write(os.path.join(eng, "current"), "p s\n")
@@ -931,6 +990,47 @@ class _Rotations(Base):
 class TestWhoARotationWaitsFor(_Rotations):
     """Finish is refused while a machine or desktop is behind (an agent before agent 2, one that has not reported the
     new CA or key, a standby master not switched), and the message names them."""
+
+    def test_finish_needs_an_answer_from_the_control_node(self):
+        from kiwiserver import cli, controlsync
+        args = mock.Mock(fleet=self.f.path, waive=["off"])
+        with mock.patch.dict(os.environ), mock.patch.object(controlsync, "remote_of", return_value="ctl"), \
+                mock.patch.object(controlsync, "rotation_api") as answer:
+            os.environ.pop("KIWI_AGENT_REPORTS", None)
+            for kind in ("ca", "wireguard"):
+                for row in (None, {}, {"waits": None}, {"waits": {}}, {"waits": [{}]}):
+                    with self.subTest(kind=kind, row=row):
+                        answer.return_value = {"ca": row, "wireguard": [{"name": "other", "waits": []}] +
+                                               ([dict(row, name="gate")] if row is not None else [])}
+                        with self.assertRaisesRegex(KiwiError, "finish"):
+                            cli._rotation_waits(args, self.f, kind, "gate")
+                waits = []
+                answer.return_value = {"ca": {"waits": waits}, "wireguard": [{"name": "gate", "waits": waits}]}
+                self.assertEqual(cli._rotation_waits(args, self.f, kind, "gate"), [])
+                waits.extend([{"name": "off", "why": "away"}, {"name": "ctl", "why": "old"}])
+                self.assertEqual(cli._rotation_waits(args, self.f, kind, "gate"), [("ctl", "old")])
+
+    def test_finish_and_switch_need_the_lists_of_machines_and_desktops(self):
+        from kiwiserver import cli
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.reports):
+            for state, clients, why in (("{", {}, "state"), ('{"applied": []}', {}, "state"), ("{}", ["bad"], "clients"), ("{}", [], "clients")):
+                write(os.path.join(self.tmp, ".kiwi-state.json"), state)
+                self.f.raw["clients"] = clients
+                for kind in ("ca", "wireguard"):
+                    with self.subTest(kind=kind, why=why), self.assertRaisesRegex(KiwiError, why):
+                        cli._rotation_waits(mock.Mock(fleet=self.f.path, waive=[]), self.f, kind, "gate")
+                with self.assertRaisesRegex(KiwiError, why):
+                    cli._switch_waits(self.f, "gate")
+
+    def test_the_control_node_has_the_step_when_machine_key_is_cut_off(self):
+        from kiwiserver import cli, machinekey
+        with mock.patch.object(cli, "forward_to_control", return_value=False), mock.patch.object(cli, "spread") as spread, \
+                mock.patch.object(machinekey, "tunnels", return_value=[self.f.hosts["gate"]]), \
+                mock.patch.object(machinekey.Rotation, "one", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.cli("rotate", self.f.path, "machine-key", "deb2"), 130)
+        spread.assert_called_once_with(self.f.path)
+        self.assertIn("deb2", machinekey.pending(self.f, rotate.load(self.f)))
 
     def test_finishing_the_ca_waits_for_every_agent_and_names_them(self):
         self.assertNotEqual(self.old_ca, self.new_ca)
@@ -1208,6 +1308,171 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
             self.report(n, "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca))
         self.report("desk1", "agent 20", self.ca_line(self.new_ca, desktop=True), desktop=True)
 
+    def test_the_page_cannot_finish_without_the_rotation_steps(self):
+        self.all_have_the_new_ca()
+        for path in (self.f.path, self.f.resolve_path(rotate.STATE), self.f.resolve_path(".kiwi-state.json")):
+            good = util.read_text(path)
+            write(path, "{")
+            for action, master in (("rotate-ca", ""), ("rotate-wireguard", "gate")):
+                with self.subTest(action=action, path=path), self.assertRaisesRegex(KiwiError, "finish"):
+                    self.c.argv(action, [], "finish", master)
+            self.assertEqual(self.c.rotation_tick(), [])
+            write(path, good)
+        self.assertIn("--finish", self.c.argv("rotate-ca", [], "finish", ""))
+
+    def test_an_offline_desktop_counts_for_ca_finish_when_the_list_is_lost(self):
+        from kiwiserver import cli
+        self.all_have_the_new_ca()
+        os.remove(os.path.join(self.reports, "clients", "desk1.txt"))
+        os.remove(self.c._seen_path())
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.reports, KIWI_AGENTS_SEEN=self.c._seen_path()):
+            self.assertIn("desk1", dict(cli._rotation_waits(mock.Mock(fleet=self.f.path, waive=[]), self.f, "ca")))
+        with self.assertRaisesRegex(KiwiError, "desk1"):
+            self.c.argv("rotate-ca", [], "finish", "")
+        self.assertEqual(self.c.rotation_tick(), [])
+        self.assertIsNone(self.c.rotation()["ca"]["finishes"])
+        self.assertIn("desk1", [w["name"] for w in self.c.rotation()["ca"]["waits"]])
+
+    def test_only_the_finish_record_waits_even_with_an_unreadable_inventory(self):
+        from kiwiserver import cli, ui
+        certs.finish_rotation(rotate.ca_dir(self.f))
+        local = rotate.overview(self.f)
+        self.assertIn("rotate:ca:finish", json.dumps(ui.rotate_keys({}, local)))
+        with self.assertRaises(KiwiError):
+            rotate.ca(self.f)
+        write(self.f.resolve_path(".kiwi-state.json"), '{"applied":[]}')
+        with mock.patch.object(rotate, "agent_reports", side_effect=AssertionError("inventory was read")):
+            self.assertIn("--finish", self.c.argv("rotate-ca", [], "finish", ""))
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.reports):
+            self.assertEqual(cli._rotation_waits(mock.Mock(fleet=self.f.path, waive=[]), self.f, "ca"), [])
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][:2], ("rotate-ca", "finish"))
+        self.assertEqual(self.c.rotation_tick(), [])
+
+    def test_an_undo_just_before_cross_removal_also_preserves_finish(self):
+        d = rotate.ca_dir(self.f)
+        before = rotate.load(self.f)
+        os.remove(os.path.join(d, certs.OLD_PEM))
+        os.remove(os.path.join(d, certs.OLD_KEY))
+        with self.assertRaises(KiwiError):
+            rotate.ca(self.f, undo=True)
+        self.assertEqual(rotate.load(self.f), before)
+        rotate.ca(self.f, finish=True, say=lambda *a: None)
+        self.assertFalse(rotate.load(self.f)["ca"])
+
+    def test_undo_cannot_erase_a_finish_or_finish_without_a_key(self):
+        certs.finish_rotation(rotate.ca_dir(self.f))
+        before = rotate.load(self.f)
+        with self.assertRaises(KiwiError):
+            rotate.ca(self.f, undo=True)
+        self.assertEqual(rotate.load(self.f), before)
+        os.remove(self.f.resolve_path("secrets/ca/kiwiCA.key"))
+        with self.assertRaises(KiwiError):
+            rotate.ca(self.f, finish=True)
+        self.assertEqual(rotate.load(self.f), before)
+
+    def test_a_finish_that_was_cut_off_ends_whoever_waits(self):
+        """The old CA is gone from what the machines trust already: a device that came since must not hold it half done for ever."""
+        d = rotate.ca_dir(self.f)
+        certs.ensure_ca(d)
+        rotate.ca(self.f, say=lambda *a: None)
+        with self.assertRaisesRegex(KiwiError, "waits for"):
+            rotate.ca(self.f, finish=True, waits=[("pixel", "no new profile yet")], say=lambda *a: None)
+        with mock.patch.object(certs, "_rechain", side_effect=OSError("cut")), self.assertRaises(OSError):
+            rotate.ca(self.f, finish=True, say=lambda *a: None)
+        with self.assertRaisesRegex(KiwiError, "Run Finish again"):
+            rotate.ca(self.f, undo=True, say=lambda *a: None)
+        rotate.ca(self.f, finish=True, waits=[("pixel", "no new profile yet")], say=lambda *a: None)
+        self.assertTrue(certs.finished_rotation(d))
+
+    def test_finish_cannot_claim_an_interrupted_undo(self):
+        state = rotate.load(self.f)
+        state["ca"]["undo"] = self.now
+        rotate._save(self.f, state)
+        certs.undo_rotation(rotate.ca_dir(self.f))
+        with self.assertRaises(KiwiError):
+            rotate.ca(self.f, finish=True)
+        self.assertEqual(rotate.load(self.f), state)
+
+    def test_null_told_means_no_keys_yet(self):
+        kept = {"phone": {"seen": self.now, "told": None}}
+        write(self.c._phones_path(), json.dumps(kept))
+        write(self.f.resolve_path("secrets/devices/other.conf"), "other")
+        self.assertEqual(rotate.phones_kept(self.c._phones_path(), self.f, self.now), kept)
+
+    def test_a_finish_cut_off_after_the_cross_certificate_can_be_retried(self):
+        from kiwiserver import ui
+        self.all_have_the_new_ca()
+        with mock.patch.object(rotate, "_save", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            rotate.ca(self.f, finish=True)
+        self.assertFalse(certs.under_way(rotate.ca_dir(self.f)))
+        self.assertIn("--finish", self.c.argv("rotate-ca", [], "finish", ""))
+        self.assertEqual(self.c.rotation()["ca"]["waits"], [])
+        self.assertIn("rotate:ca:finish", json.dumps(ui.rotate_keys({}, self.c.rotation())))
+        key = self.f.resolve_path("secrets/ca/kiwiCA.key")
+        os.rename(key, key + ".away")
+        with self.assertRaisesRegex(KiwiError, "finish"):
+            self.c.argv("rotate-ca", [], "finish", "")
+        os.rename(key + ".away", key)
+        state = rotate.load(self.f)
+        path = self.f.resolve_path(rotate.STATE)
+        for bad in (None, [], {"begun": [1]}, dict(state["ca"], undo=self.now)):
+            write(path, json.dumps(dict(state, ca=bad)))
+            with self.assertRaisesRegex(KiwiError, "finish"):
+                self.c.argv("rotate-ca", [], "finish", "")
+        write(path, json.dumps(state))
+        rotate.ca(self.f, finish=True, say=lambda *a: None)
+        self.assertFalse(rotate.load(self.f)["ca"])
+        with self.assertRaisesRegex(KiwiError, "finish"):
+            self.c.argv("rotate-ca", [], "finish", "")
+
+    def test_a_phone_list_is_never_an_old_list_of_agents(self):
+        write(self.c._seen_path(), '["desk1"]')
+        write(self.c._phones_path(), '[]')
+        write(self.f.resolve_path("secrets/devices/tablet.conf"), "[Peer]\nPublicKey = %s\n" % self.old)
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        waits = self.behind()
+        self.assertIn("desk1", waits)
+        self.assertIn("tablet", waits)
+        data = yaml_load(self.f.path)
+        data["clients"] = []
+        write(self.f.path, __import__("yaml").safe_dump(data))
+        with self.assertRaisesRegex(KiwiError, "switch"):
+            self.c.argv("rotate-wireguard", [], "switch", "gate")
+        os.remove(self.c._seen_path())
+        self.c._keep_lists(self.now)
+        self.assertFalse(os.path.exists(self.c._seen_path()))       # a list made without the desktops would outlive the bad settings
+
+    def test_a_bad_phone_list_is_kept_before_either_writer_replaces_it(self):
+        path = self.c._phones_path()
+        write(self.f.resolve_path("secrets/devices/tablet.conf"), "[Peer]\nPublicKey = %s\n" % self.old)
+        for bad, change in (("{", lambda: self.c.note_phone("pixel", [])), ('{"pixel": 2}', lambda: self.c._keep_lists(self.now))):
+            write(path, bad)
+            with mock.patch.object(util, "warn") as warn:
+                change()
+            self.assertIn("tablet", json.loads(util.read_text(path)))
+            copies = [os.path.join(self.c.dir, f) for f in os.listdir(self.c.dir) if f.startswith(self.c.PHONES + ".unreadable-")]
+            self.assertIn(bad, [util.read_text(p) for p in copies])
+            self.assertIn(self.c.PHONES, str(warn.call_args))
+
+    def test_a_bad_phone_list_is_never_written_as_empty(self):
+        path = self.c._phones_path()
+        write(path, "{")
+        with mock.patch.object(util, "warn") as warn:
+            self.c._keep_lists(self.now)
+            self.c._keep_lists(self.now)
+        self.assertEqual(util.read_text(path), "{")
+        self.assertEqual(warn.call_count, 1)
+        self.assertEqual(len([f for f in os.listdir(self.c.dir) if f.startswith(self.c.PHONES + ".unreadable-")]), 1)
+
+    def test_a_full_disk_keeps_the_bad_phone_list_in_place(self):
+        path = self.c._phones_path()
+        write(path, "{")
+        with mock.patch.object(util, "write_bytes", side_effect=OSError("disk full")), mock.patch.object(util, "warn") as warn:
+            self.c.note_phone("pixel", [])
+        self.assertEqual(util.read_text(path), "{")
+        self.assertIn("disk full", str(warn.call_args))
+
     def test_a_way_back_of_the_ca_that_was_cut_off_goes_on_by_itself(self):
         """The control node's own finish was refused every half hour ("undo it again") until a person did."""
         from kiwiserver import certs
@@ -1431,7 +1696,7 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.report("fresh", "kiwi-engine agent 3", "kiwi-engine wg")
         self.assertEqual(self.behind(), {})                             # (both lists there, and nobody in them)
         for bad in (None, "{", "[1", '"x"', '{"a-phone": 3}', '{"a-phone": {"seen": 1, "told": "x"}}', '{"a-phone": {"seen": "x"}}',
-                    '{"a-phone": {"near": NaN}}'):
+                    '{"a-phone": {"near": NaN}}', '{"a-phone": {"seen": 1, "told": {}}}'):
             for path in (self.c._seen_path(), self.c._phones_path()):
                 write(path, bad) if bad else os.path.exists(path) and os.remove(path)
             with self.subTest(bad):

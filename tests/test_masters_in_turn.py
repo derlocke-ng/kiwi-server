@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, remote, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_careful import host  # noqa: E402
+from test_orders import REPLY  # noqa: E402
 from test_kiwiserver import Base, StoreBase, eventually, have  # noqa: E402
 
 A, B = "k" * 43 + "=", "p" * 42 + "/="            # two peers' public keys
@@ -216,6 +217,8 @@ class TestUpdateTakesThemInTurn(Base):
         self.away, self.events, self.back, self.agent = set(), [], {}, None
         self.images = 0         # what the update of the container images returns
         self.answer = ""
+        self.role_answer = ""
+        self.checking = ""
         self.asked, self.said, self.prints = ([], False), (lambda *a, **k: []), b""
 
     def run_cli(self, *args):
@@ -225,11 +228,18 @@ class TestUpdateTakesThemInTurn(Base):
             name = tgt.split("@")[-1].split(".")[0]
             if name in self.away:
                 remote._fail(tgt, subprocess.CompletedProcess([], 255, b"", ("ssh: connect to host %s port 22: Connection timed out" % name).encode()))
+            if self.checking == "lost" and 'rm -f "$mark"' in text and "checking-images" in text:
+                raise KiwiError("lost connection")
+            if self.checking and "/var/lib/kiwi-server/checking-images" in text:
+                cmd = text.replace("/var/lib/kiwi-server", self.tmp).replace("/run/kiwi-apply.lock", self.tmp + "/apply.lock")
+                return subprocess.check_output(["sh", "-c", cmd])
             return self.prints
 
         def role(tgt, script, prefix="", **k):
             name = tgt.split("@")[-1].split(".")[0]
             self.events.append(("update " if script == cli.UPDATE_IMAGES else "role ") + name)
+            if self.role_answer and script != cli.UPDATE_IMAGES:
+                k["images"].append(self.role_answer)
             if script == cli.UPDATE_IMAGES or k.get("unit"):
                 if self.answer:
                     k["images"].append(self.answer)
@@ -615,7 +625,7 @@ class TestUpdateTakesThemInTurn(Base):
             t = os.path.join(self.tmp, "at-" + name)
             for d in ("agent", "bin", "run"):
                 os.makedirs(os.path.join(t, d), exist_ok=True)
-            curl = ("#!/bin/bash\nfor a in \"$@\"; do case $a in https://%s/api/report) date > %s/%s.txt; printf 200; exit 0 ;; esac; done\n"
+            curl = "#!/bin/bash\n" + REPLY + ("for a in \"$@\"; do case $a in https://%s/api/report) date > %s/%s.txt; printf 200; exit 0 ;; esac; done\n"
                     "printf 000; exit 60\n" % (served["name"], reports, name))
             for path, text in (("agent/key", "k"), ("agent/ca.pem", ""), ("agent/facts.sh", ""), ("bin/curl", curl), ("bin/logger", "#!/bin/sh\n"), ("bin/flock", "#!/bin/sh\n"),
                                ("agent/conf", "URL=%s\nNAME=%s\nAT=\n" % (url(), name)), ("bin/kiwi-agent", machineagent.SCRIPT)):
@@ -704,6 +714,102 @@ class TestUpdateTakesThemInTurn(Base):
             rc, out, err = self.run_cli("apply", self.f.path, "gate-b", "--reboot")
         self.assertEqual((rc, check.call_count), (1, 1), out + err)
         self.assertEqual(cli.fleet_state(self.f)["apply_waiting"], {"gate-b": "update"})
+
+    def test_the_previous_images_stay_through_the_last_master_check(self):
+        self.checking = os.path.join(self.tmp, "checking-images")
+        seen = []
+        self.agent = lambda name: seen.append(os.path.exists(self.checking))
+        def reported(*args):
+            self.assertTrue(os.path.exists(self.checking))
+            return back
+        cli.change_state(self.f, lambda state: state.update(apply_waiting={"gate": "update"}))
+        with mock.patch.object(careful, "reported_since", reported):
+            for back in (False, True):
+                seen.clear()
+                rc, out, err = self.run_cli("apply", self.f.path, "--changed")
+                self.assertEqual((rc, seen), (int(not back), [True, True]), out + err)
+                self.assertEqual(os.path.exists(self.checking), not back)
+
+    def test_a_failed_cleanup_does_not_stop_a_completed_update(self):
+        self.checking = "lost"
+        rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("lost connection", err)
+        for name in self.f.hosts:
+            self.assertIn("%s: update complete" % name, out)
+
+    def test_a_held_image_keeps_the_mark_until_the_update_finishes(self):
+        self.checking = os.path.join(self.tmp, "checking-images")
+        self.answer = "images: photo=held"
+        rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "gate")
+        self.assertEqual(rc, 75, out + err)
+        self.assertTrue(os.path.isfile(self.checking))
+
+    def test_a_held_image_is_not_a_completed_update(self):
+        listed = {"hosts": [{"name": n, "phase": "applied"} for n in self.f.hosts]}
+        self.answer = "images: repo/photo=held other=current"
+        def answered(name):
+            if name == "gate" and self.events[-1] == "update gate":
+                self.answer = "images: repo/photo=new other=current"
+        self.agent = answered
+        with mock.patch.object(cli, "cmd_list", lambda args: print(json.dumps(listed))), \
+                mock.patch.object(careful, "needs_restart", return_value=(False, BOOT)):
+            rc, out, err = self.run_cli("update", self.f.path)
+        self.assertEqual(rc, 75, out + err)
+        self.assertNotIn("gate: update complete", out)
+        self.assertIn("gate-b: update complete", out)
+        steps = jobsummary.summarize(list(self.f.hosts), out.splitlines(), "stopped")["steps"]
+        self.assertEqual([s["state"] for s in steps], ["waiting", "ok"])
+        self.assertIn("repo/photo", steps[0]["error"])
+        self.assertIn("failed before", steps[0]["error"])
+        self.assertNotIn("six hours", out)
+        self.assertIn("back gate", self.events)
+
+    def test_a_runbook_that_went_back_still_holds_the_os_update(self):
+        f = self.fleet({"defaults": self.base_defaults(runbook=[{"case": "update-failed", "for": "all", "do": "roll-back"}]),
+                        "hosts": {"lime": {}}})
+        self.prints = b"held\n"
+        with mock.patch.object(careful, "needs_restart", return_value=(False, BOOT)):
+            rc, out, err = self.run_cli("apply", f.path, "--update", "--careful", "--reboot", "lime")
+        self.assertEqual(rc, 75, out + err)
+        self.assertNotIn("update complete", out)
+        step = jobsummary.summarize(["lime"], out.splitlines(), "stopped")["steps"][0]
+        self.assertIn("runbook", step["error"])
+        self.assertIn("OS image", step["error"])
+
+    def test_an_existing_os_hold_counts_even_when_the_runbook_could_not_be_installed(self):
+        from kiwiserver import runbook
+        self.prints = b"held\n"
+        self.checking = os.path.join(self.tmp, "checking-images")
+        with mock.patch.object(runbook, "after_apply", return_value=None), mock.patch.object(careful, "needs_restart", return_value=(False, BOOT)):
+            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate")
+        self.assertEqual(rc, 75, out + err)
+        self.assertNotIn("update complete", out)
+        self.assertIn("earlier OS image", out)
+        self.assertTrue(os.path.isfile(self.checking))
+
+    def test_the_role_can_hold_an_image_the_update_does_not_fetch(self):
+        self.role_answer = "images: repo/photo=held"
+        self.answer = "images: other=current"
+        for own in ("", "gate"):
+            with self.subTest(own=own), mock.patch.dict(os.environ, KIWI_CONTROL_HOST=own):
+                rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "gate")
+                self.assertEqual(rc, 75, out + err)
+                self.assertNotIn("update complete", out)
+                self.assertIn("repo/photo", out)
+        self.answer = "images: repo/photo=new"
+        rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "gate")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("gate: update complete", out)
+
+    def test_a_container_that_went_back_still_needs_its_missed_update(self):
+        cli.change_state(self.f, lambda state: state.update(apply_waiting={"gate": "update"}))
+        self.answer = "images: repo/photo=back"
+        rc, out, err = self.run_cli("apply", self.f.path, "--changed")
+        self.assertEqual(rc, 75, out + err)
+        self.assertIn("went back", out)
+        self.assertNotIn("update complete", out)
+        self.assertEqual(cli.fleet_state(self.f)["apply_waiting"], {"gate": "update"})
 
     def test_a_partial_update_waits_until_its_next_checked_update(self):
         self.images = 75

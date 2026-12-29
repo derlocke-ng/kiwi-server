@@ -12,6 +12,16 @@ KIWI2 = [":: one after the other, each asked before the next: crumble-b, crumble
 
 
 class SummaryTest(unittest.TestCase):
+    def test_completion_clears_the_image_hold_but_not_an_app_wait(self):
+        message = "applied. Some apps still wait. The machine tries again."
+        step, = jobsummary.summarize(["gate"], ["gate: " + message, "gate: update complete"], "ok")["steps"]
+        self.assertEqual(step["said"], message)
+
+    def test_a_second_pass_has_its_own_waits(self):
+        lines = ["gate: update held: photo", "gate: sending the role script"]
+        step, = jobsummary.summarize(["gate"], lines, update=True)["steps"]
+        self.assertEqual((step["state"], step["error"]), ("running", ""))
+
     def test_only_the_finished_update_is_done(self):
         lines = [":: a: update complete", ":: b: applying itself, detached", ":: c: sending the role script to core@c",
                  ":: c: its 1 service answers", "error: c: could not start the new OS image"]

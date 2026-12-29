@@ -103,5 +103,6 @@ pages:
   - design/public-services.md: "Design: services for the public"
   - design/two-accounts.md: "Design: two accounts apps"
   - design/website.md: "Design: a public website"
+  - design/page-lock.md: "Design: the control page locks itself"
   - design/disks.md: "Design: data disks, picked not typed"
   - design/debian-baseline.md: "Design: the security baseline of a server"

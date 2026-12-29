@@ -24,6 +24,7 @@ defaults:                          # every host, unless it says otherwise
                                    # ca_key: rsa4096 (default), ecdsa-p384, ecdsa-p256 or ed25519 (no browser
                                    # takes it): the kind of key a new CA gets (design/rotate-ca-vpn.md)
   privacy: { logs_days: 7, dns_days: 7, audit_days: 365 }   # how long logs that name people are kept (security.md)
+  security: { lock_after: 5 }      # the control page locks after so many minutes unused: 5, 15, 30, 60 or never (control-reference.md)
   ucore: { image: ghcr.io/ublue-os/ucore:stable }
   debian: { release: trixie, partitioning: lvm }
 

@@ -17,7 +17,7 @@ from kiwi_test import own_network
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from kiwiserver import control, facts, jobsummary, selfupdate, util  # noqa: E402
+from kiwiserver import cli, control, facts, jobsummary, selfupdate, util  # noqa: E402
 
 
 class Update(unittest.TestCase):
@@ -111,6 +111,35 @@ class Update(unittest.TestCase):
                 c.handed_tick(now=101)
             self.assertEqual(selfupdate.read(c.dir)["job"], "another")
 
+    def test_kiwi_server_shows_why_an_update_is_unfinished(self):
+        from kiwiserver import ui
+        lines = [":: Updating the network", ":: lime: update held: repo/photo went back", ":: pear: update complete"]
+        summary = jobsummary.summarize(["lime", "pear"], lines, "failed")
+        bar = ui.bar_job({"id": "", "action": "update", "state": "failed", "summary": summary})
+        self.assertEqual((bar["title"], bar["count"]), ("Update unfinished", "1 of 2"))
+        self.assertIn("repo/photo went back", ui.job_ended("Updating the network…", False, "\n".join(lines)))
+
+    def test_an_earlier_hold_that_finished_is_not_the_failed_machine(self):
+        from kiwiserver import ui
+        lines = [":: gate: update held: photo", ":: gate: update complete", ":: desk: update held: music"]
+        self.assertEqual(ui.job_ended("Updating…", False, "\n".join(lines)), "Update unfinished on desk: music")
+
+    def test_an_unreadable_queue_is_not_replaced_by_a_new_order(self):
+        c = self.node()
+        c._agent_keys = lambda: {"lime": "key"}
+        util.write_text(c.orders_path, "[")
+        with self.assertRaisesRegex(util.KiwiError, "list of jobs"):
+            c.order("lime", "update")
+        self.assertEqual(util.read_text(c.orders_path), "[")
+
+    def test_a_result_after_losing_the_queue_is_kept_once(self):
+        c = self.node()
+        for client in (False, True):
+            for _ in range(2):
+                c._orders_out("lime", b"kiwi-done a1 1 failed\n", client=client)
+            row, = [o for o in c.orders("lime") if bool(o.get("client")) == client]
+            self.assertEqual((row["id"], row["rc"], row["said"]), ("a1", 1, "failed"))
+
     def test_an_update_order_says_what_waits(self):
         c = self.node()
         c._agent_keys = lambda: {"lime": "key"}
@@ -123,6 +152,26 @@ class Update(unittest.TestCase):
         self.assertIn("six hours", answer["said"])
         self.assertNotIn("no-space", answer["said"])
         self.assertFalse(c._orders_out("lime", b""))
+
+    def test_an_order_that_kept_the_earlier_image_is_unfinished(self):
+        from kiwiserver import cli, controlsync
+        c = self.node()
+        c._agent_keys = lambda: {"lime": "key"}
+        c.audit = mock.Mock()
+        order = c.order("lime", "update")
+        c._orders_out("lime", ("kiwi-done %s 0 images: a=current repo/photo=held\n" % order["id"]).encode())
+        answer = c.orders()[0]
+        self.assertEqual(answer["state"], "waiting")
+        self.assertIn("repo/photo", answer["said"])
+        self.assertIn("failed before", answer["said"])
+        self.assertNotIn("six hours", answer["said"])
+        self.assertIn("unfinished", c.audit.call_args.args[1])
+        with mock.patch.object(controlsync, "order_api", return_value=order), mock.patch.object(controlsync, "orders_api", return_value=[answer]) as ask, \
+                mock.patch.object(time, "sleep"), mock.patch.object(util, "say") as say, self.assertRaises(SystemExit) as ended:
+            cli.cmd_control(cli.build_parser().parse_args(["control", "order", c.fleet_path, "lime", "update"]))
+        self.assertNotEqual(ended.exception.code, 0)
+        ask.assert_called_once()
+        self.assertIn(answer["said"], say.call_args.args[0])
 
     def test_the_network_job_names_the_control_nodes_job_after_a_restart(self):
         def node():
@@ -407,6 +456,26 @@ class Update(unittest.TestCase):
         note = next(p for p in facts.assess(missed)[1] if p["key"] == "update-missed")
         self.assertNotIn("full", note["text"] + note["line"])
         self.assertIn("the pull failed", note["text"])
+
+
+class CheckingImages(unittest.TestCase):
+    """The mark that keeps the earlier images until the update's checks passed: written, cleared, and never a fault of its own."""
+
+    def run_it(self, script, job):
+        script = (script % job).replace("/var/lib/kiwi-server", self.d).replace("/run/kiwi-apply.lock", self.d + "/apply.lock")
+        r = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_only_its_own_update_clears_it_and_a_lost_one_is_no_fault(self):
+        self.d = self.enterContext(tempfile.TemporaryDirectory())
+        mark = Path(self.d, "checking-images")
+        self.run_it(cli.CHECK_IMAGES, "aa")
+        self.run_it(cli.CHECK_IMAGES, "bb")         # a later update
+        self.run_it(cli.IMAGES_CHECKED, "aa")
+        self.assertEqual(mark.read_text(), "bb\n")
+        self.run_it(cli.IMAGES_CHECKED, "bb")
+        self.assertFalse(mark.exists())
+        self.run_it(cli.IMAGES_CHECKED, "bb")       # a master in RAM comes back without it
 
 
 if __name__ == "__main__":

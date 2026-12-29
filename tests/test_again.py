@@ -47,11 +47,6 @@ class TestRetry(unittest.TestCase):
         for state in ("ok", "running", "waiting"):
             self.assertIsNone(Control.retry(dict(job, state=state)))
 
-    def setUp(self):            # (a network another test opened leaves its time zone)
-        zone = mock.patch.object(util, "zone", return_value=util.zone_named("UTC"))
-        zone.start()
-        self.addCleanup(zone.stop)
-
     def test_a_restore_says_what_it_replaces(self):
         job = ended("restore", ["papaya"], ask={"module": "vault", "at": "2026-12-19T03:15:00Z"})
         self.assertEqual(Control.retry(job), {"hosts": ["papaya"], "skip": [], "ask":

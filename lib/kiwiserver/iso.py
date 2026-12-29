@@ -229,6 +229,29 @@ def mark_script(host, mid):
     return MARK_SCRIPT.replace("@ID@", mid).replace("@HOST@", host.name).replace("@MARK@", MARK)
 
 
+ONCE_SCRIPT = r"""#!/bin/bash
+# kiwi-server: the one-time LUKS password onto the boot partition, until the first apply replaces it (luks.opens_itself_once)
+kiwi_once() {
+    local p m key=@KEY@
+    udevadm settle --timeout=30 2>/dev/null || true
+    p=$(lsblk -lnpo NAME,FSTYPE,LABEL @DISK@ | awk '$2 == "ext4" && $3 == "boot" { print $1 }')
+    [ -n "$p" ] && [ "$(printf '%s\n' "$p" | wc -l)" = 1 ] || { echo "kiwi-server: one boot partition expected, found: ${p:-none}"; return 1; }
+    m=$(mktemp -d) && mount "$p" "$m" || return 1
+    (umask 077; printf %s "$key" > "$m/@FILE@") && sync || { umount "$m"; return 1; }
+    umount "$m" && mount -o ro "$p" "$m" || return 1        # read back from the disk: without it the machine waits at its first boot
+    [ "$(cat "$m/@FILE@")" = "$key" ] || { umount "$m"; return 1; }
+    umount "$m" && rmdir "$m"
+}
+kiwi_once || { echo "kiwi-server: the one-time LUKS password is not on the boot partition"; exit 1; }
+"""
+
+
+def once_script(key, disk=""):
+    from . import luks
+    return (ONCE_SCRIPT.replace("@DISK@", shlex.quote(disk) if disk not in ("", "auto") else "").replace("@FILE@", luks.BOOT_KEY)
+            .replace("@KEY@", shlex.quote(key)))
+
+
 POWEROFF_SCRIPT = """#!/bin/bash
 # kiwi-server: the install is done — turn the machine off so the install media
 # can be removed before it boots again (install.on_done: poweroff)
@@ -400,6 +423,11 @@ def customize_args(tc, host, ign_path, work, poweroff=True):
         argv += ["--dest-karg-append", str(k)]
     post = os.path.join(work, host.name + ".post-install.sh")
     post_text = mark_script(host, mid)
+    once = getattr(host, "unlock_once", None)
+    if once and once["key"]:
+        from . import luks
+        post_text += once_script(once["key"], str(host.cfg.get("disk") or "")).split("\n", 1)[1]
+        argv += ["--dest-karg-append", "rd.luks.key=%s=/%s:LABEL=boot" % (once["uuid"], luks.BOOT_KEY)]
     if poweroff:
         # the live system would reboot into the installed disk — with the stick
         # or the provider's ISO still first in the boot order, that boots the

@@ -69,6 +69,12 @@ header and job strip that the GTK apps of Kiwi Network share) the same way: a
 copy in `gui/kit/`, pinned as `kiwi-template=vX.Y.Z` in `VENDORED`. It is never
 edited here.
 
+The hosting providers besides netcup are the plug-ins of
+[kiwi-providers](https://github.com/derlocke-ng/kiwi-providers): a copy in
+`providers/`, pinned as `kiwi-providers=` with a tag or a whole commit.
+`lib/kiwiserver/providers.py` loads them. Each request runs the plug-in's
+program once, with the question and its login on standard input.
+
 ## Releases
 
 Release notes:

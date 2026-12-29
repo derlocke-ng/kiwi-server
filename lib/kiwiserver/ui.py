@@ -1732,6 +1732,8 @@ def first_step(m, first=""):
         words, act = "Waits for its VPN", button("Machines", "/machines", "suggested")
     elif phase == "build" and providers.installs(m.get("provider")):
         words = "Waits for its provider"
+    elif phase in ("build", "install") and providers.takes_no_iso(m.get("provider")):
+        words, act = "No install at %s yet" % providers.get(m["provider"]).name, button("Settings", "/hosts/%s/settings" % name, "suggested")
     return group("", [row("Not installed", words, buttons=[act])], where="controller", key="first-step")
 
 
@@ -3455,7 +3457,7 @@ def card_drive_place(board, on, d, image):
             "parts": parts}
 
 
-def media_place(name, media, disk="", target="", job="", builder="", kernel_build=False):
+def media_place(name, media, *, provider="", disk="", target="", job="", builder="", kernel_build=False):
     """A machine's install media (its ⋮, Install media): made on the control node, kept in its memory, fetched from
     here. `media`: control.media_state ({state: none, building or ready, size, file, outdated}); `disk`, `target`: its
     settings' (without a disk no installer can be made, a board's or a RAM machine's needs none); `job`: the build
@@ -3491,7 +3493,8 @@ def media_place(name, media, disk="", target="", job="", builder="", kernel_buil
                             "A disk image for its board" if systems.get(target).MEDIA == "board" else "It starts from them every time",
                             buttons=[button("Make again" if state == "ready" else "Make", "run:build:%s" % name, ask=ask)]))
     return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
-            "parts": [group("", rows), {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
+            "parts": [group("", rows, desc=providers.iso_words(provider)),
+                      {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
 
 
 INSPECT_VIEWS = ("status", "stack", "script")       # the page's order: how it is now, then what it is made of
@@ -5456,7 +5459,7 @@ def add_rows(f, value=None):
 
 
 def add_choice(xs, where):
-    return [row(t, x, go=where + k) for k, t, x in xs]
+    return [row(t, x, go=where + k, pills=[("untested", "warn")] if more and more[0] else []) for k, t, x, *more in xs]
 
 
 def add_machine_place(kind="", way=None, alone=False, master="", fields=(), catalogue=(), given=None):
@@ -5469,13 +5472,16 @@ def add_machine_place(kind="", way=None, alone=False, master="", fields=(), cata
     here = "/machines/add?kind=" + kind
     if not way:
         return dict(place, back={"to": "/machines/add", "label": addflow.ASK["kind"]}, parts=[group(addflow.ASK["way"], add_choice(
-            [(w["key"], w["title"], w["text"]) for w in addflow.ways(kind, alone, master)], here + "&way="))])
+            [(w["key"], w["title"], w["text"], w.get("untested")) for w in addflow.ways(kind, alone, master)], here + "&way="))])
     form, given = way["form"], given or {}
     preset = next((f for f in fields if f["name"] == "preset"), None)
     own = [f for f in fields if f["type"] not in ("apps", "sign-in", "server") and f is not preset]
     parts = [group("", [add_rows(f, given.get(f["name"])) for f in own if not f.get("advanced")])]
     if any(f["type"] == "sign-in" for f in fields):         # (a login in the browser, then the server picked: each side's own)
         desc = "Pick it after the login." + (" It is erased." if providers.installs(way["key"]) else "")
+        if way.get("untested"):
+            desc += " Untested: nobody has tried %s with an account yet." % way["title"]
+        desc = " ".join(x for x in (desc, providers.iso_words(way["key"])) if x)
         parts.insert(0, {"kind": "slot", "name": "hoster", "title": "Your server", "desc": desc})
     if any(f.get("advanced") for f in own):
         parts.append(group("More settings", [add_rows(f, given.get(f["name"])) for f in own if f.get("advanced")]))
@@ -5488,7 +5494,8 @@ def add_machine_place(kind="", way=None, alone=False, master="", fields=(), cata
                       {"title": g, "apps": [{"value": x["name"], "label": x["title"], "help": x["text"]} for x in xs]}
                       for g, xs in addflow.parts(catalogue)]}]
     return dict(place, sub="%s · %s" % (title, way["title"]), back={"to": here, "label": addflow.ASK["way"]}, parts=[
-        sheet(parts, "add-machine:%s:%s:%s" % (form, kind, way["key"]), addflow.GO.get(form, "Add machine"), addflow.NEXT.get(form, ""))])
+        sheet(parts, "add-machine:%s:%s:%s" % (form, kind, way["key"]), addflow.GO.get(form, "Add machine"),
+              "" if providers.takes_no_iso(way["key"]) else addflow.NEXT.get(form, ""))])
 
 
 def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", alone=False):

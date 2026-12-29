@@ -34,8 +34,9 @@ def disks(h):
 
 
 def matches(h, image):
+    from . import reinstall
     # (a record from before these two were noted: nothing was said about them)
-    return all((image.get(k) or [] if k in ("erase", "mirror") else image.get(k)) == v for k, v in disks(h).items())
+    return (image.get("first") or {}) == reinstall.carries(h) and all((image.get(k) or [] if k in ("erase", "mirror") else image.get(k)) == v for k, v in disks(h).items())
 
 
 def media_id(iso):
@@ -50,7 +51,9 @@ def made(h, iso):
     path = thin.find(iso)
     if systems.get(h.target).IN_RAM:           # no installer to make one; never inherit a disk installer's id
         util.write_text(iso + ".id", os.urandom(8).hex() + "\n")
-    record = dict(disks(h), id=media_id(iso), bare=os.path.isfile(iso + ".bare"), sha256=thin.sha256(path) or util.sha256_file(path))
+    from . import reinstall
+    first = reinstall.carries(h)
+    record = dict(disks(h), **({"first": first} if first else {}), id=media_id(iso), bare=os.path.isfile(iso + ".bare"), sha256=thin.sha256(path) or util.sha256_file(path))
     keep(iso, record)
 
 
@@ -191,6 +194,8 @@ def attached(fleet, client, sid, restart=False):
     """Under the server lock, before replacing its record or starting it. A RAM image is the system
     itself, so a restart is safe only while its disk settings still match."""
     client = providers.using(client)
+    if providers.reinstalls(client.id):
+        return None                 # no media are attached there: an install again erases the server and starts from the beginning
     old = fleetstate.read(fleet.dir, strict=True).get("server_installs", {}).get(providers.server_key(client.id, sid))
     if not old or not old["pending"] and not (restart and (systems.get(old["target"]).IN_RAM or old.get("updated"))):
         return None
@@ -247,7 +252,10 @@ def previous(p):
     old = p["before"]["server"]
     if not old:
         return ""
-    at = p["provider"] or providers.DEFAULT
+    at = providers.called(p["provider"])
+    if old["pending"] and providers.reinstalls(p["provider"]):
+        return ("An install of %s on %s server %s started. Kiwi Server did not see it finish. The server may run a temporary system, "
+                "and it costs money until you delete it there." % (old["name"], at, p["sid"]))
     if old["pending"]:
         return ("An install of %s on %s server %s started. Kiwi Server did not see it finish. "
                 "Check whether %s is still attached at %s. Let the install finish before restarting." % (old["name"], at, p["sid"], old["key"], at))
@@ -276,8 +284,9 @@ def question(p, loud=False):
         disk += " Mirroring the system disk erases %s." % ", ".join(media_settings["mirror"])
     if media_settings["data"]:
         disk += " Data disks: %s." % ", ".join(media_settings["data"])
+    disk = " ".join(x for x in (disk, providers.reinstall_words(p["provider"])) if x)
     return (previous(p) + " %s %s on %s server %s with %s (%s)? %s" % (
-        "Restart" if systems.get(target).IN_RAM else "Install", p["name"], p["provider"] or providers.DEFAULT, server, media, target, disk)).strip()
+        "Restart" if systems.get(target).IN_RAM else "Install", p["name"], providers.called(p["provider"]), server, media, target, disk)).strip()
 
 
 def _check_attached(client, sid, key):

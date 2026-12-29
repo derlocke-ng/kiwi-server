@@ -509,11 +509,18 @@ def onto_the_vpn(path, said=None):
     return changed
 
 
+def master_target(provider):
+    """The operating system of a new master at a provider, where it is not Debian: "" for that. Without a drive for its install media
+    Kiwi installs CoreOS there (reinstall.py)."""
+    return "coreos" if provider in providers.PROVIDERS and providers.reinstalls(provider) else ""
+
+
 @_adding
-def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False, modules=None):
+def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False, modules=None, provider=""):
     """A new host block at the end of `hosts:`, written as text so the file's comments stay.
     `address`: a master's public address or name (its vpn-server.wg_host). `more`: further lines
-    of its block, at four spaces. `modules`: a node's parts, written in place of its preset's."""
+    of its block, at four spaces. `modules`: a node's parts, written in place of its preset's. `provider`: where a master is rented."""
+    target = target or master_target(provider)
     text = util.read_text(path)
     import yaml
     data = yaml.safe_load(text) or {}
@@ -532,9 +539,11 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         lines.append("    target: %s" % target)
     if role == "master":
         address = str(address or "").strip()     # one YAML string, even a name like yes or 123
-        if not target or systems.get(target).MEDIA == "preseed":        # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
+        debian = not target or systems.get(target).MEDIA == "preseed"
+        if debian or master_target(provider) and not systems.get(target).IN_RAM:   # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
             rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
-            lines += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (
+            lines += ["    debian: { encrypt: true }"] if debian else []
+            lines += ["    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (
                 ", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)) if rings else "")]
         lines += ["" if target else "    target: debian", "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
@@ -804,6 +813,13 @@ def _keeps_files(n):
     return any(x not in PLUMBING for x in machine_modules(n))
 
 
+def picked_words(row):
+    """What the pick of a server from the provider's list says. The page and Kiwi Server show the same."""
+    out = "%s: its address is %s" % (row["label"], row["address"]) if row.get("address") else "%s: %s" % (
+        row["label"], row.get("note") or providers.NO_ADDRESS)
+    return out + (". Its login user is %s" % row["login"] if row.get("login") not in (None, "", "root") else "")
+
+
 def questions(found=None):
     """The steps of a new fleet: what the terminal asks and what the app shows. A question
     marked `advanced` has an answer that works; it is asked only on request (`init --all`,
@@ -863,7 +879,9 @@ def questions(found=None):
              **({"help": "No master yet needs this machine's static IP address at home, and it could not find it here (it is "
                          "reached through a forwarded port): give it under On site."}
                 if os.environ.get("KIWI_STARTER") == "1" and not found.get("this") else {}),
-             "options": [{"value": p.id, "label": "A rented server at %s (%s)" % (p.name, "Kiwi Server installs it for you" if providers.installs(p.id) else "you start it from the install media")}
+             "options": [{"value": p.id, "label": "A rented server at %s (untested). %s" % (p.name, "Kiwi Server installs it for you" if providers.installs(p.id) else
+                                                                                         providers.iso_way(p.id)) if p.untested else
+                          "A rented server at %s (%s)" % (p.name, "Kiwi Server installs it for you" if providers.installs(p.id) else "you start it from the install media")}
                          for p in hosters.values()] + [
                 {"value": "vps", "label": "A rented server somewhere else (you start it from the install media)"},
                 {"value": "home", "label": "A machine on site (your router must pass a port on to it)"},
@@ -871,7 +889,9 @@ def questions(found=None):
             {"id": "provider_server", "label": "Your server there", "type": "lookup", "lookup": "master_where",
              "when": "master_where in %s" % ",".join(hosters),
              "names": {p.id: p.name for p in hosters.values()},
-             "help": "Log in at the hosting provider in your browser. Kiwi Server then lists your servers and takes the address "
+             "keys": {p.id: [dict(f) for f in p.fields] for p in hosters.values() if p.fields},
+             "installs": {k: providers.iso_words(k) for k in hosters if providers.iso_words(k)},
+             "help": "Log in at the hosting provider, in your browser or with an API key. Kiwi Server then lists your servers and takes the address "
                      "of the one you pick; nothing is changed there yet. Without it, type the address below."},
             {"id": "master_address", "label": "Public IP address", "required": True, "when": "master_where in %s" % ",".join(list(hosters) + ["vps", "home"]),
              "help": "A rented server: a DNS name of yours that points at it, or the IPv4 address your hosting provider shows, "
@@ -1299,6 +1319,9 @@ def make(answers, fleet_dir, run=None):
         defaults["unlock"] = dict(defaults.get("unlock") or {}, at_boot=a["at_boot"])
     hosts = {} if alone else {m: {"role": "master", "target": "debian", "disk": a.get("master_disk") or "auto", "master": master,
                                   "debian": {"encrypt": True}, "unlock": {"ssh": True}}}
+    if hosts and master_target(a.get("master_where")):
+        hosts[m]["target"] = master_target(a["master_where"])
+        del hosts[m]["debian"]
     if a.get("master_where") in providers.PROVIDERS:
         hosts[m]["vps"] = {"provider": a["master_where"]}
         if a.get("provider_server"):    # picked from the hoster's list: the install knows which one
@@ -1621,6 +1644,8 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                 if q.get("help"):
                     show(_wrap(q["help"], "   "))
                 who = providers.get(answers[q["lookup"]])
+                if providers.iso_words(who.id):
+                    show(_wrap(providers.iso_words(who.id), "   "))
                 if not yes("Log in to %s now and pick your server from a list? [Y/n]: " % who.name, True):
                     continue
                 try:
@@ -1641,8 +1666,10 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                             pick = int(got) - 1
                             break
                         show("   A number from 1 to %d, please." % len(rows))
-                answers.update({q["id"]: rows[pick]["id"], "master_address": rows[pick]["address"], "provider_token": token})
-                show("   %s: its address is %s" % (rows[pick]["label"], rows[pick]["address"]))
+                answers.update({q["id"]: rows[pick]["id"], "provider_token": token})
+                if rows[pick]["address"]:       # (without one yet: the address is asked for below)
+                    answers["master_address"] = rows[pick]["address"]
+                show("   " + picked_words(rows[pick]))
                 continue
             if q["id"] in answers:              # a lookup gave the answer already
                 continue

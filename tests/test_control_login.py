@@ -971,7 +971,7 @@ class LoginTest(WebBase):
         self.c.set_person("phone", "anna")
         self.c.logins = lambda name: []
         via = {"X-Real-IP": "10.8.0.7"}
-        with mock.patch.object(providers, "get", return_value=mock.Mock(id="netcup", servers=lambda path: [])):
+        with mock.patch.object(providers, "get", return_value=mock.Mock(id="netcup", fields=(), servers=lambda path: [])):
             self.assertEqual(self.send("/machines/hoster", {"provider": "netcup", "csrf": self.csrf}, cookie=self.cookie, **via)[0], 200)
             self.assertEqual(self.send("/api/hosters/netcup/login", {}, "phone", **via)[0], 200)
         for path in ("/api/machines/a/logins", "/api/hosts/a/logins"):

@@ -100,12 +100,65 @@ if [ -s "$d/current" ] && opens "$dev" "$d/current"; then echo "current $dev"; e
 echo none
 '''
 
-# stdin: the disk's key, the device. cryptsetup can resume from a LUKS2 header. A lost reply after success can start another run.
-REENCRYPT_SCRIPT = _PRELUDE + r'''
+# stdin: the disk's key, the device. A unit of the machine does it, so a connection that breaks or a killed apply does not end it: cryptsetup
+# cannot go on with a disk that is open after its process died ("still in use", cryptsetup 2.8.8; the lab, 29 Dec 2026), only after a
+# restart. The next run waits for the one that runs, and takes its result when it was over before.
+REENCRYPT_SCRIPT = r'''
+set -u
+umask 077
 IFS= read -r key; IFS= read -r dev
-printf %s "$key" > "$d/key"
-cryptsetup reencrypt --batch-mode --progress-frequency 30 --key-file="$d/key" "$dev"
-'''                          # not `exec`: the shell has to live on to run the trap that removes the key
+unit=kiwi-reencrypt done=/run/kiwi-reencrypt.done
+if ! systemctl is-active --quiet $unit && [ "$(cat $done 2>/dev/null)" != "$dev" ]; then
+    d=$(mktemp -d /run/kiwi-luks.XXXXXX) || exit 1
+    printf %s "$key" > "$d/key"
+    systemctl reset-failed $unit 2>/dev/null
+    systemd-run --quiet --unit=$unit sh -c 'cryptsetup reencrypt --batch-mode --progress-frequency 30 --key-file="$1/key" "$2"; rc=$?
+        rm -rf "$1"; [ $rc = 0 ] && echo "$2" > "$3"; exit $rc' sh "$d" "$dev" $done || { rm -rf "$d"; exit 1; }
+fi
+while systemctl is-active --quiet $unit; do sleep 2; echo .; done
+if [ "$(cat $done 2>/dev/null)" = "$dev" ]; then rm -f $done; exit 0; fi
+echo "$dev: its new volume key is not done: $(journalctl _SYSTEMD_UNIT=$unit.service -n 1 -o cat 2>/dev/null)" >&2
+exit 3
+'''
+
+
+BOOT_KEY = "kiwi-install.key"       # on the boot partition of such a CoreOS machine, until its first apply
+
+# After the first apply of a machine that a provider's stock system installed (reinstall.py): nothing opens its disk from the boot
+# partition any more, and what the first login needed goes. Every line can run again after a run that was cut off, and "clean" is said
+# only when all of it was looked at. A kernel argument that is still in /proc/cmdline names a file that is gone.
+FORGET_BOOT_KEY = _PRELUDE + atrest.OWN_DISKS + r'''
+key=/boot/@KEY@
+stays() { echo "$1" >&2; exit 5; }
+if [ -e $key ]; then
+    own_disk
+    if cryptsetup open --test-passphrase --key-file=$key "$dev" >/dev/null 2>&1; then
+        stays "$dev still opens with the one-time LUKS password on its boot partition"
+    fi
+    unshare -m sh -c "mount -o remount,rw /boot && { shred -u $key 2>/dev/null || rm -f $key; } && sync && [ ! -e $key ]" ||
+        stays "$key could not be removed"
+fi
+if [ -f /etc/crypttab ]; then sed -i '/^root[[:space:]].*[[:space:]]\/etc\/luks\/root\([[:space:]]\|$\)/d' /etc/crypttab || stays "/etc/crypttab could not be changed"; fi
+systemctl disable --quiet @UNIT@ 2>/dev/null || true
+rm -f /etc/luks/root /etc/systemd/system/@UNIT@ @NUMBER@ /etc/kiwi-server/first-login.sh || stays "the files of the first login could not be removed"
+gone=
+for i in 1 2 3 4 5 6 7; do
+    if args=$(rpm-ostree kargs 2>/dev/null); then
+        k=$(printf '%s\n' "$args" | tr ' ' '\n' | grep -m1 '^rd[.]luks[.]key=[^=]*=/@KEY@:LABEL=boot$' || true)
+        if [ -z "$k" ]; then gone=yes; break; fi
+        rpm-ostree kargs --delete-if-present="$k" >/dev/null 2>&1 && continue
+    fi
+    sleep @PAUSE@
+done
+[ -n "$gone" ] || stays "the kernel argument for the one-time LUKS password could not be removed"
+echo clean
+'''.replace("@KEY@", BOOT_KEY).replace("@UNIT@", "kiwi-first-login.service").replace("@NUMBER@", "/etc/kiwi-server/first-login")
+
+
+def forget_boot_key(host, tgt):
+    said = remote.run(tgt, FORGET_BOOT_KEY.replace("@PAUSE@", "10"))
+    if said.split()[-1:] != [b"clean"]:
+        raise KiwiError("%s: what its install left behind is still there. Apply it again." % host.name)
 
 
 def _path(fleet, name, kind):
@@ -192,10 +245,27 @@ def _make(path, length, chosen=""):
     return key
 
 
+def opens_itself_once(host):
+    """CoreOS at a provider whose servers have no TPM and no drive (reinstall.py): its install media carry a one-time LUKS password, and
+    until the first apply its disk opens with it from the boot partition. uCore restarts twice before that apply."""
+    from . import providers
+    co = host.cfg.get("coreos") or {}
+    return systems.get(host.target).MEDIA == "ignition" and providers.reinstalls(host.provider()) and bool(host.cfg.get("encryption", True)) \
+        and not co.get("luks") and not co.get("boot_device")
+
+
+def _installed_once(host):
+    """Has its installed system such a one-time password? By the record of its install, whatever its settings say since; without one
+    (it was installed by hand, or not yet), by its settings."""
+    from . import reinstall
+    rec = reinstall.peek(host)
+    return rec["once"] if rec else opens_itself_once(host)
+
+
 def uses_one_time_key(host):
     """Installed with a one-time key that the first apply replaces: an encrypted Debian install,
-    or an encrypted board whose image kiwi-server built (armbian.encrypt with a builder)."""
-    return systems.get(host.target).one_time_password(host.cfg)
+    an encrypted board whose image kiwi-server built (armbian.encrypt with a builder), or CoreOS at some providers."""
+    return _installed_once(host) or systems.get(host.target).one_time_password(host.cfg)
 
 
 def _block(host):
@@ -265,7 +335,8 @@ def _one_time(host):
         _forget_install_boot(host)
         key = _make(path, ONCE_LENGTH)
         # stderr: `script` and --porcelain keep stdout for their payload
-        print(":: made %s — %s's disk asks for this LUKS password at its first boot; the first apply replaces it"
+        print((":: made %s — %s's disk opens with this LUKS password; the first apply replaces it" if opens_itself_once(host) else
+               ":: made %s — %s's disk asks for this LUKS password at its first boot; the first apply replaces it")
               % (path, host.name), file=sys.stderr)
     return key
 
@@ -459,6 +530,8 @@ def _chosen_is_on(host):
 
 
 def wants_reencrypt(host):
+    if _installed_once(host):           # its one-time password lay on the boot partition of a rented server
+        return True
     setting = _block(host).get("reencrypt")
     return host.role == "master" if setting is None else bool(setting)
 
@@ -492,6 +565,18 @@ def swap(host, tgt, keep=lambda: None):
         return _swap(host, tgt, keep)
 
 
+def _taken_out(host, tgt):
+    """The install gave its disk a one-time password that is not here any more: an apply took it out and was cut off later, or the file
+    is lost. Then no secret goes to that disk."""
+    waits, current = _path(host.fleet, host.name, "next"), current_key(host)
+    out = remote.run(tgt, SWAP_SCRIPT, ("\n%s\n%s\n" % (_read(waits), current)).encode()) if current or _read(waits) else b""
+    if out.split()[:1] == [b"already"]:
+        util.settle(waits, key_file(host))
+    elif out.split()[:1] != [b"current"]:
+        raise KiwiError("%s: the one-time LUKS password of its install is gone (%s), and its disk opens with no other one on record. "
+                        "Install it again." % (host.name, once_file(host)))
+
+
 def _swap(host, tgt, keep):
     """At first contact, before the role's secrets reach the machine: the
     one-time key out, a generated one in. The new key is in the secret store's
@@ -512,6 +597,11 @@ def _swap(host, tgt, keep):
                 util.warn(str(e) if util.named(e, "data-disk-old-password") else    # (its system disk has it)
                           "%s: the LUKS password chosen for it waits: %s" % (host.name, e))
     once, supplied = on_media(host)
+    from . import reinstall
+    if reinstall.peek(host).get("once") and not once:
+        _taken_out(host, tgt)
+        keep()
+        return then()
     if not once and not supplied:
         return then()
     # with a password in its settings nobody knows for sure which one its disk has: said, and the apply goes on
@@ -573,6 +663,8 @@ def _swap(host, tgt, keep):
     if once and wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())
+    if once and opens_itself_once(host) and not reinstall.peek(host):       # (installed by hand from such media: no record, no reinstall.finish)
+        forget_boot_key(host, tgt)
     if once:
         _set_in_the_settings(host, new)     # (before the one-time one goes: a run that is cut off comes by here again)
     util.settle(next_path, key_path)

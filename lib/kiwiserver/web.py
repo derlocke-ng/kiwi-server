@@ -576,10 +576,12 @@ and installs it there by itself. <strong>{{ m.ram_boot or "Everything on that se
 {% set ask, confirmed = install_ask(m.name) %}<form method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="confirmed" value="{{ confirmed }}"><input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button class="primary">Install at {{ m.installs_at }}</button></form>
+{% elif m.phase in ("build", "install") and not m.here and no_iso(m.provider) %}<p>{{ iso_words(m.provider) }}</p>
+<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
 {% elif m.phase == "build" and system(m.target).MEDIA == "board" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">{{ board_words.build }}</button></form>
-{% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes.</span></p>
+{% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes. {{ iso_words(m.provider) }}</span></p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Make install media</button></form>
 {% elif m.phase == "install" and m.here and m.lost and unpublished() %}<p><strong>This machine can take the place of {{ m.name }}.</strong></p><p>{{ look_first }}</p>
@@ -603,9 +605,9 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 <a class="btn" href="/hosts/{{ m.name }}/card">Write card…</a>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove image</button></form></div>
 {% for line in board_steps(m.builder) %}<p>{{ line }}</p>{% endfor %}
-{% elif m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
-{% if m.role == "master" %}and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
-{% else %}and write them to a USB stick.{% endif %}
+{% elif m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB){% if iso_words(m.provider) %}. {{ iso_words(m.provider) }}
+{% elif m.role == "master" %} and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
+{% else %} and write them to a USB stick.{% endif %}
 <span class="muted">Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it
 from your computer afterwards.</span></p>
 <div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch install media</a>
@@ -655,11 +657,11 @@ TEMPLATES = {
 <option value="{{ o.value }}"{% if o.value == value %} selected{% endif %}>{{ o.short or o.label }}</option>{% endfor %}</optgroup>{% endfor %}</select>
 {% else %}<input id="f-{{ name }}" name="{{ name }}" value="{{ value }}"{% if q.secret %} type="password" autocomplete="off"{% endif %}>{% endif %}
 {% if err %}<p class="bad">{{ err }}</p>{% endif %}</div>{% endif %}{% endmacro %}
-{% macro lookup(q) %}<div class="q lookup" data-when="{{ q.when }}" data-names="{{ q.names | tojson | forceescape }}" data-by="{{ q.lookup }}">
-<label>{{ q.label }}</label><p class="muted" style="margin:0 0 4px">{{ q.help }}</p>
+{% macro lookup(q) %}<div class="q lookup" data-when="{{ q.when }}" data-names="{{ q.names | tojson | forceescape }}" data-by="{{ q.lookup }}" data-keys="{{ (q["keys"] or {}) | tojson | forceescape }}" data-installs="{{ (q["installs"] or {}) | tojson | forceescape }}">
+<label>{{ q.label }}</label><p class="muted" style="margin:0 0 4px">{{ q.help }}</p><p class="hoster-installs" style="margin:0 0 4px"></p>
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
 <div class="hoster-ask"><label for="h-code">Setup code</label><p class="muted" style="margin:0 0 4px">The same as below: it
-proves that this is your machine.</p><input id="h-code" autocomplete="off">
+proves that this is your machine.</p><input id="h-code" autocomplete="off"><div class="hoster-keys"></div>
 <div class="actions"><button type="button" class="hoster-go">Log in, pick</button></div></div>
 <select class="hoster-list" style="display:none" aria-label="{{ q.label }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
@@ -818,6 +820,7 @@ the secret store after every reboot of this machine.</p>
     pick.querySelectorAll("input").forEach(function (b) { b.checked = start.apps.indexOf(b.value) >= 0; });
     pick.parentNode.querySelector(".apps-from").value = e.target.value;
   });
+{{ hoster_js }}
   document.querySelectorAll(".lookup").forEach(function (box) {      // sign in at the hoster, pick the server
     var go = box.querySelector(".hoster-go"), say = box.querySelector(".hoster-say"), list = box.querySelector(".hoster-list");
     var code = box.querySelector("#h-code"), main = document.getElementById("code"), names = JSON.parse(box.dataset.names || "{}");
@@ -828,11 +831,21 @@ the secret store after every reboot of this machine.</p>
     function failed(why) { say.textContent = "That did not work: " + why + ". Type the public IP address below instead."; go.disabled = false; }
     function take() {
       var r = JSON.parse(list.value); field("provider_server").value = r.id; field("master_address").value = r.address;
-      say.textContent = "Its public IP address is " + r.address + ".";
+      say.textContent = hosterSaid(r); hosterForget(box);
     }
     list.addEventListener("change", take);
-    function poll(handle, name, opened) {
+    var ask = JSON.parse(box.dataset.keys || "{}"), installs = JSON.parse(box.dataset.installs || "{}"), round = 0;
+    function shown() { hosterKeys(box, ask[by()] || []); box.querySelector(".hoster-installs").textContent = installs[by()] || ""; }
+    function other() {              // another provider: its own fields, and no pick of the one before
+      round += 1; field("hoster").value = ""; field("provider_server").value = ""; list.style.display = "none"; go.disabled = false;
+      box.querySelector(".hoster-ask").style.display = ""; say.textContent = ""; shown();
+    }
+    document.querySelector('[name="' + box.dataset.by + '"]').addEventListener("change", other);
+    shown();
+    function poll(handle, name, opened, at) {
+      if (at !== round) return;
       fetch("/setup/hoster/" + encodeURIComponent(handle), {cache: "no-store"}).then(function (r) { return r.json(); }).then(function (s) {
+        if (at !== round) return;
         if (s.error && !s.state) return failed(s.error);
         if (s.state === "failed") return failed(s.error || "no answer");
         if (s.url && !opened) {
@@ -840,18 +853,18 @@ the secret store after every reboot of this machine.</p>
           var a = document.createElement("a"); a.href = s.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "Log in to " + name;
           say.append(a, " in a new tab and confirm it there; setup continues automatically.");
         }
-        if (s.state !== "listed") return setTimeout(function () { poll(handle, name, opened); }, 2000);
+        if (s.state !== "listed") return setTimeout(function () { poll(handle, name, opened, at); }, 2000);
         list.innerHTML = "";
-        s.rows.forEach(function (r) { var o = document.createElement("option"); o.value = JSON.stringify({id: r.id, address: r.address}); o.textContent = r.label; list.appendChild(o); });
+        s.rows.forEach(function (r) { var o = document.createElement("option"); o.value = hosterValue(r); o.textContent = r.label; list.appendChild(o); });
         field("hoster").value = handle; list.style.display = ""; box.querySelector(".hoster-ask").style.display = "none"; take();
-      }).catch(function () { setTimeout(function () { poll(handle, name, opened); }, 4000); });
+      }).catch(function () { setTimeout(function () { poll(handle, name, opened, at); }, 4000); });
     }
     go.addEventListener("click", function () {
-      var p = by(), name = names[p] || p;
+      var p = by(), name = names[p] || p, at = round;
       go.disabled = true; say.textContent = "Asking " + name + "…";
-      fetch("/setup/hoster", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({provider: p, code: code.value})})
-        .then(function (r) { return r.json(); }).then(function (d) { if (d.error) return failed(d.error); poll(d.handle, name, false); })
-        .catch(function () { failed("this page did not answer"); });
+      fetch("/setup/hoster", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({provider: p, code: code.value, keys: hosterTyped(box)})})
+        .then(function (r) { return r.json(); }).then(function (d) { if (at !== round) return; if (d.error) return failed(d.error); poll(d.handle, name, false, at); })
+        .catch(function () { if (at === round) failed("this page did not answer"); });
     });
   });
   if ({{ guess | tojson }}) {       // the machine could not tell (a container): what this browser says
@@ -2270,20 +2283,37 @@ TEMPLATES["shared.html"] = """{% for n in linked if n.services %}<h2>Shared by {
 <td class="wide">{% if s.ms is not none %}{{ s.ms }} <span class="sm">ms</span>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% endfor %}"""
 
 
+# the login at a hosting provider, on the first-run page and under Add machine: the fields of one that asks for keys (no names: the
+# form around them never sends them), and what a picked server is said to be
+HOSTER_JS = """
+  function hosterKeys(box, fields) {
+    var at = box.querySelector(".hoster-keys"); at.textContent = "";
+    fields.forEach(function (f) { var l = document.createElement("label"), p = document.createElement("p"), i = document.createElement("input");
+      l.textContent = f.title; p.className = "muted"; p.style.margin = "0 0 4px"; p.textContent = f.help; i.dataset.key = f.key;
+      i.type = f.secret ? "password" : "text"; i.autocomplete = "off"; i.setAttribute("aria-label", f.title); i.style.marginBottom = "10px"; at.append(l, p, i); });
+  }
+  function hosterTyped(box) { var out = {}; box.querySelectorAll(".hoster-keys input").forEach(function (i) { out[i.dataset.key] = i.value; }); return out; }
+  function hosterForget(box) { box.querySelectorAll(".hoster-keys input").forEach(function (i) { i.value = ""; }); }
+  function hosterSaid(r) { return (r.address ? "Its public IP address is " + r.address + "." : r.note || "It has no IP address yet.") +
+    (r.login && r.login !== "root" ? " Its login user is " + r.login + "." : ""); }
+  function hosterValue(r) { return JSON.stringify({id: r.id, address: r.address, note: r.note, login: r.login}); }
+"""
+
 # a master at a hosting provider (Add machine): the login there, then the server picked from the account's list. The slot
 # "hoster" of its form (ui.add_machine_place)
-TEMPLATES["hoster.html"] = """{% for p, pname in hosters.items() %}<div class="lookup-m card" data-provider="{{ p }}" data-name="{{ pname }}">
+TEMPLATES["hoster.html"] = """{% for p, pname in hosters.items() %}<div class="lookup-m card" data-provider="{{ p }}" data-name="{{ pname }}" data-keys="{{ (keys[p] or []) | tojson | forceescape }}">
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
-<div class="actions" style="margin-top:0"><button type="button" class="hoster-go">{{ pname }} login</button></div>
+<div class="hoster-keys"></div><div class="actions" style="margin-top:0"><button type="button" class="hoster-go">Log in</button></div>
 <select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}
-<script>
+<script>""" + HOSTER_JS + """
 document.querySelectorAll(".lookup-m").forEach(function (box) {
+  hosterKeys(box, JSON.parse(box.dataset.keys));
   var go = box.querySelector(".hoster-go"), say = box.querySelector(".hoster-say"), list = box.querySelector(".hoster-list");
   var csrf = box.closest("form").querySelector('[name="csrf"]').value, name = box.dataset.name;
   function failed(why) { say.textContent = "That did not work: " + why + ". Type the public IP address instead."; go.disabled = false; }
   function take() { var r = JSON.parse(list.value); box.querySelector('[name="provider_server"]').value = r.id;
-    box.closest("form").elements.address.value = r.address; say.textContent = "Its public IP address is " + r.address + "."; }
+    box.closest("form").elements.address.value = r.address; say.textContent = hosterSaid(r); }
   list.addEventListener("change", take);
   function poll(handle, opened) {
     fetch("/machines/hoster/" + encodeURIComponent(handle), {cache: "no-store"}).then(function (r) { return r.json(); }).then(function (s) {
@@ -2292,14 +2322,14 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
         a.target = "_blank"; a.rel = "noopener"; a.textContent = "Log in to " + name; say.append(a, " in a new tab and confirm it there."); }
       if (s.state !== "listed") return setTimeout(function () { poll(handle, opened); }, 2000);
       list.innerHTML = ""; s.rows.forEach(function (r) { var o = document.createElement("option");
-        o.value = JSON.stringify({id: r.id, address: r.address}); o.textContent = r.label; list.appendChild(o); });
-      box.querySelector('[name="hoster"]').value = handle; list.style.display = ""; go.style.display = "none"; take();
+        o.value = hosterValue(r); o.textContent = r.label; list.appendChild(o); });
+      box.querySelector('[name="hoster"]').value = handle; list.style.display = ""; go.style.display = "none"; box.querySelector(".hoster-keys").style.display = "none"; hosterForget(box); take();
     }).catch(function () { setTimeout(function () { poll(handle, opened); }, 4000); });
   }
   go.addEventListener("click", function () {
     go.disabled = true; say.textContent = "Asking " + name + "…";
     fetch("/machines/hoster", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({provider: box.dataset.provider, csrf: csrf})}).then(function (r) { return r.json(); })
+      body: JSON.stringify({provider: box.dataset.provider, csrf: csrf, keys: hosterTyped(box)})}).then(function (r) { return r.json(); })
       .then(function (d) { if (d.error) return failed(d.error); poll(d.handle, false); }).catch(function () { failed("this page did not answer"); });
   });
 });
@@ -4016,7 +4046,7 @@ def make_app(control: Control):
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
                         "vpn_client_note": machtable.vpn_client_note(h.get("vpn_client_for")),
                         "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
-                        "phase": h.get("phase") or "", "provider": h.get("provider") or "", "installs_at": providersmod.installs(h.get("provider") or ""), "address": h.get("address") or "",
+                        "phase": h.get("phase") or "", "provider": h.get("provider") or "", "installs_at": providersmod.installs_name(h.get("provider") or ""), "address": h.get("address") or "",
                         "target": h.get("target") or "",       # (a board's steps are its own: an image for its SD card)
                         "ram_boot": providersmod.ram_boot(image.get("scratch", h.get("scratch_disk"))) if systems.get(image.get("target")).IN_RAM else "",
                         "installed": bool(h.get("installed")),
@@ -4460,7 +4490,7 @@ def make_app(control: Control):
         errors = errors or {}
         opened = [st["id"] for st in steps if any(q.get("advanced") and q["id"] in errors for q in st["questions"])]
         return page("setup.html", steps=steps, values=values, errors=errors, error=error, machines=machines,
-                    blank=blank, free=free, open=opened, guess=not values and found["timezone"] in ("UTC", "Etc/UTC"),
+                    blank=blank, free=free, open=opened, hoster_js=HOSTER_JS, guess=not values and found["timezone"] in ("UTC", "Etc/UTC"),
                     back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None,
                     back_offsite=back_offsite)
 
@@ -4530,7 +4560,7 @@ def make_app(control: Control):
             body = {}
         try:
             handle = await run_in_threadpool(control.hoster_start, str(body.get("provider") or ""),
-                                             str(body.get("code") or ""), address(request))
+                                             str(body.get("code") or ""), address(request), keys=body.get("keys"))
         except KiwiError as e:
             await asyncio.sleep(1)
             return JSONResponse({"error": str(e)}, status_code=403)
@@ -4770,7 +4800,7 @@ def make_app(control: Control):
 
     @app.post("/api/setup/hoster")
     async def api_setup_hoster(request: Request):
-        """{code, hoster} -> {handle, url, user_code, state, error}: the page's "Sign in and pick it", for the
+        """{code, hoster, keys (what the question's `keys` ask for)} -> {handle, url, user_code, state, error}: the page's "Sign in and pick it", for the
         Kiwi app, which opens `url` in a browser. Then GET /api/setup/hoster/{handle} lists the servers."""
         closed = first_run_closed()
         if closed:
@@ -4795,7 +4825,7 @@ def make_app(control: Control):
             why = "That is not the setup code. After five wrong tries, wait ten minutes."
             return JSONResponse({"error": why, "wrong": {"code": why}}, status_code=400)
         try:
-            handle = await run_in_threadpool(control.hoster_start, hoster, code, who)
+            handle = await run_in_threadpool(control.hoster_start, hoster, code, who, keys=body.get("keys"))
         except KiwiError as e:
             return JSONResponse({"error": str(e), "wrong": {}}, status_code=400)
         return await hoster_answer(handle)
@@ -4812,7 +4842,8 @@ def make_app(control: Control):
         if s is None:
             return JSONResponse({"error": "no such sign-in"}, status_code=404)
         return JSONResponse({"state": s["state"], "url": s["url"], "user_code": s["user_code"], "error": s["error"],
-                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"]}
+                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"],
+                                          **{k: r[k] for k in ("note", "login") if r.get(k)}}
                                          for r in s["rows"]]}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/join-me")
@@ -5795,7 +5826,7 @@ def make_app(control: Control):
         return shared_place(request, "/machines", uimod.add_machine_place(
             kind, w, not master, master, fields, schema.get("modules"), {k: q[k] for k in ("address", "name") if q.get(k)}),
             {"hoster": lambda p: slot_group(p, env.get_template("hoster.html").render(
-                hosters={w["key"]: w["title"]}))})
+                hosters={w["key"]: w["title"]}, keys={k: p.fields for k, p in providersmod.PROVIDERS.items() if k == w["key"]}))})
 
     def add_one_page(request, **kw):
         """Add device: a step of kiwiserver.ui.add_device_place (addone), or with `made` its QR code, shown once."""
@@ -5907,7 +5938,7 @@ def make_app(control: Control):
         if not u:
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            handle = await run_in_threadpool(control.hoster_start, str(body.get("provider") or ""), "", address(request), u)
+            handle = await run_in_threadpool(control.hoster_start, str(body.get("provider") or ""), "", address(request), u, body.get("keys"))
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=403)
         return JSONResponse({"handle": handle}, headers={"Cache-Control": "no-store"})
@@ -6210,7 +6241,8 @@ def make_app(control: Control):
         groups = control.group_choices()
         default_group = info.get("default_group") or ""
         kinds = [{"kind": k, "title": t, "text": x,
-                  "ways": [{"way": w["key"], "title": w["title"], "text": w["text"], "form": w["form"],
+                  "ways": [{"way": w["key"], "title": w["title"], "text": ("Untested. " if w.get("untested") else "") + w["text"],
+                            "untested": bool(w.get("untested")), "form": w["form"],
                             "fields": way_fields(k, w, router, presets, groups, default_group)}
                            for w in addflow.ways(k, not master, master)]} for k, t, x in addflow.KINDS]
         sites = sorted({str(m.get("site") or "home") for m in placed([])[0] if m.get("role") and m["role"] != "master"})
@@ -6220,7 +6252,7 @@ def make_app(control: Control):
                 "boards": list(addflow.BOARDS),
                 "targets": [{"target": k, "text": x} for k, x in (schema.get("targets") or configmod.TARGETS).items()],
                 "providers": [{"provider": p.id, "name": p.name,
-                               "login_kept": os.path.isfile(os.path.join(control.fleet_dir, p.token_file()))}
+                               "login_kept": os.path.isfile(os.path.join(control.fleet_dir, p.token_file())), **({"untested": True} if p.untested else {})}
                               for p in providersmod.hosters().values()],
                 "sites": sites, "groups": groups, "default_group": default_group,
                 "default_gateway": router if router != "?" else "", "master": master}
@@ -6284,7 +6316,8 @@ def make_app(control: Control):
     # a sign-in at a hosting provider, for a running network (the page's "Log in at netcup and pick it")
     @app.post("/api/hosters/{provider}/login")
     async def api_hoster_login(request: Request, provider: str):
-        """-> {handle, url, user_code, state, error}: a sign-in at the hosting provider started on the control node;
+        """{keys} (what the sign-in field's `keys` ask for) -> {handle, url, user_code, state, error}: a sign-in at the hosting
+        provider started on the control node;
         Kiwi opens `url`. GET /api/hosters/{provider}/login/{handle} then lists the account's servers."""
         who = bearer(request)
         if not who:
@@ -6292,14 +6325,18 @@ def make_app(control: Control):
         if not providersmod.supports(provider, "servers"):
             return JSONResponse({"error": "Kiwi Server signs in at %s." % " or ".join(providersmod.hosters())}, status_code=404)
         try:
-            handle = await run_in_threadpool(control.hoster_start, provider, "", address(request), who)
+            body = await request.json()
+        except ValueError:
+            body = {}
+        try:
+            handle = await run_in_threadpool(control.hoster_start, provider, "", address(request), who, body.get("keys") if isinstance(body, dict) else None)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return await hoster_answer(handle)
 
     @app.get("/api/hosters/{provider}/login/{handle}")
     def api_hoster_login_state(request: Request, provider: str, handle: str):
-        """{provider, state (starting, signing-in, listed, failed), url, user_code, error, servers: [{id, name, address}]}.
+        """{provider, state (starting, signing-in, listed, failed), url, user_code, error, servers: [{id, name, address, note, login}]}.
         To use a server: POST /api/machines/add {kind: rented, way, hoster: handle, provider_server: its id}."""
         if not (bearer(request) or user(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
@@ -6308,7 +6345,8 @@ def make_app(control: Control):
             return JSONResponse({"error": "no such sign-in"}, status_code=404)
         return JSONResponse({"provider": s["provider"], "state": s["state"], "url": s["url"], "user_code": s["user_code"],
                              "error": s["error"],
-                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"]}
+                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"],
+                                          **{k: r[k] for k in ("note", "login") if r.get(k)}}
                                          for r in s["rows"]]}, headers={"Cache-Control": "no-store"})
 
     # install media: a machine's ISO or disk image, a desktop's ISO
@@ -8992,7 +9030,7 @@ def make_app(control: Control):
     env.globals.update(replacement=installmod.REPLACEMENT, board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
                        board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
     env.globals.update(adopt_href=adopt_href, adopted_words=uimod.ADOPTED_WORDS, not_adopted_words=uimod.NOT_ADOPTED_WORDS, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=install_ask, without_media=without_media, moving_words=moving_words,
-                       media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, no_vpn=alone, moves_home=MOVES_HOME, home_ask=HOME_ASK, vpn_ask=VPN_ASK, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
+                       media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, iso_words=providersmod.iso_words, no_iso=providersmod.takes_no_iso, no_vpn=alone, moves_home=MOVES_HOME, home_ask=HOME_ASK, vpn_ask=VPN_ASK, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -9046,13 +9084,16 @@ def make_app(control: Control):
             title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
             text = (m["ram_boot"] or "Everything on that server is erased.") + " The first time, the job shows a page of %s to log in at." % p
             acts = install
+        elif ph in ("build", "install") and not m["here"] and providersmod.takes_no_iso(m["provider"]):
+            title, text, acts = providersmod.iso_words(m["provider"]), "", [settings]
         elif ph == "build" and systems.get(m.get("target")).MEDIA == "board":
             title, text, info = addflow.board_build(m.get("builder"), m.get("kernel_build"))
             if info:
                 more["info"] = info
             acts = [{"label": addflow.BUILD_IMAGE, "job": job("build")}]
         elif ph == "build":
-            title, text = "Next: its install media, a file of about 1 GB.", "Making it takes a few minutes."
+            title, text = "Next: its install media, a file of about 1 GB.", " ".join(
+                x for x in ("Making it takes a few minutes.", providersmod.iso_words(m["provider"])) if x)
             acts = [{"label": "Make install media", "job": job("build")}]
         elif ph == "install" and m["here"] and m.get("lost") and control.restored() is not None:
             title, text, acts = "This machine can take the place of %s." % name, LOOK_FIRST, []
@@ -9097,7 +9138,8 @@ def make_app(control: Control):
             master = m["role"] == "master"
             done = [m["ram_boot"]] if m["ram_boot"] else uimod.install_done_words(name, m["on_done"], "them" if master else "the USB stick")
             more["links"] = uimod.said_links(done)
-            title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
+            there = providersmod.iso_words(m["provider"])
+            title = "1. Fetch its install media (%d MB). %s" % (mb, there) if there else "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
                                                               "site: write them to a USB stick)." if master
                                                               else "and write them to a USB stick.")
             text = "\n".join([
@@ -10279,7 +10321,7 @@ def make_app(control: Control):
         job = next((j["id"] for j in control.jobs(40) if j.get("action") == "build" and name in (j.get("hosts") or [])
                     and j.get("state") in ("waiting", "running")), "")
         media = control.media_state(name, building={name} if job else set())
-        return shared_place(request, "/machines", uimod.media_place(name, media, disk=str(row.get("disk") or ""),
+        return shared_place(request, "/machines", uimod.media_place(name, media, provider=str(row.get("provider") or "") if row.get("role") == "master" else "", disk=str(row.get("disk") or ""),
                                                                     target=str(row.get("target") or ""), job=job,
                                                                     builder=str(row.get("builder") or ""), kernel_build=row.get("kernel_build")))
 

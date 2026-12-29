@@ -422,7 +422,9 @@ class TestSteps(WebBase):
     def test_a_name_with_a_quote_stays_text_in_the_question(self):
         """The question of Install at … was HTML escaped alone: a browser undoes that before it reads the JavaScript."""
         self.login()
-        self.enterContext(mock.patch.dict(providers.PROVIDERS, {"o'net": providers.PROVIDERS["netcup"]}))
+        self.enterContext(mock.patch.dict(providers.PROVIDERS, {"o'net": mock.Mock(wraps=providers.PROVIDERS["netcup"], can=providers.PROVIDERS["netcup"].can,
+                                                                                         untested=False, iso=None)}))
+        providers.PROVIDERS["o'net"].name = "o'net"
         for phase in ("build", "install"):
             steps, _order, home = self.steps({"hosts": [row("kumquat", phase=phase, provider="o'net")]})
             shown = page_actions("kumquat", cards(home)["kumquat"])["Install at o&#39;net"]
@@ -432,20 +434,20 @@ class TestSteps(WebBase):
             self.assertEqual(json.loads(asked[len("return confirm("):-1]), shown["confirm"])      # (what the browser runs)
 
     def test_a_server_at_a_provider_kiwi_cannot_install_at(self):
-        """vps.provider: hetzner. Its one button was Install at hetzner, which made its media; asked for by name now, it was
+        """vps.provider: elsewhere. Its one button was Install at elsewhere, which made its media; asked for by name now, it was
         refused and nothing made them. It has the steps of media started by hand, again after it was set up too."""
         self.login()
         media = {"label": "Make install media", "job": {"action": "build", "hosts": ["quince"]}}
         for phase in ("build", "install", "applied"):
-            info = {"hosts": [row("quince", "master", phase, provider="hetzner")]}
+            info = {"hosts": [row("quince", "master", phase, provider="elsewhere")]}
             steps, _order, home = self.steps(info, "/api/steps?machine=quince")
             self.assertIn(media, steps["quince"]["actions"], phase)
-            self.assertEqual(steps["quince"]["provider"], "hetzner")
+            self.assertEqual(steps["quince"]["provider"], "elsewhere")
             if phase == "applied":
                 with patched(self.network(info)):
                     home = self.ask("/hosts/quince")[1]
             self.assertIn(">Make install media</button>", home)
-            self.assertNotIn("Install at hetzner", home)
+            self.assertNotIn("Install at elsewhere", home)
 
     def test_no_card_has_two_buttons_of_one_name(self):
         """The Kiwi app tells a card's buttons apart by their label."""

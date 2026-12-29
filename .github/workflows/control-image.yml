@@ -14,7 +14,7 @@ name: control image
 on:
   push:
     branches: [main]
-    paths: ['lib/**', 'roles/**', 'modules/**', 'bin/**', 'data/**', 'kiwi.manifest',
+    paths: ['lib/**', 'roles/**', 'modules/**', 'providers/**', 'bin/**', 'data/**', 'kiwi.manifest',
             'container/Containerfile.control', '.github/workflows/control-image.yml']
   pull_request:
     paths: ['container/Containerfile.control', 'tools/control-image-tags.sh', '.github/workflows/control-image.yml']

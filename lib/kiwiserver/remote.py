@@ -125,8 +125,15 @@ def address_of(tgt):
     return rest.rsplit(":", 1)[0] if tgt.startswith("ssh://") and rest.count(":") == 1 else rest
 
 
+def _guard(host):
+    """Nothing goes to a machine whose SSH host key an install has to prove first (reinstall.py)."""
+    from . import reinstall
+    reinstall.guard(host)
+
+
 def target(host, override=None):
     """user@address: the admin user at the hostname, unless told otherwise; on admin.ssh_port."""
+    _guard(host)
     if override:
         return override if override.startswith("ssh://") else with_port(override, ssh_port(host))
     return with_port("%s@%s" % (host.admin["user"], own_name(host)), ssh_port(host))
@@ -384,6 +391,7 @@ def reach(host, override=None):
     record: an address on someone else's LAN must never get a role script
     because the first key it showed was accepted. Nothing on record: the name.
     """
+    _guard(host)
     if override:
         return target(host, override) if remote_port_answers(override, ssh_port(host)) else override
     there = answering(host)
@@ -395,6 +403,10 @@ def reach(host, override=None):
 def answering(host):
     """reach() without the last resort: user@address where the machine answers now, or None when
     none of its addresses does (a machine that is off: no login is tried, it costs no minute)."""
+    try:
+        _guard(host)
+    except KiwiError:
+        return None
     user, port = host.admin["user"], ssh_port(host)
     own_key(host)
     for p in ([port, 22] if port != 22 else [22]):      # 22 still, while a move to another port is under way

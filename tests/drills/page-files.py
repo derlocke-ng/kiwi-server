@@ -116,6 +116,10 @@ def main():
     os.environ.setdefault("KIWI_UI", "shared")
     out, paths = sys.argv[1], sys.argv[2:] or ["/status"]
     os.makedirs(out, exist_ok=True)
+    if os.environ.get("KIWI_SHOTS_ALONE"):                  # (Add machine as in a network without a master)
+        from kiwiserver import addflow
+        ways = addflow.ways
+        addflow.ways = lambda kind, alone=False, master="": ways(kind, True, "")
     if os.environ.get("KIWI_SHOTS_NET"):
         import networks
         with getattr(networks, os.environ["KIWI_SHOTS_NET"])() as net:

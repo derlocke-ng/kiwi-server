@@ -25,6 +25,7 @@ today is in the [documentation](../README.md).
 | [Tor, Nostr and answers from the road](emergency-channel.md) | a way to the machines when the VPN is down, messages over Nostr, who may answer a question of the control node (proposal) |
 | [Desktops and Kiwi Agent](clients.md) | desktops, laptops and pentest systems known and kept by the network. Built (2.329.0 to 2.336.0) |
 | [Onion services](onion.md) | services over Tor, through a VPN by default on a node |
+| [Install at other hosting providers](provider-install.md) | a server without a drive for the ISO: a start configuration, a proven SSH host key, the installer in RAM |
 | [The starter stick](starter.md) | a network from a phone: one image, the rest in a browser |
 | [Standing decisions](decisions.md) | what is decided, and where each is explained |
 | [Machines that keep themselves current](engine.md) | how a change reaches a machine without a person applying it. Steps 1 and 2 built (2.335.0 to 2.342.0) |

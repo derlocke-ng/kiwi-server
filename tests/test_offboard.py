@@ -187,7 +187,7 @@ class RenewTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         fleet = types.SimpleNamespace(resolve_path=lambda p: os.path.join(self.tmp, p))
-        self.h = types.SimpleNamespace(fleet=fleet, name="fig", target="coreos", role="node", cfg={"debian": {}})
+        self.h = types.SimpleNamespace(fleet=fleet, name="fig", target="coreos", role="node", cfg={"debian": {}}, provider=lambda: "")
         os.makedirs(os.path.join(self.tmp, "secrets", "luks"))
         self.put("key", "old-one")
         self.disk, self.asked = {"old-one"}, []         # the passwords that open its disk; what the machine was asked

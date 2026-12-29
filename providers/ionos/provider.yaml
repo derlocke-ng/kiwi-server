@@ -1,0 +1,13 @@
+name: ionos
+title: IONOS Cloud
+version: 0.2.0
+kind: hosting
+status: untested
+sign_in: keys
+fields: [{"key": "token", "title": "API token", "secret": true, "help": "Or the user and password below."}, {"key": "user", "title": "User", "secret": false, "help": "Only without a token."}, {"key": "password", "title": "Password", "secret": true, "help": "Only without a token."}]
+ids: "[0-9a-fA-F-]{36}/[0-9a-fA-F-]{36}"
+# https://docs.ionos.com/cloud/storage-and-backup/images-snapshots/private-images/how-tos/upload-image-via-ftp, read 2026-12-29
+iso: {"way": "ISO by FTP", "how": "Upload the ISO by FTP over TLS to the FTP server of your data center's location. Attach it as a CD-ROM.", "cost": ""}
+reinstall: "IONOS makes a new volume and then deletes the old one. For some minutes both cost money."
+can: [servers, power, create, reinstall]
+api: https://api.ionos.com/cloudapi/v6

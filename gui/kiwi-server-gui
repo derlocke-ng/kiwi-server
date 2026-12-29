@@ -2398,7 +2398,7 @@ class RebuildDialog(Adw.Dialog):
         super().__init__(title="%s is lost" % host, content_width=560)
         self.win, self.host = win, host
         st = win.status.get(host) or {}
-        provider, role = providersmod.installs(st.get("provider") or ""), st.get("role") or ""
+        provider, role = providersmod.installs_name(st.get("provider") or ""), st.get("role") or ""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         # (the page's Rebuild… sentence, its words that name a setting links there: 514 step 3)
@@ -2418,13 +2418,16 @@ class RebuildDialog(Adw.Dialog):
                            "The Kiwi Server app makes its install media, installs it there and starts it. Everything on that server is erased."))
             row.add_suffix(self.button("Install…", self.install, provider))
             g.add(row)
+        elif providersmod.takes_no_iso(st.get("provider") or ""):
+            g.add(long_row(providersmod.NO_INSTALL, providersmod.iso_words(st["provider"])))
         else:
             row = long_row("1. Make install media", "One file of about 1 GB.")
             row.add_suffix(self.button("Make…", lambda: (self.close(), win.confirm_build(host))))
             g.add(row)
             on_done = (win.doc.get(host, ("install", "on_done")) or win.doc.get("defaults", ("install", "on_done"))
                        or "poweroff")
-            g.add(said_row(["2. Upload them as an ISO at your hosting provider, or write them to a USB stick. "] +
+            there = providersmod.iso_words(st.get("provider") or "")
+            g.add(said_row(["2. %s " % there if there else "2. Upload them as an ISO at your hosting provider, or write them to a USB stick. "] +
                            ([self.ram] if self.ram else uimod.install_done_words(host, on_done, "them")), self.follow))
             if st.get("address") == "dhcp" and role != "master":
                 self.address = Adw.EntryRow(title="IP address")
@@ -5643,6 +5646,10 @@ class AddMachineDialog(Adw.Dialog):
                 except OSError as e:
                     win.toast("%s's login was not kept: %s" % (at.name, e))
                 win.doc.set(name, ("vps",), {"provider": at.id, "server": server})
+                from kiwiserver import setup as setupmod
+                if setupmod.master_target(at.id):
+                    win.doc.set(name, ("target",), setupmod.master_target(at.id))
+                    win.doc.set(name, ("debian",), None)
                 win.mark_dirty()
             if form != "router":
                 win.select_scope(name)
@@ -5673,42 +5680,86 @@ class AddMachineDialog(Adw.Dialog):
                 r = rows[names.get_selected()]
                 picked.update(provider=at, server=str(r["id"]), token=token)
                 set_address(str(r.get("address") or ""))
-                pick.set_subtitle("Installed for you later: everything on it is erased then" if providersmod.installs(at.id) else "ISO to upload")
+                pick.set_subtitle("Installed for you later: everything on it is erased then" if providersmod.installs(at.id) else
+                                  " · ".join(w for w in (r.get("note") or "", "Login user: %s" % r["login"] if r.get("login") not in (None, "", "root") else "",
+                                                         providersmod.iso_way(at.id)) if w))
             names.connect("notify::selected", take)
             pick.remove(go)
             pick.add_suffix(names)
             take()
 
-        def work():
+        def work(token, keys):
+            rows, why = hoster_login(self.win.cli, at.id, token, keys,
+                                     lambda u: GLib.idle_add(lambda: (Gtk.UriLauncher.new(u).launch(self.win, None, None), False)[1]))
+            GLib.idle_add(lambda: (failed(why) if rows is None else listed(rows, token), False)[1])
+
+        def begin(keys):
+            pick.set_subtitle("Asking %s…" % at.name if keys else "Log in at %s on the page that opens in your browser" % at.name)
             # Going back and opening Add again can leave the first browser login running.
             token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-%s-%s.token" % (at.id, os.urandom(16).hex()))
-            try:
-                proc = subprocess.Popen([self.win.cli, "init", "--provider", at.id, "--provider-login", token],
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
-                for line in proc.stdout:
-                    if line.startswith("http"):
-                        url = line.strip()
-                        GLib.idle_add(lambda u=url: (Gtk.UriLauncher.new(u).launch(self.win, None, None), False)[1])
-                err = proc.stderr.read()
-                if proc.wait() != 0:
-                    return GLib.idle_add(lambda: (failed((err.strip().splitlines() or ["no answer"])[-1][:140]), False)[1])
-            except OSError as e:
-                return GLib.idle_add(lambda: (failed(str(e)), False)[1])
-            rc, out, err = run_cli(self.win.cli, ["init", "--provider", at.id, "--provider-servers", token], timeout=120)
-            try:
-                rows = json.loads(out) if rc == 0 else None
-            except ValueError:
-                rows = None
-            if rows is None:
-                return GLib.idle_add(lambda: (failed((err.strip().splitlines() or ["no answer"])[-1][:140]), False)[1])
-            GLib.idle_add(lambda: (listed(rows, token), False)[1])
+            threading.Thread(target=work, args=(token, keys), daemon=True).start()
 
         def sign_in(*_):
             go.set_sensitive(False)
-            pick.set_subtitle("Log in at %s on the page that opens in your browser" % at.name)
-            threading.Thread(target=work, daemon=True).start()
+            ask_hoster_keys(self.win, at.id, begin, lambda: go.set_sensitive(True))
         go.connect("clicked", sign_in)
         return g
+
+
+def hoster_login(cli, provider, token, keys, opened):
+    """The login at a hosting provider into the file `token`, then the account's servers: (rows, "") or (None, why). `keys`: what
+    was typed (ask_hoster_keys), on standard input; without, `opened(url)` gets the page to log in on. Runs in a thread."""
+    def last(err):
+        return (err.strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:200]
+    try:
+        proc = subprocess.Popen([cli, "init", "--provider", provider, "--provider-login", token], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, stdin=subprocess.PIPE if keys else subprocess.DEVNULL)
+        if keys:
+            try:
+                proc.stdin.write(json.dumps(keys))
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        for line in proc.stdout:
+            if line.startswith("http"):
+                opened(line.strip())
+        err = proc.stderr.read()
+        if proc.wait() != 0:
+            return None, last(err)
+    except OSError as e:
+        return None, str(e)
+    rc, out, err = run_cli(cli, ["init", "--provider", provider, "--provider-servers", token], timeout=120)
+    try:
+        rows = json.loads(out) if rc == 0 else None
+    except ValueError:
+        rows = None
+    return (None, last(err)) if rows is None else (rows, "")
+
+
+def ask_hoster_keys(parent, provider, then, gone):
+    """A provider that asks for keys: its fields in a dialog, then then({key: text}). One that opens a page: then(None) at once."""
+    at = providersmod.PROVIDERS.get(provider)
+    if at is None or not at.fields:
+        return then(None)
+    dlg = Adw.AlertDialog(heading="Log in at %s" % at.name, body="Untested: nobody has tried it with an account yet." if at.untested else "")
+    g, rows = Adw.PreferencesGroup(), {}
+    for f in at.fields:
+        rows[f["key"]] = (Adw.PasswordEntryRow if f["secret"] else Adw.EntryRow)(title=f["title"])
+        rows[f["key"]].set_tooltip_text(f["help"])
+        g.add(rows[f["key"]])
+    dlg.set_extra_child(g)
+    dlg.add_response("cancel", "Cancel")
+    dlg.add_response("go", "Log in")
+    dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+    dlg.set_default_response("go")
+
+    def answered(_d, response):
+        keys = {k: row.get_text() for k, row in rows.items()}
+        for row in rows.values():
+            row.set_text("")
+        then(keys) if response == "go" else gone()
+    dlg.connect("response", answered)
+    dlg.present(parent)
 
 
 class SetupWizard(Adw.Dialog):
@@ -5850,11 +5901,13 @@ class SetupWizard(Adw.Dialog):
         """Looked up, not typed: sign in at the hoster in the browser, pick the server from its
         list. The address then stands in the address row; the login becomes the network's.
         Which hoster is another question's answer (q["lookup"]); netcup is the first."""
-        row = Adw.ActionRow(use_markup=False, title=q["label"], subtitle="Not chosen. You can also type the address below.")
+        def none_yet():
+            return " ".join(w for w in ("Not chosen. You can also type the address below.", (q.get("installs") or {}).get(where(), "")) if w)
+        where = self.get[q["lookup"]]
+        row = Adw.ActionRow(use_markup=False, title=q["label"], subtitle=none_yet())
         btn = Gtk.Button(label="Log in, pick…", valign=Gtk.Align.CENTER)
         row.add_suffix(btn)
         picked = {}
-        where = self.get[q["lookup"]]
 
         def changed(*_):
             # A login and its choice belong together, even if the answer changes while the browser is open.
@@ -5864,7 +5917,9 @@ class SetupWizard(Adw.Dialog):
                     row.add_suffix(btn)
                 picked.clear()
                 btn.set_sensitive(True)
-                row.set_subtitle("Not chosen. You can also type the address below.")
+                row.set_subtitle(none_yet())
+            elif not picked:
+                row.set_subtitle(none_yet())
         self.entries[q["lookup"]].connect("notify::selected", changed)
 
         def failed(why):
@@ -5890,7 +5945,8 @@ class SetupWizard(Adw.Dialog):
                 picked.update(id=r["id"], token=token)
                 if "master_address" in self.entries:
                     self.entries["master_address"].set_text(r["address"])
-                row.set_subtitle("Its address is %s" % r["address"])
+                from kiwiserver import setup as setupmod
+                row.set_subtitle(setupmod.picked_words(r))
             names.connect("notify::selected", take)
             picked["names"] = names
             row.remove(btn)
@@ -5898,39 +5954,26 @@ class SetupWizard(Adw.Dialog):
             take()
             return False
 
-        def work(provider, name, token):
+        def work(provider, name, token, keys):
             # The browser can finish after a second login at the very same provider.
             def show(fn, *args):
                 GLib.idle_add(lambda: token == picked.get("attempt") and fn(*args))
-
-            try:
-                proc = subprocess.Popen([self.win.cli, "init", "--provider", provider, "--provider-login", token],
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
-                for line in proc.stdout:
-                    if line.startswith("http"):
-                        show(opened, line.strip(), name)
-                err = proc.stderr.read()
-                if proc.wait() != 0:
-                    return show(failed, (err.strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:140])
-            except OSError as e:
-                return show(failed, str(e))
-            rc, out, err = run_cli(self.win.cli, ["init", "--provider", provider, "--provider-servers", token], timeout=120)
-            try:
-                rows = json.loads(out) if rc == 0 else None
-            except ValueError:
-                rows = None
-            if rows is None:
-                return show(failed, (err.strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:140])
-            show(listed, rows, token, name)
+            rows, why = hoster_login(self.win.cli, provider, token, keys, lambda url: show(opened, url, name))
+            show(failed, why) if rows is None else show(listed, rows, token, name)
 
         def clicked(*_):
             provider = where()
-            token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-%s-%s.token" % (provider, os.urandom(16).hex()))
-            picked.update(provider=provider, attempt=token)
             name = (q.get("names") or {}).get(provider, provider)
+
+            def begin(keys):
+                if where() != provider:
+                    return btn.set_sensitive(True)
+                token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-%s-%s.token" % (provider, os.urandom(16).hex()))
+                picked.update(provider=provider, attempt=token)
+                row.set_subtitle("Asking %s…" % name)
+                threading.Thread(target=work, args=(provider, name, token, keys), daemon=True).start()
             btn.set_sensitive(False)
-            row.set_subtitle("Asking %s…" % name)
-            threading.Thread(target=work, args=(provider, name, token), daemon=True).start()
+            ask_hoster_keys(self.win, provider, begin, lambda: btn.set_sensitive(True))
         btn.connect("clicked", clicked)
         self.get["provider_token"] = lambda: picked.get("token", "")
         return row, lambda: picked.get("id", "")
@@ -10444,7 +10487,7 @@ class Window(Adw.ApplicationWindow):
             return ("It has to be put on the VPN first. The master has to be running for that.", "Connect to VPN",
                     lambda: self.spawn(["enroll", self.doc.path, h], "Connecting %s to the VPN…" % h))
         st = self.status.get(h) or {}
-        provider, master = providersmod.installs(st.get("provider") or ""), self.group_of(h) == "Masters"
+        provider, master = providersmod.installs_name(st.get("provider") or ""), self.group_of(h) == "Masters"
         if phase == "install" and provider and st.get("installed"):
             # its installation was started before: Install at …, beside it, would erase it once more (beside_button)
             return ("Its installation at %s was started before. Set up connects to it and erases nothing. Install at %s… erases it "
@@ -10456,8 +10499,11 @@ class Window(Adw.ApplicationWindow):
                      "The Kiwi Server app installs it at %s for you: it makes the install media, installs the server from them "
                      "and starts it. Everything on that server is erased." % provider)
             return words, "Install at %s…" % provider, lambda: self.install_at(h, provider)
+        there = providersmod.iso_words(st.get("provider") or "")
+        if phase in ("build", "install") and providersmod.takes_no_iso(st.get("provider") or ""):
+            return there, "Open settings", lambda: self.open_settings(h, "")
         if phase == "build":
-            return ("Make its install media: one file. " + (
+            return ("Make its install media: one file. " + (there if there else
                 "Your hosting provider starts the server from it (uploaded as an ISO), and it installs itself." if master else
                 "From a USB stick with it, the machine installs itself."), "Make install media", lambda: self.confirm_build(h))
         if phase == "install":         # (the page's sentence, its After install a link: 514 step 3)
@@ -10467,7 +10513,7 @@ class Window(Adw.ApplicationWindow):
                 return (installmod.MAKE_AGAIN, "Set up", lambda: self.confirm_apply(h))
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
             # (a machine: its install media go onto a USB stick first, Write stick… beside the button does it)
-            words = [] if master else ["Write its install media to a USB stick (Write stick…). "]
+            words = [there + " "] if there else [] if master else ["Write its install media to a USB stick (Write stick…). "]
             words += ([providersmod.ram_boot(image["scratch"])] if image and systems.get(image["target"]).IN_RAM else
                       uimod.install_done_words(h, on_done, "the install media" if master else "the USB stick"))
             return (words + [" When it is on again:"],
@@ -10500,7 +10546,7 @@ class Window(Adw.ApplicationWindow):
         Set up (`next --set-up`: never installs) where no installation of it is on record, for it may have been installed by
         hand; Install at … (asks, then erases it) where one is. None for any other."""
         st = self.status.get(h) or {}
-        provider = providersmod.installs(st.get("provider") or "")
+        provider = providersmod.installs_name(st.get("provider") or "")
         if self.phase_of(h) != "install" or not provider or systems.get(st.get("target")).MEDIA == "board":
             return None
         label, act = (("Install at %s…" % provider, lambda: self.install_at(h, provider)) if st.get("installed") else
@@ -16356,13 +16402,14 @@ class Window(Adw.ApplicationWindow):
         except (OSError, KiwiError) as e:
             self.toast(str(e), "bad")
             return
-        provider = providersmod.installs(plan["provider"])
+        provider = providersmod.installs_name(plan["provider"])
         if not provider:
             self.toast("The hosting provider changed. Check the machine’s settings.", "bad")
             return
         words = installmod.question(plan)
         dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (host, provider),
-                              body=words + " If you are not logged in at %s yet, its login page opens in your browser first." % provider)
+                              body=words + ("" if providersmod.get(plan["provider"] or providersmod.DEFAULT).fields else
+                                            " If you are not logged in at %s yet, its login page opens in your browser first." % provider))
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Install")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)

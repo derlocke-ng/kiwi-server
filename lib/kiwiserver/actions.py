@@ -13,7 +13,7 @@ import copy
 # command -> (what it is about, its usage with {action} where the action word stands and {args} for the action's own)
 COMMANDS = {
     "secrets": ("the secret store and the machines' passwords", "secrets {action} <network> {args}"),
-    "vps": ("the servers rented at netcup", "vps {action} <network> {args}"),
+    "vps": ("the servers rented at a hosting provider", "vps {action} <network> {args}"),
     "ai": ("the local AI of a machine", "ai {action} <network> <machine> {args}"),
     "device": ("the devices on the VPN: phones, tablets, laptops, routers", "device {action} <network> {args}"),
     "toolchain": ("the build tools: butane, coreos-installer, xorriso", "toolchain {action}"),
@@ -56,10 +56,11 @@ ACTIONS = {
         "screen-watch": ("", "", ""),
     },
     "vps": {
-        "login": ("", "log in to netcup's API, in a browser", "--dry-run"),
-        "list": ("", "netcup's servers", "--porcelain"),
-        "probe": ("<machine|server>", "what a server really is, its disk among them", "--server --porcelain"),
-        "install": ("<machine>", "wipe a netcup server and install the machine's built ISO",
+        "login": ("", "log in to the provider's API: netcup in a browser, another with its API key", "--provider --dry-run"),
+        "list": ("", "the servers of the account there", "--provider --porcelain"),
+        "offers": ("", "what the provider rents, as its API names it", "--provider --porcelain"),
+        "probe": ("<machine|server>", "what a server really is, its disk among them", "--provider --server --porcelain"),
+        "install": ("<machine>", "at netcup: wipe the server and install the machine's built ISO",
                     "--yes --dry-run --server --output-dir"),
         "detach": ("<machine|server> --name NAME", "detach install media that stayed attached", "--name --dry-run --server"),
         "restart": ("<machine|server>", "power it off and on; nothing on the server is touched", "--dry-run --server"),
@@ -68,7 +69,7 @@ ACTIONS = {
                       "--delete --dry-run --server --porcelain"),
         "revert": ("<machine|server> --name NAME", "its disk back to a server snapshot; what it wrote since is gone",
                    "--name --yes --dry-run --server"),
-        "rescue": ("<machine|server> --name on|off", "netcup's rescue system for a server that no longer starts",
+        "rescue": ("<machine|server> --name on|off", "its provider's rescue system for a server that no longer starts",
                    "--name --yes --dry-run --server"),
     },
     "ai": {

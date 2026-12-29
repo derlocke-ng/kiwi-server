@@ -2811,9 +2811,28 @@ class Control:
             return None
         return p["secret"] if p else None
 
-    def recovery_set(self, password, user="admin", address="?", typed=""):
+    def _second_look(self, what, password, user, address, fresh, key=None):
+        """Under the store lock. A controller's token alone never authorizes either change."""
+        if self.network_mode() == "accounts":
+            if password is not None or not fresh or not key:
+                raise KiwiError("Log in with your admin account first.")
+            fresh.check(self, what, user, key)
+            return
+        if fresh is not None or password is None:
+            raise KiwiError("The login changed. Start again.")
+        if len(self._tries(address, self.clock())) >= 5:
+            raise KiwiError("five wrong passwords in ten minutes: wait a while")
+        if storemod.public_of(self._password_key(password)) != self._control_key():
+            self._failed(address)
+            if what == "recovery":
+                self.audit(user, "a new recovery key refused: the password is not right", address=address)
+            else:
+                self.audit(user, "rekeying to hybrid keys refused: the password is not right", address=address)
+            raise KiwiError("the password is not right: nothing changed")
+
+    def recovery_set(self, password, user="admin", address="?", typed="", *, fresh=None):
         """The recovery key shown by recovery_key in place of the old one, once its last 8 characters are typed back and
-        the network password is right. The old one opens only the network backups made before."""
+        the second check passes. The old one opens only the network backups made before."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         secret = self.recovery_pending()
@@ -2824,26 +2843,22 @@ class Control:
             raise KiwiError("those are not the last 8 characters of the new recovery key: nothing changed")
         public = storemod.public_of(secret)
         try:
-            self.recovery_take(password, public, storemod.copy_key_from(secret), user, address)
+            self.recovery_take(password, public, storemod.copy_key_from(secret), user, address, fresh=fresh)
         finally:
             if ("recovery", public) in self.store.ways():       # (in place, also when what comes after it failed)
                 self._recovery_key = None
         return True
 
-    def recovery_take(self, password, public, copy_key, user="admin", address="?"):
-        """A new recovery key in place of the old one, made and kept elsewhere (this node gets its public half and its copy key
-        only): the one way for it, with the network password (replace refuses a push with another)."""
+    def recovery_take(self, password, public, copy_key, user="admin", address="?", *, fresh=None):
+        """Replace the recovery key after a second check. For keys made on another controller this node
+        gets only the public half and copy key. A push alone can never replace the key."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        now = self.clock()
-        recent = self._tries(address, now)
-        if len(recent) >= 5:
-            raise KiwiError("five wrong passwords in ten minutes: wait a while")
         with self.lock:
-            if storemod.public_of(self._password_key(password)) != self._control_key():
-                self._failed(address)
-                self.audit(user, "a new recovery key refused: the password is not right", address=address)
-                raise KiwiError("the password is not right: nothing changed")
+            key = self.recovery_pending() if fresh else None
+            if key and storemod.public_of(key) != public:
+                raise KiwiError("The recovery key changed. Start again.")
+            self._second_look("recovery", password, user, address, fresh, key)
             if self._pushed():
                 raise KiwiError("the network data was just pushed: try again")
             util.write_text(self._keys_note, "", 0o600)
@@ -2946,9 +2961,9 @@ class Control:
         return all(storemod.is_public(k) and k in listed for k in (stay or {}).values())
 
     def keys_move(self, password, user="admin", address="?", typed=None, recovery=None, copy_key=None, stay=None,
-                  move_id=None):
-        """The store and the fleet files encrypted anew for combined keys: the network password's
-        (the same password, a new salt), the new recovery key's, and `stay` ({controller: its new
+                  move_id=None, *, fresh=None):
+        """The store and fleet files encrypted anew for combined keys: the control node's (generated for accounts,
+        else the same password and a new salt), the new recovery key's, and `stay` ({controller: its new
         combined public key}: the computer that asked). Every other computer joins again.
         `typed`: the page's last 8 characters of the key keys_move_key showed. `move_id`: the
         computer's id for it (keys_move_begin), which then says how it ended. Whatever goes wrong,
@@ -2962,7 +2977,7 @@ class Control:
         except KiwiError:
             mine = None
         try:
-            got = self._keys_move(password, user, address, typed, recovery, copy_key, stay)
+            got = self._keys_move(password, user, address, typed, recovery, copy_key, stay, fresh)
         except Exception as e:
             pub = {n: (storemod.public_of(k) if storemod.is_identity(k) else k) for n, k in (stay or {}).items()} if stay else {}
             # done when the store has this move's keys: its recovery key's too, so that another move made
@@ -2988,7 +3003,7 @@ class Control:
         self._move_state(move_id, state="done", dropped=got["dropped"])
         return got
 
-    def _keys_move(self, password, user, address, typed, recovery, copy_key, stay):
+    def _keys_move(self, password, user, address, typed, recovery, copy_key, stay, fresh=None):
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if typed is not None:
@@ -3003,21 +3018,20 @@ class Control:
         stay = dict(stay or {})
         if set(stay) & set(storemod.OWN_WAYS):
             raise KiwiError("only a controller's own controller key moves with it")
-        now = self.clock()
-        recent = self._tries(address, now)
-        if len(recent) >= 5:
-            raise KiwiError("five wrong passwords in ten minutes: wait a while")
         # after the running task, but not for long: an answer that does not come leaves the computer
         # that asked not knowing which key it holds
         if not self.lock.acquire(timeout=self.MOVE_WAIT):
             raise util.NamedError("move-busy", "a job is running on the control node: try again when it has ended. Nothing changed")
         try:
-            if storemod.public_of(self._password_key(password)) != self._control_key():
-                self._failed(address)
-                self.audit(user, "rekeying to hybrid keys refused: the password is not right", address=address)
-                raise KiwiError("the password is not right: nothing changed")
-            salt = pysecrets.token_hex(16)
-            key = storemod.password_identity(password.strip(), salt, pq=True)
+            self._second_look("move", password, user, address, fresh, recovery if typed is not None and not stay else None)
+            if fresh:
+                # The old devices have classic keys. They rejoin, just as on a password network.
+                key = storemod.keygen(True)[0]
+                writes = {self.open_file: storeopen.make(self.store.store_id(), key, {})}
+            else:
+                salt = pysecrets.token_hex(16)
+                key = storemod.password_identity(password.strip(), salt, pq=True)
+                writes = {self.salt_file: (salt + "\n").encode()}
             from . import controlsync
             with controlsync.one_sync(self.fleet_dir), self.store.alone():
                 if self._pushed():
@@ -3036,8 +3050,7 @@ class Control:
                 with self.answers.steady():
                     try:
                         self.answers.write_for(*[k if storemod.is_public(k) else storemod.public_of(k) for k in (key, recovery)], only=True)
-                        got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also,
-                                                 writes={self.salt_file: (salt + "\n").encode()})
+                        got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also, writes=writes)
                     finally:
                         self.answers.write_for()
                 self._identity = key
@@ -4130,13 +4143,16 @@ class Control:
             self._arm_due = True
             util.warn("control: automatic opening was not set up: %s" % e)
 
-    def open_with_recovery(self, key, address="?"):
+    def open_with_recovery(self, key, address="?", *, login=False):
+        """For the page, begin one emergency login under the same lock as the mode and key checks."""
         key = "".join(str(key or "").split()).upper()
         with self.lock.anyway():
             if len(self._tries(address, self.clock())) >= 5:
                 return False
             try:
                 self.store.recover_move()
+                if login and self.network_mode() != "accounts":
+                    return False
                 if not self.store.is_recovery(key):
                     raise KiwiError("not the recovery key")
                 if self.locked():
@@ -4149,9 +4165,10 @@ class Control:
                 self.audit("recovery", "recovery failed", address=address)
                 return False
             accounts = self.network_mode() == "accounts"
+            pending = self.emergency_logins.begin("recovery-key", address, key_only=True) if login and accounts else None
         if accounts:
             self._arm_after_open()
-        return True
+        return pending if login else True
 
     def open_store(self, password, who, address="?"):
         """The secret store opened with the network password by a controller (Kiwi: POST /api/store/open), with the
@@ -4304,7 +4321,7 @@ class Control:
         wrong logins do. An account's login is not opened by it (unlock_person)."""
         self._login_why.set("")
         user, login = self.page_login(token)
-        if not login or user.startswith("account:"):
+        if not login or user.startswith("account:") or self.network_mode() != "password":
             return None
         if len(self._tries(address, self.clock())) >= 5:
             return None

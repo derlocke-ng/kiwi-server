@@ -734,7 +734,7 @@ def home(net):
     if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
     if net.get("emergency_logins"):
-        parts.append(emergency_part(net["emergency_logins"]))
+        parts.append(emergency_part(net["emergency_logins"], net.get("accounts_mode")))
     # what waits for a person first, then the counts (521 B1: "Only the problems maybe could move up")
     waiting = {m["name"] for m in ms if machtable.state(m) == "unlock"}
     attention = [(name, p) for name, p in n["attention"] if name not in waiting]     # (listed with its Unlock disk)
@@ -876,7 +876,7 @@ def reset_part(r, side="app"):
                  key="reset")
 
 
-def emergency_part(logins):
+def emergency_part(logins, accounts_mode=False):
     """The emergency logins that nobody confirmed (emergencylogin.py): whose, when, why the network password was taken and from where.
     `can`: That was me and Not me for the person it names, Dismiss for another admin."""
     def one(r):
@@ -893,7 +893,8 @@ def emergency_part(logins):
     rows = [one(r) for i, r in enumerate(ordered) if i < 5 or r["can"]]
     if len(logins) > len(rows):
         rows.append(row("%d more" % (len(logins) - len(rows))))
-    return group("Emergency login", rows, desc="With the network password, not confirmed yet",
+    return group("Emergency login", rows, desc="Not confirmed yet" if accounts_mode
+                 else "With the network password, not confirmed yet",
                  info="The name is what somebody typed. That person confirms it with their own account.", key="emergency-logins")
 
 
@@ -4953,6 +4954,12 @@ def offboard_named(c):
     return "%s's now. They used it on %s" % (c["person"], c["day"])
 
 
+def last_admin(v):
+    if v.get("accounts_mode"):
+        return "Only the recovery key will let an admin log in"
+    return OFFBOARD_LAST if v.get("emergency_only") else LAST_ADMIN
+
+
 def offboard_place(v):
     """Offboard NAME (offboard.py, backlog 184): what ends and what is made new, with one button; once it is under way the
     same lists with how far each is. `v`: Offboarding.view."""
@@ -4963,7 +4970,7 @@ def offboard_place(v):
     access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
     if v.get("last_admin"):
         gone = v.get("emergency_only")
-        access.insert(0, row("Last admin", OFFBOARD_LAST if gone else LAST_ADMIN, lines=0, dot="bad" if gone else "warn", go="/controllers"))
+        access.insert(0, row("Last admin", last_admin(v), lines=0, dot="bad" if gone else "warn", go="/controllers"))
     access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
@@ -5261,7 +5268,7 @@ def accounts(v, now=None):
     ruling = [p["name"] for p in people if p["admin"] and not p.get("off")]
     for p in people:
         # (nobody else could log in at the page with an account then)
-        last = (OFFBOARD_LAST if v.get("emergency_only") else LAST_ADMIN) + "." if ruling == [p["name"]] else ""
+        last = last_admin(v) + "." if ruling == [p["name"]] else ""
         warning = v.get("remove_admin", {}).get(p["name"], "")
         ask = ["Remove the last admin?", last + warning, "Remove"] if last else [
             "Remove %s from admins?" % p["name"], "The account stays." + warning, "Remove"] if warning else None
@@ -5372,13 +5379,14 @@ def admins_group(a):
                             buttons=[button("Set password", p["link"], "suggested")] if p.get("link") else [],
                             menu=[{"label": "Remove…", "line": "The account stays", "apart": True, "do": "account-group:admins:off:%s" % p["name"],
                                    "ask": ["Remove %s from admins?" % p["name"], "The account stays." + (
-                                       " %s." % (OFFBOARD_LAST if a.get("emergency_only") else LAST_ADMIN) if active == [p["name"]] else "")
+                                       " %s." % last_admin(a) if active == [p["name"]] else "")
                                        + a.get("remove_admin", {}).get(p["name"], ""), "Remove"]}]))
         if st == "on" and not a.get("people"):
             rows.append(row("No admins yet", "Add admin… makes one", lines=0))
-    rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO,
-                    switch={"on": bool(a.get("emergency_only")), "do": "password-emergency:%s" % ("off" if a.get("emergency_only") else "on")}
-                    if st == "on" else None))
+    if not a.get("accounts_mode"):
+        rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO,
+                        switch={"on": bool(a.get("emergency_only")), "do": "password-emergency:%s" % ("off" if a.get("emergency_only") else "on")}
+                        if st == "on" else None))
     if st in ("on", "off", "down") or (a.get("roles") and st != "locked"):
         on = bool(a.get("roles"))
         rows.append(row("Controller roles", "By each controller's person" if on else "Off: every controller is an admin", info=ROLES_INFO,
@@ -5533,9 +5541,14 @@ def controllers(net):
         rows.append(row("Pre-rekey store", "Kept beside it; the old keys open it",
                         buttons=[button("Delete…", "delete-old-store", "", ["Delete the secret store as it was before the rekey?",
                                                                             "The old keys open it.", "Delete"])], gap=True))
-    parts = ([reset_part(net["reset"], net.get("side"))] if (net.get("reset") or {}).get("state") in ("waiting", "ready") else []) + (
-        [admins_group(net["admins"])] if "admins" in net else []) + [group("Controllers", rows, info=CONTROLLERS_INFO,
-                   buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")])]
+    accounts = net.get("accounts_mode")
+    parts = []
+    if not accounts and (net.get("reset") or {}).get("state") in ("waiting", "ready"):
+        parts.append(reset_part(net["reset"], net.get("side")))
+    if "admins" in net:
+        parts.append(admins_group(dict(net["admins"] or {}, accounts_mode=accounts)))
+    parts.append(group("Controllers", rows, info=CONTROLLERS_INFO,
+                       buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")]))
     inv = net.get("invites")
     if inv:
         parts.append(group("Controller invites", [
@@ -5560,20 +5573,27 @@ def controllers(net):
     parts += spare_parts(net.get("spare"))
     if side_page:
         me = net.get("viewer")          # (a controller that shows this place itself, Kiwi: no login of the page to end)
-        parts.append(group("This controller", [row(me, "logged in with its controller key") if me else
-                                                row("This page", ("Logged in as %s" % net["session"].partition(":")[2]) if str(net.get("session") or "").startswith("account:")
-                                                    else "Logged in: %s" % net["session"] if str(net.get("session") or "").startswith("emergency (")
-                                                    else "Network password", buttons=[button("Log out", "logout")]),
-                                                # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
-                                                go_row("Recovery key", "Opens the store if all controllers are lost",
-                                                       "New…", "/controllers/recovery")]
-                                               # (Kiwi: from the release on that has the form; an older one opens nothing)
-                                               + ([go_row("Network password", FORGOTTEN, "New…", "/recover")]
-                                                  if (not me and not net.get("key_only")) or "recover" in (net.get("viewer_own") or ()) else [])
-                                               + reset_rows(net),
-                           info="Its key opens the secret store. The control page has none of its own: there the network password does."
-                           if me else
-                                "No controller key here: the network password opens the store."))
+        if me:
+            rows = [row(me, "logged in with its controller key")]
+        else:
+            session = net.get("session") or ""
+            if session.startswith("account:"):
+                line = "Logged in as %s" % session.partition(":")[2]
+            elif session.startswith("emergency ("):
+                line = "Logged in: %s" % session
+            else:
+                line = "Account" if accounts else "Network password"
+            rows = [row("This page", line, buttons=[button("Log out", "logout")])]
+        rows.append(go_row("Recovery key", "Opens the store if all controllers are lost", "New…", "/controllers/recovery"))
+        if accounts:
+            info = "Log in with your account and second factor."
+        else:
+            if (not me and not net.get("key_only")) or "recover" in (net.get("viewer_own") or ()):
+                rows.append(go_row("Network password", FORGOTTEN, "New…", "/recover"))
+            rows.extend(reset_rows(net))
+            info = ("Its key opens the secret store. The control page has none of its own: there the network password does."
+                    if me else "No controller key here: the network password opens the store.")
+        parts.append(group("This controller", rows, info=info))
     else:
         # (a network password is a control node's: without one there is none to forget)
         parts.append(group("This controller", [go_row("Secret store", "Timeout, key password, recovery key",
@@ -5840,7 +5860,7 @@ def rotate_keys(net, rot):
                 rows.append(row("%s: devices to update" % m, "New WireGuard config: %s" % facts.listed(w["devices"], 34), info=info_of(", ".join(w["devices"])), buttons=[button("Devices", "/devices", "flat")]))
         parts.append(group("Master WireGuard keys", rows,
                            info="Announce, switch (maintenance window), finish a day later. WireGuard-only devices need a new config."))
-    if side_page:                   # (the page's login: Kiwi Server has none)
+    if side_page and not net.get("accounts_mode"):
         parts.append({"kind": "form", "title": "Network password", "do": "page-password", "where": "page",
                       "info": "The new one has 12 characters or more.",
                       "submit": button("Change password", "page-password"),

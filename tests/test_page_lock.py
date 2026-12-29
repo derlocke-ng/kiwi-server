@@ -519,6 +519,9 @@ class AccountLockTest(LockBase):
                 self.assertEqual(self.send("/", cookie=locked)[0], 423)
 
     def test_help_before_and_after_the_page_locks(self):
+        self.c._roles_put({"mira": ["admins"], "jonas": ["admins"]})
+        self.c.store.add("phone", store.keygen(self.c.store.pq())[1])
+        self.c.set_person("phone", "mira")
         for status in (200, 423):
             code, body = self.get("/")
             self.assertEqual(code, status)
@@ -531,7 +534,7 @@ class AccountLockTest(LockBase):
             self.assertNotIn("mira", body)
             for words in ("Another admin", "Your phone or computer", 'href="/recover">Recovery key', "All admins are told."):
                 self.assertIn(words, body)
-            self.assertGreaterEqual(body.count('class="info"'), 2)
+            self.assertGreaterEqual(body.count('class="pm adw-help"'), 2)
         self.assertEqual(self.c.page_state(self.token)[0], "locked")
 
     def test_the_same_login_goes_on(self):

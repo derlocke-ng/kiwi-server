@@ -429,10 +429,23 @@ kiwi-server script ~/kiwi/fleet.yaml papaya --masked
 kiwi-server script ~/kiwi/fleet.yaml papaya --masked --compose
 ```
 
+### Log in with an account
+
+On an accounts network each admin signs in with their own account and second factor. **Lock** locks the page.
+**Close store** closes the store for everyone. If it stays closed, use **Open secret store** on an admin's own phone or computer,
+or **Use recovery key**. The waiting tab returns to its page.
+
+**Can't log in?** lists the available ways back in, also on a password network with admin accounts. Another admin or your own
+device can make a reset link. On an accounts network, `/login/recovery` asks for the key and then your name. Activity records
+the name, address and reason. The other admins are notified. This emergency login can make a reset link in **Accounts**.
+After five wrong keys from one address in ten minutes, wait until the oldest try expires.
+
 ### The password is forgotten
 
-*Forgot the password?* on the login page takes the recovery key and a new password. So does Kiwi Server: *Controllers*, *This
-controller*, *Network password*, **New…**. In a terminal, on a controller:
+On a password network, *Forgot the password?* takes the recovery key and a new password.
+When admins use accounts, open **Can't log in?** and choose **Recovery key** for one emergency login.
+In Kiwi Server you can set a new password under *Controllers*, *This controller*, *Network password*, **New…**.
+On a controller you can also run this command.
 
 ```bash
 kiwi-server control new-password ~/kiwi/fleet.yaml      # asks for the recovery key and the new password
@@ -539,9 +552,8 @@ reloads do not count. `security.lock_after` under `defaults` in the network file
 
 - A locked login gets `423` for protected requests and for `POST /page-used`.
   After unlocking, all tabs share the new cookie. The old cookie no longer works.
-- The network password unlocks the login *admin*. An account's login takes the
-  account: its password and second factor, asked for anew also when the browser
-  is still signed in at the accounts.
+- The network password unlocks the login *admin*. **Unlock with account** asks for the account and second factor again.
+  On an accounts network, unlocking after an emergency starts a new account session.
 - Wrong tries count as wrong logins do: five from one address, then ten minutes.
 - What is on the page underneath is kept in the browser's memory, not shown. Against
   somebody with the browser's developer tools only the computer's own screen lock helps.
@@ -583,7 +595,8 @@ says what a network backup holds.
 ## Secrets
 
 Nothing rests on the node in the clear. Its disk holds `secrets.age` and
-`fleet.yaml.age`, encrypted for the secret store's age keys, and a salt.
+`fleet.yaml.age`, encrypted for the secret store's age keys. A password network also stores a salt.
+The following password details apply to those networks.
 
 | | |
 |---|---|
@@ -595,8 +608,10 @@ Nothing rests on the node in the clear. Its disk holds `secrets.age` and
 A secret store with classic keys can be rekeyed to hybrid keys (classical and
 post-quantum combined) on **Controllers**, **Rekey to hybrid…**. The page
 shows a new recovery key first and rekeys the secret store only after you have typed its
-last 8 characters back together with the network password. The password stays the
-same. The other controllers join again with a controller invite. The secret store as it was
+last 8 characters back. A password network asks for the current network password.
+On an accounts network, rekeying or replacing the recovery key requires a fresh login for that action.
+The page keeps the entry on the server for up to five minutes and uses it once. The login must be at most a minute old.
+After rekeying, the other controllers join again with a controller invite. The secret store as it was
 stays beside the new one until you press **Delete…** at *Pre-rekey store* on Controllers (or, in Kiwi Server,
 *Controllers*, *Secret store*, **Delete old store…**). While a job
 runs on the node, a rekey waits 15 seconds at most, then it is refused and nothing
@@ -815,7 +830,8 @@ certificate of the network's CA.
 | `GET /api/devices` | the devices on the VPN by name (`devices`), the groups, the group a new one goes into, and `rows`: what the Devices area shows of each device (`name`, `address`, `group`, `master`, the master's `site`, `split`, `places`, `internet`, `own_key`, `tunnel_choice`: may the person of a phone that is a controller change its tunnel, null for every other device). `rows` never holds a key or a config |
 | `POST /api/devices` | a new device, as the Devices area adds one: `{name, group, split}` gives `{name, config, qr, dns_search}`. If a master could not be told, `said` names it and says why. The device is added and the master gets the change with its next update. `config` holds the device's private key and is shown this once; `dns_search` is the NetworkManager line's domains for a split tunnel |
 | `POST /api/devices` with `public_key` | a new device with the WireGuard key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that public key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. Without `group` it goes into one that opens the admin pages (`devices`). The masters take the public key on their running VPN servers, with no restart (docs/design/phone-vpn.md). The answer has `split` and `may_split` too, and `masters`: `[{name, ready}]` in the config's order. It comes once every master that answers has the key on its running VPN server (`ready` true); a master that is off or did not load it within five seconds says false and gets it later (within ten seconds, or with its next update when it was not reached), so the phone keeps its one-time place until each master it uses is ready; null: not known (asked again after the control node started anew). A phone whose person is no admin makes the one place its QR code named this way, within an hour of being let in; again with the same key it gets the same answer |
-| `POST /api/store/open` | `{password, person?}`: a controller opens the closed secret store with the network password (after the control node restarted), with the login's checks: five wrong ones from one address in ten minutes wait. `{open: true}`, with **Network password · Emergency only** also `emergency` ([For an app](#for-an-apps-login-and-lock-screens)); 403 for a wrong password or while it waits. The audit log names the controller. `/api/status` and `/api/home` say `locked`. A controller needs no role for it: the network password is an admin's login |
+| `GET /api/store/open`, `POST /api/store/open` | On an accounts network an admin's own device gets its sealed opening key and sends `{gen, key}` to open the store. Password requests are unavailable. |
+| `POST /api/store/open` | On a password network a controller sends `{password, person?}` to open the closed secret store with the network password (after the control node restarted), with the login's checks: five wrong ones from one address in ten minutes wait. `{open: true}`, with **Network password · Emergency only** also `emergency` ([For an app](#for-an-apps-login-and-lock-screens)); 403 for a wrong password or while it waits. The audit log names the controller. `/api/status` and `/api/home` say `locked`. A controller needs no role for it: the network password is an admin's login |
 | `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Overview's banner's **Publish network**): `{remove: [names]}` gives `{published}`, false when nothing waited. `remove`: controllers of that network backup that were removed since; they go first. `GET /api/machines` carries `restored` (`{at, made, controllers}`, or null) while it waits: when it was restored, when the network backup was made, and the controllers that can open the secret store again |
 | `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next, address, vpn_subnet, masters, vpn_dns, may_split}`. `may_split`: whoever asks may change its tunnel. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `address`: the device's one VPN address, the same on every master; `vpn_subnet`: the network's. `masters`: the config's peers in its order (the first carries the Internet when the device sends everything), each `{name, public_key, endpoint, address, dns, range, translated}`: the master's own VPN address, where the device asks it for names, and what the config sends to it. `range` is the VPN subnet for the first master; for a second one its own range, which it translates to the VPN subnet (`translated`). Every master takes the device at its one address, so an app may give the VPN subnet and the Internet to the peer that answers ([design](design/one-address.md)). `vpn_dns`: an address in the VPN subnet at which every master answers names itself (10.8.254.53), so an app that moves between the masters keeps its name server; null when a master has no DNS server on its VPN, or the VPN subnet is smaller than a /19. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (where the config reaches that master, as its `dns` in `masters`, and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
@@ -918,7 +934,7 @@ an app locks itself.
 
 | Field | What it says |
 |---|---|
-| `login` | `{by, name, emergency}`. `by`: `controller`, `account` or `password` (the network password on the page); `name`: the account behind it, else the controller or the page's login; `emergency`: this login is an emergency login |
+| `login` | `{by, name, emergency}`. `by`: `controller`, `account`, `recovery` (an accounts network emergency login) or `password` (a password network login); `name`: the account behind it, else the controller or the page's login; `emergency`: this login is an emergency login |
 | `account_login` | `true` when logging in with an account exists |
 | `password` | `{taken, why}`: whether the network password would log in now. `why`: `daily`, `store-closed`, `accounts-down`, `no-admin`, or empty when it would not. With **Emergency only** an answer counts for up to half a minute |
 | `lock_after` | minutes without use after which the page locks (`security.lock_after`); 0: never |
@@ -972,7 +988,7 @@ rotation is under way.
    ([each secret and what happens to it](design/rotate-seed.md)). Desktop enrolment
    codes that are out stop working. Afterwards make
    a network backup, and make install media you have not used yet again.
-3. **The network password.** Give the current password and a new one. The old
+3. **The network password** on password networks. Give the current password and a new one. The old
    one opens nothing any more.
 
 4. **The CA certificate** (to try out). A new CA beside the old one: every

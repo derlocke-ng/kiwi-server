@@ -134,7 +134,7 @@ ROUTES = {}
 ROUTES.update(_routes(
     OPEN,
     # the login, the first run, a network brought back
-    "GET:/login POST:/login GET:/login/account GET:/login/back GET:/login/help GET:/recover POST:/recover",
+    "GET:/login POST:/login GET:/login/account GET:/login/back GET:/login/help GET:/login/recovery POST:/login/recovery GET:/recover POST:/recover",
     # the lock screen: the login itself is looked at, also a locked one (pagelock.py)
     "GET:/page-lock POST:/page-used POST:/lock-page POST:/unlock-page",
     # who logs in with the network password in an emergency (emergencylogin.py): the page that was answered to the right password
@@ -249,7 +249,7 @@ ROUTES.update(_routes(
 ROUTES.update(_routes(
     "controllers",
     # (the list of admins carries the first admin's password link for a day: the whole area)
-    "GET:/controllers GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
+    "GET:/controllers POST:/login/finish GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
     # the public address a home dials from: for who may allow it (the job address-allow)
     "GET:/hosts/{name}/new-address",
     "POST:/recovery-kept GET:/recovery/try POST:/recovery/try POST:/api/recovery/try",

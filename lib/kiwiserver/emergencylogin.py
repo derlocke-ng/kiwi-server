@@ -163,8 +163,12 @@ class EmergencyLogins:
             self._save(rows)
 
     def _tell(self, row, key, event):
-        args = ("Emergency login denied", "The person it names says: not me. Change the network password.") if key == "denied" else (
-            TOLD, "%s. Who it was: Overview." % WHY[row["why"]][1])
+        if row.get("by_key"):
+            args = ("Emergency login denied", "The person it names says: not me. Change the recovery key.") if key == "denied" else (
+                "Emergency login with the recovery key", "See Overview for the name and address.")
+        else:
+            args = ("Emergency login denied", "The person it names says: not me. Change the network password.") if key == "denied" else (
+                TOLD, "%s. Who it was: Overview." % WHY[row["why"]][1])
         return self.control.tell_all(*args, **({"only": event["ways"]} if event.get("ways") else {}))
 
     def _audit(self, row, key, event):
@@ -174,6 +178,8 @@ class EmergencyLogins:
             mark = ", no name" if not name else "" if row["known"] else ", unknown name"
             said = WHY[row["why"]][0] + mark + (", on " + row["controller"] if row["controller"] else "")
             self.control.audit(user(name), "emergency login: %s" % said, **details)
+        elif key == "named" and row.get("by_key"):
+            self.control.audit(user(row["name"]), "named the emergency login with the recovery key", **details)
         elif key == "named":
             self.control.audit(user(row["name"]), "named the emergency login on %s" % (row["controller"] or event["address"]), **details)
         else:
@@ -183,10 +189,12 @@ class EmergencyLogins:
                                "dismissed an emergency login: %s" % which, **details)
 
     def known(self):
-        """The admins this node knows: who the accounts said has that role, however long ago, and logged in here once."""
+        """Known admins. A password network prefers those who previously logged in on this page."""
         from . import may
         c = self.control
         admins = {n for n, groups in c.role_groups().items() if may.role_of_groups(groups) == "admin"}
+        if admins and c.network_mode() == "accounts":
+            return sorted(admins - c.barred()[1])
         return sorted(admins & c.accounts_been() or admins) if admins else []
 
     # ---- the page: first the password, then the name ----
@@ -213,7 +221,8 @@ class EmergencyLogins:
 
     def enter(self, token, typed, address):
         """The login of who says to be `typed`: its token, or None when it took too long."""
-        name = clean(typed)
+        # Someone pasting the key again at the name prompt must never put it in Activity.
+        name = "" if "AGE-SECRET-KEY-" in "".join(str(typed or "").split()).upper() else clean(typed)
         with self._lock:
             if not self.waits(token):
                 return None
@@ -237,6 +246,8 @@ class EmergencyLogins:
         name = name.lower() if name.lower() in known else name
         row = {"id": secrets.token_hex(8), "name": name, "known": name in known, "why": why, "at": int(self.control.clock()),
                "address": address, "controller": controller, "state": "open", "audited": False, "told": False}
+        if why == "recovery-key" and self.control.network_mode() == "accounts":
+            row["by_key"] = True
         with self._lock:
             try:
                 self._save(self.rows() + [row])

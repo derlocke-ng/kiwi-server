@@ -9,13 +9,18 @@ button for what to do about it. It runs on a machine at your own site, the *cont
 
 1. Use a phone or PC that is on your network's VPN. None yet? [Your first network](first-network.md) adds the first one.
 2. Open `https://control.<domain>`, for example `https://control.home`.
-3. Log in with the network password you chose at setup or with your admin account.
+3. Choose **Log in with account** and use your second factor. On a network with a shared password, you can also use that password when offered.
 
-The page locks after 5 minutes without a click or a key, in every tab. Unlock it with what you logged in with: it goes on where it was, and
-what you typed is still there. **Switch user** logs you out and shows the login page. **Lock now** is in the ☰ menu. 12 hours after the login
+**Can't log in?** lists the available ways back in. Another admin can send a reset link, or you can make one on your own admin device.
+On an accounts network, **Use recovery key** gives you one emergency login. Give your name, then choose **Accounts**, your name and
+**Reset link**. The other admins are told.
+
+The page locks after 5 minutes without a click or a key, in every tab. Unlock with the same account or shared password to keep
+what you typed. After an emergency login on an accounts network, **Unlock with account** starts a new session.
+**Switch user** logs you out and shows the login page. **Lock now** is in the ☰ menu. 12 hours after the login
 you are logged out. Another time, or never: **Settings**, *Security*, **Lock after**.
 
-If you lost the password, choose **Forgot the password?** on the login page, or in
+If you lost the shared network password, choose **Forgot the password?** on the login page, or in
 Kiwi Server **Controllers**, *Network password*, **New…**. Both ask for your recovery key and let you choose a new one.
 If the recovery key is lost too, a controller can ask for both anew: Kiwi Server, **Controllers**, *Credential reset*. It takes 24 hours
 ([how it works](control-reference.md#the-password-and-the-recovery-key-are-both-lost)).
@@ -64,10 +69,9 @@ something on your machines, Overview offers **Update network**. It updates the c
 
 ## After a power cut
 
-The control page keeps your network's passwords and keys encrypted, and opens them when you log in. When the control node restarts:
-
-- **Its disk is encrypted**: it opens them automatically.
-- **Its disk is not encrypted**: log in once, unless a Tang server on another machine opens them (its settings, *Disk unlock*). Until then the machines keep running, but nobody looks after them.
+After a restart the secret store opens automatically on an encrypted disk or when a Tang server answers.
+If it stays closed, open it in **Kiwi** on your phone or **Kiwi Server** on your computer, or choose **Use recovery key**.
+The page continues when the store opens. On a password network, log in with the network password to open it.
 
 ## You have no control node yet
 

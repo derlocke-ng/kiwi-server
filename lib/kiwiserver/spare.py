@@ -36,6 +36,7 @@ NETWORK = controlsync.ON_NODE + (storeopen.FILE,)
 KNOWN = (".kiwi-state.json", ".kiwi-state-times.json", storemod.CHANGING)
 STAYS = {
     "open.json": "It travels with the store itself. A second copy in state.age could be out of date.",
+    "controller-logins.json": "Each device logs in anew at the control node it reaches.",
     "open-due": "The node finishes updating the opening keys before it sends a copy.",
     "auto.key": "opens the store at boot, on this machine alone", "auto.jwe": "opens the store at boot, on this machine alone",
     "auto.jwe.json": "opens the store at boot, on this machine alone",

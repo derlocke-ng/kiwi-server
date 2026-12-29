@@ -139,6 +139,7 @@ UNLOCKED = """{% extends "base.html" %}{% block main %}<div class="lk"><div clas
 # Only this tab knows its destination, including the fragment. Clear it on arrival or an authenticated page.
 CLOSED = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="lk-h">""" + LOCK_ICON + """
 <h1>The secret store is closed</h1><p class="muted">Kiwi{% if domain %} · .{{ domain }}{% endif %}</p></div>
+{% if keys_wait %}<p class="warn">{{ keys_wait }}</p>{% endif %}
 {{ parts }}
 <div class="lk-h small"><p class="muted">This page goes on once it is open.</p>
 <a id="use-key" href="/login/recovery">Use recovery key</a></div></div>

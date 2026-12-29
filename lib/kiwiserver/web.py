@@ -3368,7 +3368,7 @@ def make_app(control: Control):
         ways = uimod.group("Open it with", [uimod.row("Kiwi", "On your phone: Open secret store"),
                                             uimod.row("Kiwi Server", "On your computer: Open secret store")],
                            info="After a restart or Close, an admin's own phone or computer opens the store. No automation until then.")
-        r = page("closed.html", parts=uihtml.draw([ways], PageCtx(request, {"machines": []})),
+        r = page("closed.html", keys_wait=control.OPENING_DUE if control._opening_due() else "", parts=uihtml.draw([ways], PageCtx(request, {"machines": []})),
                  domain=(control.fleet_info() or {}).get("domain"), resume=request.url.path not in ("/setup", "/recover") and not request.url.path.startswith("/login"))
         r.headers["Cache-Control"] = "no-store"
         return r

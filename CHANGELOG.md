@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.450.0 — the control page locks, a backup can be opened, closing the secret store is safe
+
+- **Make your install media again after this update.** The control node now signs its answer to a machine for that one report, and a machine or desktop agent takes no other. Media made before carry the older agent.
+- **The control page locks after 5 minutes without use** (Settings: 5, 15, 30 or 60 minutes, or never). What you typed stays. You unlock it as the person who is logged in, or switch to another account.
+- **Emergency login:** the network password, while accounts are in use, asks who you are. The login stands in Activity with that name, every other admin is told, and the person it names answers *That was me* or *Not me*. The login page shows the accounts used here before, and the network password only when it would be taken.
+- **Disks show their health:** what each drive says about itself (SMART), read once a day, with one warning when a drive reports a fault.
+- **Secret store:** a damaged file is said as damaged; until now it looked like a changed password. The copy from before is kept, and the audit log says where.
+- **CA rotation:** *Finish* can be pressed again when its last step was cut off.
+- **Updates:** a machine whose restart is held keeps both system images until its update went through, and the page names each such machine.
+- **Adopting:** a Debian machine whose SSH takes your key needs no password. **Accounts:** the app keeps its address when it moves to another machine. **DNS:** when the first server is silent, the control node asks the next one after half a second.
+- **The secret store closes after 5 minutes unused** (it was 30), as in Kiwi on the phone. A running command keeps it open until it ends, the app's looks at the status do not. A time you name yourself (`secrets open --for 8h`) is no longer shortened by the next command. *Close after* and `secrets autolock` change it.
+- **The last admin:** before the last account with the role admin goes, the page always asks once more. A directory (SCIM) cannot remove, disable or replace the last one, unless the new admin is really in.
+- **Kill switch:** only an admin makes a computer's kill switch binding, on the page and in the app.
+- **Encrypted boards:** a board whose image a builder made takes the password from `armbian.passphrase` at its first Apply; before that Kiwi Server shows the one-time password. A password no boot screen can take is said. A change that was cut off on the card before is kept with the earlier passwords.
+- **Pi-hole's own lists are in the backup** (blocklists, allowed and blocked names, groups and clients that somebody set in Pi-hole itself). They come back with a restore.
+- **Jabber:** *History (days)* deletes older messages for real. The default is now 0: nothing is deleted. The compliance documents say so.
+- **Fail2ban** tells its jails the network's own addresses again when it was still starting.
+- The restore test no longer says now and then on a busy machine that an app is not restored from here. The same kind of search is repaired in Nextcloud's sign-in, the direct VPN connections at home and Vaultwarden's people.
+- **Update network ends as what it was.** Since 2.449.0 it said failed at the control node although every machine was updated, and *Update* of one machine reported no result.
+- **Closing the secret store is safe again.** Something written at that moment could leave a plain folder in its place, and then no password and no key opened the store. A folder an older version left is put out of the way, encrypted, once a key has opened the store.
+- **A new fixed address, gateway or name server** goes out with an apply. Until now the page said the machine takes it within a minute, and nothing happened.
+- **Starter stick:** it says what every disk holds (Windows, a Linux, empty), checks a saved image without the Internet, and does not erase a disk that was swapped after you chose it.
+- **Tang keys:** a disk with a full LUKS header gets new ones too, an unplugged data disk holds nothing up, and the page gives the exact reason when a binding fails.
+- **SSH key change:** the old key leaves a machine only when the new one is in the same file and the file was written whole.
+- **Rented servers:** providers are plug-ins now, netcup is the first. A server is known by its recorded number. *Remove and erase* works for a machine at a provider Kiwi does not know.
+- **Managed laptops:** the LUKS password stands right under the laptop's actions.
+- **Reports:** an older report never replaces a newer one, and an order's result no longer waits a minute.
+- **Documentation:** 42 pages checked against the code sentence by sentence.
+- **Open a backup:** *Open…* beside a machine on the Backups page shows what its backups hold, also while the machine is off. For Nextcloud you go through the folders of each person, tick files and download them, one as it is, several as a ZIP. Admins only, and every look stands in Activity.
+- **Not this time:** a machine's next update window can be left out, on its page under *Automatic OS updates*. *Undo* takes it back. Once its update has begun, the page says so and leaves nothing out.
+- **"Its disk may have been copied"** is no longer said of a machine that one master sees in its LAN and another on the Internet, nor of a tunnel that just ended.
+- **Writing a drive:** a drive with something on it is written only with its name typed.
+- **A master's new WireGuard key** is told to computers with the plain WireGuard app before the old one ends. A switch that was cut off goes on where it stopped.
+- **Admin pages with a public name are closed to the Internet.** Portainer, Pi-hole, Vaultwarden's admin page, Jabber's admin page and the downloaders answer in the VPN and at home only. One switch per page opens it, `public_admin` in its settings.
+- **VPN server:** its firewall starts closed and opens as a whole. It starts on a kernel without IPv6. One linked network that cannot be set up no longer stops the others, and a group whose rules cannot be read stays closed until a good file is there; admins keep SSH and the control page.
+- **Gateway:** the LAN stays behind the VPN as long as the gateway is on, also while the machine starts.
+- **Linked networks:** a machine reaches the other network's services itself, and Nextcloud shares work between two linked networks.
+- **ufw:** on a server with ufw only the ports Kiwi needs are opened, for VPN traffic only where the service is for the VPN. With Podman the containers reach their DNS and the Internet. Your own rules and bans stay, and an apply without a change writes nothing.
+- **Accounts:** a setup that failed is tried again, also in Git, Immich, chat and calls.
+- **Rotate keys in Kiwi Server** opens again. Since 2.417.0 it ended in an error; the control page was not affected.
+- **Docker:** an apply that adds a public name goes through, also before the name has its certificate.
+- Stack: kiwi-modules 0.245.0, kiwi-stack 0.11.5.
+
 ## 2.449.0 — plain WireGuard, nothing deleted offsite that no clean-up took
 
 - **The VPN server is plain WireGuard; wg-easy is gone.** Its page (`wg.…`), its login and its port go with the master's next update. Devices are added, changed and removed on the page, in the apps or with `kiwi-server`; one added or removed is loaded without a restart, and the others keep their connection. `wg_easy` and `wg_password` in a fleet file are said once and do nothing.

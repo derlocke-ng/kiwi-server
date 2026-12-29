@@ -8152,11 +8152,52 @@ def accepted_key(found, name, fingerprint=None):
     return r["fingerprint"]
 
 
+class HiddenLine:
+    """A line typed in this terminal while something else goes on, not shown (getpass waits for one). `end` gives the terminal back."""
+
+    def __init__(self):
+        self.was, self.open = None, False
+
+    def ask(self, prompt):
+        import termios
+        if self.was is None:
+            self.was = termios.tcgetattr(sys.stdin)
+            now = termios.tcgetattr(sys.stdin)
+            now[3] &= ~termios.ECHO
+            termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, now)
+        sys.stdout.write(prompt)
+        sys.stdout.flush()
+        self.open = True
+
+    def typed(self):
+        """The line that was ended since, "" for none."""
+        import select
+        if not self.open or not select.select([sys.stdin], [], [], 0)[0]:
+            return ""
+        line = os.read(sys.stdin.fileno(), 4096)        # (a terminal gives one line at a time)
+        self.closes()
+        return line.decode(errors="replace").strip()
+
+    def closes(self):
+        """The prompt's line ends before anything else is said."""
+        if self.open:
+            print(flush=True)
+        self.open = False
+
+    def end(self):
+        import termios
+        self.closes()
+        if self.was is not None:        # (what was typed and not ended goes with it: it is no command for the shell)
+            termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, self.was)
+
+
 def control_join_login(args, fleet_dir, me):
-    """`control join --login ADDRESS`: the page a person logs in at is said, then how it goes. With --porcelain (Kiwi Server) a JSON line
-    each, and a line on stdin is a recovery key typed there as the yes; the end of stdin, or a signal, ends the request."""
+    """`control join --login ADDRESS`: the page a person logs in at is said, then how it goes. In a terminal the recovery key can be
+    typed as the yes, where it counts as one. With --porcelain (Kiwi Server) a JSON line each, and a line on stdin is that key; the end
+    of stdin, or a signal, ends the request."""
     from . import controlsync
-    lines, ended = queue.Queue(), threading.Event()
+    lines, ended, terminal = queue.Queue(), threading.Event(), HiddenLine()
+    asks = not args.porcelain and sys.stdin.isatty()
     if args.porcelain:
         def read():
             for line in sys.stdin:
@@ -8165,6 +8206,8 @@ def control_join_login(args, fleet_dir, me):
         threading.Thread(target=read, daemon=True).start()
 
     def typed():
+        if asks:
+            return terminal.typed()
         try:
             return lines.get_nowait()
         except queue.Empty:
@@ -8173,13 +8216,23 @@ def control_join_login(args, fleet_dir, me):
     def said(what):
         if args.porcelain:
             print(json.dumps(what), flush=True)
-        elif what["state"] == "asked":
+            return
+        terminal.closes()
+        state, by = what["state"], what.get("by") or []
+        if state == "asked":
             util.say("log in with your account at %s" % what["page"])
             util.say("this computer: %s, fingerprint %s" % (what["name"], what["fingerprint"]))
-        elif what["state"] == "yes":
-            util.say("logged in. Another device of yours, or an admin, says yes on the control page: Controllers")
-        elif what["state"] == "closed":
-            util.say("the control node's secret store is closed: an admin's own phone or computer opens it")
+        elif state == "yes" and by == ["recovery"]:
+            util.say("logged in. No other device and no admin can say yes: the recovery key does")
+        elif state == "yes":
+            util.say("logged in. Another device of yours, or an admin, says yes on the control page: Controllers%s" % (
+                ". Or type the recovery key" if asks and "recovery" in by else ""))
+        elif state == "closed":
+            util.say("the control node's secret store is closed: an admin's own phone or computer opens it%s" % (", or the recovery key" if asks else ""))
+        elif state == "wrong-key":
+            util.say("that is not this network's recovery key")
+        if asks and (state in ("closed", "wrong-key") or state == "yes" and "recovery" in by):
+            terminal.ask("recovery key: ")
 
     def end(*_a):
         raise KeyboardInterrupt
@@ -8187,6 +8240,8 @@ def control_join_login(args, fleet_dir, me):
     try:
         name = controlsync.join_by_login(fleet_dir, args.login, me, args.address, args.identity, said, typed, ended.is_set, force=args.force)
     finally:
+        if asks:
+            terminal.end()
         signal.signal(signal.SIGTERM, before)
     said({"state": "in", "name": name})
     if not args.porcelain:

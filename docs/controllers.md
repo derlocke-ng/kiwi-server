@@ -103,7 +103,7 @@ rotated yet is listed in [The control node in detail](control-reference.md#rotat
 ```bash
 kiwi-server control invite ~/kiwi/fleet.yaml                     # a controller invite
 kiwi-server control join ~/kiwi/fleet.yaml <link>                # on the new computer
-kiwi-server control join ~/kiwi/fleet.yaml --login https://control.example   # the same, by logging in there
+kiwi-server control join ~/kiwi/fleet.yaml --login https://control.example   # the same, by logging in there; the recovery key can be typed as the yes
 kiwi-server control me ~/kiwi/fleet.yaml                         # whose this computer is, and its role
 kiwi-server control open-store ~/kiwi/fleet.yaml                 # open the control node's closed secret store
 kiwi-server control invites ~/kiwi/fleet.yaml                    # the invites that are still valid

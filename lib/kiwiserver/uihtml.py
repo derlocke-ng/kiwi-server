@@ -235,6 +235,8 @@ def row(r, ctx):
         return ('<div class="adw-row off" aria-disabled="true"><span class="adw-rt"><span class="title">%s</span>%s</span></div>' % (
             esc(r["title"]), ('<span class="subtitle">%s</span>' % esc(r["sub"])) if r.get("sub") else ""))
     go = ctx.act(r["go"], r["title"]) if r.get("go") else None
+    if go is None and (r.get("act") or str(r.get("go")).startswith("add:")) and refused(ctx, r["go"]):
+        return ""                           # (a button and nothing else: not for this role)
     if r.get("act") and go is not None and "post" in go:     # the row is the action's button (no button beside it)
         return posted(go, asks(r.get("ask"), go.get("confirm") or "", r["title"]),
                       '<button class="adw-row activatable adw-act"><span class="adw-rt"><span class="title">%s</span>%s</span></button>' % (
@@ -388,6 +390,8 @@ def group(p, ctx):
             ('<div class="adw-hs">%s</div>' % suffix) if suffix else "")
     find = search(p["long"]["search"], ctx) if (p.get("long") or {}).get("search") else ""
     rows = "".join(row(r, ctx) for r in p["rows"])
+    if not rows and p["rows"] and all(r.get("act") for r in p["rows"]):
+        return ""
     rows = '%s<div class="boxed-list"%s>%s</div>' % (find, listed(p), rows) if rows else ""
     anchor = (' id="%s"' % esc(p["key"].replace(":", "-"))) if p.get("key") else ""      # (an address leads to it: /access#tor)
     if p.get("fold"):                   # (Kiwi Server: a toggle in the heading hides the list; the heading stays)

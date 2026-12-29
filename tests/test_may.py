@@ -824,6 +824,18 @@ class WhoHasWhichRoleTest(WebBase):
         self.c.set_person("lime", "*")
         self.assertEqual(self.me("lime", "vik")[1]["role"], "viewer")
 
+    def test_overview_shows_a_role_only_what_it_may_use(self):
+        """Update network and Add device stood on a viewer's Overview as rows where nothing happened (seen 29 December 2026)."""
+        self.read()
+        update, add = ('<span class="title">%s</span>' % t for t in ("Update network", "Add device"))
+        with mock.patch.dict(os.environ, KIWI_UI="shared"):
+            for name, group, there in (("vik", "viewers", (False, False)), ("ola", "operators", (True, False)), ("anna", "admins", (True, True))):
+                req = urllib.request.Request(self.url + "/", headers={"Cookie": self.login(name, [group + "@id.papaya.example"])})
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    body = r.read().decode()
+                self.assertIn("The state of each, add one, update the network", body)
+                self.assertEqual((update in body, add in body), there, name)
+
     def test_only_the_groups_give_a_role(self):
         """What the accounts tell a service about admins (the claims kiwi_roles and immich_role: "admin", "user", or none)
         gives no role here and is no error: the groups of may.GROUPS do."""

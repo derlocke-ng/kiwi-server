@@ -1,0 +1,10 @@
+name: hetzner
+title: Hetzner Cloud
+version: 0.1.0
+kind: hosting
+status: untested
+sign_in: keys
+fields: [{"key": "token", "title": "Project token", "secret": true, "help": "Use a token for the project that owns the servers."}]
+ids: "[1-9][0-9]*"
+can: [servers, power, media, snapshots, rescue, create]
+api: https://api.hetzner.cloud

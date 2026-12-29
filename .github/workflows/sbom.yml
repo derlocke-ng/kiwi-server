@@ -98,7 +98,7 @@ jobs:
           root = bom.get("metadata", {}).get("component", {}).get("bom-ref")
           refs = []
           for line in open("VENDORED"):
-              m = re.match(r"^([A-Za-z0-9._-]+)=(v?[0-9][0-9.]*)\s*$", line)
+              m = re.match(r"^([A-Za-z0-9._-]+)=(v?[0-9][0-9.]*|[0-9a-f]{40})\s*$", line)
               if not m:
                   continue
               name, tag = m.groups()

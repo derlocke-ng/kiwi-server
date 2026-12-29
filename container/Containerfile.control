@@ -20,6 +20,7 @@ COPY bin /opt/kiwi-server/bin
 COPY lib /opt/kiwi-server/lib
 COPY roles /opt/kiwi-server/roles
 COPY modules /opt/kiwi-server/modules
+COPY providers /opt/kiwi-server/providers
 COPY data /opt/kiwi-server/data
 COPY kiwi.manifest /opt/kiwi-server/kiwi.manifest
 # its bytecode, once: nothing writes any later (PYTHONDONTWRITEBYTECODE), and every command of a job compiled the library again

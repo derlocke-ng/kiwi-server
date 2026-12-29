@@ -8,7 +8,8 @@
 #   tests/drills/key-switch-lab.sh network     the network from the first-run questions, the masters and nodes adopted, the control node
 #   tests/drills/key-switch-lab.sh devices     the desktop joins at home and goes away; the phone joins and gets its config
 #   tests/drills/key-switch-lab.sh standby     strudel, tarte's standby master
-#   tests/drills/key-switch-lab.sh case NAME   one case: see its function t_NAME below   (RUN=LABEL: goes into the log's name)
+#   tests/drills/key-switch-lab.sh case NAME   one case: see its function t_NAME below   (RUN=LABEL: goes into the log's name,
+#                                              LOGS=FOLDER: where the logs go; /var/tmp/kiwi-key-switch)
 #   tests/drills/key-switch-lab.sh status | on NAME CMD | kiwi ARGS... | down
 #
 # Lab on VMHOST (default lemlab). The host of the VMs is the router: kiwi-lab-out (198.51.100.0/24) is "the Internet" with the
@@ -21,7 +22,7 @@ export PATH=$HOME/kiwi-dev/lem-lab/bin:$PATH
 VMHOST=${VMHOST:-lemlab} N=kiwi-lab
 D=/mnt/nvme_2tb/share/virt/kiwi-lab-keys IMAGES=/mnt/nvme_2tb/share/virt/kiwi-lab
 K=${XDG_RUNTIME_DIR:?}/kiwi-lab-keys TOOLS=${TOOLS:-$HOME/kiwi-dev/delnet/tools}
-LOGS=${LOGS:-$HOME/kiwi-dev/h-704/logs}; mkdir -p "$LOGS"; mkdir -p -m 700 "$K"
+LOGS=${LOGS:-/var/tmp/kiwi-key-switch}; mkdir -p "$LOGS"; mkdir -p -m 700 "$K"
 V="virsh -c qemu:///system"
 # (a connection of this drill's own to the VM host: the shared one takes ten sessions for everybody)
 [ "$VMHOST" != lemlab ] || { sed "s#^\( *ControlPath\).*#\1 $K/c-%C#" "$HOME/kiwi-dev/lem-lab/ssh.conf" > "$K/ssh.conf"; ssh() { /usr/bin/ssh -F "$K/ssh.conf" "$@"; }; SSHCONF="-F $K/ssh.conf"; }

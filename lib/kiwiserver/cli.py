@@ -8106,6 +8106,19 @@ def cmd_control(args):
     if args.action == "new-password":   # the network password is forgotten: a new one, with the recovery key
         control_new_password(fleet_dir, key)
         return
+    if args.action == "emergency-logins":       # the network password in an emergency: whose login that was
+        what, ident = args.link or "", (getattr(args, "more", None) or [""])[0]
+        if what not in ("", "mine", "not-mine", "dismiss") or bool(what) != bool(ident):
+            raise KiwiError("mine, not-mine or dismiss, and which: its ID, as `control emergency-logins` lists them")
+        got = controlsync.emergency_api(fleet_dir, what, ident, key)
+        if args.porcelain:
+            print(json.dumps({"logins": got}))
+            return
+        for r in got:
+            print("%s  %s  %-20s %s%s" % (r["id"], util.at(r["at"]), r["name"] or "no name", r["text"], "" if r["known"] else ", unknown name" if r["name"] else ""))
+        if not got:
+            util.say("no emergency login waits to be confirmed")
+        return
     if args.action == "credential-reset":       # both lost: a controller asks for new ones
         control_credential_reset(args, fleet_dir, key)
         return
@@ -9273,7 +9286,8 @@ def status_from_control(fleet, args):
     """For a program that reads all machines (the app, --porcelain): the control node's last look,
     when this computer is joined to one, instead of a login to every machine from here. The
     control node looks all the time, and the machines report to it by themselves. None when it
-    cannot say, or its look is old: then the machines are asked from here, as before."""
+    cannot say. With an old or incomplete look, keep only the current emergency logins
+    and ask the machines from here."""
     from . import controlsync
     if (args.hosts or args.ssh or getattr(args, "reports", None) or getattr(args, "stream", False) or getattr(args, "direct", False)
             or not args.porcelain or os.environ.get("KIWI_CONTROL_HOST") or not controlsync.remote_of(fleet.dir)):
@@ -9290,10 +9304,11 @@ def status_from_control(fleet, args):
         at = h["seen"] if h.get("seen") is not None else when
         return isinstance(at, (int, float)) and time.time() - at <= CONTROL_LOOK_AGE
     if not rows or {h["host"] for h in rows} != names or not all(fresh(h) for h in rows):
-        return None             # a machine it does not know yet, or an old word on one: asked from here
+        return {"emergency_logins": seen["emergency_logins"]} if "emergency_logins" in seen else None
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
     return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
             "unsaved": seen.get("unsaved"),             # (what waits to be saved there: Control.unsaved)
+            "emergency_logins": seen.get("emergency_logins") or [],     # (that nobody confirmed yet: emergencylogin.py)
             "silent": seen.get("silent") or [],         # (the services that do not answer: Overview's Services down)
             "down": seen.get("down") or []}             # (down on purpose: restarting there, not unreachable)
 
@@ -9352,7 +9367,7 @@ def cmd_status(args):
     each = getattr(args, "as_they_answer", False)
     late = []           # the control node's look, when it comes while the machines are asked from here
     seen = control_soon(fleet, args, late) if each else status_from_control(fleet, args)
-    if seen is not None:
+    if seen is not None and "hosts" in seen:
         print(json.dumps(seen, indent=None if each else 2), flush=True)
         return
     hosts = fleet.select(args.hosts)
@@ -9496,10 +9511,12 @@ def cmd_status(args):
         return {"host": h.name, "target": tgt, "ok": True, "output": human, "state": state,
                 "problems": problems, "notes": notes, "details": facts.details(notes), "facts": measured}
     if each or getattr(args, "stream", False):  # each machine's row as one line of JSON, as it answers (the control node's look)
-        up = set()
+        up, direct = set(), []
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
             for fut in concurrent.futures.as_completed([pool.submit(ask, h) for h in hosts]):
                 o = fut.result()
+                if each:
+                    direct.append(o)
                 up |= {o["host"]} if o["ok"] else set()
                 if o["ok"] and o["facts"].get("applied"):
                     record_applied(fleet, o["host"], only_new=True)
@@ -9508,7 +9525,7 @@ def cmd_status(args):
                     name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
                 print(json.dumps(o), flush=True)
         if late and late[0]:        # it knows more than the machines say here: its emergencies, services that do not answer
-            print(json.dumps(late[0]), flush=True)
+            print(json.dumps({"hosts": direct, **late[0]}), flush=True)
         accounts_again(args, fleet, roles, ms, up)
         return
     with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
@@ -9520,7 +9537,7 @@ def cmd_status(args):
             name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
     up = {o["host"] for o in out if o["ok"]}
     if args.porcelain:
-        print(json.dumps({"hosts": out}, indent=2), flush=True)
+        print(json.dumps({"hosts": out, **(seen or {})}, indent=2), flush=True)
         accounts_again(args, fleet, roles, ms, up)
         return
     for o in out:
@@ -16543,7 +16560,7 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "device", "invites", "controllers", "admins", "settings",
-                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "offboard"],
+                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "emergency-logins", "offboard"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; device: its tunnel; invites: the controller invites that are out; controllers: the "
@@ -16554,14 +16571,15 @@ def build_parser():
                         "take-over: that machine becomes the control node now (asks for the network password); "
                         "new-password: a new network password, with the recovery key; "
                         "credential-reset: that password and the recovery key both lost: a controller asks for new ones; "
+                        "emergency-logins: the network password's emergency logins that nobody confirmed; "
                         "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
                                            "order, orders: the machine; add: phone, vpn (a device), desktop or managed; device: its name; "
                                            "scim: new (shown once) or withdraw; spare: the machine, or off; "
-                                           "credential-reset: ask, confirm, stop or finish")
-    s.add_argument("more", nargs="*", help="credential-reset confirm, stop: the request (NAME@TIME); run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
+                                           "credential-reset: ask, confirm, stop or finish; emergency-logins: the answer")
+    s.add_argument("more", nargs="*", help="credential-reset confirm, stop: the request (NAME@TIME); emergency-logins: its ID; run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
     s.add_argument("--group", help="add: the VPN group of the device or desktop")
     s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")
     s.add_argument("--traffic", choices=["everything", "network"],

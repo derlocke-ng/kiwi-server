@@ -93,6 +93,8 @@ defaults:
     dns_days: 7                     # Pi-hole's query log: which device asked for which name
     audit_days: 365                 # the control page's audit log: who did what, from which address
                                     # a key left out: that log is kept as before
+  # security:
+  #   lock_after: 5                 # the control page locks after so many minutes unused: 5, 15, 30, 60 or never
 
   # recovery:
   #   old_data_days: 30             # a moved app's old data stays this long on the machine it left, then

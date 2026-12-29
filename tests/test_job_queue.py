@@ -310,6 +310,7 @@ class TestMastersRestartInTurn(QueueBase):
         c._came_up(name, boot)
 
     def test_the_second_ones_restart_waits_until_the_first_is_back(self):
+        self.c.lock_after = lambda: 0           # (the made-up clock runs, and the page does not lock meanwhile: test_page_lock)
         self.restarted("a")
         second = self.c.start("reboot", ["b"], user="pixel")
         self.held(second, "until a is back")

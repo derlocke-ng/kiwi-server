@@ -776,7 +776,7 @@ class TestPeople(unittest.TestCase):
         c = controlmod.Control.__new__(controlmod.Control)
         now = int(time.time())
         c.fleet_dir, c._ended, c._people_kept, c.clock = self.net.tmp, {}, (None, {}), lambda: now
-        c._session_key, c._logged_out, c._logout_lock = b"k", set(), threading.Lock()
+        c._session_key, c._logged_out, c._logout_lock, c._logins, c._page_locked = b"k", set(), threading.Lock(), {}, set()
         def signed_in(user):
             return c._parts(c._token(user, now))
         login = signed_in("account:anna")

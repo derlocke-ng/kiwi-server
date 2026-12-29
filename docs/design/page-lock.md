@@ -1,14 +1,15 @@
 # The control page locks itself
 
-Status: designed 28 December 2026, not built. The owner's word: being unlocked is enough for everything an admin can do, so
+Status: built 29 December 2026 (`pagelock.py`, `emergencylogin.py`), tried in a lab with Kanidm 1.12.4 and Chromium
+(`tests/drills/page-lock-kanidm.sh`), not on real hardware. The owner's word: being unlocked is enough for everything an admin can do, so
 the page has to lock soon, "like 5 minutes". Kiwi on the phone and Kiwi Server lock after 5 minutes already.
 
 ## What happens
 
-- **After 5 minutes without a click or a key**, a lock screen covers the page. The page's own refreshes do not count, as today.
+- **After 5 minutes without a click or a key**, a lock screen covers the page. Following a link counts even without JavaScript.
 - **What was typed stays.** The page underneath is kept, only not shown. After unlocking it goes on where it was.
 - **Unlocking** takes what the login took: the network password, or *Log in* with the account, in a tab of its own that closes
-  itself. Another person's login does not open it: the page then starts anew as that person.
+  itself. A different person or an ended login starts a new login at Overview.
 - **Switch user** is for a computer that several admins share: it ends the login that is locked and shows the login page. The next
   one logs in with an account of their own and gets their own rights and their own name in the audit log. Nothing the one before
   typed is left.
@@ -22,9 +23,12 @@ the page has to lock soon, "like 5 minutes". Kiwi on the phone and Kiwi Server l
 
 ## Who decides
 
-The server, not the page. The login's token has the time of the last use in it (`Control._token`). Five minutes after that, the
-server answers every request of this login with `423 locked`, except the lock screen and the unlocking. A page with its script
-stopped shows what it showed, and gets nothing new. The script's part is only to cover the page in time and to keep the text.
+The server keeps the last use of each login. A click or key (`POST /page-used`), a form or a navigation counts.
+Polls and automatic reloads do not. A locked login gets `423` for protected requests and for `POST /page-used`.
+After unlocking, the tabs share a fresh cookie. An older copy no longer works.
+
+The script keeps the text and covers the page on time. A longer timeout from `GET /page-lock` alone cannot uncover it.
+Use in another tab of this browser counts. With the script stopped, the old page stays visible.
 
 What the lock screen covers is taken out of the page while it is locked, and passwords that were shown are hidden again. Somebody
 with a debugger at an unlocked computer could still reach the text: against that only the screen lock of the computer helps, and
@@ -38,28 +42,34 @@ the documentation says so.
 ## An account is asked for its password every time
 
 The browser can still be signed in at the accounts (Kanidm) when the page locks or somebody presses *Switch user* or *Log out*. Then
-*Log in with account* lets whoever sits there in without a password. That is so today: `play.begin` asks for no fresh login.
-Read in the source of the Kanidm we ship (1.12.4, 28 December 2026; still to try in the lab):
+*Log in with account* would let whoever sits there in without a password. Tried with the Kanidm we ship (1.12.4) on 28 December 2026:
 
 - `prompt=login` makes it ask the person who is signed in for the password again. `auth_time` in the ID token says when that was.
-- It asks the *same* person. Somebody else cannot log in until the sign-in there has ended: `/ui/logout` does that.
+- It asks the *same* person. Somebody else cannot log in until the sign-in there has ended: `/ui/logout` does that, and it leads to
+  Kanidm's own login page, never back to ours.
+- Without `prompt=login` nothing is asked and `auth_time` stays the old one. `prompt=select_account` and `login_hint` are ignored.
 
-So *Unlock with account* sends `prompt=login`, and the page takes the answer only for the same person and with an `auth_time` after
-the lock. *Switch user* and *Log out* end the sign-in at the accounts too, then show the login page.
+So every login with an account at this page sends `prompt=login`, not only *Unlock with account*: another tab would otherwise open a
+locked page without a password. The page takes the answer only with an `auth_time` after it asked, and an unlock only for the same
+person. The accounts' own clock is what counts (`iat` less `auth_time`), so a clock that is off locks nobody out.
+
+*Switch user* and *Log out* end the sign-in at the accounts too, where the accounts and the control page are names of the same
+domain: the accounts' cookie is sent only then (`SameSite=Lax`). Elsewhere the login page says so and links to their logout.
 
 ## An emergency login belongs to a person
 
-Today it is in the audit log as "admin", like every login with the network password, and nothing says that it was an emergency.
-The owner, 28 December 2026: "bind it to a user in the end". So with *Emergency only* on:
+With *Emergency only* on, the page asks *Who are you?* after the right password. It offers the admins it knows.
+A person can type another name. An empty name and `no name` both leave the question open.
 
-1. After the password the page asks *Who are you?*. The admins this page knows from earlier logins are not listed for a stranger: the
-   question comes after the right password only. A name that is no known admin is taken as well, marked *unknown name*, so
-   nobody is locked out.
-2. Everything done in that login stands in the audit log as "emergency (mira)", with the address and why it was let in (store
-   closed, accounts down, no admin yet).
-3. The other admins are told at once, and Overview shows the emergency login until it is confirmed.
-4. Once the accounts are back, mira confirms it with her own account: *That was me*, or *That was not me*. Only then it is proven.
-   The name alone is only her word, since several people know the password.
+Opening the closed store or setting a new password with the recovery key makes an entry at once, even without a name.
+The page fills in the name on the same entry. A controller uses its person's name or gives one later.
+Other emergency logins make the entry when the person gives their name.
+
+Overview keeps the entry until confirmation or dismissal. Giving a name sends no second notification. The audit log names the login as *emergency (mira)*.
+If the list cannot be written, the control node keeps it in memory and retries the write, audit and notification.
+
+Only the named admin can confirm with their own account or controller. Anyone named can deny it.
+Another admin can dismiss a denied login or one whose name matches no admin account. The network password alone cannot confirm, deny or dismiss.
 
 Later, if he wants it: an emergency code of each admin's own. It opens the store by itself, as a controller's key does, so the login is
 proven to be that person's without the accounts, and one person's code can be taken away.
@@ -69,7 +79,7 @@ proven to be that person's without the accounts, and one person's code can be ta
 It looks like the lock screen: *Log in with account*, and under it *Network password*, folded. No list of people: whoever logs in
 types their name at the accounts' page, so the page tells no stranger who exists. Any account can be an admin, whatever its name.
 *Controllers, Network password, Emergency only* puts the login "admin" to sleep: it is refused, and the refusal is in the audit log,
-unless the store is closed, the accounts are down, or no admin ever logged in with an account (`Control.login`). It cannot go away
+unless the store is closed, the accounts are down, or no admin who has logged in here can still log in (`Control.login`). It cannot go away
 altogether: it opens the network's secrets after a restart, and it is the way in when the accounts fail.
 
 What the page shows (the owner, 28 December 2026: where every login has to belong to a person, a mere password has no place there):
@@ -86,7 +96,12 @@ The page decides this as the login does, by the same function, so nothing is hid
 
 They count as wrong logins do (the same limit for each address and account). The lock screen says nothing else about the login.
 
-## To build
+## What is told of an emergency login
+
+Every notification channel and every controller get "Emergency login with the network password", without a name: it can land on a lock
+screen. The name, the address and the reason are on the Overview and in the audit log.
+
+## Built from this list
 
 1. The token's time of the last use against `lock_after`; `423` for pages, `/api/*` and the live stream; `POST /unlock-page`.
 2. The lock screen and its script: cover, keep, all tabs (`BroadcastChannel`), the account's tab, *Lock now*.

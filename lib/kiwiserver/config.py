@@ -258,6 +258,8 @@ DEFAULTS = {
     # how many days the logs that name people are kept (privacy.py; docs/design/compliance.md).
     # None: as before, each log as its program keeps it
     "privacy": {"logs_days": None, "dns_days": None, "audit_days": None},
+    # when the control page locks itself (pagelock.py): 5, 15, 30, 60 minutes unused or never. None: pagelock.DEFAULT
+    "security": {"lock_after": None},
     "lan": {
         # groups of the local network: a subnet on site given what it may reach (docs/design/lans.md)
         "groups": {},
@@ -355,7 +357,7 @@ def armbian_build_ref(ref):
 
 
 # the blocks whose keys are fixed: a misspelled one is an error, not a silently ignored line
-_FIXED_BLOCKS = ("admin", "network", "updates", "coreos", "ucore", "ram", "debian", "armbian", "unlock", "tls", "backup", "vps", "privacy")
+_FIXED_BLOCKS = ("admin", "network", "updates", "coreos", "ucore", "ram", "debian", "armbian", "unlock", "tls", "backup", "vps", "privacy", "security")
 # Nothing used to check these four. Say what was ignored, even for a name far from any known one, without stopping an apply.
 _WARN_BLOCKS = ("install", "recovery", "notify", "lan")
 
@@ -486,7 +488,7 @@ def is_ssh_key(s):
 # (`network:` with its lines deleted or commented out) or written as one value (`unlock: away`) ended
 # validate, list and status in a Python error (2 Dec 2026). An empty one counts as not written; any
 # other kind is said in words. (The sections that took such a value without an error are left alone.)
-_SECTIONS = ("admin", "coreos", "debian", "network", "privacy", "ucore", "unlock", "updates")
+_SECTIONS = ("admin", "coreos", "debian", "network", "privacy", "security", "ucore", "unlock", "updates")
 _SECTIONS_KIND = _SECTIONS + ("install", "tls")
 
 
@@ -723,9 +725,9 @@ class Host:
             errs.append("install.over_vpn must be true or false")
         elif ov and self.target not in ("debian", "coreos", "ucore"):
             errs.append("install.over_vpn is for Debian, CoreOS and uCore machines")
-        from . import asleep as asleepmod, privacy as privacymod
+        from . import asleep as asleepmod, pagelock, privacy as privacymod
         errs += asleepmod.problems(c)
-        errs += privacymod.problems(self.overrides, machine=True)
+        errs += privacymod.problems(self.overrides, machine=True) + pagelock.problems(self.overrides, machine=True)
         if not isinstance(n.get("wol", False), bool):
             errs.append("network.wol must be true or false")
         if not isinstance(c.get("firewall", True), bool):
@@ -995,8 +997,8 @@ class Fleet:
                 raise ValueError
         except (TypeError, ValueError):
             self.errors.append("backup.keep must be a positive integer")
-        from . import privacy as privacymod
-        self.errors += privacymod.problems(self.defaults_raw)
+        from . import pagelock, privacy as privacymod
+        self.errors += privacymod.problems(self.defaults_raw) + pagelock.problems(self.defaults_raw)
         from . import watchdog
         recovery = self.defaults.get("recovery") or {}
         if not isinstance(recovery, dict):

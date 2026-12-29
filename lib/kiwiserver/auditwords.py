@@ -18,6 +18,17 @@ WORDS = (
     (r"network password: emergency only", "Network password restricted", "For an emergency only"),
     (r"network password: daily login", "Network password allowed", "For the daily login"),
     (r"login refused: network password is for emergencies", "Login refused", "The network password is for emergencies"),
+    (r"unlocked the control page", "Page unlocked", ""),
+    # an emergency login, by whom and why the network password was taken (emergencylogin.py)
+    (r"the network password was right: asked for a name", "Emergency login begun", "Asked for a name"),
+    *((r"emergency login: %s%s%s" % (why, mark, on), "Emergency login", mark[2:].capitalize() or word, " ".join(x for x in (word + "." if mark else "", "On {0}." if on else "") if x))
+      for why, word in (("the store was closed", "Store closed"), ("the accounts were down", "Accounts down"), ("no admin with an account", "No admin account"),
+                        ("with the recovery key", "Recovery key")) for mark in ("", ", unknown name", ", no name") for on in ("", ", on (.+)")),
+    (r"emergency login: (.+)", "Emergency login", "{0}"),
+    (r"named the emergency login on (.+)", "Emergency login named", "On {0}"),
+    (r"confirmed an emergency login: (.+)", "Emergency login confirmed", "For {0}"),
+    (r"denied an emergency login: (.+)", "Emergency login denied", "For {0}"),
+    (r"dismissed an emergency login: (.+)", "Emergency login dismissed", "For {0}"),
     (r"login refused: being offboarded", "Login refused", "Being offboarded"),
     (r"ended the logins of (.+?)(?:: (.+))?", "{0} logged out", "Account {1}"),
     (r"signed in on the game page", "Game page login", ""),

@@ -2350,6 +2350,16 @@ def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
                               "controller still opens with the old one, until a sync with it has gone through (%s)" % e)
 
 
+def emergency_api(fleet_dir, what="", ident="", key=None):
+    """The emergency logins nobody confirmed (emergencylogin.py), after `what` was said to one: mine, not-mine or dismiss."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/emergency-logins/%s/%s" % (urllib.parse.quote(ident, safe=""), what), {}) if what \
+        else api.call("GET", "/api/emergency-logins")
+    if status != 200 or not isinstance(out.get("logins"), list):
+        raise KiwiError(out.get("error") or "the control node did not say it (%d)" % status)
+    return out["logins"]
+
+
 def reset_api(api, what="", body=None, key=None):
     """The credential reset (credreset.py) as the control node has it, after `what`: ask, confirm, stop or finish. `key`: this
     controller's own secret key, sent only when the store is closed there: it opens it for this one step."""

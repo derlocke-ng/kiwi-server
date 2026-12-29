@@ -19371,6 +19371,7 @@ class TestControl(StoreBase):
         self.init()
         now = [1000.0]
         c = self.control(lambda: now[0])
+        c.lock_after = lambda: 0                                 # (Lock after: Never; the lock itself: test_page_lock)
         c.set_password(self.PW)
         st = store.Store.for_fleet(self.f.path)
         st.lock()                                                # as after a reboot of the node
@@ -19398,7 +19399,7 @@ class TestControl(StoreBase):
         self.assertEqual(c.session(used), "admin")
         self.assertEqual(c.csrf(used), csrf)                                  # a form already on the page stays good
         now[0] += 25 * 60
-        self.assertIsNone(c.session(token))                                   # the old one: 30 minutes unused
+        self.assertEqual(c.session(token), "admin")                           # an older cookie of the same login: the login was used
         self.assertEqual(c.session(used), "admin")                            # the used one: 25 minutes since its use
         now[0] += 31 * 60
         self.assertIsNone(c.session(used))                                    # nothing for 31 minutes: over
@@ -21974,19 +21975,21 @@ class TestWeb(WebBase):
         client = {"client": "control-page-a", "secret": "s", "issuer": "https://id.a.kiwi/oauth2/openid/control-page-a"}
         got = {}
 
-        def signed_in(conf, cl, secret, code, verifier, back, ca):
+        def signed_in(conf, cl, secret, code, verifier, back, ca, since=None):
             got.update(code=code, back=back)
             return "anna", {"admins", "games"}
         with mock.patch.object(self.c, "admin_client", lambda: client), \
                 mock.patch.object(self.c, "admin_back", lambda: "https://control.a.kiwi/login/back"), \
                 mock.patch.object(self.c, "play_conf", lambda issuer: {"authorization_endpoint": "https://id.a.kiwi/ui/oauth2"}), \
-                mock.patch.object(playmod, "verifier_of", lambda *a: "v"), mock.patch.object(playmod, "signed_in", signed_in):
+                mock.patch.object(playmod, "begun", lambda *a: ("v", 0, "")), mock.patch.object(playmod, "signed_in", signed_in):
             mine, self.cookie = self.cookie, None
             self.assertIn('href="/login/account">Log in with account', self.ask("/login")[1])
             code, where = self.ask("/login/account")[:2]
             self.assertEqual(code, 303)
             self.assertTrue(where.startswith("https://id.a.kiwi/ui/oauth2?"))
-            self.assertEqual(self.ask("/login/back?code=c&state=x")[:2], (303, "/"))
+            arrived = urllib.request.urlopen(self.url + "/login/back?code=c&state=x")      # (a page that goes on to "/")
+            self.assertIn('location.replace("/")', arrived.read().decode())
+            self.cookie = arrived.headers["set-cookie"].split(";")[0]
             self.assertEqual(got, {"code": "c", "back": "https://control.a.kiwi/login/back"})
             self.assertTrue(self.cookie and self.cookie != mine)               # (a session of anna's)
             self.assertEqual(self.c.role_of("account:anna"), "admin")          # (by her groups, as the sign-in said them)
@@ -23323,8 +23326,6 @@ if args[0] == "enroll":
         """Logged in, a fake kiwi-server that enrolls (two masters for a one-time place) and says yes to `access`, the
         groups of a network as Access rules sees them, and a made-up clock. (token, info, now)."""
         from kiwiserver import access as accessmod, addone
-        self.ask("/login", {"password": self.PW})
-        tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
         fake = os.path.join(self.tmp, "fake-kiwi.py")
         util.write_text(fake, self.FAKE_KIWI)
         self.c.kiwi = [sys.executable, fake]
@@ -23338,10 +23339,12 @@ if args[0] == "enroll":
                           {"name": "papaya", "hostname": "papaya.home", "role": "node", "modules": ["control"]}]}
         now = [1000.0]
         for target, value in (("group_choices", lambda: addone.groups(rows, sorted(groups), "family")),
-                              ("fleet_info", lambda fresh=False: info), ("clock", lambda: now[0])):
+                              ("fleet_info", lambda fresh=False: info), ("clock", lambda: now[0]), ("lock_after", lambda: 0)):
             p = mock.patch.object(self.c, target, value)
             p.start()
             self.addCleanup(p.stop)
+        self.ask("/login", {"password": self.PW})       # (by that clock: a login of before locks when the clock goes back)
+        tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
         return tok, info, now
 
     def fetch(self, path, form, **headers):
@@ -31121,7 +31124,7 @@ class TestFirstRunPage(StoreBase):
             body = self.ask(path, cookie=cookie)[1]
             self.assertNotIn("← ", body, path)
             at = body.index('<header class="hb">')
-            main = body[body.index("<main"):]
+            main = body[body.index("<main"):body.index("</main>")]       # (after it: the lock screen's template)
             self.assertNotIn("<h1", main, path)                          # the bar's title is the page's one heading
             return body[at:body.index("</header>", at)], main
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time() - 120, "hosts": []}))

@@ -519,7 +519,8 @@ class TestTheChange(Base):
         refused = mock.Mock(side_effect=KiwiError("cannot power on"))
         with mock.patch.object(w, "power", refused):
             for _ in range(renew.TRIES + 1):
-                self.assertRaises(KiwiError, w.renewal().step)
+                with self.assertRaisesRegex(renew.Stuck, r"Server 7 is off.*Start.*provider"):
+                    w.renewal().step()
                 self.assertTrue(r.rec())
         self.assertEqual(refused.call_args_list, [mock.call(7, True)] * (renew.TRIES + 1))
         with mock.patch.object(w, "power"):          # even a successful reply is not enough while the provider still says off
@@ -674,15 +675,38 @@ class TestTheChange(Base):
                 r.step()
         self.assertEqual(w.done(), ["upload new.iso", "reboot"])
 
-    def test_a_server_we_switched_off_gets_its_power_back_even_when_protected(self):
+    def test_recovery_never_starts_a_protected_server(self):
+        for never in ("7", "007", "203.0.113.9"):
+            with self.subTest(never=never):
+                w = World(self.tmp)
+                w.begin().note(off=True, stopping=1000)
+                w.power_on = False
+                r = w.renewal()
+                with mock.patch.dict(os.environ, KIWI_NEVER=never), self.assertRaisesRegex(renew.Stuck, r"(?i)server 7 is off.*start.*provider"):
+                    r.step()
+                self.assertFalse(w.power_on)
+                self.assertTrue(r.rec()["off"])
+                self.assertEqual(w.done(), ["upload new.iso"])
+
+    def test_recovery_uses_the_recorded_number_even_when_a_nickname_disappears(self):
         w = self.w
-        w.begin().note(off=True)
+        r = w.begin()
+        util.write_text(w.fleet.path, util.read_text(w.fleet.path).replace("server: 7", "server: west"))
+        r.note(off=True, stopping=1000, server="007", image=dict(r.rec()["image"], ref="west"))
         w.power_on = False
-        with mock.patch.dict(os.environ, KIWI_NEVER="7"), self.assertRaisesRegex(renew.Stuck, "switched back on"):
-            w.renewal().step()
+        r = w.renewal()
+
+        def find(ref):
+            if ref == "west":
+                raise KiwiError("no such nickname")
+            return {"id": int(ref)}
+        r.client.find = mock.Mock(side_effect=find)
+        r.client.power = mock.Mock(wraps=w.power)
+        r.step()
+        self.assertFalse(r.rec()["stopping"])
         self.assertTrue(w.power_on)
-        self.assertEqual(w.attached, TRIFLE)
-        self.assertNotIn("attach new.iso", w.done())
+        r.client.power.assert_called_once_with(7, True)
+        self.assertEqual(r.client.find.call_args_list, [mock.call("7")])
 
     def test_an_update_checks_what_the_provider_attached(self):
         r = self.w.begin()

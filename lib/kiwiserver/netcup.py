@@ -142,11 +142,11 @@ class Netcup:
                 raise KiwiError("netcup's login is not available just now (%d)" % status)
             raise KiwiError("netcup's login answered %d with something that is not JSON" % status)
 
-    def api(self, method, path, body=None, query=None, content_type="application/json", restore=False):
-        if method != "GET" and not (restore and method == "PATCH" and body == {"state": "ON"}):
+    def api(self, method, path, body=None, query=None, content_type="application/json"):
+        if method != "GET":
             sid = path.split("/")[2] if path.startswith("/servers/") else ""
-            if sid and sid.split(":")[0] in never():
-                raise KiwiError("netcup server %s is listed in %s: nothing is changed there" % (sid.split(":")[0], NEVER))
+            if sid and plain(sid.split(":")[0]) in never():
+                raise KiwiError("netcup server %s is listed in %s. Nothing was changed there." % (sid.split(":")[0], NEVER))
         url = self.base + API + path + ("?" + urllib.parse.urlencode(query) if query else "")
         headers = {"Authorization": "Bearer " + self._token(), "Accept": "application/json"}
         data = json.dumps(body).encode() if body is not None else None
@@ -273,9 +273,9 @@ class Netcup:
             time.sleep(TASK_SECONDS)
         raise KiwiError("netcup: %s did not finish" % what)
 
-    def power(self, sid, on, restore=False):
+    def power(self, sid, on):
         q = None if on else {"stateOption": "POWEROFF"}
-        self.wait(self.api("PATCH", "/servers/%d" % sid, {"state": "ON" if on else "OFF"}, q, "application/merge-patch+json", restore=restore and on),
+        self.wait(self.api("PATCH", "/servers/%d" % sid, {"state": "ON" if on else "OFF"}, q, "application/merge-patch+json"),
                   "powering %s" % ("on" if on else "off"))
 
     def boot_order(self, sid, order):
@@ -363,19 +363,24 @@ class Netcup:
         self.wait(self.api("DELETE", "/servers/%d/rescuesystem" % sid), "leaving the rescue system")
 
 
+def plain(word):
+    word = str(word)
+    return str(server_id(word)) if word.isdecimal() else word
+
+
 def never():
     """The server ids and addresses KIWI_NEVER names: nothing here changes them."""
-    return set(os.environ.get(NEVER, "").split())
+    return {plain(word) for word in os.environ.get(NEVER, "").split()}
 
 
-def addresses(server):
+def addresses(server, fields=("ip",)):
     return [a[k] for group in ("ipv4Addresses", "ipv6Addresses") for a in server.get(group) or []
-            for k in ("ip", "networkPrefix") if isinstance(a.get(k), str) and a[k]]
+            for k in fields if isinstance(a.get(k), str) and a[k]]
 
 
 def untouchable(server):
     """Is this server one KIWI_NEVER names, by its id or one of its addresses?"""
-    return bool(never().intersection([str(server.get("id")), *addresses(server)]))
+    return bool(never().intersection([plain(server.get("id")), *addresses(server, ("ip", "networkPrefix"))]))
 
 
 def disk_key(disk):

@@ -2000,7 +2000,7 @@ class ServerDialog(Adw.Dialog):
             self.status.set_child(None)
             return False
         g = Adw.PreferencesGroup()
-        new = plain_row("New server snapshot", "A copy of its disk now, while it runs")
+        new = plain_row("New server snapshot", "Copy the disk of %s while it runs." % self.server)
         b = Gtk.Button(label="Take", valign=Gtk.Align.CENTER, css_classes=["flat"])
         b.connect("clicked", lambda *_: (self.close(), self.win.spawn(["vps", "snapshot", self.path, self.host, "--confirmed=" + self.server],
                                                                       "Taking a server snapshot of %s…" % self.host)))

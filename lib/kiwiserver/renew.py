@@ -71,7 +71,13 @@ class NoWayBack(Stuck):
 def record(state, name):
     """How far the new image of this machine is, or {}."""
     rec = (state.get(KEY) or {}).get(name)
-    return dict(rec) if isinstance(rec, dict) else {}
+    if not isinstance(rec, dict):
+        return {}
+    rec = dict(rec)
+    who = providers.PROVIDERS.get(rec.get("provider", providers.DEFAULT))
+    if who and "server" in rec:
+        rec["server"] = who.number(rec["server"])
+    return rec
 
 
 def failed(state, name):
@@ -239,7 +245,8 @@ class Renewal:
         """The new image into the provider's storage, what the machine holds in RAM into the network's data; then `step`.
         Until the end of this the machine runs as before, and whatever fails here leaves nothing behind."""
         rec = self.rec()
-        if rec and str(rec["server"]) != str(server):
+        server = self.provider.number(server)
+        if rec and rec["server"] != server:
             raise Stuck("The server of %s changed. Check its OS image." % self.host.name)
         if rec.get("off"):
             raise NotNow("the server must be switched back on before another OS image can be uploaded")
@@ -278,7 +285,7 @@ class Renewal:
         until = os.environ.get("KIWI_UNTIL") or ""      # (kept with it: also for whoever goes on with it later)
         if os.path.isfile(iso + ".renewal"):
             ram.temporary_console(self.host, image["id"], key)
-        self.note(phase="upload", server=int(server) if self.provider.numeric_ids else server, new=key, old=old or "", version=version, had=had, drop=[], tries=0,
+        self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0,
                   since=int(self.clock()), pending_images=pending_images or {}, attached=attached, before=[careful.which(x) for x in before],
                   image=dict(image, key=key, ref=providers.reference(self.host)),
                   **({"until": int(until)} if own and until.isdigit() else {}))
@@ -313,14 +320,12 @@ class Renewal:
             self.note(waiting=True)
             raise
 
-    def _check_server(self, sid):
+    def _check_server(self, sid, off=False):
         # A refusal is no failed boot. Retrying it as a rollback could take down a different master.
         try:
-            providers.before(self.host, self.provider, sid)
+            providers.before(None if off else self.host, self.provider, sid)
         except (providers.Protected, providers.Changed) as e:
-            if self.rec().get("off") and self.provider.state(sid) == "off":
-                self._power_back(sid, str(e))
-            raise Stuck(str(e)) from e
+            raise Stuck("%s %s" % (e, providers.off(sid)) if off else str(e)) from e
 
     def _down(self, check, back):
         """Its own restart first, not only the power: it says goodbye to the control node and, of two masters, to its peers.
@@ -351,10 +356,12 @@ class Renewal:
     def _power_on(self, sid):
         # Only after seeing it off and asking for power can RUNNING mean it is back. The reply can be lost here too.
         self.note(starting=True)
-        if self.rec().get("off"):
+        try:
             self.provider.power_back(sid)
-        else:
-            self.provider.power(sid, True)
+        except (providers.Protected, providers.Changed) as e:
+            raise Stuck("%s %s" % (e, providers.off(sid))) from e
+        except KiwiError as e:
+            raise KiwiError("Server %s is off. %s" % (sid, e)) from e
         return self.provider.state(sid) == "on"
 
     def _power_back(self, sid, why):
@@ -364,10 +371,12 @@ class Renewal:
         try:
             state = self.provider.state(sid)
             on = self._power_on(sid) if state == "off" else state == "on" and self.rec().get("starting")
+        except Stuck:
+            raise
         except KiwiError as e:
-            raise Stuck("%s Kiwi will try again to switch the server on. %s" % (why, e))
+            raise Stuck("%s %s" % (why, providers.off(sid))) from e
         if not on:
-            raise Stuck("%s Kiwi will try again to switch the server on." % why)
+            raise Stuck("%s %s" % (why, providers.off(sid)))
         self.note(off=False)
         self.clean([self.rec().get("new")])     # (with its SSH host key: not left there. One that is attached stays)
         raise Stuck("%s The server is switched back on." % why)
@@ -385,7 +394,7 @@ class Renewal:
             sid = str(rec["server"])
             state = self.provider.state(sid)
             if not (state == "on" or state == "off" and self._power_on(sid)):
-                raise Stuck("The server has not switched back on yet.")
+                raise Stuck(providers.off(sid))
             self.note(off=False)
         if self.rec().get("drop"):
             self.clean([])
@@ -447,6 +456,10 @@ class Renewal:
         # STOPPING seconds the first one never went out (this run ended right before it), and it is asked for again.
         if power == "on" and self.clock() - int(rec.get("stopping") or 0) < STOPPING:
             raise KiwiError("the provider has not switched the server off yet")
+        if power == "off":
+            if rec.get("stopping"):
+                self.note(stopping=False)
+            self._check_server(sid, off=True)
         attached = self.provider.attached(sid)
         # We only ask for attachment after seeing it off. Even if the reply was lost, running the old one again took a start.
         if rec["phase"] == "switch" and rec.get("last") == key and attached == rec.get("old") and (rec.get("attached") == key or power == "on"):
@@ -464,10 +477,7 @@ class Renewal:
                 return True
             self._fits(rec, key)            # (while it still runs)
             self._switch_off(rec, attached)
-        elif not rec.get("off") or attached != key and key == rec["new"]:
-            self._check_server(sid)
-        if self.rec().get("stopping"):
-            self.note(stopping=False)       # confirmed off, even if the attachment or the start loses its reply
+            self.note(stopping=False)
         if attached != key:
             self._fits(rec, key)
             if self.provider.attached(sid) != attached:
@@ -647,7 +657,7 @@ class Renewal:
                 if not self._start(rec, rec["new"] if phase == "switch" else rec["old"]):
                     # The provider took the request but the server is still off. Give it its usual three tries.
                     if rec.get("starting"):
-                        raise KiwiError("the server is still switched off at its provider")
+                        raise KiwiError("Server %s is still off at the provider." % rec["server"])
                     return False
             except Stuck:
                 raise
@@ -727,9 +737,9 @@ class Renewal:
             return False
         if state == "unreachable" and int(rec.get("offs") or 0) < TRIES and self.provider.state(str(rec["server"])) == "off":
             self.say("it is switched off at its provider: powering it on")        # (a power cut there while it started)
-            self._check_server(str(rec["server"]))
+            self._check_server(str(rec["server"]), off=True)
             self.note(offs=int(rec.get("offs") or 0) + 1, since=int(self.clock()))
-            self.provider.power(str(rec["server"]), True)
+            self.provider.power_back(str(rec["server"]))
             return False
         if self.clock() - int(rec.get("since") or 0) < BACK:
             return False

@@ -1018,15 +1018,15 @@ def record(state, host, server=None):
         return {}
     if r.get("provider_id", providers.DEFAULT) != ((host.cfg.get("vps") or {}).get("provider") or providers.DEFAULT):
         return {}
-    if r.get("mark") != host.fleet.machine_mark(host) or r.get("vps") != _ref(host):
+    if r.get("mark") != host.fleet.machine_mark(host) or providers.plain(host.provider(), r.get("vps")) != _ref(host):
         return {}
-    if server is not None and r.get("server") and str(server["id"]) != r["server"]:
+    if server is not None and r.get("server") and providers.plain(host.provider(), server["id"]) != providers.plain(host.provider(), r["server"]):
         return {}
     return r
 
 
 def _ref(host):
-    return str((host.cfg.get("vps") or {}).get("server") or "")
+    return providers.plain(host.provider(), (host.cfg.get("vps") or {}).get("server") or "")
 
 
 def note(fleet, host, step, server=None, **more):
@@ -1303,13 +1303,9 @@ def _ssh_key(host):
             raise
         except KiwiError:
             pass
-    if not p.is_id(ref):
-        raise providers.Changed("Check the server id of %s at %s before erasing it (vps.server)" % (host.name, p.name))
-    where, sid = providers.identity(host, p, ref)
-    providers.protect({"id": sid, "addresses": [ip for a in _written(host) for ip in _ips(a)]})
     if os.environ.get(providers.NEVER, "").strip():
         raise providers.Protected("Cannot check every address of %s against KIWI_NEVER at %s." % (host.name, p.name))
-    return providers.server_key(where, sid)
+    return providers.server_key(p.id, ref)
 
 
 def _provider(fleet, host, client, why):
@@ -1329,7 +1325,7 @@ def rented(fleet, host, client):
     """The machine's server at its provider, when all of it agrees now: its settings name the server by its id (vps.server), every
     public address of its settings, a name resolved, is that server's, and no other machine of the network is on it. Else a
     KiwiError: the wrong server would lose its disks."""
-    ref = str((host.cfg.get("vps") or {}).get("server") or "")
+    ref = _ref(host)
     if not ref:
         raise KiwiError("which server %s is at the provider is not in its settings (vps.server)" % host.name)
     written = [a for a in _written(host) if a]
@@ -1350,7 +1346,7 @@ def rented(fleet, host, client):
     for o in fleet.hosts.values():
         if o.name == host.name:
             continue
-        if {ip for a in _written(o) for ip in _ips(a)} & theirs or str((o.cfg.get("vps") or {}).get("server") or "") in (
+        if {ip for a in _written(o) for ip in _ips(a)} & theirs or _ref(o) in (
                 str(server["id"]), str(server.get("name") or server["id"]), str(server.get("nickname") or server["id"])):
             raise KiwiError("the server %s at the provider is %s's too" % (label, o.name))
     return server

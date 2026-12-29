@@ -3456,7 +3456,7 @@ def make_app(control: Control):
 
         def way(do):
             if not act:             # (the page's net once, and only for a place with buttons)
-                act.append(page_act(page_net()[0], where, role(request)))
+                act.append(page_act(page_net()[0], where, role(request), place.get("confirmed")))
             if do not in known:
                 known[do] = act[0](do)
             return known[do]
@@ -10324,7 +10324,7 @@ def make_app(control: Control):
         bare = re.sub(r"(?<=[?&])show=[^&]*&?", "", here).rstrip("?&")
         return "%s%sshow=%s" % (bare, "&" if "?" in bare else "?", show)
 
-    def page_act(net, here="/", who=None):
+    def page_act(net, here="/", who=None, listed=None):
         """What a `do` of kiwiserver.ui is on this page: {href}, or {post, fields, confirm}, or None (Kiwi Server's own, or
         what the role `who` may not do: that one is in .refused, with the word of may.MAY it takes)."""
         by = {m["name"]: m for m in net["machines"]}
@@ -10370,17 +10370,19 @@ def make_app(control: Control):
             kind = {"xmpp": "jabber-", "public": "public-"}.get(uimod.account_kind(rest)[0] or rest if verb in ("invite-make", "account-new")
                                                                 else uimod.account_kind(rest)[0], "")
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
-            if action in ("vps-restart", "vps-revert", "vps-rescue"):
+            if action in ("vps-restart", "vps-revert", "vps-rescue", "vps-snapshot"):
                 # Every snapshot button on this page is about the same server.
                 if host not in servers:
                     try:
-                        servers[host] = providersmod.named(control.fleet_path, host)
+                        servers[host] = (listed, listed) if listed else providersmod.named(control.fleet_path, host)
                     except (OSError, KiwiError):        # (the job says why)
                         servers[host] = "", ""
                 server, key = servers[host]
                 machine = "%s (%s)" % (host, server) if server else host
                 fields = dict(action=action, host=host, confirmed=key)
-                if action == "vps-restart":
+                if action == "vps-snapshot":
+                    ask = "Take a snapshot of %s?" % machine
+                elif action == "vps-restart":
                     ask = "Restart %s at its hosting provider? It is switched off and on: what it was doing stops, as with a power cut." % machine
                 elif action == "vps-revert":
                     fields["at"] = rest.rsplit(":", 1)[0]
@@ -10614,9 +10616,9 @@ def make_app(control: Control):
         return allowed_act
 
     class PageCtx:
-        def __init__(self, request, net, slots=None, here="/"):
+        def __init__(self, request, net, slots=None, here="/", listed=None):
             self.tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
-            self.act = page_act(net, here, role(request))
+            self.act = page_act(net, here, role(request), listed)
             self.slots = slots or {}
             self.open_details = request.query_params.get("details") == "1"
 
@@ -10714,8 +10716,8 @@ def make_app(control: Control):
     def shared_place(request, here, place, slots=None, **kw):
         """A place of kiwiserver.ui that needs nothing of the page's own but its frame (Recovery plan, Disk unlock …)."""
         net, _ms, _st, _info = page_net()
-        body = uihtml.draw(place["parts"], PageCtx(request, net, slots or {}, here))
-        ctx = PageCtx(request, net, slots or {}, here)
+        ctx = PageCtx(request, net, slots or {}, here, place.get("confirmed"))
+        body = uihtml.draw(place["parts"], ctx)
         return page("ui.html", request, here, adw=True, place=place, body=body, acts_html=place_menu(place, ctx), **kw)
 
     def place_menu(place, ctx, title="More"):

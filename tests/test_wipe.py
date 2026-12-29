@@ -1663,6 +1663,27 @@ class TestRemoveAndErase(Base):
                 self.assertEqual((self.m.slots(), api.state, api.formatted), (slots, "RUNNING", 0))
                 self.assertTrue(self.there(f))
 
+    def test_a_moved_nickname_stops_both_ways_of_erasing(self):
+        f, api = self.rented(server="west")
+        self.started_from(f, ref="west")
+        slots = self.m.slots()
+        with mock.patch.object(netcup.Netcup, "find", return_value={"id": 8, "name": "west", "ipv4Addresses": [{"ip": "203.0.113.9"}]}):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 1, said)
+        self.assertIn("server 7", said)
+        self.assertIn("server 8", said)
+        self.assertEqual((self.m.slots(), api.state, api.formatted), (slots, "RUNNING", 0))
+
+    def test_a_nickname_without_a_login_still_allows_ssh_erase(self):
+        f, api = self.rented(server="west")
+        os.remove(f.resolve_path("secrets/netcup.token"))
+        with mock.patch.dict(os.environ, KIWI_NEVER="7"):
+            self.assertIn("KIWI_NEVER", self.question(f)["can"])
+        with mock.patch.dict(os.environ, KIWI_NEVER=""), mock.patch.object(netcup.Netcup, "find", side_effect=AssertionError):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertEqual((self.m.slots()[SYS], api.state, api.formatted), (0, "RUNNING", 0))
+
     def test_an_answer_for_another_server_also_rules_out_erasing_over_ssh(self):
         f, api = self.rented()
         slots = self.m.slots()

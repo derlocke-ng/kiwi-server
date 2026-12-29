@@ -2799,11 +2799,17 @@ def cmd_next(args):
     path = args.fleet
     folder = media_dir_for(args, fleet)
     output = ["-o", folder] if args.output_dir else []       # without -o, rendered secrets can live apart from the ISO
-    if args.confirmed is not None:
-        # Even the first step may make new keys and media. Check the question before taking that step.
-        if not args.host or args.host not in fleet.hosts:
+    dry = getattr(args, "dry_run", False)
+    plan, resolve = None, False
+    if args.confirmed is not None or anew:
+        # Even the first step may make new keys and media.
+        target = fleet.hosts.get(args.host)
+        if not target:
             raise KiwiError("The machine changed. Check the install again.")
-        installmod.check(installmod.plan(fleet.hosts[args.host], folder), args.confirmed)
+        resolve = not dry and providers.installs(target.provider()) and os.path.isfile(providers.for_host(target).token_path)
+        plan = installmod.plan(target, folder, resolve=resolve)
+        if args.confirmed is not None:
+            installmod.check(plan, args.confirmed)
 
     def is_master(h):
         return h.role in roles and roles[h.role].node_type == "master"
@@ -2821,7 +2827,6 @@ def cmd_next(args):
         again = fleet.hosts[args.host]
         todo = [t for t in todo if t[0] is again] or [
             (again, "install", "", [], Outputs(out_dir, again, media_dir_for(args, fleet)))]
-    dry = getattr(args, "dry_run", False)       # only say: the step, and nothing of it done
     if not todo:
         changed = changed_since_apply(fleet, roles, Renderer(fleet, roles, out_dir, None, ms))
         if changed:
@@ -2867,12 +2872,9 @@ def cmd_next(args):
     only = bool(getattr(args, "set_up", False)) or (installed and not anew)
     ram = providers.ram_boot(ram_t.settings(h)["scratch_disk"]) if h.target == "coreos-ram" else ""
     util.say("%s (%d of %d machines still to set up)" % (h.name, len(todo), len(fleet.hosts)))
-    plan = None
-    # Until we know that it needs an install, even a nickname must work without the provider.
-    resolve = args.confirmed is not None
     if where and phase in ("build", "install") and starter_host(fleet) != h.name:
-        plan = installmod.plan(h, folder, resolve=resolve)
-        if args.confirmed is not None or not only and os.environ.get("KIWI_CONTROL_JOB"):
+        plan = plan or installmod.plan(h, folder)
+        if not only and os.environ.get("KIWI_CONTROL_JOB"):
             installmod.check(plan, args.confirmed)
         if installmod.previous(plan):
             util.say(installmod.previous(plan))
@@ -2957,7 +2959,7 @@ def cmd_next(args):
     if phase == "build" and not only and machtable.as_it_runs(_adopt_row(h)):       # (install media would erase what it runs)
         raise KiwiError("%s is not adopted yet. %s" % (h.name, text[:1].upper() + text[1:]))
     # A rented server may answer even if its install media were made elsewhere.
-    built = phase == "build" and not only and (not providers.installs(h.provider()) or anew)
+    built = phase == "build" and not only and not providers.installs(h.provider())
     if built and not make_media():
         return
     if starter_host(fleet) == h.name:
@@ -3060,7 +3062,7 @@ def cmd_next(args):
                 "Install at %s on its page installs it%s and erases it." % (providers.get(where).name, " again" if installed else ""),
                 "Installing it%s erases it: kiwi-server next %s %s --install-again" % (
                     " again" if installed else "", typed_path(path), h.name))))
-    if phase == "build" and not built:
+    if phase == "build" and not built and not where:
         if not make_media():
             return
         built = True
@@ -3094,13 +3096,14 @@ def cmd_next(args):
                 # the error alone left a newcomer without a way on (a dry run of the first steps, 17 Nov 2026)
                 util.say("the login at %s did not work just now. Run this again in a while. %s" % (who.name, by_hand()))
                 raise
+        resolve = True
         now = current()
         installmod.check(now, installmod.confirmed(plan))
-        if not resolve:
-            resolve = True
-            plan = current()
+        plan = now
         if not anew:
             _first_install(fleet, h, plan)
+        if phase == "build" and not make_media():
+            return
         question = installmod.question(plan, loud=True)
         if not args.yes and not sys.stdin.isatty():
             raise KiwiError("%s Run this in a terminal or with --yes." % question)
@@ -3108,7 +3111,7 @@ def cmd_next(args):
             util.say(question)
         if args.yes or installmod.ask(question, h.name):
             installmod.check(current(), installmod.confirmed(plan))
-            if plan["build"] and not built:
+            if plan["build"] and phase != "build":
                 util.say("%s needs new install media. Making them now." % h.name)
                 build()
             run("vps", "install", path, h.name, "--yes", "--confirmed=" + installmod.confirmed(plan),
@@ -4358,9 +4361,8 @@ def vps_server(client, fleet, name, override):
     """A server named directly, or the one a fleet host says it is."""
     h = fleet.hosts.get(name)
     ref = providers.reference(h, override) if h else override or name
-    if not isinstance(client, providers.Provider):       # the drill takes netcup's own answer
-        return client.find(ref)
-    return providers.lookup(h, client, ref)
+    server = providers.lookup(h, providers.using(client), ref)
+    return server if isinstance(client, providers.Provider) else server["raw"]
 
 
 COREOS_LUKS_MIB = 3500
@@ -4376,7 +4378,7 @@ def one_install(fleet, server, name, provider=providers.DEFAULT):
     """The host and the control node share this folder even with separate process and network namespaces.
     Never unlink the file: another opener must always lock the same inode. The kernel lets go on exit."""
     import fcntl
-    sid = server["id"]
+    sid = providers.plain(provider, server["id"])
     path = fleet.resolve_path(".install-%s-%s.lock" % (provider, urllib.parse.quote(str(sid), safe="")))
     try:
         fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -4402,7 +4404,7 @@ def _local_install(server, name, provider):
     and the kernel tells a second command which process holds it. No data go over it."""
     import errno
     import struct
-    sid = server["id"]
+    sid = providers.plain(provider, server["id"])
     address = "\0kiwi-server-%s-%s" % (provider, sid)
     with socket.socket(socket.AF_UNIX) as lock:
         try:
@@ -4885,8 +4887,9 @@ def cmd_vps(args):
         server = vps_server(client, fleet, args.target, args.server)
         label = providers.label(client, server)
         key = providers.server_key(client.id, server["id"])
-        if args.action != "install" and args.confirmed not in (None, key) and not (h and providers.agrees(fleet.path, h.name, args.confirmed, key)):
-            raise KiwiError("The server changed. Check %s again." % args.target)
+        if args.action != "install" and args.confirmed is not None:
+            if not providers.agrees(fleet.path, h.name if h else None, args.confirmed, key):
+                raise KiwiError("The server changed. Check %s again." % args.target)
         if args.action not in ("probe", "snapshots") or args.delete:
             providers.protect(server)
 
@@ -4978,17 +4981,25 @@ def vps_restart(args, fleet, client, server, label, before):
         if running:
             util.say("%s: powering off" % label)
             client.power(sid, False)
-        if rescue:
-            client.rescue_on(sid)
-        else:
-            if args.action == "rescue":
+        failure = None
+        try:
+            if rescue:
+                client.rescue_on(sid)
+            elif args.action == "rescue":
                 client.rescue_off(sid)
-            installmod.check_attached(fleet, client, sid, restart=True)
-        util.say("%s: powering on" % label)
-        if running:
+        except (KiwiError, OSError, KeyboardInterrupt) as e:
+            if not running:
+                raise
+            failure = e
+        try:
+            if not rescue or failure:
+                installmod.check_attached(fleet, client, sid, restart=True)
+            util.say("%s: powering on" % label)
             client.power_back(sid)
-        else:
-            client.power(sid, True)
+        except (KiwiError, OSError) as e:
+            raise KiwiError("%s. %s" % (str(failure or e).rstrip("."), providers.off(sid))) from e
+        if failure:
+            raise failure
 
 
 def vps_rescue(args, fleet, client, server, label, before):

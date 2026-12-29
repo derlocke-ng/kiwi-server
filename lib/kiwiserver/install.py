@@ -135,14 +135,12 @@ def record(state, name, sid, provider=providers.DEFAULT):
 
 
 def number(state, name, ref, provider=providers.DEFAULT):
-    # Only for a look without a login, never for a confirmation. A name can have had several servers.
     who = providers.PROVIDERS.get(provider or providers.DEFAULT)
-    numeric = who and who.numeric_ids
-    if ref and who and who.is_id(ref):
-        return int(ref) if numeric else ref
-    known = [int(sid) if numeric else sid for key, rec in state.get("server_installs", {}).items()
-             for at, _, sid in [key.partition(":")] if at == (provider or providers.DEFAULT) and rec["name"] == name]
-    return known[0] if len(known) == 1 else None
+    if who and ref and who.is_id(ref):
+        return who.number(ref)
+    known = providers.recorded(state, name, provider)
+    if who and len(known) == 1:
+        return who.number(known[0])
 
 
 def used(before, image):
@@ -151,7 +149,7 @@ def used(before, image):
         before["installed"], server.get("media"), (server.get("finished") or {}).get("media"), *(server.get("tried") or []))
 
 
-def plan(h, folder, sid=None, override=None, resolve=True):
+def plan(h, folder, sid=None, override=None, resolve=False):
     """An existing image by id and sum, or a new build for exactly these disks. Keep the old image in the
     comparison even when rebuilding: an image that came in while a job waited belongs to somebody else."""
     ref = providers.reference(h, override)
@@ -161,9 +159,8 @@ def plan(h, folder, sid=None, override=None, resolve=True):
             _where, sid = providers.identity(h, providers.for_host(h), ref)
         else:
             sid = number(state, h.name, ref, h.provider())
-    if str(sid).isdecimal() and providers.get(h.provider() or providers.DEFAULT).numeric_ids:
-        # Keep a text id if the provider changed. The confirmation must fail and the ISO be detached.
-        sid = int(sid)
+    if str(sid).isdecimal():
+        sid = providers.get(h.provider() or providers.DEFAULT).number(sid)
     before = record(state, h.name, sid, h.provider())
     iso = os.path.join(folder, h.name, h.name + ".iso")
     path = thin.find(iso)
@@ -191,7 +188,8 @@ def check_ram(fleet, image, sid=None, provider=providers.DEFAULT, restore=False)
     h = config.Fleet.load(fleet.path).hosts.get(image["name"])
     # On rollback we know which drive we took it out of. Today's settings can still rule out its disks.
     if (image["target"] != "coreos-ram" or not h or not matches(h, image) or not restore and
-            (image.get("ref") not in (providers.reference(h), str(sid)) or (h.provider() or providers.DEFAULT) != provider)):
+            ((h.provider() or providers.DEFAULT) != provider or
+             providers.plain(provider, image.get("ref")) not in (providers.reference(h), providers.plain(provider, sid)))):
         raise util.KiwiError("The OS image %s no longer matches the machine or its disks. Check the settings before restarting." % image["key"])
 
 
@@ -237,8 +235,13 @@ def confirmed(p):
 
 
 def check(p, answer):
-    if answer != confirmed(p):
-        raise util.NamedError("install-changed", "The server, its disks or its install media changed. Check the install again. " + question(p))
+    if answer == confirmed(p):
+        return
+    # A local question can lack a number. It cannot cover a previous install it did not show.
+    if not p["before"]["server"] and not providers.get(p["provider"] or providers.DEFAULT).is_id(p["ref"]):
+        if answer == confirmed(dict(p, sid=None)):
+            return
+    raise util.NamedError("install-changed", "The server, its disks or its install media changed. Check the install again. " + question(p))
 
 
 def previous(p):
@@ -260,7 +263,9 @@ def ask(question, name):
 def question(p, loud=False):
     media = "new install media" if p["build"] else "install media %s" % p["image"]["id"]
     name = p["address"] if p["ref"] == str(p["sid"]) or p["ref"].isdecimal() else p["ref"]
-    server = "%s (%s)" % (p["sid"], name) if name else str(p["sid"])
+    server = str(p["sid"]) if p["sid"] is not None else p["ref"]
+    if name and name != server:
+        server += " (%s)" % name
     media_settings = p if p["build"] else p["image"]
     target = media_settings["target"]
     warning = "Everything on that server is erased."
@@ -307,6 +312,7 @@ def _boot(client, server, iso_path, key, say, check, sha256, check_provider, liv
     except (KiwiError, OSError, KeyboardInterrupt):
         # A later power-on must not start an image we just rejected. Leave anybody else's ISO alone.
         try:
+            providers.protect(server)
             attached = client.attached(sid)
             if attached == key:
                 client.detach(sid)
@@ -321,6 +327,8 @@ def _boot(client, server, iso_path, key, say, check, sha256, check_provider, liv
             _check_attached(client, sid, old)
             if state == "on":
                 client.power_back(sid)
+        except providers.Protected:
+            say(providers.off(sid))
         except (KiwiError, OSError) as e:
             say("The server is off. Check the attached ISO before starting the server. %s may still be attached (%s)." % (key, e))
         raise

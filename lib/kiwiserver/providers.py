@@ -21,6 +21,9 @@ class Provider:
         # A provider with text ids that also accepts nicknames can say how to tell them apart.
         return not self.numeric_ids or word.isdecimal()
 
+    def number(self, word):
+        return netcup.server_id(word) if self.numeric_ids else word
+
     def public(self, value):
         return value
 
@@ -61,7 +64,9 @@ class Provider:
         raise NotImplementedError
 
     def power_back(self, sid):
-        """Only for a server Kiwi itself switched off."""
+        if netcup.never():
+            protect({"id": sid})
+            before(None, self, sid)
         self.power(sid, True)
 
     def boot_order(self, sid, order):
@@ -206,12 +211,6 @@ class Netcup(Provider):
                 e.kind = "refused"
             raise
 
-    def power_back(self, sid):
-        if str(sid) in netcup.never():
-            self._api.power(int(sid), True, restore=True)
-        else:
-            self.power(sid, True)
-
     def boot_order(self, sid, order):
         self._api.boot_order(int(sid), order)
 
@@ -352,6 +351,10 @@ def choices(p):
     return [dict(s, id=netcup.server_id(s.get("id"))) for s in rows] if p.numeric_ids else rows
 
 
+def off(sid):
+    return "Server %s is off. Start it at the provider." % sid
+
+
 class Protected(KiwiError):
     """A refusal also rules out erasing the machine over SSH."""
 
@@ -362,7 +365,8 @@ class Changed(KiwiError):
 
 def reference(h, override=None):
     from . import remote
-    return str(override or (h.cfg.get("vps") or {}).get("server") or remote.public_address(h) or h.name)
+    ref = str(override or (h.cfg.get("vps") or {}).get("server") or remote.public_address(h) or h.name)
+    return plain(h.provider(), ref)
 
 
 def for_host(h):
@@ -375,6 +379,11 @@ def check_provider(h, p):
         raise Changed("The hosting provider of %s changed. Check the server again." % h.name)
 
 
+def recorded(state, name, provider):
+    return [sid for key, rec in state.get("server_installs", {}).items()
+            for at, _, sid in [key.partition(":")] if at == (provider or DEFAULT) and rec["name"] == name]
+
+
 def identity(h, p, ref, server=None):
     """The provider and its permanent server id. An explicit id needs no login to ask the question.
     A name does. Once the provider answers, even an explicit id has to agree with the answer."""
@@ -385,13 +394,22 @@ def identity(h, p, ref, server=None):
         server = p.find(ref)
     sid = server.get("id") if server is not None else ref
     if p.numeric_ids:
-        sid = str(netcup.server_id(sid))
-        if explicit:
-            ref = str(netcup.server_id(ref))
+        sid = str(p.number(sid))
+        ref = netcup.plain(ref)
     if not isinstance(sid, str) or not sid:
         raise Changed("%s did not give a server id" % p.name)
     if explicit and sid != ref:
         raise Changed("%s returned server %s for %s. Check the server again." % (p.name, sid, ref))
+    if h and not explicit:
+        from . import fleetstate
+        try:
+            state = fleetstate.read(h.fleet.dir, strict=True)
+        except KiwiError as e:
+            raise Changed(str(e)) from e
+        for old in recorded(state, h.name, p.id):
+            if sid != old:
+                raise Changed("%s was installed on %s server %s. %s now names server %s. Check the settings again."
+                              % (h.name, p.name, old, ref, sid))
     return p.id, sid
 
 
@@ -404,28 +422,33 @@ def confirmed(path, name):
 def named(path, name):
     """(what a question calls the server, the answer the job compares: agrees). The provider is not asked: a page is drawn while it
     is away too. Settings that name the server by its address or a name: the question says that, and the job looks it up."""
-    from . import config
+    from . import config, fleetstate
     h = config.Fleet.load(path).select([name])[0]
     p, ref = for_host(h), reference(h)
     if p.is_id(str(ref)):
         key = server_key(*identity(h, p, ref))
         return key, key
+    known = recorded(fleetstate.read(h.fleet.dir, strict=True), name, p.id)
+    if len(known) == 1:
+        key = server_key(p.id, known[0])
+        return "%s (%s)" % (ref, key), key
     return "%s: %s" % (p.name, ref), "?%s %s" % (p.id, ref)
 
 
 def agrees(path, name, answer, key):
     """Does the answer to a question still mean the server `key`?"""
-    return answer == key or answer.startswith("?") and answer == named(path, name)[1]
+    return canonical_key(answer) == key or bool(name and answer.startswith("?") and answer == named(path, name)[1])
 
 
 def lookup(h, client, ref, expected=None):
     check_provider(h, client)
+    expected = canonical_key(expected)
     if expected and client.is_id(ref) and server_key(*identity(h, client, ref)) != expected:
-        raise Changed("The server changed to %s. Check it again." % ref)
+        raise Changed("The server changed from %s to %s. Check it again." % (expected, ref))
     server = client.find(ref)
     where, sid = identity(h, client, ref, server)
     if expected is not None and server_key(where, sid) != expected:
-        raise Changed("%s now names %s server %s. Check the server again." % (ref, where, sid))
+        raise Changed("%s now names %s server %s. You chose %s. Check the server again." % (ref, where, sid, expected))
     return dict(server, id=sid)
 
 
@@ -441,7 +464,7 @@ def before(h, client, sid, override=None):
 
 def protect(server):
     if untouchable(server):
-        raise Protected("Server %s is listed in %s: nothing is changed there" % (server["id"], NEVER))
+        raise Protected("Server %s is listed in %s. Nothing was changed there." % (server["id"], NEVER))
 
 
 def untouchable(server):
@@ -462,8 +485,17 @@ def probe(p, s):
     return out
 
 
+def plain(name, word):
+    p = PROVIDERS.get(name or DEFAULT)
+    return netcup.plain(word) if p and p.numeric_ids else str(word)
+
+
 def server_key(name, sid):
-    return "%s:%s" % (name or DEFAULT, sid) if sid is not None else None
+    return "%s:%s" % (name or DEFAULT, plain(name, sid)) if sid is not None else None
+
+
+def canonical_key(key):
+    return server_key(*key.split(":", 1)) if valid_key(key) else key
 
 
 def valid_key(key):

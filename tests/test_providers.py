@@ -120,7 +120,7 @@ class TestShed(unittest.TestCase):
         self.shed.upload = mock.Mock()
         rc, said = self.command("vps", "install", self.path, "gate", "--yes", "--confirmed", install.confirmed(plan))
         self.assertEqual(rc, 1, said)
-        self.assertIn("east-8", said)
+        self.assertIn("returned server east-8 for west-7", said)
         self.shed.upload.assert_not_called()
         self.assertEqual(self.shed.calls, [])
 
@@ -161,6 +161,17 @@ class TestShed(unittest.TestCase):
             rc, said = self.command("gone", self.path, "--status", path)
         self.assertEqual(rc, 0, said)
         self.assertFalse(any(c[0] == "power" for c in self.shed.calls))
+
+    def test_restart_question_includes_the_recorded_number(self):
+        self.shed.is_id = lambda word: word.startswith("west-")
+        util.write_text(self.path, NETWORK.replace("west-7", "west"))
+        old = dict(name="gate", key="before", target="ucore", media="old", pending=False)
+        fleetstate._write(self.f.dir, {"server_installs": {"shed:west-7": old}})
+        words, key = providers.named(self.path, "gate")
+        self.assertIn("west", words)
+        self.assertIn("shed:west-7", words)
+        self.assertEqual(key, "shed:west-7")
+        self.assertEqual(self.shed.calls, [])
 
     def test_a_resumed_update_checks_a_text_id_before_reboot(self):
         rec = dict(phase="switch", server="west-7", provider="shed", old="previous.iso", new="new.iso", version="next")
@@ -289,6 +300,7 @@ class TestShed(unittest.TestCase):
             dialog.load()
             self.assertEqual(env["run_cli"].called, group == "snapshots")
             dialog.show_list([], "")
+            self.assertIn("shed:west-7", env["plain_row"].call_args_list[0].args[1])
             dialog.page.add.assert_called_once_with(snapshots if group == "snapshots" else rescue)
 
     def test_the_app_carries_the_id_from_all_three_questions(self):
@@ -579,7 +591,14 @@ class TestBoundary(unittest.TestCase):
                             self.assertTrue(got["online"])
                             self.assertEqual(got["creationTime"], snap["creationTime"])
 
-    def test_only_restoring_power_can_pass_the_last_netcup_guard(self):
+    def test_each_layer_rejects_an_answer_for_another_number(self):
+        api = netcup.Netcup("")
+        with mock.patch.object(api, "api", return_value={"id": 8}), self.assertRaisesRegex(providers.Changed, "server 8 for 7"):
+            api.server(7)
+        with self.assertRaisesRegex(providers.Changed, "server 8 for 7"):
+            providers.identity(None, providers.using(api), "7", {"id": 8})
+
+    def test_even_restoring_power_cannot_pass_the_last_netcup_guard(self):
         api = netcup.Netcup("")
         with mock.patch.dict(os.environ, KIWI_NEVER="7"), mock.patch.object(api, "_http", return_value=(200, b"")) as sent, \
                 mock.patch.object(api, "_token", return_value="token"):
@@ -587,10 +606,12 @@ class TestBoundary(unittest.TestCase):
             for on in (True, False):
                 with self.assertRaisesRegex(util.KiwiError, "KIWI_NEVER"):
                     p.power("7", on)
+            with self.assertRaisesRegex(util.KiwiError, "KIWI_NEVER"):
+                p.power_back("7")
+            os.environ["KIWI_NEVER"] = "007"
+            with self.assertRaisesRegex(util.KiwiError, "KIWI_NEVER"):
+                api.power(7, True)
             sent.assert_not_called()
-            p.power_back("7")
-            sent.assert_called_once()
-            self.assertEqual(json.loads(sent.call_args.args[2]), {"state": "ON"})
 
     def test_private_device_code_and_previous_login_are_not_repeated(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -724,6 +745,56 @@ class TestPageAndKiwi(tk.WebBase):
                         self.assertFalse(any(c[0] == "power" for c in s.calls + other.calls))
                 worker.assert_called_once()
                 s.revert.assert_not_called()
+
+    def test_install_card_and_steps_draw_without_the_provider(self):
+        s = providers.get("shed")
+        s.can = providers.INSTALL
+        s.is_id = lambda word: word.startswith("west-")
+        util.write_text(self.c.fleet_path, NETWORK.replace("west-7", "203.0.113.7"))
+        with mock.patch.object(s, "find", side_effect=util.KiwiError("away")) as find:
+            home = self.ask("/")[1]
+            steps = self.call("GET", "/api/steps")[1]["steps"]
+        find.assert_not_called()
+        self.assertIn("server 203.0.113.7", home)
+        self.assertIn("server 203.0.113.7", steps[0]["actions"][0]["confirm"])
+
+    def test_the_snapshot_list_pins_take_rescue_and_revert(self):
+        s = providers.get("shed")
+        s.can += ("snapshots", "rescue")
+        s.is_id = lambda word: word.startswith("west-")
+        s.find = mock.Mock(return_value={"id": "west-7"})
+        util.write_text(self.c.fleet_path, NETWORK.replace("west-7", "west"))
+        with mock.patch("kiwiserver.control.threading.Thread") as worker:
+            self.assertTrue(self.c.vps_server("gate")["waiting"])
+        s.find.assert_not_called()
+        with mock.patch("kiwiserver.control.subprocess.run", return_value=types.SimpleNamespace(returncode=0, stdout='[{"name":"old"}]')) as run:
+            worker.call_args.kwargs["target"]()
+        self.assertIn("--confirmed=shed:west-7", run.call_args.args[0])
+        listed = self.c.vps_server("gate")
+        s.find.reset_mock()
+        with mock.patch.object(self.c, "vps_server", return_value=listed):
+            acts = json.loads(self.ask("/hosts/gate/server?format=json")[1])["acts"]
+            self.assertIn('name="confirmed" value="shed:west-7"', self.ask("/hosts/gate/server")[1])
+        s.find.assert_not_called()
+        s.find.return_value = {"id": "west-8"}
+        for do in ("run:vps-snapshot:gate", "vps-revert:old:gate", "vps-rescue:on:gate"):
+            with self.subTest(do=do):
+                self.assertIn("shed:west-7", acts[do]["confirm"])
+                fields = acts[do]["fields"]
+                self.assertEqual(fields["confirmed"], "shed:west-7")
+                with self.assertRaises(util.KiwiError):
+                    self.c.argv(fields["action"], ["gate"], at=fields.get("at", ""), confirmed=fields["confirmed"])
+
+    def test_snapshot_retry_keeps_the_number(self):
+        s = providers.get("shed")
+        s.can += ("snapshots",)
+        with mock.patch.object(self.c, "_start_job") as worker:
+            jid = self.c.start("vps-snapshot", ["gate"], confirmed="shed:west-7")
+            job = dict(worker.call_args.args[0], state="failed")
+            util.write_text(self.c.fleet_path, NETWORK.replace("west-7", "east-8"))
+            with mock.patch.object(self.c, "job", return_value=job), self.assertRaises(util.KiwiError):
+                self.c.again(jid)
+            worker.assert_called_once()
 
     def test_a_page_with_a_server_known_by_its_address_asks_no_provider(self):
         """Its settings name it by its address: a provider that is away held up every page and froze the app (29 Dec 2026)."""

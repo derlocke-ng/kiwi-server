@@ -5454,7 +5454,7 @@ class Control:
             if h:
                 providers.require(h.provider() or providers.DEFAULT, action[4:])
                 key = providers.server_key(*providers.identity(h, providers.for_host(h), providers.reference(h)))
-                if action != "vps-snapshot" and confirmed is not None and not providers.agrees(self.fleet_path, hosts[0], confirmed, key):
+                if confirmed is not None and not providers.agrees(self.fleet_path, hosts[0], confirmed, key):
                     raise KiwiError("The server changed. Check %s again." % hosts[0])
                 argv.append("--confirmed=" + key)
             elif job or confirmed is not None:
@@ -5902,6 +5902,8 @@ class Control:
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only)),
                                                   ("again", again)) if v}}      # (`again`: for Retry's question, never run by it)
+        if action == "vps-snapshot":
+            meta["ask"]["confirmed"] = argv[-1].removeprefix("--confirmed=")
         if action == "update":
             meta["network_update"] = network_update
             meta["named_one"] = named_one
@@ -5920,7 +5922,7 @@ class Control:
             from . import config, install, providers
             h = config.Fleet.load(self.fleet_path).hosts.get(hosts[0])
             if h and providers.installs(h.provider()):
-                plan = install.plan(h, self.media_dir())
+                plan = install.plan(h, self.media_dir(), resolve=True)
                 # A plain next can install too. Only an internal caller may start with the facts as they are now.
                 if confirmed is not None:
                     install.check(plan, confirmed)
@@ -8629,7 +8631,8 @@ class Control:
 
                 def work():
                     try:
-                        result = self._vps_snapshots(name)
+                        key = providers.confirmed(self.fleet_path, name)
+                        result = dict(self._vps_snapshots(name, key), confirmed=key)
                     except subprocess.TimeoutExpired:
                         result = {"error": "Its provider took too long to answer."}
                     except Exception as e:      # even a bad reply must end the page's wait
@@ -8642,8 +8645,11 @@ class Control:
                 del self._vps_looks[name]
         return dict(answer or {"waiting": True}, provider=at, rescue_password=rescue)
 
-    def _vps_snapshots(self, name):
-        r = subprocess.run(list(self.kiwi) + ["vps", "snapshots", self.fleet_path, name, "--porcelain"], capture_output=True,
+    def _vps_snapshots(self, name, key=None):
+        argv = list(self.kiwi) + ["vps", "snapshots", self.fleet_path, name, "--porcelain"]
+        if key:
+            argv.append("--confirmed=" + key)
+        r = subprocess.run(argv, capture_output=True,
                            text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=60)
         if r.returncode != 0:
             return {"error": str(util.failed(r.stderr or r.stdout, "its provider did not answer"))}
@@ -9556,7 +9562,11 @@ class Control:
         if len(hosts) > 1 and action not in MANY or action == "reboot" and (job.get("ask") or {}).get("at"):
             return None                     # (Reboot with self-unlock: chosen again, with what it means in front of it)
         ask, said = Control.asked_again(job), ""
-        if action == "restore":
+        if action == "vps-snapshot":
+            if not ask.get("confirmed"):
+                return None
+            said = "Take a snapshot of %s?" % ask["confirmed"]
+        elif action == "restore":
             from . import timeline
             if not ask.get("at"):           # (when it was asked is not known: nor which backup was the newest then)
                 return None
@@ -9590,6 +9600,7 @@ class Control:
         ask = self.asked_again(job)
         return self.start(job["action"], what["skip"] if skip else what["hosts"], user=user, at=ask.get("at") or "",
                           module=ask.get("module") or "", only=bool(ask.get("only")) or job["action"] == "setup",
+                          **({"confirmed": ask["confirmed"]} if job["action"] == "vps-snapshot" else {}),
                           **({"network_update": bool(job.get("network_update")), "check_masters": job.get("named_one") is not True}
                              if job["action"] == "update" else {}))
 

@@ -2862,7 +2862,7 @@ def server_place(name, server, shown=None):
         parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0) if shown else
                                              row("Show", "Each time in the audit log", buttons=[button("Show", "rescue:%s" % name)])],
                            secret="/api/hosts/%s/rescue-password" % name))
-    return {"key": "server", "title": server_title(at), "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
+    return {"key": "server", "confirmed": server.get("confirmed"), "title": server_title(at), "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
             "parts": parts}
 
 

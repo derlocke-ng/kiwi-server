@@ -1,4 +1,5 @@
 """A phone or computer joins the network by its person's login (docs/design/controllers.md, "Joining is logging in")."""
+import base64
 import unittest
 import urllib.parse
 
@@ -36,6 +37,7 @@ class TestClientPart(unittest.TestCase):
         body = api.asked[1][2]
         self.assertEqual({k: body[k] for k in ("name", "client", "login")}, {"name": "desk", "client": "kiwi-server", "login": True})
         self.assertNotIn("code", body)
+        self.assertNotIn("session", body)
         self.assertEqual(body["key"], storemod.public_of(got["key"]))           # the secret half stays here
         self.assertNotIn(got["key"], str(api.asked))
         self.assertEqual(controlsync.join_login(SaysApi(self.CA, self.took()), "desk", key=got["key"])["key"], got["key"])
@@ -68,3 +70,20 @@ class TestClientPart(unittest.TestCase):
         self.assertEqual([controlsync.join_cancel(api, ID), controlsync.join_cancel(api, ID)], [True, True])
         self.assertEqual([controlsync.join_recovery(api, ID, "K"), controlsync.join_recovery(api, ID, "K")], [True, False])
         self.assertEqual([p for _m, p, _b in api.asked], ["/api/join/%s/%s" % (ID, w) for w in ("cancel", "cancel", "recovery", "recovery")])
+
+    def test_a_shared_computer_gets_a_login_and_joins_nothing(self):
+        api = SaysApi(self.CA, self.took())
+        got = controlsync.join_login(api, "desk", session=True)
+        self.assertIs(api.asked[1][2]["session"], True)
+        token = "account:mira|1|2|ab12|0|0|0|" + "f" * 64
+        blob = base64.b64encode(storemod.encrypt_to(storemod.public_of(got["key"]), token.encode())).decode()
+        said = (200, {"challenge": blob, "session": True})
+        self.assertEqual(controlsync.join_state(SaysApi(said), "desk", ID, got["key"])["token"], token)
+        for key in (None, storemod.keygen(False)[0]):                           # not this request's key
+            with self.assertRaises(util.KiwiError):
+                controlsync.join_state(SaysApi(said), "desk", ID, key)
+        for odd in ("abcDEF_-", token + "; path=/", token + "\n", token.replace("mira", "m ra")):
+            blob = base64.b64encode(storemod.encrypt_to(storemod.public_of(got["key"]), odd.encode())).decode()
+            with self.assertRaises(util.KiwiError, msg=odd):
+                controlsync.join_state(SaysApi((200, {"challenge": blob, "session": True})), "desk", ID, got["key"])
+        self.assertNotIn("token", controlsync.join_state(SaysApi((200, {"challenge": blob})), "desk", ID, got["key"]))

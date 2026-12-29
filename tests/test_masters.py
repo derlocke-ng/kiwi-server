@@ -261,6 +261,35 @@ class TestMasters(Base):
                          ("masters_link=86400 51823 papaya\n", True), ("", True)):
             self.assertEqual(status(line, up), [], line)
 
+    def test_a_master_whose_firewall_was_refused_says_so(self):
+        """The VPN server notes what it keeps closed because its rules were refused (kiwi-modules' start.sh): the master's row says so."""
+        part = facts.SCRIPT[facts.SCRIPT.index("    sed -n 's/^closed "):].split("\nfi\n")[0]
+        os.makedirs(os.path.join(self.tmp, "km-vpn-server"))
+
+        def look(text):
+            write(os.path.join(self.tmp, "km-vpn-server", "firewall.state"), text)
+            r = subprocess.run(["bash", "-c", "kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n" + part], capture_output=True, text=True,
+                               env=dict(os.environ, STACK_DIR=self.tmp, STACK_PREFIX="km"))
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            return r.stdout
+        ago = time.time() - 3600
+        self.assertRegex(look("closed %d\n" % ago), r"^vpn_firewall=36\d\d closed\n$")
+        self.assertRegex(look("open %d groups=guests,family wg-fed\n" % ago), r"^vpn_firewall=36\d\d groups=guests,family wg-fed\n$")
+        self.assertRegex(look("open %d without=mss,log\n" % ago), r"^vpn_firewall=36\d\d without=mss,log\n$")
+        for text in ("open %d\n" % ago, "starting 5\n", "closed soon\n", "open 5 $(id)\n", ""):
+            self.assertEqual(look(text), "", text)
+
+        def lines(line):
+            f = facts.parse(line)
+            return [(p["level"], p["title"], p["line"]) for p in facts.assess(f)[1] if p["key"] == "vpn-firewall"]
+        self.assertEqual(lines("vpn_firewall=60 closed\n"), [("bad", "VPN closed", "Only names, the control node for admins and SSH work")])
+        self.assertEqual(lines("vpn_firewall=60 groups=guests wg-masters\n"),
+                         [("bad", "VPN partly closed", "Closed: the group guests, the link to the other master")])
+        self.assertEqual(lines("vpn_firewall=60 groups=all\n"), [("bad", "VPN partly closed", "Closed: all VPN groups")])
+        self.assertEqual(lines("vpn_firewall=60 without=mss,internet\n"), [("warn", "VPN rules left out", "Left out: mss, internet")])
+        self.assertEqual([x[1] for x in lines("vpn_firewall=60 wg-fed without=log\n")], ["VPN partly closed", "VPN rules left out"])
+        self.assertEqual(lines("vpn_firewall=x closed\n") + lines(""), [])
+
     # ---- the change -------------------------------------------------------------------------------------------------
     def test_a_standby_master_becomes_the_second_master_in_use(self):
         f = self.network()

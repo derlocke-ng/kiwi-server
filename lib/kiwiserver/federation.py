@@ -494,7 +494,8 @@ def node_rules(found, host, domain):
                 n = names.setdefault("%s.%s" % (e, domain), {"allow": [], "deny": deny})
                 if p["as"] not in n["allow"]:
                     n["allow"].append(p["as"])
-    return {"names": names, "deny": deny} if (names or deny) else {}
+    # `allow`: who has this whole node. Its proxy takes a partner's visitors only from these and from a name's own `allow`
+    return {"names": names, "deny": deny, "allow": [p["as"] for p in found.values() if p["as"] not in deny]} if found else {}
 
 
 def admin_rules(rules, found, host, admin, domain, words=None):

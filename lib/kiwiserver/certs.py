@@ -580,6 +580,14 @@ def _end_rotation(ca_dir):
             os.unlink(path)
 
 
+def finish_begun(ca_dir):
+    """Was Finish cut off after it let the old CA go? Nothing but Finish leads out of it."""
+    if not under_way(ca_dir) or undo_begun(ca_dir):
+        return False
+    return not all(os.path.isfile(os.path.join(ca_dir, n)) for n in (OLD_PEM, OLD_KEY)) \
+        or len(certificates(util.read_text(os.path.join(ca_dir, "kiwiCA.pem")))) < 2
+
+
 def finished_rotation(ca_dir):
     """Only the new certificate and its key remain after Finish."""
     try:

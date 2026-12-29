@@ -12474,7 +12474,15 @@ class TestUnlock(Base):
     def test_whoever_answers_first_gets_the_one_time_key_only(self):
         """A stranger that takes the first connection and drops it is no machine on record at the next try: the passwords the machine
         had before never go there. The key goes on record when the password opened the disk."""
+        for target in ("debian", "armbian"):
+            with self.subTest(target=target):
+                self.strangers_first(target)
+
+    def strangers_first(self, target):
         f, h = self.media_host()
+        h.target = target
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(unlock._known_hosts(h))
         write(luks.once_file(h), "onetimekey\n")
         sent, ends = [], [255, 1]
 

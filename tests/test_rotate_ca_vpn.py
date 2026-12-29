@@ -1380,8 +1380,10 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
             rotate.ca(self.f, finish=True, waits=[("pixel", "no new profile yet")], say=lambda *a: None)
         with mock.patch.object(certs, "_rechain", side_effect=OSError("cut")), self.assertRaises(OSError):
             rotate.ca(self.f, finish=True, say=lambda *a: None)
-        with self.assertRaisesRegex(KiwiError, "Run Finish again"):
-            rotate.ca(self.f, undo=True, say=lambda *a: None)
+        for how in ({"undo": True}, {}):
+            with self.assertRaisesRegex(KiwiError, "Run Finish again"):
+                rotate.ca(self.f, say=lambda *a: None, **how)
+        self.assertEqual(self.c.rotation_steps(now=self.now)["ca"], {"waits": [], "finishing": True})      # (the control node goes on by itself)
         rotate.ca(self.f, finish=True, waits=[("pixel", "no new profile yet")], say=lambda *a: None)
         self.assertTrue(certs.finished_rotation(d))
 

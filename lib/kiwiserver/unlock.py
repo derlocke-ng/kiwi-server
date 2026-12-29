@@ -3097,7 +3097,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 argv[strict] = "StrictHostKeyChecking=yes"
             on_record, first_meeting = (argv[strict] == "StrictHostKeyChecking=" + x for x in ("yes", "accept-new"))
             sent, seen = key, []
-            if host.target == "debian" and first_meeting:
+            if first_meeting:
                 # Whoever answers first is only on record once this password opened the disk: else the next try would take a
                 # stranger for the machine and give it the others.
                 with tempfile.TemporaryDirectory() as d:

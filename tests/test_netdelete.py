@@ -972,6 +972,17 @@ class TestDeleteNetwork(Base):
         before = next(p for p in ui.delete_progress(q, {}, ended="done", stayed=rec.get("kept"))["parts"] if p.get("title") == "Left")
         self.assertNotIn("fig", [r["title"] for r in before["rows"]])          # (without the record: as it was)
 
+    def test_an_iso_that_stays_at_the_provider_has_a_row_of_its_own_in_left(self):
+        """Backlog 649: the end text named it, the window's group Left did not. Stopped or done, one row for each ISO."""
+        q = json.loads(self.cli(self.net(), "--porcelain")[1])
+        isos = {"quince": ["kiwi-quince-1766000000-0123456789abcdef.iso", "kiwi-quince-1.iso"], "fig": []}
+        for ended in ("done", "stopped"):
+            end = ui.delete_progress(q, {"quince": "done"}, ended=ended, isos=isos)
+            left = [(r["title"], r["sub"], r.get("info")) for p in end["parts"] if p.get("title") == "Left" for r in p["rows"]]
+            self.assertEqual([r for r in left if r[1] == ui.DELETE_ISO],
+                             [("quince", ui.DELETE_ISO, "Not deleted: %s. Delete it there." % k) for k in isos["quince"]])
+        self.assertNotIn("quince", [r["title"] for p in ui.delete_progress(q, {}, ended="stopped")["parts"] if p.get("title") == "Left" for r in p["rows"]])
+
     def test_a_silent_machine_s_data_disk_known_from_its_record_is_shown_before_the_erase(self):
         """Backlog 516: a data disk known only from NAME.data of a machine that does not answer had no row before the erase."""
         from kiwiserver import luks

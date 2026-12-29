@@ -13973,6 +13973,12 @@ class TestManage(Base):
         self.assertNotIn("clients", self.run_cli("validate", f.path)[2])     # the block is no mistake of the file
         self.assertIn("where?", self.run_cli("client", "install", f.path, "desk")[2])
         self.assertIn("join it as a controller first", self.run_cli("client", "list", f.path)[2])    # the reports are the control node's
+        # over SSH, that computer first: another one, one of no network and an agent that cannot leave change nothing
+        for said, why in ((b"is desk\n", "is the desktop desk, not pentest-1"), (b"", "has no /etc/kiwi-client/conf"), (b"old\n", "too old")):
+            with mock.patch.object(cli.remote, "run", return_value=said):
+                rc, out, err = self.run_cli("client", "remove", f.path, "pentest-1", "--ssh", "me@192.0.2.7")
+            self.assertEqual((rc, why in err, "Nothing was removed" in err), (1, True, True), err)
+            self.assertIn("pentest-1", util.read_text(f.path))
         rc, out, err = self.run_cli("client", "remove", f.path, "pentest-1")
         self.assertEqual(rc, 0, err)
         self.assertEqual(config.Fleet.load(f.path).raw["clients"], {"desk": {}})

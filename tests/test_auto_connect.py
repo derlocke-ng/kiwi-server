@@ -282,7 +282,7 @@ class TestTheProfile(unittest.TestCase):
         self.assertIn("kiwi_unit kiwi-client-watch.service <<'KIWI_EOF'\n[Unit]", s)
         self.assertIn("ExecStart=/usr/local/sbin/kiwi-client-agent watch\nExecStopPost=/usr/local/sbin/kiwi-client-agent forget\n", s)
         self.assertNotIn("kiwi_enable kiwi-client-watch", s)                      # (its profile enables it)
-        self.assertIn("/etc/systemd/system/kiwi-client-watch.service", clientagent.REMOVE)
+        self.assertIn("/etc/systemd/system/kiwi-client-watch.service", clientagent.SCRIPT.split('"${1:-}" = leave ]', 1)[1].split("exit 0\nfi", 1)[0])
         r = subprocess.run(["sh", "-n"], input=s, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 

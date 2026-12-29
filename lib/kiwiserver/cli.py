@@ -2343,14 +2343,16 @@ def cmd_remove(args):
         util.say("its LUKS passwords set aside in the secret store (secrets/luks/removed/%s/: %s): %s" % (
             name, ", ".join(moved), "a LUKS disk that was not erased may still unlock with them" if erased
             else "the disk still unlocks with them until it is wiped"))
-    # its report key with it: the machine removed may still run, and a new one of its name gets another (17 Dec 2026)
-    if not h.standby_of:
-        fleet.name_is_free("machine", h.hostname)
-    fleet.name_is_free("onion", name)
     forget_tang_keys(fleet, roles, ms, name)
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
     util.write_text(fleet.path, file_without(fleet, name, unlocks, roles), 0o600)      # (as the file is now: another change since stays in it)
+    # Its report key and its onion services' keys: the machine removed may still run, and a new one of its name gets others (17 Dec 2026).
+    # Only now: still in the file after a cut, it would get another onion address itself and could not report any more.
+    if not h.standby_of:
+        fleet.name_is_free("machine", h.hostname)
+    fleet.name_is_free("onion", name)
+    store.Store.for_fleet(fleet.path).sync()
     if vpn_files:           # (only now: a master in the file without its key is refused everywhere, wgplain.there)
         mastersmod.taken_out(config.Fleet.load(fleet.path), vpn_files)
         store.Store.for_fleet(fleet.path).sync()
@@ -10803,11 +10805,14 @@ def cmd_client(args):
         return drop_desk_join(fleet, roles, ms, name)
     if args.action == "remove":
         if args.ssh:
-            if remote.run(args.ssh, clientagent.REMOVE).strip() == b"leaves":
-                util.say("%s: kiwi-client-agent leave runs on %s and takes away what the network put there. What it did: "
-                         "journalctl -u %s there" % (name, args.ssh, clientagent.LEAVE_UNIT))
-            else:
-                util.say("%s's kiwi-client-agent is gone from %s" % (name, args.ssh))
+            said = remote.run(args.ssh, clientagent.leave_there(name)).decode(errors="replace").strip()
+            if said != "leaves":
+                why = ("%s has no /etc/kiwi-client/conf: it is not known to be %s" % (args.ssh, name) if not said else
+                       "kiwi-client-agent on %s is missing or too old to leave the network" % args.ssh if said == "old" else
+                       "%s is the desktop %s, not %s" % (args.ssh, said.partition(" ")[2][:80], name))
+                raise KiwiError(why + ". Nothing was removed. Without --ssh, the network alone forgets the desktop.")
+            util.say("%s: kiwi-client-agent leave runs on %s and takes away what the network put there. What it did: "
+                     "journalctl -u %s there" % (name, args.ssh, clientagent.LEAVE_UNIT))
         # a network with a control node: it takes the desktop out (its data, not this copy), and the copy follows
         if to_control_node(fleet.dir):
             def told(out):

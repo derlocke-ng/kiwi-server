@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -905,6 +906,34 @@ class TestRemoveAndErase(Base):
         now = of(f, "quince")
         self.assertFalse(set(was) & set(now))
         self.assertEqual((of(f, "quince"), of(f, "a")), (now, other))
+        # what a new seed keeps of them is what they are made from now, each round of an address too
+        h = types.SimpleNamespace(name="quince", role_settings_raw={"onion": {"services": {"cloud": {"clients": ["anna"], "round": 3}}}})
+        pins = onion.kept(f, h)
+        self.assertEqual((len(pins), [k for k in pins if not k.startswith("onion/quince/cloud/")]), (2, []))
+        later = types.SimpleNamespace(seed=lambda: b"another", pins=lambda: pins, name_mark=f.name_mark)
+        self.assertEqual((onion.service_key(later, "quince", "cloud", 3), onion.client_key(later, "quince", "cloud", "anna")),
+                         (onion.service_key(f, "quince", "cloud", 3), onion.client_key(f, "quince", "cloud", "anna")))
+
+    def test_a_removal_that_was_cut_off_changes_no_key_of_the_machine(self):
+        """Still in the fleet file, with the mark of the next one of its name: its next apply gave it another onion address, and its
+        reports were refused until then."""
+        from kiwiserver import machineagent, onion
+        f = self.net()
+        keys = lambda f: (onion.service_key(f, "quince", "cloud")[1], machineagent.key(f, f.hosts["quince"]))     # noqa: E731
+        was, write = keys(f), util.write_text
+
+        def full(path, *args, **kw):
+            if path == f.path:
+                raise OSError(28, "No space left on device")
+            return write(path, *args, **kw)
+        with mock.patch.object(util, "write_text", full), contextlib.suppress(OSError):
+            self.cli("remove", f.path, "quince", "--yes")
+        f = cli.config.Fleet.load(f.path)
+        self.assertIn("quince", f.hosts)
+        self.assertEqual(keys(f), was)
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertTrue(f.name_mark("onion", "quince") and f.name_mark("machine", f.hosts["quince"].hostname))
 
     def test_a_silent_machine_stays_and_what_is_on_its_disk_is_said(self):
         f, self.up = self.net(), False

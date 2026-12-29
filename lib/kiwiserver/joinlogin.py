@@ -743,7 +743,7 @@ class JoinLogins:
 JOIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="lk-h">""" + pagelock.PERSON_ICON + """<h1>{{ title }}</h1>
 {% if name %}<p class="muted"><b>{{ name }}</b></p>{% endif %}</div>
 {% if refresh %}<meta http-equiv="refresh" content="5;url=/join/{{ id }}">{% endif %}
-<div class="card">{% for line in lines %}<p>{{ line }}</p>{% endfor %}
+{% if lines or fingerprint or error or proof or password or account %}<div class="card">{% for line in lines %}<p>{{ line }}</p>{% endfor %}
 {% if fingerprint %}<p><span class="muted">Fingerprint</span><br><code>{{ fingerprint }}</code></p>{% endif %}
 {% if error %}<p class="bad" role="alert">{{ error }}</p>{% endif %}
 {% if proof %}<form method="post" action="/join/{{ id }}/add"><input type="hidden" name="proof" value="{{ proof }}">
@@ -751,7 +751,7 @@ JOIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="l
 {% if password %}<form method="post" action="/join/{{ id }}/password"><label for="pw">Network password</label>
 <input id="pw" type="password" name="password" autocomplete="current-password" required>
 <div class="actions"><button class="primary">{{ go }}</button></div></form>{% endif %}
-{% if account %}<a class="btn primary wide" href="/join/{{ id }}">Log in with account</a>{% endif %}</div></div>{% endblock %}"""
+{% if account %}<a class="btn primary wide" href="/join/{{ id }}">Log in with account</a>{% endif %}</div>{% endif %}</div>{% endblock %}"""
 TEMPLATES = {"join.html": JOIN}
 
 OVER = {"title": "Request over", "lines": ["This page is for the device that asked, for 15 minutes. Start again there."]}

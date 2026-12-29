@@ -69,6 +69,7 @@ Overview keeps the entry until confirmation or dismissal. Giving a name sends no
 If the list cannot be written, the control node keeps it in memory and retries the write, audit and notification.
 
 Only the named admin can confirm with their own account or controller. Anyone named can deny it.
+*Not me* ends that login at once, whoever it was.
 Another admin can dismiss a denied login or one whose name matches no admin account. The network password alone cannot confirm, deny or dismiss.
 
 Later, if he wants it: an emergency code of each admin's own. It opens the store by itself, as a controller's key does, so the login is

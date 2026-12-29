@@ -227,6 +227,27 @@ class TestJoins(Joins):
         super().setUp()
         self.network()
 
+    def test_a_login_that_never_came_back_goes_on_from_the_login_page(self):
+        """After a wrong password Kanidm 1.12.4 forgets where the login came from: the right one then ends at its list of apps, whose entry
+        for the control page leads here (tried 29 December 2026)."""
+        self.factor = True
+        ident, ip = self.ident(), {"X-Real-IP": PHONE}
+        begun = self.send("/join/" + ident, cookie="", **ip)[2]["set-cookie"].split(";")[0]
+        go_on = 'href="/join/%s"' % ident
+        body = self.send("/login", cookie=begun, **ip)[1]
+        self.assertIn("The login for <b>pixel</b> did not finish.", body)
+        self.assertIn(go_on, body)
+        self.assertIn('href="/login/account"', body)                            # the page's own login stays
+        for cookie, at in (("", PHONE), (begun, OTHER), (begun[:-1] + ("0" if begun[-1] != "0" else "1"), PHONE)):
+            self.assertNotIn("did not finish", self.send("/login", cookie=cookie, **{"X-Real-IP": at})[1])
+        # a browser that is logged in to the control page: from the accounts' list, not when its person comes by itself
+        both = "%s; kiwi_session=%s" % (begun, self.c.login_person("mira", groups=["admins"]))
+        status, _body, headers = self.send("/", cookie=both, **{"X-Real-IP": PHONE, "Sec-Fetch-Site": "cross-site"})
+        self.assertEqual((status, headers["location"]), (303, "/login"))
+        self.assertEqual(self.send("/", cookie=both, **{"X-Real-IP": PHONE, "Sec-Fetch-Site": "none"})[0], 200)
+        self.adds(ident)
+        self.assertNotIn("did not finish", self.send("/login", cookie=begun, **ip)[1])
+
     def test_with_a_second_factor_the_login_lets_it_in(self):
         self.factor = True
         ident = self.ident()
@@ -240,6 +261,7 @@ class TestJoins(Joins):
         self.assertNotIn("pixel", dict(self.c.controllers()))
         added = self.adds(ident, body)
         self.assertIn("<h1>Added</h1>", added)
+        self.assertNotIn('class="card"', added)          # (Kiwi closes its web view itself: nothing to say, and no empty card)
         self.assertNotIn("Go back to", added)                                   # (Kiwi closes its own window; a browser stays open)
         self.assertEqual(self.comes_in(ident=ident), "admin")
         self.assertEqual(self.c.controller_persons()["pixel"], "mira")

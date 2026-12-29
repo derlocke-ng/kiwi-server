@@ -934,7 +934,8 @@ def home(net):
          "level": "bad" if n["running"] < n["expected"] else None, "go": "/services", "tip": "The services"}]
     if n["backup"]:
         tiles.append({"value": n["backup"][0], "label": n["backup"][1], "level": n["backup"][2], "go": "/backups", "tip": "Backups"})
-    if net.get("device_count") is not None:
+    no_vpn = bool(ms) and not any(m["role"] == "master" for m in ms)        # (the master runs it)
+    if net.get("device_count") is not None and not no_vpn:
         tiles.append({"value": str(net["device_count"]), "label": "devices on your VPN", "go": "/devices", "tip": "Devices"})
     tiles += [t for t in [store_tile(net.get("store"), locked)] if t]
     parts = [group("", [failed("Machines not checked", net["error"])], where="page")] if net.get("error") else []
@@ -1028,7 +1029,7 @@ def home(net):
     if info.get("domain"):
         rows.append(row("Domain", value="." + info["domain"], copy=True, go="/settings?section=base:Machine"))
     master = next((m for m in ms if m["vpn_ip"] and m["vpn_ip"] == info.get("master_ip") and not m["standby_of"]), None)
-    if info.get("mesh"):                # (the master's Mesh subnet, its Role section: Network settings has no such field)
+    if info.get("mesh") and not no_vpn:     # (the master's Mesh subnet, its Role section: Network settings has no such field)
         rows.append(row("VPN subnet", value=info["mesh"], copy=True,
                         **({"go": "/hosts/%s?tab=settings&section=role" % master["name"]} if master else {})))
     if master:
@@ -1097,7 +1098,7 @@ def emergency_part(logins, accounts_mode=False):
     def one(r):
         denied, at = r["state"] == "not-me", ":" + r["id"]
         buttons = {"mine": button("That was me", "emergency-mine" + at, "suggested"),
-                   "not-mine": button("Not me", "emergency-not-mine" + at, "destructive", ["Was it not you?", "The other admins are told.", "Not me"]),
+                   "not-mine": button("Not me", "emergency-not-mine" + at, "destructive", ["Was it not you?", "The other admins are told." if r.get("controller") else "That login ends, and the other admins are told.", "Not me"]),
                    "dismiss": button("Dismiss", "emergency-dismiss" + at)}
         name = r["name"] or "No name"
         return row(name if r["known"] or not r["name"] else "%s · unknown name" % name,
@@ -6074,8 +6075,9 @@ def login_checks(checks):
                 rows.append(row(r["title"], "%s has no person" % name, dot=dot,
                                 buttons=[button("Set person…", "controller-person:" + name)]))
         else:
-            rows.append(row(r["title"], r["line"], dot=dot,
-                            buttons=[button("Log in", "/login/account?unlock=1&back=/controllers/accounts")] if r.get("login") else []))
+            does = [button("Log in", "/login/account?unlock=1&back=/controllers/accounts")] if r.get("login") else \
+                [button("Require 2FA…", "/hosts/%s?tab=settings&section=mod:accounts" % r["host"])] if r.get("host") else []
+            rows.append(row(r["title"], r["line"], dot=dot, buttons=does))
             for name in r.get("reset", []):
                 rows.append(row(name, "No second factor", dot="warn", buttons=[button("Reset link", "account-link:" + name)]))
     return group("", rows, key="login-checks")

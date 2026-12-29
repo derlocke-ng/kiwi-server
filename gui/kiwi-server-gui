@@ -6642,7 +6642,7 @@ class DeviceDialog(Area):
         phone = kind == "phone"
         place = uimod.add_device_place("phone" if phone else "pc", "" if phone else kind, self.choices,
                                        self.win.fleet_info.get("default_group") or "", name,
-                                       missing=addone.missing(kind, list(self.win.status.values()) or None), alone=self.no_master())
+                                       missing=addone.missing(kind, list(self.win.status.values()) or None), alone=self.win.no_master())
         sheet = place["parts"][0]
         self.form, self.form_kind, self.touched = AddForm(self.win, sheet), kind, False
         rows = self.form.rows
@@ -6663,10 +6663,6 @@ class DeviceDialog(Area):
             rows["vpn"].connect("notify::active", lambda sw, _p: [w.set_sensitive(sw.get_active()) for w in (self.group, self.traffic) if w is not None])
         self.traffic_shown()
         return self.step_page(place["sub"], self.form.groups + [self.note, self.go])
-
-    def no_master(self):
-        doc = self.win.doc
-        return bool(doc.hosts()) and not any(doc.get(h, ("role",)) == "master" for h in doc.hosts())
 
     def picked_group(self):
         return self.groups[self.group.get_selected()] if self.groups and self.group is not None and self.group.get_selected() < len(self.groups) else ""
@@ -7522,7 +7518,7 @@ class InviteDialog(Adw.Dialog):
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="On the other computer, in the Kiwi Server app: Join as controller, and paste this link. "
                                    "It works once, for fifteen minutes, and makes that computer a controller. "
-                                   "The computer must be on your VPN.",
+                                   + ("The computer must be in your local network." if win.no_master() else "The computer must be on your VPN."),
                              wrap=True, xalign=0))
         if svg:
             try:                     # drawn by the image loader for SVG; without one the link alone is shown
@@ -7618,6 +7614,9 @@ class JoinDialog(Adw.Dialog):
         box.append(g)
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
         box.append(self.note)
+        self.page_at = ""
+        self.anew = anew_button(win, lambda: self.page_at)
+        box.append(self.anew)
         self.key = Adw.PasswordEntryRow(title="Recovery key", show_apply_button=True)       # (a yes too, where nobody else can give one)
         self.key.connect("apply", lambda *_: self.send_key())
         self.key_group = Adw.PreferencesGroup(visible=False)
@@ -7710,8 +7709,9 @@ class JoinDialog(Adw.Dialog):
             return False
         state = got.get("state")
         if state == "asked":
-            self.fingerprint = got.get("fingerprint") or ""
+            self.fingerprint, self.page_at = got.get("fingerprint") or "", got["page"]
             Gtk.UriLauncher.new(got["page"]).launch(self.win, None, None)
+        self.anew.set_visible(state not in ("yes", "closed"))
         by = got.get("by") or []
         names = [n for n in by if n not in ("admin", "recovery")] + (["another admin"] if "admin" in by else [])
         self.key_group.set_visible(state == "yes" and "recovery" in by)
@@ -7746,6 +7746,7 @@ class JoinDialog(Adw.Dialog):
 
     def quiet_again(self):
         self.key_group.set_visible(False)
+        self.anew.set_visible(False)
         self.go.set_label("Join")
         self.go.add_css_class("suggested-action")
         self.go.set_sensitive(True)
@@ -7882,6 +7883,13 @@ def bare_page(content, subtitle=""):
     return tb
 
 
+def anew_button(win, page):
+    """Opens the browser's page once more while a login is waited for: after a wrong password the accounts forget where it came from."""
+    b = Gtk.Button(label="Open page again", halign=Gtk.Align.CENTER, css_classes=["flat"], visible=False)
+    b.connect("clicked", lambda *_: page() and Gtk.UriLauncher.new(page()).launch(win, None, None))
+    return b
+
+
 class AskingLogin:
     """A login asked of the control node (nodeview.Asking): the browser opens its page, and here it is asked every two seconds how
     that went. `said(words)`: what to show meanwhile. `came(login)`: on the main thread, once. `failed(words)`: it did not."""
@@ -7954,8 +7962,9 @@ class LockPage(Adw.Bin):
         self.label = "Unlock with account" if account else "Unlock"
         self.go = Gtk.Button(label=self.label, halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
         self.go.connect("clicked", lambda *_: self.with_account() if account else self.typed(password=self.entry.get_text()))
-        box.append(self.go)
-        box.append(self.note)
+        self.anew = anew_button(win, lambda: self.asking and self.asking.request and self.asking.request.page)
+        for w in (self.go, self.anew, self.note):
+            box.append(w)
         ends = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
         for label, then in (("Switch user", switch), ("Use recovery key", self.recovery if fleet_dir else None)):
             if then is not None:
@@ -8016,6 +8025,7 @@ class LockPage(Adw.Bin):
         self.go.remove_css_class("suggested-action")
         self.say("Log in in the browser")
         self.asking = AskingLogin(self.win, SHARED_DIR, lambda state: self.say(LOGIN_WAITS.get(state, "Log in in the browser")), self.came, self.failed)
+        self.anew.set_visible(True)
 
     def came(self, login):
         self.stop()
@@ -8032,6 +8042,7 @@ class LockPage(Adw.Bin):
         if self.asking:
             self.asking.stop()
         self.asking = None
+        self.anew.set_visible(False)
         self.go.set_label(self.label)
         self.go.add_css_class("suggested-action")
         self.say("")
@@ -8075,7 +8086,8 @@ class StartPage(Adw.Bin):
         self.rows = rows
         rows.set_visible(bool(people))
         self.people = bool(people)
-        for w in (rows, self.go, self.note, cant):
+        self.anew = anew_button(win, lambda: self.asking and self.asking.request and self.asking.request.page)
+        for w in (rows, self.go, self.anew, self.note, cant):
             box.append(w)
         if not shared:                  # (its own person, also while the control node is away: the recovery key unlocks there)
             back = Gtk.Button(label="Back", halign=Gtk.Align.CENTER, css_classes=["flat"])
@@ -8117,6 +8129,7 @@ class StartPage(Adw.Bin):
         self.go.remove_css_class("suggested-action")
         self.say("Log in in the browser")
         self.asking = AskingLogin(self.win, SHARED_DIR, self.waits, self.came, self.failed)
+        self.anew.set_visible(True)
 
     def waits(self, state):
         if state == "closed":               # nothing can be shown here before an admin's own device opened it
@@ -8140,6 +8153,7 @@ class StartPage(Adw.Bin):
         if self.asking:
             self.asking.stop()
         self.asking = None
+        self.anew.set_visible(False)
         self.still()
         self.say("")
 
@@ -9030,6 +9044,10 @@ class Window(Adw.ApplicationWindow):
             InviteDialog(self, data["link"], data.get("qr") or "").present(self)
             return False
         threading.Thread(target=work, daemon=True).start()
+
+    def no_master(self):
+        """A network without a master (docs/design/no-master.md): there is no VPN."""
+        return bool(self.doc.hosts()) and not any(self.doc.get(h, ("role",)) == "master" for h in self.doc.hosts())
 
     def control_lost_copy(self, path):
         """The control node knows no computer: its copy is damaged, or it was installed anew. This
@@ -13330,7 +13348,7 @@ class Window(Adw.ApplicationWindow):
                 return False
             if rc == 0:
                 self.emergency_logins = json.loads(out)["logins"]
-                self.toast({"mine": "Confirmed", "not-mine": "Denied: the other admins are told"}.get(what, "Dismissed"))
+                self.toast({"mine": "Confirmed", "not-mine": "Denied, the other admins are told."}.get(what, "Dismissed"))
                 self.render_current()
             else:
                 self.alert("Emergency login", (err or out).strip().replace("error: ", ""))
@@ -15876,7 +15894,7 @@ class Window(Adw.ApplicationWindow):
                 self.toast("There is already a machine called %s" % name)
                 return
             # docs/design/no-master.md: a network without a master keeps its machines off the VPN
-            alone = bool(self.doc.hosts()) and not any(self.doc.get(h, ("role",)) == "master" for h in self.doc.hosts())
+            alone = self.no_master()
             self.doc.add_host(name)
             kind = roles[role.get_selected()][0]
             self.doc.set(name, ("role",), kind)

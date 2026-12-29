@@ -86,16 +86,17 @@ class Switch:
         if not data:
             return check("factor", "Second factor", "missing", "Accounts did not report the second factors")
         required, admins, enrolled = data
-        reset = sorted(admins - enrolled)
+        reset, more = sorted(admins - enrolled), {}
         if not required:
-            line = "Require a second factor for admins"
+            line, more = "Not required yet", {"host": next((h["name"] for h in (self.c.fleet_info() or {}).get("hosts") or []
+                                                         if "accounts" in (h.get("modules") or ())), "")}
         elif not admins or admins != {n for n in self.c.role_groups() if self.c.account_role(n, kept=True) == "admin"}:
             line = "Check the admins in Accounts"
         elif reset:
             line = "Set a second factor for each admin"
         else:
             return check("factor", "Second factor", "ok", "Required for admins")
-        return check("factor", "Second factor", "missing", line, reset=reset)
+        return check("factor", "Second factor", "missing", line, reset=reset, **more)
 
     def device(self):
         logins = self.c.controller_logins()

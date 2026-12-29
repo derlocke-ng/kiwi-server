@@ -66,6 +66,44 @@ class EmergencyBase(lock.LockBase):
 
 
 class EmergencyLoginTest(EmergencyBase):
+    def test_barred_admins_cannot_log_in(self):
+        self.c._barred = (set(), {"mira"})
+        self.assertEqual(self.c.password_why(), "")
+        self.c._barred[1].add("omar")
+        self.assertEqual(self.c.password_why(), "no-admin")
+        self.assertIn("Who are you?", self.password()[1])
+
+    def test_no_name_is_empty(self):
+        self.answers = False
+        self.assertEqual(self.enter(person=" no  name ")[0], 200)
+        self.assertEqual(self.send("/login/who", form={"mark": self.mark, "person": "Jo"})[0], 303)
+        self.settled()
+
+    def check_opening(self, body, why):
+        self.settled()
+        self.assertEqual([(r["why"], r["name"]) for r in self.ones.seen_by(admin=True)], [(why, "")])
+        self.assertEqual(self.told, [emergencylogin.TOLD])
+        ident = self.ones.rows()[0]["id"]
+        mark = re.search(r'name="mark" value="([^"]+)"', body).group(1)
+        self.assertEqual(self.send("/login/who", form={"mark": mark, "person": "Mira"})[0], 303)
+        self.settled()
+        self.assertEqual([(r["id"], r["name"]) for r in self.ones.rows()], [(ident, "mira")])
+        self.assertEqual(self.told, [emergencylogin.TOLD])
+
+    def test_dismissed_before_name(self):
+        self.c.lock_store()
+        mark = self.c.login(self.PW)
+        self.settled()
+        self.ones.answer(self.ones.rows()[0]["id"], "dismiss", "account:omar", admin=True)
+        self.settled()
+        token = self.ones.enter(mark, "Jo", "?")
+        self.assertEqual(self.c.session(token), "emergency (Jo)")
+        self.assertEqual((self.ones.rows(), self.told), ([], [emergencylogin.TOLD]))
+
+    def test_store_opening_before_name(self):
+        self.c.lock_store()
+        self.check_opening(self.password()[1], "store-closed")
+
     def test_the_page_asks_who_it_is_and_the_audit_log_names_them(self):
         self.answers = False
         status, body = self.password()
@@ -228,6 +266,7 @@ class EmergencyLoginTest(EmergencyBase):
         self.assertFalse(self.took(headers))
         self.assertIn("Who are you?", body)
         self.assertIn("Recovery key", body)
+        self.check_opening(body, "recovery-key")
 
 
 class AfterwardsTest(EmergencyBase):
@@ -236,6 +275,38 @@ class AfterwardsTest(EmergencyBase):
         self.answers = False
         self.enter(known="mira")
         self.answers = True
+
+    def test_named_viewer_can_only_deny(self):
+        viewer = "kiwi_session=" + self.c.login_person("mira", "?", ["viewers"])
+        with self.subTest("offered"):
+            self.assertEqual(self.send("/api/emergency-logins", cookie=viewer)[1]["logins"][0]["can"], ["not-mine"])
+        self.assertEqual(self.answer("mine", viewer)[0], 409)
+        self.assertEqual(self.answer("not-mine", viewer)[0], 200)
+
+    def test_admin_who_never_logged_in_can_answer(self):
+        with mock.patch.object(self.c, "accounts_been", return_value={"omar"}):
+            self.assertEqual(self.ones.known(), ["omar"])
+            self.assertEqual(self.ones.seen_by("omar", True)[0]["can"], [])
+
+    def test_unreadable_list_still_allows_login(self):
+        self.answers = False
+        with mock.patch.object(self.ones, "rows", side_effect=OSError("cannot read")):
+            self.assertEqual(self.enter(known="mira")[0], 303)
+        self.assertEqual(self.me(), "emergency (mira)")
+
+    def test_full_disk_retries(self):
+        self.told.clear()
+        with mock.patch.object(self.ones, "_put", side_effect=OSError("disk full")), \
+                mock.patch.object(self.c, "audit", side_effect=OSError("disk full")), mock.patch.object(self.c, "tell_all", return_value=["mail"]):
+            self.ones.add("accounts-down", "omar", "?")
+            self.settled()
+            self.assertEqual([r["name"] for r in self.ones.seen_by(admin=True)], ["omar", "mira"])
+        with mock.patch.object(self.c, "tell_all", return_value=[]) as tell:
+            self.ones.retry()
+            self.settled()
+            self.assertEqual(tell.call_args.kwargs, {"only": ["mail"]})
+        row = emergencylogin.EmergencyLogins(self.c).rows()[-1]
+        self.assertEqual((row["name"], row["audited"], row["told"]), ("omar", True, True))
 
     def test_only_mira_says_whether_it_was_her(self):
         mira, omar, itself = self.account("mira"), self.account("omar"), self.cookie
@@ -384,7 +455,7 @@ class AfterwardsTest(EmergencyBase):
         with mock.patch.object(self.c, "tell_all", side_effect=OSError("offline")):
             row = self.ones.add("accounts-down", "omar", "?")
             self.settled()
-            self.ones.answer(row["id"], "mine", "account:omar", person="omar")
+            self.ones.answer(row["id"], "mine", "account:omar", person="omar", admin=True)
             self.settled()
             for _ in range(3):
                 self.ones.retry()
@@ -399,13 +470,16 @@ class AfterwardsTest(EmergencyBase):
 
     def test_older_logins_remain_answerable(self):
         first = self.ones.rows()[0]
-        self.ones._put([first] + [dict(first, id=str(i), name="name%s" % i) for i in range(99)])
+        self.ones._put([first] + [dict(first, id=str(i), name="omar") for i in range(99)])
         self.ones.add("accounts-down", "omar", "?")
         self.settled()
         rows = self.ones.seen_by("mira", True)
         self.assertEqual(len(rows), 101)
         self.assertEqual([r["title"] for r in ui.emergency_part(rows)["rows"]],
-                         ["omar", "name98", "name97", "name96", "name95", "96 more"])
+                         ["mira", "omar", "omar", "omar", "omar", "96 more"])
+        more = [dict(rows[0], can=["dismiss"], id=str(i), name="name%s" % i) for i in range(6)]
+        self.assertEqual([r["title"] for r in ui.emergency_part(more + rows)["rows"]],
+                         ["mira", "name0", "name1", "name2", "name3", "name4", "name5", "100 more"])
         self.assertEqual(self.answer("mine", self.account("mira"), first["id"])[0], 200)
 
     def test_damaged_records_are_reported_once_and_skipped(self):
@@ -435,6 +509,15 @@ class AppTest(EmergencyBase):
         self.c.lock_store()
         return self.app("/api/store/open", name, dict({"password": self.PW}, **({} if person is None else {"person": person})))
 
+    def test_controller_recovery(self):
+        self.persons = {"phone": "mira"}
+        key, public = store.keygen(self.c.store.pq())
+        with self.c.lock:
+            self.c.store.take_recovery(public, store.copy_key_from(key))
+        self.assertEqual(self.app("/api/recover", body={"new": self.PW, "recovery": key}), (200, {"changed": True}))
+        self.assertEqual([(r["why"], r["controller"], r["name"]) for r in self.ones.rows()], [("recovery-key", "phone", "mira")])
+        self.assertEqual(self.told, [emergencylogin.TOLD])
+
     def test_the_store_opened_by_a_controller_is_its_persons_emergency(self):
         self.persons = {"phone": "mira"}
         status, got = self.open("omar")                                          # (its own person, whatever is sent)
@@ -457,12 +540,17 @@ class AppTest(EmergencyBase):
             path = "/api/emergency-logins/%s/name" % ident
             self.assertEqual(self.app(path, "tablet", {"person": "omar"})[0], 409)       # (another controller's)
             self.assertEqual(self.app(path, body={"person": " "})[1]["reason"], "person-missing")
+            self.assertEqual(self.app(path, body={"person": "no name"})[0], 409)
             status, got = self.app(path, body={"person": "Omar"})
             self.assertEqual((status, [r["name"] for r in got["logins"] if r["id"] == ident] or [r["name"] for r in self.ones.rows() if r["id"] == ident]),
                              (200, ["omar"]))
             self.assertEqual(self.app(path, body={"person": "mira"})[1]["reason"], "login-named")
             got = self.open("Jo")[1]["emergency"]
             self.assertEqual(got, {"id": got["id"], "name": "Jo", "known": False})
+
+    def test_controller_named_admin_opens_once(self):
+        self.open(name="admin")
+        self.assertEqual([r["controller"] for r in self.ones.rows()], ["admin"])
 
     def test_only_the_controller_that_opened_the_store_is_recorded(self):
         states = iter([True, True, False])

@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from test_kiwiserver import WebBase, _have_web, have, serve_app  # noqa: E402
+from test_kiwiserver import WebBase, _have_web, eventually, have, serve_app  # noqa: E402
 from kiwiserver import auditchain, conformity, control, copylogin, fleetstate, people, play, store, util  # noqa: E402
 
 
@@ -173,7 +173,7 @@ class LoginTest(WebBase):
         self.c.clock = lambda: time.time() + 60
         for ip, lan in (("192.168.2.42", True), ("10.0.0.9", False)):
             headers = {"X-Real-IP": ip}
-            self.assertEqual("Set-Cookie" in self.send("/healthz", cookie=self.cookie, **headers)[2], not lan)
+            self.assertEqual("Set-Cookie" in self.send("/healthz", cookie=self.cookie, Accept="text/html", **headers)[2], not lan)
             self.assertEqual("anna ·" in self.send("/play/", who="phone", cookie=game, **headers)[1], not lan)
             for api in ("/api/", "/api/v1/"):
                 token = self.send(api + "watch", {}, "phone", **headers)[1]["token"]
@@ -450,7 +450,7 @@ class LoginTest(WebBase):
         csrf = self.c.csrf(original.partition("=")[2])
         self.assertEqual(self.ask("/logout", {"csrf": "wrong"})[0], 303)
         now += 45
-        status, _body, headers = self.send("/api/me", cookie=original)
+        status, _body, headers = self.send("/controllers", cookie=original, Accept="text/html")
         self.assertEqual(status, 200)
         refreshed = headers["Set-Cookie"].partition(";")[0]
         self.assertNotEqual(original, refreshed)
@@ -787,7 +787,8 @@ class LoginTest(WebBase):
         self.assertFalse(self.c._held_closed)
         self.c.arm_auto.assert_called_once()
         self.assertEqual(copylogin.read(self.c.store.link)["key"], copylogin.pair(store.copy_key_from(key), new)[1])
-        self.assertRegex(self.c.audit_tail(1)[0]["what"], "^emergency login: with the recovery key")
+        self.assertTrue(eventually(lambda: not self.c.emergency_logins._running, seconds=10))
+        self.assertIn("emergency login: with the recovery key, no name", [e["what"] for e in self.c.audit_tail(8)])
         self.assertIsNone(self.c.login(new))
         self.c.lock_store()
         self.assertIsNone(self.c.login(self.PW))

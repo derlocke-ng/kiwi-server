@@ -7,6 +7,7 @@ not me. A name that is no known admin is taken as well, and marked: nobody is lo
 
 emergency-logins.json beside the audit log: unconfirmed logins and any still owed an audit entry or a notification.
 """
+import copy
 import json
 import os
 import re
@@ -45,13 +46,15 @@ def by_password(who):
 
 def clean(typed):
     """A name as somebody typed it: letters, digits and what names have besides, 40 characters. "" when nothing is left."""
-    return " ".join("".join(ch if ch.isalnum() or ch in "._-@'" else " " for ch in str(typed or "")).split())[:40].strip()
+    name = " ".join("".join(ch if ch.isalnum() or ch in "._-@'" else " " for ch in str(typed or "")).split())[:40].strip()
+    return "" if name.lower() == NO_NAME else name
 
 
 class EmergencyLogins:
     def __init__(self, control):
         self.control, self.path = control, os.path.join(control.dir, "emergency-logins.json")
         self._lock, self._pending = threading.RLock(), {}
+        self._unsaved = None
         self._running = {}       # one worker each for audit and notification, True when another pass is needed
         self._warned = False
 
@@ -76,6 +79,9 @@ class EmergencyLogins:
         return True
 
     def rows(self):
+        with self._lock:
+            if self._unsaved is not None:
+                return copy.deepcopy(self._unsaved)
         try:
             got = json.loads(util.read_text(self.path))
         except FileNotFoundError:
@@ -93,6 +99,15 @@ class EmergencyLogins:
     def _put(self, rows):
         util.write_text(self.path, json.dumps(rows) + "\n", 0o600)
 
+    def _save(self, rows):
+        # Keep the whole list, including work already done, until the atomic write succeeds.
+        try:
+            self._put(rows)
+            self._unsaved = None
+        except OSError as e:
+            self._unsaved = rows
+            util.warn("control: emergency logins kept in memory: %s" % e)
+
     @staticmethod
     def _due(row, field):
         # Older records predate the flags. Do not announce them all again on upgrade.
@@ -107,6 +122,8 @@ class EmergencyLogins:
         with self._lock:
             if rows is None:
                 rows = self.rows()
+                if self._unsaved is not None:
+                    self._save(rows)
             for field in ("audited", "told"):
                 if field in self._running:
                     self._running[field] = True
@@ -143,7 +160,7 @@ class EmergencyLogins:
             (row if key == "login" else row[key]).update(change)
             if "resolved" in row and not any(self._due(row, "told")) and not any(self._due(row, "audited")):
                 rows.remove(row)
-            self._put(rows)
+            self._save(rows)
 
     def _tell(self, row, key, event):
         args = ("Emergency login denied", "The person it names says: not me. Change the network password.") if key == "denied" else (
@@ -158,7 +175,7 @@ class EmergencyLogins:
             said = WHY[row["why"]][0] + mark + (", on " + row["controller"] if row["controller"] else "")
             self.control.audit(user(name), "emergency login: %s" % said, **details)
         elif key == "named":
-            self.control.audit(user(row["name"]), "named the emergency login on %s" % row["controller"], **details)
+            self.control.audit(user(row["name"]), "named the emergency login on %s" % (row["controller"] or event["address"]), **details)
         else:
             which = "%s, %s" % (row["name"] or NO_NAME, util.at(row["at"], "%d %b %H:%M"))
             self.control.audit(event["by"], "denied an emergency login: %s" % which if key == "denied" else
@@ -180,6 +197,8 @@ class EmergencyLogins:
             self._pending = {k: p for k, p in self._pending.items() if p["until"] > now}
             mark = secrets.token_hex(16)
             self._pending[mark] = {"until": now + PENDING_SECONDS, "why": why, "ends": c._login_ends("admin")}
+            if why in ("store-closed", "recovery-key"):
+                self._pending[mark]["id"] = self.add(why, "", address)["id"]
         c.audit("admin", "the recovery key was right: asked for a name" if key_only else
                 "the network password was right: asked for a name", address=address)
         return PENDING + mark
@@ -200,9 +219,15 @@ class EmergencyLogins:
                 return None
             if not name:
                 raise KiwiError("Type your name.")
-            why = self._pending.pop(token[len(PENDING):])["why"]
-        row = self.add(why, name, address)
-        return self.control._token(user(row["name"]), int(self.control.clock()))
+            pending = self._pending.pop(token[len(PENDING):])
+            if "id" in pending:
+                try:
+                    name = self.give_name(pending["id"], name, "", address)["name"]
+                except (util.NamedError, OSError):
+                    pass  # already dismissed or unreadable: the password still counts
+            else:
+                name = self.add(pending["why"], name, address)["name"]
+        return self.control._token(user(name), int(self.control.clock()))
 
     def add(self, why, name, address, controller=""):
         """One emergency login: kept until it is confirmed, in the audit log, and the others are told. `controller`: through which."""
@@ -212,18 +237,16 @@ class EmergencyLogins:
         name = name.lower() if name.lower() in known else name
         row = {"id": secrets.token_hex(8), "name": name, "known": name in known, "why": why, "at": int(self.control.clock()),
                "address": address, "controller": controller, "state": "open", "audited": False, "told": False}
-        try:
-            with self._lock:
-                self._put(self.rows() + [row])
-                self.retry([row])
-        except OSError as e:            # a full disk must not lock anybody out
-            util.warn("an emergency login is not kept for the Overview: %s" % e)
-            for action in (self._audit, self._tell):
-                threading.Thread(target=action, args=(row, "login", row), daemon=True).start()
+        with self._lock:
+            try:
+                self._save(self.rows() + [row])
+            except OSError as e:  # cannot read the old list: leave it alone, still log and tell
+                util.warn("control: cannot read emergency logins: %s" % e)
+            self.retry([row])
         return row
 
     def give_name(self, ident, typed, controller, address="?"):
-        """The name of one that a controller without a person made: by that controller only, once."""
+        """Fill in a missing name once, by the opening controller or the page with its pending mark."""
         name = clean(typed)
         if not name:
             raise util.NamedError("person-missing", "Type a name.")
@@ -235,14 +258,14 @@ class EmergencyLogins:
             known = self.known()
             name = name.lower() if name.lower() in known else name
             row.update(name=name, known=name in known, named={"by": controller, "address": address, "audited": False})
-            self._put(rows)
+            self._save(rows)
             self.retry([row])
         return row
 
     # ---- afterwards ----
     def seen_by(self, person="", admin=False, controller=""):
         """The ones nobody confirmed, newest first, as who looks sees them: `person`, an account ("": none), `admin`: with that role by an
-        account or a controller, never by the network password. `can`: mine, not-mine for the person it names; dismiss for another
+        account or a controller, never by the network password. `can`: not-mine for the named person, mine if also an admin; dismiss for another
         admin once it was denied, or when nobody of that name can answer; name for the `controller` that opened the store without one."""
         try:
             rows = [r for r in self.rows() if r["state"] in ("open", "not-me")]
@@ -251,13 +274,18 @@ class EmergencyLogins:
             return []
         if not rows:
             return []
-        known = self.known() if admin else []
+        known = self.control.admin_accounts() if admin else []
         out = []
         for r in reversed(rows):
             mine = bool(person) and r["name"].lower() == person.lower() and r["state"] == "open"        # (typed before there was an account, too)
             own = bool(controller) and r.get("controller") == controller
-            can = ["mine", "not-mine"] if mine else ["name"] if own and not r["name"] else \
-                ["dismiss"] if admin and not own and (r["state"] == "not-me" or r["name"].lower() not in known) else []
+            can = []
+            if mine:
+                can = ["mine", "not-mine"] if admin else ["not-mine"]
+            elif own and not r["name"]:
+                can = ["name"]
+            elif admin and not own and (r["state"] == "not-me" or r["name"].lower() not in known):
+                can = ["dismiss"]
             shown = {k: r[k] for k in ("id", "name", "known", "why", "at", "address", "controller", "state")}
             out.append(dict(shown, text=WHY[r["why"]][1], can=can))
         return out
@@ -278,6 +306,6 @@ class EmergencyLogins:
                 saved.update(state="not-me", denied=dict(answer, told=False))
             else:
                 saved.update(state=what, resolved=answer)
-            self._put(rows)
+            self._save(rows)
             self.retry([saved])
         return row

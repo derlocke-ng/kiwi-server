@@ -532,13 +532,13 @@ again (the control app's `control_hostname`) and apply the control node.
 The control node makes a network backup automatically once a day (to `backup.hosts`, or to every
 machine that is set up), beside the one each Apply makes and **Back up now**.
 
-The page locks 5 minutes after the last click or key (its own refreshes do not
-count). `security.lock_after` under `defaults` in the network file, or
+The page locks 5 minutes after the last click, key or navigation. Polls and automatic
+reloads do not count. `security.lock_after` under `defaults` in the network file, or
 **Settings**, *Security*, **Lock after**, sets it for everybody: `5`, `15`, `30`,
 `60` minutes or `never`.
 
-- The control node decides, not the page: a locked login gets `423` for every page,
-  every API answer and the live updates, until it is unlocked.
+- A locked login gets `423` for protected requests and for `POST /page-used`.
+  After unlocking, all tabs share the new cookie. The old cookie no longer works.
 - The network password unlocks the login *admin*. An account's login takes the
   account: its password and second factor, asked for anew also when the browser
   is still signed in at the accounts.
@@ -780,11 +780,11 @@ certificate of the network's CA.
 | `PUT /api/desktops/{name}/settings` | `{managed, tunnel, tunnel_choice, rings, apps, auto_connect}` saves them as its Settings do, with the same checks, written in the audit log under the controller asking; gives the same as `GET`. A key left out stays as it is. Only a managed desktop takes a tunnel and apps. 400 gives `{error, wrong: {key: why}}`. Kiwi Server's *Save* and `kiwi-server desktop set` send it |
 | `GET /api/clients` | the desktops with their last report: `name`, `kind`, `state` (on, away, never: *Reporting*, *Away*, *Not enrolled*), `seen`, `facts`, `box_of` (its VM host), and `where`, the site the Machines area lists it under, or `elsewhere` when it reports from a place where no machine of the network stands |
 | `DELETE /api/desktops/{name}` | removes a desktop as *Remove…* in its ⋮ does: its reports are refused from now on and it goes off the VPN; written in the audit log under the controller asking. Gives `{removed, desktops}`, `desktops` as `GET /api/clients` lists them, and `still`, a sentence, when a master did not answer and has it on the VPN still. 404: no desktop of that name; 400: what the page says when it cannot |
-| `GET /api/emergency-logins` | the logins with the network password in an emergency that nobody confirmed yet, newest first: `{logins: [{id, name, known, why, text, at, address, controller, state, can}]}`. `name`: whose it is said to be, `known`: an admin of that name exists; `why`: `store-closed`, `accounts-down`, `no-admin` or `recovery-key`, `text`: the same in words; `at`: seconds since 1970; `state`: `open` or `not-me`; `can`: what who asks may answer. An admin gets all of them, anybody else the ones in their name |
-| `POST /api/emergency-logins/{id}/{answer}` | `mine` (that was me), `not-mine`: the person it names, by their own account's login or their own controller (never a shared one, never the network password's login). `dismiss`: another admin, once it was denied or when no admin has that name. Answers with the list (`GET`). 409 `{error, reason}`: `login-confirmed` (it is gone already), `not-yours` |
+| `GET /api/emergency-logins` | the logins with the network password in an emergency that nobody confirmed yet, newest first: `{logins: [{id, name, known, why, text, at, address, controller, state, can}]}`. `name`: whose it is said to be, `known` records whether the page offers that name at login; `why`: `store-closed`, `accounts-down`, `no-admin` or `recovery-key`, `text`: the same in words; `at`: seconds since 1970; `state`: `open` or `not-me`; `can`: what who asks may answer. An admin gets all of them, anybody else the ones in their name |
+| `POST /api/emergency-logins/{id}/{answer}` | The named person can answer `not-mine` with their own account or controller. Only a named admin can answer `mine`. `dismiss`: another admin, once it was denied or when no admin has that name. Answers with the list (`GET`). 409 `{error, reason}`: `login-confirmed` (it is gone already), `not-yours` |
 | `GET /api/me` | the role of who asks: `{role, may, name, person, login, account_login, password, lock_after}`. `role`: `admin`, `operator`, `viewer`, or null while a controller waits for its person; `may`: the words of the table in [Controllers](design/controllers.md) that role has, empty with null; `why`: `store-closed` when null means that the secret store is closed and nothing else says whose the controllers are (`POST /api/store/open` first). The other four are for an app's own login and lock screens, see [For an app](#for-an-apps-login-and-lock-screens). 200 for whoever is logged in, whatever the role; any other call the role does not allow gives 403 `{"error": "role", "needs": "operator"}` or `"admin"` |
 | `GET /api/controllers` | the controllers, as the Controllers area lists them: `name`, `words` (what it is: Kiwi Server, Kiwi app, network password, recovery key), `kind` (`computer`, `phone`, or empty for a controller that joined before it was noted), `me` (the controller asking), `removable`, `person` (whose it is, as `POST /api/controllers/{name}/person` sets it), `admin_here` (a shared one only); and `rotation`, the rotation of the SSH keys, the service secrets and the Tang keys as the page shows it: `pending`, `last`, `seed_pending`, `seed_last`, `seed_desktops` (the desktops that still have a LUKS password from before), `seed_left` (what kept its value at the last rotation: `fig immich`, or `fig (not applied)`; `POST /api/jobs` `{action: rotate-seed, at: again}` tries it again), `seed_off` (what no rotation reaches now: an app that is switched off, a desktop whose person keeps the LUKS password), `rings` (the Tang servers, each with `name`, `pending`, `under_way`, `last`); and `admins`: `state` (`on`, `off`: account login not set up, `none`: no accounts app, `locked`, `down`), `people` (`name`, `display`, `last` login), `all` (every account), `emergency_only`, `control_host`. No key is in it |
-| `POST /api/controllers/password` | `{emergency_only: true\|false}`: the network password logs in only while the store is closed or the accounts are down, or it is the daily login again. Audited |
+| `POST /api/controllers/password` | `{emergency_only: true\|false}`: switches between daily login and emergencies. An emergency means the store is closed, the accounts are down or no previous admin can log in by account. Audited |
 | `POST /api/controllers/{name}/person` | `{person}`: whose a controller is: an account's name, `*` (shared: the account logged in there, which it sends with each request as `X-Kiwi-Person`), `-` (nobody) or empty (not set). Answers the controllers as `GET /api/controllers` does. Audited |
 | `POST /api/controllers/{name}/admin-here` | `{on: true\|false}`: *Admin here* of a shared controller. On: the account it names has its own role in full; off, as it starts: operator at most. Answers the controllers; a shared one has `admin_here`. Refused: the controller it is for (409), a controller that is not shared (400), a name that is none (404). Audited |
 | `POST /api/controllers/roles` | `{on: true\|false}`: do roles count for the controllers (*Controller roles* under Admins)? Off: every controller is an admin. Gives `{on}`. 400: the network has no accounts app; 409: the controller asking would be no admin after it. Audited |
@@ -796,7 +796,7 @@ certificate of the network's CA.
 | `POST /api/credential-reset/finish` | `{password, recovery, copy_key, key?}` by the controller that asked: `recovery` is the public half of the recovery key it made, `copy_key` its copy key. 409 with `closed: true`: the secret store is closed, send the controller's own secret key as `key`. 409 with `begun: true`: keep both, they count from now on. No answer, or one that is not the control node's own (502): `last` of the state says whether it was done. While a reset is under way, a change of settings, accounts or controllers gets 423 `{error, reset: true}` |
 | `POST /api/store/lock` | *Close store*, as the *Activity* page's button: `{closed: true}`, after the running job, written in the audit log under the controller asking. No automatic check or job runs until the next login. `POST /api/store/close` is the same |
 | `POST /api/control/password` | `{old, new, again}` changes the network password as *Change password* on Controllers, with its checks and words: `again`, when given, must be `new`, the new one has 12 characters at least, `old` must be right (400 with the reason), 409 while the secret store is closed. `{changed: true}`; the audit log names the controller, and neither password goes into a log or an answer |
-| `POST /api/recover` | `{recovery, new, again}`: a forgotten network password, as the login page's *Forgot the password?* does it, asked by a controller, whatever its role: the recovery key counts. The secret store may be closed and is open after it. `{changed: true}`; 400 for a wrong recovery key, a short password or an `again` that is not `new`. After five wrong recovery keys no more is taken for ten minutes. Neither goes into a log or an answer |
+| `POST /api/recover` | `{recovery, new, again}`: a forgotten network password, as the login page's *Forgot the password?* does it, asked by a controller, whatever its role: the recovery key counts. The key opens a closed store. With **Emergency only** on this also records the controller’s emergency login. `{changed: true}`; 400 for a wrong recovery key, a short password or an `again` that is not `new`. After five wrong recovery keys no more is taken for ten minutes. Neither goes into a log or an answer |
 | `POST /api/recovery/try` | `{recovery}`: is it this network's recovery key? It is compared, nothing is opened; the day is kept for the Recovery plan. `{good: true}`; 400 for another key, and after five wrong ones within ten minutes for any. Admins, when controllers have roles |
 | `GET /api/sshca` | the network's SSH CA as Controllers shows it: `{made, fingerprint}`; `made` is false while the secret store is closed |
 | `POST /api/sshca/sign` | *Sign SSH key*: `{public_key, days}` (one line of a `.pub` file; `days` from 1 to 365, 30 when left out) gives `{certificate, days}`, the certificate that lets that SSH key in on every machine as the network's admin user, to be saved beside the key with `-cert.pub` at the end of its name. 400: not a public SSH key, or `days` out of range; 409: the secret store is closed |
@@ -923,17 +923,19 @@ an app locks itself.
 | `password` | `{taken, why}`: whether the network password would log in now. `why`: `daily`, `store-closed`, `accounts-down`, `no-admin`, or empty when it would not. With **Emergency only** an answer counts for up to half a minute |
 | `lock_after` | minutes without use after which the page locks (`security.lock_after`); 0: never |
 
-`POST /api/store/open` with **Emergency only** on is an emergency login of the controller's person:
+With **Emergency only** on, opening the closed store or resetting the password with the recovery key records an
+emergency login immediately. Overview and the notification do not wait for a name. `POST /api/recover` records the
+controller and its person, if set. `POST /api/store/open` also returns the entry.
 
 | Request | Answer |
 |---|---|
 | `{password}` by a controller of a person | 200 `{open: true, emergency: {id, name, known}}`. A `person` sent along does not count |
-| `{password, person}` by a controller of nobody, or a shared one | the same; `known: false`: no admin of that name exists |
+| `{password, person}` by a controller of nobody, or a shared one | the same. `known: false` means the page does not offer that name at login |
 | `{password}` by a controller of nobody, or a shared one | 200 `{open: true, emergency: {id, name: "", known: false, reason: "person-missing"}}`: the store is open, and the audit log says *no name* |
-| `POST /api/emergency-logins/{id}/name` with `{person}` | the name afterwards, by the same controller, once: 200 with the list of `GET /api/emergency-logins`. 409 `{error, reason}`: `person-missing` (an empty name) or `login-named` (it has one, or another controller made it) |
+| `POST /api/emergency-logins/{id}/name` with `{person}` | the name afterwards, by the same controller, once: 200 with the list of `GET /api/emergency-logins`. 409 `{error, reason}`: `person-missing` (empty or `no name`) or `login-named` (it has one, or another controller made it) |
 
-Without `emergency` in the answer it was none: the setting is off, or the store was open already. The confirmation is
-`POST /api/emergency-logins/{id}/mine` or `/not-mine`; `can` in `GET /api/emergency-logins` says which ones this controller may send.
+When the setting is off or the store is already open, `POST /api/store/open` omits `emergency`.
+The `can` field in `GET /api/emergency-logins` lists the answers this controller may send.
 `/api/status` has the same list as `emergency_logins`.
 
 ## Rotate keys

@@ -5521,6 +5521,12 @@ def last_admin(v):
     return OFFBOARD_LAST if v.get("emergency_only") else LAST_ADMIN
 
 
+def only_admin(people, leaving=()):
+    """The one account of `people` (account_people) that is an admin and can log in; "" with another one, or none."""
+    names = [p["name"] for p in people if p["admin"] and not p.get("off") and p["name"] not in leaving]
+    return names[0] if len(names) == 1 else ""
+
+
 def offboard_place(v):
     """Offboard NAME (offboard.py, backlog 184): what ends and what is made new, with one button; once it is under way the
     same lists with how far each is. `v`: Offboarding.view."""

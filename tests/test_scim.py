@@ -389,6 +389,10 @@ class LastAdminTest(ScimBase):
         self.api.turn, calls = taken, len(self.acc.calls)
         self.assertScimError(self.ask("DELETE", "Users/carla"), 503)        # (a directory tries again later)
         self.assertEqual(len(self.acc.calls), calls)
+        # nor does a request wait for ever for the one before it: the page's threads are the same ones
+        with mock.patch.object(self.api, "WAIT", 0.1), self.api.gate:
+            self.assertScimError(self.ask("GET", "Users/carla"), 503)
+        self.assertEqual(self.ask("GET", "Users/carla")[0], 200)
 
     def test_a_network_without_an_admin_account_is_not_held_up(self):
         self.acc.groups["admins"] = set()

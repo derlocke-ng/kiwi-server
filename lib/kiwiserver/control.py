@@ -8877,7 +8877,8 @@ class Control:
         """The next accounts_read (of `key`: of that one alone) asks the accounts themselves: they may have changed in the last half
         minute. Another dict, never the same one emptied: a read that began before keeps its old answer in the one before."""
         kept = dict(self._accounts_kept) if key else {}
-        kept.pop(key, None)
+        for k in (key, "down", "down --public"):        # (that it did not answer a moment ago says nothing any more)
+            kept.pop(k, None)
         self._accounts_kept = kept
 
     def accounts_read(self, *argv):

@@ -1435,6 +1435,68 @@ class WhoHasWhichRoleTest(WebBase):
             self.assertEqual(self.c.admin_accounts(), [])
             self.assertEqual("No admin is left" in body, left, what)
 
+    def test_the_last_admin_is_asked_about_once_more_when_the_list_changed(self):
+        """The page asked "Remove anna from admins?" while there were two. By the click olga was gone: nobody asked about the last one."""
+        import threading
+        import urllib.parse
+        listed = [people(anna=["admins"], olga=["admins"])]
+        done, slow = [], threading.Event()
+
+        def accounts(*argv, **kw):
+            if argv[0] in ("list", "groups"):
+                return listed[0]
+            if argv[0] != "factors":
+                slow.wait(0.2)
+                done.append(argv)
+                gone = argv[2] if argv[0] == "member" else argv[1]
+                listed[0] = [p for p in listed[0] if p["name"] != [gone]] + people(**{gone: []})
+        self.enterContext(mock.patch.object(self.c, "accounts", accounts))
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel"), "Content-Type": "application/json"}
+        do = lambda **body: self.get("/api/accounts", token, "POST", body)      # noqa: E731
+
+        def fields():           # what the page's own button of anna's sends
+            self.c.accounts_anew()
+            acts = self.get("/accounts", {"Cookie": self.admin, "Accept": "application/json"})[1]["acts"]
+            return {k: v["fields"] for k, v in acts.items() if v and k.endswith((":anna", ":olga")) and "last" in (v.get("fields") or {})}
+        self.assertEqual(fields(), {})
+        # both at the same moment: the second one is asked
+        got = []
+        two = [threading.Thread(target=lambda n=n: got.append(do(op="admins", name=n, note="off"))) for n in ("anna", "olga")]
+        for t in two:
+            t.start()
+        for t in two:
+            t.join(20)
+        self.assertEqual((sorted(s for s, _g in got), len(done)), ([200, 400], 1), got)
+        left = next(n for n in ("anna", "olga") if ("member", "admins", n, "off") not in done)
+        no = next(g for s, g in got if s == 400)
+        self.assertEqual((no["reason"], no["error"].startswith(left + " is the last admin now: only the network password logs in then."),
+                          "Nothing was changed" in no["error"]), ("last-admin", True, True), no)
+        # a controller that knows nothing of it chooses the same again, and that is its yes
+        listed[0] = people(anna=["admins"])
+        self.assertEqual(do(op="delete", name="anna")[0], 400)
+        self.assertEqual(do(op="disable", name="anna")[0], 400)     # (at once, as a double click: no yes)
+        self.now[0] += 5
+        self.assertEqual((do(op="disable", name="anna")[0], done[-1]), (200, ("disable", "anna")))
+        # the page's form: its question of now says it, so that click is the yes
+        listed[0] = people(anna=["admins"], ben=["operators"])
+        now = fields()
+        self.assertEqual({k.split(":")[0] for k in now}, {"account-group", "account-role", "account-disable", "account-delete"})
+        self.assertEqual({v["last"] for v in now.values()}, {"1"})
+        opener, count = urllib.request.build_opener(urllib.request.HTTPCookieProcessor()), len(done)
+        for more, words in (({}, "anna is the last admin now"), ({"last": "1"}, "No admin is left")):
+            form = urllib.parse.urlencode(dict({"name": "anna", "note": "viewer", "csrf": self.c.csrf(self.admin.split("=", 1)[1])}, **more)).encode()
+            with opener.open(urllib.request.Request(self.url + "/accounts/role", data=form, headers={"Cookie": self.admin}), timeout=20) as r:
+                self.assertIn(words, r.read().decode())
+        self.assertEqual(done[count:], [("role", "anna", "viewer")])
+
+    def test_what_the_accounts_say_now_is_asked_although_they_were_down(self):
+        """The mark that they did not answer, 30 s old, was kept: a person's offboarding took the old error for the state of now."""
+        with mock.patch.object(self.c, "accounts", side_effect=util.KiwiError("no answer")), self.assertRaises(util.KiwiError):
+            self.c.accounts_read("groups")
+        self.c.accounts_anew("list")
+        with mock.patch.object(self.c, "accounts", return_value=["anna"]):
+            self.assertEqual(self.c.accounts_read("list"), ["anna"])
+
     def test_a_list_read_before_a_change_is_not_kept_after_it(self):
         """The directory's look found the admin that the page had just taken away, and took the last one too."""
         import threading

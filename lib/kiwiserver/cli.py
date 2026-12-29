@@ -9030,6 +9030,12 @@ def cmd_accounts(args):
             change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), left, time.time(), "play_ended"))
         if not public and (ends or left):
             state_told(fleet)
+        if ends and not public and not args.later:          # (the control page asks before it, and a directory is refused)
+            from . import ui
+            with contextlib.suppress(KiwiError, OSError, ValueError, TypeError, AttributeError):
+                now = ui.account_people(json.loads(remote.run(remote.reach(h, args.ssh), script + 'sudo sh "$S" list').decode(errors="replace")))
+                if now and not any(p["admin"] and not p["off"] for p in now):
+                    util.warn("no account is an admin of the network now. To make one: kiwi-server accounts %s member admins NAME on" % args.fleet)
         if not args.later:
             try:                    # (done already: what an app did not take is said, and is no failure of this)
                 accounts_access(args, fleet, roles, h)

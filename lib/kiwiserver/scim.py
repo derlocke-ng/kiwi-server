@@ -418,13 +418,20 @@ class Scim:
         self.gate = threading.Lock()
         self.turn = turn or contextlib.nullcontext      # (Control.accounts_alone: from the look at who is an admin until the change is made)
 
+    WAIT = 30           # seconds a request waits for the one before it, as for another change of the accounts (Control.ACCOUNTS_WAIT)
+
     def handle(self, method, path, query=None, body=None, base=""):
         """(status, JSON body or None) of one request; `path`: what follows /scim/v2/ ("Users/anna")."""
         try:
-            with self.gate, contextlib.ExitStack() as self._held:
-                self._writing = self._alone = False
-                return self._handle(str(method).upper(), [p for p in str(path or "").split("/") if p], query or {}, body,
-                                    base.rstrip("/"))
+            if not self.gate.acquire(timeout=self.WAIT):
+                raise ScimError(503, "another request is still under way: try again in a moment")
+            try:
+                with contextlib.ExitStack() as self._held:
+                    self._writing = self._alone = False
+                    return self._handle(str(method).upper(), [p for p in str(path or "").split("/") if p], query or {}, body,
+                                        base.rstrip("/"))
+            finally:
+                self.gate.release()
         except ScimError as e:
             return e.status, e.body()
 

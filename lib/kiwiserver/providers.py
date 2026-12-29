@@ -4,11 +4,13 @@ The registry holds no sessions: two networks may use the same provider at once.
 netcup is built in. The others are plug-ins: folders of the repository kiwi-providers, which this tree carries in
 providers/ at one reviewed commit (VENDORED, tools/vendor.sh). None is ever fetched while kiwi-server runs."""
 import copy
-import fcntl
+import errno
 import functools
+import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -361,30 +363,24 @@ class Plugin(Provider):
         return e
 
     def _turn(self):
-        """One question at a time per login: the next one needs the login as this one leaves it."""
-        folder = os.path.dirname(os.path.abspath(self.token_path))
-        util.make_folder(folder)
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        """One question at a time per login: the next one needs the login as this one leaves it. An address of this Linux network
+        namespace, as cli._local_install's: it goes with the process. (No lock on the folder: the store takes that one itself.)"""
+        key = hashlib.sha256(os.path.realpath(self.token_path).encode()).hexdigest()[:32]
+        turn = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC)
         until = time.monotonic() + WAITS
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return fd
-            except BlockingIOError:
-                if time.monotonic() > until:
-                    os.close(fd)
+                turn.bind("\0kiwi-provider-%d-%s" % (os.getuid(), key))
+                return turn
+            except OSError as e:
+                if e.errno != errno.EADDRINUSE or time.monotonic() > until:
+                    turn.close()
                     raise self._error("busy", "Another request is still under way. Try again when it is done.") from None
                 time.sleep(0.2)
-            except OSError:
-                os.close(fd)
-                raise
 
     def _ask(self, do, **args):
-        fd = self._turn()
-        try:
+        with self._turn():
             return self._run({"do": do, "args": args, "token": {} if do == "sign_in" else self._login()})
-        finally:
-            os.close(fd)
 
     def _run(self, question):
         if self.base:

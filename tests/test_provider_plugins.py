@@ -185,10 +185,21 @@ class TestLoader(unittest.TestCase):
             self.assertEqual(e.exception.kind, "away")
 
     def test_one_question_at_a_time_per_login(self):
-        fd = self.p._turn()
-        self.addCleanup(os.close, fd)
-        with mock.patch.object(providers, "WAITS", 0), self.assertRaisesRegex(util.KiwiError, "still under way"):
+        with self.p._turn(), mock.patch.object(providers, "WAITS", 0), self.assertRaisesRegex(util.KiwiError, "still under way"):
             self.p.account()
+        self.answers(account=[{"ok": "ann"}])
+        self.assertEqual(self.p.account(), "ann")
+
+    def test_a_renewed_token_reaches_the_real_sealed_store_during_the_call(self):
+        # (the store locks its folder itself: a lock of ours on it kept the token out until the end of the command)
+        st = store.Store(os.path.dirname(self.path))
+        st.init()
+        sealed = os.path.join(st.dir, store.FILE)
+        before, seen = util.read_bytes(sealed), []
+        self.p._say = lambda _t: seen.append(util.read_bytes(sealed) != before)
+        self.answers(power=[{"token": {"token": "the-next-value"}}, {"say": "waiting"}, {"ok": None}])
+        self.p.power("7", True)
+        self.assertEqual(seen, [True])
 
     def test_the_command_signs_in_with_keys_from_standard_input(self):
         os.unlink(self.token)

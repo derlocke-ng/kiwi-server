@@ -5112,7 +5112,8 @@ def vps_revert(args, fleet, client, server, label, before):
         if input("%s (%s server %s) goes back to %s; what it wrote since is gone. Type its name to go ahead: " % (
                 label, client.id, server["id"], name)).strip() != label:
             raise KiwiError("not confirmed, nothing touched")
-    with one_install(fleet, server, args.target, client.id):        # (never under an installer that writes the disk)
+    with one_install(fleet, server, args.target, client.id):        # (never under an installer that writes the disk, nor into one)
+        installmod.check_attached(fleet, client, server["id"], restart=True)
         util.say("%s: back to %s" % (label, name))
         before()
         client.revert(server["id"], name)

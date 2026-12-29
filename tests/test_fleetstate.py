@@ -141,6 +141,9 @@ class TestChange(Base):
         for step in (two, ended, two):
             state = fs.receive(self.dir, fs._timed([["set", line, step]], now + 5 if step is ended else now - 10))
         self.assertEqual(state["server_installs"]["netcup:7"], ended)
+        for at in (now + 5, now + 50):          # (nor in the same second, nor from a clock that is fast, nor without a time)
+            self.assertEqual(fs.receive(self.dir, fs._timed([["set", line, two]], at))["server_installs"]["netcup:7"], ended)
+        self.assertEqual(fs.apply({"server_installs": {"netcup:7": dict(ended)}}, [["set", line, two]])["server_installs"]["netcup:7"], ended)
 
     def test_a_sync_cannot_drop_a_pending_install(self):
         line = ["server_installs", "netcup:7"]

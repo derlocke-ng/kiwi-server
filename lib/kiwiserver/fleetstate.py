@@ -157,6 +157,8 @@ def apply(state, steps, stamps=None, now=None):
         follows = False
         if old and op == "set":
             new = step[2]
+            if new.get("pending") and not old["pending"] and new.get("key") == old["key"]:
+                continue                # (its own start, come late: every start has a key of its own)
             if new.get("pending") is False:
                 if new.get("key") != old["key"]:
                     continue

@@ -1014,9 +1014,10 @@ class TestMachinesAndTheRest(Base):
         old = machineagent.key(f, f.hosts["fig"])
         c = controlmod.Control(f.path, run_dir=os.path.join(self.tmp, "ram"))
         body = b"os Test\n"
+        sent = iter(range(int(time.time()) - 5, int(time.time()) + 1))     # (two of the same second are one report and its repeat)
 
         def report(key):
-            when = str(int(time.time()))
+            when = str(next(sent))
             return c.report("fig", when, "boot-1", machineagent.signature(key, "fig", when, "boot-1", body), body)
         with mock.patch.object(controlmod.Control, "locked", lambda _s: False), mock.patch.object(rotate, "generated", lambda *_a: []):
             self.assertIsNone(report(old))

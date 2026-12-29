@@ -11787,14 +11787,14 @@ class Window(Adw.ApplicationWindow):
 
             def work():
                 rc, out, err = run_cli(self.cli, ["control", "controllers", path, "--remove", name, "--porcelain"], timeout=120)
-                GLib.idle_add(done, rc, out, (err.strip().replace("error: ", "").splitlines() or [""])[-1])
+                GLib.idle_add(done, rc, out, err.strip().replace("error: ", "").splitlines())
             threading.Thread(target=work, daemon=True).start()
 
         def done(rc, out, said):
             if self.doc.path != path:
                 return False
             if rc != 0:
-                self.alert("%s was not removed" % name, said)
+                self.alert("%s was not removed" % name, (said or [""])[-1])
                 return False
             try:
                 was = self._controllers if self._controllers and self._controllers[0] == path else (path, None, "", [])
@@ -11803,8 +11803,9 @@ class Window(Adw.ApplicationWindow):
                 self._controllers = None
             self.toast("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
                        "Recovery plan, Controller lost" % name)
-            if said.startswith("warning: "):        # (a boot system that still has its SSH key)
-                self.toast(said[len("warning: "):], "warn")
+            for ln in said:                         # (a boot system that still has its SSH key)
+                if ln.startswith("warning: "):
+                    self.toast(ln[len("warning: "):], "warn")
             from kiwiserver import controlsync          # (loaded here only)
             if controlsync.folder_too(os.path.dirname(path)):
                 self.toast(controlsync.folder_too(os.path.dirname(path)), "warn")

@@ -111,6 +111,7 @@ WORDS = (
     (r"(.+): shared, by the account logged in", "Controller {0}", "Shared, by the account logged in"),
     (r"(.+): nobody's", "Controller {0}", "Belongs to nobody"),
     (r"unlock kit fetched", "Unlock kit fetched", ""),
+    (r"the unlock key of (.+) is still in (.+)'s boot system", "Unlock key remains", "Of {0}, still in {1}'s boot system"),
     (r"the unlock key of (.+) is out of (.+)'s boot system", "Unlock key gone", "Of {0}, from {1}'s boot system"),
     (r"unlock key of the controller (.+) (set|removed)", "Unlock key {1}", "Of the controller {0}"),
     (r"who may allow a new address at the masters: up to date", "Unlock logins updated", "Whose phone may allow a new address at a master"),

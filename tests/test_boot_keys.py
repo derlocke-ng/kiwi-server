@@ -5,13 +5,17 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_app_changes  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
-from kiwiserver import cli, config, control, remote, timeline, unlock, util  # noqa: E402
+from kiwiserver import auditwords, bootrelay, cli, config, control, controlsync, remote, timeline, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 KEYS = ["ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0 " + bytes([n]) * 32).decode() for n in (1, 2)]
@@ -125,6 +129,62 @@ class TestAsSoonAsItAnswers(Node):
         self.has(*self.HOSTS, keys=KEYS[:1])
         self.assertEqual(self.c.set_unlock_key("pixel", None), [])
 
+    def test_one_that_goes_away_after_the_removal_is_named_then(self):
+        """Everybody answered when the phone was removed: nobody was named. One went off before its job began."""
+        self.c.set_unlock_key("pixel", KEYS[0])
+        self.has(*self.HOSTS, keys=KEYS[:1])
+        self.assertEqual(self.c.set_unlock_key("pixel", None), [])
+        self.states = {"lime": "down"}
+        self.assertEqual(self.tick(10), [])
+        self.assertEqual([x for x in self.said() if "boot system" in x], ["the unlock key of pixel is still in lime's boot system"])
+        self.tick(60)
+        self.has("damson", "quince")
+        self.states = {}
+        self.assertEqual(self.tick(), ["lime"])
+        self.has("lime")
+        self.tick()
+        self.assertEqual([x for x in self.said() if "boot system" in x],
+                         ["the unlock key of pixel is %s lime's boot system" % x for x in ("still in", "out of")])
+
+    def test_one_whose_job_ended_without_writing_it_is_named_too(self):
+        """It answered at the last look and not to the job, or its boot system was not made."""
+        self.c.set_unlock_key("pixel", KEYS[0])
+        self.has("damson", "lime")
+        self.has("quince", keys=KEYS[:1])
+        self.c.set_unlock_key("pixel", None)
+        self.assertEqual(self.tick(), ["quince"])
+        self.job = "running"
+        self.tick()
+        self.assertEqual([x for x in self.said() if "still in" in x], [])
+        self.job = "failed"
+        self.tick()
+        self.tick()
+        self.assertEqual([x for x in self.said() if "still in" in x], ["the unlock key of pixel is still in quince's boot system"])
+
+    def test_nobody_is_named_before_the_first_look_nor_for_a_key_that_was_replaced(self):
+        self.c.set_unlock_key("pixel", KEYS[0])
+        self.has(*self.HOSTS, keys=KEYS[:1])
+        self.c.set_unlock_key("pixel", KEYS[1])         # (a new one of a controller that stays)
+        self.states = {"lime": "down"}
+        self.tick()
+        self.c.set_unlock_key("pixel", None)
+        self.node()
+        self.c.status = lambda: None
+        said = len(self.said())
+        self.tick()
+        self.assertEqual([x for x in self.said()[said:] if "still in" in x], [])
+
+    def test_a_key_that_comes_back_leaves_nothing_behind(self):
+        self.c.set_unlock_key("pixel", KEYS[0])
+        self.has(*self.HOSTS, keys=KEYS[:1])
+        self.states = {"lime": "down"}
+        self.assertEqual(self.c.set_unlock_key("pixel", None), ["lime"])
+        self.c.set_unlock_key("tablet", KEYS[0])
+        self.assertEqual(unlock._json_at(self.f, unlock.CONTROLLER_KEYS_GONE), {})
+        self.assertEqual(self.tick(), [])
+        with mock.patch.object(config.Fleet, "load", side_effect=AssertionError("read again")):
+            self.assertEqual(self.tick(), [])
+
     def test_a_machine_that_left_the_network_is_forgotten(self):
         self.c.set_unlock_key("pixel", KEYS[0])
         self.has(*self.HOSTS, keys=KEYS[:1])
@@ -192,6 +252,51 @@ class TestWhatIsSaid(Node):
         self.states = {}
         self.assertEqual(self.c.remove_device("annas-phone", "tablet"), "")
 
+    def test_a_device_whose_machine_went_away_after_its_controller_was_removed(self):
+        self.states = {}
+        self.assertEqual(self.c.remove("pixel", "tablet"), "")
+        self.states = {"lime": "down"}
+        self.c.devices = lambda: {"annas-phone": {}}
+        self.c.save_fleet = lambda: None
+        self.assertEqual(self.c.remove_device("annas-phone", "tablet"), "Its key is still in lime's boot system.")
+        self.states = {}
+        self.has(*self.HOSTS)
+        self.tick()
+        self.assertIn("the unlock key of pixel is out of lime's boot system", self.said())
+
+    def test_what_activity_says(self):
+        for what, title, line in (
+                ("removed controller pixel: its key is still in the boot systems of lime, quince; it gets nothing new; what it saw before it knows",
+                 "Controller pixel removed", "Its key is still in the boot systems of lime, quince"),
+                ("removed controller pixel: it gets nothing new; what it saw before it knows", "Controller pixel removed", ""),
+                ("removed the device annas-phone: its key is still in lime's boot system", "Device annas-phone removed", "Its key is still in lime's boot system"),
+                ("removed the device annas-phone", "Device annas-phone removed", ""),
+                ("the unlock key of pixel is still in lime's boot system", "Unlock key remains", "Of pixel, still in lime's boot system"),
+                ("the unlock key of pixel is out of lime's boot system", "Unlock key gone", "Of pixel, from lime's boot system")):
+            with self.subTest(what=what):
+                got = auditwords.said({"what": what})
+                self.assertEqual((got["title"], got["line"]), (title, line))
+
+    def test_the_command_says_the_control_nodes_warning(self):
+        err = io.StringIO()
+        api = mock.Mock(**{"call.return_value": (200, {"removed": "pixel", "controllers": [], "warning": "Its key is still in lime's boot system."})})
+        with mock.patch.object(controlsync, "api_for", return_value=(api, "key")), contextlib.redirect_stderr(err):
+            self.assertEqual(controlsync.controllers_api("/n", remove="pixel"), [])
+        self.assertIn("warning: Its key is still in lime's boot system.", err.getvalue())
+
+    def test_the_app_shows_it_whatever_line_comes_after_it(self):
+        toasts, answer = [], {}
+        dlg = mock.Mock(connect=lambda what, then: answer.update(then=then))
+        ns = {"Adw": mock.Mock(AlertDialog=lambda **kw: dlg), "GLib": mock.Mock(idle_add=lambda f, *a: f(*a)), "json": json, "os": os,
+              "threading": mock.Mock(Thread=lambda target, daemon: mock.Mock(start=target)),
+              "run_cli": lambda *a, **kw: (0, '{"controllers": []}', "warning: Its key is still in lime's boot system.\n:: the control node is at 192.0.2.1\n")}
+        win = mock.Mock(toast=lambda *a: toasts.append(a), _controllers=None, current_scope="x")
+        win.doc.path = self.f.path
+        with mock.patch.object(controlsync, "folder_too", lambda d: ""):
+            test_app_changes.window_part("ask_remove_controller", ns)(win, "pixel")
+            answer["then"](dlg, "remove")
+        self.assertIn(("Its key is still in lime's boot system.", "warn"), toasts)
+
     def test_the_words(self):
         self.assertEqual([unlock.still_in(x) for x in ([], ["a"], ["a", "b"])],
                          ["", "Its key is still in a's boot system", "Its key is still in the boot systems of a, b"])
@@ -225,13 +330,80 @@ class TestTheCommand(Net):
         self.assertIn("failed: lime", out)
 
 
-class TestTheRecord(unittest.TestCase):
-    def test_it_says_what_was_written(self):
-        """A key that goes while the boot system is made is in it all the same: the record says so, and it is written again."""
-        with open(unlock.__file__) as f:
-            body = f.read().split("def _initramfs_ssh(", 1)[1].split("\ndef ", 1)[0]
-        self.assertLess(body.index("now = sorted(key_print"), body.index("remote.run(tgt, script, keys)"))
-        self.assertEqual(body.count("controller_keys("), 1)
+class TestTheRecords(tk.Base):
+    """Each record has every machine's part in one file, and the jobs of several machines run side by side."""
+
+    def setUp(self):
+        super().setUp()
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {n: {} for n in ("damson", "lime", "quince")}})
+        self.wrote, self.asked = {}, threading.Barrier(1)
+        for p in (mock.patch.object(unlock, "debian_like", lambda h: False), mock.patch.object(unlock, "takes_password", lambda h: True),
+                  mock.patch.object(unlock, "authorized_line", lambda h: "ssh-ed25519 AAAAnetwork"), mock.patch.object(bootrelay, "boot_targets", lambda h: []),
+                  mock.patch.object(bootrelay, "coreos_part", lambda h, relay: ("", "")), mock.patch.object(bootrelay, "took", lambda *a: None),
+                  mock.patch.object(remote, "addresses", lambda h: ["192.0.2.%d" % (10 + list(self.f.hosts).index(h.name))]),
+                  mock.patch.object(remote, "run", self.machine)):
+            self.enterContext(p)
+
+    def machine(self, tgt, script, keys=b"", **kw):
+        self.wrote[tgt] = keys.decode()
+        self.asked.wait(10)                         # (every boot system is made: now all of them are written down at once)
+        return b"ssh-ed25519 AAAAof%s\ndropbear 2024.86\n" % tgt.encode()
+
+    def slow(self, name, on=unlock):
+        """What is read here is written back only a while later."""
+        real = getattr(on, name)
+
+        def late(*a, **kw):
+            got = real(*a, **kw)
+            time.sleep(0.05)
+            return got
+        self.enterContext(mock.patch.object(on, name, late))
+
+    def test_two_jobs_at_once_keep_each_others_part(self):
+        unlock.set_controller_key(self.f, "pixel", KEYS[0])
+        self.slow("_json_at")
+        self.slow("named", bootrelay)
+        self.asked = threading.Barrier(3)
+        jobs = [threading.Thread(target=unlock._initramfs_ssh, args=(h, n)) for n, h in self.f.hosts.items()]
+        for t in jobs:
+            t.start()
+        for t in jobs:
+            t.join(20)
+        mine = [unlock.key_print(KEYS[0])]
+        self.assertEqual(unlock._json_at(self.f, unlock.CONTROLLER_KEYS_IN), dict.fromkeys(self.f.hosts, mine))
+        self.assertEqual(unlock._json_at(self.f, unlock.BOOT_DROPBEAR), dict.fromkeys(self.f.hosts, "2024.86"))
+        known = util.read_text(self.f.resolve_path("secrets/known_hosts.initramfs"))
+        self.assertEqual([n for n in self.f.hosts if "AAAAof%s\n" % n not in known], [])
+
+    def test_a_key_that_goes_while_the_boot_system_is_made_is_on_record_as_written(self):
+        """And one that goes between two looks at the keys: what is sent and what is written down are the same."""
+        unlock.set_controller_key(self.f, "pixel", KEYS[0])
+        real, looks = unlock.controller_keys, []
+
+        def goes(fleet):
+            looks.append(1)
+            return real(fleet) if len(looks) == 1 else {}
+        with mock.patch.object(unlock, "controller_keys", goes):
+            unlock._initramfs_ssh(self.f.hosts["lime"], "lime")
+        self.assertIn(KEYS[0], self.wrote["lime"])
+        self.assertEqual(unlock._json_at(self.f, unlock.CONTROLLER_KEYS_IN)["lime"], [unlock.key_print(KEYS[0])])
+
+    def test_the_lock_ends_with_a_job_that_is_killed_and_is_never_waited_for_long(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(unlock.__file__)), "..")
+        job = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, sys.argv[1])\nfrom kiwiserver import unlock, config\n"
+                                "with unlock._recording(config.Fleet.load(sys.argv[2])):\n    print('in', flush=True); time.sleep(60)", path, self.f.path],
+                               stdout=subprocess.PIPE, text=True)
+        self.addCleanup(job.stdout.close)
+        self.addCleanup(job.wait)
+        self.addCleanup(job.kill)
+        self.assertEqual(job.stdout.readline(), "in\n")
+        with mock.patch.object(util, "LOCK_WAIT", 0.3), self.assertRaisesRegex(KiwiError, "another job writes down"):
+            unlock.set_controller_key(self.f, "pixel", KEYS[0])
+        job.kill()
+        job.wait()
+        began = time.monotonic()
+        self.assertTrue(unlock.set_controller_key(self.f, "pixel", KEYS[0]))
+        self.assertLess(time.monotonic() - began, 5)
 
 
 if __name__ == "__main__":

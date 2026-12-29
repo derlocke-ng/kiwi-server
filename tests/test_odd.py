@@ -23,7 +23,21 @@ class TestGoodbye(unittest.TestCase):
         util.write_text(d + "/facts.sh", "echo uptime=20\n")
         util.write_text(d + "/going-down", "an update\n")
         util.write_text(d + "/systemctl", '#!/bin/sh\ncase $1 in is-system-running) echo stopping ;; list-jobs) echo reboot.target ;; esac\n', 0o755)
-        util.write_text(d + "/curl", '#!/bin/sh\nfor x; do case $x in @*) cp "${x#@}" "$KIWI_AGENT_DIR/sent" ;; esac; done\necho "$CODE"\n', 0o755)
+        # (what the control node answers is signed for the report: only then is the goodbye taken)
+        util.write_text(d + "/curl", """#!%s
+import os, shutil, sys
+sys.path.insert(0, %r)
+from kiwiserver import machineagent
+a, d = sys.argv[1:], os.environ["KIWI_AGENT_DIR"]
+sign = next((x.split(":", 1)[1].strip() for x in a if x.startswith("X-Kiwi-Sign:")), "")
+for x in a:
+    if x.startswith("@"):
+        shutil.copy(x[1:], d + "/sent")
+for flag, text in (("-o", ""), ("-D", "HTTP/1.1 200 OK\\r\\nX-Kiwi-Reply: %%s\\r\\n\\r\\n" %% machineagent.reply_signature("k", "lime", sign, b""))):
+    if flag in a:
+        open(a[a.index(flag) + 1], "w").write(text)
+print(os.environ["CODE"])
+""" % (sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")), 0o755)
         script = machineagent.SCRIPT.replace("/proc/sys/kernel/random/boot_id", d + "/boot").replace("/run/kiwi-server/going-down", d + "/going-down")
 
         def send(boot, code, *args):

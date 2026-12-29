@@ -2773,14 +2773,32 @@ class AccessDialog(Area):
             if data and not self.win.locked() else []
         place = uimod.access(self.rules, self.hidden, loose, "" if data else "The rules could not be read: %s" % (
             (err.strip().splitlines() or ["no answer"])[-1]))
-        self.fields = {}
-        col = Column()
-        col.show(self.win.ui_draw(place["parts"], fields=self.fields, local={
-            "onion-key": lambda rest: self.show_key(*rest.rsplit(":", 1)), "onion-new": lambda what: self.new_address(what, None)}))
+        self.fields, col = {}, Column()
+
+        def again():                        # (a list searched: what was switched and is not saved yet stays)
+            typed = {n: v for n, v in ((n, g()) for n, g in self.fields.items()) if v is not None}
+            fill(dict(place, parts=uimod.with_typed(place["parts"], typed)))
+            self.watch()
+
+        def fill(drawn):
+            self.fields = {}
+            col.show(self.win.ui_long(self, drawn, "/access", again, fields=self.fields, local={
+                "onion-key": lambda rest: self.show_key(*rest.rsplit(":", 1)), "onion-new": lambda what: self.new_address(what, None)}))
+            self.say_reach(col.widget)
+        fill(place)
+        save = Gtk.Button(label="Save", css_classes=["suggested-action"], sensitive=bool(data))
+        save.connect("clicked", lambda *_: self.save())
+        head = Adw.HeaderBar()
+        head.pack_end(save)
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(head)
+        self.set_child(tb)
+
+    def say_reach(self, widget):
         # each machine's row says what the group reaches of it as the switches stand (with Every app on, a row said
         # "nothing" for a machine whose every service the group opens)
-        rows = {getattr(w, "ks_machine"): w for w in below(col.widget) if getattr(w, "ks_machine", None)}
-        switches = [w for w in below(col.widget) if isinstance(w, Adw.SwitchRow) and getattr(w, "ks_field", "")[:2] in ("al", "ap", "m.", "s.")]
+        rows = {getattr(w, "ks_machine"): w for w in below(widget) if getattr(w, "ks_machine", None)}
+        switches = [w for w in below(widget) if isinstance(w, Adw.SwitchRow) and getattr(w, "ks_field", "")[:2] in ("al", "ap", "m.", "s.")]
 
         def says(*_a):
             on = {n for n, g in self.fields.items() if g() == "yes"}
@@ -2796,13 +2814,6 @@ class AccessDialog(Area):
                     r.set_subtitle(uimod.reaches(dict(w, open=dict(w["open"], all="all." + n in on, apps="apps." + n in on)), m, now))
         for w in switches:
             w.connect("notify::active", says)
-        save = Gtk.Button(label="Save", css_classes=["suggested-action"], sensitive=bool(data))
-        save.connect("clicked", lambda *_: self.save())
-        head = Adw.HeaderBar()
-        head.pack_end(save)
-        tb = Adw.ToolbarView(content=col.widget)
-        tb.add_top_bar(head)
-        self.set_child(tb)
 
     def build_classic(self, rc, out, err, onion):
         try:
@@ -3776,7 +3787,10 @@ class AccountsDialog(Area):
             "offboard-job": lambda rest, *_t: self.offboard_job(rest),
             "account-import": lambda _r, typed: self.import_csv((typed or {}).get("csv", ""))}
         col = Column()
-        col.show(self.win.ui_draw(place["parts"], local=self.handlers))
+
+        def drawn():
+            col.show(self.win.ui_long(self, place, "/accounts", drawn, local=self.handlers))
+        drawn()
         head = Adw.HeaderBar()
         again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh")
         again.connect("clicked", lambda *_: self.load())
@@ -5166,7 +5180,8 @@ class NetworkPicture(Gtk.DrawingArea):
         if self.laid == width or kiwi_picture is None:
             return
         self.laid = width
-        self.lay = kiwi_picture.layout(self.master, self.machines, self.standbys, self.linked, width=max(width, 320))
+        machines = kiwi_picture.sites(self.machines, self.win.map_site, width < 700)       # (a box per site where they are many)
+        self.lay = kiwi_picture.layout(self.master, machines, self.standbys, self.linked, width=max(width, 320))
         self.dx = max(0, (width - self.lay["w"]) / 2)           # a narrow picture in the middle of a wide place
         self.set_content_height(self.lay["h"])
         self.queue_draw()
@@ -5181,6 +5196,12 @@ class NetworkPicture(Gtk.DrawingArea):
             return
         if b["kind"] in ("linked", "partner"):
             self.win.activate_action("win.federation", None)
+        elif b["kind"] == "site" and "lists" in b:
+            then = self.win.ui_action("/machines" + ("?q=site:" + machtable.slug(b["lists"]) if b["lists"] else ""))
+            then and then()
+        elif b["kind"] == "site":           # (a click opens its machines beside the sites, a second one closes them)
+            self.win.map_site, self.laid, self.focus = b["opens"], None, None
+            self.lay_out(self.get_width())
         else:
             self.win.select_scope(b["name"])
 
@@ -5201,6 +5222,8 @@ class NetworkPicture(Gtk.DrawingArea):
         elif b["kind"] == "linked":
             what = next((n.get("reach") for n in self.linked if n["name"] == b["name"]), None) or []
             self.set_tooltip_text("%s: %s\nMay reach here: %s" % (b["name"], b["cap"], ", ".join(what) or "nothing"))
+        elif b["kind"] == "site":
+            self.set_tooltip_text("%s: %s" % (b["title"], b["cap"]))
         else:
             self.set_tooltip_text("%s: %s%s" % (b["name"], WORDS.get(b["state"], b["state"]),
                                                 "\nReached from: " + ", ".join(b["reached"]) if b.get("reached") else ""))
@@ -5306,6 +5329,7 @@ class NetworkPicture(Gtk.DrawingArea):
         self._rounded(cr, x, y, w, h, 12)
         cr.set_source_rgb(*ground)
         cr.fill_preserve()
+        kind = "master" if b.get("opens") == "" else kind      # (the site that is open: marked as the page marks it)
         tint = accent if kind == "master" else fed if kind == "linked" else (fg.red, fg.green, fg.blue)
         cr.set_source_rgba(*tint, .10 if kind == "master" else .08 if kind == "linked" else .045)
         cr.fill_preserve()
@@ -5337,7 +5361,7 @@ class NetworkPicture(Gtk.DrawingArea):
             ink(.3)
         cr.arc(cx, cy, 5, 0, 6.2831853)
         cr.fill()
-        for markup, dy, alpha in (("<b>%s</b>" % esc(b["name"]), -18, 1), ("<small>%s</small>" % esc(b.get("line", b["cap"])), 1, .6)):
+        for markup, dy, alpha in (("<b>%s</b>" % esc(b.get("title") or b["name"]), -18, 1), ("<small>%s</small>" % esc(b.get("line", b["cap"])), 1, .6)):
             text = self.create_pango_layout("")
             text.set_markup(markup)
             text.set_width(int((w - 46) * Pango.SCALE))
@@ -6717,7 +6741,7 @@ class DeviceDialog(Area):
                   "why": why or ("no report of it yet" if reports is not None and n not in reports else "")} for n in sorted(have)]
         net = {"devices": [] if locked or not folder else machtable.device_rows(folder, machtable.device_names(folder), info),
                "info": info, "locked": locked, "desktops_seen": desks}
-        self.col.show(self.win.ui_draw(uimod.devices(net, self.q.get_text())["parts"], entry=self.q))
+        self.col.show(self.win.ui_long(self, uimod.devices(net, self.q.get_text()), "/devices", self.draw_shared, entry=self.q))
 
     def use_network(self):
         from kiwiserver import qr, util
@@ -8085,6 +8109,7 @@ class Window(Adw.ApplicationWindow):
         self.pages.add_named(self.desk_bin, "desktop")
         self.pages.add_named(self.defaults_bin, "defaults")
         self.wanted_scope = None
+        self.map_site = ""                  # the site whose machines the network map shows (picture.sites)
         self.area_dirty = {}                # the staged areas with changes not saved: {key: the area}
         self.areas_stale = set()            # areas to read again when the running job has ended
         self.pages.add_named(self.build_machines_page(), "machines")
@@ -10133,7 +10158,11 @@ class Window(Adw.ApplicationWindow):
         raw = self.doc.data.get("clients")
         net["desktops"] = machtable.desktops({str(n): b for n, b in raw.items()} if isinstance(raw, dict) else {},
                                              None if self.locked() else self.computer_reports, "" if self.locked() else self.computer_why)
-        place = uimod.machines(net, self.m_filter.get_text())
+        look = self.ui_look("/machines")
+        if look.get("q", "") != self.m_filter.get_text():       # (another filter: from its first 50 again)
+            look.clear()
+            look["q"] = self.m_filter.get_text()
+        place = uimod.long_lists(uimod.machines(net, self.m_filter.get_text()), "/machines", look)
         t = place["parts"][0]
         self.m_filter.set_placeholder_text(t["filter"]["placeholder"])
         # what is ticked is what one sees: a machine the filter hides is not acted on behind one's back
@@ -10153,6 +10182,8 @@ class Window(Adw.ApplicationWindow):
         cols = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for k, _h, _t in t["cols"] if k != "name"}
         self.m_rows = {r["name"]: r for g in t["groups"] for r in g["rows"] if not r.get("desk")}      # (the bar's Power on)
         parts = [self.ui_site(g, t, cols) for g in t["groups"]]
+        if t.get("more"):
+            parts += self.ui_draw([uimod.group("", [t["more"]])], look=(look, {}, self.render_machines))
         if t["empty"]:
             none = caption(t["empty"])
             none.set_wrap(True)
@@ -11421,7 +11452,7 @@ class Window(Adw.ApplicationWindow):
             return self.services_parts_classic()
         net = self.ui_net()
         net["onion"] = self.hidden_services() or {}
-        return self.ui_draw(uimod.services(net)["parts"])
+        return self.ui_long(self, uimod.services(net), "/services", lambda: self.area_columns["services"].show(self.services_parts()))
 
     def services_parts_classic(self):
         parts = []
@@ -11442,7 +11473,7 @@ class Window(Adw.ApplicationWindow):
     def backups_parts(self):
         if CLASSIC_UI:
             return self.backups_parts_classic()
-        return self.ui_draw(uimod.backups(self.ui_net())["parts"])
+        return self.ui_long(self, uimod.backups(self.ui_net()), "/backups", lambda: self.area_columns["backups"].show(self.backups_parts()))
 
     def backups_parts_classic(self):
         g = Adw.PreferencesGroup(title="Network backup",
@@ -12697,6 +12728,8 @@ class Window(Adw.ApplicationWindow):
                 setattr(row, "ks_" + mark[0], mark[1])
             row.ks_act = r.get("go")
             return row
+        if r.get("more"):
+            return self.ui_more(r)
         if r.get("button_row"):             # the whole row one button (AdwButtonRow)
             row = Adw.ButtonRow(title=r["title"])
             then = self.ui_action(r.get("go"), r["title"])
@@ -12807,18 +12840,67 @@ class Window(Adw.ApplicationWindow):
             row.add_suffix(w)
         return row
 
-    def ui_draw(self, parts, slots=None, entry=None, local=None, fields=None):
+    def ui_look(self, here, owner=None):
+        """How a place's long lists are looked at now (uimod.list_view): kept by the area that shows them, else by the window."""
+        return (owner or self).__dict__.setdefault("ks_looks", {}).setdefault(here, {})
+
+    def ui_long(self, owner, place, here, again, **kw):
+        """The widgets of a place with long lists (uimod.long_lists): 50 rows, a search from nine rows on, Show 50 more. `again`
+        draws the area anew when one of them is looked at otherwise."""
+        look, finds = self.ui_look(here, owner), owner.__dict__.setdefault("ks_finds", {})
+        return self.ui_draw(uimod.long_lists(place, here, look)["parts"], look=(look, finds, again), **kw)
+
+    def ui_find(self, f):
+        """A list's search entry: one for as long as its area stands, so that typing goes on while the list is drawn anew."""
+        look, finds, again = self.ui_lists
+        name, entry = f["name"], finds.get(f["name"])
+        if entry is None:
+            entry = finds[name] = Gtk.SearchEntry(hexpand=True, text=f["q"])
+            entry.update_property([Gtk.AccessibleProperty.LABEL], [f["label"]])
+
+            def typed(e):
+                if look.get(name, "") == e.get_text().strip():
+                    return
+                look.pop("n-" + name[2:], None)
+                look[name] = e.get_text().strip()
+                again()
+                e.grab_focus()
+                e.set_position(-1)
+            entry.connect("search-changed", typed)
+        if entry.get_parent() is not None:
+            entry.get_parent().remove(entry)
+        entry.set_placeholder_text(f.get("placeholder") or "Search")
+        return entry
+
+    def ui_find_row(self, f):
+        """The search as the first row of its list (a preferences group puts whatever is no row under its rows)."""
+        row = Adw.PreferencesRow(activatable=False, selectable=False, focusable=False, title=f["label"])
+        box = Gtk.Box(margin_top=8, margin_bottom=8, margin_start=10, margin_end=10)
+        box.append(self.ui_find(f))
+        row.set_child(box)
+        return row
+
+    def ui_more(self, r):
+        """Show 50 more, as its row's button: the address it has on the page says how many rows then."""
+        look, _finds, again = self.ui_lists
+        row = Adw.ButtonRow(title="%s (%s)" % (r["title"], r["more"]))
+        asked = {k: v for k, v in urllib.parse.parse_qsl(r["go"].partition("?")[2]) if k[:2] == "n-"}
+        row.connect("activated", lambda *_: (look.update(asked), again()))
+        return row
+
+    def ui_draw(self, parts, slots=None, entry=None, local=None, fields=None, look=None):
         """The widgets of a place's parts: tiles, groups of rows, a fold, a table; a slot is drawn by `slots[name]()`.
         `entry`: the search entry a table's filter is typed into (its owner keeps it, and draws again when it changes).
         `local`: {verb: then(rest)}, what a `do` means in the area being drawn (the audit log's filters).
         `fields`: {}, filled with {name: getter} of a sheet's settings (the area reads them when it saves)."""
-        before, had = getattr(self, "ui_local", None), getattr(self, "ui_fields", None)
+        before, had, looked = getattr(self, "ui_local", None), getattr(self, "ui_fields", None), getattr(self, "ui_lists", None)
+        self.ui_lists = look if look is not None else looked
         self.ui_local = local if local is not None else before
         self.ui_fields = fields if fields is not None else had
         try:
             return self.ui_parts(parts, slots, entry, local)
         finally:
-            self.ui_local, self.ui_fields = before, had
+            self.ui_local, self.ui_fields, self.ui_lists = before, had, looked
 
     def ui_parts(self, parts, slots, entry, local):
         out = []
@@ -12859,6 +12941,8 @@ class Window(Adw.ApplicationWindow):
                     self.header(g, p.get("info") or "", *[(b.get("icon") or None, b["label"], then) for b, then in heads if then])
                 elif p.get("info") and not p.get("fold"):
                     g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
+                if (p.get("long") or {}).get("search"):
+                    g.add(self.ui_find_row(p["long"]["search"]))
                 for r in p["rows"]:
                     w = self.ui_row(r)
                     if w is not None:
@@ -12866,6 +12950,10 @@ class Window(Adw.ApplicationWindow):
                 if p.get("fold"):
                     self.ui_fold(g, p)
                 out.append(g)
+            elif p["kind"] == "many":           # groups that are one long list (Services: a group a machine)
+                if p["long"].get("search"):
+                    out.append(self.ui_find(p["long"]["search"]))
+                out += self.ui_draw(p["parts"], slots, entry, local)
             elif p["kind"] == "sheet":          # (its Save: the area's, in the window's bar for changes)
                 out += self.ui_draw(p["parts"], slots, entry, local)
             elif p["kind"] == "banner":         # a machine's one state on top, with its one next step (AdwBanner)
@@ -13059,6 +13147,8 @@ class Window(Adw.ApplicationWindow):
                 counts.append(b)
             box.append(counts)
         f = p.get("filter")
+        if f and f.get("name"):             # (a list's own search; Devices' filter is the area's entry)
+            entry = self.ui_find(f)
         others = [self.ui_button(b) for b in p.get("buttons") or [] if b.get("style") != "flat"]
         others = [w for w in others if w is not None]
         if (f and entry is not None) or others:
@@ -13141,6 +13231,10 @@ class Window(Adw.ApplicationWindow):
                 box.append(fold)
             else:
                 box.append(lb)
+        if p.get("more"):
+            under = Adw.PreferencesGroup()
+            under.add(self.ui_more(p["more"]))
+            box.append(under)
         if p.get("empty"):
             none = caption(p["empty"])
             none.set_wrap(True)
@@ -13214,7 +13308,7 @@ class Window(Adw.ApplicationWindow):
     def render_fleet(self):
         if CLASSIC_UI:
             return self.render_fleet_classic()
-        self.fleet_column.show(self.ui_draw(uimod.home(self.ui_net())["parts"], self.ui_slots()))
+        self.fleet_column.show(self.ui_long(self, uimod.home(self.ui_net()), "/", self.render_fleet, slots=self.ui_slots()))
 
     def controllers_parts(self):
         if CLASSIC_UI:

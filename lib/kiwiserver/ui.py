@@ -4734,6 +4734,18 @@ def sheet(parts, do, label="Save", note="Only what you change is saved."):
     return {"kind": "sheet", "do": do, "parts": list(parts), "buttons": [button(label, do, "suggested")], "note": note}
 
 
+def with_typed(parts, typed):
+    """A sheet's parts with what was typed and not saved yet (`typed`: {name: value}, a switch there only when on), for Kiwi
+    Server, which draws them anew while a list is searched."""
+    def of(r):
+        f = r.get("field")
+        if f and f["kind"] != "hidden":
+            v = typed.get(f["name"])
+            r = dict(r, field=dict(f, value=bool(v) if f["kind"] == "switch" else f["value"] if v is None else v))
+        return dict(r, expand=[of(x) for x in r["expand"]]) if r.get("expand") else r
+    return [dict(p, **{k: with_typed(p[k], typed) if k == "parts" else [of(r) for r in p[k]] for k in ("rows", "parts") if p.get(k)}) for p in parts]
+
+
 def typed_fields(parts):
     """Every field's name in these parts (what a sheet sends)."""
     out = []

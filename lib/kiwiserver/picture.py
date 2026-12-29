@@ -30,7 +30,7 @@ TOP, BAR = 46, 34       # in a zone: where the first row starts, where the bar r
 
 
 FEW = 30                # so many machines stand in the picture one by one; of more, a box per site (the owner, 23 and 29 Dec 2026)
-MOST, MOST_NARROW = 40, 8       # so many sites' boxes, on a wide picture and on a phone's; the others are one box more
+MOST, MOST_NARROW = 48, 8       # so many sites' boxes, on a wide picture and on a phone's; the others are one box more
 SITES = "sites:"        # the zone those boxes stand in
 WRONG = (("bad", "critical"), ("down", "unreachable"), ("warn", "with warnings"))
 
@@ -47,29 +47,27 @@ def sites(machines, opened="", narrow=False):
     machines = list(machines)
     if len(machines) <= FEW:
         return machines
-    boxes, own = [], []
-    for site, ms in _zones(machines):
+
+    def box(name, title, ms, **more):
         wrong = next(((k, words, n) for k, words in WRONG for n in [sum(1 for m in ms if m["state"] == k)] if n), None)
-        b = {"name": SITES + "-".join(site.lower().split()), "title": _site_name(site), "kind": "site", "site": SITES,
-             "state": wrong[0] if wrong else "ok" if any(m.get("up") for m in ms) else "", "up": any(m.get("up") for m in ms),
-             "cap": "%d of %d %s" % (wrong[2], len(ms), wrong[1]) if wrong else "%d machine%s" % (len(ms), "" if len(ms) == 1 else "s"),
-             "holds": [m["name"] for m in ms]}
-        if len(ms) > FEW:
-            b["lists"] = site
-        else:
-            b["opens"] = "" if site == opened else site
-            if site == opened:
-                own = ms
-        boxes.append(b)
+        up = any(m.get("up") for m in ms)
+        return dict(more, name=SITES + name, title=title, kind="site", site=SITES, state=wrong[0] if wrong else "ok" if up else "", up=up,
+                    cap="%d of %d %s" % (wrong[2], len(ms), wrong[1]) if wrong else "%d machine%s" % (len(ms), "" if len(ms) == 1 else "s"),
+                    holds=[m["name"] for m in ms])
+    own, boxes, by = [], [], dict(_zones(machines))
+    for site, ms in by.items():
+        if site == opened and len(ms) <= FEW:
+            own = ms
+        way = {"lists": site} if len(ms) > FEW else {"opens": "" if site == opened else site}
+        boxes.append((site, box("-".join(site.lower().split()), _site_name(site), ms, **way)))
     most = MOST_NARROW if narrow else MOST
     if len(boxes) > most:
-        order = [k for k, _w in WRONG]
-        boxes.sort(key=lambda b: (b.get("opens") != "", order.index(b["state"]) if b["state"] in order else len(order)))
-        rest = [n for b in boxes[most:] for n in b["holds"]]
-        n = len(boxes) - most
-        boxes = boxes[:most] + [{"name": SITES, "title": "%d more site%s" % (n, "" if n == 1 else "s"), "kind": "site", "site": SITES,
-                                 "state": next((b["state"] for b in boxes[most:] if b["state"]), ""), "up": any(b["up"] for b in boxes[most:]),
-                                 "cap": "%d machines" % len(rest), "holds": rest, "lists": ""}]
+        order = {k: i for i, (k, _words) in enumerate(WRONG)}
+        boxes.sort(key=lambda b: (b[1].get("opens") != "", order.get(b[1]["state"], len(order))))
+        rest = boxes[most:]
+        boxes = boxes[:most] + [("", box("", "%d more site%s" % (len(rest), "" if len(rest) == 1 else "s"),
+                                         [m for site, _b in rest for m in by[site]], lists=""))]
+    boxes = [b for _site, b in boxes]
     return own + boxes
 
 

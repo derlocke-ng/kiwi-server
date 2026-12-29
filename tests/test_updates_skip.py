@@ -18,7 +18,7 @@ import test_may
 import test_orders
 import test_renew
 import test_windows_restart_asks as restart
-from kiwiserver import auditwords, cli, control, controlsync, machineagent, pieces, roles, rotate, selfupdate, ui, updateskip, util
+from kiwiserver import auditwords, cli, control, controlsync, jobsummary, machineagent, pieces, roles, rotate, selfupdate, ui, updateskip, util
 
 DAY = 86400
 WEEK = 7 * DAY
@@ -188,9 +188,9 @@ class Skip(tk.Base):
     def test_too_late_once_its_update_has_begun(self):
         c = self.c
         os.makedirs(c.jobs_dir, exist_ok=True)
-        meta = {"id": "j1", "action": "update", "hosts": ["pear", "quince"], "user": "control", "state": "running"}
+        meta = {"id": "j1", "action": "update", "hosts": ["pear", "quince"], "user": "control", "state": "running", "network_update": True}
         c._write(meta)
-        c._procs["j1"] = mock.Mock()
+        c._working["j1"] = ["pear", "quince"]
         log = ":: pear: its update begins\n:: pear: sending the role script\n"
         util.write_text(c._log_path("j1"), log)
         until = self.press()                                    # pear's turn: quince can still be left out
@@ -208,6 +208,39 @@ class Skip(tk.Base):
         util.write_text(c._log_path("j1"), log + ":: quince: its update begins\n")
         c._write(dict(meta, user="anna"))
         self.assertEqual(self.press(), until)
+        self.press(on=False)
+        c._write(dict(meta, network_update=False))      # (hers, that waited for the machine: it runs as this node's)
+        self.assertEqual(self.press(), until)
+        self.press(on=False)
+        # the node's own update of itself: from the moment it has its turn, before there is a process
+        c._write(dict(meta, action="self-update", hosts=["quince"]))
+        with self.assertRaisesRegex(util.KiwiError, "quince is updating now"):
+            self.press()
+
+    def test_what_a_person_asks_for_does_not_wait_for_the_next_window(self):
+        """quince is off and left out of its window. The node's own update of it waits; anna asks for something herself, in
+        either order: her part goes when it is back, and only what nobody asked for waits for the window."""
+        c = self.c
+        c._start_job = mock.Mock()
+        os.makedirs(c.jobs_dir, exist_ok=True)
+        off = ":: quince is switched off: skipped, nothing changed there\n"
+
+        def ended(action, user):
+            util.write_text(c._log_path("j1"), off)
+            c._retrying.clear()
+            c._read_applied({"id": "j1", "action": action, "hosts": ["quince"], "user": user})
+        rows, own = {"quince": {"state": "ok"}}, {"user": "control", "action": "update", "tries": 0, "since": 1}
+        self.press()
+        for before, asked, goes in (([], "apply", "apply"), ([], "update", "update"), (["apply"], "update", "update"), (["update"], "apply", "update")):
+            with self.subTest(before=before, asked=asked):
+                c._write_waiting({"quince": dict(own)})
+                for action in before:
+                    ended(action, "anna")
+                ended(asked, "anna")
+                c._start_job.reset_mock()
+                self.assertIsNotNone(c._apply_who_is_back(rows))
+                self.assertEqual(c._start_job.call_args.args[0]["action"], goes)
+                self.assertNotIn("keep_skips", c._start_job.call_args.args[0])
 
     def test_a_persons_settings_go_on_while_the_update_is_left_out(self):
         """Anna's Apply waits for a machine that is off. The control node's own network update finds it off too, then its window is
@@ -244,6 +277,26 @@ class Skip(tk.Base):
         util.write_text(c._log_path("j1"), ":: quince skips this maintenance window.\n")
         c._read_applied(meta)
         self.assertEqual(c.waiting()["quince"]["tries"], 2)
+
+    def test_its_own_update_left_out_while_it_waited_its_turn(self):
+        """The control node's update of itself stands in the queue when its window is left out: nothing starts, nothing follows it
+        twenty minutes later, and the next window starts it anew."""
+        c = self.c
+        os.makedirs(c.jobs_dir, exist_ok=True)
+        c._release_started = "2.99.0"
+        selfupdate.hand_over(c.dir, "control", "0.1.0", "2.99.0", self.now)
+        got = selfupdate.read(c.dir)
+        util.write_text(selfupdate._path(c.dir), json.dumps(dict(got, self_job="j9")), 0o600)
+        self.press()
+        meta = {"id": "j9", "action": "self-update", "hosts": ["quince"], "user": "control", "state": "waiting", "ask": {}, "asked": self.now}
+        with mock.patch.object(control.subprocess, "Popen", side_effect=AssertionError("started")):
+            c._run_job(meta, ["true"], None)
+        self.assertIn("skips this window", util.read_text(c._log_path("j9")))
+        self.assertEqual((c._release_started, selfupdate.read(c.dir), c.job("j9")["left_out"]), ("", None, True))
+
+    def test_a_long_log_keeps_who_was_left_out(self):
+        self.assertTrue(jobsummary.counts(":: quince: its update begins"))
+        self.assertTrue(jobsummary.counts(":: quince skips this maintenance window."))
 
     def test_everyone_skips_after_the_control_nodes_own_update(self):
         c = self.c
@@ -340,6 +393,7 @@ class Shell(tk.Base):
 echo "systemctl $*" >> %(t)s/said
 case "$*" in
     "is-active -q zincati.service") [ -e %(t)s/runs ] ;;
+    "is-active zincati.service") if [ -e %(t)s/deaf ]; then exit 1; elif [ -e %(t)s/runs ]; then echo active; else echo inactive; exit 3; fi ;;
     "stop zincati.service") [ -e %(t)s/stuck ] || rm -f %(t)s/runs ;;
     "start zincati.service") : > %(t)s/runs ;;
     "is-enabled zincati.service") if [ -e %(t)s/deaf ]; then echo "Failed to connect to bus"; exit 1; fi; echo enabled ;;
@@ -359,6 +413,10 @@ esac
         a.run_agent()
         self.assertEqual(pieces.said(a.sent(1)).get("updates_skip"), 0)
         os.unlink(a.t + "/stuck")
+        a.w("deaf", "")                 # nobody can say whether it runs: not said to be left out either
+        a.run_agent()
+        self.assertEqual(pieces.said(a.sent(2)).get("updates_skip"), 0)
+        os.unlink(a.t + "/deaf")
         a.run_agent()
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(int(path.read_text()), SUNDAY + WEEK)
@@ -369,7 +427,7 @@ esac
         a.w("answer", "updates-skip 0 %d forged\n" % SUNDAY)
         a.run_agent()
         self.assertTrue(path.exists())
-        self.assertEqual(pieces.said(a.sent(3))["updates_skip"], SUNDAY + WEEK)
+        self.assertEqual(pieces.said(a.sent(4))["updates_skip"], SUNDAY + WEEK)
         a.w("answer", order(0))
         a.w("deaf", "")                 # systemd does not say whether it is enabled: nothing is forgotten
         a.run_agent()

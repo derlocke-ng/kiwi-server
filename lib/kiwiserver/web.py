@@ -7484,7 +7484,8 @@ def make_app(control: Control):
         if j["action"] == "self-update":
             say["ok"] = say["restarted"] = "The control node updated itself. The network's update starts by itself when it is back."
             say["stopped"] = "Stopped. The network's update does not follow; Update network starts both again."
-            say["failed"] = ("The control node did not update itself; the log says why. The network's update starts by itself in up to "
+            say["failed"] = ("This maintenance window is left out. The update starts by itself in the next one." if j.get("left_out") else
+                             "The control node did not update itself; the log says why. The network's update starts by itself in up to "
                              "%d minutes, on the release it has." % (selfupdate.FALLBACK // 60))
         elif cut:
             say["restarted"] = "The control node restarted before this job was through.%s" % (

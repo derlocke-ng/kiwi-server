@@ -1499,6 +1499,9 @@ class TestAllowOnce(Tunnel):
             self.assertIn("It changes its address within its provider's range, as behind a carrier NAT.", bootrelay.dial_words(z))
             self.assertNotIn("copied", " ".join(bootrelay.dial_words(z)))
         self.assertEqual(self.status(f, self.says(self.knock("198.18.1.1"), self.knock("198.18.7.9")))["problems"][0]["key"], "new-address")
+        # two addresses of one LAN (its boot system gets another one from the router): no provider, no carrier NAT
+        for z in self.dials(f, self.says(self.knock("192.168.2.42")), self.says(self.knock("192.168.2.118")))["asks"]:
+            self.assertEqual((z["copied"], z["changes"]), (False, False))
         # a tunnel of it was open, and it stopped there
         self.assertFalse(self.dials(f, self.says(self.knock(self.THIEF, last=200), "up damson 198.51.100.7 1"))["asks"][0]["copied"])
 

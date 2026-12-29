@@ -1,6 +1,7 @@
 """Long lists, the same on every page and in Kiwi Server (ui.long_lists, backlog 396): nothing of a short list changes; from nine rows on
 a search, with what needs somebody on top; 50 rows and Show 50 more; a form's settings that are not shown are sent as they were. And the
 network map's boxes per site (picture.sites)."""
+import json
 import os
 import re
 import sys
@@ -10,7 +11,8 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests")]
 
-from kiwiserver import picture, ui, uihtml  # noqa: E402
+import test_kiwiserver as tk  # noqa: E402
+from kiwiserver import picture, ui, uihtml, util  # noqa: E402
 
 
 class Ctx:
@@ -190,6 +192,49 @@ class FormTest(unittest.TestCase):
                             fields[x["field"]["name"]] = x["field"]["value"]
         walk(ui.long_lists(dict(full, parts=parts), "/access")["parts"])
         self.assertEqual([fields[k] for k in typed], ["yes", "m001:22", False, "no", "block"])
+
+
+def hosts(n):
+    """papaya with backups on fig already, and `n` more it could back up to; m3 is a backup server."""
+    names = ["papaya", "fig"] + ["m%d" % i for i in range(n)]
+    return [{"name": x, "hostname": x + ".home", "role": "node", "phase": "applied", "sites": [], "backs_up_to": ["fig"] if x == "papaya" else [],
+             "modules": ["backup"] if x == "papaya" else ["backup-server"] if x in ("fig", "m3") else []} for x in names]
+
+
+class BackUpToTest(tk.WebBase):
+    """Back up to… (backlog 710): from five machines on, one entry in the ⋮ and a list (from nine on with the search); fewer stay in the ⋮."""
+
+    @staticmethod
+    def net(n):
+        return {"machines": [dict(h, standby_of="") for h in hosts(n)], "info": {"hosts": hosts(n)}}
+
+    def test_one_entry_from_five_machines_on(self):
+        few = ui.backup_places(self.net(4), "papaya")
+        self.assertEqual([e["label"] for e in few], ["Back up to %s too" % n for n in ("m3", "m0", "m1", "m2")])
+        many, = ui.backup_places(self.net(5), "papaya")
+        self.assertEqual((many["label"], many["do"], many["ask"]), ("Back up to…", "/backups/papaya/to", None))
+        place = ui.backup_to_place(self.net(60), "papaya")
+        rows = place["parts"][0]["rows"]
+        self.assertEqual((len(rows), rows[0]["title"], rows[0]["sub"], rows[1]["sub"]),
+                         (60, "m3", "It is a backup server already", "It gets the app Backup server"))
+        g = ui.long_lists(place, "/backups/papaya/to", {"q-to": "m42"})["parts"][0]
+        self.assertEqual(titles(g), ["m42"])
+        yes, = g["rows"][0]["buttons"]
+        self.assertEqual((yes["do"], yes["ask"][0], yes["ask"][2]), ("backup-to:m42:papaya", "Back up papaya to m42?", "Back up"))
+        self.assertEqual(ui.backup_to_place(self.net(0), "papaya")["parts"][0]["kind"], "status")
+
+    def test_the_list_on_the_page(self):
+        self.assertNotIn("backup server already", str(self.ask("/backups/papaya/to")[1]))       # (nobody logged in: the login page)
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        tk.TestWeb.wait_look(self)
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": hosts(60)}))
+        code, body = self.ask("/backups/papaya/to")[:2]
+        self.assertEqual((code, body.count("Back up papaya to "), 'name="q-to"' in body, "Show 10 more" in body), (200, 50, True, True))
+        body = self.ask("/backups/papaya/to?q-to=m42")[1]
+        self.assertEqual((body.count("Back up papaya to "), "Back up papaya to m42?" in body), (1, True))
+        self.assertRegex(body, r'name="action" value="backup-to"')
+        self.assertRegex(body, r'name="module" value="m42"')
+        self.assertEqual(self.ask("/backups/nobody/to")[0], 404)
 
 
 class TablesTest(unittest.TestCase):

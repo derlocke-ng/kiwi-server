@@ -500,13 +500,13 @@ systemctl reload sshd
 echo "adopted: $U has the admin SSH keys"
 ======== answers
 atrest.written: false
-config._disk_encrypted: true
-unlock.ssh: true
+config._disk_encrypted: false
+unlock.ssh: false
 unlock._way: "not encrypted"
 unlock.plain_system: true
 unlock.debian_like: false
 unlock.ssh_port: 22
-unlock.takes_password: true
+unlock.takes_password: false
 unlock.ssh_only: false
 unlock._ssh_nets: [["10.8.0.0/16", "VPN"]]
 luks.uses_one_time_key: false

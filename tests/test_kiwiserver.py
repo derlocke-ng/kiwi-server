@@ -4324,7 +4324,8 @@ class TestModules(Base):
         self.assertIn("url='https://raw.githubusercontent.com/derlocke-ng/mullvad-socks5/list/mullvad-socks.hosts'", script)
         self.assertIn("short='mullvad.kiwi'", script)
         self.assertIn("dir='/home/user/docker/km-pihole/mullvad-socks'", script)
-        self.assertEqual(sorted(b.units), ["km-mullvad-socks.service", "km-mullvad-socks.timer", "km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service",
+        self.assertEqual(sorted(b.units), ["km-mullvad-socks-first.service", "km-mullvad-socks-first.timer", "km-mullvad-socks.service",
+                                           "km-mullvad-socks.timer", "km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service",
                                            "km-pihole-blocklist.timer", "kn-fail2ban-own.service", "kn-fail2ban-own.timer", "kn-sshd-log.service", "kn-wg-conntrack.service"])
         self.assertIn("ExecStart=/usr/bin/bash /home/user/docker/kiwi/mullvad-socks.sh", b.units["km-mullvad-socks.service"])
         self.assertIn("TimeoutStartSec=", b.units["km-mullvad-socks.service"])
@@ -4333,7 +4334,8 @@ class TestModules(Base):
         # the role script carries and enables them like any host unit
         full = rolesmod.render_script(host, role, VERSION, bundle=b)
         units = re.search(r"^KS_STACK_UNITS=\((.*)\)$", full, re.M).group(1).replace("'", "").split()
-        self.assertEqual(sorted(units), ["km-mullvad-socks.service", "km-mullvad-socks.timer", "km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service",
+        self.assertEqual(sorted(units), ["km-mullvad-socks-first.service", "km-mullvad-socks-first.timer", "km-mullvad-socks.service", "km-mullvad-socks.timer",
+                                         "km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service",
                                          "km-pihole-blocklist.timer", "kn-fail2ban-own.service", "kn-fail2ban-own.timer", "kn-sshd-log.service", "kn-wg-conntrack.service"])
         self.assertIn("'kiwi/mullvad-socks.sh:0755'", full)
 
@@ -11508,7 +11510,8 @@ class TestOutputInMemory(Base):
 
             def sync(self):
                 return False
-        with mock.patch.object(cli.store.Store, "for_fleet", classmethod(lambda cls, path: Open())):
+        # (no keep_open: its thread outlived this test and ended with "'Open' object has no attribute 'locks_at'")
+        with mock.patch.object(cli.store.Store, "for_fleet", classmethod(lambda cls, path: Open())), mock.patch.object(cli.store, "keep_open"):
             self.assertEqual(cli.out_dir_for(argparse.Namespace(output_dir=None), f), ram)
             self.assertEqual(cli.main(["render", f.path, "gate", "--no-backup"]), 0)
         self.assertTrue(os.path.isfile(os.path.join(ram, "gate", "gate.role.sh")))
@@ -26364,7 +26367,7 @@ class TestRotate(Base):
         h.role_settings_raw["vip"] = {"address": "192.168.10.1/24"}
         key = "192.168.10.1/vip/password"
         self.assertIn(key, self.rotate._kept_of(f, self.ms, [h]))
-        self.rotate.aside_of(f, self.ms, h)()
+        f.change_pins(lambda pins: self.rotate.aside(pins, self.rotate.aside_of(f, self.ms, h)))
         self.assertTrue(any(k.startswith("removed/") for k in f.pins()))
         self.assertFalse(any(k.endswith("/" + key) for k in f.pins()))
 

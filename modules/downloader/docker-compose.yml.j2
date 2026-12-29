@@ -58,6 +58,15 @@ services:
       - MYJDOWNLOADER_DEVICE_NAME={{ myjd_device_name or hostname }}
 {% endif %}
     restart: unless-stopped
+{% if (jd_extra_env.get('WEB_LISTENING_PORT') or 5800) | string | trim == '5800' %}
+    # its page takes connections (another port in jd_extra_env: the image's own init alone watches it)
+    healthcheck:
+      test: ["CMD-SHELL", "{{ 5800 | listening }}"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
+{% endif %}
     logging:
       driver: json-file
       options:

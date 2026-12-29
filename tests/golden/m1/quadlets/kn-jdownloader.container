@@ -19,6 +19,11 @@ Environment=WEB_AUTHENTICATION_USERNAME=user
 EnvironmentFile=/home/user/docker/kiwi/env/kn-jdownloader.env
 Volume=/home/user/docker/kn-jdownloader:/config:z
 Volume=/mnt/dl:/output:z
+HealthCmd="grep -qsE '^[[:space:]]*[0-9]+: [[:xdigit:]]+:16A8 [^ ]+ 0A ' /proc/net/tcp /proc/net/tcp6"
+HealthInterval=60s
+HealthTimeout=10s
+HealthStartPeriod=180s
+HealthRetries=3
 LogDriver=journald
 
 [Service]

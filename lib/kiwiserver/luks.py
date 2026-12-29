@@ -269,9 +269,14 @@ def uses_one_time_key(host):
 
 
 def _block(host):
-    """The settings with its LUKS password and `reencrypt`: its own system's, else debian's (the others have none)."""
+    """The settings with its `reencrypt`: its own system's, else debian's (the others have none)."""
     s = systems.get(host.target)
     return host.cfg.get(s.BLOCK if s.PASSPHRASE else "debian") or {}
+
+
+def _set_key(host):
+    """The LUKS password in its settings, "" on a system that takes none there: debian.passphrase, set for every machine, is Debian's."""
+    return str(_block(host).get("passphrase") or "") if systems.get(host.target).PASSPHRASE else ""
 
 
 def once_file(host):
@@ -305,8 +310,8 @@ def _forget_install_boot(host):
 def install_key(host):
     """The installer may still be on the shelf when the old disk next answers. Keep its password separately."""
     with _lock(host):
-        if systems.get(host.target).PASSWORD_ON_MEDIA and _block(host).get("passphrase"):
-            key = str(_block(host)["passphrase"])
+        if systems.get(host.target).PASSWORD_ON_MEDIA and _set_key(host):
+            key = _set_key(host)
             path = _path(host.fleet, host.name, "install")
             previous = _read(path)
             if previous != key:
@@ -338,7 +343,7 @@ def _one_time(host):
 
 def current_key(host):
     """Making install media says nothing about the disk that is in the machine."""
-    return _read(key_file(host)) or str(_block(host).get("passphrase") or "")
+    return _read(key_file(host)) or _set_key(host)
 
 
 def one_time_key(host):
@@ -600,7 +605,7 @@ def _swap(host, tgt, keep):
     if not once and not supplied:
         return then()
     # with a password in its settings nobody knows for sure which one its disk has: said, and the apply goes on
-    lenient = bool(supplied or _block(host).get("passphrase"))
+    lenient = bool(supplied or _set_key(host))
     next_path, key_path = _path(host.fleet, host.name, "install" if supplied else "next"), key_file(host)
     seen_path, mark = _path(host.fleet, host.name, "seen"), _mark(once)
     disks = None

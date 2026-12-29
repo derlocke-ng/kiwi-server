@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import test_push_keys  # noqa: E402
 import test_takeover  # noqa: E402
 from test_kiwiserver import StoreBase, WebBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import cli, config, control as controlmod, merge, store as storemod, util  # noqa: E402
+from kiwiserver import cli, config, control as controlmod, leaving, merge, store as storemod, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 # a command of kiwi-server's that adds a device, as `enroll` does: its config into the open store, and a mark that it ran
@@ -1029,6 +1029,53 @@ class Restarted(WebBase):
         self.assertIn("removed the device probe-eight", self.said())
         self.assertEqual(self.c._env().get("KIWI_PARENT_SAVES"), "1")       # (a job's command as well)
         self.assertNotIn("KIWI_PARENT_SAVES", os.environ)
+
+    MARK = ".again/desktop/office-pc"
+
+    def net(self):
+        return config.Fleet.load(self.c.fleet_path)
+
+    def taken_out(self):
+        """The page's command took a desktop out: what it did to the pins by then."""
+        path = os.path.realpath(self.c.fleet_path)
+        without = util.read_text(path)
+        util.write_text(path, without + "clients:\n  office-pc: {}\n", 0o600)
+        self.c._save()
+        with mock.patch.dict(os.environ, KIWI_PARENT_SAVES="1"):
+            leaving.take_out(self.net(), "desktop/office-pc", {"kept": {}}, without)
+        self.assertNotIn(self.MARK, self.net().pins())
+        self.assertTrue(leaving.waits(self.c.fleet_dir))
+
+    def test_a_removed_desktops_keys_go_once_the_page_saved_the_file(self):
+        """Backlog 722: the command saves the store, the page the fleet file after it. Cut off in between, the desktop was still in the
+        network and its keys were gone."""
+        self.restart()
+        self.taken_out()
+        # a failure there does not stop the save, and the loop tries again
+        with mock.patch.object(config.Fleet, "name_is_free", side_effect=OSError("full")):
+            self.c._save()
+        self.assertTrue(leaving.waits(self.c.fleet_dir))
+        self.c.save_again()
+        self.assertIn(self.MARK, self.net().pins())
+        self.assertFalse(leaving.waits(self.c.fleet_dir))
+        self.c.lock_store()                     # (on the disk, both)
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        self.assertIn(self.MARK, self.net().pins())
+        self.assertNotIn("clients", self.net().raw)
+
+    def test_the_power_goes_before_the_page_saved_the_file(self):
+        self.restart()
+        self.taken_out()
+        shutil.rmtree(self.c.store.runtime())       # (what was in memory)
+        for name in ("secrets", "fleet.yaml"):
+            os.remove(os.path.join(self.c.fleet_dir, name))
+        self.c = controlmod.Control(self.c.fleet_path, run_dir=os.path.join(self.tmp, "ram"), kiwi_cmd=self.c.kiwi)
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        with self.c.lock:                       # (whatever is changed next)
+            pass
+        self.assertIn("office-pc", self.net().raw["clients"])
+        self.assertNotIn(self.MARK, self.net().pins())
+        self.assertFalse(leaving.waits(self.c.fleet_dir))       # (the removal did not happen: Remove… again)
 
 
 class Command(StoreBase):

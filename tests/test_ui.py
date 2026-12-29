@@ -1,6 +1,7 @@
 """One definition of a place (lib/kiwiserver/ui.py), drawn by Kiwi Server and by the control page (uihtml.py): the
 places from the made-up network say what Kiwi Server says, every `do` has a way on each side or is the other side's,
 and the page draws them (KIWI_UI=shared) with the same groups, rows and buttons."""
+import ast
 import datetime
 import json
 import os
@@ -292,6 +293,17 @@ def add_places():
     yield ui.add_device_place("pc")
     for way in ("", "desktop", "managed", "vpn"):
         yield ui.add_device_place("pc" if way else "phone", way, made_up_choices(), "family", "", ui.addone.missing(way, []), alone=not way)
+
+
+def place_ways():
+    """Whether Kiwi Server's ui_action, and whether a route of the page, takes an address like "/hosts/quince?tab=log"."""
+    from test_app_changes import window_part
+    from kiwiserver import areas
+    act = window_part("ui_action", {"CLASSIC_UI": False, "areasmod": areas, "uimod": ui, "FLEET": ":fleet"})
+    with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
+        routes = [re.compile(re.sub(r"\{\w+\}", "[^/]+", r)) for r in re.findall(r'@app\.get\("([^"]*)"', fh.read())]
+    return (lambda do: callable(act(mock.Mock(ui_local=None, covered=None), re.sub(r"%s|\{host\}", "quince", do))),
+            lambda do: any(r.fullmatch(re.split("[?#]", do)[0]) for r in routes))
 
 
 def places():
@@ -1979,7 +1991,9 @@ class PlacesTest(unittest.TestCase):
     def test_every_do_has_a_way_on_each_side_or_is_the_others(self):
         """What a button, a row, a tile or a menu entry does is looked up by each side in its own table: a `do` neither
         knows would be a dead button. Kiwi Server's table is in gui/kiwi-server-gui (ui_action), the page's in web.py
-        (page_act); what only one side does is said here."""
+        (page_act); what only one side does is said here. One that starts with a slash is a place: the page's routes and
+        ui_action itself say whether it is there."""
+        there, on_page = place_ways()
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
             app = fh.read()
         whole_app = app
@@ -2000,7 +2014,12 @@ class PlacesTest(unittest.TestCase):
         for place, sides in places():
             for do in dos(dict(place, parts=[dict(p, rows=[r for r in p.get("rows") or [] if r.get("where") in (None,) + sides])
                                              for p in place["parts"] if p.get("where") in (None,) + sides])):
-                if do.startswith(("/", "https://")):
+                if do.startswith("https://"):
+                    continue
+                if do.startswith("/"):
+                    seen.add("/")
+                    self.assertTrue("app" not in sides or there(do), "Kiwi Server has no way for %r" % do)
+                    self.assertTrue("page" not in sides or on_page(do), "the page has no way for %r" % do)
                     continue
                 verb = do.split(":")[0]
                 seen.add(verb)
@@ -2010,6 +2029,24 @@ class PlacesTest(unittest.TestCase):
                     self.assertTrue(verb in ("run", "machine") or '"%s"' % verb in page,
                                     "the page has no way for %r" % do)
         self.assertGreater(len(seen), 10)
+        self.assertIn("/", seen)
+
+    def test_every_place_named_in_the_models_opens_in_kiwi_server(self):
+        """The made-up places do not hold every row: an address written in a model that Kiwi Server cannot open is a dead button
+        there (Rotate keys in an offboarding's By hand, Compliance's Secrets encrypted: backlog 721, 29 Dec 2026)."""
+        there, on_page = place_ways()
+        page_only = {"/hosts/%s/settings", "/hosts/%s/disks", "/hosts/%s/install-media", "/hosts/%s/card", "/hosts/%s/disks/use?disk=%s",
+                     "/hosts/%s/inspect?show=%s", "/desktops/%s/media",         # (Kiwi Server's own windows and submenus)
+                     "/devices/%s/group", "/accounts/new",                      # (device-group:, account-new there)
+                     "/recover", "/controllers/recovery", "/login/account?unlock=1&back=/controllers/accounts",      # (a login of the page)
+                     "/api/hosts/%s/rescue-password", "/api/hosts/%s/luks-password"}
+        found = set()
+        for name in ("ui", "offboard", "conformity", "facts"):
+            with open(os.path.join(ROOT, "lib", "kiwiserver", name + ".py")) as fh:
+                found |= {n.value for n in ast.walk(ast.parse(fh.read())) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                          and re.match("/[a-z]", n.value) and on_page(n.value)}
+        self.assertEqual({do for do in found if not there(do)}, page_only)
+        self.assertGreater(len(found), 60)
 
     def test_what_a_side_draws_by_hand_is_all_of_it(self):
         """A way for a `do` is no button for it: Kiwi Server knew ticked:update and drew a bar of its own without it

@@ -302,7 +302,7 @@ def pill(text, kind, tip=None):
 # ---------------------------------------------------------------------------
 # the warnings a machine may leave out (kiwi-server's facts.QUIETABLE, its setting `quiet`)
 QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
-             "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
+             "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link", "one-admin-device")
 
 
 def messages_file():
@@ -12213,6 +12213,24 @@ class Window(Adw.ApplicationWindow):
             return self.backups_parts_classic()
         return self.ui_long(self, uimod.backups(self.ui_net()), "/backups", lambda: self.area_columns["backups"].show(self.backups_parts()))
 
+    def back_up_to(self, name):
+        """Back up to… of a machine's ⋮: every machine it could back up to, with the search of the long lists."""
+        place, col = uimod.backup_to_place(self.ui_net(), name), Column()
+        dlg = Adw.Dialog(title="%s: %s" % (name, place["title"].lower()), content_width=560, content_height=640)
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(Adw.HeaderBar())
+
+        def go(rest):
+            dlg.close()
+            self.ui_action("backup-to:" + rest)()
+
+        def draw():
+            col.show(self.ui_long(col, place, "/backups/%s/to" % name, draw, local={"backup-to": go}))
+        draw()
+        dlg.set_child(tb)
+        dlg.present(self)
+        return dlg
+
     def backups_parts_classic(self):
         g = Adw.PreferencesGroup(title="Network backup",
                                  description="Its settings and its keys: what sets every machine up again.")
@@ -12799,10 +12817,14 @@ class Window(Adw.ApplicationWindow):
                 return lambda: self.area_do("compliance", lambda a: a.push_place(uimod.incident_place()))
             if do == "/settings#documents":
                 return lambda: self.open_settings("defaults", "base:Documents")
+            if bits[0] == "backups" and len(bits) == 3:         # (/backups/NAME/to)
+                return lambda: self.back_up_to(bits[1])
             if bits == ["status"] or bits[0] == "jobs" and len(bits) == 2:
                 return lambda: self.control_page(do)
             if bits == ["controllers", "accounts"]:     # (it asks for a login of one's own there)
                 return lambda: self.on_page(do)
+            if bits in (["controllers", "lost"], ["controllers", "move"]):      # (Rotate keys; Rekey to hybrid…)
+                return self.ui_action("lost" if bits[1] == "lost" else "rekey")
             if bits[0] == "machines" and len(bits) == 1:
                 def machines():
                     self.m_filter.set_text(urllib.parse.unquote_plus(q.get("q", "")))

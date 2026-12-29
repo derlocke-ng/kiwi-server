@@ -70,7 +70,7 @@ WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable"
          "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
 QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
-             "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
+             "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link", "one-admin-device")
 
 
 def word(state):
@@ -2559,25 +2559,40 @@ BACKUP_INFO = "Nightly, encrypted, one backup per app. Restore lists all that ar
 STORED_INFO = "A repository per machine, encrypted with its own key. Offsite copy: all of them once more at another place, encrypted again."
 
 
-def backup_places(net, name):
-    """Where else this machine could back up to: one entry per machine of the network that does not take its backups yet,
-    the backup servers first. Both sides are set by the one job (setup.back_up_to)."""
-    info = {h.get("name"): h for h in (net.get("info") or {}).get("hosts") or []}
-    has = (info.get(name) or {}).get("backs_up_to") or []
-    out = []
+def backup_targets(net, name):
+    """[(is it a backup server already?, machine)] this machine could back up to, and does not yet: the backup servers first."""
+    has = next((h.get("backs_up_to") for h in (net.get("info") or {}).get("hosts") or [] if h.get("name") == name), None) or []
     if not any(x["name"] == name and x["role"] == "node" for x in net["machines"]):
-        return []               # (a master's VPN state goes to the machines with the network backup)
-    for x in net["machines"]:
-        n = x["name"]
-        if n == name or n in has or x["standby_of"] or x["role"] != "node" or x["phase"] in machtable.FRESH + ("invalid",):
-            continue
-        is_one = "backup-server" in x["modules"]
-        out.append((not is_one, n, {
-            "label": "Back up to %s%s" % (n, " too" if has else ""),
-            "line": "It is a backup server already" if is_one else "It gets the app Backup server", "do": "backup-to:%s:%s" % (n, name),
-            "ask": ["Back up %s to %s?" % (name, n), "%s is backed up there every night from now on.%s Both are brought up to date now." % (
-                name, "" if is_one else " %s gets the app Backup server." % n), "Back up"]}))
-    return [e for _s, _n, e in sorted(out, key=lambda t: t[:2])][:4]        # (a short menu: the rest by its settings)
+        return [], has          # (a master's VPN state goes to the machines with the network backup)
+    return sorted((("backup-server" in x["modules"], x["name"]) for x in net["machines"]
+                   if x["name"] != name and x["name"] not in has and not x["standby_of"] and x["role"] == "node"
+                   and x["phase"] not in machtable.FRESH + ("invalid",)), key=lambda t: (not t[0], t[1])), has
+
+
+def backup_entry(name, to, is_one, has):
+    """Both sides are set by the one job (setup.back_up_to)."""
+    return {"label": "Back up to %s%s" % (to, " too" if has else ""),
+            "line": "It is a backup server already" if is_one else "It gets the app Backup server", "do": "backup-to:%s:%s" % (to, name),
+            "ask": ["Back up %s to %s?" % (name, to), "%s is backed up there every night from now on.%s Both are brought up to date now." % (
+                name, "" if is_one else " %s gets the app Backup server." % to), "Back up"]}
+
+
+def backup_places(net, name):
+    """Where else this machine could back up to, for its ⋮: one entry per machine; where a list has its search, the way to it."""
+    to, has = backup_targets(net, name)
+    if len(to) > 4:         # (a short menu)
+        return [button("Back up to…", "/backups/%s/to" % name)]
+    return [backup_entry(name, n, is_one, has) for is_one, n in to]
+
+
+def backup_to_place(net, name):
+    """Back up to…: each machine this one could back up to, with the search of the long lists."""
+    to, has = backup_targets(net, name)
+    entries = [(n, backup_entry(name, n, is_one, has)) for is_one, n in to]
+    rows = [row(n, e["line"], buttons=[button("Back up…", e["do"], "", e["ask"])]) for n, e in entries]
+    parts = [group("Machines", rows, info=BACKUP_INFO, key="to")] if rows else [
+        {"kind": "status", "icon": "drive-harddisk-symbolic", "title": "No other machine", "desc": "There is none it could back up to."}]
+    return {"key": "backup-to", "title": "Back up to", "sub": name, "back": {"to": "/backups", "label": "Backups"}, "parts": parts}
 
 
 def copies_to(b):
@@ -5513,6 +5528,10 @@ OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting
 OFFBOARD_NONE = "None is set as theirs: Controllers, Person…"
 OFFBOARD_LAST = "Network password is emergency only: no page login is left"
 LAST_ADMIN = "The last admin: only the network password logs in then"
+
+
+# (beside a new recovery key where admins have accounts. The days: Control.ADMIN_KEPT_HOURS)
+KEY_ALONE = "Only this key opens the closed secret store without an admin's device, or lets you in when Accounts has not answered for 7 days."
 
 
 def ways_in(admins, enrolled, own, tried, remove_admin="", remove_device="", remove_factor=""):

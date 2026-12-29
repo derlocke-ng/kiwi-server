@@ -1,39 +1,84 @@
+{% set strangers = pay_host in (public_names or []) or pay_host in ((module_config.get('reverse-proxy') or {}).get('onion') or {}) %}
 #!/bin/bash
 # Starts BTCPay Server and makes its first account, the admin's, with the password from the
 # settings. BTCPay lets the first account be made without a login,
 # and that account is the admin; left to the first visitor, a stranger at a hidden service
-# could take it. The password comes in KIWI_ADMIN_PASSWORD; BTCPay does not get it and
-# nothing here prints it.
+# could take it. With a public or a Tor address it answers at 127.0.0.1 only until there is an admin.
+# The password comes in KIWI_ADMIN_PASSWORD; BTCPay does not get it and nothing here prints it.
 email=$KIWI_ADMIN
 pw=$KIWI_ADMIN_PASSWORD
 unset KIWI_ADMIN_PASSWORD
+# In BTCPay's data folder, so in its backup too: there is an admin. Without it BTCPay is asked again.
+mark=/datadir/kiwi-admin
 say() { echo "kiwi: $*"; }
 
-admin() {
-    if [ -z "$pw" ]; then
-        say "no admin password in the settings: the first account made on the page becomes the admin"
-        return 0
-    fi
-    # The password arrives as a JSON string, including the quotes.
-    body=$(printf '{"email":%s,"password":%s,"isAdministrator":true}' {{ admin_address | tojson | shquote }} "$pw")
-    size=$(printf '%s' "$body" | wc -c)
+ask() { # METHOD PATH BODY [HEADER]: the status of BTCPay's answer, empty for none. With bash itself: the image has no curl
+    local status _http _rest
+    { exec 3<>/dev/tcp/127.0.0.1/49392; } 2>/dev/null || return 0
+    printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \
+        "$1" "$2" "${4:+$4$'\r\n'}" "$(printf '%s' "$3" | wc -c)" "$3" >&3
+    read -r -t 60 _http status _rest <&3
+    exec 3<&- 3>&-
+    echo "$status"
+}
+login() { # does the admin of the settings get in?
+    local plain=${pw:1:-1} one
+    # The JSON string as bash reads it: tojson writes no single quote, and an emoji in two halves. A \ of the password itself (\\) goes
+    # first: what follows it is no such half.
+    plain=${plain//'\\'/'\x5c'}
+    while [[ $plain =~ \\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2}) ]]; do
+        printf -v one '\\U%08x' $(( ((0x${BASH_REMATCH[1]} - 0xd800) << 10) + 0x${BASH_REMATCH[2]} - 0xdc00 + 0x10000 ))
+        plain=${plain/"${BASH_REMATCH[0]}"/"$one"}
+    done
+    LC_ALL=C.UTF-8 eval "plain=\$'$plain'"
+    [ "$(ask GET /api/v1/users/me '' "Authorization: Basic $(printf '%s:%s' "$email" "$plain" | base64 -w 0)")" = 200 ]
+}
+admin() { # 0: there is an admin. 1: there is none, and BTCPay does not take the one of the settings
+    # The password arrives as a JSON string, including the quotes. Without one it is a question only: BTCPay refuses "-" as
+    # too short (422) while it has no admin, and the request as such (401) once it has one.
+    local body status
+    body=$(printf '{"email":%s,"password":%s,"isAdministrator":true}' {{ admin_address | tojson | shquote }} "${pw:-\"-\"}")
     while :; do
-        # asked with bash itself: the image has no curl
-        if exec 3<>/dev/tcp/127.0.0.1/49392; then
-            printf 'POST /api/v1/users HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \
-                "$size" "$body" >&3
-            read -r _http status _rest <&3
-            exec 3<&- 3>&-
-            case $status in
-                201|200) say "made the admin $email"; return 0 ;;
-                401|403) return 0 ;;                   # there is an admin already
-                5*|"") ;;                              # still starting
-                *) say "could not make the admin $email (BTCPay said $status)"; return 0 ;;
-            esac
-        fi
+        status=$(ask POST /api/v1/users "$body")
+        case $status in
+            201|200)
+                say "made the admin $email"
+                if login; then : > "$mark"; else say "BTCPay did not let the new admin in with the password of the settings"; fi
+                return 0 ;;
+            401|403) : > "$mark"; return 0 ;;          # there is an admin already
+            5*|"") ;;                                  # still starting
+            *) [ -z "$pw" ] || say "could not make the admin $email (BTCPay said $status)"; return 1 ;;
+        esac
+        [ -z "${server:-}" ] || kill -0 "$server" 2>/dev/null || return 2
         # A first start can take longer than fifteen minutes. Keep asking until the server answers.
         sleep 5
     done
 }
-admin &
+{% if strangers %}
+stop() { # BTCPay is asked to end, and after half a minute it is ended: the page has to open
+    kill -TERM "$server" 2>/dev/null
+    for _ in {1..150}; do kill -0 "$server" 2>/dev/null || break; sleep 0.2; done
+    kill -KILL "$server" 2>/dev/null
+    wait "$server"
+}
+if [ ! -e "$mark" ]; then
+    say "strangers can reach this page, so it opens once there is an admin"
+    BTCPAY_BIND=127.0.0.1:49392 /app/docker-entrypoint.sh &
+    server=$!
+    trap 'stop; exit 0' TERM INT
+    admin; there=$?
+    stop
+    [ "$there" != 2 ] || exit 1
+    if [ "$there" = 1 ]; then
+        say "BTCPay has no admin and stays closed: strangers can reach its page, and the first account made there becomes the admin. Set btcpay.admin_password (6 characters or more), or take away the public name or the Tor address."
+        trap 'exit 0' TERM INT
+        sleep infinity &
+        wait
+    fi
+    trap - TERM INT
+    unset server
+fi
+{% endif %}
+if [ -n "$pw" ]; then admin &
+elif [ ! -e "$mark" ]; then say "no admin password in the settings: the first account made on the page becomes the admin"; fi
 exec /app/docker-entrypoint.sh

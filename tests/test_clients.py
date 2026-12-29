@@ -457,6 +457,13 @@ class TestClientProfileAndOrders(unittest.TestCase):
             r = subprocess.run(["sh", "-c", script.replace(clientagent.DIR + "/", self.t + "/agent/")],
                                env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]), capture_output=True, text=True, timeout=60)
             self.assertEqual((r.returncode, r.stdout.strip()), (0, answer), r.stderr)
+        os.remove(os.path.join(self.t, "agent/ca.pem"))         # (without a CA of its own only the address says whose it is)
+        for url, answer in ((ours, "leaves"), ("https://control.else", "other https://control.else")):
+            self.w("agent/conf", "URL=%s\nNAME=desk\n" % url)
+            there = clientagent.leave_there("desk", ours, cert("a")).replace(clientagent.SCRIPT_PATH, agent)
+            r = subprocess.run(["sh", "-c", there.replace(clientagent.DIR + "/", self.t + "/agent/")],
+                               env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]), capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, answer), r.stderr)
         os.chmod(agent, 0o644)
         r = subprocess.run(["sh", "-c", script.replace(clientagent.DIR + "/", self.t + "/agent/")], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.stdout.strip(), "old")
@@ -488,6 +495,7 @@ case $1 in status) [ ! -s silent ] || { [ "$(cat silent)" = after ] && [ -e sys/
                 ("false", "network", "true", "", True, "stays on, as it was set here"), ("false", "own", "true", "wg-own", True, "own connection wg-own"),
                 ("true", "full", "true", "wg-own", True, "own connection wg-own"),      # (it may have been on before the network came)
                 ("true", "full", "false", "", False, ""), ("True", "network", "True", "", False, off),
+                ("", None, "true", "", True, "it was turned on here"),                  # (the network's file lay there and was not in force)
                 # (no answer is none: it may be the person's own, that restarts)
                 ("false", "full", "true", "wg-own", True, no, "after"), ("false", "full", "true", "wg-own", True, no, "always")):
             with self.subTest(locked=locked, mode=mode, armed=armed, own=own):
@@ -499,7 +507,7 @@ case $1 in status) [ ! -s silent ] || { [ "$(cat silent)" = after ] && [ -e sys/
                 self.w("silent", "".join(silent))
                 self.w("armed", "armed = %s\n" % armed)
                 self.w("own", "vpn = %s\n" % own)
-                self.w("net", "network = home\nnetwork_mode = %s\nnetwork_default = full\nnetwork_locked = %s\n" % (mode, locked))
+                self.w("net", "network = home\nnetwork_mode = %s\nnetwork_default = full\nnetwork_locked = %s\n" % (mode, locked) if mode else "")
                 r = self.leaves()
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertFalse(os.path.exists(os.path.join(self.t, "sys/kiwi-killswitch/network.json")))

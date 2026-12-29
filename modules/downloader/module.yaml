@@ -4,7 +4,7 @@ module:
   name: downloader
   title: Downloads (Transmission, JDownloader)
   summary: "Torrents and downloads, through the VPN only"
-  version: 1.4.0
+  version: 1.4.1
   description: "Transmission and JDownloader inside the VPN client's network namespace — no tunnel, no traffic — with their admin pages behind the reverse proxy"
   category: storage
   node_types: [node]

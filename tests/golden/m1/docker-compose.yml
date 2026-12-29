@@ -112,6 +112,14 @@ services:
     cap_add:
     - NET_ADMIN
     restart: unless-stopped
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - grep -qsx dhcp-helper /proc/[0-9]*/comm
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     labels:
       kiwi.update.go-back: 'true'
     logging:
@@ -208,6 +216,14 @@ services:
     - WEB_AUTHENTICATION_USERNAME=user
     - WEB_AUTHENTICATION_PASSWORD=golden-transmission
     restart: unless-stopped
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - 'grep -qsE ''^[[:space:]]*[0-9]+: [[:xdigit:]]+:16A8 [^ ]+ 0A '' /proc/net/tcp /proc/net/tcp6'
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
     logging:
       driver: json-file
       options:

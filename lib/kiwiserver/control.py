@@ -37,7 +37,7 @@ import urllib.parse
 import yaml
 
 from . import targets as systems
-from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
+from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
 from . import shape as shapemod, updateskip
 from .util import KiwiError
 
@@ -1939,6 +1939,8 @@ class Control:
         if self.store is not None and self.store.swap_begun() and not self._finish_change():
             raise util.Unsaved("not-saved", self.NOT_SAVED % "a change of the keys still waits for the disk")
         if self.store is None or not self.store.is_open() or not self._pushed():
+            if leaving.waits(self.fleet_dir):       # (first, or what is added now under that name got the old keys)
+                self.save_fleet()
             return
         if self._waits():
             raise util.Unsaved("login-first", self._first(self.LOGIN_FIRST))
@@ -2029,8 +2031,9 @@ class Control:
             self.audit("control", "the changes that were not saved are saved now")
 
     def save_again(self):
-        """Each round of the loop, after a save that failed (a full disk): once more, when no job holds the network's data."""
-        if not self._unsaved or self.locked() or self._pushed() or not self.lock.acquire(blocking=False):
+        """Each round of the loop, after a save that failed (a full disk) or a removal that was cut off (leaving.py): once more, when no
+        job holds the network's data."""
+        if not (self._unsaved or leaving.waits(self.fleet_dir)) or self.locked() or self._pushed() or not self.lock.acquire(blocking=False):
             return
         try:
             with self._push_lock(0):        # (a push is under way: the next round)
@@ -2117,6 +2120,13 @@ class Control:
             self._saved[name] = hashlib.sha256(data).hexdigest()
             self._age[name] = hashlib.sha256(blob).hexdigest()      # (what was written, whatever lies there by now)
             self._note_files()
+        if leaving.waits(self.fleet_dir):       # (only now is a removed machine out of the file on the disk: what its name has goes)
+            try:
+                leaving.finish(self.fleet_path)
+            except util.LockBusy:
+                pass                            # (that removal is about to write the file)
+            except (KiwiError, OSError) as e:   # (tried again at the next save and each round of the loop: save_again)
+                util.warn("control: what a removed machine had by its name is still there: %s" % e)
 
     # ---- unlocking by itself: a ring on another machine ------------------------------
     # Opt-in (`unlock: { control: <ring> }` on the control node). After a login the key the
@@ -2371,7 +2381,7 @@ class Control:
             return True
         half, was = self._half, not self.locked()
         try:
-            mine = {n: util.read_bytes(self._fleet_file(n)) for n in self._saved} if was else {}
+            mine = {n: util.read_bytes(self._fleet_file(n)) for n in self._saved if os.path.isfile(self._fleet_file(n))} if was else {}
             if not self.store.finish_swap():
                 return not self.store.swap_begun()
         except (KiwiError, OSError) as e:
@@ -9691,6 +9701,21 @@ class Control:
         at = next((h.get("control_url") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("control_url")), "")
         return at + "/login/back" if at else ""
 
+    def lone_admin_device(self):
+        """{"KIWI_ADMIN_DEVICE": its name, "" where none is left}, for the look at this node's own machine, where admins have accounts,
+        one alone is an admin, and no second device opens the closed store; else {}. Said on the pages, muted as any warning."""
+        from . import may
+        with contextlib.suppress(KiwiError, OSError, ValueError):
+            whose = self._whose()
+            if self.locked() or self.network_mode() != "accounts" or whose is None:
+                return {}
+            barred, leaving = self.barred()
+            admins = {n for n, groups in self.role_groups().items() if may.role_of_groups(groups or []) == "admin"} - leaving
+            devices = set(self._open_devices(whose)) | (self.admin_here(whose) - barred)
+            if len(admins) == 1 and len(devices) < 2:
+                return {"KIWI_ADMIN_DEVICE": min(devices, default="")}
+        return {}
+
     def recovery_warnings(self, people):
         """What removing an admin or a controller leaves the other admins to recover with."""
         from . import adminlogin, config, fleetstate, recovery, ui
@@ -12252,7 +12277,8 @@ class Control:
         (.kiwi-state.json), which no job holds; then every Tang server hears it at once. The group as it is then."""
         import types
         from . import tangkeys, unlock
-        rows = {g["name"]: g for g in self.unlock_groups()}
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
         if self.charge.over is not None and self.charge.holds():        # (another one is the control node now: start() refuses so too)
             raise util.NamedError("not-in-charge", self.charge.holds())
         if self.restored() is not None:
@@ -12263,6 +12289,7 @@ class Control:
                 raise KiwiError("%s: no time is running" % group)
             self.audit(user, "unlock-group-stop", group=group)
         else:
+            rows = {g["name"]: g for g in self.unlock_groups()}         # (a Stop does not need them: a file that cannot be read never holds it back)
             if group not in rows:
                 raise KiwiError("There is no VPN group %s with a PC or laptop" % group)
             if not rows[group]["can"]:
@@ -12270,7 +12297,7 @@ class Control:
             entry = tangkeys.set_group_time(here, group, hours, self.person_of(user) or str(user).split(":")[-1], self.clock())
             self.audit(user, "unlock-group", group=group, hours=entry["hours"], until=entry["until"])
         self._settle_tang()
-        return next((g for g in self.unlock_groups() if g["name"] == group), {"name": group, "members": [], "until": None})
+        return next((g for g in self.unlock_groups_shown() if g["name"] == group), {"name": group, "members": [], "until": None})
 
     def _tang_peers(self):
         """{machine with Tang servers: [the other ones of its site, in its LAN]} (tangkeys.peers)."""
@@ -14510,7 +14537,7 @@ class Control:
                 p = subprocess.Popen(list(self.kiwi) + ["status", self.fleet_path, "--porcelain", "--stream",
                                                          "--reports", self.reports_dir] + asked,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
-                                     cwd=self.fleet_dir)
+                                     cwd=self.fleet_dir, env=dict(os.environ, **self.lone_admin_device()))
                 for line in p.stdout:
                     tail.append(line)
                     try:

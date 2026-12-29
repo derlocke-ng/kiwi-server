@@ -18,7 +18,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
-from . import bootopen, titles, util
+from . import bootopen, facts, titles, util
 
 # What a service is called and what it is for. The first part of its name (cloud for
 # cloud.papaya.home) belongs to the module that serves it, and the service is called by that
@@ -209,7 +209,7 @@ def update(state, machines, services, happened, now, after=600, acks=None, opene
                 urgent.add("machine:" + m["name"])
             continue
         for p in m.get("problems") or []:
-            if p.get("level") in ("warn", "bad"):
+            if p.get("level") in ("warn", "bad") and p.get("key") not in facts.UNTOLD:
                 # The reason can change while the disk still needs replacing. _key would also merge nvme0 and nvme1.
                 problem = "disk:" + p["disk"] if p.get("disk") else _key(p["text"])
                 seen["problem:%s:%s" % (m["name"], problem)] = (

@@ -67,6 +67,10 @@ without a person only gives a warning.
 
 The network password and logins made with it end. Controller roles apply. After a restart,
 an admin's own device or the recovery key opens the store unless it opens automatically.
+While only one device of the only admin is left, *Overview* shows *One admin device*: once that device is lost, only the
+recovery key opens the closed secret store. Add a second phone or computer, or mute the warning. The recovery key also
+lets you in when the Accounts app has not answered for 7 days.
+
 To go back, select **Admins log in with accounts → Use a password…** and enter a new
 network password twice.
 
@@ -103,7 +107,7 @@ rotated yet is listed in [The control node in detail](control-reference.md#rotat
 ```bash
 kiwi-server control invite ~/kiwi/fleet.yaml                     # a controller invite
 kiwi-server control join ~/kiwi/fleet.yaml <link>                # on the new computer
-kiwi-server control join ~/kiwi/fleet.yaml --login https://control.example   # the same, by logging in there
+kiwi-server control join ~/kiwi/fleet.yaml --login https://control.example   # the same, by logging in there; the recovery key can be typed as the yes
 kiwi-server control me ~/kiwi/fleet.yaml                         # whose this computer is, and its role
 kiwi-server control open-store ~/kiwi/fleet.yaml                 # open the control node's closed secret store
 kiwi-server control invites ~/kiwi/fleet.yaml                    # the invites that are still valid

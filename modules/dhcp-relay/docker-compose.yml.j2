@@ -16,6 +16,13 @@ services:
     cap_add:
       - NET_ADMIN
     restart: unless-stopped
+    # the relay runs{{ ', where the virtual IP is' if follow else '' }}
+    healthcheck:
+      test: ["CMD-SHELL", "{{ "! ip -4 -o addr show | grep -Fq ' " ~ (follow | string).split('/')[0] ~ "/' || " if follow is whole('[0-9.]+(/[0-9]+)?') else '' }}grep -qsx dhcp-helper /proc/[0-9]*/comm"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
     labels:
       kiwi.update.go-back: "true"

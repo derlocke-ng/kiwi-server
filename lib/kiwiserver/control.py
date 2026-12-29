@@ -610,6 +610,7 @@ class Control:
         self._boots_path = os.path.join(self.dir, "boots.json")
         self._boots, self._boot_seen = {}, {}    # machine -> its boot and when it last reported from it, even before this service started
         self._planned = {}                       # machine -> who planned a restart from that boot, and until when
+        self._boots_saved = 0                    # when boots.json was written last
         self._leash = set()                      # machines that said they restart because their Tang servers went away
         try:
             kept = json.loads(util.read_text(self._boots_path))
@@ -11855,7 +11856,9 @@ class Control:
             kept = {"control": os.environ.get("KIWI_CONTROL_HOST", ""), "boots": self._boots, "reported": self._boot_seen,
                     "planned": self._planned, "leash": sorted(self._leash)}
             self._put(self._boots_path, json.dumps(kept, sort_keys=True) + "\n")
+            self._boots_saved = self.clock()
         except OSError as e:
+            self._boots_saved = 0
             util.warn("control: could not save the last boots: %s" % e)
 
     TOGETHER = 900          # seconds between restarts that count as one outage (odd)
@@ -11876,10 +11879,12 @@ class Control:
                 if plan and plan.get("job") in self._ends_here:    # the update still runs
                     self._plan_restart(name, "control", job=plan["job"])
                     return before
-                if plan and (plan.get("why") in ("poweroff", "control") or now > plan["until"]):
+                over = plan and (plan.get("why") in ("poweroff", "control") or now > plan["until"])
+                if over:
                     del self._planned[name]
                     self._down.pop(name, None)
-                self._keep_boots()
+                if over or not 0 <= now - self._boots_saved < 600:     # (every machine reports every minute: not a write each time)
+                    self._keep_boots()
                 return before
             self._planned.pop(name, None)
             leash = name in self._leash

@@ -1137,20 +1137,23 @@ def join(fleet_dir, link, name, address=None, key_file=None):
 
 # ---- a phone or computer joins by logging in (docs/design/controllers.md, "Joining is logging in") ----
 JOIN_PAGE = re.compile(r"/join/([A-Za-z0-9_-]{32,128})")
+SESSION_TOKEN = re.compile(r"[A-Za-z0-9%:._~-]+(\|[A-Za-z0-9._-]*){7}")      # (Control._token; a controller's has no "|": Api.login refuses this one)
 JOIN_STATES = ("login", "yes", "closed", "refused", "over")
 
 
-def join_login(api, name, key=None, client="kiwi-server"):
+def join_login(api, name, key=None, client="kiwi-server", session=False):
     """Ask the control node to let this device in by its person's login. `api`: with the network's CA. `key`: the secret half of
     the key it asks with; without one a new key is made, of the store's kind. Returns {name (a taken one gets a number), id, page:
     the address its person logs in at, fingerprint, store, key}. Keep `key` only once join_state says "in", and `id` to this
-    device: it answers for this request alone. The same key's next request ends this one."""
+    device: it answers for this request alone. The same key's next request ends this one.
+    `session`: for a shared computer: its person logs in there and nothing joins, no controller and no key to the store. Its `key`
+    is for this one login (join_state), and never kept."""
     status, about = api.call("GET", "/api/ca")
     if status != 200 or not isinstance(about, dict) or not isinstance(about.get("store"), str) or not about["store"]:
         raise KiwiError("%s is not a control node, or has no CA to show yet" % api.u.netloc)
     key = key or storemod.keygen(bool(about.get("pq")))[0]
     public = storemod.public_of(key)
-    status, got = api.call("POST", "/api/join", {"name": name, "key": public, "client": client, "login": True})
+    status, got = api.call("POST", "/api/join", dict({"name": name, "key": public, "client": client, "login": True}, **({"session": True} if session else {})))
     got = got if isinstance(got, dict) else {}
     page = JOIN_PAGE.fullmatch(got["login"]) if isinstance(got.get("login"), str) else None
     if status != 200 or not page or not isinstance(got.get("name"), str) or not got["name"]:
@@ -1163,11 +1166,12 @@ def join_login(api, name, key=None, client="kiwi-server"):
             "fingerprint": got["fingerprint"], "store": about["store"], "key": key}
 
 
-def join_state(api, name, ident):
+def join_state(api, name, ident, key=None):
     """How the request stands, to ask every few seconds: {state, until, by, reason}. `state`: "in" (allowed: Api.login works
     now), "login" (nobody logged in yet), "yes" (waits for a yes from one of `by`: the person's own devices, "admin", "recovery"),
     "closed" (the secret store is closed), "refused" (`reason`: no-role, not-allowed or account-blocked, "" when it says none),
-    or "over" (too late, cancelled, or the control node started anew: ask again)."""
+    or "over" (too late, cancelled, or the control node started anew: ask again). `key`: of a request with `session`. Its "in" comes
+    once, with `token`: the person's login at the control page, for the cookie the page's own logins have."""
     for wait in (1, 2, 4, 0):
         status, got = api.call("POST", "/api/controller/hello", {"name": name, "join": ident})
         if status != 429 or not wait:
@@ -1176,7 +1180,7 @@ def join_state(api, name, ident):
     out = {"state": "", "until": 0, "by": [], "reason": ""}
     got = got if isinstance(got, dict) else {}
     if status == 200 and got.get("challenge"):
-        return dict(out, state="in")
+        return dict(out, state="in", **({"token": _session_token(api, key, got["challenge"])} if got.get("session") is True else {}))
     if status == 404:
         return dict(out, state="over")
     if status != 403:
@@ -1186,6 +1190,17 @@ def join_state(api, name, ident):
         return dict(out, state="refused" if got.get("error") == "refused" else "over")
     return dict(out, state=said["state"], until=said.get("until") or 0, by=[str(n) for n in said.get("by") or []],
                 reason=str(said.get("reason") or ""))
+
+
+def _session_token(api, key, blob):
+    """The page's login in the answer to a request with `session`. It goes into a Cookie header, so nothing else passes for one."""
+    try:
+        token = storemod._decrypt_blob(key, base64.b64decode(blob, validate=True)).decode("ascii") if key else ""
+    except (ValueError, TypeError, KiwiError):
+        token = ""
+    if not SESSION_TOKEN.fullmatch(token):
+        raise util.NamedError("control-node-odd", "%s did not answer like a control node. Nobody is logged in." % api.u.netloc)
+    return token
 
 
 def join_recovery(api, ident, recovery):

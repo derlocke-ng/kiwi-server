@@ -3572,7 +3572,7 @@ def make_app(control: Control):
 
     # These API changes take the page's login too. The others ask for their own token or proof.
     PAGE_WRITES = ("/api/controllers/accounts", "/api/controllers/waiting/{name}", "/api/controllers/joined/{name}", "/api/controllers/stopped/{person}",
-                   "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}", "/api/unlock/group")
+                   "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}", "/api/unlock/group", "/api/answer")
 
     @app.middleware("http")
     async def own_pages_only(request: Request, call_next):
@@ -8700,7 +8700,10 @@ def make_app(control: Control):
             body = None
         if not isinstance(body, dict):
             return JSONResponse({"error": "a JSON object: {host, what, target}"}, status_code=400)
-        need(request, maymod.order_needs(str(body.get("what") or "")) or "jobs")
+        word = maymod.order_needs(str(body.get("what") or "")) or "jobs"
+        need(request, word)
+        if word in maymod.FROZEN and control.cred_reset().waits():
+            raise Frozen()
         try:
             o = await run_in_threadpool(control.order, str(body.get("host") or ""), str(body.get("what") or ""), str(body.get("target") or ""), user=who)
         except KiwiError as e:

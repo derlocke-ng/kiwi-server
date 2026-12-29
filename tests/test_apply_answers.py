@@ -127,10 +127,11 @@ class TestTheSentences(unittest.TestCase):
         begin = ":: kiwi-stack 0.12.0 — stack immich on quince from /x (debian)\n"
         one, other = (bash(STUBS + "app=%s\n" % app + statement(BACKUP)) for app in ("immich", "docs"))
         with tempfile.TemporaryDirectory() as tmp:
-            def says(log, kept):
+            def says(log, kept, later=0):
                 for name, text in (("log", log), ("asks", kept), ("failed", "a b 1 x\n")):
                     with open(os.path.join(tmp, name), "w") as f:
                         f.write(text)
+                os.utime(tmp + "/log", (time.time() + later,) * 2)
                 got = applyask.raw_read(subprocess.run(["sh", "-c", applyask.SAYS + "apply_asks"], check=True, capture_output=True, env=dict(
                     os.environ, KIWI_ENGINE_DIR=tmp, KIWI_ROLE_LOG=tmp + "/log", KIWI_BACKUP_WAITS="/none")).stdout)
                 return got and (got["by"], got["backup"][0]["app"])
@@ -139,6 +140,11 @@ class TestTheSentences(unittest.TestCase):
             self.assertEqual(says(begin + one + begin + other, one), ("", "docs"))                          # an apply over SSH since
             self.assertEqual(says(begin + other, ""), ("", "docs"))
             self.assertIsNone(says(begin + ":: stack applied\n", ""))
+            # the first pieces of a machine, with an answer: that line is in the agent's own log only
+            self.assertEqual(says(begin + one, applyask.MARK + "data-from:paste:docker\n" + one), ("agent", "immich"))
+            # an apply over SSH since then: gone through, or stopped with the same question
+            self.assertIsNone(says(begin + one + begin + ":: stack applied\n", one, later=60))
+            self.assertEqual(says(begin + one + begin + one, one, later=60), ("", "immich"))
 
 
 class TestAnAnswer(unittest.TestCase):
@@ -456,6 +462,9 @@ class TestTheCommand(tk.Base):
         self.assertNotRegex(err, "--without-backup|KIWI_")
         (rc, _out, err), _sent = self.apply(f.path, "sh3", rc=1)
         self.assertIn("exited with 1", err)                         # (it asked nothing)
+        (rc, _out, err), _sent = self.apply(f.path, "sh3", rc=1, says=b"backup_waits=vault 2026-12-29T10:00:00Z no server answers\n")
+        self.assertIn("exited with 1", err)                         # (an app waits, and that is not why it failed)
+        self.assertIn("vault stays on the version it runs", err)
         (rc, _out, err), _sent = self.apply(f.path, "sh3", rc=cli.NOT_UP, says=b"backup_waits=vault 2026-12-29T10:00:00Z no server answers\n")
         self.assertEqual(rc, 0, err)
         self.assertIn("vault stays on the version it runs", err)
@@ -528,6 +537,28 @@ class TestThePage(tk.WebBase):
             code, page = self.ask("/hosts/%s/data" % name)
             self.assertIn('name="answer" value="data-from:paste:docker"', page)
 
+    def test_what_it_asks_is_in_its_last_report(self):
+        name = sorted(self.f.hosts)[0]
+        path = os.path.join(self.c.reports_dir, name + ".txt")
+        os.makedirs(self.c.reports_dir, exist_ok=True)
+        looked = {"hosts": [{"host": name, "facts": {"asks": ASKS}}]}
+        waits = "backup_waits=docs 2026-12-29T10:00:00Z no server answers\n"
+        with mock.patch.object(self.c, "status", lambda *a, **k: looked):
+            self.assertEqual(self.c.asked_by(name), ASKS)                       # no report at all: the last look
+            for report, want in (("kiwi-engine agent 12\n", "immich"), (waits + "kiwi-engine agent 13\n", "docs"), ("kiwi-engine agent 13\n", None)):
+                util.write_text(path, report)
+                got = self.c.asked_by(name)
+                self.assertEqual(got and got["backup"][0]["app"], want, report)
+
+    def test_another_page_of_the_browser_cannot_answer(self):
+        self.ask("/login", {"password": self.PW})
+        req = urllib.request.Request(self.url + "/api/answer", data=b"{}", headers={
+            "Content-Type": "application/json", "Origin": "null", "Cookie": self.cookie})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        with e.exception:
+            self.assertEqual((e.exception.code, json.loads(e.exception.read())["error"]), (403, "from this page only"))
+
     def test_the_failed_jobs_page_has_the_answers(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         name = sorted(self.f.hosts)[0]
@@ -542,9 +573,10 @@ class TestThePage(tk.WebBase):
     def test_the_order_is_signed_with_the_answer_in_it(self):
         self.ask("/login", {"password": self.PW})
         name = sorted(self.c._agent_keys())[0]
-        with mock.patch.object(self.c, "fleet_info", lambda *a, **k: {"hosts": [{"name": name, "modules": ["immich"]}]}):
+        with mock.patch.object(self.c, "fleet_info", lambda *a, **k: {"hosts": [{"name": name, "modules": ["immich", "paste", "docs"]}]}), \
+                mock.patch.object(self.c, "asked_by", lambda host: ASKS):
             o = self.c.order(name, "answer", "without-backup:immich", user="plum")
-            for bad in ("without-backup:vault", "without-backup:immich;id", "", "-"):
+            for bad in ("without-backup:vault", "without-backup:docs", "without-backup:immich;id", "", "-"):
                 with self.assertRaises(KiwiError, msg=bad):
                     self.c.order(name, "answer", bad)
         self.assertEqual((o["what"], o["target"]), ("answer", "without-backup:immich"))

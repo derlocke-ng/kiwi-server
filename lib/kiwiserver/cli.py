@@ -6863,12 +6863,13 @@ def refuse_older_copy(fleet, h, tgt):
 
 
 def asked_there(h, tgt):
-    """What the apply that just ended on the machine asks, in sentences that say how to answer (applyask.py); [] for nothing."""
+    """What the apply that just ended on the machine asks, in sentences that say how to answer (applyask.py), and whether that ended
+    it; an app can also just wait for its backup. ([], False) for nothing."""
     try:
         asks = applyask.raw_read(remote.run(tgt, applyask.SAYS + "apply_asks"))
     except KiwiError:
-        return []
-    return applyask.sentences(asks, h.name, util.from_an_app()) if asks else []
+        return [], False
+    return (applyask.sentences(asks, h.name, util.from_an_app()), bool(asks["data"] or any(b["stops"] for b in asks["backup"]))) if asks else ([], False)
 
 
 def cmd_apply(args):
@@ -7260,15 +7261,17 @@ def cmd_apply(args):
                 missing = jobsummary.image_waits(lines[-1] if lines else "", 95)
                 why = missing[0] if len(missing) == 1 else "Some container images still wait" if missing else "Some apps still wait"
                 util.say("%s: applied. %s. The machine tries again." % (h.name, why))
-                for said in asked_there(h, tgt):
+                for said in asked_there(h, tgt)[0]:
                     util.warn("%s: %s" % (h.name, said))
                 if len(missing) > 1:
                     for what in jobsummary.image_waits(lines[-1]):
                         util.say("%s: image waits: %s" % (h.name, what))
             elif rc != 0:
-                asked = asked_there(h, tgt)
-                if asked:
+                asked, ended = asked_there(h, tgt)
+                if ended:
                     raise KiwiError("; ".join(asked))
+                for said in asked:              # (an app waits, and the apply failed for another reason)
+                    util.warn("%s: %s" % (h.name, said))
                 raise KiwiError("the role script exited with %d — %s"
                                 % (rc, util.do("kiwi-role's log on its page says why", "journalctl -u kiwi-role on the machine")))
             image_rc = 0

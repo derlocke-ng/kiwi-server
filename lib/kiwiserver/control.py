@@ -13445,6 +13445,8 @@ class Control:
             target = applyask.spec(self._answers_of([host], target))
             if not target:
                 raise KiwiError("which answer? without-backup:APP, data-from:APP:docker or data-from:APP:podman")
+            if not applyask.fits(self.asked_by(host), applyask.parse(target)):
+                raise KiwiError("%s does not ask this any more." % host)
         elif target != "-" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$", target):
             raise KiwiError("which container? (one of the machine's, like kn-vault)")
         if not client and what in ("start", "restart"):         # (as `kiwi-server service` refuses it)
@@ -13476,11 +13478,14 @@ class Control:
         return given
 
     def asked_by(self, host):
-        """What the last apply of a machine asked (applyask.read), as its last report or the last look says it; None for nothing."""
-        try:
-            asks = applyask.raw_read(util.read_text(os.path.join(self.reports_dir, host + ".txt")))
-        except (OSError, ValueError):
-            asks = None
+        """What the last apply of a machine asked (applyask.read), as its last report says it; None for nothing. The last look counts
+        where no agent reports, or one from before 13, which does not say it: an apply that stopped did not bring the new one."""
+        asks = None
+        with contextlib.suppress(OSError, ValueError):
+            text = util.read_text(os.path.join(self.reports_dir, host + ".txt"))
+            asks = applyask.raw_read(text)
+            if any(int(n) >= 13 for n in re.findall(r"^kiwi-engine agent (\d{1,4})$", text, re.M)):
+                return asks
         row = next((h for h in (self.status() or {}).get("hosts") or [] if h.get("host") == host), None) or {}
         return asks or (row.get("facts") or {}).get("asks")
 

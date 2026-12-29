@@ -542,6 +542,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
                 elif [ -x "$stack" ]; then
                     KS_HOLD_RESTARTS=$hold apply_pieces "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                 fi
+                [ ! -f "$eng/asks" ] || touch "$eng/asks"       # (no older than the log the way back wrote: applyask.SAYS)
             fi
             rm -rf "$new.new"
         fi

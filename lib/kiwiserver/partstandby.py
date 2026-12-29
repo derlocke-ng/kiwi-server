@@ -1207,7 +1207,7 @@ def folders(bundle, part):
         m = re.search(r'^%s\[%s\]="([^"]*)"$' % (name, re.escape(part)), text, re.M)
         return m.group(1).split() if m else None
     frozen, bulk = value("FROZEN"), value("BULK")
-    if frozen is None and bulk is None:
+    if frozen is None and bulk is None or value("ASIDE"):       # (ASIDE: only what it exports is backed up, no folder of its own)
         return None
     out = {"frozen": [], "bulk": [], "volumes": [], "frozen_volumes": [], "bulk_volumes": [], "containers": value("FREEZE") or []}
     for kind, mounts in (("frozen", frozen or []), ("bulk", bulk or [])):

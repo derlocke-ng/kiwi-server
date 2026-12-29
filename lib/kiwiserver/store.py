@@ -2340,7 +2340,10 @@ def autolock():
         data = json.loads(util.read_text(_autolock_file()))
     except (OSError, ValueError):
         data = {}
-    return dict(AUTOLOCK_DEFAULT, **{k: v for k, v in (data if isinstance(data, dict) else {}).items() if k in AUTOLOCK_DEFAULT})
+    now = dict(AUTOLOCK_DEFAULT, **{k: v for k, v in (data if isinstance(data, dict) else {}).items() if k in AUTOLOCK_DEFAULT})
+    if not re.fullmatch(r"\d+[smhd]?", str(now["idle"])):       # (a file somebody edited: never "stays open")
+        now["idle"] = AUTOLOCK_DEFAULT["idle"]
+    return now
 
 
 def set_autolock(**changes):
@@ -2370,14 +2373,15 @@ def keep_open(store, fleet_path, every=100):
     """While this process runs, the idle timer starts anew every few minutes: a command that
     runs longer than the idle time (an apply pulling a big image) is not left without its
     secrets halfway. Once per process; the thread ends with it. `every`: well below the shortest idle time offered,
-    5 minutes; a shorter one of a person's own: three times within it."""
+    5 minutes; a shorter one of a person's own: three times within it. Where it would close sooner, before that."""
     if _KEEPER:
         return
     import threading
 
     def loop():
         while True:
-            time.sleep(min(every, max(1, (_seconds(str(autolock()["idle"])) or 3 * every) / 3)))
+            left = (store.locks_at() or time.time() + 2 * every) - time.time()
+            time.sleep(max(0.2, min(every, (_seconds(str(autolock()["idle"])) or 3 * every) / 3, left / 2)))
             touch(store, fleet_path)
     th = threading.Thread(target=loop, name="kiwi-store-keep-open", daemon=True)
     _KEEPER.append(th)

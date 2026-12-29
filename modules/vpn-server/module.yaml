@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.19.0
+  version: 1.19.1
   description: "WireGuard connects devices, desktops and nodes to the network."
   category: core
   node_types: [master]
@@ -213,7 +213,7 @@ settings:
   - key: federation
     type: object
     label: Linked networks
-    help: "Other networks this one is linked to, from federation.yaml next to the fleet file (kiwi-server federate): per linked network endpoint, public_key, mesh, domain, dns, and what it may reach here (share: nodes, node:port or service.node; from: its groups' subnets or addresses, empty: its whole VPN; as: the VPN address here its connections come from; exit: true makes that linked network this network's exit to the Internet, over the link, and a list of groups (exit: [family, phones]) makes it the exit of those groups only, the others leaving by this master's own exit; internet: true lets that linked network use this master as its exit). In share a page, IPv4 address or range opens TCP port 443 only. Give a port to open just that port, as in cloud.papaya:8443 or 10.8.0.0/24:22."
+    help: "Other networks this one is linked to, from federation.yaml next to the fleet file (kiwi-server federate): per linked network endpoint, public_key, mesh, domain, dns, and what it may reach here (share: nodes, node:port or service.node; from: its groups' subnets or addresses, empty: its whole VPN; as: the VPN address here its connections come from; exit: true makes that linked network this network's exit to the Internet, over the link, and a list of groups (exit: [family, phones]) makes it the exit of those groups only, the others leaving by this master's own exit; internet: true lets that linked network use this master as its exit). In share a page or an IPv4 address opens TCP port 443 only. Give a port to open just that port, as in cloud.papaya:8443."
     default: {}
   - key: federation_port
     type: int

@@ -147,7 +147,7 @@ if [[ ${1:-} == address ]]; then
         exit 1
     fi
     ip=${want%%/*}
-    mine() { ip -o -4 addr show dev "$ifc" | grep -q " $ip/"; }
+    mine() { ip -o -4 addr show dev "$ifc" | grep " $ip/" >/dev/null; }
     if ! mine && ping -c 1 -W 1 "$ip" >/dev/null 2>&1; then
         echo "kiwi-stack: $ip is in use by another device: nothing changed" >&2
         exit 4
@@ -180,7 +180,7 @@ if [[ ${1:-} == address ]]; then
     for _ in $(seq 1 20); do
         if mine; then
             ping -c 1 -W 1 "$gw" >/dev/null 2>&1 || true
-            if ip neigh show "$gw" dev "$ifc" 2>/dev/null | grep -q lladdr; then
+            if ip neigh show "$gw" dev "$ifc" 2>/dev/null | grep lladdr >/dev/null; then
                 echo "kiwi-stack: $ifc has $want now"
                 exit 0
             fi

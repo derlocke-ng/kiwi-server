@@ -1490,9 +1490,10 @@ def load(args, need_roles=True):
     if st.exists() and st.is_open():
         if not getattr(args, "porcelain", False):
             store.touch(st, args.fleet)     # in use: it locks itself the idle time from now (the app's looks do not count)
-        # and stays open while this command runs (a long pull outlives the idle time). The app's too: a look of it is over
-        # long before the first time this counts, and what takes minutes is work
-        store.keep_open(st, args.fleet)
+        # and stays open while this command runs (a long pull outlives the idle time). The app's too, but for the status it
+        # asks for by itself all the time: a machine that does not answer would keep the store open for good
+        if not getattr(args, "porcelain", False) or args.cmd != "status":
+            store.keep_open(st, args.fleet)
     roles = rolesmod.discover() if need_roles else None
     ms = modset(fleet) if need_roles else None
     if ms is not None:
@@ -11386,7 +11387,8 @@ def cmd_rotate(args):
             luks.refuse_same(hosts[0], typed)
             if not luks.current_key(hosts[0]) or luks.unasked(hosts[0]):
                 spread(args.fleet)
-                util.say("%s: its first apply gives its disk %s" % (hosts[0].name, "this LUKS password" if luks.chosen(hosts[0]) else "a generated LUKS password"))
+                util.say("%s: its first apply gives its disk %s" % (hosts[0].name, "this LUKS password" if luks.chosen(hosts[0])
+                                                                        else "armbian.passphrase" if luks.unasked(hosts[0]) else "a generated LUKS password"))
                 return
         if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts] + names, ""):
             return
@@ -13592,8 +13594,9 @@ def _switch(args, held):
                 if w[:4] == ["kiwi-record", "taken", part, src.hostname] and not again and w[5:] != [(state.get(partstandby.LEFT) or {}).get(dst_name)]:
                     going = {"gone": True, "at": int(w[4]), "learned": True}
     if listed:                                          # the rest is applies
+        kept = getattr(ms.modules.get(part), "backup", None) or {}
         p = {"part": part, "from": src_name, "to": dst_name, "name": namesmod.name_of(fleet, dst, part, ms, namesmod.plan(fleet, ms)) or "",
-             "carry": bool(getattr(ms.modules.get(part), "backup", None)), "pins": [], "kept": [], "stops": [], "notes": [], "data": None}
+             "carry": bool(kept) and not kept.get("aside"), "pins": [], "kept": [], "stops": [], "notes": [], "data": None}
     else:
         p = partmove.plan(fleet, roles, ms, part, src_name, dst_name, applied=state.get("applied") or {},
                           render=lambda f, h: Renderer(f, roles, out_dir, None, ms).script(h), standby=True)

@@ -478,7 +478,7 @@ N
         [ -n "$ip" ] || return 1
         ip=${ip#\[}; ip=${ip%\]}           # ([2001:db8::1]: /dev/tcp takes the address without its brackets)
         # shellcheck disable=SC2016
-        timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -c 4 <&3' _ "$ip" "$2" 2>/dev/null | grep -q '^SSH-'
+        timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -c 4 <&3' _ "$ip" "$2" 2>/dev/null | grep '^SSH-' >/dev/null
     }
     move_to() {     # INDEX in ENDS
         local to
@@ -724,7 +724,7 @@ N
         [ -n "$DIRECT" ] && [ -n "$own" ] && command -v nft >/dev/null 2>&1 || return 1
         # (on a gateway node: what a PC at home sends goes on, and what a node that takes it from this one answers)
         local but=(); [ -z "$CARRIES" ] || but=(ip saddr != @pcs ip saddr . ip daddr != @back)
-        nft list chain inet kiwi_mesh in 2>/dev/null | grep -qF "iifname \"$SITE\" ip daddr != $own ${but[*]:+${but[*]} }drop" && return 0
+        nft list chain inet kiwi_mesh in 2>/dev/null | grep -F "iifname \"$SITE\" ip daddr != $own ${but[*]:+${but[*]} }drop" >/dev/null && return 0
         if [ -n "$CARRIES" ]; then
             { nft add set inet kiwi_mesh pcs '{ type ipv4_addr; }' && nft add set inet kiwi_mesh back '{ type ipv4_addr . ipv4_addr; }'; } 2>/dev/null || return 1
         fi

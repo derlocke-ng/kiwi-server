@@ -4,7 +4,7 @@ module:
   name: dns
   title: DNS server (Pi-hole)
   summary: "DNS server that blocks ads and trackers"
-  version: 1.6.1
+  version: 1.7.0
   description: "Pi-hole v6 — the DNS server for the VPN or the LAN, which blocks ads, forwarding to the VPN client's DNS-over-TLS; serves the network's own names and, optionally, the Mullvad SOCKS5 proxies'"
   category: core
 
@@ -103,6 +103,14 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-pihole/mullvad-socks", type: dir, required: true, when: mullvad_socks }
     - { host: "${DOCKERDIR}/{{ container_prefix }}-pihole/moving", type: dir, required: true, when: moving }
     - { host: "${DOCKERDIR}/{{ container_prefix }}-pihole/names", type: dir, required: true }
+
+# What a person typed into Pi-hole itself (allow, deny, clients, blocklists, local names, settings), as it exports it. No folder of
+# it: its query log and its table of devices are in no backup. aside: its DNS never stops for a backup or a restore, and a machine
+# that keeps nothing else needs no backup for it
+backup:
+  aside: true
+  before: ["dump_pihole {{ container_prefix }}-pihole"]
+  after_restore: ["pihole_import {{ container_prefix }}-pihole"]
 
 host_integration:
   # Fedora CoreOS / uCore run systemd-resolved's stub on 127.0.0.53:53

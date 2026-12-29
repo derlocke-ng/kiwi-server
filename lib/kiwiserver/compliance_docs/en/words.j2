@@ -103,7 +103,7 @@
 {%- endmacro %}
 
 {% macro kept(k, v) -%}
-{% if k == "history_days" %}Messages: {{ v }} days on the server{% elif k == "file_days" %}Files sent: {{ v }} days{{ " (0: until the account goes)" if v == 0 }}{% elif k == "paste_expire" %}Each paste as its writer chooses; the page suggests {{ v }}{% elif k == "keep_days" %}{{ "Events: no limit set" if not v else "Events dated more than " ~ v ~ " days back are refused" }}{% elif k == "nextcloud" %}The activity list: {{ days(v.activity, "check in Nextcloud") }}. File versions: {{ days(v.versions, "check in Nextcloud") }}. Trash: {{ days(v.trash, "check in Nextcloud") }}. Files: {{ OPEN }}{% elif k == "pihole_days" %}Name lookups with the device's address: {{ days(v, OPEN) }}{% elif k == "audit" %}The audit log: {{ days(v, "until someone deletes it") }}{% endif %}
+{% if k == "history_days" %}Messages: {{ v ~ " days on the server" if v else "on the server until the account or the room goes" }}{% elif k == "file_days" %}Files sent: {{ v }} days{{ " (0: until the account goes)" if v == 0 }}{% elif k == "paste_expire" %}Each paste as its writer chooses; the page suggests {{ v }}{% elif k == "keep_days" %}{{ "Events: no limit set" if not v else "Events dated more than " ~ v ~ " days back are refused" }}{% elif k == "nextcloud" %}The activity list: {{ days(v.activity, "check in Nextcloud") }}. File versions: {{ days(v.versions, "check in Nextcloud") }}. Trash: {{ days(v.trash, "check in Nextcloud") }}. Files: {{ OPEN }}{% elif k == "pihole_days" %}Name lookups with the device's address: {{ days(v, OPEN) }}{% elif k == "audit" %}The audit log: {{ days(v, "until someone deletes it") }}{% endif %}
 {%- endmacro %}
 
 {% macro processor(p) -%}

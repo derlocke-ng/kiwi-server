@@ -31,7 +31,7 @@ done
 # never beside the start script: both would write config.php (the unit runs this again)
 [[ -n $up ]] || { echo "kiwi: Nextcloud is not up: its sign-in with the accounts is set later" >&2; exit 1; }
 
-occ app:list --output=json 2>/dev/null | grep -q '"user_oidc"' || occ app:install user_oidc >/dev/null
+occ app:list --output=json 2>/dev/null | grep '"user_oidc"' >/dev/null || occ app:install user_oidc >/dev/null
 occ app:enable user_oidc >/dev/null
 # the admin and people made in Nextcloud itself still sign in with their own passwords
 occ config:app:set --value=1 user_oidc allow_multiple_user_backends >/dev/null

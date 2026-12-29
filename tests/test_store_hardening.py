@@ -654,6 +654,25 @@ class TestKeysAndSnapshots(unittest.TestCase):
                     store.touch(st, "fleet.yaml")
                 self.assertEqual(timer.called, not stays, said)
 
+    def test_a_command_that_starts_shortly_before_the_store_closes_keeps_it_open(self):
+        for left, most in ((20, 10), (250, 100), (None, 100)):
+            slept, st = [], mock.Mock(locks_at=lambda: left and time.time() + left)
+
+            def sleep(s):
+                slept.append(s)
+                raise SystemExit            # (ends the thread)
+            with mock.patch.object(store, "_KEEPER", []) as keeper, mock.patch.object(store, "autolock", lambda: {"idle": "5m"}), \
+                    mock.patch.object(time, "sleep", sleep):
+                store.keep_open(st, "fleet.yaml")
+                keeper[0].join(5)
+            self.assertTrue(slept and most - 1 < slept[0] <= most, (left, slept))
+
+    def test_an_edited_idle_time_that_is_none_is_the_default(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(store, "_autolock_file", lambda: os.path.join(d, "a.json")):
+            for idle in ("", "soon", None, "5 m"):
+                write(os.path.join(d, "a.json"), json.dumps({"idle": idle}))
+                self.assertEqual(store.autolock()["idle"], "5m")
+
     def test_keep_open_starts_only_one_timer_thread(self):
         with mock.patch.object(store, "_KEEPER", []), mock.patch.object(threading, "Thread") as thread:
             store.keep_open(None, "fleet.yaml")

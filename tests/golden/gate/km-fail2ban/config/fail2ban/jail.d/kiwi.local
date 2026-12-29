@@ -8,7 +8,7 @@ bantime.maxtime = 1w
 findtime = 10m
 maxretry = 5
 banaction = iptables-multiport
-# never: this machine, the mesh, the docker network, and what the fleet names
+# never: this machine, the mesh (with a second master its range for phones too), the docker network, and what the fleet names
 ignoreip = 127.0.0.1/8 ::1 10.8.0.0/16 172.64.0.0/24 
 
 [sshd]

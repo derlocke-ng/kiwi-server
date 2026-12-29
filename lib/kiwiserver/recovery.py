@@ -106,9 +106,10 @@ REMADE = ("tor",)       # modules whose saved state is made anew without loss (t
 def keeps_data(mod):
     """Does this module keep something worth a backup? Its `backup:` block names paths or
     volumes. Not one whose snapshots are not brought back (vpn-server: the fleet keeps that),
-    nor a path a template gives only with some settings (reverse-proxy's certificates)."""
+    nor a path a template gives only with some settings (reverse-proxy's certificates), nor one with
+    `aside: true` (dns: what was typed into Pi-hole goes along where there is a backup; no machine needs one for it)."""
     b = getattr(mod, "backup", None) or {}
-    if not b or b.get("no_restore") or getattr(mod, "name", "") in REMADE:
+    if not b or b.get("no_restore") or b.get("aside") or getattr(mod, "name", "") in REMADE:
         return False
     frozen = b.get("frozen") or {}
     items = [x for key in ("paths", "volumes") for x in list(b.get(key) or []) + list(frozen.get(key) or [])]

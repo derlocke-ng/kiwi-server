@@ -357,6 +357,14 @@ class LastAdminTest(ScimBase):
         self.assertEqual((got[0], self.acc.groups["admins"]), (200, {"carla"}))
         self.assertEqual([c[2] for c in self.acc.calls], ["add", "remove"])
 
+    def test_the_last_admin_goes_only_when_the_new_one_is_really_in(self):
+        self.acc.people["carla"] = {"name": ["carla"], "displayname": ["Carla"], "mail": ["carla" + DOMAIN]}
+        run = self.api.run
+        self.api.run = lambda *argv: {} if argv[2:3] == ("add",) or "add" in argv else run(*argv)      # (says nothing, did nothing)
+        got = self.ask("PUT", "Groups/admins", {"schemas": [scim.GROUP], "displayName": "admins", "members": [{"value": "carla"}]})
+        self.assertScimError(got, 400, "mutability", "anna is the network's last admin")
+        self.assertEqual(self.acc.groups["admins"], {"anna"})
+
     def test_a_network_without_an_admin_account_is_not_held_up(self):
         self.acc.groups["admins"] = set()
         self.assertEqual(self.ask("DELETE", "Users/anna")[0], 204)

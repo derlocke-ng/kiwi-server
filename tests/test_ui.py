@@ -1719,7 +1719,11 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(place["hero"]["pill"], ("Reporting", "ok"))
         self.assertEqual([t["title"] for t in place["tabs"]], ["Overview", "Settings", "Jobs"])
         self.assertEqual([e["label"] for e in ui.menu_lines(place["menu"]) if e], ["Enrolment code…", "Make install media…",
-                                                                                   "Install settings", "New LUKS password…", "Remove…"])
+                                                                                   "Install settings", "Show LUKS password…", "New LUKS password…", "Remove…"])
+        # (looked up on the road: right under Actions, and in the ⋮ of every tab; the owner, 29 Dec 2026)
+        self.assertEqual([p.get("title") for p in ui.for_side(place["parts"], "page") if p.get("title")][:3], ["Actions", "LUKS password", "Status"])
+        other = ui.desktop_place(dict(made_up_desktop(), luks=None, luks_kept=True), "settings")
+        self.assertIn("machine:luks:" + place["title"], [e["do"] for e in other["menu"]])
         self.assertIsNone(ui.menu_lines(place["menu"])[-2])                  # (a line before Remove…)
         new = next(e for e in place["menu"] if e["label"] == "New LUKS password…")
         self.assertEqual((new["do"], new["ask"][2]), ("desk-luks-new:" + place["title"], "New LUKS password"))

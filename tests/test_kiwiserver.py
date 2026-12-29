@@ -1251,6 +1251,26 @@ print("\n".join(d.get("sigs", [])))
         self.assertIn("refresh", self.page("GET / HTTP/1.1\r\n\r\n", state="installing")[1])
         self.assertIn("refresh", self.page("GET / HTTP/1.1\r\n\r\n", state="checking")[1])
 
+    def test_the_state_for_the_app(self):
+        """The Kiwi app asks the same as the page, as JSON: never the code, and nothing happens on reading."""
+        get = "GET /state HTTP/1.1\r\nHost: kiwi.local\r\n\r\n"
+        self.page(get)
+        d = os.path.join(self.tmp, "page")
+        write(os.path.join(d, "choices"), '1|sda 500 GB "Samsung\\870"\n2|nvme0n1 1 TB\tWD\x1b[0m é\nx|no disk\n')
+        write(os.path.join(d, "details"), "line 1\nline 2\n")
+        status, body, yes, state = self.page(get, again=True)
+        self.assertEqual((status, yes, state), ("HTTP/1.0 200 OK", False, "ask"))
+        self.assertEqual(json.loads(body), {
+            "state": "ask", "n": "12345678901234567890", "message": "one disk <here>\nInstalling Kiwi ERASES this disk", "details": "line 1\nline 2",
+            "disks": [{"d": 1, "label": 'sda 500 GB "Samsung\\870"'}, {"d": 2, "label": "nvme0n1 1 TB WD[0m é"}]})
+        write(os.path.join(d, "wrong"), "xxxxx")
+        self.assertEqual(self.page(get, again=True)[0], "HTTP/1.0 423 Locked")
+        for name in ("choices", "details", "message", "nonce"):
+            os.unlink(os.path.join(d, name))
+        write(os.path.join(d, "state"), "installing\n")
+        status, body, _, _ = self.page(get, again=True)
+        self.assertEqual((status, json.loads(body)), ("HTTP/1.0 200 OK", {"state": "installing", "n": "", "message": "", "details": "", "disks": []}))
+
     def test_install_code_attempts(self):
         def post(code, **kw):
             body = "n=12345678901234567890" + code

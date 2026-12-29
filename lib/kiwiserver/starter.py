@@ -342,6 +342,7 @@ wait_for_yes() {    # DISK: say what is on it, then wait for ERASE at a console 
     show "${lines[@]}"
     printf '%s\n' "${lines[@]:0:3}" "To erase this disk and install, press the button. At the machine, typing ERASE does the same." \
         > "$PAGE_DIR/message"
+    printf '1|%s\n' "$one" > "$PAGE_DIR/choices"
     echo ask > "$PAGE_DIR/state"
     # the consoles are ours now: no login is possible on the stick anyway
     systemctl stop getty@tty1.service serial-getty@ttyS0.service 2>/dev/null
@@ -353,7 +354,7 @@ wait_for_yes() {    # DISK: say what is on it, then wait for ERASE at a console 
         if [ $((i % 30)) = 0 ]; then mapfile -t lines < <(ask_lines); say "${lines[@]}"; code_screen; fi
     done
     kill "${pids[@]}" 2>/dev/null
-    rm -f "$PAGE_DIR/nonce"
+    rm -f "$PAGE_DIR/nonce" "$PAGE_DIR/choices"
     echo installing > "$PAGE_DIR/state"
     show "kiwi: yes given: erasing ${disk#/dev/} and installing." "Installing. This page changes when the machine has started again."
 }
@@ -540,6 +541,13 @@ reply() {   # CODE REASON BODY [HEAD]
         "$1" "$2" "${#body}" "$body"
 }
 
+quoted() {      # TEXT as one JSON string
+    local s=$1
+    s=${s//[$'\001'-$'\010'$'\013'-$'\037']/}
+    s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/ }; s=${s//$'\n'/\\n}
+    printf '"%s"' "$s"
+}
+
 message() {
     local line out=
     if [ -f "$D/message" ]; then
@@ -596,6 +604,20 @@ case "$method $path" in
             done < "$D/choices"
         fi
         reply 200 OK "$body" "$refresh"
+        ;;
+    "GET /state")       # what the page shows, for the Kiwi app
+        code="200 OK" disks=
+        if [[ $state = ask || $state = plain || $state = choose ]]; then
+            wrong=$(cat "$D/wrong" 2>/dev/null) && [ "${#wrong}" -lt 5 ] || code="423 Locked"
+        fi
+        while IFS='|' read -r i label; do
+            [[ $i =~ ^[0-9]{1,2}$ ]] && disks+="${disks:+,}{\"d\":$((10#$i)),\"label\":$(quoted "$label")}"
+        done < <(cat "$D/choices" 2>/dev/null)
+        [[ $nonce =~ ^[0-9]{1,24}$ ]] || nonce=
+        body="{\"state\":$(quoted "$state"),\"n\":\"$nonce\",\"message\":$(quoted "$(sed 's/^kiwi: //' "$D/message" 2>/dev/null)")"
+        body+=",\"details\":$(quoted "$(cat "$D/details" 2>/dev/null)"),\"disks\":[$disks]}"
+        printf 'HTTP/1.0 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n%s' \
+            "$code" "${#body}" "$body"
         ;;
     "POST /erase")
         given='' pick='' code=''

@@ -382,7 +382,12 @@ windows)
     n=$(grep -o 'name=n value=[0-9]*' page-live.html | grep -o '[0-9]*$')
     [ "$r" = 200 ] && grep -q 'Erase this disk and install' page-live.html && grep -q 'it holds Windows' page-live.html && [ -n "$n" ]
     check $? "port 80 shows the page with its button"
+    r=$(curl -s -o state-live.json -w '%{http_code}' --max-time 10 "http://127.0.0.1:$P80/state"); cat state-live.json
+    [ "$r" = 200 ] && python3 -I -c 'import json, sys; d = json.load(open("state-live.json")); sys.exit(not (
+        d["state"] == "ask" and d["n"] == sys.argv[1] and "it holds Windows" in d["message"] and len(d["disks"]) == 1 and d["disks"][0]["label"]))' "$n"
+    check $? "the same as JSON, for the Kiwi app"
     code=$(grep -aoE 'Install code: [0-9a-f]{6}' serial-windows.log | tail -1 | cut -d' ' -f3)
+    grep -q "$code" state-live.json; [ $? = 1 ]; check $? "not with the code"
     [ -n "$code" ] && ! grep -q "$code" page-live.html; check $? "the install code is on the console only"
     r=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --data "n=1&code=$code" "http://127.0.0.1:$P80/erase")
     [ "$r" = 403 ]; check $? "Kiwi refused a different form number."

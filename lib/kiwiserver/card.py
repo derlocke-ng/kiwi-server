@@ -134,8 +134,9 @@ def aliases(d, links):
     return sorted(set("/dev/disk/by-id/" + name for name in names))
 
 
-def in_use(everything, mounts):
-    """(What the card list says, what to do before writing a stick). Both writers may unmount only desktop mounts."""
+def in_use(everything, mounts, members=True):
+    """(What the card list says, what to do before writing a stick). Both writers may unmount only desktop mounts. `members`: a part of
+    an LVM group or a RAID that nothing has open now counts too. A stick that was one once could never be written: there is nothing to stop."""
     held = [x for x in everything[1:] if x.get("type") not in ("part", "disk")]
     if any(SYSTEM.fullmatch(m) for m in mounts):
         return "The system runs from it", "Choose another drive. The system runs from this one"
@@ -143,9 +144,9 @@ def in_use(everything, mounts):
         return "Swap in use on it", "Turn off swap on this drive first"
     if any(x.get("type") == "crypt" for x in held):
         return "A LUKS volume on it is open", "Close the LUKS volume on this drive first"
-    if any(x.get("type") == "lvm" for x in held) or any(x.get("fstype") == "LVM2_member" for x in everything):
+    if any(x.get("type") == "lvm" for x in held) or members and any(x.get("fstype") == "LVM2_member" for x in everything):
         return "Holds LVM volumes", "Deactivate the LVM volumes or use another drive"
-    if any(str(x.get("type") or "").startswith("raid") for x in held) or any(
+    if any(str(x.get("type") or "").startswith("raid") for x in held) or members and any(
             x.get("fstype") in ("linux_raid_member", "isw_raid_member", "ddf_raid_member", "zfs_member") for x in everything):
         return "A RAID member", "Stop the RAID array or use another drive"
     if held:

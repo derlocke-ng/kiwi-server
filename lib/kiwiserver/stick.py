@@ -147,7 +147,7 @@ def check(objects, device, size):
     mounts.extend(_text(m) for fs in mounted_on(objects, path) for m in objects[fs][FS]["MountPoints"])
     if runs == "swap":
         mounts.append("[SWAP]")
-    _why, todo = card.in_use(everything, mounts)
+    _why, todo = card.in_use(everything, mounts, members=False)
     if todo:
         raise KiwiError("%s: %s" % (device, todo))
     return path

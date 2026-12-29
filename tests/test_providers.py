@@ -480,6 +480,16 @@ class TestShed(unittest.TestCase):
         with mock.patch.dict(os.environ, KIWI_NEVER=""):
             self.assertEqual(wipe._provider(self.f, self.h, *wipe.client_of(self.f, self.h))[2], "shed:west-7")
 
+    def test_a_machine_at_a_hoster_kiwi_does_not_know_is_erased_over_ssh(self):
+        """vps.provider takes any name. Erase and Delete network ended there with "is no hosting provider kiwi-server knows"."""
+        with mock.patch.object(self.h, "provider", return_value="a-small-hoster"):
+            client, why = wipe.client_of(self.f, self.h)
+            self.assertIsNone(client)
+            with mock.patch.dict(os.environ, KIWI_NEVER=""):
+                self.assertEqual(wipe._provider(self.f, self.h, client, why), (None, "Kiwi cannot erase a server at a-small-hoster", ""))
+            with mock.patch.dict(os.environ, KIWI_NEVER="203.0.113.7"), self.assertRaisesRegex(util.KiwiError, "KIWI_NEVER"):
+                wipe._provider(self.f, self.h, client, why)
+
     def test_an_erase_checks_the_disk_key_and_the_provider(self):
         s = providers.session(self.shed, self.token)
         s.can += ("disks", "snapshots")

@@ -70,7 +70,8 @@ def base_image(tc, cfg, cache_dir):
     local, sha = isomod.manual_image(cfg, "image") if manual else (None, None)
     if local:
         return local
-    r = tc.run(["curl", "-fsSL", "--retry", "3", "-o", "/dev/null", "-w", "%{url_effective}", own],
+    # (one byte of it, only to learn the file's own name: the whole image went to /dev/null here and was then downloaded)
+    r = tc.run(["curl", "-fsSL", "--retry", "3", "-r", "0-0", "-o", "/dev/null", "-w", "%{url_effective}", own],
                mounts=[cache_dir], capture=True, check=False)
     url = (r.stdout.strip() or own) if not r.returncode else own
     if not manual and not r.returncode and not url.endswith(".img.xz"):

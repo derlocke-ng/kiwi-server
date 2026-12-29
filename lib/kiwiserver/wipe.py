@@ -1292,6 +1292,10 @@ def _ssh_key(host):
     """Even where only SSH can erase it, the question still names its server. A listing may be all its provider offers."""
     if not host.provider():
         return ""
+    if host.provider() not in providers.PROVIDERS:      # (a hoster Kiwi does not know, written in the settings: SSH alone erases it)
+        if os.environ.get(providers.NEVER, "").strip():
+            raise providers.Protected("Cannot check every address of %s against KIWI_NEVER at %s." % (host.name, host.provider()))
+        return ""
     p = providers.for_host(host)
     ref = providers.reference(host)
     if os.path.isfile(p.token_path) and "servers" in p.can:

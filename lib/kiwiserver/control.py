@@ -5457,6 +5457,8 @@ class Control:
     def may_own(self, controller, method, path, name=""):
         """What a controller without the role for it may do with its own phone all the same (may.OWN); the group, the key and the
         tunnel of a new one: add_own_device."""
+        if path == "/api/controllers/{name}":
+            return bool(self.role_of(controller, controller=True)) and self.theirs(controller, name)
         own = self.own_device(controller)
         if own is None:
             return False
@@ -5471,6 +5473,14 @@ class Control:
         if name != own["name"] or not own.get("key") or not (role or waits):
             return False
         return method == "GET" or (method == "PUT" and own.get("tunnel_choice") is True)
+
+    def theirs(self, controller, name):
+        """Is `name` a device that a login let in, of the very person `controller` belongs to? By the record of whose they are: at a shared
+        one the account that is named there owns nothing."""
+        kept = self._persons_kept()
+        (mine, a), (its, b) = (kept.get(n, ("", {})) for n in (controller, name))
+        return mine == its and mine not in ("", self.SHARED, self.NOBODY) and b.get("login") is True and \
+            not (a.get("id") and b.get("id") and a["id"] != b["id"])
 
     def may_split(self, controller, name):
         """May this controller change the tunnel of the device? An admin's any; else its own, where its record allows it."""
@@ -5839,9 +5849,9 @@ class Control:
                        host=o["name"], fingerprint=o["fingerprint"])
         return name
 
-    def remove(self, name, user="admin"):
+    def remove(self, name, user="admin", own=False):
         """Its key leaves the store: it reads nothing newer. What it read before, it knows
-        (design/controllers.md, Rotation)."""
+        (design/controllers.md, Rotation). `own`: `user` may only because it is their own (theirs), which counts until it is done."""
         if name == user and user not in OWN_USERS:      # (the page's own login is called admin, and so may a controller be: web.py asks which)
             raise KiwiError("that is the computer asking: remove it from another one")
         if name == "control":
@@ -5853,6 +5863,8 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         with self._changing_controllers(), self.lock:
+            if own and not self.may_own(user, "DELETE", "/api/controllers/{name}", name):       # (another one has the name by now, or a role ended)
+                raise util.NamedError("not-yours", "%s is not yours any more." % name)
             accounts = self.network_mode() == "accounts"
             if accounts:
                 self._renew_if_due()

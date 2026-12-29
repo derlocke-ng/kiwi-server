@@ -299,9 +299,10 @@ ROUTES.update(_routes(
 
 # what a controller may do with its own phone without the role its rule asks for (Control.may_own): make the place on the
 # VPN its code named, read its configuration, change its tunnel where an admin allowed it, take off its one-time place,
-# and be told of a machine that waits
+# and be told of a machine that waits. And remove another device of the same person that joined by a login (Control.theirs)
 OWN = frozenset([("POST", "/api/devices"), ("GET", "/api/devices/{name}"), ("PUT", "/api/devices/{name}"),
-                 ("DELETE", "/api/devices/{name}"), ("POST", "/api/watch"), ("DELETE", "/api/watch"), ("GET", "/api/watch")])
+                 ("DELETE", "/api/devices/{name}"), ("POST", "/api/watch"), ("DELETE", "/api/watch"), ("GET", "/api/watch"),
+                 ("DELETE", "/api/controllers/{name}")])
 
 # places that show more only when asked to: the word that takes (the route asks for it itself, too)
 SHOWS = {"/hosts/{name}": {"luks": "secrets"}, "/desktops/{name}": {"luks": "secrets"},

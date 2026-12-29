@@ -9625,7 +9625,8 @@ def make_app(control: Control):
     @app.delete("/api/controllers/{name}")
     def api_controller_remove(request: Request, name: str):
         """Remove a computer, as the page's Remove: its key leaves the store, audited under the computer asking.
-        Not the computer asking (409: a phone would lock itself out), not this node's own key nor the recovery key."""
+        Not the computer asking (409: a phone would lock itself out), not this node's own key nor the recovery key. A person who is no admin:
+        their own other devices that joined by a login (may.OWN), and the answer names theirs only."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -9636,11 +9637,13 @@ def make_app(control: Control):
             return JSONResponse({"error": "that is the computer asking: remove it from another one"}, status_code=409)
         if name in storemod.OWN_WAYS:
             return JSONResponse({"error": "%s is %s: it is not removed here" % (name, CONTROLLER_WORDS[name])}, status_code=400)
+        own = not allowed(request, "controllers")
         try:
-            control.cred_reset().remove(name, who)
+            control.cred_reset().remove(name, who, own=own)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        return {"removed": name, "controllers": controller_rows(who)}
+        mine = control.controller_persons().get(who)
+        return {"removed": name, "controllers": [r for r in controller_rows(who) if not own or r.get("person") == mine]}
 
     @app.get("/api/devices/{name}/seen")
     def api_device_seen(request: Request, name: str):

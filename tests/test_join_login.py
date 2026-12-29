@@ -643,6 +643,126 @@ class TestNotMe(Joins):
 
 
 @unittest.skipUnless(AGE, "age not installed")
+class TestOwnDevice(Joins):
+    """A person who is no admin takes out a device of their own that joined by a login (the app session, 29 Dec 2026)."""
+    OPS, MODE = {"person": "jonas", "groups": ["operators@x"]}, "accounts"
+
+    def setUp(self):
+        super().setUp()
+        self.network(self.MODE)
+        self.factor = True
+
+    def joined(self, name, comes=None, **who):
+        ident = self.ident(name=name)
+        self.adds(ident, **(who or self.OPS))
+        return self.comes_in(comes or name, ident)
+
+    def takes_out(self, name, who, **headers):
+        return self.send("/api/controllers/" + name, method="DELETE", who=who, **headers)[:2]
+
+    def refused(self, name, who, **headers):
+        before = dict(self.c.controllers())
+        self.assertEqual(self.takes_out(name, who, **headers), (403, {"error": "role", "needs": "admin"}))
+        self.assertEqual(dict(self.c.controllers()), before)
+
+    def test_the_old_phone_right_after_the_login_on_the_new_one(self):
+        self.assertEqual(self.joined("pixel-9"), "operator")
+        old = self.keys["pixel-9"]
+        ident = self.ident(name="pixel-9")
+        self.adds(ident, **self.OPS)
+        status, got = self.hello(ident, "pixel-9-2")
+        self.assertEqual((status, got["join"]["yours"]["name"]), (200, "pixel-9"), got)
+        self.c.watch_token("pixel-9")
+        status, got = self.takes_out("pixel-9", "pixel-9-2")
+        self.assertEqual((status, got["removed"]), (200, "pixel-9"), got)
+        self.assertEqual([r["name"] for r in got["controllers"]], ["pixel-9-2"])            # an admin's list is an admin's
+        self.assertNotIn("pixel-9", dict(self.c.controllers()))
+        self.assertNotIn("pixel-9", self.c.controller_persons())
+        self.assertNotIn("pixel-9", self.c._watch_load())
+        self.assertIn(self.hello(name="pixel-9")[0], (403, 404))                            # its key is nobody's
+        self.assertNotIn(storemod.public_of(old), dict(self.c.controllers()).values())
+        line = next(e for e in self.c.audit_tail(12, ssh=False) if e["what"].startswith("removed controller pixel-9"))
+        self.assertEqual((line["user"], line["person"]), ("pixel-9-2", "jonas"))
+        self.assertEqual(self.c.role_of("pixel-9-2", controller=True), "operator")
+
+    def test_nobody_elses_and_never_its_own(self):
+        self.joined("pixel")
+        self.joined("omars", person="omar")
+        self.joined("tab", person="nora", groups=["operators@x"])
+        for name in ("omars", "tab", "laptop", "control", "recovery", "no-such"):
+            self.refused(name, "pixel")
+        self.assertEqual(self.takes_out("pixel", "pixel")[0], 409)
+        self.assertIn("pixel", dict(self.c.controllers()))
+        self.assertEqual(self.takes_out("pixel", "laptop")[0], 200)                         # an admin's any, as before
+
+    def test_one_that_did_not_join_by_a_login(self):
+        self.joined("pixel")
+        self.c._let_in("desk", storemod.keygen(self.c.store.pq())[1])
+        self.c.set_person("desk", "jonas")
+        self.refused("desk", "pixel")
+        self.assertEqual(self.takes_out("pixel", "desk")[0], 200)                           # (the one that asks need not have)
+
+    def test_whose_it_is_now_counts(self):
+        self.joined("pixel")
+        self.joined("tab")
+        self.c.set_person("tab", "nora")
+        self.refused("tab", "pixel")
+        self.c.set_person("tab", self.c.NOBODY)
+        self.refused("tab", "pixel")
+
+    def test_a_role_that_was_taken_away(self):
+        self.joined("pixel")
+        self.joined("tab")
+        self.c._roles_put({"mira": ["admins"], "omar": ["admins"], "jonas": []})
+        self.refused("tab", "pixel")
+
+    def test_it_ends_between_the_question_and_the_removal(self):
+        """Another device has the name, or the role is gone, by the time the lock is free."""
+        self.joined("pixel")
+        self.joined("tab")
+        real = self.c.cred_reset().remove
+
+        def later(name, by, **more):
+            self.c.set_person("tab", "nora")
+            return real(name, by, **more)
+        with mock.patch.object(self.c.cred_reset(), "remove", later):
+            status, got = self.takes_out("tab", "pixel")
+        self.assertEqual((status, got["error"]), (400, "tab is not yours any more."))
+        self.assertIn("tab", dict(self.c.controllers()))
+
+    def test_at_a_shared_computer(self):
+        """Who sits there says so with each request: that owns nothing, there and elsewhere."""
+        self.joined("pixel")
+        self.joined("desk")
+        self.c.set_person("desk", self.c.SHARED)
+        self.refused("pixel", "desk", **{"X-Kiwi-Person": "jonas"})
+        self.refused("desk", "pixel")
+        self.c.set_admin_here("desk", True, user="omar")
+        self.refused("pixel", "desk", **{"X-Kiwi-Person": "jonas"})
+        self.assertEqual(self.takes_out("pixel", "desk", **{"X-Kiwi-Person": "omar"})[0], 200)      # (an admin there, with Admin here)
+
+    def test_a_closed_store(self):
+        self.joined("pixel")
+        self.joined("tab")
+        self.c.lock_store()
+        status, got = self.takes_out("tab", "pixel")
+        self.assertNotEqual(status, 200, got)
+        self.assertIn("tab", dict(self.c.controllers()))
+
+
+class TestOwnDeviceWithOnePassword(TestOwnDevice):
+    MODE = "password"
+
+    def test_with_controller_roles_off(self):
+        """A device that joined by a login has its person's role then too; one that did not is an admin's, as before."""
+        self.joined("pixel")
+        self.joined("tab")
+        self.joined("omars", person="omar")
+        self.c.set_roles(False)
+        self.refused("omars", "pixel")
+        self.assertEqual(self.takes_out("tab", "pixel")[0], 200)
+
+
 class TestSession(Joins):
     """A shared computer: a login of its person, and no device."""
 

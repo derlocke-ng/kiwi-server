@@ -207,10 +207,10 @@ class CredentialReset:
         if r and r["name"] != name:
             raise util.NamedError("reset-waits", FROZEN)
 
-    def remove(self, name, by):
+    def remove(self, name, by, own=False):
         """A controller removed (Control.remove). With the store closed its key cannot leave it, so one that asked for a reset, or
         ended the last one, is refused everywhere from now on (Control.barred) and removed once the store is open: else it asks
-        again after every stop, and stops every request of the others."""
+        again after every stop, and stops every request of the others. `own`: Control.remove's."""
         from .control import OWN_USERS
         c, w = self.control, self.wait
         if name == by and by not in OWN_USERS:
@@ -219,7 +219,7 @@ class CredentialReset:
         key, last = dict(c.controllers()).get(name), w.last or {}
         asked = {(w.request or {}).get("name"), last.get("name"), last.get("by")} - set(storemod.OWN_WAYS)
         if not c.locked() or key is None or name not in asked:
-            c.remove(name, by)
+            c.remove(name, by, own=own)
         else:
             w.put_out(name, key, by)
             c.withdraw_invites_of(name)

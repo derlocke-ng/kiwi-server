@@ -295,6 +295,8 @@ watch token and be told of a machine that waits; an operator's also starts the j
 waiting machine among them, which the control node does. It has no unlock kit, no key in the boot systems, no copy
 of the network's data and no SSH certificate: with the control node away it cannot unlock a machine. Its own place on
 the VPN it makes itself, as its QR code named it ([The phone's VPN](phone-vpn.md), `may.OWN`).
+And it removes another device of the same person that joined by a login (`Control.theirs`): the phone they lost, or the old one right after the
+login on the new one. A shared one has no owner, so nobody does it from there.
 
 Built: the table, the gate and its test; the roles of the three groups (`Control.role_of`), the controllers' by
 their person, `roles.json`, `/api/me`. An account gets its role under its ⋮ in Accounts (*Make admin…*, *Make operator*,

@@ -708,6 +708,114 @@ def snapshots(host):
         for i, m in enumerate(apps) for n in range(7)]}]}
 
 
+VIDEO = 182000000       # bytes of VID_2069.mp4 in the made-up backup
+
+
+def in_backup(path, app="cloud", night=0, **more):
+    """The question for a folder ("anna/files/Photos") of one of open_backup's backups."""
+    import hashlib
+    return json.dumps(dict({"app": app, "source": "lychee", "id": hashlib.sha256(("%s %d" % (app, night)).encode()).hexdigest(), "root": 0,
+                            "path": path.split("/")}, **more))
+
+
+def open_backup(host, asked):
+    """`backups HOST --open`: 31 nights of the machine's apps, and in Nextcloud's the files of two people. The answers are
+    openbackup.py's own; what restic would say is made up here."""
+    import hashlib
+    import types
+    from kiwiserver import openbackup
+    import contextlib
+    import tarfile
+    data, night = "/source/home/user/docker/knnc-data", 1782443640          # (26 Jun 2026, 03:14 UTC: pictures that stay the same)
+    stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))      # noqa: E731
+    sizes = {"cloud": 61e9, "immich": 96e9, "paperless": 4.1e9, "vault": 12e6, "git": 1.8e9}
+    rows = [{"id": hashlib.sha256(("%s %d" % (m, n)).encode()).hexdigest(), "time": stamp(night - n * 86400 + i * 60), "at": night - n * 86400 + i * 60, "app": m,
+             "kind": "bulk", "paths": [data, "/source/mnt/data/family"] if m == "cloud" else ["/source/x"], "size": int(size)}
+            for i, (m, size) in enumerate(sizes.items()) for n in range(31)]
+    photos = [("IMG_%04d.jpg" % (2071 - i), "file", 3700000 + i * 7919 % 1400000, night - 30000 - i * 21600 - i * i * 420) for i in range(460)]
+    photos[2], photos[8] = ("VID_2069.mp4", "file", VIDEO, photos[2][3]), ("Packing list.pdf", "file", 88000, photos[8][3])
+    there = {data: [("anna", "dir", None, night), ("ben", "dir", None, night), ("appdata_x", "dir", None, night)],
+             data + "/anna/files": [("Documents", "dir", None, night - 9e5), ("Photos", "dir", None, night - 3e4), ("Notes.md", "file", 3100, night - 2e6)],
+             data + "/anna/files/Photos/Scans": [("scan.pdf", "file", 640000, night - 4e6)],
+             data + "/anna/files/Photos": [("Holiday Norway", "dir", None, night - 27e6), ("Scans", "dir", None, night - 4e6)] + photos}
+
+    class Source:
+        def backups(self):
+            return sorted(rows, key=lambda r: -r["at"])
+
+        def folder(self, ident, top):
+            if top not in there:
+                raise openbackup.Refused(404, "This folder is not in this backup.")
+            for name, kind, size, at in there[top]:
+                yield {"name": name, "type": kind, "size": size, "mtime": stamp(at)}
+        def tree(self, ident, paths):
+            """As Source.tree: {path: [(steps, entry)]}."""
+            def below(path, steps):
+                for e in self.folder(ident, path) if path in there else ():
+                    yield steps + (e["name"],), e
+                    if e["type"] == "dir":
+                        yield from below(path + "/" + e["name"], steps + (e["name"],))
+            out = {}
+            for p in paths:
+                up, _s, name = p.rpartition("/")
+                own = next((e for e in self.folder(ident, up) if e["name"] == name), None) if up in there else {
+                    "name": name, "type": "dir", "size": None, "mtime": stamp(night)} if p in there else None
+                if own is None:
+                    raise openbackup.Refused(404, "What was chosen is not in this backup.")
+                out[p] = [((), own)] + list(below(p, ()))
+            return out
+
+        @contextlib.contextmanager
+        def pieces(self, mode, ident, paths):
+            """The script's `data`: zeros of the right number."""
+            def body():
+                for p in paths.split("\0")[:-1]:
+                    if p[0] == "f":
+                        yield from zeros(self.tree(ident, [p[1:]])[p[1:]][0][1]["size"])
+                    else:
+                        for steps, e in self.tree(ident, [p[1:]])[p[1:]][1:]:
+                            m = tarfile.TarInfo("/".join(steps))
+                            m.type, m.size = tarfile.DIRTYPE if e["type"] == "dir" else tarfile.REGTYPE, e["size"] or 0
+                            yield m.tobuf(tarfile.PAX_FORMAT)
+                            yield from zeros(m.size + -m.size % 512)
+                        yield bytes(1024)
+                    yield openbackup.END
+            yield body()
+
+    def zeros(n):
+        while n:
+            yield bytes(min(n, 65536))
+            n -= min(n, 65536)
+    source = Source()
+    source.server = types.SimpleNamespace(name="lychee")
+    machine = types.SimpleNamespace(name=host, hostname=host + ".example", module_settings={"cloud": {"shared_folders": {"Family": "/mnt/data/family"}}},
+                                    role_settings_raw={}, role_settings={})
+    q = openbackup.question(json.dumps(asked).encode())
+    try:
+        if os.environ.get("KIWI_PREVIEW_NO_FILES"):
+            raise openbackup.Refused(409, "Stopped: the backups on lychee are being pruned. Try again later.")
+        if q["what"] == "download":
+            return openbackup.download(machine, [(source, source.backups())], q)
+        return {"answer": (openbackup.answer_open if q["what"] == "open" else openbackup.answer_ls)(machine, [(source, source.backups())], [], q)}
+    except openbackup.Refused as e:
+        return {"error": str(e), "status": e.status}
+
+
+def send_backup(host, asked, out, breaks=False):
+    """What `backups HOST --open` writes: a line of JSON, and after a download's its bytes (`breaks`: only the first of them)."""
+    said, pieces = open_backup(host, asked), ()
+    if isinstance(said, tuple):
+        said, pieces = {"answer": said[0]}, said[1]
+    out.write(json.dumps(said) + "\n")
+    out.flush()
+    for n, piece in enumerate(pieces):
+        if breaks and n == 3:
+            sys.stdout.flush()
+            os._exit(11 if breaks == "pruned" else 1)
+        out.buffer.write(piece)
+    out.buffer.flush()
+
+
 def fleet_yaml():
     lines = ["defaults:", "  domain: example", "hosts:"]
     standby = os.environ.get("KIWI_PREVIEW_STANDBY") or ""

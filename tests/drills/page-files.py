@@ -17,12 +17,15 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_PREVIEW_AWAY=1: guava, medlar and quince are off, and quince cannot be woken; -e KIWI_SHOTS_JOB=woken: Power on for the
    three ended (/jobs/20261227-190000-wake); -e KIWI_SHOTS_TICK=guava,medlar: these ticked on /machines, and
    -e KIWI_SHOTS_OPEN=menu|ask: the bar's menu open, or its button pressed.
+-e KIWI_SHOTS_FILES="IMG_2071.jpg,Scans": these ticked in a folder of a backup.
 -e KIWI_SHOTS_FOLLOW=N: every machine fetches a saved change itself, N of them have not got it yet.
 -e KIWI_SHOTS_CHANGE=FIELD: the page as after a person changed that setting (a switch turned), for the Settings foot.
 -e KIWI_PREVIEW_BOARD=/tmp/loquat.img.xz: a board, loquat, whose encrypted image is built (Image ready, backlog 539).
 -e KIWI_PREVIEW_CARDS=1: papaya reports an SD card in its card reader, a USB stick and a mounted backup disk (Write card…, backlog 542),
    and KIWI_PREVIEW_BOARD, when it is a file there (an .img.xz), is loquat's image;
 -e KIWI_SHOTS_CARD=done|failed: loquat's image written onto it, ended so (its job page).
+post:/api/machines/papaya/backups/open and post:/api/machines/papaya/backups/ls?q={"app":"cloud"}: Open… of its backups, and a folder
+   (or ls?in=anna/files/Photos: that folder of the newest one, madeup.in_backup).
 post:/refresh?back=/machines: the form sent as the page's button sends it, and the page it leads to, with its answer on top.
 """
 import json
@@ -46,6 +49,9 @@ if what == "access" and "--porcelain" in sys.argv:
 elif what == "recovery":
     sys.path.insert(0, %(lib)r)
     print(json.dumps(madeup.recovery(sys.argv[sys.argv.index("--status") + 1])))
+elif what == "backups" and "--open" in sys.argv:            # what a backup holds: the real answers over a made-up repository
+    sys.path.insert(0, %(lib)r)
+    madeup.send_backup(sys.argv[3], json.loads(sys.stdin.read()), sys.stdout)
 elif what == "backups" and "--porcelain" in sys.argv:
     print(json.dumps(madeup.snapshots(sys.argv[3])))
 elif what == "unlock" and "--porcelain" in sys.argv:
@@ -83,6 +89,10 @@ def write(out, n, path, code, body):
         body = body.replace("</body>", "<script>%s.forEach(function(n){var b=document.querySelector('#mt input[value=\"'+n+'\"]');if(b)b.click()});%s</script></body>" % (
             json.dumps(tick.split(",")), {"menu": "document.querySelector('#mbx').open=true",
                                           "ask": "document.querySelector('#mbf button:not([hidden])').click()"}.get(what, "")))
+    files = os.environ.get("KIWI_SHOTS_FILES")
+    if files:                   # (ticked in a backup's folder)
+        body = body.replace("</body>", "<script>%s.forEach(function(n){var b=[].filter.call(document.querySelectorAll('input[name=pick]'),function(x){"
+                            "return x.value==JSON.stringify(n)})[0];if(b)b.click()})</script></body>" % json.dumps(files.split(",")))
     with open(os.path.join(out, name), "w") as fh:
         fh.write(body)
     print("wrote %s (%d)" % (name, code), flush=True)
@@ -191,6 +201,8 @@ def main():
     for n, path in enumerate(paths, 1):
         if path.startswith("post:"):
             to, fields = form_of(path)
+            if "in" in fields:
+                fields = {"q": madeup.in_backup(fields["in"])}
             where = case.ask(to, dict(fields, csrf=csrf))[1]
             code, body = case.ask(where) if where.startswith("/") else (0, where)
         else:

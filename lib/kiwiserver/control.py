@@ -25,6 +25,7 @@ import os
 import re
 import secrets as pysecrets
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -579,6 +580,8 @@ class Control:
         except KiwiError as e:                # (the page has to come up all the same. Opening the store tries it again)
             util.warn("control: a change of the keys is still to be finished: %s" % e)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
+        self._downloads, self._download_lock = {}, threading.Lock()
+        self._stopping_downloads = False
         # the newest kiwi-server release of this one's major: Update network brings it here first. And the newest there
         # is: a later major is said on Home, and taken by nobody but a person
         self.newest_release = lambda: selfupdate.newest(major=selfupdate.version(VERSION)[0])
@@ -8081,6 +8084,103 @@ class Control:
                 times[sn["module"]][sn["time"][:16]] = (max(at, sn["time"]), servers)
         parts = {m: [(at, sorted(servers)) for _k, (at, servers) in sorted(t.items(), reverse=True)[:30]] for m, t in sorted(times.items())}
         return {"parts": parts, "missed": [sv["server"] for sv in data.get("servers") or [] if not sv.get("ok")]}
+
+    OPEN_MOST = 285         # seconds of one look into a backup (the proxy waits five minutes)
+    LOOKS = threading.BoundedSemaphore(4)       # at a time: each holds one of the page's 40 threads while it waits
+
+    def _open_command(self, host, ask, stop, slot=None):
+        """`kiwi-server backups … --open` with its question, in a process group of its own (its ssh too). The question lies in a file in
+        memory, never on a disk: read whole however late the command begins to read, which a pipe is not."""
+        from . import openbackup
+        if self.locked():
+            raise openbackup.Refused(423, "The secret store is closed: log in.")
+        if stop is not None and stop.is_set():
+            raise openbackup.Refused(504, "Stopped.")
+        if not HOST.match(host or "") or host not in {h.get("name") for h in (self.fleet_info() or {}).get("hosts") or []}:
+            raise openbackup.Refused(404, "No such machine.")
+        with os.fdopen(os.memfd_create("question"), "w+b") as asked:
+            asked.write(json.dumps(ask).encode())
+            asked.seek(0)
+            with self._download_lock if slot is not None else contextlib.nullcontext():
+                if (stop is not None and stop.is_set()) or (slot is not None and self._stopping_downloads):
+                    raise openbackup.Refused(504, "Stopped.")
+                p = subprocess.Popen(list(self.kiwi) + ["backups", self.fleet_path, host, "--open", "--porcelain"], stdin=asked,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), start_new_session=True)
+                if slot is not None:
+                    self._downloads[slot] = p
+                return p
+
+    def _one_of_few(self):
+        from . import openbackup
+        if not self.LOOKS.acquire(blocking=False):
+            raise openbackup.Refused(429, "Other backups are being opened. Try again in a moment.")
+
+    def download_backup(self, host, ask, stop=None):
+        """Files out of a backup: an openbackup.Download, whose bytes are read as they come. `ask` and `stop` as open_backup's. It counts
+        as a look until its first byte, and a download until the process group has ended."""
+        from . import openbackup
+        slot = object()
+        with self._download_lock:
+            if self._stopping_downloads:
+                raise openbackup.Refused(503, "The control node is stopping.")
+            if len(self._downloads) >= 4:
+                raise openbackup.Refused(429, "Four downloads are running. Try again when one has finished.")
+            self._downloads[slot] = None
+
+        def finished():
+            with self._download_lock:
+                self._downloads.pop(slot, None)
+
+        try:
+            self._one_of_few()
+            try:
+                return openbackup.Download(self._open_command(host, ask, stop, slot), host, self.OPEN_MOST, stop, finished)
+            finally:
+                self.LOOKS.release()
+        except BaseException:
+            finished()
+            raise
+
+    def stop_downloads(self):
+        """Service shutdown: include commands waiting for a header and groups still in end()'s grace period."""
+        with self._download_lock:
+            if self._stopping_downloads:
+                return
+            self._stopping_downloads = True
+            processes = [p for p in self._downloads.values() if p is not None]
+            for p in processes:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(p.pid, signal.SIGKILL)
+        for p in processes:
+            p.wait()
+
+    def open_backup(self, host, ask, stop=None):
+        """What a machine's backups hold, read on its backup servers (openbackup.py): the answer to `ask` ({what: open|ls, source,
+        app, id, root, path, sort, cursor}); openbackup.Refused with its words and status. `stop`: an Event; set, the look ends
+        (who asked is gone), and with it the command, its SSH connection and restic there."""
+        from . import openbackup
+        self._one_of_few()
+        try:
+            p, until = self._open_command(host, ask, stop), time.monotonic() + self.OPEN_MOST
+            try:
+                while True:
+                    try:
+                        out, _none = p.communicate(timeout=0.5)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() > until or (stop is not None and stop.is_set()):
+                            raise openbackup.Refused(504, "The backup server did not answer in time.") from None
+            finally:
+                openbackup.end(p)
+        finally:
+            self.LOOKS.release()
+        try:
+            said = json.loads(out)
+            if "answer" in said:
+                return said["answer"]
+            raise openbackup.Refused(int(said["status"]), str(said["error"]))
+        except (ValueError, KeyError, TypeError):
+            raise openbackup.Refused(502, "The backups of %s could not be read." % host) from None
 
     # ---- if something breaks: the report of `kiwi-server recovery` --------------------
     def recovery(self):

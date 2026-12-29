@@ -766,6 +766,13 @@ to `hello` also has `page`, the control page's address by the network's settings
 that knows another one goes there once `GET /api/charge` answers there as `acting`, with a
 certificate of the network's CA.
 
+A controller that can open the store sends `{"name":"pixel","can":["store-open"]}`
+to `POST /api/controller/hello`. The optional list holds up to eight distinct words
+matching `[a-z][a-z0-9-]{0,31}`. Other values are ignored. The first request with the returned
+token proves possession of the controller key. Only then does the node record the challenge
+time and capabilities. Reusing the token does not refresh them. An older client sends no list
+and its next proved login clears any earlier capabilities.
+
 | Route | What it gives |
 |---|---|
 | `GET /api/fleet`, `PUT /api/fleet`, `GET /api/fleet/revision` | the encrypted network data, to fetch, to replace, its revision (in the audit log). With Controller roles on, a changed secret store needs the store on the control node open. On 423 with `closed: true`, keep the changes and send them again after it opens. `PUT` with `spare: true` answers once the spare control node has it too, two minutes later at most: `spare` `{machine, why}`, `why` it has it not (empty when it has it), `{}` without a spare. `revision?since=REVISION` also gives `known`: whether this network data comes after that revision (`false` after a restore from an older network backup) |
@@ -798,7 +805,9 @@ certificate of the network's CA.
 | `GET /api/emergency-logins` | the logins with the network password in an emergency that nobody confirmed yet, newest first: `{logins: [{id, name, known, why, text, at, address, controller, state, can}]}`. `name`: whose it is said to be, `known` records whether the page offers that name at login; `why`: `store-closed`, `accounts-down`, `no-admin` or `recovery-key`, `text`: the same in words; `at`: seconds since 1970; `state`: `open` or `not-me`; `can`: what who asks may answer. An admin gets all of them, anybody else the ones in their name |
 | `POST /api/emergency-logins/{id}/{answer}` | The named person can answer `not-mine` with their own account or controller. Only a named admin can answer `mine`. `dismiss`: another admin, once it was denied or when no admin has that name. Answers with the list (`GET`). 409 `{error, reason}`: `login-confirmed` (it is gone already), `not-yours` |
 | `GET /api/me` | the role of who asks: `{role, may, name, person, login, account_login, password, lock_after}`. `role`: `admin`, `operator`, `viewer`, or null while a controller waits for its person; `may`: the words of the table in [Controllers](design/controllers.md) that role has, empty with null; `why`: `store-closed` when null means that the secret store is closed and nothing else says whose the controllers are (`POST /api/store/open` first). The other four are for an app's own login and lock screens, see [For an app](#for-an-apps-login-and-lock-screens). 200 for whoever is logged in, whatever the role; any other call the role does not allow gives 403 `{"error": "role", "needs": "operator"}` or `"admin"` |
-| `GET /api/controllers` | the controllers, as the Controllers area lists them: `name`, `words` (what it is: Kiwi Server, Kiwi app, network password, recovery key), `kind` (`computer`, `phone`, or empty for a controller that joined before it was noted), `me` (the controller asking), `removable`, `person` (whose it is, as `POST /api/controllers/{name}/person` sets it), `admin_here` (a shared one only); and `rotation`, the rotation of the SSH keys, the service secrets and the Tang keys as the page shows it: `pending`, `last`, `seed_pending`, `seed_last`, `seed_desktops` (the desktops that still have a LUKS password from before), `seed_left` (what kept its value at the last rotation: `fig immich`, or `fig (not applied)`; `POST /api/jobs` `{action: rotate-seed, at: again}` tries it again), `seed_off` (what no rotation reaches now: an app that is switched off, a desktop whose person keeps the LUKS password), `rings` (the Tang servers, each with `name`, `pending`, `under_way`, `last`); and `admins`: `state` (`on`, `off`: account login not set up, `none`: no accounts app, `locked`, `down`), `people` (`name`, `display`, `last` login), `all` (every account), `emergency_only`, `control_host`. No key is in it |
+| `GET /api/controllers` | the controllers, as the Controllers area lists them: `name`, `words` (what it is: Kiwi Server, Kiwi app, network password, recovery key), `kind` (`computer`, `phone`, or empty for a controller that joined before it was noted), `me` (the controller asking), `removable`, `person` (whose it is, as `POST /api/controllers/{name}/person` sets it), `admin_here` (a shared one only), `at` (last proved hello in Unix seconds) and `can` (capabilities, both omitted before the first login); and `rotation`, the rotation of the SSH keys, the service secrets and the Tang keys as the page shows it: `pending`, `last`, `seed_pending`, `seed_last`, `seed_desktops` (the desktops that still have a LUKS password from before), `seed_left` (what kept its value at the last rotation: `fig immich`, or `fig (not applied)`; `POST /api/jobs` `{action: rotate-seed, at: again}` tries it again), `seed_off` (what no rotation reaches now: an app that is switched off, a desktop whose person keeps the LUKS password), `rings` (the Tang servers, each with `name`, `pending`, `under_way`, `last`); and `admins`: `mode` (`password` or `accounts`, defaults to `password`), `state` (`on`, `off`: account login not set up, `none`: no accounts app, `locked`, `down`), `people` (`name`, `display`, `last` login), `all` (every account), `emergency_only`, `control_host`. No key is in it |
+| `GET /api/controllers/accounts` | Read [the admin login checks](#admin-login-checks). |
+| `POST /api/controllers/accounts` | Check the recovery key or choose how admins log in. See [Admin login checks](#admin-login-checks). |
 | `POST /api/controllers/password` | `{emergency_only: true\|false}`: switches between daily login and emergencies. An emergency means the store is closed, the accounts are down or no previous admin can log in by account. Audited |
 | `POST /api/controllers/{name}/person` | `{person}`: whose a controller is: an account's name, `*` (shared: the account logged in there, which it sends with each request as `X-Kiwi-Person`), `-` (nobody) or empty (not set). Answers the controllers as `GET /api/controllers` does. Audited |
 | `POST /api/controllers/{name}/admin-here` | `{on: true\|false}`: *Admin here* of a shared controller. On: the account it names has its own role in full; off, as it starts: operator at most. Answers the controllers; a shared one has `admin_here`. Refused: the controller it is for (409), a controller that is not shared (400), a name that is none (404). Audited |
@@ -924,6 +933,40 @@ and from its IP address on the LAN (`https://192.168.2.61/.well-known/kiwi`): a 
 the network from a name typed in, or by asking the addresses of the LAN. Under the
 public name (`public_status_hostname`) the service directory holds only what is open to the
 Internet. Kiwi's user side reads it.
+
+### Admin login checks
+
+An admin can read `GET /api/controllers/accounts`. It returns `mode` (the current
+`password` or `accounts`), `checks` in display order, and `missing` (titles still needed).
+Each check has `key`, `title`, `state` and `line`. For example,
+
+```json
+{"key":"factor","title":"Second factor","state":"ok","line":"Required for admins"}
+```
+
+On a password network the keys are `app`, `account`, `factor`, `store`, `recovery`, `backup`
+and `devices`. Refresh while a check is `checking` or `missing`. Either state disables
+**Use accounts**. Both `ok` and `warn` allow it. The factor row can include `reset`
+(account names for **Reset link**), and the devices row can include `devices`
+(names for **Set person…**). Only an admin's own device with a proved `store-open`
+login less than ten minutes old counts. An accounts network checks the account for
+the return to a password. A closed store gives one missing store row.
+
+Send JSON to `POST /api/controllers/accounts` from the admin's own account session.
+Include the session cookie and the `X-Kiwi-CSRF` header with the `csrf` value from GET.
+A controller key or a name in `X-Kiwi-Person` alone cannot establish that session.
+Responses include the checks and never echo a key or password.
+
+- `{"mode":"check","recovery":"…"}` checks the typed key. It grants no later approval.
+- `{"mode":"accounts","recovery":"…"}` requests account login. Send the key again.
+- `{"mode":"password","password":"…","again":"…"}` requests password login.
+  The two entries must match and have at least twelve characters.
+
+A queued change returns 202 with `job`. Read `GET /api/jobs/{job}` for its `state`
+and `stage` (`check`, `save`, `tell`, `done`). The job repeats the checks under the
+store lock. A second submission for the same change returns the same job.
+Invalid input gives 400, an absent login 401, and insufficient rights or a missing
+session check 403.
 
 ## For an app's login and lock screens
 

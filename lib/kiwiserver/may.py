@@ -107,6 +107,8 @@ ORDERS = {"restart": "jobs", "start": "jobs", "stop": "jobs", "again": "jobs", "
 
 def job_needs(action, at=""):
     """The word of MAY a job takes; None for an action that is none (the route says so itself)."""
+    if action == "admin-login":       # internal job, never launched through /run
+        return "controllers"
     rule = JOBS.get(action)
     if isinstance(rule, dict):
         at = str(at or "")
@@ -249,6 +251,7 @@ ROUTES.update(_routes(
 ROUTES.update(_routes(
     "controllers",
     # (the list of admins carries the first admin's password link for a day: the whole area)
+    "GET:/controllers/accounts POST:/controllers/accounts GET:/api/controllers/accounts POST:/api/controllers/accounts",
     "GET:/controllers POST:/login/finish GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
     # the public address a home dials from: for who may allow it (the job address-allow)
     "GET:/hosts/{name}/new-address",

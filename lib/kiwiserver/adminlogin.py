@@ -1,0 +1,268 @@
+"""Choosing how admins log in. The page and the API read the same checks."""
+import contextlib
+import json
+import os
+import re
+import threading
+
+from . import fleetstate, store, ui, util
+
+
+def check(key, title, state, line, **more):
+    return dict(key=key, title=title, state=state, line=line, **more)
+
+
+def missing(rows):
+    return [r["title"].lower() for r in rows if r["state"] in ("missing", "checking")]
+
+
+def factors(answer):
+    if not isinstance(answer, dict) or not isinstance(answer.get("enrolled"), list) or not answer.get("people") \
+            or not isinstance(answer["people"], list) or not all(isinstance(p, dict) for p in answer["people"]):
+        raise util.KiwiError("Accounts did not report the second factors.")
+    admins = {p["name"] for p in ui.account_people(answer["people"]) if p["admin"] and not p["off"]}
+    return answer.get("required") is True, admins, admins.intersection(answer["enrolled"])
+
+
+class Switch:
+    def __init__(self, control):
+        self.c = control
+        self.probes = {}
+        self.reading = threading.Lock()
+        self.starting = threading.Lock()
+        self.delivering = threading.Lock()
+        self.current = None
+        self.pending = {n[12:-5] for n in os.listdir(control.dir) if re.fullmatch(r"admin-login-\d{8}-\d{6}-[a-f0-9]{6}\.json", n)}
+
+    def probe(self, key, read, fresh):
+        """One outstanding call per slow check across all tabs. Only the display uses these answers."""
+        def ask():
+            try:
+                return read()
+            except (util.KiwiError, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+                return False
+
+        def run():
+            result = ask()
+            with self.reading:
+                self.probes[key] = (self.c.clock(), result)
+
+        if fresh:
+            return ask()
+        with self.reading:
+            if key in self.probes:
+                at, result = self.probes[key]
+                if at is None or 0 <= self.c.clock() - at < 15:
+                    return result
+            self.probes[key] = (None, None)
+            threading.Thread(target=run, daemon=True).start()
+
+    def app(self, fresh):
+        ok = self.probe("app", self.c.accounts_answer, fresh)
+        if ok is None:
+            return check("app", "Accounts app", "checking", "Checking…")
+        return check("app", "Accounts app", "ok" if ok else "missing", "Answers" if ok else "Connect Accounts and check that it answers")
+
+    def account(self, who, fresh=True):
+        """`fresh`: its person signed in just now (Control.account_fresh). An open page alone changes nobody's way in."""
+        if who.startswith("account:") and self.c.role_of(who) == "admin" and who[8:] not in self.c.barred()[1]:
+            if fresh:
+                return check("account", "Your account", "ok", "Logged in as %s" % who[8:])
+            return check("account", "Your account", "missing", "Log in again to change this", login=True)
+        return check("account", "Your account", "missing", "Log in with your own admin account", login=True)
+
+    def second_factor(self, fresh):
+        data = self.probe("factor", lambda: factors(self.c.accounts("factors")), fresh)
+        if data is None:
+            return check("factor", "Second factor", "checking", "Checking…")
+        if not data:
+            return check("factor", "Second factor", "missing", "Accounts did not report the second factors")
+        required, admins, enrolled = data
+        reset = sorted(admins - enrolled)
+        if not required:
+            line = "Require a second factor for admins"
+        elif not admins or admins != {n for n in self.c.role_groups() if self.c.account_role(n, kept=True) == "admin"}:
+            line = "Check the admins in Accounts"
+        elif reset:
+            line = "Set a second factor for each admin"
+        else:
+            return check("factor", "Second factor", "ok", "Required for admins")
+        return check("factor", "Second factor", "missing", line, reset=reset)
+
+    def device(self):
+        logins = self.c.controller_logins()
+        groups = self.c.role_groups()
+        for name in self.c._open_devices(groups={n: groups[n] for n in self.c.admin_accounts() if n in groups}):
+            login = logins.get(name, {})
+            if "store-open" in login.get("can", ()) and 0 <= self.c.clock() - login["at"] < 600:
+                return check("store", "Secret store", "ok", "Tried now: %s opens it" % name)
+        return check("store", "Secret store", "missing", "Open Kiwi on your phone or Kiwi Server\non your computer")
+
+    def key(self, typed, who, address):
+        if not typed:
+            return check("recovery", "Recovery key", "missing", "Not typed yet")
+        if self.c.try_recovery(typed, who, address):
+            return check("recovery", "Recovery key", "ok", "Typed correctly just now")
+        return check("recovery", "Recovery key", "missing", "Check the recovery key")
+
+    def backup(self):
+        copy = fleetstate.read(self.c.fleet_dir).get("copy") or {}
+        here = os.environ.get("KIWI_CONTROL_HOST") or "control"
+        when, host = max(((t, n) for n, t in (copy.get("hosts") or {}).items() if n != here and t), default=(0, ""))
+        if when:
+            return check("backup", "Network backup", "ok", "On %s, %s" % (host, util.at(when)))
+        if copy.get("fetched"):
+            return check("backup", "Network backup", "ok", "Downloaded %s" % util.at(copy["fetched"]))
+        return check("backup", "Network backup", "warn", "None known outside the control node")
+
+    def persons(self):
+        people = self.c.controller_persons()
+        names = [n for n, _ in self.c.controllers() if n not in store.OWN_WAYS and people.get(n) in ("", None, self.c.NOBODY)]
+        if names:
+            line = "%s has no person" % names[0] if len(names) == 1 else "Some devices have no person"
+            return check("devices", "Devices", "warn", line, devices=names)
+        return check("devices", "Devices", "ok", "Every device has its person")
+
+    def rows(self, who, typed="", address="?", fresh=False, signed_in=True):
+        if self.c.locked():
+            return [check("store", "Store closed", "missing", "Open the secret store first")]
+        return [self.app(fresh), self.account(who, signed_in), self.second_factor(fresh), self.device(),
+                self.key(typed, who, address), self.backup(), self.persons()]
+
+    def start(self, mode, who, token, address, recovery="", password="", again=""):
+        """Only this operation can queue the internal job. Its arguments never go in job metadata."""
+        c = self.c
+        from .control import MIN_PASSWORD
+        if mode not in ("accounts", "password"):
+            raise util.KiwiError("Choose accounts or a password.")
+        if c.locked():
+            raise util.KiwiError("Open the secret store first.")
+        if self.account(who)["state"] != "ok" or c.session(token) != who:
+            raise util.KiwiError("Log in with your own admin account first.")
+        if mode == "password":
+            if password != again:
+                raise util.KiwiError("The passwords differ.")
+            if len(password.strip()) < MIN_PASSWORD:
+                raise util.KiwiError("Use at least %d characters for the password." % MIN_PASSWORD)
+        with self.starting:
+            current = self.current
+            if current and current["mode"] == mode and current["state"] in ("waiting", "running", "ok"):
+                return current["id"]
+            if mode == c.network_mode():
+                raise util.KiwiError("The network already uses this way to log in.")
+            meta = dict(id=c.job_id(), action="admin-login", mode=mode, user=who, hosts=[], asked=c.clock(), priority="person",
+                        state="waiting", stage="check", started=None, ended=None, rc=None)
+            c._keep(meta)
+            c._write(meta)
+            thread = threading.Thread(target=self.worker, args=(meta, token, address, recovery, password), daemon=True)
+            c._enqueue(meta, thread)
+            self.current = meta
+            thread.start()
+            return meta["id"]
+
+    def worker(self, meta, token, address, recovery, password):
+        c, jid = self.c, meta["id"]
+        try:
+            with c._turn(meta):
+                if jid in c._stopped or meta.get("refused"):
+                    raise util.KiwiError(meta.get("refused") or "Stopped before it began.")
+                meta.update(started=c.clock(), state="running")
+                c._write(meta)
+                with c._changing_controllers():
+                    job = (meta, token, address, recovery)
+                    if meta["mode"] == "accounts":
+                        c.switch_to_accounts(job=job)
+                    else:
+                        c.switch_to_password(password, job=job)
+        except Exception as e:  # noqa: BLE001 -- every failed job needs an end, even on a full disk
+            if not os.path.exists(self.receipt(jid)):
+                meta.update(state="stopped" if jid in c._stopped else "failed", error=str(e), ended=c.clock(), rc=1)
+                c._write(meta)
+                c._keep(meta)
+                return
+        finally:
+            if meta["state"] in ("waiting", "running") and os.path.exists(self.receipt(jid)):
+                meta.update(state="ok", ended=c.clock(), stage="tell", rc=0)
+            c._release_job(meta)
+        self.pending.add(jid)
+        self.retry()
+
+    def receipt(self, jid):
+        return os.path.join(self.c.dir, "admin-login-%s.json" % jid)
+
+    @contextlib.contextmanager
+    def verified(self, job, writes):
+        """The caller holds the store gate. Let demotions through while waiting for Accounts."""
+        c = self.c
+        if not job:
+            with c._roles_lock, c.offboard_lock:
+                yield
+            return
+        meta, token, address, recovery = job
+        who = meta["user"]
+        rows = [self.app(True), self.second_factor(True)] if meta["mode"] == "accounts" else []
+        with c._roles_lock, c.offboard_lock:
+            if c.session(token) != who or self.account(who)["state"] != "ok":
+                raise util.KiwiError("Log in with your own admin account first.")
+            if c._renew_due:
+                raise util.KiwiError("Roles changed. Check again.")
+            if rows:
+                rows.extend([self.device(), self.key(recovery, who, address), self.backup(), self.persons()])
+            if missing(rows):
+                raise util.KiwiError("Missing: %s." % ", ".join(missing(rows)))
+            if meta["id"] in c._stopped:
+                raise util.KiwiError("Stopped before the change.")
+            meta["stage"] = "save"
+            c._write(meta)
+            # Only a committed swap leaves this record behind.
+            done = dict(meta, state="ok", ended=c.clock(), stage="tell", rc=0)
+            writes[self.receipt(meta["id"])] = json.dumps(done).encode()
+            yield
+
+    def retry(self, deliver=True):
+        """Finish a committed job even if the process died before the switch returned."""
+        if not self.pending or self.c.store.swap_begun() or not self.delivering.acquire(False):
+            return
+        try:
+            for jid in sorted(self.pending):
+                try:
+                    self.finish(jid, deliver)
+                except (OSError, ValueError, TypeError, KeyError, util.KiwiError) as e:
+                    util.warn("control: admin login notification: %s" % e)
+        finally:
+            self.delivering.release()
+
+    def finish(self, jid, deliver):
+        c, path = self.c, self.receipt(jid)
+        meta = json.loads(util.read_text(path))
+        who = meta["user"]
+        if meta["mode"] == "accounts":
+            title, text = "Admins log in with accounts now", "%s chose account login for admins." % who[8:]
+        else:
+            title, text = "Admins can use a password now", "%s set a new network password." % who[8:]
+        if not meta.get("logged"):
+            if not any(e.get("job") == jid and e.get("what") == title for e in c.audit_tail(1000, ssh=False)):
+                c.audit(who, title, job=jid, result="ok")
+            meta["logged"] = True
+            util.write_text(path, json.dumps(meta), 0o600)
+
+        def remember(left):
+            meta.update(due=left, stage="tell" if left else "done")
+            util.write_text(path, json.dumps(meta), 0o600)
+
+        if meta["stage"] != "done":
+            if not deliver or not meta.get("next"):
+                c._write(meta)
+                c._keep(meta)
+            if not deliver or c.locked() or meta.get("next", 0) > c.clock():
+                return
+            left = c.tell_all(title, text, only=meta.get("due"), progress=remember)
+            if left:
+                meta["next"] = c.clock() + 60
+            remember(left)
+            if left:
+                return
+        c._keep(meta)
+        c._write(meta)
+        os.remove(path)
+        self.pending.discard(jid)

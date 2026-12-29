@@ -1444,7 +1444,8 @@ class TestAController(Net):
         with mock.patch.object(controlsync.Api, "call", call), mock.patch.object(storemod, "decrypt_file", return_value=b"T"):
             self.assertTrue(controlsync.gone_api(self.tmp))
             controlsync.api_for(self.tmp)
-        self.assertEqual(sent, [("/api/controller/hello", {"name": "desk", "again": True}), ("/api/charge/again", {}), ("/api/controller/hello", {"name": "desk"})])
+        self.assertEqual(sent, [("/api/controller/hello", {"name": "desk", "again": True, "can": ["store-open"]}),
+                                ("/api/charge/again", {}), ("/api/controller/hello", {"name": "desk", "can": ["store-open"]})])
 
     def test_the_spare_speaks_for_a_silent_control_node(self):
         """What Kiwi Server's Controllers draws while the control node is off: Take over."""

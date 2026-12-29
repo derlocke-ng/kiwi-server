@@ -7668,7 +7668,7 @@ def offboard_lines(got):
         out.append("%-28s %-10s %s" % ("controllers", "none", uimod.OFFBOARD_NONE))
     out += ["%-28s %-10s %s" % ("controller:" + c, "stays", "without a person") for c in got.get("unset") or []]
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "stays", uimod.offboard_named(c)) for c in got.get("named") or []]
-    if got.get("last_admin"):
+    if got.get("last_admin") and got.get("mode") != "accounts":
         out.insert(0, "%-28s %-10s %s" % ("account", "last admin", uimod.OFFBOARD_LAST if got.get("emergency_only") else uimod.LAST_ADMIN))
     out += ["%-28s %-10s %s" % (s["key"], "rotate" if s["on"] else "stays", s["why"]) for s in got.get("steps") or []]
     out += ["%-28s %-10s %s: %s" % (h["key"], "by hand", h["title"], h["why"]) for h in got.get("hand") or []]
@@ -8576,7 +8576,7 @@ def cmd_serve(args):
 
 
 ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
-ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members", "role",
+ACCOUNT_OPS = ("factors", "create", "link", "list", "delete", "jabber", "desktop", "member", "members", "role",
                # (the SCIM API's, scim.py: accounts module 1.4.1)
                "update", "disable", "enable", "groups", "group")
 ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access")
@@ -8584,7 +8584,7 @@ ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "i
 ACCOUNT_ACCESS = ("disable", "enable", "delete", "member", "group", "role", "update")
 # the ones that only read: with --dry-run they run as they are (erase: its own look), every other one only says what
 # it would do; a word that is none of them is refused as without --dry-run
-ACCOUNT_READS = ("list", "invites", "requests", "groups", "members", "where")
+ACCOUNT_READS = ("factors", "list", "invites", "requests", "groups", "members", "where")
 # the services that can sign people in with the network's accounts, and where Forgejo & co. come back to
 CONNECTABLE = {"git": ("Forgejo", lambda s, h: s.get("git_hostname") or "git." + h.hostname, "/user/oauth2/accounts/callback"),
                "cloud": ("Nextcloud", lambda s, h: s.get("nc_hostname") or "cloud." + h.hostname, "/apps/user_oidc/code"),

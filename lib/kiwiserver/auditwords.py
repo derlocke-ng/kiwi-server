@@ -12,6 +12,8 @@ from .facts import listed
 
 WORDS = (
     # the control page, its logins and the secret store
+    (r"Admins can use a password now", "Password login", "Admins can use a password now"),
+    (r"Admins log in with accounts now", "Account login", "Admins log in with accounts now"),
     (r"changed the control password", "Network password changed", ""),
     (r"the recovery key set a new control password", "Network password changed", "With the recovery key"),
     (r"recovery failed", "Recovery refused", "Wrong recovery key"),

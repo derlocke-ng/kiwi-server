@@ -12,6 +12,7 @@
 #   accounts.sh update NAME DISPLAY [MAIL]   its display name and email address ("": as it is)
 #   accounts.sh disable|enable NAME          whether it may log in at all (Kanidm's expiry: 1970, or none)
 {% if internal %}
+#   accounts.sh factors                      second factor policy, enrolled admins and people, as JSON
 #   accounts.sh groups                       the groups with their members, as JSON (Kanidm's own too)
 #   accounts.sh group GROUP make|delete      a group made or deleted (never Kanidm's own: idm_*, system_*, domain_*)
 #   accounts.sh group GROUP add|remove NAME [NAME…]   several accounts into or out of a group at once
@@ -274,6 +275,25 @@ case "${1:-}" in
         k person get "$2" 2>/dev/null | grep -q '^ *account_expire:' && on=false || on=true
         printf '{"name": "%s", "active": %s}\n' "$2" "$on" ;;
 {% if internal %}
+    factors)    # The policy actually in force, and enrolment, without any credential labels.
+        in_group admins > "$work/admins" || exit 4
+        k group get idm_all_persons > "$work/everyone" || exit 4
+        required=false; factors='^(totp|passkeys|security keys):$'
+        if grep -Eq '^credential_type_minimum: (passkey|attested_passkey|attested_residentkey)$' "$work/group" "$work/everyone"; then
+            required=true; factors='^passkeys:$'
+        elif grep -qx 'credential_type_minimum: mfa' "$work/group" "$work/everyone"; then
+            required=true
+        fi
+        k person list -o json 2>/dev/null | grep '^\[ *{.*\]$' > "$work/all" || exit 4
+        : > "$work/enrolled"
+        while read -r n; do
+            name_ok "$n"
+            k person credential status "$n" > "$work/status" || exit 4
+            if grep -Eq "$factors" "$work/status"; then
+                printf '"%s"\n' "$n" >> "$work/enrolled"
+            fi
+        done < "$work/admins"
+        printf '{"required":%s,"enrolled":[%s],"people":%s}\n' "$required" "$(paste -sd, "$work/enrolled")" "$(cat "$work/all")" ;;
     groups)     # a JSON list of the groups as Kanidm says them (their members as name@domain)
         k group list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
     group)

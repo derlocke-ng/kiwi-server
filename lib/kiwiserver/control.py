@@ -43,6 +43,7 @@ HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 FLEET_FILES = ("fleet.yaml", "federation.yaml")     # at rest on the node: <name>.age
 SESSION_HOURS = 12             # a login lasts this long at most
 SESSION_IDLE_MINUTES = 30      # where the page never locks, it ends this long after its last use (the page's own looks do not count)
+ACCOUNT_FRESH = 600         # seconds a sign-in at the accounts counts for a step that asks for it anew
 MIN_PASSWORD = 12
 FIRST_RUN = "first-run.json"     # which files a first run is writing, while it does (Control._first_run_cut_off)
 # what a page may start: the command and whether it takes hosts
@@ -624,6 +625,14 @@ class Control:
         self._reported_at = {}                # machine -> when its last report was taken
         self._asks_from = clock()             # since when this node takes reports (asking)
         self._reported_to = {}                # machine -> (the name of this page it reported to, since when) (reported_to)
+        self._login_book, self._login_write = threading.Lock(), threading.Lock()
+        self._logins_dirty = False
+        self._login_file = os.path.join(self.dir, "controller-logins.json")
+        try:
+            logins = json.loads(util.read_text(self._login_file))
+            self._controller_logins = logins if isinstance(logins, dict) else {}
+        except (OSError, ValueError):
+            self._controller_logins = {}
         self._seen_at = {}                    # (desktop_at or controller_at, its name) -> the name of this page it asked at last (client_at)
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
         self._ends_here = {}                  # job -> what it says of this node's own restart, which it ends with (ending())
@@ -657,6 +666,7 @@ class Control:
         self.emergency_logins = emergencylogin.EmergencyLogins(self)
         self._logins = {}           # login id -> its token's parts as last used (_token): one login, whichever of its cookies asks
         self._last_unlock = {}      # login id -> earliest last use of a cookie that still counts
+        self._signed_in = {}        # login id -> when its person last signed in at the accounts
         self._page_locked = set()   # login ids that are locked until somebody unlocks them (pagelock.py)
         self._lock_after_kept = (None, pagelock.DEFAULT)
         self._why_kept, self._why_lock = (0, ""), threading.Lock()     # why the network password is taken, as asked last (password_now)
@@ -721,6 +731,8 @@ class Control:
         self._people_looked = 0               # people_tick: the last look at who may do what in the apps
         self._people_again = False
         self.people_work = threading.Lock()
+        from . import adminlogin
+        self.admin_login = adminlogin.Switch(self)
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
@@ -755,6 +767,7 @@ class Control:
             self._adopt_open()
         except Exception as e:      # noqa: BLE001 - said; the page starts anyway
             util.warn("the open network data was not taken over from the process before: %s" % e)
+        self.admin_login.retry(deliver=False)
 
     # ---- the password and the store ----------------------------------------------------
     @property
@@ -2469,26 +2482,27 @@ class Control:
             with self._mode_lock:
                 yield
 
-    def switch_to_accounts(self):
+    def switch_to_accounts(self, *, job=None):
         from . import fleetstate
         with self.lock, self._mode_lock:
             whose = self._switch_ready("accounts")
-            if not self.accounts_answer():
-                raise KiwiError("Connect the control page to Accounts and check that it answers.")
-            if not (set(self.admin_accounts()) & self.accounts_been()) - self.barred()[1]:
-                raise KiwiError("An admin must log in with their account first.")
-            tried = fleetstate.read(self.fleet_dir).get("recovery_tried") or {}
-            if not tried.get("at") or tried.get("key") != dict(self.store.ways())["recovery"]:
-                raise KiwiError("Try the current recovery key first.")
-            if not self._open_devices(whose):
-                raise KiwiError("Add an admin's own device first.")
-            whose["roles"] = True
             writes = {self.salt_file + ".next": None, self.salt_file: None}
-            self._account_keys(whose, writes=writes, inside=self._copy_access(None), rotate=True)
-            self._end_logins("*")
+            with self.admin_login.verified(job, writes):
+                if not job and not self.accounts_answer():
+                    raise KiwiError("Connect the control page to Accounts and check that it answers.")
+                if not (set(self.admin_accounts()) & self.accounts_been()) - self.barred()[1]:
+                    raise KiwiError("An admin must log in with their account first.")
+                tried = fleetstate.read(self.fleet_dir).get("recovery_tried") or {}
+                if not tried.get("at") or tried.get("key") != dict(self.store.ways())["recovery"]:
+                    raise KiwiError("Try the current recovery key first.")
+                if not self._open_devices(whose):
+                    raise KiwiError("Add an admin's own device first.")
+                whose["roles"] = True
+                self._account_keys(whose, writes=writes, inside=self._copy_access(None), rotate=True)
+                self._end_logins("admin")
             self._copy_tried = -1e12
 
-    def switch_to_password(self, password):
+    def switch_to_password(self, password, *, job=None):
         with self.lock, self._mode_lock, self._password_lock:
             whose = self._switch_ready("password")
             password = (password or "").strip()
@@ -2499,8 +2513,9 @@ class Control:
             writes = {self.open_file: None, self.salt_file + ".next": None, self.salt_file: (salt + "\n").encode()}
             if self.password_emergency():
                 writes[os.path.join(self.dir, "password.json")] = storeopen.encode(dict(self._password_kept(), emergency_only=False))
-            self._new_keys(dict(self.store.ways()), identity, whose, writes, self._copy_access(password))
-            self._end_logins("*")
+            with self.admin_login.verified(job, writes):
+                self._new_keys(dict(self.store.ways()), identity, whose, writes, self._copy_access(password))
+                self._end_logins("admin")
             self._copy_tried = -1e12
 
     def set_password(self, password):
@@ -2623,11 +2638,22 @@ class Control:
         """A login by the network password for who just changed it, after the old logins ended: an emergency login stays that person's."""
         return self._token(user if emergencylogin.is_one(user) else "admin", int(self.clock()))
 
-    def tell_all(self, title, text, only=None):
-        """One attempt from the emergency login worker. Return the channels still owed this message."""
+    def tell_all(self, title, text, only=None, progress=None):
+        """One attempt. Return the channels still owed this message, optionally saving after each delivery."""
         from . import notify
         cfg, network = self.cred_reset()._channels()
-        got = notify.send(cfg, "Kiwi %s: %s" % (network, title), text, "emergency", network, only=only)
+        subject = "Kiwi %s: %s" % (network, title)
+        if progress:
+            left = list(only or (["team " + n for n in notify.team(cfg)] + notify.channels(cfg)))
+            got = []
+            for name in left.copy():
+                sent = notify.send(cfg, subject, text, "emergency", network, only=[name])
+                got.extend(sent)
+                if sent and sent[0][1]:
+                    left.remove(name)
+                    progress(left.copy())
+        else:
+            got = notify.send(cfg, subject, text, "emergency", network, only=only)
         for way, ok, why in got:
             if ok or not only:
                 try:
@@ -4231,6 +4257,7 @@ class Control:
                 self._logins.pop(k, None)
                 self._page_locked.discard(k)
                 self._last_unlock.pop(k, None)
+                self._signed_in.pop(k, None)
         self._logins[got[3]] = got
         body = "|".join(map(str, (urllib.parse.quote(user, safe=":"), *got[1:])))       # (an emergency login's name is what somebody typed)
         return "%s|%s" % (body, hmac.new(self._session_key, body.encode(), hashlib.sha256).hexdigest())
@@ -4343,7 +4370,15 @@ class Control:
         got = self._logins.get(login or "")
         if not got or got[0] != "account:" + (person or "") or not self._state(got)[0] or not self._person_may(person, address, groups):
             return None
-        return self._login_goes_on(login, address)
+        token = self._login_goes_on(login, address)
+        if token:
+            self._signed_in[login] = self.clock()
+        return token
+
+    def account_fresh(self, token):
+        """The account whose person signed in with it within the last ten minutes, for a step that asks for them anew. Or ""."""
+        who, login = self.session(token) or "", self.page_login(token)[1]
+        return who if who.startswith("account:") and 0 <= self.clock() - self._signed_in.get(login, -1e9) < ACCOUNT_FRESH else ""
 
     def end_login(self, login):
         """A clock put ahead and then back must not bring a login back with it."""
@@ -5758,31 +5793,77 @@ class Control:
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the unlock key of %s was not removed: %s" % (name, e))
 
-    def challenge(self, name):
-        """A token only that controller can read: encrypted to its key. None when there is no
-        such controller."""
-        key = dict(self.controllers()).get(name)
-        if not key or name in self.barred()[0] or name == storemod.EMERGENCY:     # (parts are typed on the stick only, no login)
-            return None
-        return storemod.encrypt_to(key, self._controller_token(name).encode())
+    @staticmethod
+    def capabilities(can):
+        words = []
+        if isinstance(can, list):
+            for word in can:
+                if isinstance(word, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", word) and word not in words:
+                    words.append(word)
+                    if len(words) == 8:
+                        break
+        return words
 
-    def _controller_token(self, name, body=None):
-        """Ten minutes as this controller. The token says whose it is and carries this process's mark over that and over
-        the controller's key, so nothing is kept for one that nobody uses (anyone on the controllers' network may ask
-        for a challenge), and a name given to another key later does not take it."""
+    def controller_logins(self):
+        """A reissued name with a different key has never logged in."""
+        keys = self._key_sums()
+        return {n: dict(at=r["at"], can=self.capabilities(r.get("can"))) for n, r in self._controller_logins.items()
+                if n in keys and isinstance(r, dict) and r.get("key") == keys[n] and type(r.get("at")) in (float, int)}
+
+    def _note_controller_login(self, name, key, at, can):
+        with self._login_book:
+            previous = self._controller_logins.get(name)
+            if isinstance(previous, dict) and previous.get("key") == self._key_sum(key) and type(previous.get("at")) in (float, int) \
+                    and at <= previous["at"] <= self.clock():
+                return
+            self._controller_logins = {**self._controller_logins, name: dict(at=at, key=self._key_sum(key), can=can)}
+            self._logins_dirty = True
+
+    def save_controller_logins(self):
+        """Called in a worker after the request, never wait on the disk on the event loop."""
+        if not self._logins_dirty:
+            return
+        with self._login_write:
+            with self._login_book:
+                if not self._logins_dirty:
+                    return
+                current = self._controller_logins
+                self._logins_dirty = False
+            try:
+                util.write_text(self._login_file, json.dumps(current), 0o600)
+            except OSError as e:
+                self._logins_dirty = True
+                util.warn("control: could not keep the last controller logins: %s" % e)
+
+    def challenge(self, name, can=None):
+        """Anyone can ask. Carry capabilities inside the authenticated challenge until its first use."""
+        key = dict(self.controllers()).get(name)
+        if not key or name in self.barred()[0] or name == storemod.EMERGENCY:
+            return None
+        now = self.clock()
+        body = "%s|%d|%s:%d:%s" % (name, int(now) + 600, pysecrets.token_hex(16), int(now * 1000000), ",".join(self.capabilities(can)))
+        return storemod.encrypt_to(key, self._controller_token(name, body, key).encode())
+
+    def _controller_token(self, name, body=None, key=None):
+        """Ten minutes as this controller. Nothing is kept for a challenge nobody answers."""
         body = body or "%s|%d|%s" % (name, int(self.clock()) + 600, pysecrets.token_hex(16))
-        mark = hmac.new(self._session_key, ("controller|%s|%s" % (body, dict(self.controllers()).get(name))).encode(), hashlib.sha256)
+        key = key or dict(self.controllers()).get(name)
+        mark = hmac.new(self._session_key, ("controller|%s|%s" % (body, key)).encode(), hashlib.sha256)
         return base64.urlsafe_b64encode(("%s|%s" % (body, mark.hexdigest())).encode()).decode().rstrip("=")
 
     def controller(self, token):
         try:
             body = base64.urlsafe_b64decode((token or "") + "=" * (-len(token or "") % 4)).decode().rsplit("|", 1)[0]
-            name, expires, _nonce = body.split("|")
-            good = int(expires) >= self.clock() and name in dict(self.controllers()) and name not in self.barred()[0] \
-                and name != storemod.EMERGENCY
-        except ValueError:                  # (no token of ours; binascii.Error and UnicodeDecodeError are ValueErrors)
+            name, expires, nonce = body.split("|")
+            key = dict(self.controllers()).get(name) if int(expires) >= self.clock() else None
+        except ValueError:
             return None
-        return name if good and hmac.compare_digest(self._controller_token(name, body), token) else None
+        if not key or name in self.barred()[0] or name == storemod.EMERGENCY or not hmac.compare_digest(self._controller_token(name, body, key), token):
+            return None
+        if ":" in nonce:
+            _, issued, words = nonce.split(":")
+            self._note_controller_login(name, key, int(issued) / 1000000, words.split(",") if words else [])
+        return name
 
     def revision(self):
         from . import controlsync
@@ -8440,7 +8521,7 @@ class Control:
                 with contextlib.suppress(KiwiError, OSError):       # (out of admins, and not into the next group: no admin from now on)
                     self.roles_read()
             raise util.failed(r.stderr, "not done")
-        if words and words[0] not in ("list", "invites", "requests", "where", "groups", "members"):
+        if words and words[0] not in ("factors", "list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
         if told:
             self.people_soon()
@@ -9049,8 +9130,9 @@ class Control:
 
     def recovery_warnings(self, people):
         """What removing an admin or a controller leaves the other admins to recover with."""
-        from . import config, fleetstate, recovery, ui
-        if not people or not self.account_login():
+        from . import adminlogin, config, fleetstate, recovery, ui
+        accounts = self.network_mode() == "accounts"
+        if not people or not (accounts or self.account_login()):
             return {}
         barred, leaving = self.barred()
         admins = {p["name"] for p in people if p["admin"] and not p.get("off")} - leaving
@@ -9059,14 +9141,22 @@ class Control:
         tried = False
         with contextlib.suppress(KiwiError, OSError, ValueError):
             tried = recovery.key_tried(config.Fleet.load(self.fleet_path), fleetstate.read(self.fleet_dir))
-        return ui.recovery_warnings(admins, own, tried)
+        enrolled = None
+        if accounts:
+            enrolled = set()
+            with contextlib.suppress(KiwiError, OSError, ValueError, TypeError, KeyError):
+                _, _, enrolled = adminlogin.factors(self.accounts_read("factors"))
+            devices = self._open_devices()
+            own = {n: person for n, person in own.items() if n in devices}
+        return ui.recovery_warnings(admins, own, tried, enrolled)
 
     def admins(self):
         """Controllers' Admins (ui.admins_group): the accounts in the control page's admin group with their last login here,
         whether account login is on, and whether the network password is for emergencies only."""
+        mode = self.network_mode()
         if self.locked():
-            return {"state": "locked"}
-        more = {"emergency_only": self.password_emergency(), "roles": self.roles_on()}
+            return {"state": "locked", "mode": mode} if mode == "accounts" else {"state": "locked"}
+        more = {"mode": mode, "emergency_only": self.password_emergency(), "roles": self.roles_on()}
         if not self.has_accounts():
             return dict(more, state="none")
         if self.accounts_wait():
@@ -9229,7 +9319,9 @@ class Control:
         first = self.first_admin()
         if first and first["name"] == person:           # its password is set: the link goes
             os.remove(os.path.join(self.dir, "first-admin.json"))
-        return self._token(who, int(self.clock()))
+        token = self._token(who, int(self.clock()))
+        self._signed_in[self._parts(token)[3]] = self.clock()
+        return token
 
     def play_ca(self):
         return os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.pem")
@@ -10362,6 +10454,8 @@ class Control:
                         if self._summed(meta) and os.path.isfile(self._log_path(meta["id"])):
                             meta["summary"] = self.summary(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
+                    if meta.get("action") == "admin-login":
+                        util.write_text(os.path.join(self.jobs_dir, f), json.dumps(meta), 0o600)
                     cut.append(meta)
 
     def _say_guard(self):
@@ -14805,6 +14899,7 @@ class Control:
                     self.links_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: what the linked networks said: %s" % e)
+                self.admin_login.retry()
                 self._say_cut()                 # what this node's restart cut, said once
                 self._say_guard()               # what its own update's guard did on the machine, said once
                 try:                            # the network's update a self-update handed over

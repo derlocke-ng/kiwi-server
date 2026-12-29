@@ -508,8 +508,13 @@ class Api:
         the other control node is gone (gone_api), which one that was replaced takes too."""
         self.token = None           # a new hello after a 401 must not bring the expired token along
         path = "/api/spare/hello" if spare else "/api/controller/hello"
+        hello = {"name": name}
+        if not spare:
+            hello["can"] = ["store-open"]
+        if self.again:
+            hello["again"] = True
         for wait in (1, 2, 4, 0):
-            code, out = self.call("POST", path, dict({"name": name}, **({"again": True} if self.again else {})))
+            code, out = self.call("POST", path, hello)
             if code != 429 or not wait:
                 break
             time.sleep(wait)                # too many ask at this moment: it knows us all the same

@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from . import addflow, addone, adopt, freshlogin
+from . import addflow, addone, adminlogin, adopt, freshlogin
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
@@ -2462,6 +2462,85 @@ TEMPLATES["notices.html"] = (PERSONS_BANNER + RESTORED_BANNER + "{% if looking o
                                       "{% set heed = (gone or []) or (leftover or []) or "))
 TEMPLATES["steps.html"] = _cut("index.html", '{% from "step.html" import step with context %}\n{% set fresh', "{% if wide %}")
 # (what an action did or why it did not stands at the page's top, in `say` and `error`: these are the cards beside it)
+TEMPLATES["admin-key.html"] = """<div class="adw-row" id="admin-key">
+<span class="ks-dot {{ row.dot }}"></span><span class="adw-rt"><span class="title">Recovery key</span>
+<span class="subtitle" role="status">{{ row.sub }}</span></span>
+<span class="adw-rs" style="flex:0 1 auto;flex-wrap:wrap">
+<input form="admin-switch" type="password" name="recovery" aria-label="Recovery key" autocomplete="off" required
+placeholder="AGE-SECRET-KEY-…" style="width:300px;max-width:48vw">
+<button type="button" class="adw-btn">Check key</button></span></div>"""
+
+TEMPLATES["admin-switch.html"] = """<form id="admin-switch" method="post" action="/controllers/accounts"
+style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">{{ tok }}
+<input type="hidden" name="mode" value="accounts">
+<button class="adw-btn pill suggested" disabled>Use accounts</button>
+<span class="dim" role="status">Missing: {{ missing|join(', ') }}</span></form>
+<script>(function () {
+  const form = document.getElementById("admin-switch"), key = document.getElementById("admin-key");
+  const input = key.querySelector("input"), submit = form.querySelector("button");
+  let needed = {{ missing|tojson }}, checked = false, change = 0;
+  function show() {
+    if (!needed) {
+      submit.disabled = true;
+      form.querySelector(".dim").textContent = "Checks unavailable. Trying again…";
+      return;
+    }
+    const left = needed.filter(name => !checked || name !== "recovery key");
+    submit.disabled = left.length > 0;
+    form.querySelector(".dim").textContent = left.length ? "Missing: " + left.join(", ") : "";
+  }
+  function answer(ok, line) {
+    checked = ok;
+    key.querySelector(".subtitle").textContent = line;
+    key.querySelector(".ks-dot").className = "ks-dot " + (ok ? "ok" : "warn");
+    show();
+  }
+  input.addEventListener("input", () => { change++; answer(false, "Check the recovery key"); });
+  key.querySelector("button").onclick = async function () {
+    if (!input.reportValidity()) return;
+    const mark = ++change, data = new FormData(form);
+    data.set("mode", "check");
+    answer(false, "Checking…");
+    try {
+      const result = await fetch(form.action, {method:"POST", body:data, redirect:"error"});
+      if (!result.ok) throw Error();
+      const row = await result.json();
+      if (mark === change) answer(row.state === "ok", row.line);
+    } catch { if (mark === change) answer(false, "Check failed. Try again."); }
+  };
+  input.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); key.querySelector("button").click(); }
+  });
+  async function poll() {
+    if (!form.isConnected) return;
+    try {
+      if (document.hidden) return;
+      const reply = await fetch(form.action + "?auto=1&poll=1", {cache:"no-store", redirect:"error"});
+      if (!reply.ok) throw Error();
+      const result = await reply.json();
+      if (!form.isConnected) return;
+      if (result.mode !== "password") { location.replace(form.action); return; }
+      const next = new DOMParser().parseFromString(result.html, "text/html");
+      const list = document.querySelector("#login-checks .boxed-list");
+      const other = next.querySelector("#login-checks .boxed-list");
+      if (!other.querySelector("#admin-key")) throw Error();
+      const beside = el => [...el.children].filter(row => row.id !== key.id).map(row => row.outerHTML).join("");
+      if (beside(other) !== beside(list)) {
+        const rows = [...other.children], at = rows.indexOf(other.querySelector("#admin-key"));
+        while (key.previousElementSibling) key.previousElementSibling.remove();
+        while (key.nextElementSibling) key.nextElementSibling.remove();
+        key.before(...rows.slice(0, at));
+        key.after(...rows.slice(at + 1));
+      }
+      needed = result.missing;
+      show();
+    } catch { needed = null; show(); }
+    finally { setTimeout(poll, 3000); }
+  }
+  poll();
+})();</script>"""
+
+
 TEMPLATES["ctl-said.html"] = ('{% if removed %}<p class="muted small">Lost or stolen? <a href="/controllers/lost">Rotate keys</a></p>{% endif %}'
                               + _cut("controllers.html", "{% if invite %}", '<div class="card list">'))
 TEMPLATES["dev-said.html"] = ('{% from "menus.html" import item %}' + re.sub(
@@ -3364,7 +3443,7 @@ def make_app(control: Control):
         return await call_next(request)
 
     # These API changes take the page's login too. The others ask for their own token or proof.
-    PAGE_WRITES = ("/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}")
+    PAGE_WRITES = ("/api/controllers/accounts", "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}")
 
     @app.middleware("http")
     async def own_pages_only(request: Request, call_next):
@@ -3417,6 +3496,7 @@ def make_app(control: Control):
         if getattr(request.state, "secret_shown", False):
             response.headers["Cache-Control"] = "no-store"
         if getattr(request.state, "controller", None):
+            await run_in_threadpool(control.save_controller_logins)
             await run_in_threadpool(control.client_at, request.state.controller, request.headers.get("host"), who="controller_at")
         tok = request.cookies.get(COOKIE)
         if tok and not getattr(request.state, "lan_only", False) and page_use(request) \
@@ -5235,9 +5315,11 @@ def make_app(control: Control):
         about = ""
         if unlock and not getattr(request.state, "lan_only", False):
             who, login = control.page_login(request.cookies.get(COOKIE))
+            place = "" if unlock == "tab" else base64.urlsafe_b64encode(own_place(back).encode()[:1000].decode(errors="ignore").encode()).decode()
             if who and (who.startswith("account:") or control.network_mode() == "accounts"):
-                place = own_place(back).encode()[:1000].decode(errors="ignore")
-                about = login + "." + ("" if unlock == "tab" else base64.urlsafe_b64encode(place.encode()).decode())
+                about = login + "." + place
+            elif place:         # (the network password's login: its page goes on with the account)
+                about = "." + place
         try:
             return account_redirect(c, home, about)
         except KiwiError as e:
@@ -5271,7 +5353,7 @@ def make_app(control: Control):
             token = control.unlock_person(login, person, address(request), groups)
             if not token:                   # somebody else, or it ended: a login of their own, and nothing of the one before
                 control.end_login(login)
-                login = ""
+                login = place = ""
         token = token or (None if fail else control.login_person(person, address(request), groups))
         if not token:
             r = login_view(request, fail or "That account may not manage the network.", account=True)
@@ -5279,8 +5361,8 @@ def make_app(control: Control):
                 r.delete_cookie(ACCOUNT_STATE)
             return r
         r = page("unlocked.html") if login and not place else page(
-            "arrived.html", to=own_place(base64.urlsafe_b64decode(place).decode()) if login else "/",
-            resume=not login and control.network_mode() == "accounts")
+            "arrived.html", to=own_place(base64.urlsafe_b64decode(place).decode()) if place else "/",
+            resume=not login and not place and control.network_mode() == "accounts")
         logged_in(r, token, True)
         r.delete_cookie(ACCOUNT_STATE)
         return r
@@ -7593,6 +7675,8 @@ def make_app(control: Control):
         j = control.job(jid)
         if not j:
             return RedirectResponse("/activity", status_code=303)
+        if j["action"] == "admin-login":
+            return RedirectResponse("/controllers/accounts?job=" + jid, status_code=303)
         what = (", " if j["action"] == "wake" else " ").join(j["hosts"]) or "all machines"
         said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
         if j["action"] == "card" and len(j["hosts"]) == 2:          # (the board's image, the machine with the card reader)
@@ -8745,7 +8829,7 @@ def make_app(control: Control):
         return {"available": available, "people": sorted(people, key=lambda p: p["name"]), "invites": invites,
                 "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "public": public, "error": error,
                 "offboarding": control.offboarding().under_way(), "waits": waits, "access": control.people_access(),
-                "emergency_only": control.password_emergency(), **control.recovery_warnings(people)}
+                "mode": control.network_mode(), "emergency_only": control.password_emergency(), **control.recovery_warnings(people)}
 
     def accounts_page(request, **kw):
         shown = kw.get("shown") or {}
@@ -8767,8 +8851,8 @@ def make_app(control: Control):
                 {"host": h["name"], "module": m, "label": titlesmod.title(m), "connected": os.path.isfile(os.path.join(
                     control.fleet_dir, "secrets", "accounts", "%s-%s-public.json" % (h["name"], m)))}
                 for h in info.get("hosts") or [] for m in uimod.PUBLIC_SSO if m in (h.get("modules") or [])])
-        if not classic(request):        # Accounts from kiwiserver.ui, as Kiwi Server draws it
-            place = uimod.accounts(dict(v, accounts_mode=control.network_mode() == "accounts", id_host=id_host, play=bool(PLAY_HOST), connectable=connectable, export=True,
+        if not classic(request) or v["mode"] == "accounts":        # Accounts from kiwiserver.ui, as Kiwi Server draws it
+            place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable, export=True,
                                         shown=kw.get("shown")), now)
             ctx = PageCtx(request, page_net()[0], {}, "/accounts")
             body = uihtml.draw(place["parts"], ctx)
@@ -8911,7 +8995,7 @@ def make_app(control: Control):
             v = control.offboarding().view(name)
         except KiwiError as e:
             return accounts_page(request, error=str(e))
-        return shared_place(request, "/accounts", uimod.offboard_place(dict(v, accounts_mode=control.network_mode() == "accounts")), error=error)
+        return shared_place(request, "/accounts", uimod.offboard_place(v), error=error)
 
     def offboard_begin(name, chosen, who):
         """Their access now; the keys out of the store and the first rotation with the look right after it (offboard.py)."""
@@ -9392,10 +9476,12 @@ def make_app(control: Control):
 
     def controller_rows(me=None):
         kinds, persons, admin_here = control.controller_kinds(), control.controller_persons(), control.admin_here()
+        logins = control.controller_logins()
         accounts = control.network_mode() == "accounts"
         return [dict({"name": n, "words": "Control node" if accounts and n == "control" else areasmod.controller_words(n, kinds.get(n)), "kind": kinds.get(n) or "", "me": n == me,
                       "removable": n not in areasmod.NOT_REMOVED and n != me},
                      **({} if n in areasmod.NOT_REMOVED else {"person": persons.get(n) or ""}),
+                     **({"can": logins[n]["can"], "at": logins[n]["at"]} if n in logins else {}),
                      # a shared one: whether an account named there has its own role in full ("Admin here")
                      **({"admin_here": n in admin_here} if persons.get(n) == control.SHARED else {}))
                 for n, _key in control.controllers() if n not in control.cred_reset().wait.out]
@@ -9571,6 +9657,13 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
         return dict({"removed": name.strip().lower()}, **({"warning": warned} if warned else {}))
 
+    class NetworkDownload(StreamingResponse):
+        async def __call__(self, scope, receive, send):
+            # Uvicorn can advertise ASGI 2.4 and silently discard writes after a disconnect.
+            # Use Starlette's disconnect listener for this stream so a partial copy never counts.
+            asgi = dict(scope.get("asgi", {}), spec_version="2.3")
+            await super().__call__(dict(scope, asgi=asgi), receive, send)
+
     @app.get("/backups/network.tar")
     def network_copy(request: Request):
         """A copy of the network as it is now, as a download: made in memory, nothing kept here."""
@@ -9588,7 +9681,7 @@ def make_app(control: Control):
             for i in range(0, len(data), 65536):
                 yield data[i:i + 65536]
             await run_in_threadpool(control.network_copy_sent, data)
-        return StreamingResponse(pieces(), media_type="application/x-tar", headers={
+        return NetworkDownload(pieces(), media_type="application/x-tar", headers={
             "Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store",
             "Content-Length": str(len(data)), "X-Accel-Buffering": "no"})       # (nginx would take it all at once)
 
@@ -10562,7 +10655,7 @@ def make_app(control: Control):
         return "%s://%s" % (request.url.scheme, page_host(request.headers.get("host") or request.url.netloc))
 
     def controllers_page(request, **kw):
-        if not classic(request):
+        if not classic(request) or control.network_mode() == "accounts":
             return shared_controllers(request, **kw)
         return page("controllers.html", request, "/controllers", ways=control.controllers(), kinds=control.controller_kinds(), rot=control.rotation(),
                     remove_device=control.admins().get("remove_device", {}) if control.account_login() else {},
@@ -10889,6 +10982,7 @@ def make_app(control: Control):
                 "master-use": {"post": "/hosts/%s/master" % host}, "master-places": {"post": "/hosts/%s/master/places" % host},
                 "standby-use": {"post": "/hosts/%s/master/standby" % host},
                 "add-admin": {"href": "/controllers/admins"},
+                "use-password": {"post": "/controllers/accounts", "fields": {"mode": "password"}},
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
                 "controller-roles": {"post": "/controllers/roles", "fields": {"on": rest}},
                 "password-emergency": {"post": "/controllers/password-mode", "fields": {"emergency_only": rest}},
@@ -10993,7 +11087,7 @@ def make_app(control: Control):
                  "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}
         place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved(),
-                                accounts_mode=control.network_mode() == "accounts", emergency_logins=emergency_seen(request)))
+                                mode=control.network_mode(), emergency_logins=emergency_seen(request)))
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
         return page("ui.html", request, "/", live=True, adw=True, place=place, body=body)
 
@@ -11100,7 +11194,7 @@ def make_app(control: Control):
         links_shown(request, net.get("admins"))
         me = bearer(request)            # (Kiwi draws this place too: its phone is in with its own key, not the password)
         net["session"] = control.session(request.cookies.get(COOKIE)) or ""
-        net["accounts_mode"] = control.network_mode() == "accounts"
+        net["mode"] = control.network_mode()
         net["key_only"] = not me and control.recovery_login()
         if me:
             net["viewer"] = me
@@ -11285,6 +11379,110 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         return dict(control.spare_state(), job=jid)
 
+    def account_session(request):
+        who = control.session(request.cookies.get(COOKIE)) if not getattr(request.state, "lan_only", False) else None
+        return who if who and who.startswith("account:") else ""
+
+    def fresh_account_login(request):
+        """Who signed in at the accounts within the last ten minutes: an open page alone changes nobody's way in."""
+        return control.account_fresh(request.cookies.get(COOKIE)) if account_session(request) else ""
+
+    def login_checks_data(request, typed=""):
+        switch = control.admin_login
+        who = account_session(request)
+        mode = control.network_mode()
+        if mode == "password" or control.locked():
+            checks = switch.rows(who, typed, address(request), signed_in=bool(fresh_account_login(request)))
+        else:
+            checks = [switch.account(who, bool(fresh_account_login(request)))]
+        data = {"mode": mode, "checks": checks, "missing": adminlogin.missing(checks)}
+        if who:
+            data["csrf"] = control.csrf(request.cookies[COOKIE])
+        return data
+
+    @app.get("/api/controllers/accounts")
+    def api_admin_login(request: Request):
+        if not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return JSONResponse(login_checks_data(request), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/controllers/accounts")
+    @in_a_thread
+    async def api_admin_switch(request: Request):
+        if not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        request.state.secret_shown = True
+        token = request.cookies.get(COOKIE)
+        if not account_session(request) or not util.same_mark(control.csrf(token), request.headers.get("x-kiwi-csrf", "")):
+            return JSONResponse(dict(login_checks_data(request), error="Use your own admin session."), status_code=403)
+        body = await api_body(request)
+        if not body or any(not isinstance(body.get(k, ""), str) for k in ("mode", "recovery", "password", "again")):
+            return JSONResponse({"error": "Send the login choice as JSON."}, status_code=400)
+        mode = body.get("mode")
+        data = login_checks_data(request, body.get("recovery", "") if mode in ("accounts", "check") else "")
+        if mode == "check":
+            return data
+        if mode == "accounts" and any(r["key"] == "recovery" and r["state"] != "ok" for r in data["checks"]):
+            return JSONResponse(dict(data, error="Check the recovery key."), status_code=400)
+        try:
+            job = control.admin_login.start(mode, fresh_account_login(request), token, address(request),
+                                            body.get("recovery", ""), body.get("password", ""), body.get("again", ""))
+        except KiwiError as e:
+            return JSONResponse(dict(data, error=str(e)), status_code=400)
+        return JSONResponse(dict(data, job=job), status_code=202)
+
+    @app.get("/controllers/accounts")
+    def admin_login_page(request: Request, poll: bool = False, job: str = "", change: bool = False):
+        if not control.locked() and not user(request):
+            return login_page()
+        if job and user(request):
+            meta = control.job(job)
+            if not meta or meta["action"] != "admin-login":
+                raise HTTPException(404)
+            place = uimod.admin_login_job(meta)
+            ctx = PageCtx(request, {"machines": []}, {"progress": lambda p: "<script>setTimeout(kiwiReload, 1500)</script>"})
+            return page("ui.html", request, "/controllers", adw=True, place=place, body=uihtml.draw(place["parts"], ctx))
+        switch = control.admin_login
+        if not control.locked() and control.network_mode() == "accounts":
+            if poll:
+                return {"mode": "accounts"}
+            place = uimod.password_place(switch.account(account_session(request), bool(fresh_account_login(request))), change, MIN_PASSWORD)
+            body = uihtml.draw(place["parts"], PageCtx(request, {"machines": []}))
+            return page("ui.html", request, "/controllers", adw=True, place=place, body=body)
+        checks = switch.rows(account_session(request), signed_in=bool(fresh_account_login(request)))
+        place = uimod.admin_login_place(checks)
+        needed = adminlogin.missing(checks)
+        ctx = PageCtx(request, {"machines": []}, here="/controllers/accounts")
+        ctx.slots = {
+            "sentence": lambda p: markupsafe.Markup("<p style='margin:0'>The secret store then opens only with an admin's device or the recovery key, "
+                                                    "no longer with a password.</p>"),
+            "recovery": lambda r: env.get_template("admin-key.html").render(row=r),
+            "switch": lambda p: env.get_template("admin-switch.html").render(tok=ctx.tok, missing=needed)}
+        request.state.secret_shown = True
+        if poll:
+            return dict(mode=control.network_mode(), missing=needed, html=uihtml.draw([uimod.login_checks(checks)], ctx))
+        body = uihtml.draw(place["parts"], ctx)
+        return page("ui.html", request, "/controllers", adw=True, place=place, body=body)
+
+    @app.post("/controllers/accounts")
+    def admin_login_do(request: Request, csrf: str = Form(""), mode: str = Form(""), recovery: str = Form(""),
+                       password: str = Form(""), again: str = Form("")):
+        who = posted(request, csrf)
+        if not who:
+            return login_page()
+        if mode == "check" and not control.locked():
+            r = JSONResponse(control.admin_login.key(recovery, who, address(request)))
+            r.headers["Cache-Control"] = "no-store"
+            return r
+        if not getattr(request.state, "posted", False):
+            raise HTTPException(403, "Use your own admin session.")
+        try:
+            job = control.admin_login.start(mode, fresh_account_login(request), request.cookies.get(COOKIE), address(request),
+                                            recovery, password, again)
+        except KiwiError as e:
+            return went(request, "/controllers/accounts?change=1" if mode == "password" else "/controllers/accounts", error=str(e))
+        return went(request, "/controllers/accounts?job=" + job, "Checking admin access.", drawn=True)
+
     @app.get("/controllers/admins")
     def admins_add(request: Request):
         """Add admin: the accounts that are no admin yet (ui.admins_add_place)."""
@@ -11437,11 +11635,11 @@ def make_app(control: Control):
         as a page."""
         if not user(request):
             return login_page()
-        if classic(request):
+        mode = control.network_mode()
+        if classic(request) and mode == "password":
             return page("ctl-lost.html", request, "/controllers", rot=control.rotation())
         net, _ms, _st, _info = page_net()
-        net["accounts_mode"] = control.network_mode() == "accounts"
-        place = uimod.rotate_keys(net, control.rotation())
+        place = uimod.rotate_keys(dict(net, mode=mode), control.rotation())
         body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/controllers/lost"))
         return page("ui.html", request, "/controllers", adw=True, place=place, body=body)
 
@@ -11965,7 +12163,11 @@ def make_app(control: Control):
             return JSONResponse({"error": state[0], "fingerprint": state[1]} if state[1] else {"error": state[0]}, status_code=403)
         hellos[who] = hellos.get(who, 0) + 1
         try:
-            blob = await run_in_threadpool(control.challenge, asked)
+            can = body.get("can") if isinstance(body, dict) else None
+            if can:
+                blob = await run_in_threadpool(control.challenge, asked, can)
+            else:
+                blob = await run_in_threadpool(control.challenge, asked)
         finally:
             hellos[who] -= 1
             if not hellos[who]:
@@ -12245,6 +12447,8 @@ def make_app(control: Control):
 
     def job_fields(j):
         out = {k: j.get(k) for k in JOB_FIELDS}
+        if j.get("action") == "admin-login":
+            out.update(stage=j["stage"], mode=j["mode"])
         if "network_update" in j:
             out["network_update"] = j["network_update"]
         if j.get("self_job"):

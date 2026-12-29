@@ -2049,6 +2049,13 @@ class Store:
     def _remember_tree(self, digest):
         util.write_text(self._digest_file(), digest, 0o600)
 
+    def require_identity(self, identity):
+        """A push changed the recipients. Before giving up the open copy, let age distinguish a
+        broken header from an ordinary key change. A disposable key cannot open the new store."""
+        if not identity:
+            _decrypted(_decrypt(keygen()[0], self.file), "this secret store")
+            raise WrongKey("that key does not open this secret store")
+
     def _decrypt(self, identity, blob=None):
         if not identity:
             # A push replaced the control key. Let age check the header before calling it a change of password.
@@ -2270,6 +2277,7 @@ class Store:
 
     def _unlock(self, identity, kept=None, check=None):
         from . import answers
+        self.require_identity(identity)
         if os.path.exists(self.link) and not os.path.islink(self.link):     # (asked before anything is decrypted into RAM)
             raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
         # the file read once: its sum is of the bytes decrypted. A save in between is newer than what is opened, and the next

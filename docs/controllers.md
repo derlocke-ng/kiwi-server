@@ -25,6 +25,22 @@ On a network that runs the Accounts app, a controller's ⋮ has **Person…**. I
 the controller. The audit log then names this person and the controller for everything done from it. A computer can be *shared* (the log names whoever is logged in there), and a
 controller can have nobody.
 
+## Use accounts for admins
+
+Log in with your own admin account. Under **Controllers → Admins**, choose **Use accounts…**.
+Accounts must answer and require a second factor for admins. Each admin needs a passkey or a
+second factor. Use **Reset link** beside a name to help that person set one up.
+
+Open Kiwi on an admin's own phone or Kiwi Server on their computer. The page checks for a
+device that can open the store and has logged in in the last ten minutes. Type the recovery
+key and choose **Check key**, then **Use accounts**. A missing backup elsewhere or a device
+without a person only gives a warning.
+
+The network password and logins made with it end. Controller roles apply. After a restart,
+an admin's own device or the recovery key opens the store unless it opens automatically.
+To go back, select **Admins log in with accounts → Use a password…** and enter a new
+network password twice.
+
 ## Remove a controller
 
 Under its ⋮, **Remove…** takes the controller's key out of the secret store. From then on it opens nothing new. The

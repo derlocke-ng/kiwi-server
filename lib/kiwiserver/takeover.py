@@ -341,6 +341,9 @@ class Taker:
                 raise KiwiError("the network data here cannot be used: %s" % got["wrong"])
             files = {n: util.read_bytes(os.path.join(got["dir"], n)) for n in spare.NETWORK + (spare.STATE_FILE,)
                      if os.path.isfile(os.path.join(got["dir"], n))}
+            # (a network password: no try at the key, so it does not count as one)
+            if storeopen.FILE in files and (password is not None or recovery is not None and not recovery.strip().upper().startswith("AGE-SECRET-KEY-")):
+                raise util.NamedError("recovery-key-asked", "Admins log in with accounts here. Enter the recovery key.")
             identity = device = None
             try:
                 ways = dict(storemod.list_ways(files[storemod.RECIPIENTS].decode()))

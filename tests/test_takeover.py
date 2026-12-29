@@ -501,6 +501,21 @@ class TestTakingOver(Two):
         self.assertEqual(self.who()["quince"]["role"], charge.SPARE)
         self.assertEqual([n for n in os.listdir(os.environ["KIWI_STORE_RAM"]) if n.startswith("take-")], [])
 
+    def test_a_network_password_where_admins_have_accounts_names_the_recovery_key(self):
+        """Backlog 720: it said "wrong password", or that the key did not open the store. It is no try either."""
+        self.sent()
+        write(os.path.join(spare.received(self.new)["dir"], "control", "open.json"), "{}")
+        t = self.taker()
+        for _ in range(3):
+            for typed in ({"password": PASSWORD}, {"recovery": PASSWORD}, {"recovery": ""}):
+                with self.assertRaises(util.NamedError) as e:
+                    t.start(address="10.8.6.2", **typed)
+                self.assertEqual((e.exception.name, str(e.exception)), ("recovery-key-asked", "Admins log in with accounts here. Enter the recovery key."))
+        with self.assertRaisesRegex(util.KiwiError, "The key did not open the store"):      # (a recovery key, another one's)
+            t.start(address="10.8.6.2", recovery="age-secret-key-1" + "q" * 58)
+        self.assertEqual(len(t.failures["10.8.6.2"]), 1)
+        self.assertEqual(self.who()["quince"]["role"], charge.SPARE)
+
     def test_a_job_cut_by_the_takeover_has_its_end_in_the_audit_log(self):
         """The lab, 25 Dec 2026: a running job's record is in the machine's memory, so after a takeover in the middle of it (or a
         control node that died) only its beginning was left, and nobody could tell that it never ended."""
@@ -1755,6 +1770,12 @@ class TestTheSparesPage(unittest.TestCase):
         self.taker.start = mock.Mock()
         self.assertEqual(self.ask("POST", "/take", urllib.parse.urlencode(dict(form, anyway="1")), "application/x-www-form-urlencoded")[0], 303)
         self.taker.start.assert_called_once_with(address="127.0.0.1", anyway=True, recovery="AGE-SECRET-KEY-1X")
+        # a password typed there, or sent by a program: the sentence, and no 403 of a wrong one
+        self.taker.start = mock.Mock(side_effect=util.NamedError("recovery-key-asked", "Admins log in with accounts here. Enter the recovery key."))
+        status, body = self.ask("POST", "/take", urllib.parse.urlencode(dict(form, recovery="a password")), "application/x-www-form-urlencoded")
+        self.assertEqual((status, "Admins log in with accounts here. Enter the recovery key." in body), (409, True))
+        status, body = self.ask("POST", "/api/spare/take", json.dumps({"password": "a password"}))
+        self.assertEqual((status, json.loads(body)), (409, {"error": "Admins log in with accounts here. Enter the recovery key."}))
         silent = {"machine": "quince", "silent": True, "ready": True}
         for accounts, field in ((True, ("Recovery key", None)), (False, ("Network password", True))):
             form = next(p for p in ui.spare_parts(dict(silent, accounts=accounts)) if p["kind"] == "form")

@@ -373,7 +373,7 @@ class Skip(tk.Base):
         self.assertFalse(selfupdate.read(c.dir))
 
     def test_key_switch_in_the_window(self):
-        state = {"wireguard": {"quince": {"switch": "window"}}}
+        state = {"wireguard": {"quince": {"switch": "window", "old": "A", "new": "B"}}}
         with mock.patch.object(rotate, "agent_reports", return_value=({}, {})), mock.patch.object(rotate, "switch_waits", return_value=[]):
             def when():
                 return self.c.rotation_steps(state, self.now)["wireguard"]["quince"]["switches"]
@@ -382,7 +382,7 @@ class Skip(tk.Base):
             self.now = SUNDAY
             self.assertEqual(when(), until)
             # one that was cut off after the key was sent goes on: the master may have it already
-            state["wireguard"]["quince"]["put"] = "x"
+            state["wireguard"]["quince"]["put"] = {"to": "new", "number": 2, "at": ""}
             self.assertEqual(when(), SUNDAY)
             del state["wireguard"]["quince"]["put"]
             self.now = until

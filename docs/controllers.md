@@ -17,6 +17,9 @@ data. The key stays in that computer's keyring.
 A phone becomes a controller when you add it: press **+**, choose **Smartphone**, and tick **Controller**. Kiwi on the phone
 scans one QR code, which puts the phone on the VPN and joins it as a controller.
 
+Without an invite, a computer joins by its person's login: in **Join as controller…**, type the control page's address and press
+**Join**. The browser opens the login. The computer must trust the network's CA certificate already.
+
 *Controller invites* lists the invites that are still valid. **Revoke…** makes one invalid before it is used.
 
 ## Say whose it is
@@ -24,6 +27,29 @@ scans one QR code, which puts the phone on the VPN and joins it as a controller.
 On a network that runs the Accounts app, a controller's ⋮ has **Person…**. It names the account of the person who uses
 the controller. The audit log then names this person and the controller for everything done from it. A computer can be *shared* (the log names whoever is logged in there), and a
 controller can have nobody.
+
+## Use a shared computer
+
+A computer that several people use needs no copy of the network. In **Join as controller…**, type the control page's address and
+turn on **Shared computer**. Kiwi Server then starts with the login, and everyone uses their own account and role.
+
+The computer keeps the address, the CA certificate and the names last used there. It gets no controller key and no network data.
+**Switch user** ends one person's login before the next one begins.
+
+Some places open in the browser instead: the network settings, a machine's settings and the network map.
+
+## Lock Kiwi Server
+
+The foot of the sidebar shows whose window it is. Its menu has these entries:
+
+| Entry | What it does |
+|---|---|
+| **Lock** | hides the window until the same person logs in again |
+| **Switch user** | ends this login and shows the next one (networks with accounts) |
+| **Log out** | on an own computer, locks the window and closes that computer's secret store; on a shared one, ends the login |
+
+On a network with one password, that password ends the lock. The recovery key ends it too, also while the control node is off.
+The lock covers the window only. Encrypt the computer's disk to protect the data on it.
 
 ## Use accounts for admins
 
@@ -72,6 +98,9 @@ rotated yet is listed in [The control node in detail](control-reference.md#rotat
 ```bash
 kiwi-server control invite ~/kiwi/fleet.yaml                     # a controller invite
 kiwi-server control join ~/kiwi/fleet.yaml <link>                # on the new computer
+kiwi-server control join ~/kiwi/fleet.yaml --login https://control.example   # the same, by logging in there
+kiwi-server control me ~/kiwi/fleet.yaml                         # whose this computer is, and its role
+kiwi-server control open-store ~/kiwi/fleet.yaml                 # open the control node's closed secret store
 kiwi-server control invites ~/kiwi/fleet.yaml                    # the invites that are still valid
 kiwi-server control controllers ~/kiwi/fleet.yaml                # the controllers
 kiwi-server control controllers ~/kiwi/fleet.yaml --remove office-laptop

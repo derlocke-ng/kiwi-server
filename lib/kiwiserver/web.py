@@ -12295,7 +12295,8 @@ def make_app(control: Control):
         controller that waits for its person, `may` is empty then); `may`: every word of may.MAY that role has, all that this person can do
         here (an app hides by it and keeps no table); `name`: the controller, or the page's login; `person`: the
         account behind it, or "". `why`: "store-closed" when there is no role because whose the controllers are is in the
-        closed secret store and in no copy: POST /api/store/open first. 401 when nobody is logged in."""
+        closed secret store and in no copy: POST /api/store/open first. `csrf`: only for a login of the page, what its forms send
+        along. 401 when nobody is logged in."""
         who = asking(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -12312,6 +12313,8 @@ def make_app(control: Control):
                            "name": person or name, "emergency": not controller and emergencylogin.is_one(name)},
                  "account_login": bool(control.admin_client() and control.admin_back()),
                  "password": {"taken": bool(why), "why": why}, "lock_after": control.lock_after()}
+        if not controller:              # (for a program that posts the page's forms with this login: Kiwi Server on a shared computer)
+            shown["csrf"] = control.csrf(request.cookies.get(COOKIE))
         return JSONResponse(dict({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person, **shown},
                                  **({"why": "store-closed"} if closed else {})),
                             headers={"Cache-Control": "no-store"})

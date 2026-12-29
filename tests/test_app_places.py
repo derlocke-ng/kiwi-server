@@ -168,6 +168,51 @@ class AppPlaces(unittest.TestCase):
                     if verb in ("add", "ticked"):        # a second lookup used to raise only when clicked
                         then()
 
+    def test_the_persons_menu(self):
+        """Whose window it is (backlog 670): in a network with one password "admin", and no word of accounts."""
+        w = types.SimpleNamespace(me={}, **{k: k for k in ("lock_window", "switch_user", "log_out")})
+        bind(w, self.env, "Window", "person_name", "person_entries")
+        for me, name, menu in (
+                ({"kind": "password", "locks": True}, "admin", ["Lock", "Log out"]),
+                ({"kind": "password", "person": "mira", "locks": True}, "admin", ["Lock", "Log out"]),
+                ({"kind": "password", "locks": False}, "admin", []),                 # (nothing could end a lock there)
+                ({"kind": "accounts", "person": "mira", "locks": True}, "mira", ["Lock", "Switch user", "Log out"]),
+                ({"kind": "accounts", "person": "", "locks": True}, "No person", [])):
+            w.me = me
+            entries = w.person_entries()
+            self.assertEqual((w.person_name(), [e[1] for e in entries]), (name, menu))
+            self.assertTrue(all(len(e[2]) <= 50 for e in entries))
+            if me["kind"] == "password":
+                self.assertNotRegex(str(entries), "(?i)account|emergency|user")
+
+    def test_the_banner_opens_what_is_closed(self):
+        ran = []
+        w = types.SimpleNamespace(doc=types.SimpleNamespace(path="/n/fleet.yaml"), cli="cli", store_banner=mock.Mock(), locked=lambda: w.shut,
+                                  toggle_store=lambda: ran.append("here"), shut=True, me={})
+        bind(w, dict(self.env, run_cli_then=lambda _c, args, _d, **_k: ran.append(args[1])), "Window", "open_store")
+        for shut, opens, what in ((True, False, ["here"]), (False, True, ["open-store"]), (True, True, ["here", "open-store"])):
+            w.shut, w.me = shut, {"opens": opens}
+            ran.clear()
+            w.open_store()
+            self.assertEqual(ran, what)
+
+    def test_a_place_of_somebodys_login_goes_by_its_own_acts(self):
+        """Nothing a shared computer shows may fall back to this window's own commands."""
+        did = []
+        login = types.SimpleNamespace(post=lambda p, f: did.append((p, f)))
+        win = types.SimpleNamespace(covered="view", doc=types.SimpleNamespace(path="/n/fleet.yaml"), ui_ask=lambda q, then: did.append(q[1]) or then())
+        view = types.SimpleNamespace(win=win, login=login, touch=lambda: None, ask=lambda work, then=None, **_k: work(), went=None,
+                                     acts={"lock": {"post": "/lock", "confirm": "Close?"}, "mine": None})
+        env = dict(self.env)
+        bind(view, env, "NodeView", "action", "do")
+        win.node_view = view
+        bind(win, env, "Window", "ui_action", "ui_then")
+        win.ui_action("lock")({"a": "b"})
+        self.assertEqual(did, ["Close?", ("/lock", {"a": "b"})])
+        for do in ("mine", "protect", "apply:papaya", "/machines"):
+            self.assertIsNone(win.ui_action(do), do)
+            self.assertIsNone(win.ui_then(do, "", ["A", "b", "c"]), do)
+
     def test_add_app_opens_the_machine_picker(self):
         w = self.w
         bind(w, self.env, "Window", "add_menu")

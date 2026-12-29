@@ -11,9 +11,11 @@ import socket
 import datetime
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
+import signal
 import contextlib
 import subprocess
 import sys
@@ -7982,6 +7984,46 @@ def accepted_key(found, name, fingerprint=None):
     return r["fingerprint"]
 
 
+def control_join_login(args, fleet_dir, me):
+    """`control join --login ADDRESS`: the page a person logs in at is said, then how it goes. With --porcelain (Kiwi Server) a JSON line
+    each, and a line on stdin is a recovery key typed there as the yes; the end of stdin, or a signal, ends the request."""
+    lines, ended = queue.Queue(), threading.Event()
+    if args.porcelain:
+        def read():
+            for line in sys.stdin:
+                lines.put(line.strip())
+            ended.set()
+        threading.Thread(target=read, daemon=True).start()
+
+    def typed():
+        try:
+            return lines.get_nowait()
+        except queue.Empty:
+            return ""
+
+    def said(what):
+        if args.porcelain:
+            print(json.dumps(what), flush=True)
+        elif what["state"] == "asked":
+            util.say("log in with your account at %s" % what["page"])
+            util.say("this computer: %s, fingerprint %s" % (what["name"], what["fingerprint"]))
+        elif what["state"] == "yes":
+            util.say("logged in. Another device of yours, or an admin, says yes on the control page: Controllers")
+        elif what["state"] == "closed":
+            util.say("the control node's secret store is closed: an admin's own phone or computer opens it")
+
+    def end(*_a):
+        raise KeyboardInterrupt
+    before = signal.signal(signal.SIGTERM, end)         # (the app ends it so: the request is taken back, as for Ctrl+C)
+    try:
+        name = controlsync.join_by_login(fleet_dir, args.login, me, args.address, args.identity, said, typed, ended.is_set, force=args.force)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    said({"state": "in", "name": name})
+    if not args.porcelain:
+        util.say("joined as controller %s: the network data is in %s" % (name, fleet_dir))
+
+
 def cmd_control(args):
     """The fleet to the control node or back; or this computer asks to become a controller."""
     from . import controlsync
@@ -8022,6 +8064,23 @@ def cmd_control(args):
         util.say("%s asks to join as controller %s. On a controller of the network, accept it when it shows the fingerprint %s too (Kiwi Server "
                  "shows the request, or: kiwi-server control accept <network> %s). Then run this command again here."
                  % (socket.gethostname(), me, store.fingerprint(public), me))
+        return
+    if args.action == "join" and args.login:        # its person logs in at the control page, and that login is the yes
+        control_join_login(args, fleet_dir, me)
+        return
+    if args.action == "me":         # whose this computer is, and whether its key opens the control node's store now
+        out = controlsync.me_api(fleet_dir, key)
+        if args.porcelain:
+            print(json.dumps(out))
+            return
+        util.say("%s%s" % (out["person"] or ("admin" if out["kind"] == "password" else "nobody"), ", " + out["role"] if out["role"] else ""))
+        util.say({"open": "the control node's secret store is open", "away": "the control node does not answer",
+                  "closed": "the control node's secret store is closed%s" % (": kiwi-server control open-store %s" % typed_path(args.fleet) if out["opens"] else ""),
+                  "none": "this network has no control node"}[out["node"]])
+        return
+    if args.action == "open-store":
+        controlsync.open_there(fleet_dir, key)
+        util.say("the control node's secret store is open")
         return
     if args.action == "settings":   # Kiwi Server's Save: what a person changed, as the page's Settings sends it
         control_settings(args, fleet_dir, fleet_name, key)
@@ -16597,11 +16656,12 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "device", "invites", "controllers", "admins", "settings",
-                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "emergency-logins", "joins", "offboard"],
+                                       "me", "open-store", "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "emergency-logins", "joins", "offboard"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; device: its tunnel; invites: the controller invites that are out; controllers: the "
-                        "controllers the control node knows; settings: changed settings (JSON on stdin) saved there; "
+                        "controllers the control node knows; me: whose this controller is; open-store: the control node's secret store, "
+                        "with this controller's key; settings: changed settings (JSON on stdin) saved there; "
                         "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node; "
                         "former: the control page's names from before that desktops still use; "
                         "publish: a network restored from a network backup reaches the machines (without --yes: only shown); "
@@ -16646,6 +16706,7 @@ def build_parser():
     s.add_argument("--number", type=int, help=argparse.SUPPRESS)       # (charge, spare-send: the control node's own)
     s.add_argument("--dir", metavar="FOLDER", help="a synced folder (Nextcloud, …) instead of a control node: push, pull, join")
     s.add_argument("--name", help="join: what this controller is called there (default: its hostname)")
+    s.add_argument("--login", metavar="ADDRESS", help="join: without an invite: you log in at the control page with this address")
     s.add_argument("--fingerprint", metavar="FP", help="accept: the fingerprint of the key that this controller may have, as it shows it "
                                                        "(without: asked at the terminal)")
     s.add_argument("--address", help="join: where to connect when the control node's name does not resolve here")

@@ -266,6 +266,13 @@ class TestNames(unittest.TestCase):
             return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
         self.assertEqual(self.raised(backup.prune_repository, "c@n", "podman", "/d/x", "r:1", "p", lock="/l", runner=busy), "offsite-busy")
 
+    def test_key_here(self):
+        """A computer that has a key for the network joins it by login once more: only when a person says so (JoinDialog, Join again?)."""
+        with mock.patch.object(controlsync, "by_address", return_value=("https://control.test", {"ca": "PEM", "store": "abc", "pq": False})), \
+                mock.patch.object(store, "keyring_held", return_value="AGE-SECRET-KEY-1ABC"), mock.patch.object(controlsync, "join_login") as asked:
+            self.assertEqual(self.raised(controlsync.join_by_login, os.path.join(self.tmp, "new"), "control.test", "desk"), "key-here")
+        asked.assert_not_called()
+
     def test_push_closed(self):
         api = mock.Mock()
         api.call.return_value = (423, {"closed": True, "error": "Open the secret store on the control node and send again."})

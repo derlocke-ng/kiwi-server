@@ -2233,7 +2233,7 @@ class UnlockDialog(Area):
         listed = self.win.ui_net()["machines"] if self.win.doc.path else []
         waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
         pending = {m["name"] for m in listed if m.get("pending")}       # (a change waits for Apply: its row says so)
-        place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting, pending)
+        place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting, pending, (got or {}).get("groups") or [])
 
         def drawn():
             col.show(self.win.ui_long(self, place, "/unlock", drawn))
@@ -12970,6 +12970,8 @@ class Window(Adw.ApplicationWindow):
             "federation-save": lambda: self.area_do("federation", lambda a: a.save()),
             "ring": lambda: self.ring(rest.split(":")[0], host),
             "unlock-pause": lambda: self.unlock_setting("unlock-pause", rest),
+            "unlock-group": lambda: self.unlock_group(*rest.split(":", 1)),
+            "at-boot-group": lambda: self.unlock_group(*rest.split(":", 1)),
             "at-boot": lambda: self.unlock_setting("at-boot", rest.split(":")[0], host if ":" in rest else ""),
             "unlock-all": lambda: self.spawn(["unlock", path] + [n for n in rest.split(",") if n], "Unlocking %s…" % rest.replace(",", ", ")),
             "unlock-set": lambda: self.unlock_set(*unlocksetmod.parts(rest)),
@@ -13075,6 +13077,16 @@ class Window(Adw.ApplicationWindow):
         else:
             self.spawn(["control", "run", self.doc.path, "at-boot"] + ([host] if host else []) + ["--at", at],
                        "%s: At boot %s…" % (host or "Every machine", at.replace("-", " ")))
+        self.areas_stale.add("unlock")
+
+    def unlock_group(self, how, group):
+        """The PCs and laptops of a VPN group (backlog 460), as the control page's /unlock/group: Automatic for `how` hours (0: until it is
+        switched off), `off`: no longer, or their At boot. Disk unlock asks again after it."""
+        from kiwiserver import unlock as unlockmod
+        at_boot = {value: label for value, label, _line in unlockmod.AT_BOOT}
+        self.spawn(["unlock", self.doc.path, "--group=" + group] + (["--stop"] if how == "off" else ["--at-boot", how] if how in at_boot else
+                                                                   ["--for", "on" if how == "0" else how]),
+                   "%s: %s…" % (group, "stopping" if how == "off" else at_boot.get(how, "Automatic")))
         self.areas_stale.add("unlock")
 
     def unlock_set(self, what, value, host):

@@ -185,7 +185,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
         auth = request.headers.get("authorization") or ""
         return auth[7:] if auth.startswith("Bearer ") else ""
 
-    hellos = []
+    hellos = web.Hellos()
 
     @app.post("/api/spare/hello")
     @app.post("/api/v1/spare/hello")
@@ -194,13 +194,11 @@ def make_app(fleet_path, clock=time.time, taker=None):
             body = await request.json()
         except ValueError:
             body = None
-        if len(hellos) >= 4:            # (each one runs age, and nobody has proved anything yet)
-            return JSONResponse({"error": "too many at once: try again"}, status_code=429, headers={"Retry-After": "2"})
-        hellos.append(1)
-        try:
+        who = util.client_address(request)
+        if not await hellos.turn(who):
+            return web.Hellos.refused()
+        with hellos.going(who):
             challenge = await run_in_threadpool(taker.challenge, body.get("name")) if isinstance(body, dict) else None
-        finally:
-            hellos.pop()
         if not challenge:
             return JSONResponse({"error": "unknown"}, status_code=404)
         return {"challenge": base64.b64encode(challenge).decode()}

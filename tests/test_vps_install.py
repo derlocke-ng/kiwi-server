@@ -580,6 +580,21 @@ class TestInstall(unittest.TestCase):
                 self.assertIn("again", said)
                 client.upload_iso.assert_not_called()
 
+    def test_a_nickname_of_a_machine_with_two_records_says_what_to_set(self):
+        """The question could not name the server, so its answer was refused, and asking again gave the same question."""
+        util.write_text(self.path, util.read_text(self.path).replace("server: 7", "server: west"))
+        old = dict(name="gate", key="before.iso", target="ucore", media="old", pending=False)
+        cli.change_state(self.f, lambda s: s.update(server_installs={"netcup:7": old, "netcup:8": dict(old, key="other.iso", media="other")}))
+        client = provider()
+        client.find.side_effect = lambda _: {"id": 7, "name": "west"}
+        asked = installmod.confirmed(installmod.saved(self.path, "gate"))
+        rc, said = run(client, "next", self.path, "gate", "--yes", "--install-again", "--confirmed", asked)
+        self.assertEqual((rc, "Set vps.server to 7, then install again" in said), (1, True), said)
+        util.write_text(self.path, util.read_text(self.path).replace("server: west", "server: 7"))
+        asked = installmod.confirmed(installmod.saved(self.path, "gate"))
+        rc, said = run(client, "next", self.path, "gate", "--yes", "--install-again", "--confirmed", asked)
+        self.assertEqual(rc, 0, said)
+
     def test_ssh_answers_before_any_provider_lookup(self):
         util.write_text(self.path, util.read_text(self.path).replace("server: 7", "server: west"))
         client = provider()

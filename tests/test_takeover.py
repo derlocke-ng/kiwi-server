@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import ROOT, have, _have_web, serve_app, write  # noqa: E402
 from test_control_name import Net  # noqa: E402
 
-from kiwiserver import VERSION, charge, control as controlmod, controlsync, fleetstate, machineagent as agent, modules as modmod, shape, spare, store as storemod, takeover, ui, util  # noqa: E402
+from kiwiserver import VERSION, charge, control as controlmod, controlsync, fleetstate, machineagent as agent, modules as modmod, shape, spare, store as storemod, takeover, ui, util, web  # noqa: E402
 
 PASSWORD = "seven words for a test only"
 # the command line, with the machines beside it: one that is "off" does not answer, the others run the script here, in
@@ -1762,6 +1762,7 @@ class TestTheSparesPage(unittest.TestCase):
 
     def test_a_challenge_is_made_for_four_at_once(self):
         """Each one runs age for somebody who has proved nothing yet: the fifth waits its turn, and a take-over goes on."""
+        self.enterContext(mock.patch.object(util, "proxies", lambda: {"127.0.0.1"}))
         go, inside = threading.Event(), threading.Semaphore(0)
         self.addCleanup(go.set)
 
@@ -1776,12 +1777,16 @@ class TestTheSparesPage(unittest.TestCase):
             t.start()
         for _ in threads:
             self.assertTrue(inside.acquire(timeout=10))
-        self.assertEqual(self.ask("POST", "/api/spare/hello", body)[0], 429)
+        with mock.patch.object(web, "HELLO_WAIT", 0.3):
+            self.assertEqual(self.ask("POST", "/api/spare/hello", body)[0], 429)
+        other = threading.Thread(target=lambda: got.append(self.ask("POST", "/api/spare/hello", body, head={"X-Real-IP": "10.9.1.6"})[0]), daemon=True)
+        other.start()                                                           # (four of one address keep nobody else waiting)
+        self.assertTrue(inside.acquire(timeout=5))
         self.assertEqual(self.ask("POST", "/api/spare/take", json.dumps({"password": "x"}))[0], 202)
         go.set()
-        for t in threads:
+        for t in [*threads, other]:
             t.join(10)
-        self.assertEqual(got, [200] * 4)
+        self.assertEqual(got, [200] * 5)
         self.assertEqual(self.ask("POST", "/api/spare/hello", body)[0], 200)
 
     def test_over_the_api(self):

@@ -291,7 +291,7 @@ class Offboarding:
     def _gone(self, name, fresh=False):
         """Is there no such account any more (Delete… in Accounts meanwhile)? Accounts that do not answer: KiwiError."""
         if fresh:
-            self.c._accounts_kept.pop(("list",), None)
+            self.c.accounts_anew("list")
         got = self.c.accounts_read("list")
         return got is not None and not any((p.get("name") or [""])[0] == name for p in got)
 
@@ -544,7 +544,7 @@ class Offboarding:
         """The groups that give this account a role (may.GROUPS), as the accounts say it now: enabled again, it has none."""
         from . import may
         self._person(name)
-        self.c._accounts_kept.pop(("list",), None)
+        self.c.accounts_anew("list")
         raw = next((p for p in self.c.accounts_read("list") or [] if (p.get("name") or [""])[0] == name), {})
         return sorted({str(g).split("@")[0] for g in raw.get("memberof") or []} & set(may.GROUPS))
 

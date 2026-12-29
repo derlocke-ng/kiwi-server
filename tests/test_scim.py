@@ -365,6 +365,35 @@ class LastAdminTest(ScimBase):
         self.assertScimError(got, 400, "mutability", "anna is the network's last admin")
         self.assertEqual(self.acc.groups["admins"], {"anna"})
 
+    def test_nobody_else_takes_an_admin_away_between_its_look_and_its_change(self):
+        """Two admins, one taken by the directory and one on the page at the same moment: each look found the other one."""
+        turn = threading.RLock()
+
+        def free():
+            got = []
+            t = threading.Thread(target=lambda: got.append(turn.acquire(blocking=False)) or got[0] and turn.release())
+            t.start()
+            t.join()
+            return got[0]
+        self.another_admin()
+        run, seen = self.api.run, []
+        self.api.turn = lambda: turn
+        self.api.run = lambda *argv: seen.append(free()) or run(*argv)
+        self.assertEqual(self.ask("DELETE", "Users/anna")[0], 204)
+        self.assertEqual((seen, free()), ([False], True))
+        self.assertScimError(self.ask("DELETE", "Users/carla"), 400, "mutability", "last admin")
+        self.assertTrue(free())                             # (also after a refusal)
+
+        def taken():
+            raise KiwiError("Another change of the accounts is still under way.")
+        self.api.turn, calls = taken, len(self.acc.calls)
+        self.assertScimError(self.ask("DELETE", "Users/carla"), 503)        # (a directory tries again later)
+        self.assertEqual(len(self.acc.calls), calls)
+        # nor does a request wait for ever for the one before it: the page's threads are the same ones
+        with mock.patch.object(self.api, "WAIT", 0.1), self.api.gate:
+            self.assertScimError(self.ask("GET", "Users/carla"), 503)
+        self.assertEqual(self.ask("GET", "Users/carla")[0], 200)
+
     def test_a_network_without_an_admin_account_is_not_held_up(self):
         self.acc.groups["admins"] = set()
         self.assertEqual(self.ask("DELETE", "Users/anna")[0], 204)

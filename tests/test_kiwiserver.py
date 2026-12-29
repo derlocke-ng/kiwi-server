@@ -104,7 +104,7 @@ def vpn_rules(files):
 
 def seeded(seed):
     """A fleet that is only its seed, nothing of it kept from one before (kiwiserver.onion)."""
-    return types.SimpleNamespace(seed=lambda: seed, pins=lambda: {})
+    return types.SimpleNamespace(seed=lambda: seed, pins=lambda: {}, name_mark=lambda kind, name: ())
 
 
 class Base(unittest.TestCase):
@@ -13973,8 +13973,24 @@ class TestManage(Base):
         self.assertNotIn("clients", self.run_cli("validate", f.path)[2])     # the block is no mistake of the file
         self.assertIn("where?", self.run_cli("client", "install", f.path, "desk")[2])
         self.assertIn("join it as a controller first", self.run_cli("client", "list", f.path)[2])    # the reports are the control node's
+        # over SSH, that computer first: another one, one of no network and an agent that cannot leave change nothing
+        for said, why in ((b"is desk\n", "is the desktop desk, not pentest-1"), (b"", "has no /etc/kiwi-client/conf"), (b"old\n", "too old")):
+            with mock.patch.object(cli.remote, "run", return_value=said):
+                rc, out, err = self.run_cli("client", "remove", f.path, "pentest-1", "--ssh", "me@192.0.2.7")
+            self.assertEqual((rc, why in err, "Nothing was removed" in err), (1, True, True), err)
+            self.assertIn("pentest-1", util.read_text(f.path))
+        write = util.write_text
+
+        def full(path, *args, **kw):
+            if path == f.path:
+                raise OSError(28, "No space left on device")
+            return write(path, *args, **kw)
+        with mock.patch.object(util, "write_text", full), contextlib.suppress(OSError):       # (still enrolled: its keys count)
+            self.run_cli("client", "remove", f.path, "pentest-1")
+        self.assertFalse(config.Fleet.load(f.path).name_mark("desktop", "pentest-1"))
         rc, out, err = self.run_cli("client", "remove", f.path, "pentest-1")
         self.assertEqual(rc, 0, err)
+        self.assertTrue(config.Fleet.load(f.path).name_mark("desktop", "pentest-1"))
         self.assertEqual(config.Fleet.load(f.path).raw["clients"], {"desk": {}})
         self.assertIn("no desktop called pentest-1", self.run_cli("client", "remove", f.path, "pentest-1")[2])
         before = util.read_text(f.path)
@@ -16517,6 +16533,12 @@ class TestVps(Base):
         rc, out, err = self.run_cli("vps", "revert", f.path, "x", "--name", "nosuch", "--yes")
         self.assertIn("has no server snapshot nosuch", err)
         self.assertIsNone(self.api.reverted)
+        with mock.patch.object(cli.installmod, "attached", return_value="kiwi-x.iso") as looked:       # (it would start that installer)
+            rc, out, err = self.run_cli("vps", "revert", f.path, "x", "--name", "before-update", "--yes")
+        self.assertEqual((rc, self.api.reverted, "kiwi-x.iso" in err, looked.call_args.args[3]), (1, None, True, True), err)
+        with cli.one_install(f, {"id": "7"}, "x"):          # (an install of that server is under way)
+            rc, out, err = self.run_cli("vps", "revert", f.path, "x", "--name", "before-update", "--yes")
+        self.assertEqual((rc, self.api.reverted), (1, None), err)
         rc, out, err = self.run_cli("vps", "revert", f.path, "x", "--name", "before-update", "--yes")
         self.assertEqual((rc, self.api.reverted), (0, "before-update"), err)
         rc, out, err = self.run_cli("vps", "snapshots", f.path, "x", "--delete", "before-update")
@@ -20057,7 +20079,8 @@ class TestControl(StoreBase):
         write(os.path.join(self.tmp, "notes", "router.txt"), "192.168.1.1\n")
         f = self.fleet({"defaults": self.base_defaults(backup={"extra": ["notes"]}), "hosts": {"a": {}}})
         self.control().set_password(self.PW)        # and the page of a node that is gone: control
-        write(os.path.join(self.tmp, ".kiwi-state.json"), '{"applied": {"a": 1700000000}}')   # what was set up: it travels too
+        write(os.path.join(self.tmp, ".kiwi-state.json"),        # what was set up: it travels too. A VPN group's time does not
+              '{"applied": {"a": 1700000000}, "unlock_groups": {"office": {"until": 0, "hours": 0, "by": "mira"}}}')
         copy = backup.create_copy(f)
         with open(f.path, "rb") as fh:
             fleet_file = fh.read()
@@ -22382,6 +22405,10 @@ class TestWeb(WebBase):
             self.assertEqual((line["what"], line["hosts"]), ("LUKS password shown", ["a"]))
             self.assertNotIn("disk-of-a", json.dumps(self.c.audit_tail(5)))
             self.assertEqual(call("/api/hosts/a;b/luks-password")[0], 404)
+            # a change that was cut off: the disk opens with one of the two
+            with mock.patch.object(self.c, "machine_passwords", lambda n: ["one-before", "new-one"]):
+                out = call("/api/hosts/a/luks-password")[1]
+            self.assertEqual([(x["code"], x["title"]) for x in out["shown_once"]], [("one-before", "a: LUKS password"), ("new-one", "a: New LUKS password")])
             # and the page's form, with the token instead of a session
             with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes, user)) or ["quiet"]):
                 code, _out, h = call("/hosts/a/quiet", form={"key": "disk-plain"})
@@ -26337,7 +26364,7 @@ class TestRotate(Base):
         h.role_settings_raw["vip"] = {"address": "192.168.10.1/24"}
         key = "192.168.10.1/vip/password"
         self.assertIn(key, self.rotate._kept_of(f, self.ms, [h]))
-        self.rotate.set_aside(f, self.ms, h)
+        self.rotate.aside_of(f, self.ms, h)()
         self.assertTrue(any(k.startswith("removed/") for k in f.pins()))
         self.assertFalse(any(k.endswith("/" + key) for k in f.pins()))
 
@@ -32580,13 +32607,13 @@ class TestRecovery(Base):
         rc, out, err = self.run_cli("unlock", self.network().path)
         self.assertEqual(rc, 0, err)
         # (in the owner's words of 25 Dec 2026, docs/design/unlock.md: the machines, not the rings, and the method)
-        self.assertIn("papaya  Tang on lychee  [Tang]", out)
+        self.assertIn("papaya  via lychee  [Tang]", out)
         self.assertIn("After a restart: Tang unlocks 1.", out)
         self.assertEqual(unlock.line({"way": "by itself", "rings": [{"ring": "a", "server": "x", "path": "the LAN"},
                                       {"ring": "b", "server": "y", "path": "the LAN"}], "threshold": 2, "auto": True}),
-                         "Tang on x and y, both needed")
+                         "via x and y")
         self.assertEqual(unlock.line({"way": "by itself", "at_boot": "on-demand", "acts": "on-demand",
-                                      "rings": [{"ring": "a", "server": "x", "path": "the LAN"}]}), "Tang on x, when you allow")
+                                      "rings": [{"ring": "a", "server": "x", "path": "the LAN"}]}), "On demand · via x")
         rc, out, err = self.run_cli("unlock", self.network().path, "--porcelain")
         self.assertEqual(sorted(m["name"] for m in json.loads(out)["machines"]), ["lychee", "papaya", "quince", "sorbet"])
 
@@ -32621,7 +32648,7 @@ class TestRecovery(Base):
         self.assertTrue(unlock.waits_for_a_person(h))
         rows = {r["name"]: r for r in unlock.picture(f, self.roles, self.ms)}
         self.assertEqual((rows["papaya"]["acts"], rows["papaya"]["power_cut"]), ("on-demand", "you"))
-        self.assertEqual(rows["papaya"]["line"], "Tang on lychee, when you allow")
+        self.assertEqual(rows["papaya"]["line"], "On demand · via lychee")
         self.assertEqual([x["ring"] for x in rows["papaya"]["rings"]], ["infra"])          # still named
         self.assertFalse(unlock.waits_for_a_person(self.network().hosts["papaya"]))      # the default: Automatic
         bad = self.network(papaya=dict(pap, unlock=dict(pap["unlock"], at_boot="sometimes")))

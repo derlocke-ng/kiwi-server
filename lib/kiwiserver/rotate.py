@@ -476,11 +476,11 @@ def note_given(fleet, ms, hosts):
         fleet.change_pins(lambda pins: (pins.update(have), seedline.note(pins, fleet, hosts)))
 
 
-def set_aside(fleet, ms, host):
+def aside_of(fleet, ms, host):
     """A machine leaves the network: its databases' passwords, its data disks' keys and its onion services' keys, the ones it
-    has now and the ones noted before, under removed/ with the date. How many."""
+    has now and the ones noted before, go under removed/ with the date. What does it, and says how many."""
     if not fleet.has_seed() and not fleet.pins():
-        return 0
+        return lambda: 0
     own = (host.hostname + "/", "onion/%s/" % host.name)        # (its onion services' addresses and client keys: by its name)
     of = lambda pins, mark="": [k for k in pins if k.startswith(tuple(mark + o for o in own))]     # noqa: E731
     have = {k: v for k, v in (_kept_of(fleet, ms, [host]) if fleet.has_seed() else {}).items() if k.startswith(own)}
@@ -496,8 +496,7 @@ def set_aside(fleet, ms, host):
             have.setdefault(k[len(config.MOVED):], pins.pop(k))
         for k, v in have.items():
             config.pin_aside(pins, k, v)
-    fleet.change_pins(aside)
-    return len(have)
+    return lambda: (fleet.change_pins(aside), len(have))[1]
 
 
 def _kept(fleet, ms):

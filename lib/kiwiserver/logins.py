@@ -56,14 +56,16 @@ def disk(host):
     ring opens it (a power cut with the rings away, or a machine alone with none). Without it
     written down somewhere, a lone machine is lost after a power cut."""
     try:
-        key = luks.shown_key(host)
+        key, pending = luks.shown_key(host), luks.pending_key(host)
     except (OSError, KiwiError, KeyError, TypeError, AttributeError):
-        key = ""
-    if not key:
-        return []
-    return [{"module": "disk", "label": "LUKS password", "address": "", "user": "", "password": key, "has_password": True,
-             "note": "Typed at the machine's console when it starts and nothing unlocks its disk automatically. "
-                     "Write it down and keep it away from the machine."}]
+        key = pending = ""
+    row = {"module": "disk", "label": "LUKS password", "address": "", "user": "", "password": key, "has_password": True,
+           "note": "Typed at the machine's console when it starts and nothing unlocks its disk automatically. "
+                   "Write it down and keep it away from the machine."}
+    return [row] * bool(key) + [dict(row, label="New LUKS password", password=pending, note=PENDING)] * bool(pending)
+
+
+PENDING = "Its change was cut off: the disk opens with this one or with the one before. The next apply finishes it."
 
 
 def at_home(host, role, ms):

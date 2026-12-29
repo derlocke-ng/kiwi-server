@@ -2311,6 +2311,10 @@ def cmd_remove(args):
     # what this computer keeps of it. The files go by its name: a new machine of that name would take the keys of this one, which
     # may still run. (The passwords for its console and its rescue system stay while its disk does: the only ways into it then.)
     own = [accounts_file(fleet, name, m, public) for m in list(ms.modules) + list(SSO_MODULE) for public in (False, True)]
+    clients = []                # (its sign-ins with the network's accounts: accounts.sh makes a client and has nothing to delete one with)
+    for p in own:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            clients.append(str(json.loads(util.read_text(p))["client"]))
     own += [p % name for p in OF_A_MACHINE] + ([p % name for p in ("secrets/admin.%s.password", "secrets/rescue/%s.password")]
                                              if erase is not None else [])      # (an erase of another day: it may have been installed anew since)
     for rel in ["secrets/ram/%s" % name] + own + (vpn_confs(fleet, h) if not h.standby_of else []):
@@ -2319,6 +2323,8 @@ def cmd_remove(args):
             shutil.rmtree(p)
         elif os.path.isfile(p):
             os.remove(p)
+    for c in sorted(set(clients)):
+        util.warn("the accounts (Kanidm) still have the sign-on client %s of %s: its secret counts until the client is deleted there" % (c, name))
     known = fleet.resolve_path("secrets/known_hosts")
     if os.path.isfile(known):
         port, stay = remote.ssh_port(h), {a for x in others for a in remote.addresses(x)}
@@ -2333,10 +2339,7 @@ def cmd_remove(args):
     # may still run with them (it is not wiped here), so they stay in the store under removed/
     from . import rotate
     day = time.strftime("%Y-%m-%d")
-    mine = rotate.set_aside(fleet, ms, h) if not h.standby_of else 0
-    if mine:
-        util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
-                 "later under its name does not get them" % (mine, name, day))
+    aside = rotate.aside_of(fleet, ms, h) if not h.standby_of else lambda: 0        # (worked out here, done once it is out of the file)
     # and its disk's keys, the same way (until 2.328.1 they stayed, and a new machine of that name took them)
     # (a data disk that the erase did not reach still opens with them)
     moved = luks.drop(fleet, name) if erased and not wipe.luks_stays(rest) else luks.set_aside(fleet, name)
@@ -2344,13 +2347,20 @@ def cmd_remove(args):
         util.say("its LUKS passwords set aside in the secret store (secrets/luks/removed/%s/: %s): %s" % (
             name, ", ".join(moved), "a LUKS disk that was not erased may still unlock with them" if erased
             else "the disk still unlocks with them until it is wiped"))
-    # its report key with it: the machine removed may still run, and a new one of its name gets another (17 Dec 2026)
-    if not h.standby_of:
-        fleet.name_is_free("machine", h.hostname)
     forget_tang_keys(fleet, roles, ms, name)
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
     util.write_text(fleet.path, file_without(fleet, name, unlocks, roles), 0o600)      # (as the file is now: another change since stays in it)
+    # Its kept secrets, its report key and its onion services' keys: the machine removed may still run, and a new one of its name gets
+    # others (17 Dec 2026). Only now: still in the file after a cut, it would get another onion address itself and could not report any more.
+    mine = aside()
+    if mine:
+        util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
+                 "later under its name does not get them" % (mine, name, day))
+    if not h.standby_of:
+        fleet.name_is_free("machine", h.hostname)
+    fleet.name_is_free("onion", name)
+    store.Store.for_fleet(fleet.path).sync()
     if vpn_files:           # (only now: a master in the file without its key is refused everywhere, wgplain.there)
         mastersmod.taken_out(config.Fleet.load(fleet.path), vpn_files)
         store.Store.for_fleet(fleet.path).sync()
@@ -5055,7 +5065,7 @@ def cmd_vps(args):
             vps_snapshot(client, server, label, args.name, "kiwi-server %s, by hand" % VERSION, check_only=dry, before=before)
             vps_only_say(args, label)
         elif args.action == "revert":
-            vps_revert(args, client, server, label, before)
+            vps_revert(args, fleet, client, server, label, before)
         elif args.action == "rescue":
             vps_rescue(args, fleet, client, server, label, before)
         elif args.action == "install":
@@ -5213,7 +5223,7 @@ def vps_rescue(args, fleet, client, server, label, before):
     util.say("%s: its own system starts; an encrypted disk unlocks by its Tang servers as after any reboot" % label)
 
 
-def vps_revert(args, client, server, label, before):
+def vps_revert(args, fleet, client, server, label, before):
     """The server's disk back to a snapshot: what it wrote since is gone."""
     name = args.name
     if not name:
@@ -5229,9 +5239,11 @@ def vps_revert(args, client, server, label, before):
         if input("%s (%s server %s) goes back to %s; what it wrote since is gone. Type its name to go ahead: " % (
                 label, client.id, server["id"], name)).strip() != label:
             raise KiwiError("not confirmed, nothing touched")
-    util.say("%s: back to %s" % (label, name))
-    before()
-    client.revert(server["id"], name)
+    with one_install(fleet, server, args.target, client.id):        # (never under an installer that writes the disk, nor into one)
+        installmod.check_attached(fleet, client, server["id"], restart=True)
+        util.say("%s: back to %s" % (label, name))
+        before()
+        client.revert(server["id"], name)
     util.say("%s: its disk is as it was at %s; it starts as it was then" % (label, name))
 
 
@@ -9177,6 +9189,12 @@ def cmd_accounts(args):
             change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), left, time.time(), "play_ended"))
         if not public and (ends or left):
             state_told(fleet)
+        if ends and not public and not args.later:          # (the control page asks before it, and a directory is refused)
+            from . import ui
+            with contextlib.suppress(KiwiError, OSError, ValueError, TypeError, AttributeError):
+                now = ui.account_people(json.loads(remote.run(remote.reach(h, args.ssh), script + 'sudo sh "$S" list').decode(errors="replace")))
+                if now and not any(p["admin"] and not p["off"] for p in now):
+                    util.warn("no account is an admin of the network now. To make one: kiwi-server accounts %s member admins NAME on" % args.fleet)
         if not args.later:
             try:                    # (done already: what an app did not take is said, and is no failure of this)
                 accounts_access(args, fleet, roles, h)
@@ -10953,8 +10971,19 @@ def cmd_client(args):
         return drop_desk_join(fleet, roles, ms, name)
     if args.action == "remove":
         if args.ssh:
-            remote.run(args.ssh, clientagent.REMOVE)
-            util.say("%s's kiwi-client-agent is gone from %s" % (name, args.ssh))
+            ca = ""
+            with contextlib.suppress(OSError, ValueError):
+                ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
+            said = remote.run(args.ssh, clientagent.leave_there(name, agentmod.url(fleet, ms) or "", ca)).decode(errors="replace").strip()
+            if said != "leaves":
+                why = ("%s has no /etc/kiwi-client/conf: it is not known to be %s" % (args.ssh, name) if not said else
+                       "kiwi-client-agent on %s is missing or too old to leave the network" % args.ssh if said == "old" else
+                       "%s is a desktop %s that knows neither this network's control page nor its CA (it reports to %s)" % (
+                           args.ssh, name, said.partition(" ")[2][:80]) if said.startswith("other ") else
+                       "%s is the desktop %s, not %s" % (args.ssh, said.partition(" ")[2][:80], name))
+                raise KiwiError(why + ". Nothing was removed. Without --ssh, the network alone forgets the desktop.")
+            util.say("%s: kiwi-client-agent leave runs on %s and takes away what the network put there. What it did: "
+                     "journalctl -u %s there" % (name, args.ssh, clientagent.LEAVE_UNIT))
         # a network with a control node: it takes the desktop out (its data, not this copy), and the copy follows
         if to_control_node(fleet.dir):
             def told(out):
@@ -10975,10 +11004,11 @@ def cmd_client(args):
         text = fleettext.put(before, ["clients"], rest) if rest else fleettext.drop(before, ["clients"])
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
-        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own
         forget_tang_keys(fleet, roles, ms, name)
         store.Store.for_fleet(fleet.path).sync()
         util.write_text(path, text, 0o600)
+        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own (only now: as cmd_remove)
+        store.Store.for_fleet(fleet.path).sync()
         d = fleet.resolve_path("secrets/devices")
         if any(re.fullmatch(re.escape(name) + r"(@[a-z0-9-]+)?\.conf", f) for f in (os.listdir(d) if os.path.isdir(d) else [])):     # its places on the VPN too
             rc = main(["enroll", args.fleet, name, "--remove"])
@@ -15403,6 +15433,10 @@ def cmd_unlock(args):
     if getattr(args, "settle", False):  # every Tang server told whom it may answer for now (Control._settle_tang)
         _settle(fleet.path, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
         return
+    if getattr(args, "group", None):    # a VPN group's PCs and laptops (backlog 460)
+        return unlock_group(args, fleet, roles, ms)
+    if getattr(args, "hours_for", None) or getattr(args, "stop", False):
+        raise KiwiError("--for and --stop go with --group: which VPN group?")
     if getattr(args, "pause", None) or getattr(args, "at_boot", None):     # the settings of when (docs/design/unlock.md)
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         names = [args.host] + list(getattr(args, "more", None) or []) if args.host else []
@@ -15424,10 +15458,11 @@ def cmd_unlock(args):
         args.host, args.more = waits[0], waits[1:]
     if not args.host:                   # who opens whom (docs/design/unlock.md)
         rows = unlock.picture(fleet, roles, ms, new=not_installed(fleet))
+        groups = unlock_groups(fleet, roles, ms)
         if args.porcelain:
-            print(json.dumps({"machines": rows, "summary": list(unlock.summary(rows))}, indent=2))
+            print(json.dumps({"machines": rows, "summary": list(unlock.summary(rows)), "groups": groups}, indent=2))
         else:
-            unlock.say_picture(rows)
+            unlock.say_picture(rows, groups)
         return
     names = [args.host] + [n for n in getattr(args, "more", None) or [] if n != args.host]
     if getattr(args, "data", False):    # it runs, and a data disk of it is locked: its Tang servers are away
@@ -15455,6 +15490,83 @@ def cmd_unlock(args):
     unlock_disks(fleet, servers, names, planned=getattr(args, "planned", False), minutes=getattr(args, "minutes", None),
                  ring=args.ring, address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels,
                  person=not getattr(args, "no_emergency", False))
+
+
+def unlock_groups(fleet, roles, ms):
+    """The VPN groups with PCs or laptops, as Disk unlock shows them (unlock.groups_now): from the control node where this copy has one,
+    which knows what runs now; else, or while it does not answer, by what this copy has. In the control node's own command without
+    what runs: the page adds that itself (Control.unlock_groups)."""
+    from . import controlsync, tangkeys
+    if not (fleet.raw or {}).get("clients"):
+        return []
+    if to_control_node(fleet.dir):
+        try:
+            return controlsync.unlock_groups_api(fleet.dir)
+        except (KiwiError, OSError) as e:
+            util.warn("the control node does not answer: the VPN groups as this computer knows them (%s)" % str(e).splitlines()[-1][:120])
+    try:
+        rows = unlock.group_rows(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+    except KiwiError as e:              # (the machines show all the same)
+        util.warn(str(e))
+        return []
+    return unlock.groups_now(rows, tangkeys.group_times(fleet))
+
+
+def group_hours(text):
+    """--for: 8h or 8, 1 to 24; `on`: until it is stopped (0)."""
+    m = re.fullmatch(r"(\d{1,2})h?", str(text))
+    if text != "on" and not (m and 1 <= int(m.group(1)) <= 24):
+        raise KiwiError("--for: 1h to 24h, or on (until --stop)")
+    return 0 if text == "on" else int(m.group(1))
+
+
+def unlock_group(args, fleet, roles, ms):
+    """`--group NAME` with --for, --stop or --at-boot: a VPN group's PCs and laptops Automatic for some hours, no longer, or their At
+    boot. The control node does it where there is one: it keeps the time and its Activity says who."""
+    from . import controlsync, tangkeys
+    group = args.group
+    if args.host or sum(1 for x in (args.hours_for, args.stop, args.at_boot) if x) != 1:
+        raise KiwiError("--group takes one of --for HOURS, --stop and --at-boot, and no machine")
+    if not args.stop and not any(group in (its or []) for its in tangkeys.computers(fleet).values()):
+        raise KiwiError("there is no VPN group %s with a PC or laptop" % group)
+    if args.at_boot:
+        if not forward_to_control(fleet, "at-boot", [], group, at=args.at_boot):
+            set_group_at_boot(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)), group, args.at_boot)
+        return
+    hours = None if args.stop else group_hours(args.hours_for)
+    if to_control_node(fleet.dir):
+        got = controlsync.unlock_group_api(fleet.dir, group, hours)
+    else:
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+        rows = {g["name"]: g for g in unlock.groups_now(unlock.group_rows(fleet, servers), {})}
+        if hours is None:
+            if not tangkeys.stop_group_time(fleet, group):
+                raise KiwiError("%s: no time is running" % group)
+        elif not rows[group]["can"]:
+            raise KiwiError("%s: %s" % (group, unlock.group_cannot(rows[group])))
+        else:
+            import getpass
+            tangkeys.set_group_time(fleet, group, hours, getpass.getuser())
+        _settle(fleet.path, servers)
+        got = next((g for g in unlock.groups_now(list(unlock.group_rows(fleet, servers)), tangkeys.group_times(fleet)) if g["name"] == group), {})
+    from . import ui
+    util.say("%s: %s" % (group, ui.unlock_group_line(got) if got.get("members") else "stopped"))
+
+
+def set_group_at_boot(fleet, servers, group, value):
+    """At boot of a VPN group's PCs and laptops (defaults.unlock.groups). A computer's own At boot counts before it and stays as it is."""
+    import yaml
+    from . import fleettext
+    text = util.read_text(fleet.path)
+    raw = yaml.safe_load(text) or {}
+    block = dict((raw.get("defaults") or {}).get("unlock") or {})
+    block["groups"] = dict(block.get("groups") if isinstance(block.get("groups"), dict) else {}, **{group: value})
+    text = fleettext.put(text, ("defaults", "unlock"), block)
+    if not text:
+        raise KiwiError("defaults.unlock could not be written into the fleet file")
+    _write_checked(fleet, text)
+    util.say("%s: %s" % (group, {v: label for v, label, _line in unlock.AT_BOOT}[value]))
+    _settle(fleet.path, servers)
 
 
 FIRST_MINUTE = "its Tang servers get a minute first"
@@ -17807,6 +17919,10 @@ def build_parser():
                         "planned ones, or never")
     s.add_argument("--pause", choices=("on", "off"),
                    help="Pause automatic unlock, the whole network's: Automatic acts as Planned restarts while it is on")
+    s.add_argument("--group", metavar="NAME", help="the PCs and laptops of this VPN group, with --for, --stop or --at-boot")
+    s.add_argument("--for", dest="hours_for", metavar="HOURS",
+                   help="with --group: they are Automatic for so long, 1h to 24h, or `on`: until --stop")
+    s.add_argument("--stop", action="store_true", help="with --group: they are Automatic no longer")
     s.add_argument("--minutes", type=int, metavar="N", help="how long its Tang servers answer for it (default: unlock.minutes, 5)")
     s.add_argument("--planned", action="store_true", help="the control node's own, before a planned restart: no emergency key")
     s.add_argument("--no-emergency", action="store_true",

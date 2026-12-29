@@ -179,6 +179,8 @@ DEFAULTS = {
         "minutes": 5,
         # under defaults: only: Pause automatic unlock, the network's one switch: every automatic machine acts as planned
         "paused": False,
+        # under defaults: only: At boot of a VPN group's PCs and laptops, {secure-dev: on-demand}: after a PC's own, before the network's
+        "groups": {},
         "via": {},        # ring -> URL, where the LAN is not the way to it
         "ssh": None,      # Boot SSH, an SSH server in the initramfs for its LUKS password: None, on for every encrypted machine
         "ssh_from": [],   # where it may be used from (CoreOS only: Dropbear has no from=)
@@ -816,6 +818,8 @@ class Host:
             errs.append("unlock.minutes must be 1 to 1440")
         if isinstance(self.overrides.get("unlock"), dict) and "paused" in self.overrides["unlock"]:
             errs.append("unlock.paused is the whole network's switch: it goes under defaults:")
+        if isinstance(self.overrides.get("unlock"), dict) and "groups" in self.overrides["unlock"]:
+            errs.append("unlock.groups is for the VPN groups' PCs: it goes under defaults:")
         if u.get("self") not in ("off", "updates", False, "", None):       # (off without quotes is False in YAML)
             errs.append("unlock.self is off or updates")
         if not isinstance(u.get("self_hours", 8), int) or isinstance(u.get("self_hours"), bool) or not 1 <= u.get("self_hours", 8) <= 168:
@@ -977,7 +981,7 @@ class Fleet:
             if adv:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
         self.errors += self._masters_problems() + self._exits_problems() + self._boot_range_problems() + self._address_problems() \
-            + self._member_problems()
+            + self._member_problems() + self._unlock_groups_problems()
         self.warnings += self._groups_on_one()
         if data.get("clients"):         # (desktops: what the network has more of than their kill switch takes in its file)
             from . import clientagent
@@ -1198,6 +1202,17 @@ class Fleet:
         ips = self.device_ips(named)
         vs["device_ips"] = {n: a for n, a in ips.items() if access.its_groups(vs.get("groups"), {}, n, a, vs["no_group_subnet"])
                             != access.its_groups(vs.get("groups"), named, n, a)}
+
+    def _unlock_groups_problems(self):
+        """defaults.unlock.groups: At boot of the PCs of a VPN group (tangkeys.group_modes)."""
+        from . import tangkeys
+        block = self.defaults.get("unlock") if isinstance(self.defaults, dict) else None
+        got = (block or {}).get("groups") if isinstance(block, dict) else None
+        if got in (None, {}):
+            return []
+        if not isinstance(got, dict):
+            return ["defaults.unlock.groups: a VPN group and its At boot, like {secure-dev: on-demand}"]
+        return ["defaults.unlock.groups.%s is automatic, planned or on-demand" % g for g, v in got.items() if v not in tangkeys.MODES]
 
     def _member_problems(self):
         from . import access
@@ -1474,8 +1489,8 @@ class Fleet:
         return [x for x in dict.fromkeys(out) if x and x != now]
 
     def name_mark(self, kind, name):
-        """What the report key of a machine ("machine", its host name) or the LUKS password of a desktop ("desktop", its name) is
-        derived with besides its name: () for the first one of that name, (MARK,) for one added after another was removed. A machine's key opens
+        """What the report key of a machine ("machine", its host name), its hidden services ("onion", its name) or the LUKS password of a
+        desktop ("desktop", its name) is derived with besides its name: () for the first one of that name, (MARK,) for one added after another was removed. A machine's key opens
         the pieces made for it, its secrets among them: by the name alone, a removed one held its successor's."""
         mark = self.pins().get(".again/%s/%s" % (kind, name))
         return (mark,) if mark else ()

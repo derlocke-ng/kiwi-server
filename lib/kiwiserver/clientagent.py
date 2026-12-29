@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import time
@@ -70,7 +71,9 @@ LIMIT = 64 * 1024
 # 64: each answer signed for its request, and the result of an update once it ends
 # 65: read the answer's headers in any case and keep whole letters in the result of an update
 # 67: leave takes the locks of a managed computer away too; its logins and sudo stay
-VERSION = 67        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 68: says that it is a laptop (Disk unlock names a VPN group's PCs and laptops, backlog 460); leave waits for a run under way, and switches
+#     a kill switch off that the network had switched on (on its own word alone)
+VERSION = 68        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -86,6 +89,7 @@ echo "kernel $(uname -r)"
 echo "uptime $(cut -d. -f1 /proc/uptime)"
 c=$(timedatectl show -p NTPSynchronized --value 2>/dev/null); [ -n "$c" ] && echo "clock $c"        # kept right by a time server? (agent 21)
 echo "hostname $(cat /proc/sys/kernel/hostname)"
+case $(cat /sys/class/dmi/id/chassis_type 2>/dev/null) in 8|9|10|11|14|30|31|32) echo "chassis laptop" ;; esac      # (SMBIOS: portable to detachable)
 for i in $(ip -o link show type wireguard 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1); do
     echo "vpn $i $(ip -o -4 addr show dev "$i" 2>/dev/null | awk '{print $4}' | head -n 1)"
 done
@@ -374,6 +378,10 @@ fi
 if [ "${1:-}" = leave ]; then
     # this computer leaves the network: everything the agent put on it goes, the agent last
     [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }
+    # a run under way would put back what goes here: its end is waited for a minute, then it is stopped. Never given up halfway: the
+    # network may have taken this computer off the VPN by now
+    exec 9>/run/kiwi-client-agent.lock
+    flock -w 60 9 || { systemctl stop -q kiwi-client-agent.service 2>/dev/null; flock -w 10 9; }
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
     nft delete table ip kiwi_client_near 2>/dev/null; nft delete table ip kiwi_client_way 2>/dev/null; ip route flush proto 76 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
@@ -381,10 +389,30 @@ if [ "${1:-}" = leave ]; then
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
     if [ -n "$con" ] && [ -f "$st/vpn.sum" ] && nmcli connection delete "$con" >/dev/null 2>&1; then echo "its VPN connection $con is gone"; fi
     if [ -n "$con" ] && [ -f "$st/vpn-b.sum" ] && nmcli connection delete "$con-b" >/dev/null 2>&1; then echo "its VPN connection $con-b is gone"; fi
-    # the kill switch's network file, after the connections it names (backlog 217). The kill switch stays on or off as it was
+    # the kill switch's network file, after the connections it names (backlog 217). Left on without the network's VPN, the kill switch blocks
+    # everything: what the network had switched on goes with it. A connection of the person's own in it, or a mode picked here, stays
     if [ -f "$st/killswitch.sum" ] && [ -e /etc/kiwi-killswitch/network.json ]; then
+        ks_is() { printf '%%s\n' "$1" | sed -n "s/^$2 = //p" | head -n 1; }
+        ks_yes() { [ "$(ks_is "$1" "$2" | tr 'A-Z' 'a-z')" = true ]; }
+        was=$(kiwi-killswitch status 2>/dev/null); now=$was
         rm -f /etc/kiwi-killswitch/network.json
-        echo "the kill switch no longer has the network's policy: its own settings apply again (left on, it blocks until you pick a connection or turn it off)"
+        echo "the kill switch no longer has the network's policy: its own settings apply again"
+        # (turned off only on its own word that it is on without a network and without a connection of the person's: no answer is none)
+        if [ -z "$(ks_is "$was" armed)" ]; then echo "the kill switch did not say whether it is on. If it blocks everything: sudo kiwi-killswitch disarm"
+        elif ks_yes "$was" armed; then
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do        # (it sees a moment later that the file is gone)
+                now=$(kiwi-killswitch status 2>/dev/null); [ -n "$(ks_is "$now" armed)" ] && [ -z "$(ks_is "$now" network)" ] && break; sleep 1
+            done
+            own=$(ks_is "$now" vpn)
+            if [ -z "$(ks_is "$now" armed)" ] || [ -n "$(ks_is "$now" network)" ]; then
+                echo "the kill switch did not say that the network's policy is gone, and stays on. If it blocks everything: sudo kiwi-killswitch disarm"
+            elif ! ks_yes "$now" armed; then :
+            elif [ -n "$own" ]; then echo "the kill switch stays on for your own connection $own: it blocks while that is not up, until you turn it off (kiwi-killswitch disarm)"
+            elif ! ks_yes "$was" network_locked && [ "$(ks_is "$was" network_mode)" != "$(ks_is "$was" network_default)" ]; then
+                echo "the kill switch stays on, as it was set here: it blocks until you pick a connection or turn it off (kiwi-killswitch disarm)"
+            elif kiwi-killswitch disarm >/dev/null 2>&1; then echo "the kill switch is off: the network had switched it on"
+            else echo "the kill switch is still on and blocks everything: sudo kiwi-killswitch disarm"; fi
+        fi
     fi
     for f in /etc/pki/ca-trust/source/anchors/kiwi-*.pem /usr/local/share/ca-certificates/kiwi-*.crt; do
         [ -f "$f" ] || continue
@@ -2916,11 +2944,23 @@ systemctl restart %(unit)s.timer
 systemctl try-restart %(watch_unit)s.service
 systemctl start --no-block %(unit)s.service
 '''
-# its VPN connection and the CA it put in the system's trust stay: the person decides about those
-REMOVE = ("systemctl disable --now -q %s.timer 2>/dev/null || true; systemctl disable --now -q %s.service 2>/dev/null || true; "
-          "rm -rf %s %s /var/lib/kiwi-client "
-          "/etc/systemd/system/%s.service /etc/systemd/system/%s.timer /etc/systemd/system/%s.service; systemctl daemon-reload"
-          % (UNIT, WATCH_UNIT, DIR, SCRIPT_PATH, UNIT, UNIT, WATCH_UNIT))
+LEAVE_UNIT = "kiwi-client-leave"
+
+
+def leave_there(name, url="", ca=""):
+    """For `desktop remove --ssh`, on that computer: its own `leave`, when it says that it is this desktop. "leaves"; "is NAME": another
+    one, nothing is touched; "other URL": one of that name in another network; "": no agent of a network there; "old": an agent that
+    would take `leave` for a report. In a unit of its own: the SSH connection may come over the VPN that goes with it.
+    Another network: it knows neither this one's control page (`url`) nor its CA. One of them alone may have changed while it was off."""
+    lines = [c.split()[-2] for c in re.findall("BEGIN CERTIFICATE-+(.*?)-+END", ca, re.S) if len(c.split()) > 1]    # (of its signature)
+    return ("is=$(sed -n 's/^NAME=//p' %(dir)s/conf 2>/dev/null | head -n 1); [ -n \"$is\" ] || exit 0\n"
+            "[ \"$is\" = %(name)s ] || { echo \"is $is\"; exit 0; }\n"
+            "at=$(sed -n 's/^URL=//p' %(dir)s/conf | head -n 1)\n%(same)s"
+            "[ -x %(script)s ] && grep -qF '= leave ]' %(script)s 2>/dev/null || { echo old; exit 0; }\n"
+            "systemd-run --quiet --collect --unit=%(unit)s %(script)s leave || exit\necho leaves\n"
+            % {"dir": DIR, "name": shlex.quote(name), "script": SCRIPT_PATH, "unit": LEAVE_UNIT,
+               "same": "[ \"$at\" = %s ] || [ ! -s %s/ca.pem ] || grep -qxF %s %s/ca.pem || { echo \"other $at\"; exit 0; }\n" % (
+                   shlex.quote(url), DIR, " ".join("-e " + shlex.quote(x) for x in lines), DIR) if url and lines else ""})
 
 
 def names(fleet):
@@ -3194,6 +3234,8 @@ def parse(text):
             out[k] = int(v)
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
             out[k] = plain(v)[:200]
+        elif k == "chassis" and v == "laptop":     # (agent 68)
+            out[k] = v
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
             out[k] = v
         elif k == "exit_gateway" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .:()-]{0,79}", v):     # or the node at home (agent 55)

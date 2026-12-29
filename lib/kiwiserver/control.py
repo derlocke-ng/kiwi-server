@@ -63,7 +63,8 @@ ACTIONS = {
     "remove-erase": ("remove", True),   # ...erased first (wipe.py): at: its name as the person typed it; module: the data that
                                         # is only on it and that they gave up, a,b
     "nbde-bind": ("unlock", True),      # its disk bound to its Tang servers now, nothing else applied (bind_tick)
-    "at-boot": ("unlock", False),       # At boot (at: automatic, planned, on-demand) for these machines, or the network's without one
+    "at-boot": ("unlock", False),       # At boot (at: automatic, planned, on-demand) for these machines, or the network's without one;
+                                        # module: a VPN group's, for its PCs and laptops
     "unlock-pause": ("unlock", False),  # Pause automatic unlock (at: on, off), for the whole network
     "self-unlock-on": ("unlock", True),     # Self-unlock: its TPM unlocks its disk at its next restart, once (at: hours, or update)
     "self-unlock-off": ("unlock", True),    # ...taken back
@@ -123,7 +124,7 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
 WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
            "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "peer-remove", "ai-load", "remove-erase", "card", "erase", "export"}
-WITH_MODULE = {"remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
+WITH_MODULE = {"at-boot", "remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
                "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export"}
 WHOLE = {"backup", "check", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
          "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
@@ -143,6 +144,7 @@ CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snaps
            "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "peer-remove", "router", "card",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+VPN_GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
 
 
@@ -401,21 +403,23 @@ class Gate:
             return True
 
     @contextlib.contextmanager
-    def turn(self, lock):
+    def turn(self, lock, timeout=None):
         """`lock` (a threading.Lock), waited for in the same line as the gate: a request behind one that waits for a job
-        (Control.join's lock) counts as waiting too."""
-        if not lock.acquire(blocking=False):
+        (Control.join's lock) counts as waiting too. It gives False when it is still taken after `timeout` seconds."""
+        mine = lock.acquire(blocking=False)
+        if not mine:
             with self._c:
                 lined = self._in_line()
             try:
-                lock.acquire()
+                mine = lock.acquire(timeout=-1 if timeout is None else timeout)
             finally:
                 with self._c:
                     self._asks -= lined
         try:
-            yield
+            yield mine
         finally:
-            lock.release()
+            if mine:
+                lock.release()
 
     def release(self):
         with self._c:
@@ -615,6 +619,7 @@ class Control:
         self._password_lock = threading.Lock()        # password.json: a login writes it, and the switch on Controllers
         self._mode_lock = threading.Lock()            # a switch excludes password checks that need not wait for a job
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
+        self.accounts_turn = threading.RLock()  # accounts_alone
         self._boots_path = os.path.join(self.dir, "boots.json")
         self._boots, self._boot_seen, self._sent = {}, {}, {}  # boot id, receipt time and signed report time
         self._sent_body = {}                     # the sums of the reports of its last second: the same one again is a repeat
@@ -1494,7 +1499,7 @@ class Control:
         the page's new password as a way into the store, the keyring's way gone. `plain`: {"fleet.yaml": bytes, and
         "federation.yaml" when there is one}; `state`: the fleet's .kiwi-state.json; `made`: when the network backup was made. Nothing reaches the machines until
         a person publishes it (restored)."""
-        from . import backup as backupmod
+        from . import backup as backupmod, fleetstate
         accounts = storeopen.mode(st) == "accounts"
         if not accounts:
             self._restore_password(password)
@@ -1526,6 +1531,7 @@ class Control:
             if state is not None and os.environ.get("KIWI_STARTER") == "1":
                 state = self._lost(os.path.join(tmp, "fleet.yaml"), state)
             if state is not None:           # what was set up and applied (names and times): moves and Rebuild need it
+                state = fleetstate.restored(state)
                 util.write_bytes(os.path.join(staging, ".kiwi-state.json"), state, 0o600)
                 places.append((".kiwi-state.json", os.path.join(self.fleet_dir, ".kiwi-state.json")))
             paths = ((made.open_file, self.open_file), (made._persons_file(), self._persons_file()), (made._roles_file(), self._roles_file())) if accounts else (
@@ -4673,14 +4679,16 @@ class Control:
             self._people_looked = self.clock()
             self.people_soon()
 
-    def sessions_end(self, name, why=""):
+    def sessions_end(self, name, why="", invites=True):
         """An account that may not manage the network any more: its logins here end now (they were good for up to
-        SESSION_HOURS: the security scan of 20 Dec 2026). Every login ends with the process, so this needs no file."""
+        SESSION_HOURS: the security scan of 20 Dec 2026). Every login ends with the process, so this needs no file. `invites`: False
+        for a caller that must not wait for a job (withdraw_invites_of) and withdraws them itself."""
         who = "account:" + name
         self._end_logins(who)
-        self.withdraw_invites_of(who, name)         # nor may an invite it made let anyone in
+        if invites:
+            self.withdraw_invites_of(who, name)     # nor may an invite it made let anyone in
         if self._live.pop(who, None) is not None:
-            self.audit("control", "ended the logins of %s%s" % (who, ": " + why if why else ""))
+            self.audit_later("control", "ended the logins of %s%s" % (who, ": " + why if why else ""))
 
     def roles_tick(self, now=False):
         """The roles read anew from the accounts: every ten minutes while a person is at work here (an account's login, a
@@ -4963,6 +4971,7 @@ class Control:
                 self.roles_tick(now=True)
             except KiwiError:
                 pass                                # (the accounts do not answer: the login is what there is)
+        self.join_logins.may_bring(user)
         fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:util.CA_MARK_DIGITS]
         raw = "".join(pysecrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(20))
         code = "%s.%s" % (raw, fp)
@@ -4974,6 +4983,7 @@ class Control:
             elif ASKS.get() and user not in OWN_USERS and not emergencylogin.is_one(user):
                 if user not in dict(self.controllers()) or user in self.barred()[0] or self.role_of(user, controller=True) != "admin":
                     raise KiwiError("%s may not manage the network any more" % user)
+            self.join_logins.may_bring(user, ask=False)     # (Not me since then)
             now = self.clock()
             self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
             self._joins[hashlib.sha256(code.encode()).hexdigest()] = {
@@ -5432,10 +5442,14 @@ class Control:
         if person not in ("", self.SHARED, self.NOBODY) and not PERSON.fullmatch(person):
             raise KiwiError("a person is an account's name")
         who = self.person_of(user)          # (before the write: whose the asking controller is now)
+        if person not in ("", self.NOBODY):
+            self.join_logins.may_bring(user)
         gives = person not in ("", self.NOBODY) and self.has_accounts()
         if gives and not self.roles_on():
             self._roles_known()
         with self._changing_controllers(), self.lock:
+            if person not in ("", self.NOBODY):
+                self.join_logins.may_bring(user, ask=False)
             whose = self._whose()
             # the first person turns the roles on; not without the accounts app, whose groups give them: the audit log
             # names the person then, and every controller stays an admin
@@ -5809,6 +5823,8 @@ class Control:
             self._join_tries[address] = {"n": n, "until": now + min(self.JOIN_BACKOFF, 2 ** n)}
             self.audit("?", "join refused: wrong controller invite", address=address)
             return None
+        if self.join_logins.stops(self._joins[hit].get("person")):       # (Not me: withdrawn once this lock is free, void already)
+            return None
         meta = self._joins[hit]["meta"]
         name = name or meta.get("as") or ""
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name or "") or not storemod.is_public(key):
@@ -5943,6 +5959,8 @@ class Control:
             raise KiwiError("nobody asks as %s now" % name)
         if allow and fingerprint and fingerprint != w["fingerprint"]:
             raise KiwiError("%s asks with another key now, with the fingerprint %s: compare it again" % (name, w["fingerprint"]))
+        if allow and self.join_logins.stops(w.get("person")):       # (its invite's maker: Not me. Withdrawn in a moment)
+            raise KiwiError("nobody asks as %s now" % name)
         self._waiting.pop(name)
         if not allow:
             self._refused[name] = self.clock() + 900
@@ -6401,7 +6419,7 @@ class Control:
         """The roles asked of the accounts and kept. KiwiError when they do not answer; an empty list is no answer
         either (the accounts' script gives one when Kanidm says nothing): what was read last stays. True: read."""
         from . import may, scim
-        self._accounts_kept.pop(("list",), None)
+        self.accounts_anew("list")
         people = self.accounts_read("list") or []
         if not people:
             return False
@@ -7050,7 +7068,9 @@ class Control:
         if action == "at-boot":             # no machine: the network's default
             if at not in ("automatic", "planned", "on-demand"):
                 raise KiwiError("at-boot: at is automatic, planned or on-demand")
-            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + ["--at-boot", at]
+            if module and (hosts or not VPN_GROUP.fullmatch(module)):
+                raise KiwiError("at-boot: machines, or a VPN group (module), not both")
+            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + (["--group=" + module] if module else []) + ["--at-boot", at]
         if action == "unlock-pause":
             if at not in ("on", "off") or hosts:
                 raise KiwiError("unlock-pause: at is on or off, and no machine: it is the whole network's")
@@ -7274,7 +7294,7 @@ class Control:
             # how disks open at boot: what was set, not only that it was (the review of 26 Dec 2026). Kept in the signed
             # line, and a row of the audit log shows it (timeline.SET)
             if action in ("at-boot", "unlock-pause", "unlock", "reboot", "wake") and at.strip() and at.strip() != "self":
-                more = {"at": at.strip()}
+                more = dict({"at": at.strip()}, **({"group": module.strip()} if module.strip() else {}))
             if action in ("ring-off", "ring-on", "rotate-ring") and module.strip():
                 more = {"tang": module.strip()}
             if action == "service":
@@ -7743,7 +7763,7 @@ class Control:
                     except (OSError, ValueError) as e:
                         util.warn("control: what the switchover left to do was not written: %s" % e)
                 if meta["action"] == "erase":
-                    self._accounts_kept = {}        # the Accounts page asks anew
+                    self.accounts_anew()            # (the Accounts page too)
                     with contextlib.suppress(OSError, ValueError, KiwiError):
                         said = self._erase_said(meta)
                         if any(re.split("[:@]", k)[0] == "accounts" for k in said.get("erased") or []):     # (deleted with it)
@@ -8164,6 +8184,7 @@ class Control:
             self._rules_changed(names)
         for name, got in moved.items():
             self._audit_groups(user, name, got)
+        self._groups_moved(moved)
         if todo or moved:
             self.fleet_info(fresh=True)
         return names + list(moved)
@@ -8868,24 +8889,43 @@ class Control:
         told = words[:1] and words[0] in ("disable", "enable", "delete", "member", "group", "role", "update")
         if told:                    # (its answer first; then the apps are told, people_soon)
             argv = tuple(argv) + ("--later",)
+        with self.accounts_alone() if told else contextlib.nullcontext():
+            return self._accounts(argv, words, told, user)
+
+    ACCOUNTS_WAIT = 30          # seconds a request waits for another change of the accounts
+
+    @contextlib.contextmanager
+    def accounts_alone(self):
+        """One change of who is an admin at a time, until what is kept here of it is set right; a directory's from its look on (scim.py).
+        The page's requests wait in the same line as for the lock (Gate.WAITERS), and not for ever: the accounts may not answer."""
+        with self.lock.turn(self.accounts_turn, self.ACCOUNTS_WAIT if ASKS.get() else None) as mine:
+            if not mine:
+                raise KiwiError("Another change of the accounts is still under way. Nothing was changed: try again in a moment.")
+            yield
+
+    def _accounts(self, argv, words, told, user):
         try:        # where a person has data: every part on every machine is asked
             r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
                                timeout=900 if words[:1] == ["import"] else 300 if words[:1] == ["where"] else 180)
         except subprocess.TimeoutExpired:
+            if told:                            # (it may be done all the same)
+                self.accounts_anew()
             if words[:1] == ["role"]:           # (nobody knows how far it came: the next tick looks)
-                self._roles_looked, self._accounts_kept = 0, {}
+                self._roles_looked = 0
                 self.people_soon()
             raise KiwiError("the machines did not answer in time")
         if r.returncode:
+            if told:
+                self.accounts_anew()
             if words[:1] == ["role"]:           # (three groups one after the other: some of it may be done)
-                self._roles_looked, self._accounts_kept = 0, {}
+                self._roles_looked = 0
                 self.people_soon()
                 with contextlib.suppress(KiwiError, OSError):       # (out of admins, and not into the next group: no admin from now on)
                     self.roles_read()
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("factors", "login", "list", "invites", "requests", "where", "groups", "members"):
-            self._accounts_kept = {}          # something changed: the page asks anew
+            self.accounts_anew()              # something changed: the page asks anew
         if told:
             self.people_soon()
         from . import may
@@ -8957,27 +8997,32 @@ class Control:
         self.audit(user, "accounts: import", name="%d made, %d there already" % (len(made), sum(1 for p in people if p.get("exists"))))
         return people
 
-    def accounts_anew(self):
-        """The next accounts_read asks the accounts themselves: somebody else may have changed them in the last half minute."""
-        self._accounts_kept = {}
+    def accounts_anew(self, *key):
+        """The next accounts_read (of `key`: of that one alone) asks the accounts themselves: they may have changed in the last half
+        minute. Another dict, never the same one emptied: a read that began before keeps its old answer in the one before."""
+        kept = dict(self._accounts_kept) if key else {}
+        for k in (key, "down", "down --public"):        # (that it did not answer a moment ago says nothing any more)
+            kept.pop(k, None)
+        self._accounts_kept = kept
 
     def accounts_read(self, *argv):
         """What the Accounts page shows (list, invites, requests), kept 30 s. An accounts machine
         that is off answers after its time-out: once a look then, not once a list (the public accounts may run on another)."""
         now, key = self.clock(), tuple(str(a) for a in argv)
         away = "down" + (" --public" if "--public" in key else "")
-        down = self._accounts_kept.get(away)
+        all_kept = self._accounts_kept          # (the one of now: accounts_anew)
+        down = all_kept.get(away)
         if down and down[0] > now:
             raise down[1]
-        kept = self._accounts_kept.get(key)
+        kept = all_kept.get(key)
         if kept and kept[0] > now:
             return kept[1]
         try:
             answer = self.accounts(*argv)
         except KiwiError as e:
-            self._accounts_kept[away] = (now + 30, e)
+            all_kept[away] = (now + 30, e)
             raise
-        self._accounts_kept[key] = (now + 30, answer)
+        all_kept[key] = (now + 30, answer)
         return answer
 
     # ---- the fleet's SSH CA: keys let in for a while (kiwi-server sshca) --------------------
@@ -10201,14 +10246,20 @@ class Control:
         kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
         return util.read_text(kept).strip() if os.path.isfile(kept) else None
 
-    def machine_password(self, name):
-        """A machine's LUKS password, when the network keeps one and its disk is encrypted; None else."""
+    def machine_password(self, name, pending=False):
+        """A machine's LUKS password, when the network keeps one and its disk is encrypted; None else. `pending`: the new one of a
+        change that was cut off (luks.pending_key): the disk opens with one of the two."""
         from . import config, luks, unlock
         fleet = config.Fleet.load(self.fleet_path)
         h = fleet.hosts.get(name)
         if h is None or unlock._way(h) in ("not encrypted", "in RAM"):
             return None
-        return luks.shown_key(h) or None
+        return (luks.pending_key(h) if pending else luks.shown_key(h)) or None
+
+    def machine_passwords(self, name):
+        """Both, the one before first: what a person is shown."""
+        first = self.machine_password(name)
+        return [k for k in (first, first and Control.machine_password(self, name, pending=True)) if k]
 
     def luks_new(self, name, password, user="admin", address="?"):
         """New LUKS password for a machine's disk: a person's own (`password`), or "" for a generated one. The own one goes into
@@ -12121,7 +12172,15 @@ class Control:
         with every answer to its report: one that was off while a setting changed has the newest a minute after its start. With
         them those of the other Tang hosts of its site, signed with their keys: it keeps them and serves them to those hosts, read
         only, for a start while this node is away (docs/design/unlock.md). [] for a machine that runs none."""
-        if name not in self._tangs():
+        try:
+            tangs = self._tangs()
+        except KiwiError as e:          # (no list is sent, so the ones they have stay: said once, not with every report)
+            if self.__dict__.get("_tangs_why") != str(e):
+                self._tangs_why = str(e)
+                util.warn("control: the Tang servers keep the lists they have: %s" % e)
+            return []
+        self._tangs_why = None
+        if name not in tangs:
             return []
         out = self._tang_lines_of(name)
         for peer in self._tang_peers().get(name) or []:
@@ -12138,9 +12197,9 @@ class Control:
         got = agent.fresh_report_at(self.reports_dir, name, self.clock())
         said = (facts.parse(got[0]).get("tang_said") or {}) if got else {}
         here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
-        return [tangkeys.line(key, name, container, tangkeys.numbered(here, types.SimpleNamespace(name=name), ring, names,
-                                                                         int((said.get(ring) or {}).get("n") or 0)), names)
-                for ring, container, names in mine]
+        return [x for ring, container, names in mine
+                for x in tangkeys.lines(key, name, container, tangkeys.numbered(here, types.SimpleNamespace(name=name), ring, names,
+                                                                                 int((said.get(ring) or {}).get("n") or 0)), names, self.clock())]
 
     def _tangs(self):
         """{machine: [(Tang server, its container, [whom it may always answer for])]}; kept while the fleet's files stay."""
@@ -12151,9 +12210,67 @@ class Control:
             servers = unlock.ring_servers(fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None)
             out = {}
             for ring, s in tangkeys.servers_of(servers):
-                out.setdefault(s.name, []).append((ring, ringsmod.container(s, ring), tangkeys.allowed(fleet, ring, ring in ringsmod.stopped(s))))
+                out.setdefault(s.name, []).append((ring, ringsmod.container(s, ring), tangkeys.allowed(fleet, ring, ring in ringsmod.stopped(s),
+                                                                                                             self.clock())))
             return out
-        return self._read_once("tangs", read)
+        return self._read_once("tangs", read, also=(json.dumps(self.group_times(), sort_keys=True),))
+
+    # ---- a VPN group's computers unlock by themselves for some hours (backlog 460; docs/design/unlock.md) ----------------------
+    def group_times(self):
+        """{VPN group: {until, hours, by}} of those that are Automatic for a time now (tangkeys.group_times)."""
+        import types
+        from . import tangkeys
+        return tangkeys.group_times(types.SimpleNamespace(dir=self.fleet_dir), self.clock())
+
+    def unlock_groups(self):
+        """The VPN groups that have PCs or laptops, as Disk unlock shows them (unlock.groups_now); [] for a network without."""
+        from . import cli, config, roles as rolesmod, unlock
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+
+        def read():
+            fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
+            if not (fleet.raw or {}).get("clients"):
+                return []
+            ms = cli.modset(fleet)
+            return unlock.group_rows(fleet, unlock.ring_servers(
+                fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None))
+        rows = self._read_once("unlock_groups", read)
+        return unlock.groups_now(rows, self.group_times(), {c["name"]: c["facts"] for c in self.clients()} if rows else {})
+
+    def unlock_groups_shown(self):
+        """unlock_groups for a page or an app that shows the machines too: those show all the same when the groups cannot be read."""
+        try:
+            return self.unlock_groups()
+        except (KiwiError, OSError) as e:
+            util.warn("control: Disk unlock's VPN groups: %s" % e)
+            return []
+
+    def unlock_group(self, group, hours=8, user="admin", stop=False):
+        """The PCs and laptops of a VPN group are Automatic for `hours` from now (0: until switched off), whatever their own At boot says;
+        `stop`: no longer. No job: one waits for those before it, and a Stop must not wait. What it changes is what the network remembers
+        (.kiwi-state.json), which no job holds; then every Tang server hears it at once. The group as it is then."""
+        import types
+        from . import tangkeys, unlock
+        rows = {g["name"]: g for g in self.unlock_groups()}
+        if self.charge.over is not None and self.charge.holds():        # (another one is the control node now: start() refuses so too)
+            raise util.NamedError("not-in-charge", self.charge.holds())
+        if self.restored() is not None:
+            raise KiwiError("Publish the restored network first")
+        here = types.SimpleNamespace(dir=self.fleet_dir)
+        if stop:        # (also of a group whose computers left it meanwhile)
+            if not tangkeys.stop_group_time(here, group):
+                raise KiwiError("%s: no time is running" % group)
+            self.audit(user, "unlock-group-stop", group=group)
+        else:
+            if group not in rows:
+                raise KiwiError("There is no VPN group %s with a PC or laptop" % group)
+            if not rows[group]["can"]:
+                raise KiwiError("%s: %s" % (group, unlock.group_cannot(rows[group])))
+            entry = tangkeys.set_group_time(here, group, hours, self.person_of(user) or str(user).split(":")[-1], self.clock())
+            self.audit(user, "unlock-group", group=group, hours=entry["hours"], until=entry["until"])
+        self._settle_tang()
+        return next((g for g in self.unlock_groups() if g["name"] == group), {"name": group, "members": [], "until": None})
 
     def _tang_peers(self):
         """{machine with Tang servers: [the other ones of its site, in its LAN]} (tangkeys.peers)."""
@@ -12852,6 +12969,8 @@ class Control:
                 raise KiwiError("the fleet file could not be changed in place: change clients: %s by hand" % name)
             util.write_text(path, text, 0o600)
             self.save_fleet()
+        if "rings" in changes:
+            self._settle_tang()
         self.audit(user, "changed the settings of the desktop %s" % name)
 
     def desk_settings_now(self, name):
@@ -15117,8 +15236,21 @@ class Control:
             self.save_fleet()
         if got.get("changed"):
             self._audit_groups(user, name, got)
+            self._groups_moved([name])
             self.fleet_info(fresh=True)
         return got
+
+    def _groups_moved(self, names):
+        """These devices came into a VPN group or left one: where that decides whether a computer unlocks by itself (the group's At boot, or
+        its time that runs), the Tang servers are told now."""
+        import yaml
+        try:
+            data = yaml.safe_load(util.read_text(self.fleet_path)) or {}
+            bound = {str(n) for n, b in (data.get("clients") or {}).items() if isinstance(b, dict) and b.get("unlock")}
+            if bound & set(names) and (self.group_times() or ((data.get("defaults") or {}).get("unlock") or {}).get("groups")):
+                self._settle_tang()
+        except (OSError, yaml.YAMLError, AttributeError) as e:      # (they hear it with their next report)
+            util.warn("control: %s" % e)
 
     def _audit_groups(self, user, name, got):
         self.audit(user, "%s: VPN groups %s" % (name, ", ".join(got.get("groups") or []) or "none"))
@@ -15446,6 +15578,7 @@ class Control:
         if not addone.PHONE_NAME.match(name) or name.endswith("-join"):
             raise KiwiError("a name for the phone: lowercase letters, digits and dashes, up to 28, like annas-phone; "
                             "not ending in -join")
+        self.join_logins.may_bring(user)        # (before its place on the VPN is made)
         if name in dict(self.controllers()):
             raise util.NamedError("computer-exists", "a controller called %s manages the network already: give the phone "
                                                      "another name" % name)

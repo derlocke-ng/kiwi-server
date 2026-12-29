@@ -426,6 +426,108 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
         self.assertIn("is unenrolled", r.stdout)
 
+    def test_remove_over_ssh_lets_the_named_desktop_leave_and_no_other(self):
+        """It took the agent's files alone: a managed desktop's locked kill switch then blocked everything. And it never asked which
+        computer answered: a wrong address would have taken another one's VPN."""
+        agent = os.path.join(self.t, "bin", "kiwi-client-agent")
+        self.w("bin/systemd-run", 'echo "$*" >> %s/said\n' % self.t, 0o755)
+        new, before = clientagent.SCRIPT.replace("%%", "%"), 'if [ "${1:-}" = apps ]; then :; fi\n'
+        for conf, script, answer in (("URL=x\nNAME=desk\n", new, "leaves"), ("URL=x\nNAME=desk2\n", new, "is desk2"), ("", new, ""),
+                                     ("NAME=desk\n", before, "old")):
+            self.w("said", "")
+            self.w("agent/conf", conf)
+            self.w("bin/kiwi-client-agent", script, 0o755)
+            there = clientagent.leave_there("desk").replace(clientagent.SCRIPT_PATH, agent).replace(clientagent.DIR + "/", self.t + "/agent/")
+            r = subprocess.run(["sh", "-c", there], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]),
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, answer), r.stderr)
+            self.assertEqual("--unit=%s %s leave" % (clientagent.LEAVE_UNIT, agent) in self.read("said"), answer == "leaves")
+
+    def test_a_desktop_of_that_name_in_another_network_is_left_alone(self):
+        def cert(c):
+            return "-----BEGIN CERTIFICATE-----\n%s\n%s\nAA==\n-----END CERTIFICATE-----\n" % ("M" * 64, c * 64)
+        self.w("bin/systemd-run", "exit 0\n", 0o755)
+        self.w("bin/kiwi-client-agent", clientagent.SCRIPT.replace("%%", "%"), 0o755)
+        ours, agent = "https://control.home", os.path.join(self.t, "bin", "kiwi-client-agent")
+        for url, there, known, answer in ((ours, "a", "b", "leaves"), ("https://old.home", "b", "b", "leaves"),    # (one of them changed while it was off)
+                                          ("https://control.else", "a", "b", "other https://control.else"), ("https://control.else", "a", "", "leaves")):
+            self.w("agent/conf", "URL=%s\nNAME=desk\n" % url)
+            self.w("agent/ca.pem", cert(there))
+            script = clientagent.leave_there("desk", ours, cert(known) if known else "").replace(clientagent.SCRIPT_PATH, agent)
+            r = subprocess.run(["sh", "-c", script.replace(clientagent.DIR + "/", self.t + "/agent/")],
+                               env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]), capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, answer), r.stderr)
+        os.chmod(agent, 0o644)
+        r = subprocess.run(["sh", "-c", script.replace(clientagent.DIR + "/", self.t + "/agent/")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.strip(), "old")
+
+    def leaves(self, **more):
+        path = os.path.join(self.t, "bin", "kiwi-client-agent")
+        with open(path, "w") as f:
+            f.write(self.script.replace('[ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }', ":"))
+        return subprocess.run(["bash", path, "leave"], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], **more),
+                              capture_output=True, text=True, timeout=60)
+
+    def test_what_the_network_switched_on_goes_and_what_the_person_switched_on_stays(self):
+        """Without the network's file the kill switch stays armed and, without the network's VPN, blocks everything."""
+        for d in ("state", "agent", "sys/kiwi-killswitch"):
+            os.makedirs(os.path.join(self.t, d), exist_ok=True)
+        shutil.copytree(os.path.join(self.t, "agent"), os.path.join(self.t, "agent-was"))
+        self.w("bin/sleep", "exit 0\n", 0o755)
+        self.w("bin/systemctl", "exit 0\n", 0o755)
+        # (as kiwi-killswitchd: it sees a moment later that the file is gone, and refuses until then on a locked computer)
+        self.w("bin/kiwi-killswitch", """cd %s
+if [ ! -e sys/kiwi-killswitch/network.json ] && [ -s net ]; then echo >> looks; [ "$(wc -l < looks)" -lt 4 ] || : > net; fi
+case $1 in status) [ ! -s silent ] || { [ "$(cat silent)" = after ] && [ -e sys/kiwi-killswitch/network.json ]; } || exit 1
+    cat armed net; if [ -s net ]; then echo 'vpn = wg-home'; else cat own; fi ;; disarm) [ ! -s net ] || exit 1; echo "armed = false" > armed ;; esac
+""" % self.t, 0o755)
+        off = "the network had switched it on"
+        no = "the kill switch did not say"
+        for locked, mode, armed, own, stays, words, *silent in (
+                ("true", "full", "true", "", False, off), ("false", "full", "true", "", False, off),
+                ("false", "network", "true", "", True, "stays on, as it was set here"), ("false", "own", "true", "wg-own", True, "own connection wg-own"),
+                ("true", "full", "true", "wg-own", True, "own connection wg-own"),      # (it may have been on before the network came)
+                ("true", "full", "false", "", False, ""), ("True", "network", "True", "", False, off),
+                # (no answer is none: it may be the person's own, that restarts)
+                ("false", "full", "true", "wg-own", True, no, "after"), ("false", "full", "true", "wg-own", True, no, "always")):
+            with self.subTest(locked=locked, mode=mode, armed=armed, own=own):
+                shutil.copytree(os.path.join(self.t, "agent-was"), os.path.join(self.t, "agent"), dirs_exist_ok=True)
+                os.makedirs(os.path.join(self.t, "state"), exist_ok=True)
+                self.w("state/killswitch.sum", "x")
+                self.w("sys/kiwi-killswitch/network.json", "{}")
+                self.w("looks", "\n" * 4 if silent else "")
+                self.w("silent", "".join(silent))
+                self.w("armed", "armed = %s\n" % armed)
+                self.w("own", "vpn = %s\n" % own)
+                self.w("net", "network = home\nnetwork_mode = %s\nnetwork_default = full\nnetwork_locked = %s\n" % (mode, locked))
+                r = self.leaves()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertFalse(os.path.exists(os.path.join(self.t, "sys/kiwi-killswitch/network.json")))
+                self.assertEqual(self.read("armed"), "armed = %s\n" % ("true" if stays else "false"))
+                self.assertIn(words, r.stdout)
+                self.assertEqual("the kill switch is" in r.stdout or "stays on" in r.stdout or no in r.stdout, bool(words))
+
+    def test_leave_waits_for_a_run_under_way(self):
+        """A report under way put the profile, the VPN connection and the kill switch's policy back after they had gone."""
+        os.makedirs(os.path.join(self.t, "run"), exist_ok=True)
+        self.w("bin/systemctl", 'echo "systemctl $*" >> %s/said\n' % self.t, 0o755)
+        self.w("bin/flock", 'echo "flock $*" >> %s/said\n[ ! -e %s/busy ]\n' % (self.t, self.t), 0o755)
+        self.w("busy", "")
+        shutil.copytree(os.path.join(self.t, "agent"), os.path.join(self.t, "agent-was"))
+        for busy in (False, True):          # (one that does not end within a minute is stopped, and leave goes on: the VPN may be gone)
+            with self.subTest(busy=busy):
+                shutil.copytree(os.path.join(self.t, "agent-was"), os.path.join(self.t, "agent"), dirs_exist_ok=True)
+                self.w("said", "")
+                if not busy:
+                    os.remove(os.path.join(self.t, "busy"))
+                else:
+                    self.w("busy", "")
+                self.assertEqual(self.leaves().returncode, 0)
+                self.assertFalse(os.path.isdir(os.path.join(self.t, "agent")))
+                said = self.read("said")
+                self.assertEqual("stop -q kiwi-client-agent.service" in said, busy)
+                self.assertLess(said.index("flock -w 60 9"), said.index("disable --now -q kiwi-client-agent.timer"))
+
     def test_leave_takes_what_only_restricts_and_keeps_every_way_in(self):
         """Backlog 649: a managed computer kept its locks after it left the network. Its logins and sudo stay, and it says so: whoever
         has no local password would be locked out without them."""

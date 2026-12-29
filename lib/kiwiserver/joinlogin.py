@@ -67,14 +67,18 @@ class JoinLogins:
     def __init__(self, control):
         self.c, self.path = control, os.path.join(control.dir, "joins.json")
         self._lock, self._asks, self._going = threading.RLock(), {}, threading.Lock()
+        self._unsaved, self._odd_keys, self._looked = None, {}, -1e9
         self._know(self.kept())
 
     def _know(self, got):
         self.out = frozenset(r["name"] for r in got["joined"] if r.get("out"))      # put out, their keys not gone yet
         self.again_in = any(r.get("instead") for r in got["joined"])                # replaced, their old keys not gone yet
+        self.unknown = sorted(n for n, s in got["stopped"].items() if s.get("credential") is None)      # stopped, their password not known yet
 
     # ---- what stays on the disk ----
     def kept(self):
+        if self._unsaved is not None:
+            return json.loads(self._unsaved)
         try:
             got = json.loads(util.read_text(self.path))
             joined, stopped = got["joined"], got["stopped"]
@@ -87,13 +91,22 @@ class JoinLogins:
             util.warn("control: %s cannot be read: %s" % (self.path, e))
         return {"joined": [], "stopped": {}}
 
-    def _keep(self, change):
+    def _keep(self, change, anyway=False):
+        """`anyway`: it counts from now on also when the disk takes nothing. The tick writes it then."""
         with self._lock:
             got = self.kept()
             change(got)
             old = self.c.clock() - KEPT
             got["joined"] = [r for r in got["joined"] if r.get("out") or float(r.get("at") or 0) > old]
-            util.write_text(self.path, json.dumps(got, sort_keys=True) + "\n", 0o600)
+            text = json.dumps(got, sort_keys=True) + "\n"
+            try:
+                util.write_text(self.path, text, 0o600)
+                self._unsaved = None
+            except OSError as e:
+                if not anyway:
+                    raise
+                self._unsaved = text
+                util.warn("control: %s counts, and is written later: %s" % (self.path, e))
             self._know(got)
 
     # ---- the requests ----
@@ -130,7 +143,14 @@ class JoinLogins:
             return None
         other = storemod.kind_error(key, c.store.pq())
         if other:
-            c.audit("?", "join refused: a controller key of the other kind", address=address)
+            with self._lock:            # (nobody logged in: one line for each address, never one for each try)
+                now = c.clock()
+                self._odd_keys = {a: t for a, t in self._odd_keys.items() if 0 <= now - t < SECONDS}
+                said = address in self._odd_keys or len(self._odd_keys) >= ALL
+                if not said:
+                    self._odd_keys[address] = now
+            if not said:
+                c.audit("?", "join refused: a controller key of the other kind", address=address)
             raise storemod.KindError(other)
         taken = dict(c.controllers())
         if key in taken.values():
@@ -158,11 +178,15 @@ class JoinLogins:
         if a.state == "yes" and a.until >= self.c.clock():
             self.c.audit(a.person or "?", "took back the request to manage the network", host=a.name, fingerprint=a.fingerprint)
 
+    def _is_in(self, a):
+        """Is its key a controller's already? Then nobody can refuse it any more or take it back."""
+        return not a.session and (a.state == "in" or a.key in dict(self.c.controllers()).values())
+
     def cancel(self, ident):
-        """Its device gives up. False: there is no such request."""
+        """Its device gives up. False: there is no such request, or the device is in already."""
         with self._lock:
             a = self._asks.get(ident)
-            if a is None:
+            if a is None or self._is_in(a):
                 return False
             self._drop(a)
             return True
@@ -272,14 +296,47 @@ class JoinLogins:
             return "account-blocked"
         if a.person and not self.c.account_role(a.person):
             return "no-role"
-        return "" if a.key_yes or a.person not in self.kept()["stopped"] else "account-blocked"
+        return "" if a.key_yes or not self.stops(a.person) else "account-blocked"
 
-    def _new_password(self, a):
-        """The joins of this account go on when its password is another one than at "Not me"."""
-        stop = self.kept()["stopped"].get(a.person)
-        if stop and stop.get("credential") and a.credential and stop["credential"] != a.credential:
-            self._lift(a.person)
-            self.c.audit("control", "joins by login of %s go on: the password was changed" % a.person)
+    def stops(self, person):
+        return bool(person) and person in self.kept()["stopped"]
+
+    def _password_seen(self, person, credential):
+        """The password this account has now (None: nobody knows). Its joins go on when it is another one than at "Not me". A stop from a
+        moment when the accounts did not answer keeps the first one they name: that may be a new one already (`late`)."""
+        with self._lock:
+            stop = self.kept()["stopped"].get(person)
+            if not stop or credential is None:
+                return
+            if stop.get("credential") is None:
+                self._keep(lambda got: got["stopped"][person].update(credential=credential, late=True), anyway=True)
+            elif credential and stop["credential"] != credential:
+                self._lift(person)
+                self.c.audit_later("control", "joins by login of %s go on: the password was changed" % person)
+
+    def ends(self, person):
+        """What ends a stop: "password", a new one; "again", one more (`late`); "admin": an account without a password, or
+        the accounts have not said which it has."""
+        stop = self.kept()["stopped"].get(person) or {}
+        return "admin" if not stop.get("credential") else "again" if stop.get("late") else "password"
+
+    def may_bring(self, user, ask=True):
+        """An account that is stopped since "Not me" brings no device in by another way either: no controller invite, no controller's
+        person. KiwiError says what ends it. `ask`: the accounts are asked first whether its password is a new one."""
+        person = str(user)[8:] if str(user).startswith("account:") else self.c.person_of(user)
+        if ask and self.stops(person):
+            self._password_seen(person, self._credential(person))
+        if self.stops(person):
+            raise util.NamedError("devices-stopped", STOPPED[self.ends(person)] % person)
+
+    def _credential(self, person):
+        """Which password this account has now, as the accounts number them: "" for none, None without an answer."""
+        try:
+            got = self.c.accounts("login", person)["credential"]
+            return got if isinstance(got, str) else None
+        except (KiwiError, OSError, ValueError, KeyError, TypeError) as e:
+            util.warn("control: which password %s has could not be read: %s" % (person, e))
+            return None
 
     def login(self, ident, address, person, groups):
         """Its person logged in on its page. They still press Add there: `proof` of the request is for that form."""
@@ -297,7 +354,7 @@ class JoinLogins:
             if not may:
                 self._refuse(a, "account-blocked" if person in c.barred()[1] else "no-role")
                 return a
-            self._new_password(a)
+            self._password_seen(person, a.credential or None)
             why = self._account(a)
             if why:
                 self._refuse(a, why)
@@ -411,24 +468,31 @@ class JoinLogins:
                 if why:
                     self._refuse(a, why)
                     return
-                if a.name in dict(c.controllers()) or a.name in c._waiting:
+                if dict(c.controllers()).get(a.name, a.key) != a.key or a.name in c._waiting:
                     a.until = c.clock() - 1             # (another device has the name now: it asks again)
                     return
             old = self._instead_of(a, user)
-            with c.lock:
+            with c.lock, self._lock:            # (a job may have held it for minutes: Refuse, Not me or an offboarding meanwhile counts)
+                if a.state != "yes" or self._asks.get(a.id) is not a:
+                    raise KiwiError("nobody asks as %s now" % a.name)
+                why = self._account(a)
+                if why:
+                    self._refuse(a, why)
+                    return
+                row = {"name": a.name, "sum": c._key_sum(a.key), "person": a.person, "at": int(c.clock()), "from": a.address, "kind": a.kind,
+                       "credential": a.credential, "how": how, **({"instead": old, "since": a.since} if old else {})}
+                # first what Not me needs, then the key. After a cut in between the row is of a device that is not there (_here)
+                self._keep(lambda got: got.update(joined=[r for r in got["joined"] if (r["name"], r.get("sum")) != (a.name, row["sum"])] + [row]))
                 c._let_in(a.name, a.key, person=a.person, asked=a.asked)
+                a.state = "in"
+            try:
                 c.note_kind(a.name, a.kind)
-            a.state = "in"
-        c.audit(user, "allowed %s to manage the network" % a.name if user != a.name else "joined as controller by a login", host=a.name,
-                hosts=[a.name], address=a.address, fingerprint=a.fingerprint, how=how)
+            except (KiwiError, OSError) as e:
+                util.warn("control: %s joined, and what it is could not be kept: %s" % (a.name, e))
+        c.audit_later(user, "allowed %s to manage the network" % a.name if user != a.name else "joined as controller by a login", host=a.name,
+                      hosts=[a.name], address=a.address, fingerprint=a.fingerprint, how=how)
         if user != a.name:
-            c.audit(a.name, "joined as controller by a login", host=a.name, hosts=[a.name], address=a.address, how=how)
-        try:
-            row = {"name": a.name, "sum": c._key_sum(a.key), "person": a.person, "at": int(c.clock()), "from": a.address, "kind": a.kind,
-                   "credential": a.credential, "how": how, **({"instead": old, "since": a.since} if old else {})}
-            self._keep(lambda got: got["joined"].append(row))
-        except OSError as e:
-            util.warn("control: %s joined, and Not me cannot be offered for it: %s" % (a.name, e))
+            c.audit_later(a.name, "joined as controller by a login", host=a.name, hosts=[a.name], address=a.address, how=how)
         c._follow_now()
 
     def _same(self, a):
@@ -506,7 +570,7 @@ class JoinLogins:
                 raise KiwiError("%s was not let in: its account may not manage the network now." % name)
             return True
         with self._lock:
-            if not self._open(a):
+            if not self._open(a) or self._is_in(a):
                 raise KiwiError("nobody asks as %s now" % name)
             self._refuse(a, "not-allowed")
         c.audit(who, "refused %s, who asked to manage the network" % name, host=name, fingerprint=a.fingerprint)
@@ -521,11 +585,11 @@ class JoinLogins:
             if a.state != "login" or not self._open(a):
                 raise KiwiError("nobody asks as %s now" % a.name)
             a.person, (a.factor, a.credential) = person, factor
-            self._new_password(a)
+            self._password_seen(person, a.credential or None)
             why = self._account(a)
             if why:                             # (another admin may still allow it, and its own page goes on)
                 a.person, a.factor, a.credential = "", False, ""
-                raise KiwiError((NO_ROLE if why == "no-role" else BLOCKED) % person)
+                raise KiwiError(self.refusal(person, why))
             a.proof, a.state, a.there = "", "yes", True
         if a.emergency:
             with contextlib.suppress(KiwiError, OSError):
@@ -556,13 +620,14 @@ class JoinLogins:
                 and not (controller and r["name"] == who) and (admin or (person and r["person"] == person))]
 
     def stopped(self, person, admin):
-        """Whose joins by a login are stopped: {name, at, can}. `can`: another admin lets them go on."""
-        return [{"name": n, "at": s.get("at") or 0, "can": ["again"] if admin and n != person else []}
+        """Whose joins by a login are stopped: {name, at, ends, can}. `can`: another admin lets them go on."""
+        return [{"name": n, "at": s.get("at") or 0, "ends": self.ends(n), "can": ["again"] if admin and n != person else []}
                 for n, s in sorted(self.kept()["stopped"].items()) if admin or n == person]
 
     def not_me(self, name, who, controller, person, admin, address="?"):
         """The device goes out, and no other one joins by a login of this account until its password changed or another admin allows
-        it. First what stops the next one, then the key: a cut in between is finished by the tick."""
+        it. First what stops the next one, then the key: a cut in between is finished by the tick. Nothing here waits for a job, for
+        the accounts or for the disk."""
         c = self.c
         r = next((r for r in self.joined(who, controller, person, admin) if r["name"] == name), None)
         if r is None:
@@ -572,41 +637,50 @@ class JoinLogins:
             kept = next((x for x in self.kept()["joined"] if x["name"] == name and self._here(x, dict(c.controllers()))), None)
         if kept is None:                        # (it went meanwhile)
             raise util.NamedError("not-yours", "%s is no controller any more." % name)
-        credential = kept.get("credential") or self.factor(whose)[1]
 
         def change(got):
-            got["stopped"][whose] = {"at": int(c.clock()), "by": who, "credential": credential}
+            got["stopped"][whose] = {"at": int(c.clock()), "by": who, "credential": kept.get("credential") or None}
             for x in got["joined"]:
                 if x["name"] == name and x.get("sum") == kept["sum"]:
                     x["out"] = True
-        self._keep(change)
+        self._keep(change, anyway=True)
         with self._lock:
             for a in self._asks.values():
                 if a.person == whose and (self._open(a) or a.token):
                     self._end(a)
                     self._refuse(a, "account-blocked")
-        c.sessions_end(whose, "not me: %s" % name)          # (whoever has the password may be logged in too, on a shared computer or a page)
-        c.audit(who, "put out %s: its person did not add it" % name, host=name, hosts=[name], address=address)
+        # (whoever has the password may be logged in too, on a shared computer or a page. The invites count no more: Control._join)
+        c.sessions_end(whose, "not me: %s" % name, invites=False)
+        c.audit_later(who, "put out %s: its person did not add it" % name, host=name, hosts=[name], address=address)
         # refused from this moment (barred). Its key goes after a job that runs: nobody waits here for that
         threading.Thread(target=self._after, args=(name, whose), daemon=True).start()
         return whose
 
     def _after(self, name, whose):
         try:
-            self.tick()
+            self.c.withdraw_invites_of("account:" + whose, whose)
+            self.tick(now=True)
             self.c.tell_all("A device was put out", "%s joined with the login of %s, who says: not me. Change that password, then rotate the keys." % (name, whose))
         except Exception as e:          # noqa: BLE001 -- the device is out whether or not a message went
             util.warn("control: nobody was told that %s was put out: %s" % (name, e))
 
-    def tick(self):
-        """The keys of what was put out, and the old ones of what joined again, once the store is open and no job runs."""
+    def tick(self, now=False):
+        """The keys of what was put out, and the old ones of what joined again, once the store is open and no job runs. What the disk did
+        not take. And which password a stopped account has, once a minute until the accounts say it (`now`: at once)."""
         c = self.c
-        if not (self.out or self.again_in) or c.locked() or not self._going.acquire(blocking=False):
+        if self._unsaved is not None:
+            self._keep(lambda got: None, anyway=True)
+        if not (self.out or self.again_in or self.unknown) or c.locked() or not self._going.acquire(blocking=False):
             return
         try:
-            self._remove_out(c)
-            if not c.cred_reset().waits():      # (whoever could stop the reset stays until it is over, as with every removal)
+            if self.out:
+                self._remove_out(c)
+            if self.again_in and not c.cred_reset().waits():    # (whoever could stop the reset stays until it is over, as with every removal)
                 self._remove_old(c)
+            if self.unknown and (now or not 0 <= c.clock() - self._looked < 60):
+                self._looked = c.clock()
+                for person in self.unknown:
+                    self._password_seen(person, self._credential(person))
         finally:
             self._going.release()
 
@@ -614,7 +688,9 @@ class JoinLogins:
         """The old key of a device that was replaced, once the new one was used: until then the old one is what its person has. One used
         since the new one asked is another device of that name, and stays."""
         logins = c.controller_logins()
-        for r in [r for r in self.kept()["joined"] if r.get("instead") and not r.get("out")]:
+        with self._lock:                # (never between the row of a new one and its key, _let_in)
+            rows = [r for r in self.kept()["joined"] if r.get("instead") and not r.get("out")]
+        for r in rows:
             keys, whose = dict(c.controllers()), c.controller_persons()
             here = self._here(r, keys) and whose.get(r["name"]) == r.get("person")
             if here and r["name"] not in logins:
@@ -644,10 +720,14 @@ class JoinLogins:
                 except (KiwiError, OSError) as e:
                     util.warn("control: %s stays refused, its key goes later: %s" % (r["name"], e))
                     continue
-            self._keep(lambda got, r=r: got.update(joined=[x for x in got["joined"] if (x["name"], x.get("sum")) != (r["name"], r.get("sum"))]))
+            self._keep(lambda got, r=r: got.update(joined=[x for x in got["joined"] if (x["name"], x.get("sum")) != (r["name"], r.get("sum"))]), anyway=True)
 
     def _lift(self, person):
-        self._keep(lambda got: got["stopped"].pop(person, None))
+        self._keep(lambda got: got["stopped"].pop(person, None), anyway=True)
+
+    def refusal(self, person, why):
+        """In words, why no device joins by this account's login (`why`: _account's)."""
+        return NO_ROLE % person if why == "no-role" else STOPPED[self.ends(person)] % person if self.stops(person) else BLOCKED % person
 
     def again(self, person, who, by, admin):
         """Another admin lets this account's logins add devices again. `by`: the account of who asks; a shared controller names its person."""
@@ -675,7 +755,10 @@ JOIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="l
 TEMPLATES = {"join.html": JOIN}
 
 OVER = {"title": "Request over", "lines": ["This page is for the device that asked, for 15 minutes. Start again there."]}
-NO_ROLE, BLOCKED = "%s has no role in this network. Ask an admin.", "No device joins by the login of %s now. Change the password, or ask an admin."
+NO_ROLE, BLOCKED = "%s has no role in this network. Ask an admin.", "No device joins by the login of %s now. Ask an admin."
+STOPPED = {"password": "Devices of %s are stopped since Not me. Change the password first.",
+           "again": "Devices of %s are stopped since Not me. Change the password once more, or ask another admin.",
+           "admin": "Devices of %s are stopped since Not me. Another admin allows them again, or the recovery key lets one in."}
 
 
 def page_of(joins, a, error=""):
@@ -688,7 +771,7 @@ def page_of(joins, a, error=""):
     if state == "over":
         return dict(OVER)
     if state == "refused":
-        words = NO_ROLE % a.person if a.reason == "no-role" else BLOCKED % a.person if a.reason == "account-blocked" else "Somebody refused this device."
+        words = "Somebody refused this device." if a.reason == "not-allowed" else joins.refusal(a.person, a.reason)
         return dict(about, title="Not added", lines=[words])
     if state == "in":
         if a.there:             # (let in on another device: this page did nothing)

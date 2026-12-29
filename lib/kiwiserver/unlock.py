@@ -3195,9 +3195,11 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             else:
                 r = _send_password(host, runner, argv, sent)
             # Never give another password to a boot key that SSH just accepted for the first time.
-            if systems.get(host.target).PASSWORD_ON_MEDIA and on_record and r.returncode not in (0, 255):
-                others = [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)]
-                for other in dict.fromkeys(others + luks.earlier_keys(host)[::-1]):
+            if on_record and r.returncode not in (0, 255):
+                others = [luks.pending_key(host)]           # (a change that was cut off: the disk has it, or the one just sent)
+                if systems.get(host.target).PASSWORD_ON_MEDIA:
+                    others += [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)] + luks.earlier_keys(host)[::-1]
+                for other in dict.fromkeys(others):
                     if r.returncode in (0, 255) or "Timeout reached" in _last_words(r, sent):
                         break
                     if other and other != key:
@@ -3480,6 +3482,62 @@ def picture(fleet, roles, ms, new=()):
     return rows
 
 
+def group_rows(fleet, servers):
+    """The VPN groups that have PCs or laptops with Kiwi Agent, for Disk unlock (backlog 460): [{name, at_boot: the group's own
+    ("": none), members: [{name, rings: Tang servers its disk is bound to, off: too few of them are on, acts}]}]. Machines are never in
+    it. groups_now() adds what changes by the minute."""
+    from . import rings as ringsmod, tangkeys
+    modes, blocks, out = tangkeys.group_modes(fleet), tangkeys.clients(fleet), {}
+    for name, groups in sorted(tangkeys.computers(fleet).items()):
+        u = blocks[name].get("unlock") if isinstance(blocks[name].get("unlock"), dict) else {}
+        named = [str(r) for r in u.get("rings") or []]
+        rings = [r for r in named if r in servers]
+        on = [r for r in rings if not ringsmod.is_stopped(servers, r)]
+        for g in groups or []:          # (a PC's disk needs every Tang server it names, unless its settings say fewer: clientagent.unlock_tree)
+            out.setdefault(g, []).append({"name": name, "rings": len(rings), "off": len(on) < int(u.get("threshold") or len(named)),
+                                          "acts": tangkeys.acts(fleet, u, groups)})
+    return [{"name": g, "at_boot": modes.get(g, ""), "members": out[g]} for g in sorted(out)]
+
+
+def groups_now(rows, times, said=None):
+    """group_rows with what is true now: `times` (tangkeys.group_times) and what Kiwi Agent said of each computer (`said`: {name:
+    facts}). Each group: until (None: no time runs, 0: until switched off), hours, by, can (a computer there would be opened by it: Tang
+    is its chip, and it does not unlock by itself already).
+    Each computer: kind (PC or laptop) and its chip: Tang, Tang off, LUKS password, or Not encrypted."""
+    out = []
+    for g in rows:
+        members = []
+        for m in g["members"]:
+            f = (said or {}).get(m["name"]) or {}
+            bound = m["rings"] and f.get("clevis") != 0
+            chip = "Not encrypted" if f.get("crypt") == 0 else PASSWORD if not bound else "Tang off" if m["off"] else TANG
+            members.append({"name": m["name"], "kind": "laptop" if f.get("chassis") == "laptop" else "PC", "chip": chip,
+                            "acts": m["acts"] if m["rings"] else ""})
+        t = times.get(g["name"]) or {}
+        out.append({"name": g["name"], "at_boot": g["at_boot"], "members": members, "until": t.get("until"), "hours": t.get("hours"),
+                    "by": t.get("by") or "", "can": any(m["chip"] == TANG and m["acts"] not in ("", "automatic") for m in members)})
+    return out
+
+
+def group_cannot(g):
+    """Why hours of Automatic would open none of a group's computers (its `can` is false), for one who asks for them."""
+    acts = [m["acts"] for m in g["members"] if m["acts"]]
+    return ("none of its computers has a Tang server" if not acts else "its computers are Automatic already" if set(acts) == {"automatic"}
+            else "Tang unlocks none of its computers now")
+
+
+def group_acts(g):
+    """How a group's computers with a Tang server unlock while no time runs: At boot's word, "2 of 3 On demand" where they differ (the
+    strictest is counted), "" when none has one."""
+    acts = [m["acts"] for m in g["members"] if m["acts"]]
+    if not acts:
+        return ""
+    words = {v: label for v, label, _line in AT_BOOT}
+    most = max(acts, key=[v for v, _l, _s in AT_BOOT].index)
+    n = acts.count(most)
+    return words[most] if n == len(acts) else "%d of %d %s" % (n, len(acts), words[most])
+
+
 def capital(text):
     return text[:1].upper() + text[1:]
 
@@ -3510,43 +3568,47 @@ def by(r):
     if r.get("later"):
         return (TANG if r["rings"] else SSH), "Once %s installed" % ("%s is" % r["later"][0] if len(r["later"]) == 1 else "%s are" % _either(r["later"], "and"))
     # what acts, not what is set: with the pause on an Automatic machine unlocks after planned restarts only, and says so
-    when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(r.get("acts") or r.get("at_boot") or "automatic", "")
-    if when == "when you allow" and (r.get("self_unlock") or {}).get("updates"):
+    # (the setting's own word, before who does it; the chip says Tang or Boot SSH already: the owner, 29 Dec 2026, on "when you allow")
+    acts = r.get("acts") or r.get("at_boot") or "automatic"
+    when = {"planned": "Planned restarts", "on-demand": CHIPS["on-demand"]}.get(acts, "")
+    if acts == "on-demand" and (r.get("self_unlock") or {}).get("updates"):
         # On demand and Self-unlock for updates both: Self-unlock wins for an update's restart, its TPM opens it; every other
         # restart waits for Unlock disk (the owner, 25 Dec 2026: "self-unlock should win in that case", a rare case at all)
-        when = "when you allow; updates: TPM"
+        when += ", updates by TPM"
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
     if who:
         n = int(r.get("threshold") or 1)
         if r.get("off"):           # (the ones switched off, not every one it has: lime off said "lime and medlar is off")
             off = list(dict.fromkeys(x["server"] for x in r["rings"] if x["server"] and x.get("on") is False)) or who
-            return TANG, ("Tang on %s %s off: it waits for you" % (_either(off, "and"), "are" if len(off) > 1 else "is"))[:50]
-        text = "Tang on " + needed(who, n, short=bool(when))
+            return TANG, ("%s off: waits for Unlock disk" % _either(off, "and"))[:50]
+        text = "via " + needed(who, n, short=True)
         if r.get("tunnel") and not when:
             text += ", by tunnel"
-        text += ", " + when if when else ""
-        # (50 characters; then "Tang, after planned restarts": the same words as the pause's row and At boot, never shortened)
-        return TANG, text if len(text) <= 50 else ("Tang, " + when)[:50]
+        text = when + " · " + text if when else text
+        # (50 characters; then how many there are)
+        few = "%d Tang servers%s" % (len(who), ", %d needed" % n if n > 1 else "")
+        return TANG, text if len(text) <= 50 else (when + " · " + few if when else few)[:50]
     if r.get("by_control"):
         if when:            # (50 characters)
-            return SSH, "LUKS password from %s, %s" % (r.get("refill") or "the control node", when)
-        text = "%s sends its LUKS password" % (r.get("refill") or "The control node")
+            return SSH, ("%s · via %s" % (when, r.get("refill") or "the control node"))[:50]
+        text = "via %s" % (r.get("refill") or "the control node")
         if r.get("internet"):
-            text = text + ", over the Internet" if len(text) <= 31 else text.replace("its LUKS password", "it over the Internet")
+            text += ", over the Internet"
         return SSH, text[:50]
     if r.get("over_ssh", True):
-        return SSH, ("No Tang yet: you unlock it in Kiwi" if r.get("is_control") or not r.get("refill")
-                     else "Unlock disk sends its LUKS password")
+        return SSH, when or "Manual"
     return PASSWORD, "Typed at its screen"
 
 
 def needed(who, n, short=False):
     """The machines whose Tang servers unlock a disk, and how many of them it takes: "lychee or lime", "lime and medlar, both
-    needed" (`short`: "(both)", beside more words)."""
+    needed" (`short`, a row's line: "lime and medlar", "2 of lychee, lime and medlar")."""
     if n <= 1 or len(who) <= 1:
         return _either(who, "or")
     count = ("both" if len(who) == 2 else "all") if n >= len(who) else "%d" % n
-    return "%s (%s)" % (_either(who, "and"), count) if short else "%s, %s needed" % (_either(who, "and"), count)
+    if short:
+        return ("" if n >= len(who) else "%d of " % n) + _either(who, "and")
+    return "%s, %s needed" % (_either(who, "and"), count)
 
 
 def line(r):
@@ -3610,11 +3672,18 @@ def summary(rows):
     return state, " ".join(["After a restart: " + words + (" " + then if then else "")] + ram_words(rows))
 
 
-def say_picture(rows, out=print):
-    """The rows in words: one line per machine with its chip, and what a restart does."""
+def say_picture(rows, groups=(), out=print):
+    """The rows in words: one line per machine with its chip, each VPN group with computers, and what a restart does."""
     width = max([len(r["name"]) for r in rows] + [6])
     for r in rows:
         out("%-*s  %s%s" % (width, r["name"], r["line"], "  [%s]" % r["chip"] if r.get("chip") else ""))
+    if groups:
+        from . import ui
+        out("")
+        for g in groups:
+            out("VPN group %s: %s" % (g["name"], ui.unlock_group_line(g)))
+            for m in g["members"]:
+                out("  %s  [%s]" % (m["name"], m["chip"]))
     paused = any(r.get("paused") for r in rows)
     out("")
     if paused:

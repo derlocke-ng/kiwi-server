@@ -1036,7 +1036,8 @@ class TestNames(unittest.TestCase):
             controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
             has_accounts=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
             controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get,
-            _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "")
+            _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "",
+            join_logins=mock.Mock())
         node._stays_admin = types.MethodType(controlmod.Control._stays_admin, node)
         for controller, person in (("pixel", "olga"), ("pixel", "anna"), ("pixel", "*")):
             self.assertEqual(self.raised(controlmod.Control.set_person, node, controller, person, "lime", True), "first-person")
@@ -1058,7 +1059,8 @@ class TestNames(unittest.TestCase):
         self.assertEqual(self.raised(controlmod.Control.add_device, node, "annas-phone"), "device-exists")
 
     def test_computer_exists(self):
-        node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [], controllers=lambda: [("annas-phone", "age1x")])
+        node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [], controllers=lambda: [("annas-phone", "age1x")],
+                                     join_logins=mock.Mock())
         self.assertEqual(self.raised(controlmod.Control.phone_code, node, "https://control.papaya.home", "annas-phone"),
                          "computer-exists")
 

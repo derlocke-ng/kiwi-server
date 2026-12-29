@@ -1039,9 +1039,8 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual((top["rows"][1]["switch"]["on"], top["rows"][1]["switch"]["do"]), (False, "unlock-pause:on"))
         rows = {r["title"]: r for r in each["rows"]}
         self.assertEqual([(r["title"], r["pills"][0][0], r["sub"]) for r in each["rows"]], [
-            ("papaya", "Tang", "Tang on lychee or lime"), ("lychee", "Tang", "Tang on lime and medlar, both needed"),
-            ("quince", "Tang", "Tang on lychee or lime, when you allow"), ("lime", "Tang", "Tang on lychee"),
-            ("medlar", "Boot SSH", "papaya sends its LUKS password")])
+            ("papaya", "Tang", "via lychee or lime"), ("lychee", "Tang", "via lime and medlar"),
+            ("quince", "Tang", "On demand · via lychee or lime"), ("lime", "Tang", "via lychee"), ("medlar", "Boot SSH", "via papaya")])
         for r in each["rows"]:
             self.assertLessEqual(len(r["sub"]), 50, r["sub"])
         self.assertIn("Nothing to unlock: sorbet (runs in RAM). papaya sets sorbet up again.", [p.get("text") for p in place["parts"]])
@@ -1060,8 +1059,8 @@ class PlacesTest(unittest.TestCase):
         # a Tang server switched off: the machine names that one, not every Tang server it has ("lime and medlar is off")
         with mock.patch.dict(os.environ, {"KIWI_PREVIEW_TANG_OFF": "1"}):
             off = ui.nbde(*made_up_nbde())
-        each_off = {r["title"]: r for p in off["parts"] if p.get("title") == "Each machine" for r in p["rows"]}
-        self.assertEqual(each_off["lychee"]["sub"], "Tang on lime is off: it waits for you")
+        each_off = {r["title"]: r for p in off["parts"] if p.get("title") == "Machines" for r in p["rows"]}
+        self.assertEqual(each_off["lychee"]["sub"], "lime off: waits for Unlock disk")
         tang_off = {r["title"]: r for p in off["parts"] if p.get("title") == "Tang servers" for r in p["rows"]}
         self.assertEqual((tang_off["lime"]["sub"], tang_off["lime"]["switch"]["on"]), ("Off: lychee waits for you", False))
         ways = {n: [x["title"] for x in r["expand"]] for n, r in rows.items()}
@@ -1094,7 +1093,7 @@ class PlacesTest(unittest.TestCase):
         first = waits["parts"][0]["rows"][0]
         self.assertEqual((first["title"], [b["do"] for b in first["buttons"]]), ("quince waits for unlock", ["run:unlock:quince"]))
         self.assertRegex(first["sub"], r"^Restarted (yesterday |\d+ \w+ )?\d\d:\d\d\. On demand\.$")     # (gone by: never "tomorrow")
-        quince = next(r for p in waits["parts"] if p.get("title") == "Each machine" for r in p["rows"] if r["title"] == "quince")
+        quince = next(r for p in waits["parts"] if p.get("title") == "Machines" for r in p["rows"] if r["title"] == "quince")
         self.assertEqual(quince["pills"], [("Tang", "acc"), ("Waiting for unlock", "warn")])
         several = ui.nbde(*made_up_nbde(), "", ["quince", "lychee"])["parts"][0]["rows"][0]
         self.assertEqual((several["title"], several["buttons"][0]["do"]), ("2 machines wait for unlock", "unlock-all:lychee,quince"))
@@ -1102,22 +1101,21 @@ class PlacesTest(unittest.TestCase):
         rows, said = made_up_nbde()
         quince = dict(next(r for r in rows if r["name"] == "quince"), at_boot="planned", acts="planned")
         from kiwiserver import unlock
-        self.assertEqual(unlock.by(quince), ("Tang", "Tang on lychee or lime, after planned restarts"))
+        self.assertEqual(unlock.by(quince), ("Tang", "Planned restarts · via lychee or lime"))
         paused = [dict(r, paused=True, acts="planned" if r["at_boot"] == "automatic" else r["at_boot"]) for r in rows]
         for r in paused:
             r["chip"], r["line"] = unlock.by(r)             # (as unlock.picture and madeup.nbde give them)
         paused = ui.nbde(paused, said)["parts"]
         self.assertEqual((paused[0]["rows"][-1]["switch"]["on"], paused[0]["rows"][-1]["switch"]["do"], paused[0]["rows"][-1]["sub"]),
-                         (True, "unlock-pause:off", "Automatic machines unlock after planned restarts"))
-        self.assertEqual({r["pills"][0][0] for p in paused if p.get("title") == "Each machine" for r in p["rows"]}, {"Tang", "Boot SSH"})
-        lines = {r["title"]: r["sub"] for p in paused if p.get("title") == "Each machine" for r in p["rows"]}
+                         (True, "unlock-pause:off", "Planned restarts only"))
+        self.assertEqual({r["pills"][0][0] for p in paused if p.get("title") == "Machines" for r in p["rows"]}, {"Tang", "Boot SSH"})
+        lines = {r["title"]: r["sub"] for p in paused if p.get("title") == "Machines" for r in p["rows"]}
         self.assertEqual((lines["papaya"], lines["medlar"], lines["quince"]),          # (what acts while paused, not what is set)
-                         ("Tang on lychee or lime, after planned restarts", "LUKS password from papaya, after planned restarts",
-                          "Tang on lychee or lime, when you allow"))
+                         ("Planned restarts · via lychee or lime", "Planned restarts · via papaya", "On demand · via lychee or lime"))
         self.assertLessEqual(max(len(x) for x in lines.values()), 50, lines)
         # the same words for the same thing in the three places: the pause's row, a machine's line, its At boot
         auto = [r["name"] for r in rows if r["at_boot"] == "automatic" and r["chip"] == "Tang"]
-        self.assertTrue(auto and all(lines[n].endswith("after planned restarts") for n in auto), lines)
+        self.assertTrue(auto and all(lines[n].startswith("Planned restarts · ") for n in auto), lines)
         self.assertEqual(ui.at_boot_row({"name": "papaya", "at_boot": "automatic", "paused": True})["sub"], "Paused: after planned restarts")
 
     def test_a_waiting_machines_page_says_it_once(self):
@@ -2296,7 +2294,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn('<input name="url" placeholder="https://…"', body)
         status, body = case.ask("/unlock")               # Disk unlock: a restart, Pause, each machine, the Tang servers' switches
         self.assertEqual(status, 200)
-        self.assertIn('<h2 class="heading">Each machine</h2>', body)
+        self.assertIn('<h2 class="heading">Machines</h2>', body)
         self.assertIn('class="adw-switch on" role="switch"', body)
         self.assertIn('name="action" value="ring-off"', body)
         self.assertIn('action="/unlock/pause"', body)

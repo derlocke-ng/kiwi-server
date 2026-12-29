@@ -1058,7 +1058,8 @@ agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on ano
 `desktop invite fleet.yaml NAME` prints the one-time enrolment command. With `--code`, it prints the
 enrolment code for Kiwi Agent. `desktop list` shows the desktops with their last report.
 `desktop remove` takes a desktop out
-of the fleet file and off the VPN.
+of the fleet file and off the VPN. With `--ssh USER@ADDRESS`, it first runs `kiwi-client-agent leave` there (see below); when another
+computer answers there, nothing is removed.
 
 `desktop set` changes what the desktop's *Settings* tab changes, with the same checks:
 
@@ -1095,8 +1096,9 @@ put there: its VPN connections, the network's policy for kiwi-killswitch
 the Tang servers, the mask on Tailscale's service, and the machine agent itself. On a managed desktop
 the locks go too: the limits on installing software, the roles, the locked GNOME settings. The logins
 with the network's accounts and its admins' `sudo` stay: without a local password they are the only way
-into the desktop. The kill switch and kiwi-updater stay installed, and the kill switch stays on or off as it was. If it was on, it
-blocks everything until you pick a connection in it or turn it off.
+into the desktop. The kill switch and kiwi-updater stay installed. A kill switch that the network had switched on is turned off.
+With a connection of your own in it, or a mode picked at the desktop, it stays on and blocks everything until
+your connection is up or you turn it off.
 
 **Kiwi Agent on the desktop:** Kiwi Agent ([kiwi-agent](https://github.com/derlocke-ng/kiwi-agent),
 installed with kiwi-updater: `kiwi add https://github.com/derlocke-ng/kiwi-agent.git`, then

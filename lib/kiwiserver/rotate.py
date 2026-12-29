@@ -1517,7 +1517,7 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
             except KiwiError as e:
                 raise KiwiError("Cannot cancel. %s did not say which WireGuard key it has (%s)" % (master, e))
             if entry["new"] in (running, saved):
-                entry["put"] = {"to": "new", "number": number, "at": _stamp()}
+                entry["put"] = {"to": "new", "number": number, "at": _stamp(), "found": True}       # (no switch of ours: not ended by itself)
                 entry["switch"] = "hand"
                 _save(fleet, state)
                 raise util.Worded("%s has its new WireGuard key. Put the old one back first (--back)" % master,
@@ -1852,6 +1852,24 @@ def says_new(entry, report):
     end whoever is away. The job asks the master itself before it believes it (_runs_new)."""
     t = told(report)
     return (entry.get("put") or {}).get("to") == "new" and t["server"] == t["runs"] == entry["new"]
+
+
+HAND_WAITS = 900        # seconds after which a switch by hand that was cut off is ended by the control node
+
+
+def put_at(entry):
+    """When the last change of this master's key was sent to it, in seconds; 0 when that is not known."""
+    try:
+        return datetime.datetime.fromisoformat((entry.get("put") or {}).get("at") or "").timestamp()
+    except ValueError:
+        return 0
+
+
+def switch_unsure(entry, report, came):
+    """Was a switch cut off on the new key, and has the master not said since which key it runs with (`report`: its last one, `came`: when)?
+    A switch by hand asks the master itself then, and is refused by its answer (_runs_new). Once a report names another key, whoever
+    would be cut off is asked about before the job, as at any other switch."""
+    return (entry.get("put") or {}).get("to") == "new" and (not came or came < put_at(entry) or told(report)["runs"] is None)
 
 
 def _agent_why(t, desktop):

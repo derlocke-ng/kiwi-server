@@ -344,7 +344,7 @@ class TestWireguardRotation(Base):
         with self.assertRaisesRegex(KiwiError, "old"):
             self.rotate(cancel=True)
         self.assertEqual(self.gate.keys(), (new, self.old))
-        self.assertTrue(self.entry()["put"])
+        self.assertTrue(self.entry()["put"]["found"])               # (the control node does not end this one as a switch)
         self.rotate(back=True)
         self.assertEqual(self.gate.keys(), (self.old, self.old))
         self.rotate(cancel=True)
@@ -1757,6 +1757,9 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
                           (None, (new, new)), (dict(put, to="old"), (new, new))):
             with self.subTest(was=was, keys=keys):
                 self.assertEqual(says(was, *keys), ([], ["deb2"]))
+                if was == put and len(keys) == 1:       # (it does not say which key it runs with: the job asks it)
+                    self.assertEqual(self.c.argv("rotate-wireguard", [], "switch", "gate")[-2:], ["gate", "--switch"])
+                    continue
                 with self.assertRaisesRegex(KiwiError, "Not fetched yet"):
                     self.c.argv("rotate-wireguard", [], "switch", "gate")
         self.assertEqual(says(put, new, new), (["job"], []))
@@ -1766,6 +1769,76 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.assertIn("gate has its new WireGuard key already", audit)
         self.assertNotIn("every machine and desktop with a tunnel", audit)
         self.assertEqual([x for x in self.c.argv("rotate-wireguard", [], "switch", "gate") if "named" in x], [])
+
+    def cut_off(self, hand=True, **put):
+        """A switch that ended after the new key was sent, half an hour ago; deb2 is away, and the master runs with the new key."""
+        import datetime
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        for n in ("gateb", "ctl", "off"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg")
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next")
+        self.report("desk1", "agent 20", "wg " + self.old, "next " + new, desktop=True)
+        self.report("gate", "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server %s %s" % (new, new))
+        st = rotate.load(self.f)
+        at = datetime.datetime.fromtimestamp(self.now - 1800, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S%z")
+        st["wireguard"]["gate"].update({"put": dict({"to": "new", "number": 1, "at": at}, **put)}, switch="hand" if hand else "window")
+        rotate._save(self.f, st)
+        return new
+
+    def test_switch_now_goes_on_while_no_report_says_which_key_the_master_has(self):
+        """Cut off on the new key, and its last report is from before: the job asks the master (and refuses there as before, when it is
+        not the new key: test_a_switch_cut_off_before_the_new_key_runs_asks_as_before). A report since that names the old one asks at once."""
+        self.cut_off()
+        path = os.path.join(self.reports, "gate.txt")
+        self.report("gate", "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server %s %s" % (self.old, self.old))
+
+        def argv(at="switch"):
+            return self.c.argv("rotate-wireguard", [], at, "gate")
+        for came, goes in ((self.now - 3600, True), (self.now - 60, False)):
+            os.utime(path, (came, came))
+            with self.subTest(goes=goes):
+                if goes:
+                    self.assertEqual(argv()[-2:], ["gate", "--switch"])        # (nobody named: the job's own question stands)
+                    continue
+                with self.assertRaisesRegex(KiwiError, "Not fetched yet: .*deb2") as e:
+                    argv()
+                self.assertEqual([n for n, _why in e.exception.waits], ["deb2"])
+                self.assertIn("--named=deb2", argv("switch-anyway:deb2"))
+        os.remove(path)
+        self.assertEqual(argv()[-2:], ["gate", "--switch"])
+        st = rotate.load(self.f)                                        # (not cut off, or on the way back: no such thing)
+        for put in (None, dict(st["wireguard"]["gate"]["put"], to="old")):
+            st["wireguard"]["gate"]["put"] = put
+            rotate._save(self.f, st)
+            with self.subTest(put=put), self.assertRaisesRegex(KiwiError, "Not fetched yet"):
+                argv()
+
+    def test_a_switch_by_hand_that_was_cut_off_on_the_new_key_ends_by_itself(self):
+        """The master runs with the new key, and only the network's data do not know it. A quarter of an hour is for the job itself, and
+        for a person who wants the old key back."""
+        self.cut_off()
+        self.now -= 1200                                                # (ten minutes after the cut)
+        row = self.c.rotation_steps()["wireguard"]["gate"]
+        self.assertEqual((row["switches"], row["switch_waits"]), (self.now + 300, []))
+        self.assertEqual(self.c.rotation_tick(), [])
+        self.now += 300
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][:4], ("rotate-wireguard", "switch", "gate", "control"))
+        self.assertIn("gate has its new WireGuard key already", json.dumps(self.c.audit_tail()))
+
+    def test_only_a_cut_off_switch_ends_by_itself(self):
+        """Not a new key that Cancel found on the master, not one on its way back, not a switch by hand whose master has the old key."""
+        self.cut_off(found=True)
+        self.assertEqual((self.c.rotation_tick(), self.c.rotation_steps()["wireguard"]["gate"]["switches"]), ([], None))
+        for put in ({"to": "old"}, {"to": "new"}):
+            st = rotate.load(self.f)
+            st["wireguard"]["gate"]["put"] = dict(put, number=1, at="2026-12-13T03:31:00")
+            rotate._save(self.f, st)
+            if put["to"] == "new":
+                self.report("gate", "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server %s %s" % (self.old, self.old))
+            with self.subTest(put=put):
+                self.assertEqual(self.c.rotation_tick(), [])
 
     def test_without_a_window_the_switch_comes_once_everything_has_the_key(self):
         y = yaml_load(self.f.path)

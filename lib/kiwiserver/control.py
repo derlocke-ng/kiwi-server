@@ -2856,9 +2856,14 @@ class Control:
                 sw = [] if row["runs_new"] else rotatemod.switch_waits(
                     fleet, master, self.reports_dir, self._seen_path(), self._phones_path(), now)
                 row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
-                if e.get("switch") == "window" and not sw:
+                # (one by hand that was cut off ends by itself too, once its own job is over and a person had the time to choose Use old key;
+                # not what Cancel found on the master)
+                ends = row["runs_new"] and not e["put"].get("found")
+                if (e.get("switch") == "window" or ends) and not sw:
                     # (one that did not end goes on at once: the master may have the new key already)
                     earliest = now if e.get("put") else self.skips.current(now).get(master, {}).get("until", now)
+                    if e.get("switch") != "window":
+                        earliest = rotatemod.put_at(e) + rotatemod.HAND_WAITS
                     row["switches"] = earliest if window == "-" or e.get("put") else pieces.window_next(
                         window, earliest, h.cfg.get("timezone") or "UTC")
             else:
@@ -3359,6 +3364,14 @@ class Control:
                     selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
             raise
         return jid
+
+    def _switch_unsure(self, master):
+        """rotate.switch_unsure of this master's key, by its last report."""
+        from . import clientagent, rotate as rotatemod
+        path, text, came = os.path.join(self.reports_dir, master + ".txt"), "", 0
+        with contextlib.suppress(OSError):
+            text, came = clientagent.read_report(path), os.path.getmtime(path)
+        return rotatemod.switch_unsure((self.rotation_state().get("wireguard") or {}).get(master) or {}, text, came)
 
     def rotation_tick(self, now=None):
         """The steps of a rotation the control node takes by itself (rotation_steps), as jobs of the user "control": a
@@ -5837,7 +5850,7 @@ class Control:
                     raise KiwiError("Cannot switch. Check the rotation and the list of devices.")
                 waits = [(w["name"], w["why"]) for w in row["switch_waits"]]
                 named = asked.split(",") if asked else [n for n, _why in waits] if at == "switch-anyway" else []
-                if any(n not in named for n, _why in waits):
+                if any(n not in named for n, _why in waits) and not (at == "switch" and self._switch_unsure(module)):
                     raise rotatemod.not_fetched(module, waits)
                 return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module, "--switch"] + (
                     ["--named=" + ",".join(named)] if named else []) + auto

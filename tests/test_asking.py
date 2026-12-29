@@ -22,7 +22,7 @@ var META = true, up = true, streams = [], timers = {}, count = 0, loads = 0, bod
 function el() { return {children: [], textContent: "", setAttribute: function () {}, contains: function () { return true; },
   remove: function () { body = body.filter((x) => x !== this); }, append: function () { this.children.push(...arguments); },
   replaceChildren: function () { this.children = [...arguments]; }}; }
-var main = el(), location = {href: "http://127.0.0.1/", reload: function () { loads++; }}, localStorage = {getItem: () => null, setItem: () => null};
+var main = el(), location = {href: "http://127.0.0.1/", replace: function () { loads++; }}, localStorage = {getItem: () => null, setItem: () => null};
 var document = {hidden: false, body: {appendChild: (x) => body.push(x)}, createElement: el, getElementById: (id) => body.find((x) => x.id === id) || null,
   querySelector: (s) => s === "main" ? main : META ? {content: "m"} : null, addEventListener: (t, f) => (listeners[t] = listeners[t] || []).push(f)};
 function EventSource() { this.on = {}; this.readyState = 1; streams.push(this); }
@@ -204,9 +204,11 @@ class OpenPageTest(unittest.TestCase):
     def test_what_an_open_page_shows_from_the_word_to_the_way_back(self):
         """The page's script with a made-up browser: `ev` sends an event of the stream, `tick` lets the next question go out."""
         web = web_module()
+        # the page's own function, from its head (a stand-in under the name of before would never have been called)
+        reload = re.search(r"<script>(function kiwiReload\(\)\{.*\}\n)", web.BASE).group(1)
 
         def shown(*steps, typed=False, mark=True, first=""):
-            js = (DOM if mark else DOM.replace("META = true", "META = false")) + web.LIVE.removeprefix("<script>").removesuffix("</script>") + "\n(async function () {" + "".join(
+            js = (DOM if mark else DOM.replace("META = true", "META = false")) + reload + web.LIVE.removeprefix("<script>").removesuffix("</script>") + "\n(async function () {" + "".join(
                 "%s; await settle();" % x for x in (["type()"] if typed else []) + ([first] if first else []) + list(steps)) + "console.log(JSON.stringify(state()))})();"
             r = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)

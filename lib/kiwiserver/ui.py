@@ -944,7 +944,8 @@ def new_devices(j, overview=False):
         for r in j.get("joined") or [] if not overview or (r["mine"] and time.time() - r["at"] < 86400)]
     if joined:
         parts.append(group("New devices", joined, info="Joined by a login in the last seven days. Not me puts the device out.", key="joined"))
-    stopped = [row(s["name"], "Since %s, until the password is changed" % util.at(s["at"], "%d %b %H:%M"), dot="bad", buttons=[
+    until = {"again": "Since %s, until the password is changed once more", "admin": "Since %s, until another admin allows it"}
+    stopped = [row(s["name"], until.get(s.get("ends"), "Since %s, until the password is changed") % util.at(s["at"], "%d %b %H:%M"), dot="bad", buttons=[
         button("Allow again", "join-again:" + s["name"], "", ["Allow joins again?", "Whoever knows the password of %s can log in a new device again." % s["name"], "Allow"])]
         if s["can"] else []) for s in j.get("stopped") or []]
     if stopped and not overview:

@@ -107,7 +107,12 @@ A person has the role, a controller is a device of theirs. So a device joins by 
    emergency login gets that name.
 7. *Not me* (*New devices*, for seven days) puts the device out at once and removes its key when no job runs. The account's
    logins to the control page end, too. No other device joins by a login of that account, and it logs in on no shared computer, until its password changed (Kanidm gives it a new id) or another admin allows it. The recovery key
-   still lets one in.
+   still lets one in. Until then the account brings in no device by another way either, on the page or in an app: it makes no controller
+   invite, the ones it made are void, and it sets no controller's person. The answer is "Devices of mira are stopped since Not me. Change
+   the password first." Its login, a new password, *Rotate keys* and another *Not me* stay possible. When the accounts did not answer at *Not me*, the
+   control node asks them every minute which password the account has. A password that was changed before they answered counts as the
+   old one: it takes one more change, another admin or the recovery key. For an account with a passkey and no password it takes another
+   admin or the recovery key. The page says which.
 
 8. *Log in on another device*, for an account with a passkey that the device cannot use: `POST /api/join/ID/elsewhere`. From then on, and
    never before, the request stands under Controllers for everybody who is there with an account or a device of their own and may

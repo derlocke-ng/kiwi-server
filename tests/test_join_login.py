@@ -578,7 +578,7 @@ class TestNotMe(Joins):
         self.adds(asked, body)                                                  # the one that was already logged in
         self.assertEqual(self.state(asked, name="tab")["reason"], "account-blocked")
         later = self.ident(name="pad")
-        self.assertIn("No device joins by the login of mira now.", self.logs_in(later))
+        self.assertIn("Devices of mira are stopped since Not me. Change the password first.", self.logs_in(later))
         self.assertEqual(self.state(later, name="pad")["reason"], "account-blocked")
         self.assertTrue(self.c.login_person("mira", groups=["admins"]))         # their own login goes on
         ident = self.ident(name="omars", at=OTHER)
@@ -1148,7 +1148,7 @@ class TestElsewhere(Marked):
         ident, mira = self.marked(), self.account("mira")
         status, got = self.allows(cookie=mira)
         self.assertEqual(status, 400)
-        self.assertIn("No device joins by the login of mira now.", got["error"])
+        self.assertIn("Devices of mira are stopped since Not me.", got["error"])
         self.assertEqual(self.state(ident)["state"], "elsewhere")                # another admin still may
         self.credential = "two"                                                  # a new password ends the stop here too
         self.assertEqual(self.allows(cookie=mira)[0], 200)

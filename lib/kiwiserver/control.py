@@ -4650,14 +4650,16 @@ class Control:
             self._people_looked = self.clock()
             self.people_soon()
 
-    def sessions_end(self, name, why=""):
+    def sessions_end(self, name, why="", invites=True):
         """An account that may not manage the network any more: its logins here end now (they were good for up to
-        SESSION_HOURS: the security scan of 20 Dec 2026). Every login ends with the process, so this needs no file."""
+        SESSION_HOURS: the security scan of 20 Dec 2026). Every login ends with the process, so this needs no file. `invites`: False
+        for a caller that must not wait for a job (withdraw_invites_of) and withdraws them itself."""
         who = "account:" + name
         self._end_logins(who)
-        self.withdraw_invites_of(who, name)         # nor may an invite it made let anyone in
+        if invites:
+            self.withdraw_invites_of(who, name)     # nor may an invite it made let anyone in
         if self._live.pop(who, None) is not None:
-            self.audit("control", "ended the logins of %s%s" % (who, ": " + why if why else ""))
+            self.audit_later("control", "ended the logins of %s%s" % (who, ": " + why if why else ""))
 
     def roles_tick(self, now=False):
         """The roles read anew from the accounts: every ten minutes while a person is at work here (an account's login, a
@@ -4940,6 +4942,7 @@ class Control:
                 self.roles_tick(now=True)
             except KiwiError:
                 pass                                # (the accounts do not answer: the login is what there is)
+        self.join_logins.may_bring(user)
         fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:util.CA_MARK_DIGITS]
         raw = "".join(pysecrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(20))
         code = "%s.%s" % (raw, fp)
@@ -4951,6 +4954,7 @@ class Control:
             elif ASKS.get() and user not in OWN_USERS and not emergencylogin.is_one(user):
                 if user not in dict(self.controllers()) or user in self.barred()[0] or self.role_of(user, controller=True) != "admin":
                     raise KiwiError("%s may not manage the network any more" % user)
+            self.join_logins.may_bring(user, ask=False)     # (Not me since then)
             now = self.clock()
             self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
             self._joins[hashlib.sha256(code.encode()).hexdigest()] = {
@@ -5409,10 +5413,14 @@ class Control:
         if person not in ("", self.SHARED, self.NOBODY) and not PERSON.fullmatch(person):
             raise KiwiError("a person is an account's name")
         who = self.person_of(user)          # (before the write: whose the asking controller is now)
+        if person not in ("", self.NOBODY):
+            self.join_logins.may_bring(user)
         gives = person not in ("", self.NOBODY) and self.has_accounts()
         if gives and not self.roles_on():
             self._roles_known()
         with self._changing_controllers(), self.lock:
+            if person not in ("", self.NOBODY):
+                self.join_logins.may_bring(user, ask=False)
             whose = self._whose()
             # the first person turns the roles on; not without the accounts app, whose groups give them: the audit log
             # names the person then, and every controller stays an admin
@@ -5786,6 +5794,8 @@ class Control:
             self._join_tries[address] = {"n": n, "until": now + min(self.JOIN_BACKOFF, 2 ** n)}
             self.audit("?", "join refused: wrong controller invite", address=address)
             return None
+        if self.join_logins.stops(self._joins[hit].get("person")):       # (Not me: withdrawn once this lock is free, void already)
+            return None
         meta = self._joins[hit]["meta"]
         name = name or meta.get("as") or ""
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name or "") or not storemod.is_public(key):
@@ -5920,6 +5930,8 @@ class Control:
             raise KiwiError("nobody asks as %s now" % name)
         if allow and fingerprint and fingerprint != w["fingerprint"]:
             raise KiwiError("%s asks with another key now, with the fingerprint %s: compare it again" % (name, w["fingerprint"]))
+        if allow and self.join_logins.stops(w.get("person")):       # (its invite's maker: Not me. Withdrawn in a moment)
+            raise KiwiError("nobody asks as %s now" % name)
         self._waiting.pop(name)
         if not allow:
             self._refused[name] = self.clock() + 900
@@ -15294,6 +15306,7 @@ class Control:
         if not addone.PHONE_NAME.match(name) or name.endswith("-join"):
             raise KiwiError("a name for the phone: lowercase letters, digits and dashes, up to 28, like annas-phone; "
                             "not ending in -join")
+        self.join_logins.may_bring(user)        # (before its place on the VPN is made)
         if name in dict(self.controllers()):
             raise util.NamedError("computer-exists", "a controller called %s manages the network already: give the phone "
                                                      "another name" % name)

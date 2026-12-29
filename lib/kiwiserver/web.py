@@ -12586,7 +12586,7 @@ def make_app(control: Control):
 
     @app.post("/api/join/{ident}/cancel")
     def join_cancel(ident: str):
-        """The device takes its request back -> {}. 404: no such request."""
+        """The device takes its request back -> {}. 404: no such request, or it is in already."""
         return {} if control.join_logins.cancel(ident) else JSONResponse({"error": "unknown"}, status_code=404)
 
     @app.post("/api/join")
@@ -12738,7 +12738,7 @@ def make_app(control: Control):
     @app.get("/api/controllers/waiting")
     def api_joining(request: Request):
         """{waiting: [{name, fingerprint, invite, since, from, again, person, kind, can: [allow, refuse], elsewhere?}], joined: [{name, person, at,
-        from, kind, mine}], stopped: [{name, at, can: [again]}]}: the devices that asked to manage the network and wait for a yes
+        from, kind, mine}], stopped: [{name, at, ends, can: [again]}]}: the devices that asked to manage the network and wait for a yes
         (docs/design/controllers.md, "A device that is in says yes"), those that joined by a login in the last seven days, and
         the accounts whose logins let no device in after "Not me". An admin sees all, anybody else their own. `elsewhere`: nobody
         logged in on it, and Allow makes it a device of who allows it."""

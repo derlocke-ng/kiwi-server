@@ -343,7 +343,9 @@ systemctl() {
         *) return 0 ;;
     esac
 }
-apt-get() { log "apt-get $*"; case " $* " in *" install "*) [ -e "$T/apt-ok" ] && touch "$T/resolved-unit" && case " $* " in *" libnss-resolve "*) echo "hosts: files resolve [!UNAVAIL=return] dns" > "$T/nsswitch.conf" ;; esac ;; *) return 0 ;; esac; }      # (Debian's libnss-resolve writes itself into nsswitch.conf)
+apt-get() { log "apt-get $*"; case " $* " in *" install "*) [ -e "$T/apt-ok" ] || return 1; touch "$T/resolved-unit"
+    # what the two packages do by themselves when they come (Debian 13)
+    ln -sf ../run/systemd/resolve/stub-resolv.conf "$T/resolv.conf"; echo "hosts: files resolve [!UNAVAIL=return] dns" > "$T/nsswitch.conf" ;; esac; }
 resolvectl() { log "resolvectl $*"; [ "$1" = dns ] && [ $# -eq 1 ] && cat "$T/resolvectl-dns" 2>/dev/null; return 0; }
 ip() { echo "default via 192.168.1.1 dev eth0 proto static"; }
 ks_detect_os() { echo "${FAKE_OS:-ostree}"; }
@@ -483,7 +485,7 @@ class TestKiwiStackAsks(unittest.TestCase):
         self.assertIn("PartOf=systemd-resolved.service", unit)
         self.assertIn("WantedBy=systemd-resolved.service", unit)
         self.assertIn("ExecStart=%s" % os.path.join(self.t, "names-upstream.sh"), unit)
-        self.assertEqual(os.readlink(os.path.join(self.t, "resolv.conf")), "../run/systemd/resolve/resolv.conf")
+        self.assertEqual(os.readlink(os.path.join(self.t, "resolv.conf")), "../run/systemd/resolve/stub-resolv.conf")
         self.assertIn("resolvectl dns eth0 192.168.1.1", calls)                  # (now too)
         self.assertIn("resolvectl domain eth0 ~.", calls)
         self.assertEqual(self.block(), self.SHORT)

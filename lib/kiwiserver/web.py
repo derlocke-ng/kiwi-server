@@ -10207,8 +10207,8 @@ def make_app(control: Control):
             pending = {m["name"] for m in listed if m.get("pending") or m["name"] == request.query_params.get("saved")}
             return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending, ([{"name": "secure-dev", "open": True, "members": [
                 {"name": "dev-1", "kind": "PC", "line": "", "chip": "Tang"},
-                {"name": "dev-2", "kind": "PC", "line": "", "chip": "Tang"},
-                {"name": "dev-book", "kind": "laptop", "line": "", "chip": "Tang"}]},
+                {"name": "dev-2", "kind": "PC", "line": "", "chip": "Tang off"},
+                {"name": "dev-book", "kind": "laptop", "line": "", "chip": "LUKS password"}]},
                 {"name": "office", "on": True, "until": time.time() + 8 * 3600, "by": "mira", "members": [
                 {"name": "desk-1", "kind": "PC", "line": "", "chip": "Tang"},
                 {"name": "desk-2", "kind": "PC", "line": "", "chip": "Tang"}]}] if os.environ.get("KIWI_DRAFT") else ())))

@@ -3297,7 +3297,7 @@ def unlock_group(g):
     """A VPN group's machines and PCs unlock by themselves for a while (backlog 460): {name, members, until (0: until switched off), by, on}."""
     kinds = [util.count(sum(1 for m in g["members"] if m["kind"] == k), k) for k in ("PC", "laptop", "machine")]
     kinds = ", ".join(k for k in kinds if not k.startswith("0 "))
-    inside = [row(m["name"], m["line"], lines=0, pills=[(m["chip"], "acc")]) for m in g["members"]]
+    inside = [row(m["name"], m["line"], lines=0, pills=[(m["chip"], "acc" if m["chip"] == "Tang" else "dim")]) for m in g["members"]]
     if g.get("on"):
         till = "Automatic until %s" % clock_at(g["until"]) if g.get("until") else "Automatic"
         return row(g["name"], "%s · %s · %s" % (kinds, till, g["by"]), lines=0, expand=inside, open=g.get("open"),

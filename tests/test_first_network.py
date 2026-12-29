@@ -12,7 +12,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from kiwiserver import cli, config, control, starter, unlock  # noqa: E402
+from kiwiserver import cli, config, control, starter, targets  # noqa: E402
 
 # what the guide names that kiwi-server does not show: the words it defines, and Kiwi's own (the Android app)
 NOT_OURS = {"master", "node", "control node", "gateway", "This phone", "Add this phone", "Start a network", "Scan its QR code"}
@@ -69,7 +69,7 @@ class FirstNetwork(unittest.TestCase):
         def defaults(app):
             return {s["key"]: s.get("default") for s in yaml.safe_load((ROOT / "modules" / app / "module.yaml").read_text())["settings"]}
         said = " ".join(guide().split())
-        for fact in ("TCP %d (SSH)" % config.DEFAULTS["admin"]["ssh_port"], "TCP %d (Boot SSH" % unlock.SSH_PORT["debian"],
+        for fact in ("TCP %d (SSH)" % config.DEFAULTS["admin"]["ssh_port"], "TCP %d (Boot SSH" % targets.get("debian").BOOT_SSH_PORT,
                      "UDP %d (WireGuard)" % defaults("vpn-server")["wg_port"],
                      "at least %d GB" % (starter.MIN_DISK_BYTES // 1000 ** 3), "at least %d characters" % control.MIN_PASSWORD,
                      "around %s" % defaults("backup")["at"], "starts at %s" % defaults("backup-server")["offsite_time"],

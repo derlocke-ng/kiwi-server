@@ -384,7 +384,7 @@ windows)
     check $? "port 80 shows the page with its button"
     r=$(curl -s -o state-live.json -w '%{http_code}' --max-time 10 "http://127.0.0.1:$P80/state"); cat state-live.json
     [ "$r" = 200 ] && python3 -I -c 'import json, sys; d = json.load(open("state-live.json")); sys.exit(not (
-        d["state"] == "ask" and d["n"] == sys.argv[1] and "it holds Windows" in d["message"] and len(d["disks"]) == 1 and d["disks"][0]["label"]))' "$n"
+        d["state"] == "ask" and d["n"] == sys.argv[1] and "it holds Windows" in d["message"] and len(d["disks"]) == 1 and d["disks"][0]["label"] and "Windows" in d["disks"][0]["holds"]))' "$n"
     check $? "the same as JSON, for the Kiwi app"
     code=$(grep -aoE 'Install code: [0-9a-f]{6}' serial-windows.log | tail -1 | cut -d' ' -f3)
     grep -q "$code" state-live.json; [ $? = 1 ]; check $? "not with the code"

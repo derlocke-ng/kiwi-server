@@ -1258,11 +1258,12 @@ print("\n".join(d.get("sigs", [])))
         d = os.path.join(self.tmp, "page")
         write(os.path.join(d, "choices"), '1|sda 500 GB "Samsung\\870"\n2|nvme0n1 1 TB\tWD\x1b[0m é\nx|no disk\n')
         write(os.path.join(d, "details"), "line 1\nline 2\n")
+        write(os.path.join(d, "holds"), "1|Windows and Linux\n2|\n")
         status, body, yes, state = self.page(get, again=True)
         self.assertEqual((status, yes, state), ("HTTP/1.0 200 OK", False, "ask"))
         self.assertEqual(json.loads(body), {
             "state": "ask", "n": "12345678901234567890", "message": "one disk <here>\nInstalling Kiwi ERASES this disk", "details": "line 1\nline 2",
-            "disks": [{"d": 1, "label": 'sda 500 GB "Samsung\\870"'}, {"d": 2, "label": "nvme0n1 1 TB WD[0m é"}]})
+            "disks": [{"d": 1, "label": 'sda 500 GB "Samsung\\870"', "holds": "Windows and Linux"}, {"d": 2, "label": "nvme0n1 1 TB WD[0m é", "holds": ""}]})
         write(os.path.join(d, "wrong"), "xxxxx")
         self.assertEqual(self.page(get, again=True)[0], "HTTP/1.0 423 Locked")
         for name in ("choices", "details", "message", "nonce"):
@@ -1341,7 +1342,8 @@ print("\n".join(d.get("sigs", [])))
         live = os.path.join(self.tmp, "live.sh")
         write(live, starter.install_script())
         # the install script: the page's choice by number, never by name
-        stub = 'describe() { printf "  sda  500.1 GB  Samsung SSD\\n  nvme0n1  256.0 GB  WD Black\\n"; }'
+        stub = ('describe() { printf "  sda  500.1 GB  Samsung SSD\\n  nvme0n1  256.0 GB  WD Black\\n"; }; '
+                'contents() { if [ "$1" = /dev/sda ]; then echo Windows; else echo data; fi; }; is_blank() { [ "$1" = /dev/nvme0n1 ]; }')
         p = subprocess.Popen(["bash", "-c", '. "$0"; %s; start_page; choose_disk /dev/sda /dev/nvme0n1' % stub, live],
                              stdout=subprocess.PIPE, text=True, env=dict(os.environ, KIWI_PAGE_DIR=d, KIWI_CONSOLES="/dev/null"))
         for _ in range(600):                                # the script writes state after choices
@@ -1361,6 +1363,9 @@ print("\n".join(d.get("sigs", [])))
         body = ask("GET / HTTP/1.1\r\n\r\n")
         self.assertIn("<button>Erase nvme0n1 and install</button>", body)
         self.assertIn("<input type=hidden name=d value=2>", body)
+        self.assertEqual(util.read_text(os.path.join(d, "holds")), "1|Windows\n2|\n")
+        self.assertIn("Samsung SSD: Windows</small>", body)
+        self.assertIn("WD Black: empty</small>", body)
         post = "POST /erase HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s"
         code = util.read_text(os.path.join(d, "code")).strip()
         self.assertNotIn(code, body)

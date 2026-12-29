@@ -166,6 +166,11 @@ contents() {    # what is on the disk, in a person's words, as far as it can be 
     echo "$out"
 }
 
+held() {    # the same for the page and the Kiwi app: nothing for an empty disk
+    local what; what=$(contents "$1")
+    [ "$what" = data ] && is_blank "$1" || echo "$what"
+}
+
 console_yes() { [ "${1%$'\r'}" = "${2:-ERASE}" ]; }     # the word in full, in capitals; anything else is no
 
 address() {
@@ -342,6 +347,7 @@ wait_for_yes() {    # DISK: say what is on it, then wait for ERASE at a console 
     show "${lines[@]}"
     printf '%s\n' "${lines[@]:0:3}" "To erase this disk and install, press the button. At the machine, typing ERASE does the same." \
         > "$PAGE_DIR/message"
+    printf '1|%s\n' "$what" > "$PAGE_DIR/holds"
     printf '1|%s\n' "$one" > "$PAGE_DIR/choices"
     echo ask > "$PAGE_DIR/state"
     # the consoles are ours now: no login is possible on the stick anyway
@@ -354,7 +360,7 @@ wait_for_yes() {    # DISK: say what is on it, then wait for ERASE at a console 
         if [ $((i % 30)) = 0 ]; then mapfile -t lines < <(ask_lines); say "${lines[@]}"; code_screen; fi
     done
     kill "${pids[@]}" 2>/dev/null
-    rm -f "$PAGE_DIR/nonce" "$PAGE_DIR/choices"
+    rm -f "$PAGE_DIR/nonce" "$PAGE_DIR/choices" "$PAGE_DIR/holds"
     echo installing > "$PAGE_DIR/state"
     show "kiwi: yes given: erasing ${disk#/dev/} and installing." "Installing. This page changes when the machine has started again."
 }
@@ -365,11 +371,12 @@ choose_disk() {     # DISKS…: several disks; the page offers one button each. 
     rm -f "$PAGE_DIR/yes"
     n=$(od -An -N8 -tu8 /dev/urandom | tr -dc 0-9)
     printf '%s\n' "$n" > "$PAGE_DIR/nonce"
-    : > "$PAGE_DIR/choices.tmp"
+    : > "$PAGE_DIR/choices.tmp"; : > "$PAGE_DIR/holds"
     for d in "$@"; do
         i=$((i + 1))
         line=$(describe | grep -m1 "^  ${d#/dev/} ")
         printf '%s|%s\n' "$i" "${line#  }" >> "$PAGE_DIR/choices.tmp"
+        printf '%s|%s\n' "$i" "$(held "$d")" >> "$PAGE_DIR/holds"
     done
     mv -f "$PAGE_DIR/choices.tmp" "$PAGE_DIR/choices"
     printf '%s\n' "kiwi: $# disks here. Choose the one to install Kiwi on: it is ERASED, with everything on it." \
@@ -383,7 +390,7 @@ choose_disk() {     # DISKS…: several disks; the page offers one button each. 
         if [ $((i % 30)) = 0 ]; then code_screen; fi
     done
     pick=$(tr -dc 0-9 < "$PAGE_DIR/yes")
-    rm -f "$PAGE_DIR/nonce" "$PAGE_DIR/choices"
+    rm -f "$PAGE_DIR/nonce" "$PAGE_DIR/choices" "$PAGE_DIR/holds"
     [[ $pick =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le $# ] || return 1
     echo "${!pick}"
 }
@@ -541,6 +548,11 @@ reply() {   # CODE REASON BODY [HEAD]
         "$1" "$2" "${#body}" "$body"
 }
 
+holds() {       # NUMBER of a disk: what is on it, nothing for an empty one
+    local i what
+    while IFS='|' read -r i what; do [ "$i" = "$1" ] && printf '%s' "$what" && return; done < <(cat "$D/holds" 2>/dev/null)
+}
+
 quoted() {      # TEXT as one JSON string
     local s=$1
     s=${s//[$'\001'-$'\010'$'\013'-$'\037']/}
@@ -599,8 +611,9 @@ case "$method $path" in
         if [ "$state" = choose ] && [[ $nonce =~ ^[0-9]+$ ]] && [ -f "$D/choices" ]; then
             while IFS='|' read -r i label; do       # one button a disk: its number, never its name, comes back
                 [[ $i =~ ^[0-9]{1,2}$ ]] || continue
+                what=$(holds "$i")
                 body+="<form method=post action=/erase><input type=hidden name=n value=$nonce><input type=hidden name=d value=$i>$field"
-                body+="<p><button>Erase $(esc "${label%% *}") and install</button> <small>$(esc "$label")</small></p></form>"
+                body+="<p><button>Erase $(esc "${label%% *}") and install</button> <small>$(esc "$label"): $(esc "${what:-empty}")</small></p></form>"
             done < "$D/choices"
         fi
         reply 200 OK "$body" "$refresh"
@@ -611,7 +624,7 @@ case "$method $path" in
             wrong=$(cat "$D/wrong" 2>/dev/null) && [ "${#wrong}" -lt 5 ] || code="423 Locked"
         fi
         while IFS='|' read -r i label; do
-            [[ $i =~ ^[0-9]{1,2}$ ]] && disks+="${disks:+,}{\"d\":$((10#$i)),\"label\":$(quoted "$label")}"
+            [[ $i =~ ^[0-9]{1,2}$ ]] && disks+="${disks:+,}{\"d\":$((10#$i)),\"label\":$(quoted "$label"),\"holds\":$(quoted "$(holds "$i")")}"
         done < <(cat "$D/choices" 2>/dev/null)
         [[ $nonce =~ ^[0-9]{1,24}$ ]] || nonce=
         body="{\"state\":$(quoted "$state"),\"n\":\"$nonce\",\"message\":$(quoted "$(sed 's/^kiwi: //' "$D/message" 2>/dev/null)")"

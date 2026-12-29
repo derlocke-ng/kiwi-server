@@ -8401,9 +8401,10 @@ class Control:
                     self._sync_store()
             finally:
                 self.lock.release()
-            for said, rows in (("is out of", out), ("is still in", still)):
-                for who, machine in rows:
-                    self.audit("control", "the unlock key of %s %s %s's boot system" % (who, said, machine), hosts=[machine])
+            for who, machine in out:
+                self.audit("control", "the unlock key of %s is out of %s's boot system" % (who, machine), hosts=[machine])
+            for who, machine in still:
+                self.audit("control", "the unlock key of %s is still in %s's boot system" % (who, machine), hosts=[machine])
         for name in [n for n in tried if n not in left or n not in here]:       # (one that is back gets it at once)
             del tried[name]
         if not left and not unlock._json_at(fleet, unlock.CONTROLLER_KEYS_GONE):

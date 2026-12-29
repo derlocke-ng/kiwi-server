@@ -10205,7 +10205,13 @@ def make_app(control: Control):
             waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
             # (and the one just saved from its row: a setting of Disk unlock waits for Apply, unlock_set)
             pending = {m["name"] for m in listed if m.get("pending") or m["name"] == request.query_params.get("saved")}
-            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending))
+            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending, ([{"name": "secure-dev", "open": True, "members": [
+                {"name": "dev-1", "kind": "PC", "line": "Tang on lychee or lime, when you allow", "chip": "Tang"},
+                {"name": "dev-2", "kind": "PC", "line": "Tang on lychee or lime, when you allow", "chip": "Tang"},
+                {"name": "dev-book", "kind": "laptop", "line": "At home by Tang, on the go its LUKS password", "chip": "Tang"}]},
+                {"name": "office", "on": True, "until": time.time() + 8 * 3600, "by": "mira", "members": [
+                {"name": "desk-1", "kind": "PC", "line": "Tang on lychee", "chip": "Tang"},
+                {"name": "desk-2", "kind": "PC", "line": "Tang on lychee", "chip": "Tang"}]}] if os.environ.get("KIWI_DRAFT") else ())))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
     @app.post("/unlock/pause")
@@ -10746,6 +10752,7 @@ def make_app(control: Control):
                 "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},
                 "at-boot": {"post": "/unlock/at-boot", "fields": {"at": rest.split(":")[0], "name": host if ":" in rest else ""}},
                 "unlock-all": {"post": "/unlock/all", "fields": {"hosts": rest}},
+                "unlock-group": {"post": "/unlock/group", "fields": {"hours": rest.partition(":")[0], "group": rest.partition(":")[2]}},
                 # a machine's Tang servers, Required responses, Boot SSH … from its row (unlockset.py): its Settings tab's fields
                 "unlock-set": {"post": "/unlock/set", "fields": dict(zip(("what", "value", "name"), unlocksetmod.parts(rest)))},
                 "ring": dict({"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},

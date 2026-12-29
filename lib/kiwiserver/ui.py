@@ -3290,7 +3290,25 @@ def _either_and(names):
     return _either(names, "and")
 
 
-def nbde(machines, said, error="", waiting=(), pending=()):
+UNLOCK_GROUP_INFO = ("For the time you choose, the computers of this VPN group unlock by themselves at every restart. "
+                     "Each one's own setting stays.")
+
+
+def unlock_group(g):
+    """A VPN group's machines and PCs unlock by themselves for a while (backlog 460): {name, members, until (0: until switched off), by, on}."""
+    kinds = [util.count(sum(1 for m in g["members"] if m["kind"] == k), k) for k in ("PC", "laptop", "machine")]
+    kinds = ", ".join(k for k in kinds if not k.startswith("0 "))
+    inside = [row(m["name"], m["line"], lines=0, pills=[(m["chip"], "acc")]) for m in g["members"]]
+    if g.get("on"):
+        till = "Automatic until %s" % clock_at(g["until"]) if g.get("until") else "Automatic until switched off"
+        return row(g["name"], "%s · %s, by %s" % (kinds, till[0].lower() + till[1:], g["by"]), lines=0, expand=inside, open=g.get("open"),
+                   buttons=[button("Stop", "unlock-group:off:%s" % g["name"], "flat")])
+    return row(g["name"], "%s · on demand" % kinds, lines=0, expand=inside, open=g.get("open"),
+               buttons=[button("Allow 8 hours", "unlock-group:8:%s" % g["name"])],
+               menu=[{"label": "Until switched off", "line": "Its machines unlock by themselves until you stop it", "do": "unlock-group:0:%s" % g["name"]}])
+
+
+def nbde(machines, said, error="", waiting=(), pending=(), groups=()):
     """Disk unlock as page and apps have it (`unlock --porcelain`, unlock.picture; docs/design/unlock.md): on top the machines
     that wait now with Unlock disk (Unlock all for several), else what a restart does; Pause automatic unlock; each machine
     with its line and chip (unlock.by) and every way inside it; the Tang servers with their switches; Rotate keys.
@@ -3333,6 +3351,8 @@ def nbde(machines, said, error="", waiting=(), pending=()):
             "Tang", "%s can unlock %s" % (listed(sorted({b for by in could.values() for b in by})), listed(could)),
             lines=0, buttons=[button("Set up", "run:nbde-tang:", "suggested")],
             info="A Tang server runs on each of them, and the disks are bound to it once it answers. Their LUKS passwords stay."))
+    if groups:
+        parts.append(group("VPN groups", [unlock_group(g) for g in groups], info=UNLOCK_GROUP_INFO))
     rows, none = [], []
     for m in machines:
         if m.get("new"):            # (what its disk will do is seen once it is installed)

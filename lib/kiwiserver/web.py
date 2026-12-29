@@ -3220,7 +3220,7 @@ def make_app(control: Control):
             and control.may_own(who[0][0], request.method, path, str(request.path_params.get("name") or "").strip().lower())
 
     def may_watch(who):
-        """May the controller of a watch token read what waits (GET /api/watch)?"""
+        """May the controller of a watch token ask at all (GET /api/watch)? One that waits for its person hears of itself only."""
         return maymod.allows(control.role_of(who, controller=True, watch=True), "read") or control.may_own(who, "GET", "/api/watch")
 
     # Retired entry points, including older controllers. In particular, a password sent to
@@ -12836,9 +12836,14 @@ def make_app(control: Control):
         who = control.watch_of(auth[7:]) if auth.startswith("Bearer ") else None
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
-        if not may_watch(who):          # (a role that ran out, or none: a credential reset is said to every controller)
-            return JSONResponse({"waiting": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who), "joining": [], "restarted": []},
-                                headers={"Cache-Control": "no-store"})
+        if not maymod.allows(control.role_of(who, controller=True, watch=True), "read"):
+            # (a role that ran out, or none: a credential reset is said to every controller. One that waits for its person hears of its own
+            # place on the VPN besides, never of the network's machines)
+            out = {"waiting": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who), "joining": [], "restarted": []}
+            device = (request.query_params.get("device") or "").strip().lower()
+            if device and may_watch(who) and (control.own_device(who) or {}).get("name") == device:
+                await run_in_threadpool(vpn_said, out, who, device)
+            return JSONResponse(out, headers={"Cache-Control": "no-store"})
         try:
             waiting = await run_in_threadpool(waiting_now)
         except KiwiError as e:
@@ -12861,18 +12866,22 @@ def make_app(control: Control):
         # a master's switch knows the phone was told (backlog 213, the Kiwi session's idea, 18 Dec 2026)
         device = (request.query_params.get("device") or "").strip().lower()
         if device:
-            got = await run_in_threadpool(control.device_info, device)
-            if got is not None:
-                out["vpn_next"] = got.get("vpn_next")
-                # (noted only for who may read a device's configuration: a master's switch goes by this note, and a
-                # viewer's controller reading about somebody's phone says nothing of what that phone was told)
-                if maymod.allows(control.role_of(who, controller=True, watch=True), "secrets") \
-                        or (control.own_device(who) or {}).get("name") == got["name"]:
-                    try:
-                        control.note_phone(got["name"], got.get("vpn_next"))
-                    except OSError:
-                        pass
+            await run_in_threadpool(vpn_said, out, who, device)
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+    def vpn_said(out, who, device):
+        got = control.device_info(device)
+        if got is None:
+            return
+        out["vpn_next"] = got.get("vpn_next")
+        # (noted only for who may read a device's configuration: a master's switch goes by this note, and a
+        # viewer's controller reading about somebody's phone says nothing of what that phone was told)
+        if maymod.allows(control.role_of(who, controller=True, watch=True), "secrets") \
+                or (control.own_device(who) or {}).get("name") == got["name"]:
+            try:
+                control.note_phone(got["name"], got.get("vpn_next"))
+            except OSError:
+                pass
 
     # ---- SCIM 2.0 (scim.py): Entra ID, Okta and HR tools change the accounts, through their agent inside the network --
     # (looked up at each call: the public pages' stand-in for the control node has neither)

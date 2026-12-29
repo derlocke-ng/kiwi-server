@@ -291,7 +291,8 @@ controllers are. It proves the controller at each login, which needs no more tha
 - **A rekey to hybrid keys**: the controllers that open nothing join again, as the others that did not ask for it.
 
 What the phone of an operator or a viewer can still do: log in, read the places and the machines' state, keep its
-watch token and be told of a machine that waits; an operator's also starts the jobs of the table above, *Unlock* of a
+watch token and be told of a machine that waits (one without a person yet hears only of a credential reset and of its own place on
+the VPN); an operator's also starts the jobs of the table above, *Unlock* of a
 waiting machine among them, which the control node does. It has no unlock kit, no key in the boot systems, no copy
 of the network's data and no SSH certificate: with the control node away it cannot unlock a machine. Its own place on
 the VPN it makes itself, as its QR code named it ([The phone's VPN](phone-vpn.md), `may.OWN`).

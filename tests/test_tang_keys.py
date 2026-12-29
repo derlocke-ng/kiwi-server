@@ -1183,26 +1183,29 @@ class TestTheNewBindingFirst(unittest.TestCase):
     """The outside review of 25 Dec 2026 (3.4): BIND_SCRIPT took the old binding out without trying the new one, and where
     the header had no room it took it out first without a word."""
 
-    def run_bind(self, passes, room=True):
+    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n"):
         from kiwiserver import unlock
         d = tempfile.mkdtemp(prefix="bind-")
         self.addCleanup(shutil.rmtree, d, True)
         log = os.path.join(d, "log")
         stub = ('#!/bin/sh\necho "$(basename "$0") $*" >> %s\n' % log)
+        bind = "touch %s/bound" % d if room else "exit 1"
+        if room == "alone":
+            bind = 'case "$*" in *second*) exit 1 ;; esac; grep -q "luks unbind" %s && %s' % (log, bind)
         tools = {
             # (encrypt and decrypt: the tree tried without the header, where it has no room for a second binding)
             "clevis": stub + 'case "$1" in\nencrypt) cat; exit 0 ;;\ndecrypt) %s ;;\nesac\n' % ("cat; exit 0" if passes else "exit 1") +
                              'case "$1 $2" in\n"luks bind") %s ;;\n"luks list") printf "1: sss \'{}\'\\n"; [ -e %s/bound ] && printf "2: sss \'{}\'\\n"; exit 0 ;;\n'
                              '"luks pass") %s ;;\n"luks unbind") exit 0 ;;\nesac\n' % (
-                                 "touch %s/bound" % d if room else "exit 1", d, "exit 0" if passes else "exit 1"),
+                                 bind, d, "exit 0" if passes else "exit 1"),
             "cryptsetup": stub + "exit 0\n", "timeout": '#!/bin/sh\nshift; exec "$@"\n', "mktemp": '#!/bin/sh\nmkdir -p %s/t; echo %s/t\n' % (d, d)}
         for n, text in tools.items():
             with open(os.path.join(d, n), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(d, n), 0o755)
-        got = subprocess.run(["bash", "-c", unlock.BIND_SCRIPT], input=b"k\n/dev/vda3\n{}\n1\nprove\n", capture_output=True,
+        got = subprocess.run(["bash", "-c", unlock.BIND_SCRIPT], input=data, capture_output=True,
                              env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
-        return got, open(log).read() if os.path.exists(log) else ""
+        return got, util.read_text(log) if os.path.exists(log) else ""
 
     def test_the_old_one_goes_only_after_the_new_one_gave_the_key(self):
         got, log = self.run_bind(passes=True)
@@ -1218,6 +1221,76 @@ class TestTheNewBindingFirst(unittest.TestCase):
         got, log = self.run_bind(passes=True, room=False)
         self.assertIn(b"no room beside the old binding", got.stdout)
         self.assertLess(log.index("clevis decrypt"), log.index("clevis luks unbind -f -d /dev/vda3 -s 1"))
+
+    def apply(self, before, room, passes=True, required=1, force=False):
+        from kiwiserver import unlock
+        h = types.SimpleNamespace(name="lime", target="ucore", fleet=object(), relay_urls={"home": ["http://second"]},
+                                  cfg={"unlock": {"rings": ["home", "other"][:required], "threshold": required}})
+        main = [{"url": "http://first", "adv": {}}, {"url": "http://other", "adv": {}}][:required]
+        now = [dict(p, adv={"emergency": True}) for p in main] if required > 1 else None
+        plain = unlock.tree_of(main, required, now)
+        ran = []
+
+        def pins(host, servers, key=None):
+            first, *rest = now if key else main
+            return [dict(first, also=h.relay_urls["home"])] + rest
+
+        def run(tgt, script, data=None):
+            ran.append(script)
+            if script != unlock.BIND_SCRIPT:
+                return b""
+            got, self.log = self.run_bind(passes, room, data)
+            if got.returncode:
+                error = KiwiError(got.stderr.decode())
+                error.status = got.returncode
+                raise error
+            return got.stdout
+        listing = "device /dev/vda3\n1: sss '%s'\n"
+        with mock.patch.object(unlock, "_listing", side_effect=[listing % json.dumps(before), listing % json.dumps(plain)]), \
+                mock.patch.object(unlock, "_bound_keys", lambda s: {"1": unlock._sig(json.loads(s.split("'")[1]), keys=True)}), \
+                mock.patch.object(unlock, "_coreos_key"), mock.patch.object(unlock.luks, "current_key", return_value="k"), \
+                mock.patch.object(unlock, "pins", pins), mock.patch.object(unlock, "leash_script", return_value="leash"), \
+                mock.patch.object(unlock, "boot_network_kargs", return_value=[]), mock.patch.object(unlock, "boot_ssh_off") as ssh, \
+                mock.patch.object(unlock, "data_disks", return_value={"/data": "bound"}) as disks, mock.patch.object(unlock.remote, "run", run), \
+                mock.patch.object(tangkeys, "lend"), mock.patch.object(tangkeys, "unlend") as close, \
+                mock.patch.object(tangkeys, "applied_now") as applied, mock.patch.object(util, "warn") as warn:
+            changed = unlock.bind(h, "lime", {}, force=force)
+        close.assert_called_once()
+        for script in (unlock.BOOT_NETWORK_COREOS, unlock.REMOVE_KEY_ONLY, unlock.INSTALL_RINGS_ANSWER, unlock.INSTALL_LEASH, unlock.RING_TIMEOUTS_COREOS):
+            self.assertIn(script, ran)
+        ssh.assert_called_once()
+        disks.assert_called_once()
+        self.assertEqual(disks.call_args.kwargs["plain"], plain)
+        applied.assert_called_once()
+        warn.assert_called()
+        return changed
+
+    def test_a_second_route_that_does_not_fit_leaves_the_first(self):
+        before = {"t": 1, "pins": {"tang": [{"url": "http://first"}]}}
+        self.assertFalse(self.apply(before, room=False))
+        self.assertNotIn("luks unbind", self.log)
+        self.assertFalse(self.apply(before, room=True, passes=False))       # the second forward may not run yet
+        self.assertNotIn("unbind -f -d /dev/vda3 -s 1", self.log)
+        self.assertIn("unbind -f -d /dev/vda3 -s 2", self.log)
+
+    def test_required_the_rings_and_the_keys_change_even_without_room(self):
+        first = {"url": "http://first"}
+        one = {"t": 1, "pins": {"tang": [first]}}
+        for before, required, force in ((one, 2, False), (one, 1, True), ({"t": 1, "pins": {"tang": [first, {"url": "removed"}]}}, 1, False),
+                                        ({"t": 1, "pins": {"tang": [dict(first, adv={"keys": [{"key_ops": ["deriveKey"], "x": "old"}]})]}}, 1, False)):
+            with self.subTest(before=before, required=required, force=force):
+                self.assertTrue(self.apply(before, room="alone", required=required, force=force))
+                self.assertLess(self.log.index("clevis decrypt"), self.log.index("clevis luks unbind"))
+                bound = self.log.split("luks bind")[-1].split(" sss ")[1].splitlines()[0]
+                self.assertIn("encrypt sss " + bound, self.log)
+                self.assertNotIn("second", bound)
+                if required == 2:
+                    main, emergency = json.loads(bound)["pins"]["sss"]
+                    self.assertEqual((main["t"], emergency["t"]), (2, 1))
+                    self.assertTrue(emergency["pins"]["tang"][0]["adv"]["emergency"])
+        with self.assertRaisesRegex(KiwiError, "the one before stays"):
+            self.apply(one, room=False, required=2, passes=False)
+        self.assertNotIn("luks unbind", self.log)
 
     def test_without_room_the_old_one_goes_only_once_the_new_tree_gave_a_key_from_here(self):
         """The review of 26 Dec 2026: where the header had no room, the old binding went before anything showed that the new

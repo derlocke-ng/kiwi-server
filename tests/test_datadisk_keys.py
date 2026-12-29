@@ -109,7 +109,7 @@ class TestTheWay(test_kiwiserver.Base):
         self.assertLess(one.index("rc, tgt = remote.run_apart(tgt, times + run_role("), one.rindex("data_disk_keys(h, tgt)"))
         bind = util.read_text(unlock.__file__)
         bind = bind[bind.index("def bind(host, tgt, servers, force=False):"):bind.index("def data_way(host):")]
-        self.assertIn("data_disks(host, tgt, wanted_tree, servers=servers, anew=force)", bind)     # with the tree the system disk was bound to
+        self.assertIn("data_disks(host, tgt, wanted_tree, servers=servers, anew=force, plain=plain)", bind)     # both trees of its system disk
 
 
 @unittest.skipUnless(all(shutil.which(t) for t in ("sh", "bash", "awk", "base64", "realpath", "timeout")), "sh, bash or coreutils missing")
@@ -243,6 +243,35 @@ class OnTheMachine(unittest.TestCase):
 
 class TestTheKeySlots(OnTheMachine):
     """unlock.DATA_SCRIPT: after the role, each encrypted data disk gets the key slots its machine's way asks for."""
+
+    def test_only_the_second_way_does_not_fit_on_a_data_disk(self):
+        at = self.p("data")
+        self.put(a={"slots": [PW]})
+        self.table((at, "uuid-a", "tang"))
+        self.run_slots([(at, "tang", "-")])
+        before = self.disk("a")
+        clevis = os.path.join(self.t, "bin", "clevis")
+        tool = util.read_text(clevis)
+        h = mock.Mock(cfg={"unlock": {"rings": ["home"], "threshold": 1}}, relay_urls={"home": ["http://second"]})
+        h.name = "lime"
+        pins = [dict(TREE["pins"]["tang"][0], also=h.relay_urls["home"])]
+
+        def run(tgt, script, data):
+            return subprocess.run(["sh", "-c", self.here(script)], input=data, capture_output=True, env=self.env, check=True, timeout=30).stdout
+        with mock.patch.object(unlock, "data_rows", return_value=[(at, "tang")]), mock.patch.object(luks, "current_key", return_value=PW), \
+                mock.patch.object(luks, "earlier_keys", return_value=[]), mock.patch.object(luks, "note_data"), mock.patch.object(remote, "run", run), \
+                mock.patch.object(unlock, "pins", return_value=pins), mock.patch("kiwiserver.tangkeys.lend"), \
+                mock.patch("kiwiserver.tangkeys.unlend"), mock.patch.object(util, "warn") as warn:
+            self.put(tang=False)      # the extra way fits but the proof fails
+            self.assertEqual(unlock.data_disks(h, "t", servers={}), {at: "bound"})
+            self.assertEqual(self.disk("a"), before)
+            self.put(tang=True)
+            write(clevis, tool.replace("exec ", 'case "$*" in *second*) exit 1 ;; esac\nexec '))
+            for force in (False, True):
+                self.assertEqual(unlock.data_disks(h, "t", servers={}, anew=force), {at: "bound"})
+                self.assertEqual(self.disk("a") != before, force)     # only a rotation replaces the old binding
+                self.assertTrue(self.opens("a", PW))
+            self.assertEqual(warn.call_count, 3)
 
     def test_a_new_disk_of_a_machine_with_tang_servers_is_bound_and_its_key_file_goes(self):
         """As the role leaves it: one key slot, the key file's. Then: the machine's LUKS password, the Tang binding, and

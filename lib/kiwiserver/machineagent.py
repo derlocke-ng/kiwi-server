@@ -303,6 +303,7 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 # ("waits WHY"), which its report says; an apply from the control node binds it with the LUKS password on record
 ring_bind() {   # DEV FILE SUM: DEV bound as FILE says; SUM keeps the tree it bound last. 0: it is (now, or was); 1: not, and why is in $ring_why
     local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u have_t have_u want_s have_s tmp fresh
+    local tried=${sum%.sum}.tried
     ring_why=; ring_bound=
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
     listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
@@ -320,9 +321,13 @@ ring_bind() {   # DEV FILE SUM: DEV bound as FILE says; SUM keeps the tree it bo
         return 0
     fi
     apply_lock || { ring_why=busy; return 1; }      # an apply over SSH runs: it may bind it right now
-    # (a new binding that did not give the disk's key went again: the next try waits 15 minutes, each writes to the LUKS header)
+    # Each try writes to this disk's header. A failed proof waits 15 minutes. A tree that did not even fit
+    # waits for different pieces or an apply with the LUKS password.
+    if [ "$(cat "$tried" 2>/dev/null)" = "$want_s" ]; then
+        ring_why="the new binding did not take: Apply with its LUKS password"; return 1
+    fi
     ring_why="its new Tang servers do not give its key from this machine now"
-    [ -z "$(find "$eng/rings.tried" -mmin -15 2>/dev/null)" ] || return 1
+    [ -z "$(find "$tried" -mmin -15 2>/dev/null)" ] || return 1
     tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || { ring_why=busy; return 1; }
     chmod 0700 "$tmp"
     for slot in $slots; do
@@ -335,6 +340,7 @@ ring_bind() {   # DEV FILE SUM: DEV bound as FILE says; SUM keeps the tree it bo
         ring_why="none of the Tang servers its disk is bound to answers now"; return 1
     fi
     if ! clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$(cat "$f")" > "$tmp/log" 2>&1; then
+        echo "$want_s" > "$tried"
         ring_why="the new binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-160)"
         rm -rf "$tmp"; return 1
     fi
@@ -345,12 +351,12 @@ ring_bind() {   # DEV FILE SUM: DEV bound as FILE says; SUM keeps the tree it bo
     if [ -z "$fresh" ] || ! clevis luks pass -d "$dev" -s "$fresh" 2>/dev/null > "$tmp/said" || ! tail -n 1 "$tmp/said" > "$tmp/key" \
         || ! cryptsetup open --test-passphrase --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
         [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
-        rm -rf "$tmp"; touch "$eng/rings.tried"
+        rm -rf "$tmp"; : > "$tried"
         ring_why="its new Tang servers do not give its key from this machine now"; return 1
     fi
     echo "$want_s" > "$sum"
     rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
-    rm -f "$eng/rings.tried"
+    rm -f "$tried"
     for slot in $slots; do
         clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || logger -t kiwi-agent "its old Tang binding in slot $slot stays: clevis luks unbind failed"
     done
@@ -824,6 +830,7 @@ logins_taken() {
     [ -f "$st/logins.cursor.next" ] && mv -f "$st/logins.cursor.next" "$st/logins.cursor"
     rm -f "$st/logins.lost"
 }
+boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 if [ "${1:-}" = last ]; then
     # its last report, when the machine goes down (kiwi-agent-last.service stops): why, so that a
     # restart and a crash are no longer the same silence (docs/design/authority.md, step 3). Only
@@ -837,6 +844,10 @@ if [ "${1:-}" = last ]; then
         *) reason=stop ;;
     esac
     why=$(head -c 200 /run/kiwi-server/going-down 2>/dev/null | tr '\n' ' ')
+    # The control node may be restarting in the same window. Tell it again from the next boot.
+    if [ -n "$boot" ]; then
+        printf '%s %s %s\n' "$boot" "$reason" "$why" > "$st/goodbye.new" && sync "$st/goodbye.new" && mv -f "$st/goodbye.new" "$st/goodbye" && sync "$st"
+    fi
     printf 'kiwi-last %s %s\n' "$reason" "$why" > "$body"
     wait=8; quick=1
 else
@@ -859,6 +870,14 @@ else
     # agent 9: it reports to the control page's address before while a new one does not take its reports;
     # agent 10 and 11: the WireGuard keys its tunnels and its VPN server run with; agent 12: it checks the answer to this report)
     echo "kiwi-engine agent 12" >> "$body"
+    goodbye=$(cat "$st/goodbye" 2>/dev/null)
+    if [ -n "$goodbye" ] && [ -n "$boot" ]; then
+        if [ "${goodbye%% *}" != "$boot" ]; then
+            printf 'kiwi-goodbye %s\n' "$goodbye" >> "$body"
+        elif [ "$(systemctl is-system-running 2>/dev/null)" = stopping ]; then
+            goodbye=      # still going down. Only a cancelled shutdown may take its own goodbye back
+        fi
+    fi
     (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
@@ -886,7 +905,7 @@ else
     if [ "$(wc -c < "$body")" -gt ''' + str(LIMIT) + r''' ]; then sed -i '/^disk_health=/d' "$body"; fi
     wait=20
 fi
-now=$(date +%s); asked=$(cut -d. -f1 /proc/uptime); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+now=$(date +%s); asked=$(cut -d. -f1 /proc/uptime)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
 sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | sig)
 send() {
@@ -923,6 +942,10 @@ if [ "$out" = 200 ] && [ "$URL" != "$before" ]; then printf '%s\n' "$URL" > "$st
 if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
     [ "${#updates[@]}" = 0 ] || rm -f "${updates[@]}"
+    # A report already under way when the machine stops must leave the new goodbye alone.
+    if [ -n "$boot" ] && [ -n "$goodbye" ] && [ "$goodbye" = "$(cat "$st/goodbye" 2>/dev/null)" ]; then
+        rm -f "$st/goodbye"
+    fi
     logins_taken
     near_take "$resp"   # the machines and PCs at its site, for the mesh app's direct connections. First: one that lost its
     #                     rights is out now, not after an order or an apply that takes minutes

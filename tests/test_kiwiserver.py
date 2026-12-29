@@ -6773,7 +6773,7 @@ class TestSshCa(Base):
 S=%s
 case "$1 $2" in
 "luks list") cat "$S/listing" 2>/dev/null ;;
-"luks pass") [ -f "$S/dead" ] && exit 1; printf 'k%%s' "${@: -1}" ;;
+"luks pass") echo x >> "$S/asked"; [ -f "$S/dead" ] && exit 1; printf 'k%%s' "${@: -1}" ;;
 "luks bind") [ -f "$S/full" ] && { echo "no free key slot" >&2; exit 1; }
              echo "bind $(cat "$5") ${@: -1}" >> "$S/log"; echo "3: sss '${@: -1}'" >> "$S/listing" ;;
 "luks unbind") echo "unbind ${@: -1}" >> "$S/log"; grep -v "^${@: -1}:" "$S/listing" > "$S/l.new"; mv "$S/l.new" "$S/listing" ;;
@@ -6823,7 +6823,18 @@ esac
                          ("waits none of the Tang servers its disk is bound to answers now", []))
         said, log = go(bound(1, a), "full")
         self.assertEqual((said, log), ("waits the new binding did not take: no free key slot", []))   # the old one stays
+        asked, tried = os.path.join(st, "asked"), os.path.join(eng, "rings.tried")
+        before = util.read_text(asked)
+        self.assertEqual(go(bound(1, a))[1], [])
+        tree(1, b)
+        self.assertEqual(go(bound(1, a))[1], [])                                # even a change waits 15 minutes
+        os.utime(tried, (1, 1))
+        tree(2, a, b)
+        self.assertEqual(go(bound(1, a))[1], [])                                # the tree that did not fit waits for Apply
+        self.assertEqual(util.read_text(asked), before)                          # no Tang exchange either
+        tree(1, b)
         self.assertEqual(go(bound(1, a) + bound(1, a).replace("1:", "2:", 1))[1][-2:], ["unbind 1", "unbind 2"])
+        self.assertFalse(os.path.exists(tried))
         self.assertEqual(go("")[0], "waits its disk has no Tang binding to open with yet")
         os.unlink(os.path.join(folder, "tree.json"))                            # its pieces name none: nothing said
         self.assertEqual(go(bound(1, a)), (None, []))
@@ -8913,7 +8924,9 @@ class TestNoLockout(Base):
         if opens is not None:
             write(os.path.join(d, "clevis-luks-pass"), "#!/bin/sh\nexit 0\n")
             os.chmod(os.path.join(d, "clevis-luks-pass"), 0o755)
-        write(os.path.join(d, "curl"), "#!/bin/sh\nfor a; do u=$a; done\ncase \" %s \" in *\" $u \"*) exit 0 ;; esac\nexit 7\n"
+        # Two forwards to the same server give its same keys, even when it signs the advertisement anew.
+        write(os.path.join(d, "curl"), "#!/bin/sh\nfor a; do u=$a; done\ncase \" %s \" in *\" $u \"*) "
+              "printf '{\"payload\":\"%%s\",\"signature\":\"%%s\"}\\n' \"$(echo \"$u\" | sed 's/gate2/gate/')\" \"$u\"; exit 0 ;; esac\nexit 7\n"
               % " ".join(x + "/adv" for x in up))
         for f in ("findmnt", "lsblk", "clevis", "curl"):
             os.chmod(os.path.join(d, f), 0o755)
@@ -8947,6 +8960,17 @@ class TestNoLockout(Base):
         for unit in ("kiwi-staged-reboot", "kiwi-reboot-if-required"):
             self.assertIn(unit, unlock.INSTALL_RINGS_ANSWER)
 
+    def test_two_ways_to_one_server_give_only_one_answer_without_luks_pass(self):
+        a, b, other = "http://gate:7600", "http://gate2:7600", "http://other:7500"
+        pins = [{"url": a, "also": [b], "adv": {}}, {"url": other, "adv": {}}]
+        for now in (None, pins):
+            slot = "1: sss '%s'" % json.dumps(unlock.tree_of(pins, 2, now), separators=(",", ":"))
+            self.assertEqual(self.answer([slot], [a, b])[0], 1)
+            self.assertEqual(self.answer([slot], [b, other])[0], 0)
+        # Some listings show the emergency tree alone. There is no way to tell how many are required.
+        lost = '{"t":1,"pins":{"sss":{"t":1,"pins":{"tang":[{"url":"http://gate:7600"}]}}}}'
+        self.assertEqual(self.answer(["1: sss '%s'" % lost], [a])[0], 1)
+
     def test_the_window_waits_for_tang_servers_that_restart_in_the_same_window(self):
         """Backlog 75 (the owner's yes, 13 Dec 2026): a machine whose Tang servers' machine restarts in the same
         window found them silent and waited a week. With seconds to wait, the check asks again until they answer."""
@@ -8962,7 +8986,7 @@ class TestNoLockout(Base):
         write(os.path.join(d, "lsblk"), "#!/bin/sh\necho '/dev/mapper/root crypt'; echo '/dev/sda2 part'\n")
         write(os.path.join(d, "clevis"), "#!/bin/sh\ncat <<'X'\n1: tang '{\"url\":\"http://192.168.2.30:7500\"}'\nX\n")
         # silent twice (its machine restarts), then it answers
-        write(os.path.join(d, "curl"), "#!/bin/sh\necho x >> %s\n[ $(wc -l < %s) -ge 3 ]\n" % (count, count))
+        write(os.path.join(d, "curl"), "#!/bin/sh\necho x >> %s\n[ $(wc -l < %s) -ge 3 ] && echo adv\n" % (count, count))
         write(os.path.join(d, "sleep"), "#!/bin/sh\nexit 0\n")
         script = os.path.join(self.tmp, "rings-answer-wait")
         write(script, unlock.RINGS_ANSWER)

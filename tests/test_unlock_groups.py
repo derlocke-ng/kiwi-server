@@ -153,6 +153,28 @@ class TestTheTangServerEndsIt(unittest.TestCase):
         self.assertEqual(self.open(), ["dev-1", "quince"])
 
 
+class TestAMachineNotAppliedYet(unittest.TestCase):
+    def test_a_script_that_ends_no_time_is_given_none(self):
+        """The script that lies on the Tang server's machine ends the time. One from before this release has no such look: the
+        computers stay silent there until its machine is applied."""
+        import subprocess
+        import tempfile
+        d = tempfile.mkdtemp(prefix="unlock-groups-")
+        self.addCleanup(shutil.rmtree, d, True)
+        path, sent = os.path.join(d, "kiwi-tang-keys"), []
+        server = types.SimpleNamespace(name="lime", role_settings={"runtime": "podman"}, module_settings={"tang": {}})
+        with mock.patch.object(tangkeys, "PATH", path), mock.patch.object(tangkeys.remote, "reach", lambda s: "t"), \
+                mock.patch("kiwiserver.rings.container", lambda s, r: "kn-tang-infra"), \
+                mock.patch.object(tangkeys.remote, "run", lambda tgt, script, data: sent.append(script) or b""):
+            tangkeys.ask(server, "infra", "may", ["dev-1@%d" % NOW, "quince"], number=7)
+        for there, names in ((None, ["quince"]), ("fill() {\n}\n", ["quince"]), (tangkeys.HOST_SCRIPT, ["dev-1@%d" % NOW, "quince"])):
+            if there:
+                util.write_text(path, there)
+            got = subprocess.run(["sh", "-c", sent[0]], input='echo "$@"', text=True, capture_output=True, timeout=30)
+            words = got.stdout.split()
+            self.assertEqual((words[:5], words[6:]), (["podman", "kn-tang-infra", "0", "may", "7"], names), got.stderr)
+
+
 class Network(us.Controls):
     """papaya's Tang server infra unlocks lychee (a machine) and the PCs; sorbet is the master with two VPN groups."""
     PCS = {"dev-1": ("10.8.20.2", {"rings": ["infra"], "at_boot": "on-demand"}), "dev-2": ("10.8.20.3", {"rings": ["infra"]}),

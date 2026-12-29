@@ -417,6 +417,11 @@ def ask(server, ring, command, names, minutes=0, number=None):
         ([str(int(number)), str(int(time.time()))] if number is not None else []) + names
     # (the script of now, not the one that lies there from its last apply; that one ends the minutes, so they need it there)
     script = "exec sh -s -- %s" % " ".join(shlex.quote(a) for a in argv)
+    if any("@" in n for n in names):
+        # ...and a VPN group's time ends by that one's look of every minute: one from before (its machine was not applied since) would
+        # never end it, so those names stay out until it is there
+        script = "set -- %s; grep -qs '^timed()' %s || for x do shift; case $x in *@*) ;; *) set -- \"$@\" \"$x\" ;; esac; done; exec sh -s -- \"$@\"" % (
+            " ".join(shlex.quote(a) for a in argv), PATH)
     if minutes:
         script = "[ -x %s ] || { echo 'its Tang servers are not set up yet: Apply' >&2; exit 1; }; %s" % (PATH, script)
     return remote.run(remote.reach(server), script, HOST_SCRIPT.encode()).decode(errors="replace")

@@ -9593,14 +9593,14 @@ def make_app(control: Control):
     def last_admin_first(name, who, sure, came):
         """Before `name` is no admin any more, in accounts_alone: when the accounts say now that nobody else is one, that is asked first.
         `sure`: the question of the page that was clicked said so. One that cannot say it (a controller's own screen, the classic page)
-        says it by choosing the same again after the answer (`came`: when it chose)."""
+        says it by choosing the same again after the answer (`came`: when it chose). True: it is the last one."""
         control.accounts_anew("list")
         people = uimod.account_people(control.accounts_read("list") or [])
         if uimod.only_admin(people, control.barred()[1]) != name:
-            return
+            return False
         asked = last_asked.pop((who, name), None)
         if sure or asked is not None and 0 < came - asked < 600:
-            return
+            return True
         last_asked[who, name] = control.clock()
         mode = {"mode": control.network_mode(), "emergency_only": control.password_emergency()}
         raise util.NamedError("last-admin", "%s is the last admin now%s.%s Nothing was changed. Choose it again to go ahead." % (
@@ -9609,18 +9609,14 @@ def make_app(control: Control):
 
     def accounts_done(what, u, name="", note="", last=False, **kw):
         """(what is shown once, else what to say) of one of its buttons. `last`: its question said that this is the last admin."""
-        came, who = control.clock(), name.strip().lower()
-        if what in ("delete", "disable") or what == "admins" and note.strip() == "off" or what == "role" and note.strip() != "admin":
-            with control.accounts_alone():
-                last_admin_first(who, u, last, came)
-                return accounts_did(what, u, name, note, **kw)
-        return accounts_did(what, u, name, note, **kw)
-
-    def accounts_did(what, u, name, note, **kw):
-        had = control.admin_accounts()
-        shown = accounts_act(what, u, name=name, note=note, **kw)
+        came, was = control.clock(), False
+        ends = what in ("delete", "disable") or what == "admins" and note.strip() == "off" or what == "role" and note.strip() != "admin"
+        with control.accounts_alone() if ends else contextlib.nullcontext():
+            if ends:
+                was = last_admin_first(name.strip().lower(), u, last, came)
+            shown = accounts_act(what, u, name=name, note=note, **kw)
         said = "" if shown else accounts_said(what, name, note)
-        if said and not what.startswith("public-") and name.strip().lower() in had and not control.admin_accounts():
+        if said and was:
             said += " No admin is left%s." % ("" if control.network_mode() == "accounts" else ": only the network password logs in now")
         return shown, said
 

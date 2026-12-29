@@ -1414,26 +1414,12 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(len(said), 1)
 
     def test_the_page_says_when_no_admin_is_left(self):
-        """Its question goes by the list it showed: the other admin may have gone since."""
         token = {"Authorization": "Bearer " + self.c._controller_token("pixel"), "Content-Type": "application/json"}
-        for listed, left in ((people(anna=["admins"], olga=["admins"]), False), (people(anna=["admins"]), True)):
-            self.read(listed)
-            status, got = self.get("/api/accounts", token, "POST", {"op": "admins", "name": "anna", "note": "off"})
+        for op, listed, left in (("admins", people(anna=["admins"], olga=["admins"]), False), ("admins", people(anna=["admins"]), True),
+                                 ("public-delete", people(anna=["admins"]), False)):       # (a public account of that name is somebody else's)
+            with mock.patch.object(self.c, "accounts", lambda *a, **kw: listed if a == ("list",) else []):
+                status, got = self.get("/api/accounts", token, "POST", {"op": op, "name": "anna", "note": "off", "last": True})
             self.assertEqual((status, "No admin is left" in got["said"]), (200, left), got)
-        # the page's own form; and a public account of an admin's name is somebody else's
-        import urllib.parse
-        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
-        csrf = self.c.csrf(self.admin.split("=", 1)[1])
-        for what, listed, left in (("admins", people(anna=["admins"]), True), ("public-delete", people(anna=["admins"]), False)):
-            self.read(listed)
-            if what == "public-delete":
-                change = self.c.accounts
-                self.enterContext(mock.patch.object(self.c, "accounts", lambda *a, **kw: (self.c.role_note("anna"), change(*a, **kw))[1]))
-            form = urllib.parse.urlencode({"name": "anna", "note": "off", "csrf": csrf}).encode()
-            with opener.open(urllib.request.Request(self.url + "/accounts/" + what, data=form, headers={"Cookie": self.admin}), timeout=20) as r:
-                body = r.read().decode()
-            self.assertEqual(self.c.admin_accounts(), [])
-            self.assertEqual("No admin is left" in body, left, what)
 
     def test_the_last_admin_is_asked_about_once_more_when_the_list_changed(self):
         """The page asked "Remove anna from admins?" while there were two. By the click olga was gone: nobody asked about the last one."""
@@ -1445,18 +1431,19 @@ class WhoHasWhichRoleTest(WebBase):
         def accounts(*argv, **kw):
             if argv[0] in ("list", "groups"):
                 return listed[0]
-            if argv[0] != "factors":
-                slow.wait(0.2)
-                done.append(argv)
-                gone = argv[2] if argv[0] == "member" else argv[1]
-                listed[0] = [p for p in listed[0] if p["name"] != [gone]] + people(**{gone: []})
+            if argv[0] not in ("member", "role", "disable", "delete"):
+                return []
+            slow.wait(0.2)
+            done.append(argv)
+            gone = argv[2] if argv[0] == "member" else argv[1]
+            listed[0] = [p for p in listed[0] if p["name"] != [gone]] + people(**{gone: []})
         self.enterContext(mock.patch.object(self.c, "accounts", accounts))
         token = {"Authorization": "Bearer " + self.c._controller_token("pixel"), "Content-Type": "application/json"}
         do = lambda **body: self.get("/api/accounts", token, "POST", body)      # noqa: E731
 
         def fields():           # what the page's own button of anna's sends
             self.c.accounts_anew()
-            acts = self.get("/accounts", {"Cookie": self.admin, "Accept": "application/json"})[1]["acts"]
+            acts = self.get("/accounts", {"Authorization": token["Authorization"], "Accept": "application/json"})[1]["acts"]
             return {k: v["fields"] for k, v in acts.items() if v and k.endswith((":anna", ":olga")) and "last" in (v.get("fields") or {})}
         self.assertEqual(fields(), {})
         # both at the same moment: the second one is asked

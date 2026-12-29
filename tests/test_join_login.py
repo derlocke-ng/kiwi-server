@@ -586,7 +586,10 @@ class TestSession(Joins):
 
     def test_a_login_and_no_controller(self):
         before = (dict(self.c.controllers()), util.read_bytes(self.c.store.recipients))
+        device = self.ident(name="office-pc", at=OTHER)                         # a device of this name, somewhere else
         ident = self.asks()
+        self.assertEqual(self.hello(ident, name="office-pc")[1]["fingerprint"], storemod.fingerprint(storemod.public_of(self.keys["office-pc"])))
+        self.assertEqual(self.send("/api/join/%s/cancel" % device, body={})[0], 200)
         self.assertAlmostEqual(self.state(ident, name="office-pc")["until"], self.now[0] + 300, delta=2)
         body = self.logs_in(ident)
         self.assertIn("Log in on this computer?", body)

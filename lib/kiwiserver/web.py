@@ -12250,8 +12250,8 @@ def make_app(control: Control):
             if said and "challenge" in said:
                 return JSONResponse(said, headers={"Cache-Control": "no-store"})
             if said:
-                fp = control.waiting_fingerprint(asked)
-                return JSONResponse(dict({"error": "waits" if said["state"] in ("login", "yes", "closed") else "refused", "join": said}, **({"fingerprint": fp} if fp else {})),
+                fp = said.pop("fingerprint")
+                return JSONResponse({"error": "waits" if said["state"] in ("login", "yes", "closed") else "refused", "fingerprint": fp, "join": said},
                                     status_code=403, headers={"Cache-Control": "no-store"})
         state = control.join_state(asked)          # a joining device asks until a controller answered its request
         if state is not None:

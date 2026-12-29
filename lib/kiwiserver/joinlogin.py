@@ -183,7 +183,7 @@ class JoinLogins:
         return out
 
     def hello(self, ident, name, address):
-        """What hello says to the right id beside its answer: `shown`, or {"challenge"} once, a shared computer's login sealed
+        """What hello says to the right id beside its answer: `shown` with the fingerprint, or {"challenge"} once, a shared computer's login sealed
         to its key. None: no such request, or one that is in."""
         with self._lock:
             self._sweep()
@@ -193,11 +193,11 @@ class JoinLogins:
             if a.state == "in" and not a.session:
                 return None
             if a.state != "in" or a.until < self.c.clock():
-                return self.shown(a)
+                return dict(self.shown(a), fingerprint=a.fingerprint)
             self._asks.pop(a.id)                # (once: the answer that got lost is a new login)
         if not self.c.session(a.token):         # (its role ended meanwhile, or its logins were)
             self._end(a)
-            return {"state": "refused", "until": int(a.until), "reason": "no-role"}
+            return {"state": "refused", "until": int(a.until), "reason": "no-role", "fingerprint": a.fingerprint}
         return {"challenge": base64.b64encode(storemod.encrypt_to(a.key, a.token.encode())).decode(), "session": True}
 
     def standing(self, name):
@@ -303,14 +303,20 @@ class JoinLogins:
             return c.login_why or "Wrong password. After five tries, wait ten minutes."
         if token.startswith(emergencylogin.PENDING):    # (an emergency: named after the device, and the person once they log in)
             token = c.emergency_logins.enter(token, a.person or a.name, address)
-        if a.session and self.password_says_yes(a):
-            a.token, a.state = token, "in"
-            return ""
+            if not token:
+                return "That took too long. Try again."
+        yes = self.password_says_yes(a)
+        with self._lock:
+            yes = yes and self._open(a)
+            if yes and a.session:
+                a.token, a.state = token, "in"
+                return ""
+            if yes:
+                a.state = "yes"
         c.end_login(c._parts(token)[3])                 # (it was for this request, not for the page)
-        if self.password_says_yes(a):
+        if yes:
             if a.person:
                 c.emergency_logins.add("new-device", a.person, address)
-            a.state = "yes"
             self._let_in(a, "the network password", a.name)
         return ""
 

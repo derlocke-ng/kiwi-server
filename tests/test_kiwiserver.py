@@ -32579,13 +32579,13 @@ class TestRecovery(Base):
         rc, out, err = self.run_cli("unlock", self.network().path)
         self.assertEqual(rc, 0, err)
         # (in the owner's words of 25 Dec 2026, docs/design/unlock.md: the machines, not the rings, and the method)
-        self.assertIn("papaya  Tang on lychee  [Tang]", out)
+        self.assertIn("papaya  via lychee  [Tang]", out)
         self.assertIn("After a restart: Tang unlocks 1.", out)
         self.assertEqual(unlock.line({"way": "by itself", "rings": [{"ring": "a", "server": "x", "path": "the LAN"},
                                       {"ring": "b", "server": "y", "path": "the LAN"}], "threshold": 2, "auto": True}),
-                         "Tang on x and y, both needed")
+                         "via x and y")
         self.assertEqual(unlock.line({"way": "by itself", "at_boot": "on-demand", "acts": "on-demand",
-                                      "rings": [{"ring": "a", "server": "x", "path": "the LAN"}]}), "Tang on x, when you allow")
+                                      "rings": [{"ring": "a", "server": "x", "path": "the LAN"}]}), "On demand · via x")
         rc, out, err = self.run_cli("unlock", self.network().path, "--porcelain")
         self.assertEqual(sorted(m["name"] for m in json.loads(out)["machines"]), ["lychee", "papaya", "quince", "sorbet"])
 
@@ -32620,7 +32620,7 @@ class TestRecovery(Base):
         self.assertTrue(unlock.waits_for_a_person(h))
         rows = {r["name"]: r for r in unlock.picture(f, self.roles, self.ms)}
         self.assertEqual((rows["papaya"]["acts"], rows["papaya"]["power_cut"]), ("on-demand", "you"))
-        self.assertEqual(rows["papaya"]["line"], "Tang on lychee, when you allow")
+        self.assertEqual(rows["papaya"]["line"], "On demand · via lychee")
         self.assertEqual([x["ring"] for x in rows["papaya"]["rings"]], ["infra"])          # still named
         self.assertFalse(unlock.waits_for_a_person(self.network().hosts["papaya"]))      # the default: Automatic
         bad = self.network(papaya=dict(pap, unlock=dict(pap["unlock"], at_boot="sometimes")))

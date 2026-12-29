@@ -121,7 +121,7 @@ class TestTheControlNodeSendsThePassword(unittest.TestCase):
                 self.assertFalse(unlock.over_the_internet(at("x", ["192.168.2.70"]), damson))
         row = {"way": "LUKS", "rings": [], "by_control": True, "internet": True, "refill": "damson", "at_boot": "automatic",
                "acts": "automatic"}
-        self.assertEqual(unlock.by(row)[1], "damson sends its LUKS password, over the Internet")
+        self.assertEqual(unlock.by(row)[1], "via damson, over the Internet")
         self.assertLessEqual(len(unlock.by(dict(row, refill="a-long-machine-name"))[1]), 50)
 
 
@@ -131,10 +131,10 @@ class TestTheControlNodeSendsThePassword(unittest.TestCase):
         line says both, once each, in 50 characters (the machines' names go first where they do not fit)."""
         row = {"way": "LUKS", "rings": [{"server": "lime"}], "threshold": 1, "acts": "on-demand",
                "at_boot": "on-demand", "self_unlock": {"updates": True}}
-        self.assertEqual(unlock.by(row)[1], "Tang on lime, when you allow; updates: TPM")
+        self.assertEqual(unlock.by(row)[1], "On demand, updates by TPM · via lime")
         row["rings"] = [{"server": "lychee"}, {"server": "lime"}]
-        self.assertEqual(unlock.by(row)[1], "Tang, when you allow; updates: TPM")
-        self.assertEqual(unlock.by(dict(row, self_unlock={"updates": False}))[1], "Tang on lychee or lime, when you allow")
+        self.assertEqual(unlock.by(row)[1], "On demand, updates by TPM · via lychee or lime")
+        self.assertEqual(unlock.by(dict(row, self_unlock={"updates": False}))[1], "On demand · via lychee or lime")
 
     def test_automatic_after_a_minute(self):
         self.assertEqual(self.refused(self.machine()), "")

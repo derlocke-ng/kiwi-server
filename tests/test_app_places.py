@@ -183,6 +183,8 @@ class AppPlaces(unittest.TestCase):
         self.assertEqual((w.has_record("annas-laptop", newest), w.has_record("fig", "fig.iso"), w.has_record("board", "board.img")), (False, True, False))
         w.busy = True                                       # (a job may be writing them)
         self.assertIsNone(w.desk_media_file("annas-laptop"))
+        w.desk_media_drop("annas-laptop")
+        self.assertEqual((os.path.exists(newest), w.toast.call_args[0][1]), (True, "warning"))         # (never "deleted" while they are there)
         w.busy = False
         self.w.desk_stick, self.w.desk_media_drop = w.desk_stick, w.desk_media_drop
         place = ui.desktop_place(t.made_up_desktop(media_here=1400 << 20))

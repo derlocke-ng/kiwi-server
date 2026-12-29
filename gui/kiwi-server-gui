@@ -11662,6 +11662,8 @@ class Window(Adw.ApplicationWindow):
 
     def desk_media_drop(self, name):
         """Every one of them goes, also those of another system: the row shows the newest."""
+        if self.busy:           # (desk_media_file names none then)
+            return self.toast("A job is running: delete them when it is done", "warning")
         try:
             while self.desk_media_file(name):
                 os.unlink(self.desk_media_file(name))

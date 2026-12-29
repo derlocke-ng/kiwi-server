@@ -43,8 +43,9 @@ control node cannot announce its own wait.
 
 ## Change what it does
 
-Open the machine, then **Settings**. Tick or untick apps, change a setting, and save. Then press **Apply**: only now does the machine take the
-change, and an app may restart.
+Open the machine's **Settings**, make your changes and press **Save and apply**.
+After **Save**, a running machine fetches the changes within a minute or the page offers **Apply**.
+A new machine gets the settings at setup. An app may restart.
 
 ## Updates
 
@@ -53,15 +54,16 @@ change it under **Network settings** or in the machine's settings. **Update netw
 
 If an app does not run well on its new version, its page says so and offers to go back.
 
-Some PCs also offer new firmware (BIOS). Then the machine's page has **Install firmware updates**. It installs nothing without asking.
+Some PCs also offer new firmware (BIOS). Then the machine's page has **Install firmware updates…**. It installs nothing without asking.
 
 ## More disks
 
 The installation takes one disk, the system disk. A second disk can be a data disk. It holds files and no part of the system.
 
 1. Open the machine's page. **Disks** lists each disk with its model, its size and what is on it.
-2. Press **Use for data…** at the disk. An empty disk gets a filesystem. A disk with data is kept as it is, or erased after you type its name.
-3. Press **Apply**. The disk is mounted at `/mnt/data`.
+2. Press **Use for data…** on a disk other than a USB drive. You can keep one XFS, ext4 or Btrfs filesystem with a UUID.
+   An empty disk or one you erase by typing its name gets XFS by default.
+3. Press **Apply**. The first data disk is mounted at `/mnt/data`, the next at `/mnt/data2` and so on.
 
 The page says before you confirm whether the disk will be encrypted. The apps do not move their data to a data disk yet.
 
@@ -82,7 +84,7 @@ These are behind the ⋮ on the machine's page, except **Power on**. Each asks f
 | **Reboot…**, **Power off…** | as the names say |
 | **Power on** (on its page) | starts a machine at your site that is off, if you allowed that in its settings and the PC can do it |
 | **Rebuild…** | installs it anew under the same name. Press *Back up now* first: it gets its data back from the last backup |
-| **Remove…** | takes it out of the network. The machine itself is not erased, so wipe it or keep it safe |
+| **Remove…** | **Remove** leaves the data and secrets on disk. **Remove and erase** deletes the LUKS keys on the listed disks or, at netcup, formats the disks and deletes the server snapshots |
 
 A rented server has two more, which work without a login on it:
 

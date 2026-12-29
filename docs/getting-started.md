@@ -32,12 +32,13 @@ and waits until your network takes it in.
 1. Download [kiwi-starter.iso](https://github.com/derlocke-ng/kiwi-server/releases/latest/download/kiwi-starter.iso) and
    write it to a USB stick, with balenaEtcher or Rufus for example.
    [How to check the file](getting-started-reference.md#the-starter-stick)
-2. Start the machine from it, with a network cable plugged in. A blank disk is used at once. If the disk holds
-   something, or there are several, it asks first: on its screen and at `http://kiwi.local`.
+2. Start the machine from it, with a network cable plugged in. A single blank disk is erased at once.
+   For one disk with data, type `ERASE` at the machine or use `http://kiwi.local`. With several disks, choose
+   one on that page. The page asks for the code on the machine's screen.
 3. Its screen then shows an address, a setup code and a QR code. Scan it with Kiwi, or open the address in a browser.
 
 Use the encrypted install. The TPM unlocks the disk until setup. Afterwards a machine alone on site can need
-its LUKS password. Write it down from *Logins…* and keep it away from the machine.
+its LUKS password. Choose *Show LUKS password…* in the machine's ⋮ menu. Write it down and keep it away from the machine.
 
 ## Make a network
 

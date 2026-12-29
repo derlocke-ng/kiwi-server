@@ -25,7 +25,9 @@ With kiwi-server installed, `kiwi-server build --starter` makes the same file
 yourself.
 
 Written to a USB stick (balenaEtcher, Rufus, or `dd`) and started on a machine
-with a network cable, it does this unattended:
+with a network cable, it checks the disks. To confirm a choice at
+`http://kiwi.local`, enter the code on the machine's screen. After five
+wrong codes, restart from the stick to try again.
 
 - A blank disk, and only one in the machine: it installs there.
 - A disk that holds something (Windows, another Linux): it asks first, on the
@@ -40,13 +42,13 @@ with a network cable, it does this unattended:
   or a LUKS password you type at its screen. A machine
   without a TPM 2.0 (look for TPM, fTPM or PTT in its firmware settings) or with
   less than 4 GB of memory is installed without encryption only when you type
-  PLAIN (or press the page's button), and it says so on every page after.
+  `PLAIN` or confirm on the page. By default Kiwi refuses to send secrets
+  to an unencrypted disk, so setup can stop.
 - A machine alone on its site is unlocked with its LUKS password after a reboot
-  (*LUKS password* among the machine's logins: *Logins…* in Kiwi Server, the
-  *Services* tab on the control page; write it down). It has *Boot SSH* on, so
-  Kiwi on a phone in the same network sends the password; it can be typed at the
-  machine's screen too. Boot SSH holds from the machine's next reboot after its
-  first apply on, and the machine builds its initramfs at each OS update for it.
+  (open its ⋮ menu and choose *Show LUKS password…* to write it down).
+  Type it at the machine's screen or use *Unlock disk* in Kiwi on the same
+  network. *Boot SSH* works from the first reboot after the first apply.
+  The machine rebuilds its initramfs at each OS update.
   Such a machine never reboots automatically for updates; they start when you
   reboot it. *Boot SSH* in the machine's settings switches it off.
 - When an install stops, the page says why, with what the installer said.
@@ -55,7 +57,8 @@ with a network cable, it does this unattended:
 
 The installed machine shows where to open its page: `https://kiwi.local`, its
 address, a setup code and a QR code, on its screen. The page runs the first-run
-setup and makes the network.
+setup and makes the network. After five wrong setup codes from one IP
+address, wait ten minutes.
 
 The machine from the starter stick is the network's first machine on site: the
 first-run setup lists it as "This machine", it keeps the IP address the router
@@ -118,7 +121,7 @@ as writing a USB stick, it says exactly what to do. `next fleet.yaml papaya`
 takes that machine even when it was set up before: for one you installed
 anew. A machine on site that gets its IP address from the router (by DHCP)
 answers where only you can look it up (the router's page lists it):
-`next fleet.yaml papaya --at 192.168.1.50`. With `--set-up` it only gives the
+`next fleet.yaml papaya --address 192.168.1.50`. With `--set-up` it only gives the
 machine its LUKS password and sets it up, and never makes install media or
 installs anything. If you uploaded the ISO yourself, use `--set-up` until the
 first set-up succeeds. Until then `next --yes` can take a server that does
@@ -148,7 +151,7 @@ New machines are named after fruits, masters after fruit dishes:
   public IP address. In a network without a master this also puts the machines
   on site onto its VPN
 - `kiwi-server add fleet.yaml node mybox --preset gateway` uses a name of
-  your own
+  your own. The choices for `--preset` are `gateway`, `cloud` and `minimal` (the default)
 - `kiwi-server names` prints the suggestions
 
 What goes into the file: [The fleet file](fleet.md).
@@ -200,25 +203,25 @@ the full list, which keeps its old name:
 | `kiwi-server device add --this-computer` | `kiwi-server connect <fleet>` |
 
 `kiwi-server update` does what *Update network* does on the control page. When
-the network has a control node, the control node runs it as a job and you see
-its log: it takes a newer kiwi-server release itself first, then updates the
-machines that are set up, one after the other. Without a control node,
-`kiwi-server update` runs the same here:
-`kiwi-server apply <fleet> --update --careful --reboot` with those machines,
-the control node's own machine last. `kiwi-server update papaya` takes only the
-machines you name.
+the network has a control node, join it as a controller first. The control
+node updates itself if a newer release of the same major version is available.
+It then updates the machines that are set up, its own machine last.
+To run the update locally, set `KIWI_NO_FORWARD=1`. Without a control node,
+`kiwi-server update` runs `apply --network-update --update --careful --reboot`
+locally. `kiwi-server update papaya` updates only the machine you name.
 
 ## Look before a change
 
 `--dry-run` makes a command say what it would do. Nothing is changed on a machine,
 in the fleet file or at a hosting provider, also when `--yes` stands beside it.
-`--yes` does a step without asking first. Both stand on the same commands:
+`--yes` skips the confirmation prompt. It does not replace a name you must
+type to erase data.
 
 | Command | With `--dry-run` it says |
 |---|---|
 | `apply`, `update` | what would change on each machine, as `preview` does |
 | `next` | the next step |
-| `remove` | that the machine would leave the network |
+| `remove` | which machine would leave the network and, with `--erase`, what would be erased |
 | `move`, `switchover` | the plan for the app |
 | `power` | what a power-off or a reboot means for the machine |
 | `firmware` | which firmware updates fwupd offers |
@@ -233,18 +236,20 @@ kiwi-server apply ~/kiwi/fleet.yaml papaya --dry-run
 kiwi-server remove ~/kiwi/fleet.yaml fig --dry-run
 ```
 
-`apply --dry-run` and `update --dry-run` render what each machine would get, as
-`preview` does. For that, a certificate that is missing is made on this
-controller, and on a network that has none yet its CA.
+`apply --dry-run` and `update --dry-run` create missing certificates on this
+controller, including the network's CA if it has none.
 
 With the fleet file left out, a command with `--dry-run` runs straight away,
 as the commands that read do.
 
 ## Install a machine
 
-Boot the machine from its install media (an ISO file). **It wipes the
-machine's disk without asking.** `disk: auto` takes the machine's one disk and
-stops when there are several; a disk such as `/dev/nvme0n1` names it.
+Boot the machine from its install media (an ISO file). **The installer erases
+the selected disk without further confirmation.** `disk: auto` skips USB and
+configured data disks. CoreOS and uCore also skip disks under 8 GB. If several
+eligible disks remain, CoreOS and uCore stop. Debian asks at the console
+unless data disks are configured, in which case it also stops. To choose a
+specific disk, set `disk: /dev/nvme0n1`, for example, before building.
 
 CoreOS and Debian install and then **power off** (`install.on_done:
 poweroff`, the default), so that you can take the USB stick or the hosting
@@ -269,23 +274,23 @@ it is finished. More: [Machines](machines.md).
 
 ## Apply the role
 
-The install media carry none of the role's secrets. The role and its apps come
+By default, the install media carry none of the role's secrets. The role and its apps come
 afterwards, over SSH:
 
 ```bash
 kiwi-server apply fleet.yaml papaya --ssh core@<address>
 ```
 
-A node's install media can be built before `enroll` wrote its WireGuard
-config; `apply` checks the role's settings when it brings them.
+A node's install media can be built before `device add` writes its WireGuard
+config. `apply` checks the role’s settings.
 
 ## Offline media
 
 For a machine that cannot be reached over SSH:
 
-- `kiwi-server build fleet.yaml papaya --offline` puts the whole role and its
+- `kiwi-server build fleet.yaml papaya --self-contained` puts the whole role and its
   secrets on the install media.
-- `kiwi-server script fleet.yaml papaya --offline > papaya.sh` writes the same thing
+- `kiwi-server script fleet.yaml papaya --self-contained > papaya.sh` writes the same thing
   as a script to `sudo bash` on any installed Debian / CoreOS / uCore machine.
 
 Whoever holds one holds those secrets: keep it off a hosting provider's ISO
@@ -305,9 +310,10 @@ kiwi-server build fleet.yaml crumble
 kiwi-server vps install fleet.yaml crumble   # upload, boot it, wait, detach, boot the disk
 ```
 
-A master is found by its `wg_host`; any other machine says `vps: { server: <id,
-name or nickname> }`. `vps install` refuses an ISO that carries the role's
-secrets, and one built for a different `disk:` than the server really has. It
+Set `vps: { server: <id, name or nickname> }` to select the server. Without it,
+Kiwi uses the machine's public address or, if none is set, its name.
+`vps install` refuses an ISO that contains the role's secrets or was built
+for the wrong disk. It
 removes the ISO from netcup's store when it is done, and forgets the
 machine's old SSH host keys. It does not send an ISO that installed the
 server once (that ISO's guard would install nothing): build it again first.

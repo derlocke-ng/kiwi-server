@@ -27,14 +27,17 @@ what to do, a grey line is something the report cannot tell from there.
 
 | Check | A gap when |
 |---|---|
-| The network backup | no network backup was made, or the newest is older than 14 days. `kiwi-server backup` notes where and when it stored one; so does **Backup to file** on the control page. |
-| Each machine that keeps data | it has no backup app, no backup server, a backup server that is only itself, or a backup server that does not list it as a backup client. After a status check: its last backup is older than 36 hours. |
+| The network backup | none was made, the newest is over 14 days old, it needs the old recovery key or a file in `backup.extra` is missing. *None noted on this controller* means the result is unknown. |
+| Each machine that keeps data | it has no backup app or server, backs up only to itself without an offsite copy, or a server refuses it. A status check can also report backups on hold, none yet or none in the last 36 hours. |
+| 3-2-1 backups | a required copy is over 36 hours old. A question mark can mean there is only one copy or both are at the same site. |
 | Each machine's restore test | the last test of one of its apps failed, its newest test is older than 14 days, or it was applied more than 14 days ago and has not tested a restore yet. A question mark: `backup.restore_test` is off, the machine was not applied since it was turned on, or an app had no room to be tested ([Restore tests](backups-reference.md#restore-tests)). |
-| An encrypted disk | all its Tang servers are on one other machine. If that machine is lost, the disk waits at its next boot until someone types its LUKS password. |
+| An encrypted disk | a Tang server is missing or losing one machine would prevent automatic unlock. The latter gets a question mark if no other node at the site can run a second Tang server. |
+| Power cut | losing one Tang server's machine would leave machines locked after a power cut. A question mark means a machine needs its LUKS password. |
+| Master outage | there is no control node, the runbook cannot be read or a planned restart needs a missing provider login |
 | The master | the network has no copy of its VPN state, or it runs in memory and nothing applies its role after a reboot. The report also says whether it can be installed again from here. |
 | The master's public endpoint | it is an IP address, and the network has only this master or a machine at another site. With another IP address later, no machine and no device finds the master. Point a DNS name at it, set the name as the master's *Public endpoint* and apply every machine while the master still answers. |
 | The control node | two masters are in use and it is on the VPN of one of them only (`vpn-client` instead of the `mesh` app). When that master is Unreachable, desktops, phones and people's browsers lose the control page. With the mesh app it is on the VPN of both. |
-| The secret store | besides the recovery key, only one controller or control node can open it. |
+| The secret store | secrets are in plain files or fewer than two keys besides the recovery key open the store. |
 | The recovery key | never a gap, a question mark until you tried it, and again a year later. **Try…** takes the key you kept and says whether it is this network's. |
 
 **Try…** only compares: it opens nothing and changes nothing but the day it says from then on. A new recovery key counts as
@@ -61,13 +64,15 @@ and the others keep their own trash and versions. For a whole app as it
 was on an earlier day, restore that app from its backup of that day. What it has now
 is replaced.
 
-- In Kiwi Server: the machine's page, **Restore…**, then **Restore** at a
-  time.
-- On the control page: **Backups**, then **Restore** at the machine.
-- In a terminal:
+In Kiwi Server or on the control page, open **Backups**, press **Restore…**
+at the machine and then **Restore…** at the time you want.
+If the restore stops partway through, press **Restore again**. **Start anyway**
+can cause devices that sync with the app to delete files.
+
+In a terminal:
 
 ```bash
-kiwi-server backups ~/kiwi/fleet.yaml papaya vault --restore --at "2026-11-12 18:00"
+kiwi-server backups ~/kiwi/fleet.yaml papaya vault --restore --time "2026-11-12 18:00"
 ```
 
 More in [Backups](backups-reference.md#restoring).
@@ -83,7 +88,10 @@ An app with a [warm standby](backups-reference.md#warm-standby-for-an-app) (kept
 machine) starts there when you say so: *Start on NAME* on the lost machine's page, or
 `kiwi-server switchover fleet.yaml APP --gone`
 ([how](backups-reference.md#when-its-machine-does-not-answer)). What was written after its last
-replica, a minute old normally, is lost. Any other app needed before the rebuild comes from the
+replica, a minute old normally, is lost. Before using `--gone` or **Start anyway…**, check
+that the app is stopped on the other machine. If both copies run, changes on one are lost.
+
+Any other app needed before the rebuild comes from the
 machine's newest backup onto another machine of its kind: `kiwi-server move fleet.yaml APP DEAD
 OTHER --gone` ([backups.md](backups-reference.md#from-a-lost-machine)). What came after that
 backup is lost.
@@ -109,11 +117,10 @@ Do not take a machine down on the day and hour of the maintenance window
 and one whose Tang server is on the machine you took down would stay
 Waiting for unlock.
 
-- In Kiwi Server: the machine's menu, **Rebuild…**: **Make…**, start the
-  machine, **Set up**.
-- On the control page: the machine's page, **Rebuild…**, with the same steps
-  as for its first install.
-- In a terminal, first the install media:
+In Kiwi Server or on the control page, choose **Rebuild…** in the machine's
+⋮ menu. Make the install media, boot from them and press **Set up** after installation.
+
+In a terminal, first make the install media:
 
 ```bash
 kiwi-server build ~/kiwi/fleet.yaml papaya
@@ -131,7 +138,9 @@ address it has now: `kiwi-server apply <fleet> papaya --ssh core@<its address> -
 A machine that only waits at boot with a locked disk (Waiting for unlock) is
 not lost. **Unlock disk** on its page, or `kiwi-server unlock <fleet> <machine>`.
 When the machines with its Tang servers are gone, `--manual` types its LUKS
-password ([Security](security.md)).
+password ([Security](security.md)). If the site's public address changed, open
+**New address…** and verify it before allowing it. For **Boot key…**, verify the
+SSH fingerprint on the reinstalled machine before accepting the key.
 
 ## The master is lost
 
@@ -139,7 +148,7 @@ password ([Security](security.md)).
 the master is back, nothing reaches them from outside, and your devices have
 no VPN. A master that runs in memory gets its role back automatically after a
 reboot, when a control node or a timer on your controller watches it
-(`kiwi-server watch <fleet> --timer on`). The network keeps a copy of the
+(`kiwi-server ram-watch <fleet> --timer on`). The network keeps a copy of the
 master's VPN state: a master that is set up again knows every device and
 machine, so nobody needs a new WireGuard config.
 
@@ -170,7 +179,7 @@ when that address is a name (`vpn-server.wg_host`) that you point to the new
 server: a machine looks every minute where the name points and connects there
 (since 2.335.0; before, a machine's VPN client took no name at all). With an
 address in place of a name, each device needs its WireGuard config again and
-each machine its WireGuard config again (`enroll --existing`) and an apply.
+each machine its WireGuard config again (`device add --reuse-peer`) and an apply.
 
 **Before it happens: a standby master.** A second machine can take the master's
 place while it is Unreachable: the same master, with its own disk and address.
@@ -211,12 +220,11 @@ A device is a phone, tablet or laptop on your VPN by a WireGuard config only.
 **What you do.** Remove it. From that moment its WireGuard key no longer
 works, even with its WireGuard config still in Kiwi or the WireGuard app on it.
 
-- In Kiwi Server: **Devices**, then **Remove** at the device.
-- On the control page: **Devices**, **Remove**.
-- In a terminal:
+In Kiwi Server or on the control page, open **Devices** and choose **Remove…**
+in the device's ⋮ menu. In a terminal:
 
 ```bash
-kiwi-server enroll ~/kiwi/fleet.yaml annas-phone --remove
+kiwi-server device remove ~/kiwi/fleet.yaml annas-phone
 ```
 
 If the laptop or phone was also a controller, do what the case after the next
@@ -224,17 +232,16 @@ says too.
 
 ## A machine was stolen
 
-**Automatic.** Its disk stays closed. It opens only with its Tang servers, which
-answer at home and, through the master, only the address the machine last
-connected from. Away from your network it waits for its LUKS password.
+**Automatic.** Away from its Tang servers, an encrypted disk normally waits for
+its LUKS password. If *Self-unlock* is armed, the TPM can unlock it once at
+the next reboot. Anyone with the machine can read unencrypted disks and unencrypted swap.
 
 **What you do.**
 
-1. Remove it at once (its page, **Remove**): its keys go from every Tang server.
-2. Rotate its Tang servers' keys (**Rotate keys**, *Tang keys*).
-3. Count what it held while it ran as known: the passwords of its apps, a warm
-   standby's way to another machine's data, and on a backup server the key of the
-   copy at another place. Rotate the SSH keys and the service secrets.
+1. Choose **Remove…** in the machine's ⋮ menu, then **Remove** to revoke its Tang keys.
+2. Open **Recovery plan → Machine stolen → Rotate…**. In **Rotate keys**, rotate the *Tang keys*.
+3. Assume the thief knows the app passwords and any credentials for a warm standby
+   or offsite copy. Rotate the SSH keys and service secrets.
 4. Install a new machine under its name: it brings its data back from its
    backups.
 
@@ -244,8 +251,9 @@ kiwi-server rotate ~/kiwi/fleet.yaml ssh
 kiwi-server rotate ~/kiwi/fleet.yaml seed
 ```
 
-The passwords of the machines' backups and the key of the copy at another place
-are not rotated yet (see below).
+Rotating service secrets changes the backup servers' access passwords. The
+restic repository keys stay the same. Change the offsite password at the
+provider and in the backup server's settings.
 
 ## A controller was lost or stolen
 
@@ -291,21 +299,22 @@ What is rotated and what is not yet:
 
 The Recovery plan has this as two cases, *Control node lost* and *Network data lost*. When the control node is lost and there
 is a [spare control node](control-reference.md#a-spare-control-node), the spare takes over with the network password
-([Take over](control-reference.md#take-over)), and nothing below is needed.
+([Take over](control-reference.md#take-over)). If automatic jobs are paused, choose **Controllers → Other is off…**
+only after checking that the former control node is off.
 
 **Automatic.** The machines keep running and keep backing up their data;
 nothing on them changes. Nobody can change the network until it is back.
 Another controller that can open the secret store goes on as before.
+If both the network password and recovery key are lost, an admin controller can
+[request a credential reset](control-reference.md#the-password-and-the-recovery-key-are-both-lost) in Kiwi Server.
 
 **What you do.** Start a new machine from the starter stick and choose
-**Restore network…** on its page. It asks for four things and fetches the
-newest network backup itself:
+**Restore network…** on its page. Each method needs the **Setup code** on
+the machine's screen and the recovery key for the network backup.
 
-- the address of one of the network's other machines, for example the rented
-  server's (with `:PORT` where its SSH has another port than 22),
-- your recovery key,
-- the network password, as it was last. It stays the password,
-- the setup code, as for a new network.
+To fetch the newest backup, enter the **Address of one of its machines**
+(add `:PORT` if SSH uses another port) and the last network password.
+The network keeps that password.
 
 Every machine that keeps a network backup lets in one more SSH key for this,
 made from the recovery key and that password together. All it can do is hand over
@@ -314,8 +323,10 @@ key alone gets nothing with it. Machines learn the key with the first network
 backup after a login to the control page (since 2.370.0), and a new one when the
 password changes. The report names the machine and its address.
 
-Without that password, or when no machine can be reached: **From a file…**, with
-a network backup you downloaded before.
+Without that password or a reachable machine, choose **From a file…** or
+**From offsite copy…** and enter a **New network password** of at least
+12 characters twice. For SFTP, compare the host key fingerprint with the
+provider's before sending the password. [Restore from the command line](backups-reference.md#restore-a-network-backup).
 
 Then, on the new machine's page:
 

@@ -14,18 +14,18 @@ of them a peer). The words are explained in [words.md](words.md).
 Run one command per machine or device.
 
 ```bash
-kiwi-server enroll fleet.yaml papaya                     # a fleet host: secrets/papaya.home.conf, picked up at the next render
-kiwi-server enroll fleet.yaml phone --group devices --qr   # a device: secrets/devices/phone.conf, and the QR code
-kiwi-server enroll fleet.yaml laptop --group devices --split   # only the mesh through the tunnel, its own internet otherwise
-kiwi-server enroll fleet.yaml fritzbox --group routers        # for a router — see routers.md
-kiwi-server enroll fleet.yaml papaya --existing          # the config of a client that exists, again
+kiwi-server device add fleet.yaml papaya                     # a fleet host: secrets/papaya.home.conf, picked up at the next render
+kiwi-server device add fleet.yaml phone --group devices --qr   # a device: secrets/devices/phone.conf, and the QR code
+kiwi-server device add fleet.yaml laptop --group devices --split   # only the mesh through the tunnel, its own internet otherwise
+kiwi-server device add fleet.yaml fritzbox --group routers        # for a router — see routers.md
+kiwi-server device add fleet.yaml papaya --reuse-peer          # the config of a client that exists, again
 kiwi-server device list fleet.yaml                       # the devices: VPN group, VPN address, split or full tunnel
 ```
 
-- `--group` puts it into that group's VPN subnet (`vpn-server.groups`). Without it a
-  new device goes into `family`, or the first group without the admin services: a device outside
-  every group reaches everything, admin services included. The control page and Kiwi Server
-  (the desktop app) preselect the same group.
+- `--group` puts it into that group's VPN subnet (`vpn-server.groups`). Without it,
+  `device add` uses `family` or the first group without admin services.
+  The control page and Kiwi Server suggest an admin group such as `devices`
+  until a device is in an admin group or outside all groups.
   By default, in your VPN subnet 10.X.0.0/16: 10.X.1.0/24 guests, 10.X.2.0/24 pentest,
   10.X.3.0/24 devices, 10.X.4.0/24 routers, 10.X.5.0/24 family. The master's
   firewall rules go by these.
@@ -36,7 +36,7 @@ kiwi-server device list fleet.yaml                       # the devices: VPN grou
   this network's VPN subnet and those of the linked networks, nothing else.
 - A split-tunnel config still names the master as its DNS server. Imported as it is into
   NetworkManager, every name the laptop looks up goes there, its own LAN names included.
-  `enroll --split` prints the line that changes this:
+  `device add --split` prints the line that changes this:
   `nmcli connection modify laptop ipv4.dns-search ~home,~internal ipv4.never-default yes`
   (your domain and the linked networks' domains). After it, only those names go through the
   tunnel. `kiwi-server connect` does the same for the controller it runs on.
@@ -79,7 +79,7 @@ account there:
 | Mullvad, Surfshark, IVPN, FastestVPN | PrivateKey, Address (only its IPv4 address) |
 | Proton VPN, NordVPN | PrivateKey |
 | AirVPN, Windscribe | PrivateKey, Address, PresharedKey |
-| Another provider | PrivateKey, Address, the PublicKey and Endpoint of its [Peer] section, PresharedKey when it has one |
+| Another provider | PrivateKey, Address, the PublicKey and Endpoint (IP address and port, such as `185.65.135.1:51820`) of its [Peer] section, PresharedKey when it has one |
 
 In the fleet file it is the master's `vpn-client` block:
 
@@ -124,10 +124,9 @@ DNS is one chain for the whole network:
   again, it is asked again. `dns.fallback_dns` and `dns.fallback_tls_name` say
   which resolvers and which certificate name; an empty name asks them in plain
   text.
-- The master's own Pi-hole asks its VPN client's resolver, through the exit. Its
-  fallbacks leave through the exit too (everything of the master does), so while
-  the exit is down or restarting the master's lookups wait for it (tried on 20
-  November 2026: about five seconds each, none while the exit restarted).
+- By default the master's Pi-hole uses CoreDNS to ask the fallback resolvers
+  over TLS. With a VPN client, Pi-hole asks its resolver first. The fallback
+  queries also go through the exit, so lookups wait while the exit is down.
 - Names under the network's domain go to the master and never leave it.
 - Every machine carries the network's names in its hosts file plus a route into
   the VPN.
@@ -154,9 +153,8 @@ public is reached the way strangers reach it, through the master; what the
 network keeps for itself has a name under the network's domain. A service you
 want both ways is better run as two: a public one and an internal one.
 
-The chain ends at a public resolver that answers every name: Cloudflare's, asked
-over TLS by the master's VPN client through the exit (`vpn-client.dot_providers`;
-`google` is another). What is blocked is what the Pi-hole's blocklist says. Until
+With a VPN client, the master uses Cloudflare over TLS by default
+(`vpn-client.dot_providers`, with `google` as another option). What is blocked is what the Pi-hole's blocklist says. Until
 2.269.0 the default was Quad9, which leaves out names it holds to be malicious: a
 website was blocked that no blocklist of the network named.
 
@@ -258,7 +256,7 @@ own, named after the controller, and where NetworkManager runs it gets a VPN con
 Your browsers learn to trust the network's certificates (Chromium and its kin, each
 Firefox profile, Flatpak browsers), without administrator rights. For every other program
 the command prints one line to run with `sudo`. Kiwi Server has the same under
-*Connect this computer…* in its Devices area, and its *Disconnect* undoes it, as
+*Devices → This controller → Connect…*. *Disconnect* undoes it, as
 `kiwi-server connect <fleet> --remove` does.
 
 Run it on the controller itself, in its own graphical session: over SSH NetworkManager
@@ -266,7 +264,7 @@ refuses to add a connection.
 
 Two controllers must not share one device: each would cut the other off. When a device of
 this controller's name exists and the controller has no VPN connection yet, the command
-stops and asks: `--existing` when it is this controller, `--name` for another one of the
+stops and asks: `--reuse-peer` when it is this controller, `--name` for another one of the
 same name.
 
 ## A machine's static IP address
@@ -284,10 +282,11 @@ says what the machine has and what the fleet file wants.
 A node is on the VPN by its `mesh` app: the kernel's WireGuard, with a connection to
 each master in use and direct ones to the machines at its site. Every preset has it.
 
-The apps `onion`, `tor`, `xmpp`, `downloader` and `btcpay` run in the network of the
+By default `onion`, `tor`, `xmpp`, `downloader` and `btcpay` use the network of the
 `vpn-client` app (gluetun), and an app with `through_vpn` leaves through it. A machine
 with one of them runs `vpn-client` instead: one WireGuard key can have one end only. It
-has no direct connections to other machines and is on one master at a time. The machine's
+connects to one master at a time and has no direct tunnels to other nodes.
+With `without_vpn: true`, `onion` and `tor` do not require the VPN client. The machine's
 page says which app that is for, at *VPN address*.
 
 To keep a machine on `vpn-client`, name it in the machine's `modules:` instead of `mesh`.
@@ -384,9 +383,9 @@ Without such a name, an admin allows the new address by hand. A machine whose bo
 an address the master does not know is shown as **Waits for unlock: new address**, with that address beside the
 one it had before. Compare it with the public IPv4 address of that site: open a page that shows your IP address
 there, or ask somebody who is there. The router shows the same one, except behind a carrier NAT or DS-Lite. The
-other machines of that site wait at the same address. **Allow once** lets it in for its unlock tunnel only, for
-30 minutes at most; then **Unlock disk** works. Three addresses are listed at most; another one can be typed and is
-allowed if the machine dials from there now.
+other machines of that site wait at the same address. Open **New address…**. In the **Allow once** row, press
+**Allow…** and confirm **Allow once**. This opens only the unlock tunnel for up to 30 minutes. Then press
+**Unlock disk**. The page lists up to three addresses. You can enter another if the machine is connecting from it now.
 
 A stolen machine dials from a new address too. **Several addresses** means that its key is used in several places at
 once: its disk may have been copied, so allow none that you cannot place. **Unknown address** means that a machine
@@ -412,16 +411,16 @@ unlock its disk. kiwi-server does not suggest it; the Tang port forward is the w
 A device such as a phone or a laptop is on a different Internet connection every day:
 mobile data, a hotel, another VPN around it. Many of those carry smaller packets than a
 home line, and a packet that is too big vanishes without a word: pages open, uploads and
-photo syncs hang. So the config `kiwi-server enroll` (and *Add device* on the
+photo syncs hang. So the config `kiwi-server device add` (and *Add device* on the
 control page) makes for a device says `MTU = 1280`, which fits everywhere. A machine of the
 network keeps the master's `wg_mtu`: its path is fixed and measured.
 
 ```bash
-kiwi-server enroll fleet.yaml laptop --mtu 1340      # another size for this one
+kiwi-server device add fleet.yaml laptop --mtu 1340      # another size for this one
 ```
 
 ```bash
-kiwi-server enroll fleet.yaml phone --existing --qr  # a device made before 2.84.0: its config anew, with 1280
+kiwi-server device add fleet.yaml phone --reuse-peer --qr  # a device made before 2.84.0: its config anew, with 1280
 ```
 
 ## Measuring the MTU
@@ -438,8 +437,8 @@ It sends don't-fragment pings through the tunnel and reports the largest size
 that arrives whole. For a node it then measures the path outside the tunnel, to
 the master's public IP address, and says how large the tunnel's MTU could be (the
 path less 60 bytes over IPv4, 80 over IPv6). A larger MTU on the master reaches
-every node, so measure each before raising it. A machine's page in Kiwi Server and
-on the control page has the same measurement as a button.
+every node, so measure each before raising it. In Kiwi Server or on the control
+page, open the node's ⋮ menu and choose **Measure the MTU**.
 
 - A device's path is small: change that device's own config and leave
   everyone else alone.
@@ -452,7 +451,7 @@ from here.
 ## Access rules
 
 The access rules set each group's access. A device on the VPN belongs to a group:
-you choose it when you add the device (`enroll --group`, or *Group* on the control page).
+you choose it when you add the device (`device add --group`, or *Group* on the control page).
 A group is a VPN subnet on the master. Each group reaches what it is given, and nothing
 else. A new network has five:
 
@@ -462,20 +461,22 @@ else. A new network has five:
 | `family` | app users | every app | yes | no |
 | `routers` | a router that brings a whole LAN | everything | yes | no |
 | `guests` | visitors | every node | no | no |
-| `pentest` | someone testing the network | nothing | no | no |
+| `pentest` | someone testing the network | Internet, DNS, ping and the master's Tor SOCKS proxy if enabled | no | no |
 
 **Admin services** are the network's controls, and *every app* leaves them out: the
 control page, Portainer, Pi-hole, the backup server,
-the cache. A group opens them only with its admin switch on, or when one is named for it.
+the cache. Use *Admin services* for the group. On a node you can also
+grant access to one admin service by name.
 "Everything" without the switch is everything but those. A linked network opens an admin
 service only when it is named. `kiwi-server access` lists the admin services of your
 network.
 
-A device outside every group reaches everything.
+A device outside every group reaches everything by default.
+With `vpn-server.admin_from_mesh: false`, the master blocks its admin pages for these devices.
 
 The master itself: a group with `all`, the master's name or its VPN address
-reaches all of it, its admin services only with the admin switch. Every other group
-reaches of the master only
+needs *Admin services* for its web pages. You can also allow Pi-hole on its
+own port, for example `gate:8081`. Every other group reaches only
 
 - the names (DNS) and ping,
 - Tor's SOCKS port (9050), when it may use the Internet through the VPN,
@@ -515,7 +516,8 @@ What a group or a linked network can be given:
 - `nothing`.
 
 `--add` and `--remove` change the list by single entries. `--new` makes a group
-with the next free VPN subnet. `--internet no` keeps a group off the Internet through
+with the next free VPN subnet. For an existing group, `--new` changes its rules.
+`--internet no` keeps a group off the Internet through
 the VPN, `--peers no` away from other devices, `--admin yes` lets it open the
 admin services.
 
@@ -525,7 +527,7 @@ not include private addresses either (its LAN, a hosting provider's internal ser
 that reaches everything. With an exit, private addresses leave through its tunnel: Mullvad's proxies have such addresses.
 
 ```bash
-kiwi-server access ~/kiwi/fleet.yaml family --new papaya lychee:22
+kiwi-server access ~/kiwi/fleet.yaml editors --new papaya lychee:22
 ```
 
 The change is in the fleet file (`vpn-server.groups`); the lines around it and
@@ -806,7 +808,7 @@ sent to the name on the VPN to log in); Passwords (Vaultwarden: the server tells
 its own apps the name on the VPN, and it was not seen to work without it); Firefox
 Sync (no page for people); Downloads (Transmission, JDownloader); and what was not
 tried yet. `kiwi-server onion
-<service>.<machine> --anyway` makes an onion service of one of those all the
+<service>.<machine> --force` makes an onion service of one of those all the
 same; an onion service that existed before stays, with a warning at each
 render. `tests/drills/onion-sites.py` is the check: every onion service of a
 network opened through Tor.
@@ -846,18 +848,18 @@ Two Kiwi networks can be linked and share chosen services with each other: each 
 a **linked network** of the other ([design](design/federation.md)):
 
 ```bash
-kiwi-server federate ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml   # the link, nothing shared yet
+kiwi-server link ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml   # the link, nothing shared yet
 kiwi-server access ~/kiwi/fleet.yaml kiwi2 cloud.papaya     # what the partner may reach here
-kiwi-server plan ~/kiwi/fleet.yaml && kiwi-server apply ~/kiwi/fleet.yaml
+kiwi-server preview ~/kiwi/fleet.yaml && kiwi-server apply ~/kiwi/fleet.yaml
 ```
 
 Each network keeps its own fleet file, seed, CA and VPN subnet. `init` (the first-run
 setup) gives a new network a /16 at random, 10.X.0.0/16 with X from 10 to 250, not the
 home's LAN and not the VPN subnet of another network on that controller (its advanced
-question *The VPN's addresses* shows it).
+question *VPN subnet* shows it).
 
 Two networks with the same VPN subnet or the same domain link all the same: each
-side sees the other under an alias that `federate` picks and writes in its
+side sees the other under an alias that `link` picks and writes in its
 `federation.yaml` as `seen_as`, a free /16 and `<its name>.<its domain>`. Your
 devices reach the linked network's `papaya.home` as `papaya.kiwi2.home` at an address
 in the alias /16, while your own `papaya.home` stays yours. The master maps the
@@ -886,13 +888,13 @@ address, the VPN subnet, the domain, the groups, the CA certificate and a certif
 request per machine):
 
 ```bash
-kiwi-server federate ~/kiwi/fleet.yaml --invite kiwi.card.yaml   # send this file to the other
-kiwi-server federate ~/theirs/fleet.yaml --accept kiwi.card.yaml # they take it; it writes their card beside it
-kiwi-server federate ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take theirs
+kiwi-server link ~/kiwi/fleet.yaml --invite kiwi.card.yaml   # send this file to the other
+kiwi-server link ~/theirs/fleet.yaml --accept kiwi.card.yaml # they accept it and get their own file beside it
+kiwi-server link ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take theirs
 ```
 
 When the network has a control node, `--invite` writes the link file that the control
-node makes from its own data, the same file as *Download link file* on its control page.
+node makes from its own data, the same file as **Save…** beside *Link file* under *Linked networks*.
 
 A link file names your network after its folder (`~/kiwi`: kiwi). A network with a control
 node is named after its domain's first label instead (`kiwi2.home`: kiwi2), on the node and
@@ -902,25 +904,26 @@ link (`our_name`), because a linked network of your domain sees yours under it.
 ### A linked network's certificates on your devices
 
 A linked network's services carry certificates of its own CA. Your devices trust them once
-they import that CA. Since 2.222.0 `federate` keeps the linked network's CA in
+they import that CA. Since 2.222.0 `link` keeps the linked network's CA in
 `federation.yaml` (`ca:`). It is offered to your devices only when its name constraint
 permits nothing but the linked network's own domain, so it can sign nothing of yours:
 
 - the control page: *Linked networks*, a download with the CA's fingerprint;
 - Kiwi Server: the area *Linked networks*, *CA certificate*, *Save…*;
-- `kiwi-server federate ~/kiwi/fleet.yaml --ca kiwi2` prints it;
+- `kiwi-server link ~/kiwi/fleet.yaml --ca kiwi2` prints it.
 - `kiwi-server connect` puts it into this controller's browsers, beside your own CA.
 
 A linked network with your own domain (translated at the link) gets its names signed by
-your CA instead: `federate` signs the names your devices use for its machines, and its
+your CA instead: `link` signs the names your devices use for its machines, and its
 machines show that certificate on them. Apply its machines afterwards. Between two
 admins (2.227.0) the link files carry the requests: `--accept` of the other network's link
 file writes `<you>.signed-for-<partner>.yaml` beside it; send it back, and the other admin
-takes it with `kiwi-server federate THEIR-FLEET --accept` that file. When both networks have a
+takes it with `kiwi-server link THEIR-FLEET --accept` that file. When both networks have a
 control node, the certificates also go over the link without a file, are signed again before they
 run out, and follow a [rotation of the CA](design/rotate-ca-vpn.md). On the control page,
-*Link network* shows that file once, under *Send this back to* the other network, to download
-or copy; the other admin takes it as their link file, on their page or in Kiwi Server. Its own CA is not
+*Link network* shows that file once under *Return to* followed by the other network’s name.
+Press **Download**
+or **Copy** and send it to the other admin to import as a link file. Its own CA is not
 offered: it could sign your names. Networks linked before 2.222.0 bring their CA when they
 are linked again: on the control page, *CA certificate* says that their link file brought
 none, and *Their link file…* leads to *Link a network*, where their link file is taken again.
@@ -946,7 +949,7 @@ comes out at the second's master. This is multihop: the traffic passes two maste
 it reaches the Internet.
 
 ```bash
-kiwi-server federate ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml --exit
+kiwi-server link ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml --exit
 ```
 
 The first network leaves through the second. The command writes `exit: true` for the
@@ -966,7 +969,7 @@ the first's.
 Only some groups of the VPN can use that exit, the others their own master:
 
 ```bash
-kiwi-server federate ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml --exit family,phones
+kiwi-server link ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml --exit family,phones
 ```
 
 This writes `exit: [family, phones]`. A device's exit follows its group: put it into one of
@@ -977,5 +980,5 @@ control page and Kiwi Server have the same as a field beside the switch.
 - The names a device asks for are still answered by its own master's Pi-hole, which
   asks its resolvers from the first master, not through the linked network.
 
-`kiwi-server federate … --no-exit` puts it back. `kiwi-server validate` says which exit
+`kiwi-server link … --no-exit` puts it back. `kiwi-server validate` says which exit
 a network's devices use.

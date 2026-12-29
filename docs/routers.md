@@ -1,22 +1,19 @@
 # Routers: reaching the VPN from a whole LAN
 
-A device on the VPN (a phone, laptop or router with a WireGuard config) resolves every
-name of the network and reaches every node. A LAN behind a router can do the same
-without WireGuard on each of its computers and phones, in one of two ways:
+A LAN can reach the services its access rules allow without WireGuard on
+each computer and phone. There are two ways:
 
 - **The router is a device on the VPN.** It runs WireGuard with a config the master
   issued, and routes the VPN subnet (`10.X.0.0/16`, your network's own: `mesh_subnet` in
   the fleet file) into the tunnel. This is the *split tunnel*: only the VPN's traffic goes
-  through. The *full tunnel* sends everything, so the whole LAN reaches the Internet
-  through the master's exit.
+  through. The *full tunnel* sends the LAN’s IPv4 Internet traffic through the master.
 - **A static route to a gateway node.** The router has no tunnel; it sends the
   VPN subnet to a node on the LAN that runs the `gateway` app, which
   forwards it through the VPN.
 
-Either way, one DNS rule replaces the manual per-machine
-overrides: the network's domain (`*.home`) is forwarded to the master's
-Pi-hole, which knows every machine and service name. Nothing else about the
-router's DNS changes.
+With a split tunnel or a static route, forward queries for the network's
+domain (for example, `home`) to the master's Pi-hole. With a full tunnel,
+forward all DNS queries to it.
 
 What the LAN cannot do: reach anything *behind* another router by its LAN
 address. Only VPN addresses work. That is by design.
@@ -27,7 +24,7 @@ kiwi-server writes the whole configuration as a uci script:
 
 ```sh
 # the router as a mesh client: its config from the master's VPN server, in the routers group
-kiwi-server enroll fleet.yaml router --group routers                            # -> secrets/devices/router.conf
+kiwi-server device add fleet.yaml router --group routers                            # -> secrets/devices/router.conf
 kiwi-server openwrt fleet.yaml --wireguard secrets/devices/router.conf          # split: only the mesh
 kiwi-server openwrt fleet.yaml --wireguard secrets/devices/router.conf --full   # full: everything
 
@@ -45,7 +42,7 @@ scp kiwi.sh root@192.168.1.1:/tmp/ && ssh root@192.168.1.1 sh /tmp/kiwi.sh
 
 The script installs the WireGuard package if it is missing, creates an
 interface `kiwi` with the router's WireGuard key and VPN address, one peer for the master
-with `route_allowed_ips` so that the VPN subnet (or everything) is routed, a firewall zone
+with `route_allowed_ips` so that the VPN subnet (or all IPv4 traffic) is routed, a firewall zone
 `kiwi` that the LAN may forward into with masquerading and MSS clamping, and the
 dnsmasq forward for the network's domain. With `--full`, dnsmasq sends every
 lookup to the master's Pi-hole instead. Every section is named, so running the
@@ -57,9 +54,11 @@ The same by hand, for reference: `network.kiwi` is an interface with
 when the network has no master); `network.kiwi_peer`
 is a `wireguard_kiwi` section with `public_key`, `endpoint_host`,
 `endpoint_port`, `persistent_keepalive='25'`, `route_allowed_ips='1'` and
-`allowed_ips`; `firewall.kiwi` is a zone with `masq='1'` and `mtu_fix='1'`,
-plus a forwarding from `lan`; and in `dhcp`, `server='/home/10.X.0.1'` on the
-dnsmasq section.
+`allowed_ips`. If the config has a `PresharedKey`, copy it to `preshared_key`.
+`firewall.kiwi` is a zone with `masq='1'` and `mtu_fix='1'`,
+plus a forwarding from `lan`. In `dhcp.@dnsmasq[0]`, add the network's domain
+(`home` here) to the `rebind_domain` list. Add `/home/10.X.0.1` to the `server`
+list for a split tunnel. For a full tunnel, use `10.X.0.1` and set `noresolv='1'`.
 
 ## FritzBox
 

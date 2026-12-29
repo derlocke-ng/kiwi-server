@@ -22243,7 +22243,7 @@ class TestWeb(WebBase):
         client = {"client": "control-page-a", "secret": "s", "issuer": "https://id.a.kiwi/oauth2/openid/control-page-a"}
         got = {}
 
-        def signed_in(conf, cl, secret, code, verifier, back, ca, since=None):
+        def signed_in(conf, cl, secret, code, verifier, back, ca, since=None, max_age=None):
             got.update(code=code, back=back)
             return "anna", {"admins", "games"}
         with mock.patch.object(self.c, "admin_client", lambda: client), \

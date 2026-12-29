@@ -278,8 +278,8 @@ class TestNames(unittest.TestCase):
     def test_push_closed(self):
         api = mock.Mock()
         api.call.return_value = (423, {"closed": True, "error": "Open the secret store on the control node and send again."})
-        with mock.patch.object(controlsync, "_store"), mock.patch.object(controlsync, "_revision", return_value=("abc", False)), \
-                mock.patch.object(controlsync, "_blobs", return_value={}):
+        with mock.patch.object(controlsync, "_store_and_key", return_value=(mock.Mock(), None)), \
+                mock.patch.object(controlsync, "_revision", return_value=("abc", False)), mock.patch.object(controlsync, "_blobs", return_value={}):
             self.assertEqual(self.raised(controlsync._push_api, self.tmp, "fleet.yaml", True, None, None, api=api), "push-closed")
         self.assertEqual(controlsync._stamp(self.tmp), ("", ""))
 

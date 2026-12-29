@@ -2575,11 +2575,13 @@ class FederationDialog(Area):
         """Linked networks from kiwiserver.ui, as the control page draws it: how to link one, then each linked network's
         settings; Save (the window's bar for changes) writes them, read by the same names as the page's form."""
         self.fields = {}
-        place = uimod.linked_networks(self.data)
+        opened, groups = self.uses()
+        place = uimod.linked_networks(self.data, opened=opened, groups=groups)
         col = Column()
         col.show(self.win.ui_draw(place["parts"], fields=self.fields, local={
             "link": lambda _r: self.link_ways(), "link-card": lambda _r: self.write_card(), "link-take": lambda _r: self.take_card(),
-            "link-fleet": lambda _r: self.link(), "partner-ca": lambda name: self.save_ca(name)}))
+            "link-fleet": lambda _r: self.link(), "partner-ca": lambda name: self.save_ca(name),
+            "link-end": lambda name: self.end_link(name)}))
         save = Gtk.Button(label="Save", css_classes=["suggested-action"], sensitive=bool(self.data))
         save.connect("clicked", lambda *_: self.save())
         head = Adw.HeaderBar()
@@ -2587,6 +2589,25 @@ class FederationDialog(Area):
         tb = Adw.ToolbarView(content=col.widget)
         tb.add_top_bar(head)
         self.set_child(tb)
+
+    def uses(self):
+        """What each linked network shares with this one, as the last look has it, and the VPN groups whose rules name it."""
+        from kiwiserver import federation as fedmod
+        try:
+            with open(self.win.doc.path) as fh:
+                text = fh.read()
+        except OSError:
+            text = ""
+        said = [((x or {}).get("facts") or {}).get("opened") or {} for x in self.win.live.values()]
+        return ({n: next((o[n] for o in said if o.get(n) is not None), None) for n in self.data},
+                {n: list(dict.fromkeys(at[-2] for at, _v in fedmod.named_in(text, n))) for n in self.data})
+
+    def end_link(self, name):
+        """After its question (uimod.link_end_ask): on the control node where there is one, as the page's End link…"""
+        if not self.win.ensure_saved():
+            return
+        self.close()
+        self.win.spawn(["link", self.win.doc.path, "--end", name, "--yes"], "Ending the link with %s…" % name)
 
     def link_ways(self):
         """Link a network…: the two link files, as the page says it."""
@@ -13462,7 +13483,7 @@ class Window(Adw.ApplicationWindow):
         dlg = Adw.AlertDialog(heading=ask[0], body=ask[1])
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", ask[2])
-        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE if ask[2] in ("Remove", "Revoke", "Delete", "Skip")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE if ask[2] in ("Remove", "Revoke", "End link", "Delete", "Skip")
                                     else Adw.ResponseAppearance.SUGGESTED)
         dlg.set_close_response("cancel")
         dlg.connect("response", lambda _d, r: r == "go" and then())
@@ -13756,8 +13777,11 @@ class Window(Adw.ApplicationWindow):
             elif p["kind"] == "group":
                 g = Adw.PreferencesGroup(title=p.get("title") or "", description=p.get("desc") or None)
                 heads = [(b, self.ui_then(b["do"], b["label"], b.get("ask"))) for b in p.get("buttons") or []]
-                if heads:
+                more = self.ui_menu(p.get("menu"))
+                if heads or more:
                     self.header(g, p.get("info") or "", *[(b.get("icon") or None, b["label"], then) for b, then in heads if then])
+                    if more:
+                        g.get_header_suffix().append(menu_button(lambda more=more: more, "More for %s" % p["title"], css_classes=["flat"]))
                 elif p.get("info") and not p.get("fold"):
                     g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
                 if (p.get("long") or {}).get("search"):
@@ -14580,7 +14604,7 @@ class Window(Adw.ApplicationWindow):
             dlg = Adw.AlertDialog(heading=ask[0], body=ask[1])
             dlg.add_response("cancel", "Cancel")
             dlg.add_response("go", ask[2])
-            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE if ask[2] in ("Remove", "Revoke", "Delete", "Skip")
+            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE if ask[2] in ("Remove", "Revoke", "End link", "Delete", "Skip")
                                         else Adw.ResponseAppearance.SUGGESTED)
             dlg.set_close_response("cancel")
             dlg.connect("response", lambda _d, r: r == "go" and self.spawn(args, msg))

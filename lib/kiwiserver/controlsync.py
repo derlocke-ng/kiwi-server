@@ -399,6 +399,8 @@ class Api:
             raise KiwiError("the control node at %s is starting: try again in a moment" % self.u.netloc)
         if r.status == 409 and said == "not-in-charge":
             raise util.NamedError("not-in-charge", "%s is the control node now%s" % (got.get("charge") or "another machine", ": " + got["url"] if got.get("url") else ""))
+        if r.status == 403 and said == "role" and got.get("closed") is True:    # (it cannot read whose this controller is: no matter of roles)
+            got["error"] = "its secret store is closed: open it first"
         return r.status, got
 
     def fetch(self, path, dest, progress=None, tries=4):
@@ -591,6 +593,19 @@ def link_accept_api(fleet_dir, card, key=None):
     status, out = api.call("POST", "/api/federation/accept", {"card": card, "again": True})
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or link it on its control page "
+                        "(Linked networks)")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
+def link_end_api(fleet_dir, name, key=None):
+    """The link with a linked network ends on the control node, as *End link…* of its Linked networks (POST /api/federation/end): the
+    node's data changes, not a copy. {ended, apply: the machines that take it with their Apply}."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/federation/end", {"name": name})
+    if status in (404, 405) and not (out or {}).get("error"):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or end the link on its control page "
                         "(Linked networks)")
     if status != 200:
         raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)

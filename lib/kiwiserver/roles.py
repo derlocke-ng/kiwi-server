@@ -932,6 +932,18 @@ def firewalld_lines():
             "}", ""]
 
 
+def goodbye_lines(folder):
+    """A master's step before its stack: a linked network that the new stack has no more is told so while the link is there
+    (linkinfo.GOODBYE)."""
+    from . import linkinfo
+    read = 'cat "$KS_BUNDLE_DIR/$fed" 2>/dev/null || true' if folder else 'printf %s "${KS_FILES[stack/$fed]:-}" | base64 -d'
+    # (nothing read means "no linked network any more" only where the rest of the VPN server is found: else nobody is told anything)
+    there = '[ -s "$KS_BUNDLE_DIR/$vpn/start.sh" ]' if folder else '[ -n "${KS_FILES[stack/$vpn/start.sh]:-}" ]'
+    return linkinfo.GOODBYE.strip("\n").split("\n") + [
+        "ks_goodbye() {", "    local vpn=$KS_STACK_PREFIX-vpn-server", "    local fed=$vpn/fed-link/fed-link.json", "    %s || return 0" % there,
+        '    { %s; } | link_goodbye "$KS_STACK_DIR" "$KS_STACK_PREFIX" "$KS_STACK_RUNTIME" || true' % read, "}", ""]
+
+
 def baseline_lines(firewalld=False):
     """The role script's step for its security baseline (fleet.yaml firewall; baseline.py, docs/design/debian-baseline.md),
     after the window's and run with it, the machine agent's `--window` too: so the firewall follows every apply, the
@@ -1279,7 +1291,10 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         data += ["disk " + row for row in mount_rows(mounts, ways)]
     else:
         lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too
-    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_wol", "    ks_asleep", "    ks_mounts",
+    master = bundle is not None and role.node_type == "master"
+    if master:
+        lines += goodbye_lines(folder)
+    lines += ["ks_role_apply() {"] + (["    ks_goodbye"] if master else []) + ["    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_wol", "    ks_asleep", "    ks_mounts",
               "    ks_role_apply_role", "}", ""]
     lines += [
               "# ---- post script (fleet.yaml post_script) -----------------------------",

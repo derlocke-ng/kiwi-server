@@ -15,7 +15,7 @@ import re
 import secrets as pysecrets
 import time
 
-from . import applyask, atrest, facts, modules as modmod, names as namesmod, remote, spare, unitsh, updateskip, util
+from . import applyask, atrest, facts, linkinfo, modules as modmod, names as namesmod, remote, spare, unitsh, updateskip, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/agent"
@@ -333,6 +333,7 @@ apply_pieces() {     # Only the role and kiwi-stack apply give 76 this meaning, 
     logger -t kiwi-agent "Applied. Some apps still wait. The machine tries again."
     return 0
 }
+''' + linkinfo.GOODBYE.strip("\n") + r'''
 run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is another, else its stack alone
     if whole "$1" "$2"; then
         echo "kiwi-agent: the whole role (the machine's own part is another than before, or this is its first)"
@@ -343,6 +344,9 @@ run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is a
         fi
     else
         [ -x "$stack" ] || { echo "kiwi-stack is not on this machine, and these pieces bring no role"; return 1; }
+        of_stack() { sed -n "s/^KS_STACK_$1=//p" "$2/stack.sh" | tr -d "'\""; }
+        [ ! -s "$1/$(of_stack PREFIX "$1")-vpn-server/start.sh" ] || link_goodbye "$(of_stack DIR "$1")" "$(of_stack PREFIX "$1")" "$(of_stack RUNTIME "$1")" \
+            < <(cat "$1/$(of_stack PREFIX "$1")-vpn-server/fed-link/fed-link.json" 2>/dev/null) || true
         KS_HOLD_RESTARTS=$3 apply_pieces "$stack" apply "$1" || return $?
         # its maintenance window, a step of its own beside the stack's (roles.window_lines; a window moved alone)
         if [ -f "$1/role.sh" ]; then ${KIWI_ROLE_BASH:-bash} "$1/role.sh" --window || true; fi

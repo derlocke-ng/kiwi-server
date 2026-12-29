@@ -1075,6 +1075,17 @@ def ca_skip(fleet, names, say=util.say):
     say("the finish does not wait for %s: it needs a new link file to know the new CA" % ", ".join(names))
 
 
+def ca_forget_skipped(fleet, linked):
+    """Left out of the wait (ca_skip) is only who is still `linked`."""
+    if not util.there(_state_path(fleet)):
+        return
+    state = load(fleet)
+    skip = (state.get("ca") or {}).get("skip") or []
+    if any(n not in linked for n in skip):
+        state["ca"] = dict(state["ca"], skip=[n for n in skip if n in linked])
+        _save(fleet, state)
+
+
 def ca_finishing(fleet, state):
     """Finish was cut off: the old CA is gone, or only the record still needs to be saved."""
     ca, d = state.get("ca") or {}, ca_dir(fleet)

@@ -147,7 +147,12 @@ def asks(r, host, role, spec=None):
     only). kiwi-stack sets systemd-resolved up with them before its hosts file keeps only the names `kept` says, and its
     containers ask them too. "" for every other machine, which stays as it was: one without a stack, one whose agent
     holds no zone (an apply from a computer), one with nobody to ask. `spec`: its StackSpec, when the render has one."""
-    if not role.stack or not holds(host.name):
+    return servers(r, host, role, spec) if holds(host.name) else ""
+
+
+def servers(r, host, role, spec=None):
+    """The line `asks` gives, also for a machine whose agent holds no zone yet."""
+    if not role.stack:
         return ""
     domain = str(getattr(host, "domain", "") or "")
     if not _DOMAIN.match(domain) or len(domain) > 253:

@@ -126,6 +126,9 @@ def main():
         return
     from kiwiserver import control as controlmod
     controlmod.Control.settings = made_up_settings
+    # its linked network; KIWI_LINK_ENDED=DAY: as after that one ended the link
+    controlmod.Control.federation = lambda self: {n: dict(p, ended=os.environ.get("KIWI_LINK_ENDED") or None) for n, p in madeup.partners().items()}
+    controlmod.Control.link_groups = lambda self, name: ["family"]
     controlmod.Control.compliance_checks = lambda self: madeup.compliance()       # (as page-preview.py has them)
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
     case.setUp()

@@ -3323,7 +3323,9 @@ def make_app(control: Control):
         that (a bare 403 or 401 is one). A browser gets the same as a page."""
         needs = maymod.needs(exc.word)
         if wants_json(request) or request.url.path.startswith("/api/") or "authorization" in request.headers:
-            return JSONResponse({"error": "role", "needs": needs}, status_code=403, headers={"Cache-Control": "no-store"})
+            # `closed`: nobody's role can be read while the store is closed. A stranger never gets here: Refused is for a login
+            closed = {"closed": True} if not exc.role and control.locked() else {}
+            return JSONResponse(dict({"error": "role", "needs": needs}, **closed), status_code=403, headers={"Cache-Control": "no-store"})
         try:
             r = await run_in_threadpool(shared_place, request, "/", uimod.refused_place(needs, exc.role))
         except (KiwiError, OSError, ValueError):
@@ -10494,6 +10496,13 @@ def make_app(control: Control):
             said = "Its backup servers took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)
             return page("snapshots.html", request, "/backups", host=name, snaps=None, error=said)
 
+    def link_uses(partners):
+        """({name: what that network shares with this one, None: it did not say}, {name: the VPN groups whose rules name it})."""
+        try:
+            return {n: control.link_opened(n) for n in partners}, {n: control.link_groups(n) for n in partners}
+        except (KiwiError, OSError):
+            return {}, {}
+
     def federation_page(request, **kw):
         unread = ""
         try:
@@ -10503,7 +10512,7 @@ def make_app(control: Control):
         if not classic(request):        # Linked networks from kiwiserver.ui: one form, its empty state says what to do
             apply = kw.get("apply") or (control.linked_apply(partners) if kw.get("saved") else ())     # (Saved: who takes it)
             place = uimod.linked_networks(partners, cas, unread, bool(kw.get("saved")),
-                                          kw.get("said") or (), kw.get("signed"), apply)
+                                          kw.get("said") or (), kw.get("signed"), apply, *link_uses(partners), kw.get("ended") or "")
             body = uihtml.draw(place["parts"], PageCtx(request, page_net()[0], {}, "/federation"))
             return page("ui.html", request, "/federation", adw=True, place=place, body=body, error=kw.get("card_error") or kw.get("error"))
         return page("federation.html", request, "/federation", partners=partners, cas=cas, **dict(kw, error=kw.get("error") or unread))
@@ -10756,13 +10765,16 @@ def make_app(control: Control):
     FED_KEYS = ("domain", "mesh", "share", "from", "exit", "internet")
 
     def fed_rows():
-        """{name: {domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why, ca_since, ca_changed}}: the linked
+        """{name: {domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why, ca_since, ca_changed, ended, end_ask}}: the linked
         networks as Linked networks shows them; its CA (PEM) only when this network's devices may import it, else why
-        not; since when it is this one where it said so over the link; whether it has another one that nothing proves."""
-        cas = control.partner_cas()
+        not; since when it is this one where it said so over the link; whether it has another one that nothing proves. `ended`: the day
+        that network ended the link, "" while it has not; `end_ask`: the question before it ends here, [title, text, button]."""
+        cas, partners = control.partner_cas(), control.federation()
+        opened, groups = link_uses(partners)
         return {n: dict({k: e.get(k) for k in FED_KEYS}, ca=cas[n]["pem"], ca_mark=cas[n]["mark"], ca_why=cas[n]["why"],
-                        ca_since=cas[n]["since"], ca_changed=cas[n]["other"])
-                for n, e in control.federation().items()}
+                        ca_since=cas[n]["since"], ca_changed=cas[n]["other"], ended=str(e.get("ended") or ""),
+                        end_ask=uimod.link_end_ask(n, e, opened.get(n), groups.get(n) or ()))
+                for n, e in partners.items()}
 
     @app.get("/api/federation")
     def api_federation(request: Request):
@@ -10897,6 +10909,26 @@ def make_app(control: Control):
                                  signed={"file": back["file"], "text": back["text"]} if back else None),
                             headers={"Cache-Control": "no-store"})
 
+    @app.post("/api/federation/end")
+    async def api_federation_end(request: Request):
+        """{name} -> {ended, apply}: the link with that network ends here, as *End link…* on Linked networks does it, also one that the
+        other network never joined. `apply`: the machines whose Apply takes it off them, the master first (POST /api/jobs {action:
+        apply, hosts}); with the master's the other network is told, if it is online. 404: no linked network of that name."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        name = body.get("name") if body else None
+        if not isinstance(name, str) or set(body) != {"name"}:
+            return JSONResponse({"error": "a JSON object: {name}"}, status_code=400)
+        try:
+            if name not in control.federation():
+                return JSONResponse({"error": "no linked network called %s" % name}, status_code=404)
+            apply = await run_in_threadpool(control.end_link, name, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return {"ended": name, "apply": apply}
+
     @app.get("/federation/{name}/ca.pem")
     def federation_ca(request: Request, name: str):
         """A linked network's CA, for a device to import; only one that can sign its own names only."""
@@ -10952,6 +10984,17 @@ def make_app(control: Control):
         except KiwiError as e:
             return federation_page(request, error=str(e))
         return went(request, "/federation?saved=1", "Saved.", drawn=True)
+
+    @app.post("/federation/end")
+    def federation_end(request: Request, name: str = Form(""), csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            apply = control.end_link(name, u)
+        except KiwiError as e:
+            return federation_page(request, error=str(e))
+        return federation_page(request, ended=name, apply=apply)
 
     @app.get("/help")
     def help_page(request: Request):
@@ -11681,6 +11724,8 @@ def make_app(control: Control):
                 # Access rules, Linked networks: one form each; Accounts' buttons (accounts_do)
                 "access-save": {"post": "/access"}, "federation-save": {"post": "/federation"},
                 "onion-new": {"post": "/onion", "fields": {"new": rest}}, "onion-key": {"post": "/onion", "fields": {"show": rest}},
+                "link-end": {"post": "/federation/end", "fields": {"name": host}},
+                "apply-these": {"post": "/run-many", "fields": {"action": "apply", "host": host.split(",")}},
                 "link": {"href": "/federation#link"}, "link-card": {"href": "/federation/card.yaml"}, "link-take": {"post": "/federation/card"},
                 "partner-ca": {"href": "/federation/%s/ca.pem" % host},
                 "signup-accept": {"post": "/accounts/%saccept" % kind, "fields": {"hint": host}},

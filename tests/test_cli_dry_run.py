@@ -27,6 +27,7 @@ BOTH = {
     "move": ["move", F, "vault", "papaya", "fig"], "netboot": ["netboot", F, "papaya"],
     "power": ["power", F, "papaya", "off"], "firmware": ["firmware", F, "papaya"], "prune": ["prune", F],
     "control": ["control", "offboard", F, "carla"], "masters": ["masters", F, "gate-b", "--in-use"],
+    "link": ["link", F, "--end", "kiwi2"],
 }
 
 

@@ -965,6 +965,26 @@ offered: it could sign your names. Networks linked before 2.222.0 bring their CA
 are linked again: on the control page, *CA certificate* says that their link file brought
 none, and *Their link file…* leads to *Link a network*, where their link file is taken again.
 
+### End a link
+
+On the control page and in Kiwi Server: *Linked networks*, the **⋮** of the network, **End link…**. The question names what stops. On the
+command line:
+
+```bash
+kiwi-server link ~/kiwi/fleet.yaml --end kiwi2     # says what stops, then asks (--yes: does not ask, --dry-run: only says it)
+```
+
+It works for a link the other network never joined, too. The linked network leaves `federation.yaml` and the rules of the VPN groups, and
+its certificates leave the secret store. **Apply** then takes it off the machines: the WireGuard peer, the firewall rules and the DNS
+forwarding off the master, its CA and its route off the nodes. Other linked networks keep their addresses.
+
+Before the master lets go of the peer, it tells the other network's master, which takes about a minute. The other network's *Linked
+networks* then says that the link ended and offers **End link…**: nothing is removed there until its admin does that. A network that is
+offline at that moment is not told; tell its admin. Networks without a control node do not show it.
+
+Devices that imported the other network's CA certificate keep it until it is removed there. To link the two networks again, exchange link
+files as before.
+
 ### Share files between two Nextclouds
 
 When each network opens its Nextcloud to the other (`access NETWORK PARTNER cloud.NODE`, on both sides), a person of one

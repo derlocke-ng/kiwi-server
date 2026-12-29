@@ -21612,7 +21612,7 @@ class TestWeb(WebBase):
             self.c.lock_store()
             os.unlink(self.c._persons_file())
             self.assertEqual({k: call("/api/me")[1].get(k) for k in ("role", "may", "why")}, {"role": None, "may": [], "why": "store-closed"})
-            self.assertEqual(call("/api/status")[0], 403)
+            self.assertEqual((call("/api/status")[0], call("/api/status")[1]["closed"]), (403, True))
             self.assertEqual(call("/api/store/open", {"password": "not it"})[0], 403)
             self.assertTrue(self.c.locked())
             self.assertEqual(call("/api/store/open", {"password": self.PW}), (200, {"open": True}))
@@ -24511,6 +24511,7 @@ if args[:2] == ["device", "groups"]:
             self.assertEqual(api("POST", "/api/access", "tok", {"who": {"nobody": {}}})[0], 400)
             self.assertEqual(api("POST", "/api/access", "tok", {"who": {"family": {"reach": "all"}}})[0], 400)
             code, out = api("GET", "/api/federation", "tok")
+            self.assertEqual((out["kiwi2"].pop("ended"), out["kiwi2"].pop("end_ask")[0::2]), ("", ["End the link with kiwi2?", "End link"]))
             self.assertEqual(out, {"kiwi2": {"domain": "internal", "mesh": "10.10.0.0/16", "share": ["cloud.papaya"],
                                              "from": [], "exit": False, "internet": None, "ca": "PEM", "ca_mark": "abcd1234",
                                              "ca_why": "it can sign names under .internal only", "ca_since": "", "ca_changed": False}})

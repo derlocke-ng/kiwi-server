@@ -31,6 +31,7 @@ import zipfile
 
 import jinja2
 
+from . import targets as systems
 from . import VERSION, atrest, config, cyberrisiko, erase, privacy, providers, recovery, riseup, titles as titlesmod, util
 from .util import KiwiError
 
@@ -161,7 +162,7 @@ def _site(h, roles):
 
 def _disk(h):
     """encrypted, ram, accepted (plain, accepted by a person) or plain: as the network writes it."""
-    if h.target == "coreos-ram":
+    if systems.get(h.target).IN_RAM:
         return "ram"
     if atrest.written(h):
         return "encrypted"

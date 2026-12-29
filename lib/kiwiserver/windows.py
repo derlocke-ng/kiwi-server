@@ -40,6 +40,8 @@ import json
 import re
 import urllib.parse
 
+from . import targets as systems
+
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")      # (pieces.DAYS, as validate checks updates.days)
 DAY = 24 * 60
 WEEK = 7 * DAY
@@ -134,7 +136,7 @@ def _facts(h):
     un = cfg.get("unlock") if isinstance(cfg.get("unlock"), dict) else {}
     rings, need, via, openers = [], 0, {}, None
     if isinstance(un.get("rings"), list) and un["rings"] and un.get("at_boot") != "on-demand" \
-            and cfg.get("encryption", True) is not False and str(cfg.get("target")) != "coreos-ram":
+            and cfg.get("encryption", True) is not False and not systems.get(cfg.get("target")).IN_RAM:
         rings = [str(r) for r in un["rings"]]
         t = un.get("threshold", 1)
         need = t if isinstance(t, int) and not isinstance(t, bool) and 1 <= t <= len(rings) else len(rings)

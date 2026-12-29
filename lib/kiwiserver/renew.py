@@ -26,8 +26,9 @@ import re
 import socket
 import time
 
+from . import targets as systems
 from . import facts, install, osimage, providers, remote, thin, updateskip, util
-from .targets import ram
+from .targets.coreos_ram import live as ram
 from .util import KiwiError
 
 KEY = "os_image"                # in the fleet's state: {machine: how far its new image is}
@@ -89,7 +90,7 @@ def failed(state, name):
 def can(fleet, host):
     """Can Update bring this machine a newer image: through its provider's API, with the network's token?"""
     where = host.provider() or providers.DEFAULT
-    return host.target == "coreos-ram" and providers.supports(where, "servers", "power", "media") \
+    return systems.get(host.target).IN_RAM and providers.supports(where, "servers", "power", "media") \
         and os.path.isfile(fleet.resolve_path(providers.get(where).token_file()))
 
 
@@ -251,7 +252,7 @@ class Renewal:
         if rec.get("off"):
             raise NotNow("the server must be switched back on before another OS image can be uploaded")
         image = install.manual(self.host, iso)
-        if not image or image["target"] != "coreos-ram" or not image["bare"]:
+        if not image or not systems.get(image["target"]).IN_RAM or not image["bare"]:
             raise KiwiError(install.MAKE_AGAIN)
         if rec and not self.clean(rec.get("drop") or [], force=True):
             raise KiwiError("an OS image of %s from before is still in the provider's storage, with its SSH host key, and cannot be "

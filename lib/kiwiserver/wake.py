@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 
+from . import targets as systems
 from . import facts, remote, util
 from .util import KiwiError
 
@@ -195,7 +196,7 @@ def came(host, seen):
 def is_board(host, seen=None):
     """Is it a board, which has no BIOS/UEFI to switch waking on in? Armbian's image, or its own word at an apply (LEARN: it
     starts from a device tree; one adopted with its Debian is no `target: armbian`). None: it has not said."""
-    return True if host.target == "armbian" else (seen or {}).get("board")
+    return True if systems.get(host.target).MEDIA == "board" else (seen or {}).get("board")
 
 
 # what waking hangs on beside the setting, by the kind of machine (is_board)

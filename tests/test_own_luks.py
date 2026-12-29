@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from test_ui import SheetCtx  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
 from kiwiserver import backup, cli, logins, luks, remote, ui, uihtml, unlock, util  # noqa: E402
-from kiwiserver.targets import debian  # noqa: E402
+from kiwiserver.targets.debian import install as debian  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 OWN = "correct horse 7 battery!"

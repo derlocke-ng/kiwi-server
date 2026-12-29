@@ -27,9 +27,10 @@ import textwrap
 import time
 import urllib.parse
 
+from . import targets as systems
 from . import backup as backupmod, facts as factsmod, providers, store as storemod, unlock as unlockmod, util, wgplain
 from .install import REPLACEMENT
-from .targets import ram as ram_t
+from .targets.coreos_ram import live as ram_t
 from .util import KiwiError
 
 COPY_LATE = 14 * 86400          # the network's copy: older than this is a gap
@@ -782,7 +783,7 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
                                   "devices: each would need its WireGuard config again." % n,
                                   "Apply it once: it keeps a copy.", (("Apply", "apply:" + n),)))
         out += endpoint_check(fleet, roles, h)
-        if h.target == "coreos-ram":
+        if systems.get(h.target).IN_RAM:
             timer = os.path.isfile(os.path.join(backupmod._user_units(), ram_t._unit(fleet.path) + ".timer"))
             if control or timer:
                 out.append(_check("master-watch:" + n, True, ("%s in memory" % n, "Applied after each reboot"), "%s runs in memory. After a reboot %s applies it "
@@ -1064,7 +1065,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                         "What came after that backup is lost.") for h in backed if h.name in left]})
 
     # the master
-    ram = [h.name for h in masters if h.target == "coreos-ram"]
+    ram = [h.name for h in masters if systems.get(h.target).IN_RAM]
     kept_vpn = [h.name for h in masters if h.name in hosts and "vpn-server" in (hosts[h.name].modules or [])
                 and os.path.isfile(wgplain.state_path(fleet, wgplain.owner(hosts[h.name])))]
     at = [(h, h.provider()) for h in masters]

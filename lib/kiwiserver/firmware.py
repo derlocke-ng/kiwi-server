@@ -18,6 +18,7 @@ import hashlib
 import json
 import re
 
+from . import targets as systems
 from . import util
 
 CACHE = "/run/kiwi-server/firmware"         # the last answer: gone at a restart, when it is out of date anyway
@@ -138,7 +139,9 @@ def prepare_script(host):
     writes it now (targets.window_restart_sh: it waits while fwupd writes, never past the window's end, and
     uCore's takes /run/reboot-required too). uCore: its staged-reboot.sh; Debian and Armbian: window-restart.sh,
     and the unit that runs it. Nothing on a machine without them."""
-    from .targets import WINDOW_MARK, WINDOW_SCRIPT, coreos, debian, window_restart_sh
+    from .targets import WINDOW_MARK, WINDOW_SCRIPT, window_restart_sh
+    from .targets.coreos import install as coreos
+    from .targets.debian import install as debian
     script = window_restart_sh(host)
     return ("put() { cat > \"$1.new\" && chmod 0755 \"$1.new\" && mv -f \"$1.new\" \"$1\"; }\n"
             "f=%(staged)s\n"
@@ -249,13 +252,13 @@ def restart(target, updates, how=""):
     if how == "key":
         return ("It does not reboot automatically, because its disk then waits for its LUKS password: they are "
                 "finished at its next reboot.", False)
-    if not how and target in ("debian", "armbian", "ucore"):
+    if not how and systems.get(target).UPDATES in ("apt", "rpm-ostree"):
         how = "window"                  # (a machine that did not say: as kiwi-server sets those up)
     if how.startswith("window") and words:
         return ("It reboots in its maintenance window (%s) to finish them.%s" % (
             words, " Only when the Tang servers its disk is bound to answer then; else in a later window." if "rings" in how else ""),
                 True)
-    if target == "coreos" and words:
+    if systems.get(target).UPDATES == "zincati" and words:
         return "They are finished at its next reboot: its maintenance window reboots it for a new OS image only.", False
     return "It does not reboot automatically for them: they are finished at its next reboot.", False
 

@@ -7,6 +7,7 @@ nothing asked of a machine here; it only reads what the last look wrote.
 """
 import re
 
+from . import targets as systems
 from . import facts as factsmod, util
 from .util import KiwiError
 
@@ -49,7 +50,7 @@ KIND = {"master": "Master", "node": "Node", "node-gw": "Gateway node", "node-clo
 def as_it_runs(h):
     """Is this row of `list --porcelain` a machine added to be adopted with the Debian it runs, never installed from media?
     No disk of ours to erase is named for it (setup.add_home_machine, as_is)."""
-    return (h.get("role") == "node" and h.get("target") == "debian" and not h.get("disk") and not h.get("provider")
+    return (h.get("role") == "node" and systems.get(h.get("target")).MEDIA == "preseed" and not h.get("disk") and not h.get("provider")
             and str(h.get("address") or "dhcp") != "dhcp")
 
 

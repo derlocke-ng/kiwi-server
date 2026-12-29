@@ -18,7 +18,7 @@ from kiwi_test import own_network
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kiwiserver import backup, card, cli, connect, setup, stick, store, toolchain, unlock, util  # noqa: E402
-from kiwiserver.targets import ram  # noqa: E402
+from kiwiserver.targets.coreos_ram import live as ram  # noqa: E402
 from test_app_changes import window_part  # noqa: E402
 from test_first_use import answers  # noqa: E402
 

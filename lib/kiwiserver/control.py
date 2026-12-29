@@ -36,6 +36,7 @@ import time
 import urllib.parse
 import yaml
 
+from . import targets as systems
 from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, pagelock, partmove, selfupdate, spare, store as storemod, thin, util
 from . import shape as shapemod, updateskip
 from .util import KiwiError
@@ -6061,7 +6062,7 @@ class Control:
                 raise KiwiError("which machine?")
             os.makedirs(self.media_dir(), mode=0o700, exist_ok=True)
             row = next((h for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") == hosts[0]), {})
-            small = row.get("target") in ("coreos", "ucore", "coreos-ram")          # (thin.py)
+            small = systems.get(row.get("target")).MEDIA in ("ignition", "live")          # (thin.py)
             isomod.room_for(self.media_dir(), hosts[0], isomod.THIN_ROOM if small else isomod.MEDIA_ROOM)
         cmd, takes_hosts = ACTIONS[action]
         argv = list(self.kiwi) + [cmd, self.fleet_path]
@@ -9177,11 +9178,11 @@ class Control:
 
     def add_bare(self, name="", target="ucore", user="admin"):
         """A bare machine: its system and nothing else yet; a role later in its settings."""
-        from . import setup as setupmod
+        from . import addflow, setup as setupmod
         import yaml
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        if target not in ("ucore", "debian"):
+        if target not in dict(addflow.OS_CHOICES):
             raise KiwiError("the operating system is ucore or debian")
         with self.lock:
             path = os.path.realpath(self.fleet_path)
@@ -9279,7 +9280,7 @@ class Control:
             raise KiwiError("the secret store is closed: log in")
         if at_boot not in ("", "automatic", "planned", "on-demand"):
             raise KiwiError("At boot is Automatic, Planned restarts or On demand")
-        if target == "armbian" and not accept_plain:
+        if systems.get(target).MEDIA == "board" and not accept_plain:
             can = [b["value"] for b in self.board_context()["builders"]]
             if not builder:
                 raise KiwiError("Which machine builds its encrypted image? None of this network has %d GB RAM and %d GB "
@@ -9293,7 +9294,7 @@ class Control:
         with self.lock:
             name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target, gateway,
                                              modules=modules, as_is=as_is, arch=arch, board=board, accept_plain=accept_plain,
-                                             builder=builder if target == "armbian" else "", dns=dns)
+                                             builder=builder if systems.get(target).MEDIA == "board" else "", dns=dns)
             if at_boot:
                 cli.set_at_boot(config.Fleet.load(os.path.realpath(self.fleet_path)), {}, [name], at_boot)
             self.save_fleet()
@@ -14750,4 +14751,4 @@ class Control:
         except (OSError, ValueError):
             return False
         default = (data.get("defaults") or {}).get("target")
-        return any(((h or {}).get("target") or default) == "coreos-ram" for h in (data.get("hosts") or {}).values())
+        return any(systems.get((h or {}).get("target") or default).IN_RAM for h in (data.get("hosts") or {}).values())

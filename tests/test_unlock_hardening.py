@@ -21,7 +21,8 @@ import test_tang_keys
 import test_unlock_review as ur
 import test_unlock_set as us
 from kiwiserver import bootrelay, cli, config, control as controlmod, tangkeys, unlock, util
-from kiwiserver.targets import armbian_build, debian
+from kiwiserver.targets.armbian import build as armbian_build
+from kiwiserver.targets.debian import install as debian
 
 
 class TestATangServersSwitchOnItsSettingsTab(us.Controls):

@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import control as controlmod, timeline, ui  # noqa: E402
+from kiwiserver import control as controlmod, store, timeline, ui  # noqa: E402
 
 PEOPLE = [{"name": ["anna"], "displayname": ["Anna Berg"], "memberof": ["admins@id.papaya.example"]},
           {"name": ["bert"], "displayname": ["Bert"], "memberof": ["admins@id.papaya.example", "computers@id.papaya.example"]},
@@ -58,7 +58,7 @@ class AdminsPageTest(WebBase):
     def accounts_on(self):
         self.c.has_accounts = lambda: True
         self.c.accounts_read = lambda *a: PEOPLE
-        self.c.admin_client = lambda: CLIENT
+        self.c.admin_client = lambda: None if self.c.locked() else CLIENT          # (it is in the store)
         self.c.admin_back = lambda: "https://control.papaya.example/login/back"
 
     def csrf(self):
@@ -229,9 +229,63 @@ class AdminsPageTest(WebBase):
         self.assertLess(body.index("Log in with account"), body.index("Network password"))
         self.assertIn("<details", body[body.index("Log in with account"):])
         self.assertIn("Emergency only: while the accounts are down", body)
+        self.assertLess(body.index("Network password"), body.index("Can't log in?"))
+        for page in (body, self.ask("/login/help")[1]):
+            self.assertIn('name="password"', page)
         body = self.ask("/login")[1]                                  # the store is closed (as after a restart)
         self.assertIn("Open and log in", body)
-        self.assertIn("Account login once the store is open", body)
+        self.assertIn('name="password"', body)
+
+    def test_the_recovery_key_sets_a_new_password_also_after_an_admins_own_login(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.accounts_on()
+        self.c.role_note("anna", "admins", True)
+        self.assertTrue(self.c.login_person("carla", groups=["viewers"]))
+        self.assertIn('name="password"', self.ask("/recover")[1])
+        self.c.login_person("anna", groups=["admins"])
+        self.assertIn('name="password"', self.ask("/recover")[1])
+        self.assertIn('href="/recover"', self.ask("/controllers?look=shared")[1])
+        self.c.admin_client = lambda: None
+        self.assertIn('name="password"', self.ask("/recover")[1])
+
+    def test_the_question_names_the_admin_and_the_way_left(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.accounts_on()
+        self.c.accounts_read = lambda *a: PEOPLE if a == ("list",) else []
+        self.c.role_note("anna", "admins", True)
+        self.c.store.add("pixel", store.keygen(self.c.store.pq())[1])
+        self.c.set_person("pixel", "anna")
+        own = "anna can get back in only with their own phone or computer."
+        other = "anna can get back in only with another admin."
+        two = ui.recovery_warnings({"anna"}, {"pixel": "anna", "lime": "anna"}, False)
+        self.assertIn(own, two["remove_device"]["pixel"])
+        for look in ("classic", "shared"):
+            body = self.ask("/controllers?look=" + look)[1]
+            self.assertIn(other, body)
+            if look == "shared":
+                self.assertIn(own, body)
+            self.assertIn(own, self.ask("/accounts?look=" + look)[1])
+        a = self.c.admins()
+        v = dict(a, available=True, invites=[], waiting=[], people=a["all"])
+        bert = next(r for g in ui.accounts(v)["parts"] if g.get("title") == "Accounts" for r in g["rows"] if r["title"] == "bert")
+        self.assertIn(own, bert["expand"][0]["switch"]["ask"][1])
+        for item in bert["menu"]:
+            if item["do"].startswith(("account-role:", "account-disable:", "account-delete:")):
+                self.assertIn(own, item["ask"][1])
+        key, public = store.keygen(self.c.store.pq())
+        with self.c.lock:
+            self.c.store.take_recovery(public, store.copy_key_from(key))
+        self.assertTrue(self.c.try_recovery(key))
+        with mock.patch.object(self.c, "barred", return_value=({"pixel"}, set())):
+            self.assertIn("anna can get back in only with the recovery key.", self.c.admins()["remove_admin"]["bert"])
+        a = self.c.admins()
+        self.assertNotIn("only", a["remove_device"]["pixel"])
+        self.assertIn("bert can get back in only with the recovery key.", a["remove_admin"]["anna"])
+        with self.c.lock:
+            new, public = store.keygen(self.c.store.pq())
+            self.c.store.take_recovery(public, store.copy_key_from(new))
+        self.assertIn("bert has no known way back in.", self.c.admins()["remove_admin"]["anna"])
+        self.assertEqual(self.ask("/controllers/remove", {"name": "pixel", "csrf": self.csrf()})[0], 303)
 
     def test_turn_on_connects_the_control_page_not_forgejo(self):
         """Controllers → Admins, Turn on… (and Accounts' own Control page row) connected Forgejo: the control page's sign-in

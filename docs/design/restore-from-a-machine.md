@@ -1,11 +1,13 @@
 # Restore the network from the copy a machine keeps (design, 16 December 2026)
 
-The owner's word of 16 December 2026 (backlog 73): with the recovery key **and** the network password.
+Previously, anyone with the recovery key also needed the network password to fetch the encrypted backup from a machine,
+but could open it with the key alone. Once the machine has the new public key, anyone with the recovery key and the
+machine’s address can fetch and open the backup without the password.
 
 **The gap.** The first machine is lost. The network backup lies on the rented server, encrypted. A new machine from the
 starter stick asked for a *file*, and nobody had it: the machines take SSH keys only, and the key was in the backup.
 
-**The way** (`lib/kiwiserver/copylogin.py`). One more SSH key, for this alone:
+**The original design (backlog 73)** (`lib/kiwiserver/copylogin.py`). One more SSH key, for this alone:
 
 - The recovery key gives the key that signs the network backups (`store.copy_key_from`, since 2.170.0 in every open
   store). That one is the salt; the network password goes through scrypt with it. The result is an Ed25519 key.

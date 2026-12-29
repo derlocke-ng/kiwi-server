@@ -303,6 +303,15 @@ def places():
     yield ui.home(dict(net, reset=dict(reset, left=0, confirmed="phone", can=["finish", "stop"]))), ("app", "page")
     yield ui.controllers(dict(net, side="app", reset={"state": "none", "can": ["ask"]})), ("app",)
     yield ui.controllers(dict(net, side="page", reset={"state": "none", "can": []})), ("page",)
+    # devices that join by a login: one that waits, one that is in, an account whose joins are stopped
+    phone = {"name": "pixel", "person": "anna", "kind": "phone", "from": "10.9.1.5"}
+    joining = {"waiting": [dict(phone, fingerprint="Z57F-NARR-GFIG-QW7R", since=1766500000, again=False, can=["allow", "refuse"]),
+                           dict(phone, name="tab", person="", kind="", fingerprint="Z57F-NARR-GFIG-QW7R", since=1766500000, again=True, can=[])],
+               "joined": [dict(phone, at=1766500000, mine=True), dict(phone, name="desk", person="omar", kind="computer", at=1766500000, mine=False)],
+               "stopped": [{"name": "omar", "at": 1766500000, "can": ["again"]}, {"name": "anna", "at": 1766500000, "can": []}]}
+    yield ui.home(dict(net, joining=joining)), ("app", "page")
+    for side in ("app", "page"):
+        yield ui.controllers(dict(net, side=side, joining=joining)), (side,)
     for tab in ("overview", "settings", "history"):
         yield ui.desktop_place(made_up_desktop(), tab), ("app", "page")
         yield ui.desktop_place(made_up_desktop("office-pc"), tab), ("app", "page")
@@ -2070,8 +2079,21 @@ class PlacesTest(unittest.TestCase):
             self.assertIsNotNone(menu[0])
             self.assertIsNotNone(menu[-1])
             self.assertFalse(any(a is None and b is None for a, b in zip(menu, menu[1:])), side)
-        self.assertIn("Log out", [e[0] for e in ui.main_menu("page") if e])
-        self.assertNotIn("Log out", [e[0] for e in ui.main_menu("app") if e])
+            self.assertFalse({"Lock now", "Log out"} & {e[0] for e in menu if e}, side)       # (they are the person's: logged_in)
+
+    def test_who_is_logged_in_at_the_foot_of_the_sidebar(self):
+        """One place for the page, a computer's own copy and a shared computer (backlog 670)."""
+        net = made_up_net()
+        self.assertIsNone(ui.sidebar(net)["person"])
+        for side in ("page", "app", "shared"):
+            mira = ui.sidebar(net, {"name": "mira", "role": "admin", "by": "account"}, side)["person"]
+            self.assertEqual((mira["name"], mira["role"], [e[0] for e in mira["menu"]]), ("mira", "Admin", ["Lock now", "Switch user", "Log out"]))
+            self.assertIn("mira logs in again", mira["menu"][0][1])
+            admin = ui.logged_in({"name": "admin", "role": "", "by": "password"}, side)
+            self.assertEqual((admin["role"], [e[2] for e in admin["menu"]]), ("", ["lock-page", "logout"]))
+            self.assertNotRegex(str(admin), "(?i)account|user")
+            self.assertEqual(ui.logged_in({"name": "No person", "by": ""}, side)["menu"], [])
+            self.assertTrue(all(len(e[1]) <= 50 for e in mira["menu"] + admin["menu"]))
 
     def test_the_page_draws_the_model_in_libadwaitas_classes(self):
         class Ctx:

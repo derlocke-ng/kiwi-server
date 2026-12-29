@@ -107,6 +107,8 @@ ORDERS = {"restart": "jobs", "start": "jobs", "stop": "jobs", "again": "jobs", "
 
 def job_needs(action, at=""):
     """The word of MAY a job takes; None for an action that is none (the route says so itself)."""
+    if action == "admin-login":       # internal job, never launched through /run
+        return "controllers"
     rule = JOBS.get(action)
     if isinstance(rule, dict):
         at = str(at or "")
@@ -134,7 +136,7 @@ ROUTES = {}
 ROUTES.update(_routes(
     OPEN,
     # the login, the first run, a network brought back
-    "GET:/login POST:/login GET:/login/account GET:/login/back GET:/recover POST:/recover",
+    "GET:/login POST:/login GET:/login/account GET:/login/back GET:/login/help GET:/login/recovery POST:/login/recovery GET:/recover POST:/recover",
     # the lock screen: the login itself is looked at, also a locked one (pagelock.py)
     "GET:/page-lock POST:/page-used POST:/lock-page POST:/unlock-page",
     # who logs in with the network password in an emergency (emergencylogin.py): the page that was answered to the right password
@@ -142,8 +144,7 @@ ROUTES.update(_routes(
     "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/offsite POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
     "GET:/api/setup POST:/api/setup POST:/api/setup/code POST:/api/setup/restore POST:/api/setup/hoster GET:/api/setup/hoster/{handle}",
     "POST:/api/setup/fetch POST:/api/setup/offsite",
-    # (store/open: a controller with the network password, an admin's login, also while nobody can say whose it is)
-    "POST:/api/join-me POST:/api/adopt POST:/api/recover POST:/api/store/open",
+    "POST:/api/join-me POST:/api/adopt POST:/api/recover",
     # for everyone on the network, and for the Internet where the network says so
     "GET:/healthz GET:/status GET:/start GET:/status/public GET:/start/public GET:/api/registry GET:/api/registry/public",
     "GET:/api/ca GET:/api/client/ca GET:/ack GET:/audit",
@@ -159,6 +160,9 @@ ROUTES.update(_routes(
     "GET:/api/device/near",
     # a controller that joins or proves its key
     "POST:/api/controller/hello POST:/api/join POST:/api/controller/join",
+    # a device that joins by its person's login (joinlogin.py): the page of its request, known by an id that only the device has
+    "GET:/join/{ident} POST:/join/{ident}/add POST:/join/{ident}/password POST:/api/join/{ident}/recovery POST:/api/join/{ident}/cancel "
+    "POST:/api/join/{ident}/elsewhere",
     # the game page: its own login and group
     "GET:/play/ GET:/play/signin GET:/play/back POST:/play/do GET:/play/log POST:/play/out",
     # SCIM: its own token
@@ -166,6 +170,8 @@ ROUTES.update(_routes(
     "GET:/scim/v2/{rest:path} POST:/scim/v2/{rest:path} PUT:/scim/v2/{rest:path} PATCH:/scim/v2/{rest:path}",
     "DELETE:/scim/v2/{rest:path}"))
 ROUTES.update(_routes(SELF, "POST:/logout GET:/api/me"))
+# devices that wait for a yes, or that joined by a login: their person and the admins, each what is theirs (JoinLogins._can)
+ROUTES.update(_routes(SELF, "GET:/api/controllers/waiting POST:/api/controllers/waiting/{name} POST:/api/controllers/joined/{name} POST:/join-request/{what}"))
 # emergency logins: the person one names and the other admins, each what is theirs (EmergencyLogins.seen_by)
 ROUTES.update(_routes(SELF, "GET:/api/emergency-logins POST:/api/emergency-logins/{ident}/name POST:/api/emergency-logins/{ident}/{what} POST:/emergency-login/{what}"))
 ROUTES.update(_routes(WATCH, "GET:/api/watch"))
@@ -250,14 +256,15 @@ ROUTES.update(_routes(
 ROUTES.update(_routes(
     "controllers",
     # (the list of admins carries the first admin's password link for a day: the whole area)
-    "GET:/controllers GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
+    "GET:/controllers/accounts POST:/controllers/accounts GET:/api/controllers/accounts POST:/api/controllers/accounts",
+    "GET:/controllers POST:/login/finish GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
     # the public address a home dials from: for who may allow it (the job address-allow)
     "GET:/hosts/{name}/new-address",
     "POST:/recovery-kept GET:/recovery/try POST:/recovery/try POST:/api/recovery/try",
     "GET:/hosts/{name}/luks-new POST:/hosts/{name}/luks-new",
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",
-    "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
+    "POST:/api/controllers/password POST:/api/controllers/stopped/{person}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/controllers/{name}/admin-here",
     "POST:/api/control/password",
     # the network password and the recovery key both lost (credreset.py); its stop and its state: every controller, below
@@ -270,6 +277,8 @@ ROUTES.update(_routes(
     "GET:/accounts/offboard/{name} POST:/accounts/offboard/{name} POST:/accounts/offboard/{name}/{what}",
     "GET:/api/accounts/offboard POST:/api/accounts/offboard/{name}",
     # the secret store
+    # An admin's own device. On a password network the password itself proves the admin on POST.
+    "GET:/api/store/open POST:/api/store/open",
     "POST:/lock POST:/api/store/lock POST:/api/store/close GET:/api/store POST:/api/store/delete-old",
     "POST:/api/store/move GET:/api/store/move/{move_id} POST:/api/store/move/{move_id}/cancel POST:/api/store/rekey POST:/api/store/recovery",
     "GET:/api/store/rekey/{move_id} POST:/api/store/rekey/{move_id}/cancel"))
@@ -292,9 +301,10 @@ ROUTES.update(_routes(
 
 # what a controller may do with its own phone without the role its rule asks for (Control.may_own): make the place on the
 # VPN its code named, read its configuration, change its tunnel where an admin allowed it, take off its one-time place,
-# and be told of a machine that waits
+# and be told of a machine that waits. And list and remove the devices of the same person that joined by a login (Control.theirs)
 OWN = frozenset([("POST", "/api/devices"), ("GET", "/api/devices/{name}"), ("PUT", "/api/devices/{name}"),
-                 ("DELETE", "/api/devices/{name}"), ("POST", "/api/watch"), ("DELETE", "/api/watch"), ("GET", "/api/watch")])
+                 ("DELETE", "/api/devices/{name}"), ("POST", "/api/watch"), ("DELETE", "/api/watch"), ("GET", "/api/watch"),
+                 ("GET", "/api/controllers"), ("DELETE", "/api/controllers/{name}")])
 
 # places that show more only when asked to: the word that takes (the route asks for it itself, too)
 SHOWS = {"/hosts/{name}": {"luks": "secrets"}, "/desktops/{name}": {"luks": "secrets"},
@@ -310,7 +320,7 @@ KEPT = frozenset(["/api/credential-reset", "/api/credential-reset/{what}", "/cre
 # ...but the reset itself, what takes the network password or the recovery key (it ends the reset), removing the controller
 # that asked (the route checks the name), and what is no change by a person
 UNFROZEN = frozenset([("POST", "/api/credential-reset", ""), ("POST", "/api/credential-reset/{what}", ""), ("POST", "/credential-reset/{what}", ""),
-                      ("POST", "/api/control/password", ""), ("POST", "/api/store/recovery", ""), ("POST", "/recovery-kept", ""),
+                      ("POST", "/api/control/password", ""), ("POST", "/api/store/open", ""), ("POST", "/api/store/recovery", ""), ("POST", "/recovery-kept", ""),
                       ("POST", "/recovery/try", ""), ("POST", "/api/recovery/try", ""), ("DELETE", "/api/controllers/{name}", ""),
                       ("POST", "/api/v1/state", ""), ("POST", "/api/charge/again", ""), ("POST", "/controllers/act-again", "")]
                      + [("POST", "/controllers/{what}", w) for w in ("password", "recovery", "recovery-key", "remove")])

@@ -116,10 +116,15 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 
 {% if f.control %}
 - **Die Kontrollseite** auf {{ f.control.machine }} antwortet nur im VPN{{ " und in einem weiteren Netz aus ihren Einstellungen" if f.control.more }}.
-  Eine Anmeldung gilt höchstens {{ f.control.hours }} Stunden und endet nach {{ f.control.idle }} Minuten ohne Nutzung; das
-  Passwort hat mindestens {{ f.control.min_password }} Zeichen. Was dort getan wird, steht mit der Zeit in ihrem Audit-Log.
+  Eine Anmeldung gilt höchstens {{ f.control.hours }} Stunden und endet nach {{ f.control.idle }} Minuten ohne Nutzung{% if not f.control.accounts %}; das
+  Passwort hat mindestens {{ f.control.min_password }} Zeichen{% endif %}. Was dort getan wird, steht mit der Zeit in ihrem Audit-Log.
+{% if f.control.accounts %}
+- Jeder Admin meldet sich mit einem eigenen Konto an. Ein gemeinsames Passwort gibt es nicht; der Wiederherstellungsschlüssel ist für Notfälle.
+- **Prüfen**, ob die Konten von jedem Admin einen zweiten Faktor verlangen. Wer die Maschine betreibt, kann das Audit-Log ändern.
+{% else %}
 - **Prüfen**, ob die Admins eigene Konten mit zweitem Faktor nutzen oder das Netzwerkpasswort teilen.
   Ein gemeinsames Passwort allein bietet keinen zweiten Faktor. Wer die Maschine betreibt, kann das Audit-Log ändern.
+{% endif %}
   Die signierte Kette der Einträge auf Änderungen prüfen.
 {% endif %}
 {% if f.netcopy.store %}

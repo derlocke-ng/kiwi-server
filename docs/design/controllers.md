@@ -85,6 +85,53 @@ others are in the store's `controllers.json`. So the list of
 controllers travels with the network data and every change of it is in the audit log. Scopes will
 need more than a name there.
 
+### Joining is logging in (29 December 2026; the control node's half is built, Kiwi's is not)
+
+A person has the role, a controller is a device of theirs. So a device joins by their login, without a code
+(`lib/kiwiserver/joinlogin.py`). A code from *Add controller* works as before.
+
+1. `POST /api/join` {name, key, client, "login": true} answers {name, waits: true, fingerprint, login: "/join/ID"}. ID has 256
+   random bits, and only that device gets it. The request is an entry in the control node's memory: three for one address,
+   fifteen minutes. Nobody is told of it before the login (but see 8).
+2. `/join/ID` leads to the accounts, which always ask anew. Then it says *Add this phone?* with name and fingerprint. The page
+   works only from the address the request came from, and gives that browser no login of the control page.
+3. With a second factor the login is the yes: *Require 2FA* is on for that person, and their account has one. Kanidm 1.12.4 goes
+   on letting in an account that had a password alone before the rule was switched on, so the rule alone does not count
+   (`accounts.sh login NAME`, tried on 29 December 2026). When it cannot be read, it does not count either.
+4. Else the request waits for a yes: from a device of that person, another admin, or the recovery key typed on the new device. The
+   person's own login of the control page can only refuse: it is the same password a second time. In a network with one password that
+   password is the login. With accounts beside it, it is a yes only for an admin whom nobody else could let in.
+5. The device gets its person and that person's role at once, also with *Controller roles* off (`login` in its record). An
+   admin's key opens the secret store, any other opens nothing. An account without a role adds no device.
+6. While the secret store is closed nobody joins. The recovery key opens it and says yes. The login still says who, and the
+   emergency login gets that name.
+7. *Not me* (*New devices*, for seven days) puts the device out at once and removes its key when no job runs. No other device joins by a
+   login of that account until its password changed (Kanidm gives it a new id) or another admin allows it. The recovery key
+   still lets one in.
+
+8. *Log in on another device*, for an account with a passkey that the device cannot use: `POST /api/join/ID/elsewhere`. From then on, and
+   never before, the request stands under Controllers for everybody who is there with an account or a device of their own and may
+   let controllers in. It is not on the Overview, and nobody is notified. Allow is the login: the device belongs to the person who
+   allows it, with their role, or a lower one when theirs is lowered later. On a device of theirs that is enough. A login of the
+   page counts as in 3 and 4: with a second factor the device is in, with a password alone it waits for a yes. `/join/ID` goes
+   on working. The first of the two counts, the other says that the request is over.
+9. The same person's device joins again under the same name: it gets a number (`pixel-2`), and the old one stays. After the login,
+   never before, hello says so: `join`: {"name": "pixel-2", "yours": {"name": "pixel", "last": TIME}}. `last` is when that device
+   last came, 0 for never, and `yours` is null when the person has none of that name. With `"replace": true` in the request, the
+   person's own choice, the key of the one in `yours` goes out once the new one was used. Only one that joined by a login. The
+   device that said yes stays, and so does one that was used since the new one asked: that is another device of the same name. Of
+   several devices with one name it is the one that has not come for longest, and never more than one.
+
+`POST /api/controller/hello` with {name, "join": ID} says beside its answer how the request stands: `join`: {state: login, elsewhere,
+yes, closed, refused or over, until, by, reason}. Without the ID, or with a wrong one, it says no more than for any waiting device.
+A device that is in gets its challenge, and `join` with `name` and `yours` alone.
+
+**A shared computer** asks with "session": true: a login, and no device. Five minutes, no waiting list, no key anywhere. hello then gives
+{"challenge", "session": true} once, to the address that asked: the person's login of the control page, encrypted to the key of the
+request.
+
+Tried: `tests/drills/join-login-kanidm.sh`, with Kanidm 1.12.4 and Chromium. Not tried: a passkey.
+
 ## Whose a controller is (22 December 2026)
 
 The owner, 19 December 2026: a phone or a laptop usually has one person, a company's computer can have
@@ -190,11 +237,23 @@ its name: an account of the same name with another id is somebody else, however 
 that this person can do; an app hides by `may` and keeps no table. A refusal is 403 `{"error": "role", "needs":
 the least role that may}`; a bare 403 or 401 is an ended login. A place's `acts` that the role may not do are null.
 
+**Kiwi Server on a shared computer** (`lib/kiwiserver/nodeview.py`) is a client of the control page, no controller. It asks for a login
+with `"session": true`, the person logs in in the browser, and the answer is a login of the page, sealed to a key made for that one
+request. Key and login stay in the app's memory. The places come from the page as JSON and are drawn with the app's own parts;
+every button is one of the place's `acts`, so the role is checked at the control node.
+
+- On disk are the address, the CA certificate and up to five names last used (`~/.config/kiwi-server/shared`).
+- Lock is `POST /lock-page`. Log out, Switch user and closing the app are `POST /logout`; the next login starts after the answer.
+- A place without parts of its own opens in the browser: network settings, a machine's settings, the network map. Until these are drawn too,
+  shared controllers with *Admin here* stay.
+- A control node that does not answer cannot be told of a lock or a logout. The app forgets the login at once; the control node
+  locks it after its minutes unused and ends it after twelve hours.
+
 **Limits.**
 
 - Kiwi Server on a computer holds the network's data, the secret store's key and the SSH key. A role limits what
   it asks of the control node, not what that computer does with its copy. Operators and viewers use the control
-  page or Kiwi.
+  page, Kiwi, or Kiwi Server on a shared computer (below), which holds none of it.
 - What a controller read while its person was an admin, it knows, and a copy of the network's data from then opens with
   its key. After a role is taken away from somebody not trusted any more: *A controller was lost or stolen* under
   Recovery, as for a removed controller. An SSH certificate signed for it is good until it runs out.
@@ -236,6 +295,8 @@ watch token and be told of a machine that waits; an operator's also starts the j
 waiting machine among them, which the control node does. It has no unlock kit, no key in the boot systems, no copy
 of the network's data and no SSH certificate: with the control node away it cannot unlock a machine. Its own place on
 the VPN it makes itself, as its QR code named it ([The phone's VPN](phone-vpn.md), `may.OWN`).
+And it removes another device of the same person that joined by a login (`Control.theirs`): the phone they lost, or the old one right after the
+login on the new one. A shared one has no owner, so nobody does it from there.
 
 Built: the table, the gate and its test; the roles of the three groups (`Control.role_of`), the controllers' by
 their person, `roles.json`, `/api/me`. An account gets its role under its ⋮ in Accounts (*Make admin…*, *Make operator*,

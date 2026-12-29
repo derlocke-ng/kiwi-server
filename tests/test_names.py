@@ -164,6 +164,37 @@ class TestNames(unittest.TestCase):
             fn(*args, **kw)
         return util.error_name(c.exception)
 
+    def joins(self):
+        """The requests to join by a login, of a control node with nobody in it yet."""
+        from kiwiserver import joinlogin
+        c = mock.MagicMock(dir=self.tmp, _waiting={})
+        c.clock.return_value, c.controllers.return_value = 0.0, []
+        return joinlogin.JoinLogins(c)
+
+    def test_too_many(self):
+        """A fourth request to join by a login from one address."""
+        ones = self.joins()
+        with mock.patch.object(store, "is_public", return_value=True), mock.patch.object(store, "kind_error", return_value=""):
+            for n in range(3):
+                self.assertTrue(ones.begin("pixel", "key%d" % n, "10.9.1.5"))
+            self.assertEqual(self.raised(ones.begin, "pixel", "key4", "10.9.1.5"), "too-many")
+
+    def test_not_allowed(self):
+        """The computer's own password dialog closed while a stick is written. (A refused join says its reason with the same word.)"""
+        from kiwiserver import stick
+
+        class Refused(Exception):
+            message = "no"
+        disks = stick.Bus.__new__(stick.Bus)
+        disks.Gio, disks.GLib, disks.conn = mock.MagicMock(), mock.MagicMock(Error=Refused), mock.MagicMock()
+        disks.Gio.DBusError.get_remote_error.return_value = "org.freedesktop.UDisks2.Error.NotAuthorized"
+        disks.conn.call_sync.side_effect = Refused()
+        self.assertEqual(self.raised(disks.objects), "not-allowed")
+
+    def test_not_yours(self):
+        """Not me for a device that did not join by that person's login."""
+        self.assertEqual(self.raised(self.joins().not_me, "pixel", "laptop", True, "mira", False), "not-yours")
+
     # ---- the protocol --------------------------------------------------------------------------
 
     def test_every_name_used_is_made_to_happen(self):
@@ -206,6 +237,10 @@ class TestNames(unittest.TestCase):
             self.assertEqual(self.raised(c.offsite_host_keys, "0000-0000", "sftp://sftp.example.org/kiwi"), "code")
             self.assertEqual(self.raised(c.restore_offsite, "0000-0000", "a long password", "https://dav.example.org/kiwi", "me", "pw", "key"), "code")
 
+    def test_password(self):
+        """A password restore still needs the page's password after the backup opens."""
+        self.assertEqual(self.raised(controlmod.Control._restore_password, ""), "password")
+
     def test_offsite_address(self):
         """The Kiwi app's restore from an offsite host gives this name too where urllib refuses the address (web.py, tried)."""
         from kiwiserver import offsite
@@ -233,11 +268,18 @@ class TestNames(unittest.TestCase):
             return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
         self.assertEqual(self.raised(backup.prune_repository, "c@n", "podman", "/d/x", "r:1", "p", lock="/l", runner=busy), "offsite-busy")
 
+    def test_key_here(self):
+        """A computer that has a key for the network joins it by login once more: only when a person says so (JoinDialog, Join again?)."""
+        with mock.patch.object(controlsync, "by_address", return_value=("https://control.test", {"ca": "PEM", "store": "abc", "pq": False})), \
+                mock.patch.object(store, "keyring_held", return_value="AGE-SECRET-KEY-1ABC"), mock.patch.object(controlsync, "join_login") as asked:
+            self.assertEqual(self.raised(controlsync.join_by_login, os.path.join(self.tmp, "new"), "control.test", "desk"), "key-here")
+        asked.assert_not_called()
+
     def test_push_closed(self):
         api = mock.Mock()
         api.call.return_value = (423, {"closed": True, "error": "Open the secret store on the control node and send again."})
-        with mock.patch.object(controlsync, "_store"), mock.patch.object(controlsync, "_revision", return_value=("abc", False)), \
-                mock.patch.object(controlsync, "_blobs", return_value={}):
+        with mock.patch.object(controlsync, "_store_and_key", return_value=(mock.Mock(), None)), \
+                mock.patch.object(controlsync, "_revision", return_value=("abc", False)), mock.patch.object(controlsync, "_blobs", return_value={}):
             self.assertEqual(self.raised(controlsync._push_api, self.tmp, "fleet.yaml", True, None, None, api=api), "push-closed")
         self.assertEqual(controlsync._stamp(self.tmp), ("", ""))
 

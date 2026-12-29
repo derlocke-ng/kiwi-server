@@ -149,10 +149,11 @@ def finish(conf, client, secret, code, verifier, back, ca, group, opener=None):
     return name
 
 
-def asked_since(token, issuer, client, since, now=None):
+def asked_since(token, issuer, client, since, now=None, max_age=None):
     """KiwiError unless the accounts asked for the password (and the second factor) after `since`: what their ID token says, read
     as it came from their token endpoint over TLS. Its times are all of the accounts' clock, so a clock that differs from this
-    node's changes nothing: the login there must not be longer ago than `since` is here."""
+    node's changes nothing: the login there must not be longer ago than `since` is here. `max_age`: nor than that many seconds, at
+    the time they answered."""
     now = time.time() if now is None else now
     try:
         part = str(token).split(".")[1]
@@ -161,13 +162,15 @@ def asked_since(token, issuer, client, since, now=None):
         if c.get("iss") != issuer or client not in (aud if isinstance(aud, list) else [aud]):
             raise ValueError("another issuer or client")
         ago, valid = int(c["iat"]) - int(c["auth_time"]), int(c["exp"]) - int(c["iat"])
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError):
         raise KiwiError("The accounts did not say when you logged in.")
+    if max_age is not None and ago > max_age:
+        raise KiwiError("Log in again to confirm this change.")
     if valid <= 0 or not -2 <= ago <= now - since + 2:          # (whole seconds, rounded on both sides)
         raise KiwiError("The accounts did not ask for your password.")
 
 
-def signed_in(conf, client, secret, code, verifier, back, ca, opener=None, since=None):
+def signed_in(conf, client, secret, code, verifier, back, ca, opener=None, since=None, max_age=None):
     """(the person who signed in, their groups), once the accounts gave the code back: the code traded for a
     token over TLS (the client's secret with it; a public client has none, PKCE stands for it), then the
     person's name and groups asked for. `since`: only a login at the accounts after that time counts (asked_since)."""
@@ -179,7 +182,7 @@ def signed_in(conf, client, secret, code, verifier, back, ca, opener=None, since
     if not tok.get("access_token"):
         raise KiwiError("the accounts gave no token")
     if since is not None:
-        asked_since(tok.get("id_token"), conf.get("_issuer") or conf.get("issuer"), client, since)
+        asked_since(tok.get("id_token"), conf.get("_issuer") or conf.get("issuer"), client, since, max_age=max_age)
     me = _get(conf["userinfo_endpoint"], ca, {"Authorization": "Bearer " + tok["access_token"]}, opener=opener)
     name = str(me.get("preferred_username") or "").split("@")[0]
     groups = {str(g).split("@")[0] for g in me.get("groups") or []}

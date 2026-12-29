@@ -47,7 +47,7 @@ import threading
 import time
 import yaml
 
-from . import VERSION, remote, store as storemod, util
+from . import VERSION, remote, store as storemod, storeopen, util
 from .util import KiwiError
 
 REMOTE_DIR = "/var/lib/kiwi-server/backups"
@@ -145,9 +145,33 @@ def _below(fleet, roots, skip):
         if rel.startswith(".."):        # outside the fleet directory: kept under outside/<path>
             rel = os.path.join("outside", os.path.abspath(path).lstrip("/"))
         return rel
+
+    # Even backup.extra may name the control directory, a spare copy, or a link into either.
+    # By their real place: a file of the same name in another folder is an ordinary one (outside review, 29 Dec 2026).
+    from . import takeover
+    home = os.path.realpath(fleet.dir)
+    keys = [os.path.join(home, "control", n) for n in ("open.json", "auto.key", "auto.jwe")] + [
+        os.path.join(os.path.dirname(os.path.realpath(fleet.path)), ".key")]
+    # A cut swap can still hold the box and even the disk key, under numbers. The RAM key and the
+    # finished files can also have another name (a hard link below backup.extra).
+    identities = set()
+    for path in keys:
+        if os.path.isfile(path):
+            s = os.stat(path)
+            if s.st_nlink > 1:
+                identities.add((s.st_dev, s.st_ino))
+
+    def held(real):
+        real = storemod.unmoved(real)
+        top = os.path.relpath(real, home).split(os.sep)[0]
+        return real in keys or top in (storemod.SWAP, ".restore-staging") or os.path.basename(real) in ("open.json", "auto.key", "auto.jwe") and (
+            top in ("spare", takeover.TAKING) or top.startswith("before-save-"))
+
     for f in files:
-        real = os.path.realpath(f)
-        if real not in seen and not skip(name(f), real):
+        real, s = os.path.realpath(f), os.stat(f) if identities else None
+        if held(real) or s and (s.st_dev, s.st_ino) in identities:
+            left.append(f)          # (named: whoever chose its folder may count on it)
+        elif real not in seen and not skip(name(f), real):
             seen.add(real)
             out.append((f, name(f)))
     taken = tuple(os.path.realpath(r) + os.sep for r in roots)
@@ -368,7 +392,8 @@ def shortfalls(fleet, data):
     out = ["it is without %s: named in backup.extra, and not there" % x for x in missing(fleet)]
     left = left_out(fleet)
     if left:
-        out.append("it is without %s%s: not a file (a link that leads nowhere or to a folder, a socket), or a folder that cannot be read"
+        out.append("it is without %s%s: not a file (a link that leads nowhere or to a folder, a socket), a folder that cannot be read, or a key "
+                   "that never leaves the control node"
                    % (", ".join(left[:NAMED_MOST]), " and %d more" % (len(left) - NAMED_MOST) if len(left) > NAMED_MOST else ""))
     if len(data) > COPY_MOST:
         out.append("it is %d MB, more than the %d MB the control page takes: restore it with Kiwi Server or kiwi-server restore"
@@ -724,14 +749,14 @@ def roles_restored(fleet_path, st):
         if not isinstance(controllers, dict) or roles not in (True, False, None):
             raise ValueError
     except FileNotFoundError:
-        controllers, roles = {}, None
+        got, controllers, roles = {}, {}, None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return "again"          # (there but unreadable: no controller has a role by it)
     if roles is not None:
         return roles
     if not _with_accounts(fleet_path):
         return False
-    util.write_text(path, json.dumps({"roles": True, "controllers": controllers}, sort_keys=True) + "\n", 0o600)
+    util.write_text(path, json.dumps(dict(got, roles=True, controllers=controllers), sort_keys=True) + "\n", 0o600)
     st.sync()
     return "again"
 

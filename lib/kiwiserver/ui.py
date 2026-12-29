@@ -60,6 +60,7 @@ import json
 import re
 import time
 import urllib.parse
+from collections import Counter
 
 from . import targets as systems
 from . import addflow, addone, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util
@@ -910,7 +911,8 @@ def home(net):
     if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
     if net.get("emergency_logins"):
-        parts.append(emergency_part(net["emergency_logins"]))
+        parts.append(emergency_part(net["emergency_logins"], net.get("mode") == "accounts"))
+    parts += waiting_devices(net.get("joining"), overview=True) + new_devices(net.get("joining"), overview=True)
     # what waits for a person first, then the counts (521 B1: "Only the problems maybe could move up")
     waiting = {m["name"] for m in ms if machtable.state(m) == "unlock"}
     attention = [(name, p) for name, p in n["attention"] if name not in waiting]     # (listed with its Unlock disk)
@@ -1052,7 +1054,7 @@ def reset_part(r, side="app"):
                  key="reset")
 
 
-def emergency_part(logins):
+def emergency_part(logins, accounts_mode=False):
     """The emergency logins that nobody confirmed (emergencylogin.py): whose, when, why the network password was taken and from where.
     `can`: That was me and Not me for the person it names, Dismiss for another admin."""
     def one(r):
@@ -1069,8 +1071,57 @@ def emergency_part(logins):
     rows = [one(r) for i, r in enumerate(ordered) if i < 5 or r["can"]]
     if len(logins) > len(rows):
         rows.append(row("%d more" % (len(logins) - len(rows))))
-    return group("Emergency login", rows, desc="With the network password, not confirmed yet",
+    return group("Emergency login", rows, desc="Not confirmed yet" if accounts_mode
+                 else "With the network password, not confirmed yet",
                  info="The name is what somebody typed. That person confirms it with their own account.", key="emergency-logins")
+
+
+JOIN_ANSWERS = ("allow", "refuse", "not-me", "again")
+
+
+def _joins(r):
+    """Whose a device that joins is, what it is and from where."""
+    return " · ".join(x for x in ("Tried a second time" if r.get("again") else "", "Nobody logged in yet" if r.get("elsewhere") else "",
+                                  r.get("person") or "", r.get("kind") or "",
+                                  "from %s" % r["from"] if r.get("from") else "") if x)
+
+
+def waiting_devices(j, overview=False):
+    """The devices that wait for a yes, with whose they are, their fingerprint and from where (joinlogin.py). `j`: {waiting,
+    joined, stopped} as the control node says them to who looks (GET /api/controllers/waiting). `overview`: only what this person
+    can answer, and none that nobody logged in to (`elsewhere`): whoever is at that device looks under Controllers."""
+    j, waiting = j or {}, []
+    for r in j.get("waiting") or []:
+        if overview and r.get("elsewhere"):
+            continue
+        at = "%s:%s" % (r["name"], r["fingerprint"])
+        gets = "It becomes your device, with your role." if r.get("elsewhere") else \
+            "It gets the role of %s." % r["person"] if r.get("person") else "It becomes a controller."
+        buttons = {"allow": button("Allow", "join-allow:" + at, "suggested", ["Allow %s?" % r["name"], "Its screen shows %s? %s" % (r["fingerprint"], gets), "Allow"]),
+                   "refuse": button("Refuse", "join-refuse:" + at)}
+        can = r.get("can") or ()
+        if can or not overview:
+            waiting.append(row(r["name"], "%s\n%s" % (_joins(r), r["fingerprint"]), dot="warn", lines=2, buttons=[buttons[w] for w in ("allow", "refuse") if w in can]))
+    return [group("Waiting devices", waiting, info="Compare the fingerprint with the one on the device's screen. Without an answer the request ends after 15 minutes.",
+                  key="joining")] if waiting else []
+
+
+def new_devices(j, overview=False):
+    """What joined by a login lately, with Not me, and the accounts whose logins add no device after it. `overview`: only this
+    person's own, for a day."""
+    j, parts = j or {}, []
+    joined = [row(r["name"], "%s\n%s" % (_joins(r), util.at(r["at"], "%d %b %H:%M")), lines=2, buttons=[
+        button("Not me…" if r["mine"] else "Not theirs…", "join-not-me:" + r["name"], "",
+               ["Put %s out?" % r["name"], "No other device joins by the login of %s until the password is changed." % r["person"], "Put out"])])
+        for r in j.get("joined") or [] if not overview or (r["mine"] and time.time() - r["at"] < 86400)]
+    if joined:
+        parts.append(group("New devices", joined, info="Joined by a login in the last seven days. Not me puts the device out.", key="joined"))
+    stopped = [row(s["name"], "Since %s, until the password is changed" % util.at(s["at"], "%d %b %H:%M"), dot="bad", buttons=[
+        button("Allow again", "join-again:" + s["name"], "", ["Allow joins again?", "Whoever knows the password of %s can log in a new device again." % s["name"], "Allow"])]
+        if s["can"] else []) for s in j.get("stopped") or []]
+    if stopped and not overview:
+        parts.append(group("Joins stopped", stopped, info="Somebody said Not me. A new password or another admin lets this account add devices again.", key="joins-stopped"))
+    return parts
 
 
 def incident_row(e):
@@ -5310,9 +5361,56 @@ OFFBOARD_LAST = "Network password is emergency only: no page login is left"
 LAST_ADMIN = "The last admin: only the network password logs in then"
 
 
+def ways_in(admins, enrolled, own, tried, remove_admin="", remove_device="", remove_factor=""):
+    """Name each remaining login, own device and confirmed key after the proposed change."""
+    left = set(admins) - {remove_admin}
+    ways = ["%s's account" % n for n in sorted(left.intersection(enrolled) - {remove_factor})]
+    ways.extend("%s (%s's device)" % (n, p) for n, p in sorted(own.items()) if p in left and n != remove_device)
+    if tried:
+        ways.append("the recovery key (checked %s)" % util.at(tried, "%d %b %Y").lstrip("0"))
+    return ways
+
+
+def recovery_warnings(admins, own, tried, enrolled=None):
+    """One warning in the existing confirmation. Password networks keep their per-person reset advice."""
+    if enrolled is not None:
+        def warn(**change):
+            ways = ways_in(admins, enrolled, own, tried, **change)
+            if not ways:
+                return " No known way back in remains."
+            return " The only known way back in is %s." % ways[0] if len(ways) == 1 else ""
+        return {"remove_admin": {name: warn(remove_admin=name) for name in admins},
+                "remove_device": {name: warn(remove_device=name) for name in own}}
+
+    def left(name, others, devices):
+        ways = [way for way, have in (("another admin", others), ("their own phone or computer", devices),
+                                      ("the recovery key", tried)) if have]
+        if not ways:
+            return " %s has no known way back in." % name
+        if len(ways) == 1:
+            return " %s can get back in only with %s." % (name, ways[0])
+        return ""
+
+    people, devices = {}, {}
+    counts = Counter(own.values())
+    for name in admins:
+        people[name] = " %s can no longer send reset links." % name
+        if len(admins) == 2:
+            other = next(iter(admins - {name}))
+            people[name] += left(other, False, counts[other])
+    for device, name in own.items():
+        devices[device] = " %s can no longer make a reset link on this device." % name
+        devices[device] += left(name, len(admins) > 1, counts[name] > 1)
+    return {"remove_admin": people, "remove_device": devices}
+
+
 def offboard_named(c):
     """A controller the audit log names them at, and that is somebody else's now ({name, person, day})."""
     return "%s's now. They used it on %s" % (c["person"], c["day"])
+
+
+def last_admin(v):
+    return OFFBOARD_LAST if v.get("emergency_only") else LAST_ADMIN
 
 
 def offboard_place(v):
@@ -5323,9 +5421,9 @@ def offboard_place(v):
     if rec:
         return dict(head, title="Offboarding %s" % name, parts=_offboard_state(name, rec))
     access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
-    if v.get("last_admin"):
+    if v.get("last_admin") and v.get("mode") != "accounts":
         gone = v.get("emergency_only")
-        access.insert(0, row("Last admin", OFFBOARD_LAST if gone else LAST_ADMIN, lines=0, dot="bad" if gone else "warn", go="/controllers"))
+        access.insert(0, row("Last admin", last_admin(v), lines=0, dot="bad" if gone else "warn", go="/controllers"))
     access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
@@ -5335,7 +5433,7 @@ def offboard_place(v):
     access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
     access += [row(c["name"], offboard_named(c), lines=0, go="/controllers") for c in v.get("named") or []]
     go = button("Offboard…", "account-offboard-go:" + name, "destructive", [
-        "Offboard %s?" % name, "Their access ends now, in the apps too. " + LOSES + " Then the control node rotates what is switched on.", "Offboard"])
+        "Offboard %s?" % name, "Their access ends now, in the apps too. " + LOSES + " Then the control node rotates what is switched on." + v.get("warning", ""), "Offboard"])
     parts = [group("Access", access, info=OFFBOARD_ACCESS_INFO)]
     if v["hand"]:
         parts.append(group("By hand", [row(h["title"], h["why"], lines=0, info=info_of(h.get("info"))) for h in v["hand"]],
@@ -5493,7 +5591,7 @@ ROLE_MENU = (("admin", "Make admin…", "Does everything on the control page"),
               ("none", "Take role away", "No login to the control page"))
 
 
-def role_menu(p, last=""):
+def role_menu(p, last="", warning=""):
     """An account's role on the control page (may.GROUPS), under its ⋮: the ones it does not have. Asked first where
     somebody becomes an admin, or is none any more (`last`: what to know before the last admin is none)."""
     has, out = p.get("role") or "none", []
@@ -5507,6 +5605,7 @@ def role_menu(p, last=""):
             e["ask"] = ["Remove the last admin?", last, label] if last else [
                 "Is %s no admin any more?" % p["name"], "%s At once, in Forgejo, Nextcloud and Immich too." % (
                     {"operator": "An operator from now on.", "viewer": "A viewer from now on."}.get(role, "No role from now on.")), label]
+            e["ask"][1] += warning
             e["label"] = label + "…"
         out.append(e)
     return out
@@ -5622,12 +5721,15 @@ def accounts(v, now=None):
     ruling = [p["name"] for p in people if p["admin"] and not p.get("off")]
     for p in people:
         # (nobody else could log in at the page with an account then)
-        last = (OFFBOARD_LAST if v.get("emergency_only") else LAST_ADMIN) + "." if ruling == [p["name"]] else ""
+        last = (OFFBOARD_LAST if v.get("emergency_only") else LAST_ADMIN) + "." if v.get("mode") != "accounts" and ruling == [p["name"]] else ""
+        warning = v.get("remove_admin", {}).get(p["name"], "")
+        ask = ["Remove the last admin?", last + warning, "Remove"] if last else [
+            "Remove %s from admins?" % p["name"], "The account stays." + warning, "Remove"] if warning else None
         rights = [x for x, on in ((p.get("role") or "admin", p.get("role") or p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
         inside = [row("Admin", "Forgejo, Nextcloud, Immich, desktops",
                       info="An admin of Forgejo, Nextcloud and Immich from the next login there; sudo on the managed desktops. Off: at once.",
                       switch=dict({"on": p["admin"], "do": "account-group:admins:%s:%s" % ("off" if p["admin"] else "on", p["name"])},
-                                  **({"ask": ["Remove the last admin?", last, "Remove"]} if last else {}))),
+                                  **({"ask": ask} if ask else {}))),
                   row("Desktop login", "Logs in to the managed desktops with this account",
                       switch={"on": p["computers"], "do": "account-group:computers:%s:%s" % ("off" if p["computers"] else "on", p["name"])}),
                   row("Tech", "Terminal and KVM on managed desktops",
@@ -5641,16 +5743,16 @@ def accounts(v, now=None):
                         buttons=[button("Enable", "account-enable:" + p["name"]) if p.get("off") else
                                  button("Reset link", "account-link:" + p["name"])] + (
                                  [button("Download their data", "account-export:" + p["name"])] if v.get("export") else []),
-                        menu=([] if p["name"] in leaving else role_menu(p, last)) + ([] if p.get("off") else [
+                        menu=([] if p["name"] in leaving else role_menu(p, last, warning)) + ([] if p.get("off") else [
                               {"label": "Disable…", "line": "No login, in the apps too. Enable undoes it", "do": "account-disable:" + p["name"],
                                "ask": ["Disable the account %s?" % p["name"], " ".join(filter(None, (
-                                   last, "Its person is logged out everywhere. Their files stay.", LOSES))), "Disable"]}]) + ([] if p["name"] in leaving or not v.get("offboards", True) else [
+                                   last, "Its person is logged out everywhere. Their files stay.", LOSES))) + warning, "Disable"]}]) + ([] if p["name"] in leaving or not v.get("offboards", True) else [
                               {"label": "Offboard…", "line": "Ends access, rotates what they knew", "do": "account-offboard:" + p["name"]}]) + [
                               {"label": "Erase everywhere…", "line": "All app data, then the account",
                                "do": "account-erase:" + p["name"], "apart": True},
                               {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"], "apart": True,
                                "ask": ["Delete the account %s?" % p["name"], " ".join(filter(None, (
-                                   last, "Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay.", LOSES))), "Delete"]}]))
+                                   last, "Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay.", LOSES))) + warning, "Delete"]}]))
     if v.get("available") and not v.get("waits"):
         parts.append(group("Accounts", rows or [row("No accounts yet", "New account…, or an invite code for a person to sign up",
                                                     lines=0)],
@@ -5709,6 +5811,7 @@ def admins_group(a):
     emergency_only, roles (do roles count for the controllers?), why}."""
     a = a or {}
     st, rows = a.get("state"), []
+    accounts = a.get("mode") == "accounts"
     add = [button("Add admin…", "add-admin", "flat", icon="list-add-symbolic")] if st in ("on", "off") else []
     if st == "locked":
         rows.append(row("Store closed", "Admins are listed once it is open", lines=0))
@@ -5730,20 +5833,93 @@ def admins_group(a):
                             buttons=[button("Set password", p["link"], "suggested")] if p.get("link") else [],
                             menu=[{"label": "Remove…", "line": "The account stays", "apart": True, "do": "account-group:admins:off:%s" % p["name"],
                                    "ask": ["Remove %s from admins?" % p["name"], "The account stays." + (
-                                       " %s." % (OFFBOARD_LAST if a.get("emergency_only") else LAST_ADMIN) if active == [p["name"]] else ""), "Remove"]}]))
+                                       " %s." % (OFFBOARD_LAST if a.get("emergency_only") else LAST_ADMIN) if not accounts and active == [p["name"]] else "")
+                                       + a.get("remove_admin", {}).get(p["name"], ""), "Remove"]}]))
         if st == "on" and not a.get("people"):
             rows.append(row("No admins yet", "Add admin… makes one", lines=0))
-    rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO, stays=True,
-                    switch={"on": bool(a.get("emergency_only")), "do": "password-emergency:%s" % ("off" if a.get("emergency_only") else "on")}
-                    if st == "on" else None))
+    if accounts:
+        rows.append(row("Admins log in with accounts", go="/controllers/accounts", stays=True))
+    else:
+        use = [button("Use accounts…", "/controllers/accounts")] if st in ("on", "off", "down", "waits") else []
+        rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO, stays=True,
+                        buttons=use, switch={"on": bool(a.get("emergency_only")),
+                                             "do": "password-emergency:%s" % ("off" if a.get("emergency_only") else "on")}
+                        if st == "on" else None))
     if st in ("on", "off", "down") or (a.get("roles") and st != "locked"):
         on = bool(a.get("roles"))
         rows.append(row("Controller roles", "By each controller's person" if on else "Off: every controller is an admin", info=ROLES_INFO, stays=True,
                         mark=("for", "controller-roles"),
-                        switch={"on": on, "do": "controller-roles:%s" % ("off" if on else "on"), "ask": [
+                        switch=None if accounts else {"on": on, "do": "controller-roles:%s" % ("off" if on else "on"), "ask": [
                             "Turn off controller roles?", "Every controller then manages the network as an admin.", "Turn off"] if on else [
                             "Turn on controller roles?", "A controller without a person then has no access.", "Turn on"]}))
     return group("Admins", rows, info=ADMINS_INFO, buttons=add)
+
+
+def login_checks(checks):
+    rows = []
+    for r in checks:
+        dot = {"missing": "warn", "checking": "dim"}.get(r["state"], r["state"])
+        if r["key"] == "recovery":
+            rows.append(dict(row(r["title"], r["line"]), kind="slot-row", name="recovery", dot=dot))
+        elif r.get("devices"):
+            for name in r["devices"]:
+                rows.append(row(r["title"], "%s has no person" % name, dot=dot,
+                                buttons=[button("Set person…", "controller-person:" + name)]))
+        else:
+            rows.append(row(r["title"], r["line"], dot=dot,
+                            buttons=[button("Log in", "/login/account?unlock=1&back=/controllers/accounts")] if r.get("login") else []))
+            for name in r.get("reset", []):
+                rows.append(row(name, "No second factor", dot="warn", buttons=[button("Reset link", "account-link:" + name)]))
+    return group("", rows, key="login-checks")
+
+
+def admin_login_job(job):
+    stage, state = job["stage"], job["state"]
+    titles = {"check": "Check access", "save": "Save keys", "tell": "Notify everyone"}
+    rows = []
+    for key, title in titles.items():
+        here = stage == key
+        done = stage == "done" or list(titles).index(key) < list(titles).index(stage)
+        if here and state in ("failed", "stopped", "restarted"):
+            rows.append(row(title, job.get("error") or "Interrupted before the change", dot="bad", lines=0))
+        else:
+            line = "Done" if done else "Under way" if here and state == "running" else "Waiting"
+            rows.append(row(title, line, dot="ok" if done else "dim"))
+    parts = [group("", rows)]
+    if state in ("waiting", "running") or stage == "tell":
+        parts.append({"kind": "slot", "name": "progress"})
+    if state == "ok":
+        line = "Admins log in with accounts now" if job["mode"] == "accounts" else "Admins can use a password now"
+        parts.append(group("", [row("Admin login", line, go="/controllers/accounts")]))
+    elif state not in ("waiting", "running"):
+        parts.append(group("", [row("Try again", go="/controllers/accounts")]))
+    return {"key": "admin-login-job", "title": "Admin login", "sub": "",
+            "back": {"to": "/controllers", "label": "Controllers"}, "parts": parts}
+
+
+def password_place(account, change, minimum):
+    parts = [login_checks([account])]
+    if account["state"] == "ok":
+        if change:
+            parts.append({"kind": "form", "title": "Network password", "do": "use-password",
+                          "desc": "It opens the control page and the secret store.",
+                          "fields": [dict(kind="password", label=label, name=name, required=True, minlength=minimum)
+                                     for name, label in (("password", "New password"), ("again", "Repeat password"))],
+                          "submit": button("Use a password", "use-password", "suggested")})
+        else:
+            parts.append(group("", [go_row("Account login", "Admins log in with accounts", "Use a password…",
+                                           "/controllers/accounts?change=1")]))
+    return {"key": "use-password", "title": "Admin login", "sub": "",
+            "back": {"to": "/controllers", "label": "Controllers"}, "parts": parts}
+
+
+def admin_login_place(checks):
+    parts = [login_checks(checks)]
+    if any(r["key"] == "recovery" for r in checks):
+        parts.insert(0, {"kind": "slot", "name": "sentence"})
+        parts.append({"kind": "slot", "name": "switch"})
+    return {"key": "use-accounts", "title": "Use accounts for admins", "sub": "",
+            "back": {"to": "/controllers", "label": "Controllers"}, "parts": parts}
 
 
 def admins_add_place(people):
@@ -5796,6 +5972,7 @@ SPARE_INFO = "A second machine that can become the control node. It gets the net
 GONE_ASK = ("Is the other machine off?", "Automatic jobs then start here. Only when it is off or gone: two control nodes must not act at once.",
             "It is off")
 TAKE_INFO = "The spare becomes the control node. The control node before becomes the spare when it is back."
+TAKE_BY_ACCOUNTS = "The spare becomes the control node. An admin's own computer needs no recovery key."
 
 
 FORMER_INFO = "The control page had this name before. It is served until every desktop and controller asks at the present one."
@@ -5820,10 +5997,12 @@ def spare_parts(s):
     held = was + ([group("Automatic jobs", [row("Paused", s["holds"], lines=0, dot="warn", mark=("spare", "paused"),
                                          buttons=[button("Other is off…", "spare-gone", "", GONE_ASK)])])] if s.get("holds") else [])
     if s.get("silent"):
-        fields = [{"kind": "password", "name": "password", "label": "Network password", "required": True, "autocomplete": "current-password"}]
+        fields = [{"kind": "password", "name": "password", "label": "Recovery key", "autocomplete": "off"} if s.get("accounts") else
+                  {"kind": "password", "name": "password", "label": "Network password", "required": True, "autocomplete": "current-password"}]
         return was + [group("Spare control node", [row(s["machine"], s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", s["machine"]),
                                                  buttons=[button("Open its page", s["url"])] if s.get("url") else [])], info=SPARE_INFO)] + (
-            [{"kind": "form", "title": "Take over", "key": "take-over", "do": "spare-take", "info": TAKE_INFO,
+            [{"kind": "form", "title": "Take over", "key": "take-over", "do": "spare-take",
+              "info": TAKE_BY_ACCOUNTS if s.get("accounts") else TAKE_INFO,
               "submit": button("Take over", "spare-take", "suggested"), "fields": fields}] if s.get("ready") else [])
     now, options = s.get("machine") or "", [(x, x) for x in s.get("choices") or []]
     if now and now not in dict(options):
@@ -5866,19 +6045,21 @@ def controllers(net):
         rows.append(row("The control node did not answer", c))
     elif not c:
         rows.append(row("No list of controllers here", "The control node keeps it, and this network has none yet."))
+    accounts = "accounts" in (net.get("mode"), (net.get("admins") or {}).get("mode"))
     people = (net.get("admins") or {}).get("state") in ("on", "off")        # (the network has accounts, and they answer)
     for x in c if isinstance(c, list) else []:
         # (not for the controller asking: nobody sets whose their own controller is, Control.set_person)
         whose = [{"label": "Person…", "line": "Who the audit log names", "do": "controller-person:%s" % x["name"]}] \
             if people and "person" in x and not x.get("me") else []
-        rows.append(row(x["name"], " · ".join(w for w in (x.get("words") or areas.controller_words(x["name"], x.get("kind")),
-                                                          of_person(x.get("person")), "admin here" if x.get("admin_here") else "") if w),
+        words = "Control node" if accounts and x["name"] == "control" else x.get("words") or areas.controller_words(x["name"], x.get("kind"))
+        rows.append(row(x["name"], " · ".join(w for w in (words, of_person(x.get("person")), "admin here" if x.get("admin_here") else "") if w),
                         tag="this controller" if x.get("me") else "", mark=("controller", x["name"]), gap=True,
                         buttons=[button("Set person…", "controller-person:%s" % x["name"])] if whose and not x["person"] else [],
                         menu=whose + ([{"label": "Lost or stolen…", "line": "Rotate keys: what it knew; Remove… takes it off", "do": "lost"},
                               {"label": "Remove…", "line": "It can no longer open the secret store", "apart": True,
                                "do": "remove-controller:%s" % x["name"],
-                               "ask": ["Remove %s?" % x["name"], "It can no longer open the secret store.", "Remove"]}]
+                               "ask": ["Remove %s?" % x["name"], "It can no longer open the secret store."
+                                       + (net.get("admins") or {}).get("remove_device", {}).get(x["name"], ""), "Remove"]}]
                         if x.get("removable") else [])))
     keys = net.get("keys")
     if keys:
@@ -5889,9 +6070,15 @@ def controllers(net):
         rows.append(row("Pre-rekey store", "Kept beside it; the old keys open it", stays=True,
                         buttons=[button("Delete…", "delete-old-store", "", ["Delete the secret store as it was before the rekey?",
                                                                             "The old keys open it.", "Delete"])], gap=True))
-    parts = ([reset_part(net["reset"], net.get("side"))] if (net.get("reset") or {}).get("state") in ("waiting", "ready") else []) + (
-        [admins_group(net["admins"])] if "admins" in net else []) + [group("Controllers", rows, info=CONTROLLERS_INFO,
-                   buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")])]
+    parts = []
+    if not accounts and (net.get("reset") or {}).get("state") in ("waiting", "ready"):
+        parts.append(reset_part(net["reset"], net.get("side")))
+    parts += waiting_devices(net.get("joining"))        # (what waits for a person first)
+    if "admins" in net:
+        parts.append(admins_group(net["admins"] or {}))
+    parts.append(group("Controllers", rows, info=CONTROLLERS_INFO,
+                       buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")]))
+    parts += new_devices(net.get("joining"))
     inv = net.get("invites")
     if inv:
         parts.append(group("Controller invites", [
@@ -5916,26 +6103,33 @@ def controllers(net):
     parts += spare_parts(net.get("spare"))
     if side_page:
         me = net.get("viewer")          # (a controller that shows this place itself, Kiwi: no login of the page to end)
-        parts.append(group("This controller", [row(me, "logged in with its controller key") if me else
-                                                row("This page", ("Logged in as %s" % net["session"].partition(":")[2]) if str(net.get("session") or "").startswith("account:")
-                                                    else "Logged in: %s" % net["session"] if str(net.get("session") or "").startswith("emergency (")
-                                                    else "Network password", buttons=[button("Log out", "logout")]),
-                                                # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
-                                                go_row("Recovery key", "Opens the store if all controllers are lost",
-                                                       "New…", "/controllers/recovery")]
-                                               # (Kiwi: from the release on that has the form; an older one opens nothing)
-                                               + ([go_row("Network password", FORGOTTEN, "New…", "/recover")]
-                                                  if not me or "recover" in (net.get("viewer_own") or ()) else [])
-                                               + reset_rows(net),
-                           info="Its key opens the secret store. The control page has none of its own: there the network password does."
-                           if me else
-                                "No controller key here: the network password opens the store."))
+        if me:
+            rows = [row(me, "logged in with its controller key")]
+        else:
+            session = net.get("session") or ""
+            if session.startswith("account:"):
+                line = "Logged in as %s" % session.partition(":")[2]
+            elif session.startswith("emergency ("):
+                line = "Logged in: %s" % session
+            else:
+                line = "Account" if accounts else "Network password"
+            rows = [row("This page", line, buttons=[button("Log out", "logout")])]
+        rows.append(go_row("Recovery key", "Opens the store if all controllers are lost", "New…", "/controllers/recovery"))
+        if accounts:
+            info = "Log in with your account and second factor."
+        else:
+            if not me or "recover" in (net.get("viewer_own") or ()):
+                rows.append(go_row("Network password", FORGOTTEN, "New…", "/recover"))
+            rows.extend(reset_rows(net))
+            info = ("Its key opens the secret store. The control page has none of its own: there the network password does."
+                    if me else "No controller key here: the network password opens the store.")
+        parts.append(group("This controller", rows, info=info))
     else:
         # (a network password is a control node's: without one there is none to forget)
         parts.append(group("This controller", [go_row("Secret store", "Timeout, key password, recovery key",
                                                       "Open…", "store-dialog")] + (
                                               [go_row("Network password", FORGOTTEN, "New…", "network-password")]
-                                              if net.get("joined") else []) + reset_rows(net),
+                                              if net.get("joined") and not accounts else []) + ([] if accounts else reset_rows(net)),
                            info="The secret store opens with this controller's key, in its keyring."))
     # a lost controller is rare: its steps are behind a controller's ⋮, under Recovery and in Find, not a group of their
     # own here (the owner, 9 Dec 2026: it "looks like it will crash by itself"); here only while a rotation waits
@@ -6196,7 +6390,7 @@ def rotate_keys(net, rot):
                 rows.append(row("%s: devices to update" % m, "New WireGuard config: %s" % facts.listed(w["devices"], 34), info=info_of(", ".join(w["devices"])), buttons=[button("Devices", "/devices", "flat")]))
         parts.append(group("Master WireGuard keys", rows,
                            info="Announce, switch (maintenance window), finish a day later. WireGuard-only devices need a new config."))
-    if side_page:                   # (the page's login: Kiwi Server has none)
+    if side_page and net.get("mode") != "accounts":
         parts.append({"kind": "form", "title": "Network password", "do": "page-password", "where": "page",
                       "info": "The new one has 12 characters or more.",
                       "submit": button("Change password", "page-password"),
@@ -6211,9 +6405,28 @@ def rotate_keys(net, rot):
 
 
 # ---- around every place: the sidebar, the main menu, Find ----
-def sidebar(net):
+ROLE_NAMES = {"admin": "Admin", "operator": "Operator", "viewer": "Viewer"}
+
+
+def logged_in(me, side):
+    """Whose login this is, at the foot of the sidebar: {name, role, menu: [(title, line, do)]}, None without one. `me`: {name; role: an
+    account's, or words; by: "account", "password", or "" where nothing could end a lock (no menu then); switch}. `side`: "app" (a
+    computer's own copy of the network), "shared" (Kiwi Server with somebody's login) or "page"."""
+    if not me:
+        return None
+    name, by = me["name"], me.get("by")
+    window = "This browser" if side == "page" else "This window"
+    menu = [("Lock now", "%s, until %s" % (window, "the network password" if by == "password" else "%s logs in again" % name), "lock-page"),
+            ("Switch user", "Ends %s's login %s" % (name, "in this browser" if side == "page" else "on this computer"), "switch-user"),
+            ("Log out", {"page": "Every tab of this browser", "shared": "Nothing stays on this computer"}.get(side) or
+             "Locks, and closes this computer's store", "logout")] if by else []
+    return {"name": name, "role": ROLE_NAMES.get(me.get("role")) or me.get("role") or "",
+            "menu": [e for e in menu if e[2] != "switch-user" or me.get("switch", by == "account")]}
+
+
+def sidebar(net, me=None, side="page"):
     """The areas (areas.NAV without Help: Help is in the main menu, as in Kiwi Server), the machines by their state at
-    the foot (a line leads to them), and the secret store's line with its one button."""
+    the foot (a line leads to them), the secret store's line with its one button, and under it who is logged in (`me`)."""
     ms, locked = net["machines"], net.get("locked")
     c = counts(net)                     # (the same numbers as Overview's and Machines')
     states, total = c["list"], c["all"]
@@ -6235,17 +6448,17 @@ def sidebar(net):
                        "machines": ("n", total) if total else None},
             "states": [{"dot": {"unlock": "warn", "installing": "new"}.get(c["key"], c["key"]), "words": c["words"],
                         "n": c["n"], "go": "/machines?q=state:%s" % c["key"]} for c in states],
-            "store": store}
+            "store": store, "person": logged_in(me, side)}
 
 
 def main_menu(side):
-    """The ☰ menu, Kiwi Server's: what each side has, in one order."""
+    """The ☰ menu, Kiwi Server's: what each side has, in one order. Lock now and Log out are the person's (logged_in)."""
     app = side == "app"
     out = []
     for x in (
         ("Open fleet file…", "open", app), ("Start a new network…", "new", app), ("Join as controller…", "join", app),
         ("Restore network…", "restore", app), None, ("Sync now", "sync", app), None,
-        ("Status page", "/status", not app), ("Lock now", "lock-page", not app), ("Log out", "logout", not app), None,
+        ("Status page", "/status", not app), None,
         ("Preferences", "preferences", True), ("Help", "/help", True), ("About Kiwi Server" if app else "About", "about", True)):
         if x is None:
             if out and out[-1] is not None:     # (a line between two groups, never two in a row or at the top)

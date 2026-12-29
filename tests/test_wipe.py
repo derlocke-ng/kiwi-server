@@ -901,7 +901,7 @@ class TestRemoveAndErase(Base):
         self.assertIn("still have the sign-on client git-quince of quince", said)     # (accounts.sh has nothing to delete it with)
         self.assertNotIn("s3cret", said)
         self.assertFalse(os.path.exists(sso))
-        f = config.Fleet.load(f.path)
+        f = cli.config.Fleet.load(f.path)
         now = of(f, "quince")
         self.assertFalse(set(was) & set(now))
         self.assertEqual((of(f, "quince"), of(f, "a")), (now, other))

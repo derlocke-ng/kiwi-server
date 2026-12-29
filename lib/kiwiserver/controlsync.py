@@ -2033,7 +2033,7 @@ def erase_question(fleet_dir, name):
 
 
 def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at="", bare=False, yes=False,
-            confirmed=False):
+            confirmed=False, away=""):
     """An action as a job on the control node, as the page's buttons start one: this copy goes there
     first (the node applies what it has), then the job's log comes here as it is written, and what
     the job changed comes back. True when the job ended well.
@@ -2088,7 +2088,7 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         jid, api = handed_over(fleet_dir, jid, api, key=key, write=write, wait=wait)
         if jid is None:
             return False
-    state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
+    state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait, gone=away)
     if state is None and jid != first:
         # A late restart cuts the fallback. The newer release starts its replacement from the same hand-over.
         jid, api = handed_over(fleet_dir, first, api, key=key, write=write, wait=wait, replaced=jid)
@@ -2208,10 +2208,11 @@ def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0, replaced=No
                     "Activity says why%s" % ((selfupdate.FALLBACK + PATIENCE) // 60, util.do("", " (kiwi-server control activity)")))
 
 
-def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
+def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0, gone=""):
     """A job on the control node followed here: its log as it is written (`write`, stdout by default), through a
     restart of the control page (waited for, PATIENCE). Its state at its end, or 75 for an unfinished update; None when
-    the page came back without it (its jobs live in memory), or says the restart ended it."""
+    the page came back without it (its jobs live in memory), or says the restart ended it. `gone`: what this job itself may have
+    taken from this computer, said when the page stays away."""
     def say(text):
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -2229,6 +2230,8 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
                 away = time.monotonic()
                 util.say("the control page is away (an apply to its own machine restarts it): waiting for it")
             if time.monotonic() - away > PATIENCE:
+                if gone:
+                    raise KiwiError("no answer from the control node for %d minutes. Job %s goes on there. %s" % (PATIENCE // 60, jid, gone))
                 raise KiwiError("the control node did not come back within %d minutes, and job %s with it. "
                                 "Look at the machine it runs on%s, then run this again."
                                 % (PATIENCE // 60, jid, util.do("", " (kiwi-server status)")))

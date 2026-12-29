@@ -11620,7 +11620,10 @@ def cmd_rotate(args):
         if args.waive and not (args.finish or args.cancel):
             raise KiwiError("--skip goes with --finish and --cancel")
         step = next((k for k in ("switch", "finish", "back", "cancel") if getattr(args, k)), "")
-        if not args.waive and forward_to_control(fleet, "rotate-wireguard", [], args.hosts[0], at="switch-anyway" if args.anyway else
+        away = rotate.new_key_words(fleet, args.hosts[0]) if args.switch and not args.waive and to_control_node(fleet.dir) else ""
+        if away:
+            util.say(away)
+        if not args.waive and forward_to_control(fleet, "rotate-wireguard", [], args.hosts[0], away=away, at="switch-anyway" if args.anyway else
                                                  "switch-anyway:" + args.named if args.named else step):
             return
         if step:
@@ -13127,7 +13130,7 @@ def allow_at_control(fleet, name, address):
     return False
 
 
-def forward_to_control(fleet, action, hosts, part, at=""):
+def forward_to_control(fleet, action, hosts, part, at="", away=""):
     """A move, a switchover or a machine's removal as a job on the control node, when this copy belongs to one and this is not it: the
     control node keeps what it changes, and the machines that keep themselves current follow its copy (recovery
     audit, 9 Dec 2026: done here, the next pieces took the app away from its new machine again). True when sent
@@ -13136,7 +13139,7 @@ def forward_to_control(fleet, action, hosts, part, at=""):
     if not to_control_node(fleet.dir):
         return False
     util.say("the control node does it, and keeps what it changes")
-    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), action, list(hosts), None, module=part, **({"at": at} if at else {})):       # (at: a name typed for it)
+    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), action, list(hosts), None, module=part, **({"at": at} if at else {}), **({"away": away} if away else {})):       # (at: a name typed for it)
         sys.exit(1)
     return True
 
@@ -15613,6 +15616,7 @@ def cmd_stick(args):
             question = "Write %s to %s%s? EVERYTHING ON IT IS ERASED" % (os.path.basename(args.file), shown, " (%s)" % what if what else "")
             if on:
                 util.say("%s is not empty: %s" % (shown, ", ".join(on)))
+            if on or fixed:             # (a disk may hold what nobody can read, an encrypted one without a header)
                 go = input("%s. Type its name, %s: " % (question, name)).strip() == name
             else:
                 go = input("%s. [y/N]: " % question).strip().lower() in ("y", "yes")

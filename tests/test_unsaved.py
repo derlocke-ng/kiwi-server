@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import test_push_keys  # noqa: E402
 import test_takeover  # noqa: E402
 from test_kiwiserver import StoreBase, WebBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import cli, control as controlmod, store as storemod, util  # noqa: E402
+from kiwiserver import cli, config, control as controlmod, merge, store as storemod, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 
 # a command of kiwi-server's that adds a device, as `enroll` does: its config into the open store, and a mark that it ran
 ENROLL = """import os, sys
@@ -36,6 +37,175 @@ if a[:1] == ["enroll"]:
         sys.exit(0 if os.environ.get("KIWI_PARENT_SAVES") else 1)
     open(os.path.join(d, a[2] + ".conf"), "w").write("[Interface]\\n")
 """
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class PlaceOfTheLink(WebBase):
+    """A write at the moment of closing made a plain secrets/ where the store's link had been, and no key opened the store
+    any more, the recovery key included (found in Kiwi's trial, 29 Dec 2026: 2 of 7 runs)."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        self.link = os.path.join(self.c.fleet_dir, "secrets")
+
+    def left(self):
+        return sorted(n for n in os.listdir(self.c.fleet_dir) if n.startswith("secrets.left-"))
+
+    def kept(self):
+        return sorted(n for n in os.listdir(os.path.join(self.c.fleet_dir, "control")) if n.startswith("secrets.age.unsaved-"))
+
+    def stray(self, **files):
+        """What such a write left, in the place of the closed store."""
+        self.c.lock_store()
+        self.assertFalse(os.path.lexists(self.link))
+        os.makedirs(os.path.join(self.link, "ca"))
+        for name, data in files.items():
+            util.write_bytes(os.path.join(self.link, name), data, 0o600)
+
+    def test_a_store_that_closes_between_the_look_and_the_write(self):
+        """The guard finds the store open, and it closes before the folder is made: at whichever step of the way."""
+        makes = {"a file": lambda: util.write_text(os.path.join(self.link, "luks", "new", "x.key"), "k", 0o600),
+                 "a lock": lambda: util.dir_lock(os.path.join(self.link, "luks", "new")).__enter__(),
+                 "a key": lambda: util.ssh_key(os.path.join(self.link, "luks", "new", "id"), "x"),
+                 "a folder": lambda: util.make_folder(os.path.join(self.link, "luks", "new"))}
+        real = os.mkdir
+        for what, make in makes.items():
+            for at in (0, 1):
+                with self.subTest(what, at=at):
+                    self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+                    shutil.rmtree(os.path.join(self.link, "luks"), ignore_errors=True)
+                    calls = []
+
+                    def mkdir(path, *a, **kw):
+                        if self.link in str(path):
+                            calls.append(path)
+                            if len(calls) == at + 1:
+                                with mock.patch.object(os, "mkdir", real):
+                                    self.c.lock_store()
+                        return real(path, *a, **kw)
+                    with mock.patch.object(os, "mkdir", mkdir), self.assertRaisesRegex(KiwiError, "closed"):
+                        make()
+                    self.assertTrue(calls and self.c.locked())
+                    self.assertFalse(os.path.lexists(self.link))
+                # closed right after the first look, before any folder is asked for
+                with self.subTest(what, at="look"):
+                    self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+                    shutil.rmtree(os.path.join(self.link, "luks"), ignore_errors=True)
+                    look, looked = util.guard_store_dir, []
+
+                    def guard(d):
+                        look(d)
+                        if not looked:
+                            looked.append(d)
+                            self.c.lock_store()
+                    with mock.patch.object(util, "guard_store_dir", guard), self.assertRaisesRegex(KiwiError, "closed"):
+                        make()
+                    self.assertTrue(looked and self.c.locked())
+                    self.assertFalse(os.path.lexists(self.link))
+        # the seed's own look at the store comes earlier still
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        fleet = config.Fleet.load(self.c.fleet_path)
+        self.c.lock_store()
+        with mock.patch.object(storemod.Store, "is_open", return_value=True), self.assertRaisesRegex(KiwiError, "closed"):
+            fleet.seed()
+        self.assertFalse(os.path.lexists(self.link))
+
+    def test_a_plain_folder_there_keeps_no_key_out(self):
+        secret, public = storemod.keygen(self.c.store.pq())
+        self.c.store.add("lime", public)
+        before = storemod.snapshot(self.link)
+        for n, how in enumerate(("password", "another key"), 1):
+            with self.subTest(how):
+                self.stray(seed=b"%d" % n * 32)
+                self.assertTrue(self.c.login(self.PW, "10.0.0.9")) if how == "password" else self.c._open(secret)
+                self.assertTrue(os.path.islink(self.link))
+                self.assertEqual(storemod.snapshot(self.link), before)      # nothing of it came into the store
+                self.assertEqual(self.left(), [])                           # nor stays in the clear
+                self.assertEqual(len(self.kept()), n)
+                what = next(e["what"] for e in self.c.audit_tail(9) if "files stood where" in e["what"])
+                path = what.rsplit(" ", 1)[1]
+                into = os.path.join(self.tmp, "kept-%d" % n)
+                storemod.extract(storemod.decrypt_file(secret, path), into)
+                self.assertEqual(util.read_bytes(os.path.join(into, "seed")), b"%d" % n * 32)
+
+    def test_what_is_not_in_the_copy_stays(self):
+        """Half-written files are in no snapshot, somebody may still write, a disk may be full: then the folder stays, named."""
+        def full(*_a, **_kw):
+            raise OSError(28, "No space left on device")
+        for what, name, patch in (("half", "key.123-123456789.tmp", contextlib.nullcontext()),
+                                  ("written", "seed", mock.patch.object(storemod, "_unused", return_value=False)),
+                                  ("full", "seed", mock.patch.object(storemod.Store, "keep", full))):
+            with self.subTest(what):
+                self.stray(**{name: b"mine"})
+                had = self.left()
+                with patch:
+                    self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+                now, = [n for n in self.left() if n not in had]
+                self.assertEqual(util.read_bytes(os.path.join(self.c.fleet_dir, now, name)), b"mine")
+                self.assertIn("kept, not encrypted, in ", " ".join(e["what"] for e in self.c.audit_tail(9)))
+
+    def test_a_cut_on_the_way_is_made_good_at_the_next_opening(self):
+        """Moved, and the power went before it was encrypted: until the next opening only."""
+        self.stray(seed=b"mine" * 8)
+        with mock.patch.object(storemod, "_encrypt_aside", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.c._open(self.c._password_key(self.PW))
+        self.assertEqual((len(self.left()), self.kept()), (1, []))
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        self.assertEqual((self.left(), len(self.kept())), ([], 1))
+        self.assertIn("kept encrypted in ", " ".join(e["what"] for e in self.c.audit_tail(9)))
+        # a sync takes a plain folder beside the store for no open store, and writes nothing into it
+        self.stray(seed=b"mine" * 8)
+        with self.assertRaisesRegex(KiwiError, "closed"):
+            merge.local_tree(self.c.fleet_dir, "fleet.yaml", [])
+        with self.assertRaisesRegex(KiwiError, "closed"):
+            merge.put_tree(self.c.fleet_dir, "fleet.yaml", [], {"secrets/seed": b"theirs"})
+        self.assertEqual(util.read_bytes(os.path.join(self.link, "seed")), b"mine" * 8)
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        # links are in no copy: it stays, and is named once
+        self.stray()
+        os.symlink("/etc", os.path.join(self.link, "ca", "elsewhere"))
+        for _ in range(2):
+            self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+            self.c.lock_store()
+        self.assertEqual((len(self.left()), len(self.kept())), (1, 2))
+        self.assertTrue(os.path.islink(os.path.join(self.c.fleet_dir, self.left()[0], "ca", "elsewhere")))
+        self.assertEqual(sum("kept, not encrypted, in" in e["what"] for e in self.c.audit_tail(20)), 1)
+
+    def test_only_for_a_key_that_opens_the_store(self):
+        self.stray(seed=b"mine" * 8)
+        self.assertFalse(self.c.login("not the password", "10.0.0.9"))
+        with self.assertRaises(KiwiError):
+            self.c._open(storemod.keygen(self.c.store.pq())[0])
+        self.assertTrue(os.path.isdir(self.link) and not os.path.islink(self.link))
+        self.assertEqual((self.left(), self.kept()), ([], []))
+
+    def test_a_folder_through_a_link_and_back(self):
+        """As os.makedirs: `..` behind a link is where the link leads, not where the words do."""
+        at = os.path.join(self.tmp, "data", "net")
+        os.makedirs(at)
+        os.symlink(at, os.path.join(self.tmp, "net"))
+        util.write_text(os.path.join(self.tmp, "net", "..", "shared", "ca.pem"), "x")
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "data", "shared", "ca.pem")))
+        os.makedirs(os.path.join(self.tmp, "a"))
+        util.make_folder(os.path.join(self.tmp, "a", "b", ".", "c") + "/")
+        self.assertEqual([os.stat(os.path.join(self.tmp, "a", *p)).st_mode & 0o077 for p in (("b", "c"),)], [0])
+
+    def test_nothing_else_is_touched(self):
+        os.makedirs(os.path.join(self.c.fleet_dir, "secrets.left-notes"))
+        self.stray()                                    # (folders without a file: they just go)
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        self.assertEqual((self.left(), self.kept()), (["secrets.left-notes"], []))
+        self.c.lock_store()
+        util.write_text(self.link, "a file of somebody's\n")
+        with self.assertRaisesRegex(KiwiError, "not the secret store's link"):
+            self.c._open(self.c._password_key(self.PW))
+        self.assertEqual(util.read_text(self.link), "a file of somebody's\n")
+        os.remove(self.link)
+        self.stray(seed=b"n" * 32)                      # an audit log that cannot be written keeps nobody out either
+        with mock.patch.object(self.c, "audit", side_effect=OSError(28, "No space left on device")):
+            self.c._open(self.c._password_key(self.PW))
+        self.assertTrue(os.path.islink(self.link) and os.path.islink(self.c.fleet_path) or not os.path.isfile(self.c.fleet_path + ".age"))
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")

@@ -1311,7 +1311,7 @@ def after_apply(fleet, host, tgt, roles, ms, render, runner=None):
                                          "sshd_conf": SSHD_CONF, "gate_set": _gate(SET_GATE, conf, [p for p in _listed(host) if p not in found])}
                 said = run(tgt, script, ("".join(p + "\n" for p in publics)).encode()).decode(errors="replace").strip().splitlines()
                 hostkey = said[-1]
-                os.makedirs(os.path.dirname(_hostkey_path(fleet, host.name)), mode=0o700, exist_ok=True)
+                util.make_folder(os.path.dirname(_hostkey_path(fleet, host.name)))
                 util.write_text(_hostkey_path(fleet, host.name), hostkey + "\n", 0o644)
                 # where this machine keeps its volumes: the standby asks for those folders
                 where = {x.split()[1]: x.split()[2] for x in said if x.startswith("kiwi-volume ") and len(x.split()) == 3}

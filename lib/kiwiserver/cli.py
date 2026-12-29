@@ -5024,7 +5024,7 @@ def vps_rescue(args, fleet, client, server, label, before):
         vps_restart(args, fleet, client, server, label, before)
         password = (client.rescue(sid) or {}).get("password") or ""
         if password:
-            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            util.make_folder(os.path.dirname(path))
             util.write_text(path, password + "\n", 0o600)
         if util.from_an_app():
             util.say("%s: in the rescue system in a minute or two: root@%s, its root password %s. The disk is untouched. "
@@ -8815,7 +8815,7 @@ def cmd_accounts(args):
         cmd = script + 'sudo sh "$S" oauth %s' % " ".join(shlex.quote(x) for x in words)
         answer = json.loads(remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip().splitlines()[-1])
         path = accounts_file(fleet, target.name, module, public)
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        util.make_folder(os.path.dirname(path))
         util.write_text(path, json.dumps(answer) + "\n", 0o600)
         util.say("%s on %s logs people in with the %s accounts (single sign-on) after its next apply: kiwi-server apply %s %s"
                  % (label, target.name, "public" if public else "network's", args.fleet, target.name))

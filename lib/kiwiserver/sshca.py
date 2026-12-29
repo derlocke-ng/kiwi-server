@@ -62,7 +62,7 @@ def init(fleet):
     """A new SSH CA (a rotation's: rotate.begin), trusted in the network's known_hosts."""
     if exists(fleet):
         raise KiwiError("%s exists already" % path(fleet))
-    os.makedirs(os.path.dirname(path(fleet)), exist_ok=True)
+    util.make_folder(os.path.dirname(path(fleet)), 0o777)
     domain = (fleet.defaults or {}).get("domain") or "home"
     _keygen("-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca (%s)" % domain, "-f", path(fleet))
     os.chmod(path(fleet), 0o600)
@@ -119,7 +119,7 @@ def own_certificate(fleet, identity):
         pub = util.read_text(identity + ".pub")
         sum_ = hashlib.sha256("\n".join([pub, public(fleet), who] + users).encode()).hexdigest()[:24]
         d = os.path.join(folder, "kiwi-ssh-names-%d" % os.getuid())
-        os.makedirs(d, mode=0o700, exist_ok=True)
+        util.make_folder(d)
         st = os.lstat(d)
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
             return ""

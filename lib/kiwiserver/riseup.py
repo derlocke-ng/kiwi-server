@@ -153,7 +153,7 @@ def ensure(full, location="", proto="tcp", get=None, answers=None):
             _done[full] = "stale"
             return "stale"
         raise
-    os.makedirs(os.path.dirname(full), mode=0o700, exist_ok=True)
+    util.make_folder(os.path.dirname(full))
     fd = os.open(full + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(text)

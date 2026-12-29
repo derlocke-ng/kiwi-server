@@ -1566,6 +1566,25 @@ class Control:
         self.audit(user, "wrote the documents for audits", lang=lang)
         return compliance.archive_name(lang), r.stdout
 
+    def _stray_aside(self, identity):
+        """A plain folder in the place of the closed store's link never keeps anybody out here (store.put_aside). Only for a key
+        that opens the store."""
+        link = self.store.link
+        if not (os.path.isdir(link) and not os.path.islink(link) or any(storemod.LEFT.fullmatch(n) for n in os.listdir(self.fleet_dir))):
+            return
+        self.store.recover_move()               # (its keys, after a change of them that was cut off: the copy is for those)
+        storemod.decrypt_file(identity, self.store.file)
+        try:
+            with self.store.alone():
+                got = storemod.put_aside(self.store)
+            for path, encrypted, again in got:
+                # (one that still cannot be encrypted is named once, also when the power went before that)
+                if encrypted or not again or not any(path in str(e.get("what")) for e in self.audit_tail(1000)):
+                    self.audit("control", ("files stood where the closed secret store belongs: they are kept encrypted in %s" if encrypted else
+                                           "files stood where the closed secret store belongs: they are kept, not encrypted, in %s") % path)
+        except (KiwiError, OSError) as e:       # (unlock says it then, or opens)
+            util.warn("the folder in the secret store's place: %s" % e)
+
     def _open(self, identity, kept=None):
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there. Both or none: a change of the
         password cut off between the two leaves files that this key does not open, and the recovery key opens both."""
@@ -1578,6 +1597,8 @@ class Control:
                 if os.path.isfile(path):
                     # (its sum first: a file that is replaced meanwhile is taken in once more, never saved over)
                     incoming[name] = util.sha256_file(path), storemod.decrypt_file(identity, path)
+        if was_locked:
+            self._stray_aside(identity)
         self.store.unlock(identity, kept=kept)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
             self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
@@ -9176,7 +9197,7 @@ class Control:
                     text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
                 util.write_text(path, text, 0o600)
                 keep = os.path.join(self.fleet_dir, providers.get(provider).token_file())
-                os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
+                util.make_folder(os.path.dirname(keep))
                 util.write_bytes(keep, util.read_bytes(login), 0o600)
                 self._sync_store()           # sealed with the network's other secrets
                 self._hoster = {}

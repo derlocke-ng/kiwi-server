@@ -774,6 +774,11 @@ def _files(root):
     return out
 
 
+def _closed(secrets, st):
+    """No open secrets/ here. (A plain folder beside the closed store's file is not the store: nothing is written into it.)"""
+    return not os.path.isdir(secrets) or (os.path.islink(secrets) or st.exists()) and not st.is_open()
+
+
 def local_tree(fleet_dir, fleet_name, plain, identity=None):
     """This computer's copy: the fleet files by their names on the node, the open store's
     files below secrets/. A locked store is opened in memory with `identity` (this computer's
@@ -784,7 +789,7 @@ def local_tree(fleet_dir, fleet_name, plain, identity=None):
         if os.path.isfile(path):
             out[name] = util.read_bytes(path)
     secrets = os.path.join(fleet_dir, "secrets")
-    if not os.path.isdir(secrets) or os.path.islink(secrets) and not storemod.Store(fleet_dir).is_open():
+    if _closed(secrets, storemod.Store(fleet_dir)):
         store = os.path.join(fleet_dir, "secrets.age")
         if identity and os.path.isfile(store):
             out.update(store_tree(util.read_bytes(store), identity))
@@ -806,7 +811,7 @@ def put_tree(fleet_dir, fleet_name, plain, tree, st=None):
             os.remove(path)
     secrets = os.path.join(fleet_dir, "secrets")
     want = {p[len("secrets/"):]: d for p, d in tree.items() if p.startswith("secrets/")}
-    if not os.path.isdir(secrets) or os.path.islink(secrets) and not (st or storemod.Store(fleet_dir)).is_open():
+    if _closed(secrets, st or storemod.Store(fleet_dir)):
         if st is None or not st.exists():
             raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first", page=util.STORE_CLOSED)
         util.write_bytes(st.file, storemod.encrypt_bytes(st.recipients, _pack(want)), 0o600)
@@ -818,7 +823,7 @@ def put_tree(fleet_dir, fleet_name, plain, tree, st=None):
         path = os.path.join(secrets, rel)
         if os.path.isfile(path) and util.read_bytes(path) == data:
             continue
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        util.make_folder(os.path.dirname(path))
         util.write_bytes(path, data, 0o600)
 
 

@@ -195,7 +195,7 @@ class Netcup:
             was = None
         if was == t["refresh_token"]:
             return                      # the same: the file stays as it is (a copy elsewhere does not see a change)
-        os.makedirs(os.path.dirname(self.token_path), mode=0o700, exist_ok=True)
+        util.make_folder(os.path.dirname(self.token_path))
         # when it was kept: two copies of a fleet that both signed in again keep the newer (merge.py)
         util.write_bytes(self.token_path, json.dumps({"refresh_token": t["refresh_token"], "at": int(time.time())}).encode(), 0o600)
 

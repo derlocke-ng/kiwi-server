@@ -123,6 +123,24 @@ class TestTheSentences(unittest.TestCase):
         self.assertEqual(scan(had + one + ":: ok\n" + one + question)["had"], "")        # (an apply later: they were for that one)
 
 
+    def test_the_newest_question_counts_whoever_applied(self):
+        begin = ":: kiwi-stack 0.12.0 — stack immich on quince from /x (debian)\n"
+        one, other = (bash(STUBS + "app=%s\n" % app + statement(BACKUP)) for app in ("immich", "docs"))
+        with tempfile.TemporaryDirectory() as tmp:
+            def says(log, kept):
+                for name, text in (("log", log), ("asks", kept), ("failed", "a b 1 x\n")):
+                    with open(os.path.join(tmp, name), "w") as f:
+                        f.write(text)
+                got = applyask.raw_read(subprocess.run(["sh", "-c", applyask.SAYS + "apply_asks"], check=True, capture_output=True, env=dict(
+                    os.environ, KIWI_ENGINE_DIR=tmp, KIWI_ROLE_LOG=tmp + "/log", KIWI_BACKUP_WAITS="/none")).stdout)
+                return got and (got["by"], got["backup"][0]["app"])
+            self.assertEqual(says(begin + one + begin + ":: stack applied\n", one), ("agent", "immich"))       # (it went back)
+            self.assertEqual(says(begin + one, one), ("agent", "immich"))                                   # (nothing to go back to)
+            self.assertEqual(says(begin + one + begin + other, one), ("", "docs"))                          # an apply over SSH since
+            self.assertEqual(says(begin + other, ""), ("", "docs"))
+            self.assertIsNone(says(begin + ":: stack applied\n", ""))
+
+
 class TestAnAnswer(unittest.TestCase):
     def test_what_is_one_and_nothing_else(self):
         got = applyask.parse("data-from:paste:docker,without-backup:immich")

@@ -35,12 +35,16 @@ SCAN = r'''asks_of() {
         END {if (n) {if (had != "") print had; for (i = 0; i < n; i++) print l[i]}}'
 }
 '''
-# (plain sh: it is part of facts.SCRIPT) what a machine says of it, in its report and right after an apply that did not go through. The machine agent keeps what its own
-# apply asked (engine/asks): it goes back to the pieces before then, and that is the newest apply in the log
+# what a machine says of it, in its report and right after an apply that did not go through (plain sh: part of facts.SCRIPT). The
+# machine agent keeps what its own apply asked (engine/asks): it goes back to the pieces before then, and that is the newest apply
+# in the log. An apply over SSH that asked something else since then counts instead
 SAYS = SCAN + r'''apply_asks() {
     asks_dir=${KIWI_ENGINE_DIR:-/var/lib/kiwi-server/engine} asks_log=${KIWI_ROLE_LOG:-''' + LOG + r'''}
-    if [ -s "$asks_dir/failed" ] && [ -s "$asks_dir/asks" ]; then echo apply_asks_by=agent; sed 's/^/apply_ask=/' "$asks_dir/asks"
-    elif [ -r "$asks_log" ]; then tail -n 400 "$asks_log" 2>/dev/null | asks_of | sed 's/^/apply_ask=/'; fi
+    asks_kept=; asks_new=
+    if [ -s "$asks_dir/failed" ] && [ -s "$asks_dir/asks" ]; then asks_kept=$(cat "$asks_dir/asks"); fi
+    if [ -r "$asks_log" ]; then asks_new=$(tail -n 400 "$asks_log" 2>/dev/null | asks_of); fi
+    if [ -n "$asks_kept" ] && [ "${asks_new:-$asks_kept}" = "$asks_kept" ]; then echo apply_asks_by=agent; asks_new=$asks_kept; fi
+    if [ -n "$asks_new" ]; then printf '%s\n' "$asks_new" | sed 's/^/apply_ask=/'; fi
     if [ -s "${KIWI_BACKUP_WAITS:-''' + WAITS + r'''}" ]; then head -n 40 "${KIWI_BACKUP_WAITS:-''' + WAITS + r'''}" | cut -c1-300 | sed 's/^/backup_waits=/'; fi
 }
 '''

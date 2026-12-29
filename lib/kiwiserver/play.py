@@ -152,7 +152,8 @@ def finish(conf, client, secret, code, verifier, back, ca, group, opener=None):
 def asked_since(token, issuer, client, since, now=None, max_age=None):
     """KiwiError unless the accounts asked for the password (and the second factor) after `since`: what their ID token says, read
     as it came from their token endpoint over TLS. Its times are all of the accounts' clock, so a clock that differs from this
-    node's changes nothing for normal login. For a second check, also enforce the absolute `max_age` at return."""
+    node's changes nothing: the login there must not be longer ago than `since` is here. `max_age`: nor than that many seconds, at
+    the time they answered."""
     now = time.time() if now is None else now
     try:
         part = str(token).split(".")[1]
@@ -160,12 +161,10 @@ def asked_since(token, issuer, client, since, now=None, max_age=None):
         aud = c.get("aud")
         if c.get("iss") != issuer or client not in (aud if isinstance(aud, list) else [aud]):
             raise ValueError("another issuer or client")
-        issued, expires = int(c["iat"]), int(c["exp"])
-        asked = int(c.get("auth_time", issued) if max_age is not None else c["auth_time"])
-        ago, valid = issued - asked, expires - issued
+        ago, valid = int(c["iat"]) - int(c["auth_time"]), int(c["exp"]) - int(c["iat"])
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError):
         raise KiwiError("The accounts did not say when you logged in.")
-    if max_age is not None and (not -2 <= now - asked <= max_age or asked < since - 2 or issued > now + 2 or expires <= now):
+    if max_age is not None and ago > max_age:
         raise KiwiError("Log in again to confirm this change.")
     if valid <= 0 or not -2 <= ago <= now - since + 2:          # (whole seconds, rounded on both sides)
         raise KiwiError("The accounts did not ask for your password.")

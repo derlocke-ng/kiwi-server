@@ -49,17 +49,19 @@ function arrive(){
 })()
 """], check=True)
 
-    def test_recent_login_uses_issued_time_only_when_auth_time_is_missing(self):
-        claims = dict(iss="issuer", aud="client", iat=950, exp=1200)
+    def test_a_confirmation_reads_only_the_accounts_clock(self):
+        """The accounts may run on another machine, its clock ahead or behind: the login there is at most a minute old by its own."""
+        for off in (0, 90, -90):
+            claims = dict(iss="issuer", aud="client", iat=995 + off, auth_time=990 + off, exp=1200 + off)
 
-        def check(**changes):
-            play.asked_since(locks.id_token(**dict(claims, **changes)), "issuer", "client", 900, now=1000, max_age=60)
+            def check(**changes):
+                play.asked_since(locks.id_token(**dict(claims, **changes)), "issuer", "client", 900, now=1000, max_age=60)
 
-        check()
-        check(auth_time=940)
-        for bad in (dict(auth_time=None), dict(auth_time=939), dict(iat=939), dict(iat=1010), dict(exp=999)):
-            with self.subTest(bad=bad), self.assertRaises(util.KiwiError):
-                check(**bad)
+            check()
+            check(auth_time=935 + off)
+            for bad in (dict(auth_time=None), dict(auth_time=934 + off), dict(auth_time=1005 + off), dict(exp=995 + off)):
+                with self.subTest(off=off, bad=bad), self.assertRaises(util.KiwiError):
+                    check(**bad)
 
 
 class AccountsLogin(locks.LockBase):
@@ -275,8 +277,7 @@ class AccountsLogin(locks.LockBase):
 
     def test_fresh_login_checks_identity_role_time_and_session(self):
         self.by_account()
-        for change in ({"person": "jonas"}, {"groups": ["operators"]}, {"auth": time.time() - 61},
-                       {"claims": {"iat": int(time.time()) - 90, "auth_time": int(time.time()) - 90}}):
+        for change in ({"person": "jonas"}, {"groups": ["operators"]}, {"auth": time.time() - 63}):
             with self.subTest(change=change), mock.patch.dict(self.at, change):
                 self.assertIsNone(self.confirm(self.start_change()))
         start = self.start_change()

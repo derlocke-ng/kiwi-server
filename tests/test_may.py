@@ -1370,6 +1370,30 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual([self.c.role_of("admin"), self.c.role_of("recovery", controller=True), self.c.role_of("control", controller=True)],
                          ["admin"] * 3)
 
+    def test_a_change_of_the_admins_waits_for_the_directorys(self):
+        """The page and a directory (scim.py) could each take one of the last two admins away at the same moment."""
+        import threading
+        said = []
+        change = threading.Thread(target=lambda: said.append(self.c.accounts("member", "admins", "anna", "off", user="admin")))
+        with self.c.accounts_turn:
+            change.start()
+            look = threading.Thread(target=self.c.accounts, args=("groups",))
+            look.start()
+            look.join(10)
+            self.assertFalse(look.is_alive())               # who only reads does not wait
+            change.join(0.5)
+            self.assertEqual(said, [])
+        change.join(10)
+        self.assertEqual(len(said), 1)
+
+    def test_the_page_says_when_no_admin_is_left(self):
+        """Its question goes by the list it showed: the other admin may have gone since."""
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel"), "Content-Type": "application/json"}
+        for listed, left in ((people(anna=["admins"], olga=["admins"]), False), (people(anna=["admins"]), True)):
+            self.read(listed)
+            status, got = self.get("/api/accounts", token, "POST", {"op": "admins", "name": "anna", "note": "off"})
+            self.assertEqual((status, "No admin is left" in got["said"]), (200, left), got)
+
     def test_the_password_when_the_last_admin_went_at_the_accounts(self):
         """Emergency only: the kept roles can be an hour old, so the accounts are asked before the password is refused."""
         self.read(people(anna=["admins"]))

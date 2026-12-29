@@ -3175,7 +3175,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 r = _send_password(host, runner, argv, sent)
             # Never give another password to a boot key that SSH just accepted for the first time.
             if systems.get(host.target).PASSWORD_ON_MEDIA and on_record and r.returncode not in (0, 255):
-                others = [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)]
+                others = [luks.pending_key(host), luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)]
                 for other in dict.fromkeys(others + luks.earlier_keys(host)[::-1]):
                     if r.returncode in (0, 255) or "Timeout reached" in _last_words(r, sent):
                         break

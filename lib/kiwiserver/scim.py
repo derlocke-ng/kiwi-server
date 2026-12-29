@@ -409,19 +409,24 @@ class Scim:
     """The SCIM API over the network's accounts. `run(*argv)`: a change (`kiwi-server accounts NETWORK …`), `read(*argv)`:
     a read of the same, kept a while. Requests run one at a time: each is a login of its own at Kanidm."""
 
-    def __init__(self, run, read, clock=time.time, before_change=None, anew=None):
+    def __init__(self, run, read, clock=time.time, before_change=None, anew=None, turn=None):
         self.run, self.read, self.clock = run, read, clock
         self.before_change = before_change
         self.anew = anew or (lambda: None)      # what `read` kept is dropped: who is an admin is asked now
         self.gate = threading.Lock()
+        self.turn = turn or threading.RLock()   # (Control.accounts_turn: from the look at who is an admin until the change is made)
 
     def handle(self, method, path, query=None, body=None, base=""):
         """(status, JSON body or None) of one request; `path`: what follows /scim/v2/ ("Users/anna")."""
         try:
             with self.gate:
-                self._writing = False
-                return self._handle(str(method).upper(), [p for p in str(path or "").split("/") if p], query or {}, body,
-                                    base.rstrip("/"))
+                self._writing = self._turn = False
+                try:
+                    return self._handle(str(method).upper(), [p for p in str(path or "").split("/") if p], query or {}, body,
+                                        base.rstrip("/"))
+                finally:
+                    if self._turn:
+                        self.turn.release()
         except ScimError as e:
             return e.status, e.body()
 
@@ -452,6 +457,8 @@ class Scim:
         """A directory never takes the network's last admin away: a wrong filter there would leave nobody who manages the
         network with an account. `off`: accounts that go or are switched off, `out`: accounts that leave the group. The control
         page can, asked first."""
+        if not self._turn:
+            self._turn = self.turn.acquire()
         self.anew()
         people, now = self.people(), self.clock()
         have = {_short(m) for m in _vals((self.all_groups().get("admins") or {}).get("member"))}

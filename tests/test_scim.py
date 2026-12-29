@@ -365,6 +365,22 @@ class LastAdminTest(ScimBase):
         self.assertScimError(got, 400, "mutability", "anna is the network's last admin")
         self.assertEqual(self.acc.groups["admins"], {"anna"})
 
+    def test_nobody_else_takes_an_admin_away_between_its_look_and_its_change(self):
+        """Two admins, one taken by the directory and one on the page at the same moment: each look found the other one."""
+        def free():
+            got = []
+            t = threading.Thread(target=lambda: got.append(self.api.turn.acquire(blocking=False)) or got[0] and self.api.turn.release())
+            t.start()
+            t.join()
+            return got[0]
+        self.another_admin()
+        run, seen = self.api.run, []
+        self.api.run = lambda *argv: seen.append(free()) or run(*argv)
+        self.assertEqual(self.ask("DELETE", "Users/anna")[0], 204)
+        self.assertEqual((seen, free()), ([False], True))
+        self.assertScimError(self.ask("DELETE", "Users/carla"), 400, "mutability", "last admin")
+        self.assertTrue(free())                             # (also after a refusal)
+
     def test_a_network_without_an_admin_account_is_not_held_up(self):
         self.acc.groups["admins"] = set()
         self.assertEqual(self.ask("DELETE", "Users/anna")[0], 204)

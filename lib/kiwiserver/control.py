@@ -613,6 +613,7 @@ class Control:
         self._book = threading.Lock()         # for _retrying
         self._password_lock = threading.Lock()        # password.json: a login writes it, and the switch on Controllers
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
+        self.accounts_turn = threading.RLock()  # one change of who is an admin at a time, a directory's look before it too (scim.py)
         self._boots_path = os.path.join(self.dir, "boots.json")
         self._boots, self._boot_seen, self._sent = {}, {}, {}  # boot id, receipt time and signed report time
         self._sent_body = {}                     # the sums of the reports of its last second: the same one again is a repeat
@@ -7829,9 +7830,10 @@ class Control:
         if told:                    # (its answer first; then the apps are told, people_soon)
             argv = tuple(argv) + ("--later",)
         try:        # where a person has data: every part on every machine is asked
-            r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
-                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
-                               timeout=900 if words[:1] == ["import"] else 300 if words[:1] == ["where"] else 180)
+            with self.accounts_turn if told else contextlib.nullcontext():
+                r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
+                                   text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
+                                   timeout=900 if words[:1] == ["import"] else 300 if words[:1] == ["where"] else 180)
         except subprocess.TimeoutExpired:
             if words[:1] == ["role"]:           # (nobody knows how far it came: the next tick looks)
                 self._roles_looked, self._accounts_kept = 0, {}
@@ -9119,12 +9121,16 @@ class Control:
 
     def machine_password(self, name):
         """A machine's LUKS password, when the network keeps one and its disk is encrypted; None else."""
+        return next(iter(self.machine_passwords(name)), None)
+
+    def machine_passwords(self, name):
+        """The same, and after it the new one of a change that was cut off (luks.pending_key): the disk opens with one of the two."""
         from . import config, luks, unlock
         fleet = config.Fleet.load(self.fleet_path)
         h = fleet.hosts.get(name)
         if h is None or unlock._way(h) in ("not encrypted", "in RAM"):
-            return None
-        return luks.shown_key(h) or None
+            return []
+        return [k for k in (luks.shown_key(h), luks.pending_key(h)) if k]
 
     def luks_new(self, name, password, user="admin", address="?"):
         """New LUKS password for a machine's disk: a person's own (`password`), or "" for a generated one. The own one goes into

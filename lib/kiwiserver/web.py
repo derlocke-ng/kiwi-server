@@ -34,7 +34,7 @@ from . import addflow, addone, adopt
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
-from . import VERSION, charge as chargemod, credreset, datadisk, emergencylogin, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, pagelock, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
+from . import VERSION, charge as chargemod, credreset, datadisk, emergencylogin, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, logins as loginsmod, machtable, pagelock, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
 from . import facts, may as maymod, openbackup, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
@@ -6412,11 +6412,13 @@ def make_app(control: Control):
                 if tab == "overview" and request.query_params.get("show") == "luks" and not net["locked"]:
                     # Show of its LUKS password: in its group now, once, and in the audit log
                     need(request, "secrets")
-                    pw = control.machine_password(name)
-                    if pw:
+                    pws = control.machine_passwords(name)
+                    if pws:
                         control.audit(user(request), "LUKS password shown", hosts=[name], address=address(request))
-                        place = dict(place, parts=[uimod.group("LUKS password", [uimod.row(pw, "Each time is in the audit log",
-                                                                                         copy=True, lines=0, password=True)],
+                        place = dict(place, parts=[uimod.group("LUKS password", [uimod.row(pw, loginsmod.PENDING if i else
+                                                                                         "Each time is in the audit log",
+                                                                                         copy=True, lines=0, password=True)
+                                                                                for i, pw in enumerate(pws)],
                                                                info=uimod.MACHINE_LUKS_INFO)] + list(place["parts"]))
                 to = {"overview": "/hosts/%s" % name, "settings": "/hosts/%s/settings" % name}
                 marks = {k: lambda _p, k=k: markupsafe.Markup("<!--kiwi:%s-->" % k) for k in ("details", "extras")}
@@ -8919,15 +8921,16 @@ def make_app(control: Control):
             return JSONResponse({"error": "no such machine"}, status_code=404)
         try:
             desk = control.desk_password(name)
-            pw = desk or control.machine_password(name)
+            pws = [desk] if desk else control.machine_passwords(name)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=503)
-        if not pw:
+        if not pws:
             return JSONResponse({"error": "%s has no LUKS password kept here" % name}, status_code=404)
         control.audit(who, "LUKS password shown", hosts=[name], address=address(request))
         return JSONResponse({"place": None, "said": "", "here": ("/desktops/%s" if desk else "/hosts/%s") % name, "acts": {},
-                             "shown_once": [{"title": "%s: LUKS password" % name,
-                                             "text": uimod.DESK_LUKS_INFO if desk else uimod.MACHINE_LUKS_INFO, "code": pw}]},
+                             "shown_once": [{"title": "%s: %s" % (name, "New LUKS password" if i else "LUKS password"),
+                                             "text": loginsmod.PENDING if i else uimod.DESK_LUKS_INFO if desk else uimod.MACHINE_LUKS_INFO,
+                                             "code": pw} for i, pw in enumerate(pws)]},
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/accounts/new")
@@ -9212,6 +9215,16 @@ def make_app(control: Control):
                     "note": "Nothing changes for people who already have a %s user of the same name: they are linked at their first login." % label}
         raise KiwiError("not a thing to do here")
 
+    def accounts_done(what, u, name="", note="", **kw):
+        """(what is shown once, else what to say) of one of its buttons. The page asks before the last admin goes: when somebody else, or
+        a directory, took the other one away meanwhile, it is said after it."""
+        had = control.admin_accounts()
+        shown = accounts_act(what, u, name=name, note=note, **kw)
+        said = "" if shown else accounts_said(what, name, note)
+        if said and name.strip().lower() in had and not control.admin_accounts():
+            said += " No admin is left: only the network password logs in now."
+        return shown, said
+
     def accounts_said(what, name="", note=""):
         """What one of the Accounts page's buttons did, in one sentence, where nothing is shown once."""
         name, off = name.strip().lower(), note.strip() == "off"
@@ -9238,10 +9251,10 @@ def make_app(control: Control):
         if not u:
             return login_page()
         try:
-            shown = accounts_act(what, u, hint, name, note, uses, days)
+            shown, said = accounts_done(what, u, name, note, hint=hint, uses=uses, days=days)
         except KiwiError as e:
             return accounts_page(request, error=str(e))
-        return accounts_page(request, shown=shown) if shown else went(request, "/accounts", accounts_said(what, name, note))
+        return accounts_page(request, shown=shown) if shown else went(request, "/accounts", said)
 
     @app.get("/api/accounts")
     def api_accounts(request: Request):
@@ -9298,12 +9311,11 @@ def make_app(control: Control):
                 return JSONResponse({"error": str(e)}, status_code=400)
             return JSONResponse({"done": "erase", "job": jid})
         try:
-            shown = accounts_act(body["op"], who, str(body.get("hint") or ""), str(body.get("name") or ""),
-                                 str(body.get("note") or ""), uses, days)
+            shown, said = accounts_done(body["op"], who, str(body.get("name") or ""), str(body.get("note") or ""),
+                                        hint=str(body.get("hint") or ""), uses=uses, days=days)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        return JSONResponse({"done": body["op"], "shown": shown or None, "said": "" if shown else accounts_said(
-            body["op"], str(body.get("name") or ""), str(body.get("note") or ""))}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"done": body["op"], "shown": shown or None, "said": said}, headers={"Cache-Control": "no-store"})
 
     @app.post("/devices/{what}")
     def devices_do(request: Request, what: str, name: str = Form(""), group: str = Form(""), csrf: str = Form(""),
@@ -12286,7 +12298,7 @@ def make_app(control: Control):
             raise scimmod.ScimError(423, credreset.FROZEN)
 
     scim_api = scimmod.Scim(lambda *argv: control.accounts(*argv, user="scim"), lambda *argv: control.accounts_read(*argv),
-                            before_change=before_scim_change, anew=lambda: control.accounts_anew())
+                            before_change=before_scim_change, anew=lambda: control.accounts_anew(), turn=getattr(control, "accounts_turn", None))
 
     def scim_url(request):
         """The tenant URL Entra ID and Okta are given: https://control.<domain>/scim/v2, by the page's name on the network."""

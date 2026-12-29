@@ -4841,7 +4841,8 @@ def cmd_vps(args):
             raise KiwiError("which server? kiwi-server vps %s <network> <machine or server>" % args.action)
         server = vps_server(client, fleet, args.target, args.server)
         label = providers.label(client, server)
-        if args.action != "install" and args.confirmed is not None and args.confirmed != providers.server_key(client.id, server["id"]):
+        key = providers.server_key(client.id, server["id"])
+        if args.action != "install" and args.confirmed not in (None, key) and not (h and providers.agrees(fleet.path, h.name, args.confirmed, key)):
             raise KiwiError("The server changed. Check %s again." % args.target)
         if args.action not in ("probe", "snapshots") or args.delete:
             providers.protect(server)

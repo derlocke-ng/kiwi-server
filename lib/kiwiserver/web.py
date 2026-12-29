@@ -10321,12 +10321,12 @@ def make_app(control: Control):
                 # Every snapshot button on this page is about the same server.
                 if host not in servers:
                     try:
-                        servers[host] = providersmod.confirmed(control.fleet_path, host)
-                    except (OSError, KiwiError):
-                        servers[host] = ""
-                server = servers[host]
+                        servers[host] = providersmod.named(control.fleet_path, host)
+                    except (OSError, KiwiError):        # (the job says why)
+                        servers[host] = "", ""
+                server, key = servers[host]
                 machine = "%s (%s)" % (host, server) if server else host
-                fields = dict(action=action, host=host, confirmed=server)
+                fields = dict(action=action, host=host, confirmed=key)
                 if action == "vps-restart":
                     ask = "Restart %s at its hosting provider? It is switched off and on: what it was doing stops, as with a power cut." % machine
                 elif action == "vps-revert":
@@ -10336,7 +10336,7 @@ def make_app(control: Control):
                     fields["at"] = rest.split(":")[0]
                     ask = ("Restart %s into the rescue system? Its services are away until it is off again." % machine
                            if fields["at"] == "on" else "Restart %s into its own system?" % machine)
-                return {"post": "/run", "fields": fields, "confirm": ask if server else "Cannot check the server of %s. %s" % (host, ask)}
+                return {"post": "/run", "fields": fields, "confirm": ask}
             if verb == "run":
                 return run(rest.split(":")[0])
             if verb == "peer-remove":

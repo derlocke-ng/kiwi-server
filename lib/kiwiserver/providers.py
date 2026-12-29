@@ -401,6 +401,23 @@ def confirmed(path, name):
     return server_key(*identity(h, for_host(h), reference(h)))
 
 
+def named(path, name):
+    """(what a question calls the server, the answer the job compares: agrees). The provider is not asked: a page is drawn while it
+    is away too. Settings that name the server by its address or a name: the question says that, and the job looks it up."""
+    from . import config
+    h = config.Fleet.load(path).select([name])[0]
+    p, ref = for_host(h), reference(h)
+    if p.is_id(str(ref)):
+        key = server_key(*identity(h, p, ref))
+        return key, key
+    return "%s: %s" % (p.name, ref), "?%s %s" % (p.id, ref)
+
+
+def agrees(path, name, answer, key):
+    """Does the answer to a question still mean the server `key`?"""
+    return answer == key or answer.startswith("?") and answer == named(path, name)[1]
+
+
 def lookup(h, client, ref, expected=None):
     check_provider(h, client)
     if expected and client.is_id(ref) and server_key(*identity(h, client, ref)) != expected:

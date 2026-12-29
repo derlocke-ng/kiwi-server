@@ -725,6 +725,25 @@ class TestPageAndKiwi(tk.WebBase):
                 worker.assert_called_once()
                 s.revert.assert_not_called()
 
+    def test_a_page_with_a_server_known_by_its_address_asks_no_provider(self):
+        """Its settings name it by its address: a provider that is away held up every page and froze the app (29 Dec 2026)."""
+        path, s = self.c.fleet_path, providers.get("shed")
+        s.is_id = lambda word: word.startswith("west-")
+        util.write_text(path, NETWORK.replace("west-7", "203.0.113.7"))
+        with mock.patch.object(s, "find", side_effect=AssertionError("asked while drawing")):
+            status, act, _ = self.call("POST", "/api/act", {"do": "machine:vps-restart:gate"})
+        self.assertEqual(status, 200, act)
+        self.assertIn("203.0.113.7", act["confirm"])
+        fields = act["fields"]
+        job = dict(action=fields["action"], hosts=["gate"], confirmed=fields["confirmed"])
+        at = {"203.0.113.7": "west-7", "203.0.113.8": "west-8"}
+        with mock.patch.object(self.c, "_start_job") as worker, mock.patch.object(type(s), "find", lambda p, word: p.server(at[word])):
+            self.assertEqual(self.call("POST", "/api/jobs", job)[0], 200)
+            self.assertIn("--confirmed=shed:west-7", worker.call_args.args[1])      # (looked up now, and held to from here on)
+            util.write_text(path, NETWORK.replace("west-7", "203.0.113.8"))         # another server since the question
+            self.assertEqual(self.call("POST", "/api/jobs", job)[0], 400)
+            worker.assert_called_once()
+
     def test_even_a_direct_request_cannot_queue_an_unsupported_action(self):
         for do in ("machine:vps-server:gate", "run:vps-snapshot:gate", "vps-revert:before:gate", "vps-rescue:on:gate"):
             self.assertEqual(self.call("POST", "/api/act", {"do": do})[0], 404, do)

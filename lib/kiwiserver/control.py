@@ -5416,7 +5416,7 @@ class Control:
             if h:
                 providers.require(h.provider() or providers.DEFAULT, action[4:])
                 key = providers.server_key(*providers.identity(h, providers.for_host(h), providers.reference(h)))
-                if action != "vps-snapshot" and confirmed is not None and confirmed != key:
+                if action != "vps-snapshot" and confirmed is not None and not providers.agrees(self.fleet_path, hosts[0], confirmed, key):
                     raise KiwiError("The server changed. Check %s again." % hosts[0])
                 argv.append("--confirmed=" + key)
             elif job or confirmed is not None:

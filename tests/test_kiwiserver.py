@@ -33486,6 +33486,8 @@ class TestRecovery(Base):
         def access():
             return [w["id"] for w in recovery.ways_in(f, self.roles, {})]
         self.assertEqual(access(), ["logins"])
+        os.makedirs(os.path.join(f.dir, "control"), exist_ok=True)
+        util.write_text(os.path.join(f.dir, "control", "salt"), "made with the password\n")        # (without one the admins have accounts)
         ways = [("control", "a"), ("recovery", "b"), (store.EMERGENCY, "c")]
         with mock.patch.object(store.Store, "exists", return_value=True), mock.patch.object(store.Store, "ways", return_value=ways):
             self.assertEqual(access(), ["recovery", "password", "logins"])
@@ -33544,6 +33546,8 @@ class TestRecovery(Base):
 
     def test_the_plan_names_the_controller_and_the_way_to_replace_a_lost_key(self):
         f = self.network()
+        os.makedirs(os.path.join(f.dir, "control"), exist_ok=True)
+        util.write_text(os.path.join(f.dir, "control", "salt"), "made with the password\n")        # (without one the admins have accounts)
         ways = [("office", "a"), ("recovery", "b")]
         with mock.patch.object(store.Store, "exists", return_value=True), mock.patch.object(store.Store, "ways", return_value=ways):
             def info():

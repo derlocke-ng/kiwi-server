@@ -565,17 +565,14 @@ def put_aside(st):
     if not st.exists():
         return []
     before = sorted(n for n in os.listdir(st.dir) if LEFT.fullmatch(n) and not os.path.islink(os.path.join(st.dir, n)))
-    out = [(*got, True) for got in (_encrypt_aside(st, os.path.join(st.dir, n)) for n in before) if got]
+    aside = ""
     if os.path.isdir(st.link) and not os.path.islink(st.link):
-        aside = tempfile.mkdtemp(prefix=time.strftime("secrets.left-%Y%m%d-%H%M%S-"), dir=st.dir)
-        try:
-            os.rename(st.link, aside)       # (onto the new, empty folder: in one step, over nothing)
-        except OSError:
-            os.rmdir(aside)
-            raise
-        got = _encrypt_aside(st, aside)
-        out += [(*got, False)] if got else []
-    return out
+        # (first, and no new folder for it: a rename needs no room, so the store opens on a full disk too)
+        aside = os.path.join(st.dir, "secrets.left-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), os.urandom(4).hex()))
+        os.rename(st.link, aside)
+    out = [(*got, True) for got in (_encrypt_aside(st, os.path.join(st.dir, n)) for n in before) if got]
+    got = _encrypt_aside(st, aside) if aside else None
+    return out + ([(*got, False)] if got else [])
 
 
 def _encrypt_aside(st, aside):

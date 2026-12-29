@@ -142,6 +142,15 @@ When the master does not confirm, the note stays and the job says so. Nothing is
 itself. *Switch now* or *Use old key* makes the change again; *Cancel* and *Finish* are refused
 until one of them ended.
 
+A switch that was cut off after the master took the new key is ended by the control node, whoever
+is away, once the master's report says that it runs with it: at once when it was to switch in its
+window, a quarter of an hour later when only a person was to switch it (after *Use old key*).
+
+Until the change ended, the network's data name the key from before, and so would the master's
+pieces. The control node offers this master no pieces until then, or until the master says that
+the key never arrived. (Without that, a master ran with its old key again half a minute after the
+control node came back from a power cut, 29 December 2026.)
+
 Each key of a master has a number that only grows, in the network's data and in `wg0.conf`
 (`# Key = NUMBER MASTER`). A master refuses a `wg0.conf` with a lower number, so an answer that
 comes late, or a new peer sent with the old key, does not put the old key back. An apply writes

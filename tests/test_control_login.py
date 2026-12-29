@@ -816,8 +816,8 @@ class LoginTest(WebBase):
         with self.subTest("wrong key"):
             self.assertEqual(self.send("/api/recover", {"new": self.PW, "recovery": "wrong"}, "phone")[0], 400)
             self.assertEqual(self.c.audit_tail(1)[0]["user"], "phone")
-        self.assertEqual(self.send("/api/recover", {"new": "a different network password", "recovery": key}, "phone")[:2],
-                         (200, {"changed": True}))
+        status, out = self.send("/api/recover", {"new": "a different network password", "recovery": key}, "phone")[:2]
+        self.assertEqual((status, out["changed"], out["emergency"]["name"], out["emergency"]["known"]), (200, True, "olga", False))
         self.c.look.assert_called_once()
         self.c.arm_auto.assert_called_once()
         self.assertEqual(copylogin.read(self.c.store.link)["key"], copylogin.pair(store.copy_key_from(key), "a different network password")[1])
@@ -850,7 +850,7 @@ class LoginTest(WebBase):
         body = {"new": "another network password", "recovery": key}
         before = len([e for e in self.c.audit_tail(30) if e["what"] == "login"])
         status, out, headers = self.send("/api/recover", body, "admin")
-        self.assertEqual((status, out), (200, {"changed": True}))
+        self.assertEqual((status, out["changed"], sorted(out["emergency"])), (200, True, ["id", "known", "name", "reason"]))
         self.assertNotIn("Set-Cookie", headers)
         self.assertEqual(len([e for e in self.c.audit_tail(30) if e["what"] == "login"]), before)
 

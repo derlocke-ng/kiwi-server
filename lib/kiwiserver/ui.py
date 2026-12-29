@@ -2303,7 +2303,7 @@ def backup_day(t, clock=True):
     return "%d %s" % (int(util.at(t, "%d")), util.at(t, "%b %Y, %H:%M" if clock else "%b %Y")) if t else ""
 
 
-OPENS_INFO = "Files open on the backup server, also when the machine is off. Every folder opened is a line in Activity."
+OPENS_INFO = "Files open on the backup server, also when the machine is off. Each folder opened and each download is a line in Activity."
 
 
 def backup_apps_place(name, got, titles=None, error=""):

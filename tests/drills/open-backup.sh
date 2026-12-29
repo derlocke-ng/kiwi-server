@@ -151,9 +151,14 @@ P
     [[ $? == 0 ]] || fails=$((fails + 1))
 fi
 if [[ -n ${MANY:-} ]]; then
+    want=None; (( MANY <= 100000 )) || want=413
     at=$(date +%s%N)
-    ls "$new" '["ben","files","many"]' | get '"%s %s" % (a.get("status"), (a.get("count") or {}).get("files"))'
-    echo "      ($MANY entries: $((($(date +%s%N) - at) / 1000000)) ms)"
+    is "a folder of $MANY entries" "$want" "$(ls "$new" '["ben","files","many"]' | get 'a.get("status")')"
+    echo "      ($((($(date +%s%N) - at) / 1000000)) ms)"; at=$(date +%s%N)
+    load '["ben","files"]' '["many"]' | python3 -c 'import json, sys, zipfile, io; h = json.loads(sys.stdin.buffer.readline()); b = sys.stdin.buffer.read(); print(h.get("status") or len(zipfile.ZipFile(io.BytesIO(b)).namelist()))' > "$tmp/many" & load=$!
+    most=0; while kill -0 "$load" 2>/dev/null; do now=$(ps -eo rss,args | awk '/ backups .*--open$/ { if ($1 > a) a = $1 } END { print a + 0 }'); (( now <= most )) || most=$now; sleep 0.3; done; wait "$load"
+    is "... as a ZIP" "$([[ $want == None ]] && echo "$MANY" || echo 413)" "$(cat "$tmp/many" 2>/dev/null)"
+    echo "      ($((($(date +%s%N) - at) / 1000000)) ms, kiwi-server at most $((most / 1024)) MB)"
 fi
 is "its password is in no command" "" "$(grep -F -e "$pw" "$tmp/bin/ssh.log" "$tmp/said" 2>/dev/null)"
 is "no lock and no container left" "0 0" "$(left)"

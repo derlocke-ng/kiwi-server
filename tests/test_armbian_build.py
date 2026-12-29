@@ -127,6 +127,20 @@ class TestBoardBuild(unittest.TestCase):
         self.assertEqual(ran.call_count, 2)
         self.assertEqual((luks.current_key(h), luks.one_time_key(h)), ("already-on-the-disk", once))
 
+    def test_unlock_disk_tries_the_new_one_of_a_change_that_was_cut_off(self):
+        h = self.host
+        util.make_folder(os.path.dirname(luks.key_file(h)))
+        util.write_text(luks.key_file(h), "one-before")
+        util.write_text(luks._path(h.fleet, h.name, "renew"), "new-one")
+        pinned = unlock._known_hosts(h)
+        util.make_folder(os.path.dirname(pinned))
+        util.write_text(pinned, "192.168.1.2 ssh-ed25519 AAAA\n")
+        sent = mock.Mock(side_effect=[subprocess.CompletedProcess([], 1, b"", b"No key available with this passphrase."),
+                                      subprocess.CompletedProcess([], 0)])
+        with mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(unlock, "_unlock_key", return_value="id"):
+            unlock.type_key(h, runner=sent, ways=[("192.168.1.2", 2222, None)])
+        self.assertEqual([c.kwargs["input"] for c in sent.call_args_list], [b"one-before", b"new-one"])
+
     def test_a_finished_or_failed_build_changes_nothing_for_the_card_in_the_board(self):
         h, old = self.host, " by hand "
         self.cfg["passphrase"] = old

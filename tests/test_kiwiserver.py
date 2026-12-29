@@ -22382,6 +22382,10 @@ class TestWeb(WebBase):
             self.assertEqual((line["what"], line["hosts"]), ("LUKS password shown", ["a"]))
             self.assertNotIn("disk-of-a", json.dumps(self.c.audit_tail(5)))
             self.assertEqual(call("/api/hosts/a;b/luks-password")[0], 404)
+            # a change that was cut off: the disk opens with one of the two
+            with mock.patch.object(self.c, "machine_passwords", lambda n: ["one-before", "new-one"]):
+                out = call("/api/hosts/a/luks-password")[1]
+            self.assertEqual([(x["code"], x["title"]) for x in out["shown_once"]], [("one-before", "a: LUKS password"), ("new-one", "a: New LUKS password")])
             # and the page's form, with the token instead of a session
             with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes, user)) or ["quiet"]):
                 code, _out, h = call("/hosts/a/quiet", form={"key": "disk-plain"})

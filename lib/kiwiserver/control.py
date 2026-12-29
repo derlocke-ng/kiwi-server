@@ -10054,18 +10054,20 @@ class Control:
         kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
         return util.read_text(kept).strip() if os.path.isfile(kept) else None
 
-    def machine_password(self, name):
-        """A machine's LUKS password, when the network keeps one and its disk is encrypted; None else."""
-        return next(iter(self.machine_passwords(name)), None)
-
-    def machine_passwords(self, name):
-        """The same, and after it the new one of a change that was cut off (luks.pending_key): the disk opens with one of the two."""
+    def machine_password(self, name, pending=False):
+        """A machine's LUKS password, when the network keeps one and its disk is encrypted; None else. `pending`: the new one of a
+        change that was cut off (luks.pending_key): the disk opens with one of the two."""
         from . import config, luks, unlock
         fleet = config.Fleet.load(self.fleet_path)
         h = fleet.hosts.get(name)
         if h is None or unlock._way(h) in ("not encrypted", "in RAM"):
-            return []
-        return [k for k in (luks.shown_key(h), luks.pending_key(h)) if k]
+            return None
+        return (luks.pending_key(h) if pending else luks.shown_key(h)) or None
+
+    def machine_passwords(self, name):
+        """Both, the one before first: what a person is shown."""
+        first = self.machine_password(name)
+        return [k for k in (first, first and Control.machine_password(self, name, pending=True)) if k]
 
     def luks_new(self, name, password, user="admin", address="?"):
         """New LUKS password for a machine's disk: a person's own (`password`), or "" for a generated one. The own one goes into

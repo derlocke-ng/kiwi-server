@@ -615,8 +615,9 @@ class Host:
     def provider(self):
         """The hoster of a rented machine: vps.provider, or netcup where vps.server names one there (`kiwi-server vps`
         speaks netcup's API; kiwi2, 13 Dec 2026: crumble had only vps.server, and its ⋮ offered no Restart at provider)."""
+        from . import providers
         v = self.cfg.get("vps") or {}
-        return str(v.get("provider") or ("netcup" if v.get("server") else ""))
+        return str(v.get("provider") or (providers.DEFAULT if v.get("server") else ""))
 
     def updates(self):
         """Its maintenance window as it keeps it: as set, or after the windows of the machines that run its Tang

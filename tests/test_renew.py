@@ -1652,7 +1652,7 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual((self.w["gate-b"].power_on, self.w["gate-b"].runs, self.w["gate-b"].role), (True, OLD, True))
 
     def test_a_server_that_is_never_to_be_touched(self):
-        with mock.patch.object(cli.netcup, "untouchable", lambda server: server["id"] == 7):
+        with mock.patch("kiwiserver.netcup.untouchable", lambda server: server["id"] == 7):
             rc, _out, err = self.update("gate")
         self.assertEqual((rc, self.log), (1, ["gate: role"]))
         self.assertIn("listed in KIWI_NEVER", err)
@@ -2081,7 +2081,7 @@ class TestUpdateNetwork(tk.Base):
         tk.write(media + ".bare", "no role in it")
         cli.installmod.made(self.f.hosts["gate"], media)
         with mock.patch.object(cli, "media_dir_for", lambda *_a: os.path.join(self.tmp, "media")), \
-                mock.patch.object(cli.netcup, "Netcup", return_value=self.client()):
+                mock.patch("kiwiserver.netcup.Netcup", return_value=self.client()):
             rc, _out, err = self.run_cli("vps", "install", self.f.path, "gate", "--yes")
         self.assertEqual(rc, 0, err)
         self.assertEqual((w.power_on, len(w.store), w.attached in w.store), (True, 1, True), err)

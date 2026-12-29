@@ -17,7 +17,7 @@ import os
 import tempfile
 import time
 
-from . import util
+from . import providers, util
 
 FILE = ".kiwi-state.json"
 OUTBOX = os.path.join("control", "state-out.json")     # changes made here, not taken by the control node yet
@@ -62,7 +62,7 @@ def _readable(state):
     return (isinstance(state, dict) and all(isinstance(state.get(k, {}), dict) for k in ("installed_media", "applied", "server_installs"))
             and all(isinstance(mid, str) and mid for mid in state.get("installed_media", {}).values())
             and all(isinstance(at, (int, float)) and not isinstance(at, bool) for at in state.get("applied", {}).values())
-            and all(isinstance(server, str) and server.startswith("netcup:") and server.isascii() and server[7:].isdigit() and isinstance(r, dict)
+            and all(providers.valid_key(server) and isinstance(r, dict)
                     and all(isinstance(r.get(k), str) and r[k] for k in ("name", "key", "media", "target"))
                     and ("finished" not in r or isinstance(r["finished"], dict)
                          and all(isinstance(r["finished"].get(k), str) and r["finished"][k] for k in ("media", "key")))

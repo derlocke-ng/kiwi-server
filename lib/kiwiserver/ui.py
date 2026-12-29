@@ -54,7 +54,7 @@ import re
 import time
 import urllib.parse
 
-from . import addflow, addone, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, scim, selfunlock, timeline, util
+from . import addflow, addone, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -997,13 +997,19 @@ def as_line(bits, most=TEXT_LIMITS["line"]):
     return " · ".join(out)
 
 
+def server_title(at):
+    return "Server snapshots" if providers.allows(at, "snapshots") else "Rescue system"
+
+
 def machine_menu(m):
     """The entries of areas.MACHINE_MENU this machine has: an app's side and the page's offer the same ones."""
-    return [("luks-new", "LUKS password…", "Your own, or a generated one", e[3]) if m["new"] and e[0] == "luks-new" else e
+    at = m.get("provider")
+    return [("luks-new", "LUKS password…", "Your own, or a generated one", e[3]) if m["new"] and e[0] == "luks-new" else
+            (e[0], server_title(at) + "…", "At its hosting provider", e[3]) if e[0] == "vps-server" and not providers.supports(at, "snapshots", "rescue", "power") else e
             for e in areas.MACHINE_MENU
             if (e[0] != "mtu" or m["role"] == "node") and (e[0] != "in-use" or m["standby_of"] or m.get("going_back"))
             and (e[0] != "standby" or m["second_of"])
-            and (e[0] not in ("vps-restart", "vps-server") or m.get("provider"))
+            and (not e[0].startswith("vps-") or providers.allows(at, e[0][4:]))
             and (e[0] != "reboot-self" or not selfunlock.cannot(m.get("opens"), m.get("facts")))
             and (e[0] != "luks" or m.get("luks_kept"))
             and (e[0] != "luks-new" or m.get("luks_kept") or m["new"] and m.get("luks_disk"))
@@ -1261,7 +1267,7 @@ def machine_banner(m, now=None):
     if dials:                   # (no master lets its tunnel in until then)
         return {"kind": "banner", "title": "Waits for unlock: %s" % NEW_ADDRESS[dials], "level": "warn" if dials == "new-address" else "bad",
                 "button": button("New address…", "machine:new-address:%s" % name, "suggested")}
-    if m["answered"] and not m["ok"] and m["state"] == "down" and m.get("provider") and not m["locked"]:
+    if m["answered"] and not m["ok"] and m["state"] == "down" and providers.allows(m.get("provider"), "restart") and not m["locked"]:
         # a rented server that does not answer: off and on at its hosting provider is the next step there
         seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
         return {"kind": "banner", "title": "Unreachable%s" % seen, "level": "bad",
@@ -1428,7 +1434,7 @@ def first_step(m, first=""):
         words, act = "The master comes first", button(first, "/hosts/%s" % first, "suggested")
     elif phase == "enroll":
         words, act = "Waits for its VPN", button("Machines", "/machines", "suggested")
-    elif phase == "build" and m.get("provider"):
+    elif phase == "build" and providers.installs(m.get("provider")):
         words = "Waits for its provider"
     return group("", [row("Not installed", words, buttons=[act])], where="controller", key="first-step")
 
@@ -2820,17 +2826,20 @@ def server_place(name, server, shown=None):
         when = timeline.said_at(s.get("creationTime"))
         rows.append(row(str(s.get("name") or ""), " · ".join(x for x in (when, str(s.get("description") or "")) if x),
                         buttons=[button("Go back…", "vps-revert:%s:%s" % (s.get("name"), name))]))
-    parts.append(group("", rows))
+    at = server.get("provider", providers.DEFAULT)
+    if providers.allows(at, "snapshots"):
+        parts.append(group("", rows))
     on = bool(server.get("rescue_password"))
     rescue = [row("On" if on else "Off", "It runs its provider's rescue system; its disk is untouched" if on else
                   "Its provider's system instead of its own, for a machine that no longer starts",
                   buttons=[button("Leave" if on else "Start…", "vps-rescue:%s:%s" % ("off" if on else "on", name))])]
-    parts.append(group("Rescue system", rescue))
-    if on:      # (a group of its own: a group with a secret gives Kiwi only that address)
+    if providers.allows(at, "rescue"):
+        parts.append(group("Rescue system", rescue))
+    if on and providers.allows(at, "rescue"):      # (a group of its own: a group with a secret gives Kiwi only that address)
         parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0) if shown else
                                              row("Show", "Each time in the audit log", buttons=[button("Show", "rescue:%s" % name)])],
                            secret="/api/hosts/%s/rescue-password" % name))
-    return {"key": "server", "title": "Server snapshots", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
+    return {"key": "server", "title": server_title(at), "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
             "parts": parts}
 
 
@@ -4763,7 +4772,8 @@ def add_machine_place(kind="", way=None, alone=False, master="", fields=(), cata
     own = [f for f in fields if f["type"] not in ("apps", "sign-in", "server") and f is not preset]
     parts = [group("", [add_rows(f, given.get(f["name"])) for f in own if not f.get("advanced")])]
     if any(f["type"] == "sign-in" for f in fields):         # (a login in the browser, then the server picked: each side's own)
-        parts.insert(0, {"kind": "slot", "name": "hoster", "title": "Your server", "desc": "Pick it after the login. It is erased."})
+        desc = "Pick it after the login." + (" It is erased." if providers.installs(way["key"]) else "")
+        parts.insert(0, {"kind": "slot", "name": "hoster", "title": "Your server", "desc": desc})
     if any(f.get("advanced") for f in own):
         parts.append(group("More settings", [add_rows(f, given.get(f["name"])) for f in own if f.get("advanced")]))
     if preset:

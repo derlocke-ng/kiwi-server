@@ -25,7 +25,7 @@ import shlex
 import subprocess
 import time
 
-from . import certs, config, remote, seedline, sshca, timeline, util
+from . import certs, config, providers, remote, seedline, sshca, timeline, util
 from .util import KiwiError
 
 STATE = "secrets/rotation.json"
@@ -1969,8 +1969,7 @@ def plan(fleet, control_ways=(), ms=None, unknown=()):
                  "under way since %s: both trusted" % timeline.said_at(c["begun"] or "?") if c["under_way"] else
                  "rotated %s" % timeline.said_at(c["last"], "%Y-%m-%d") if c["last"] else "never rotated",
                  "rotate ca --finish" if c["under_way"] else "rotate ca"))
-    outside = [(n, w) for n, w in (("secrets/netcup.token", "the hosting provider's API token"),)
-               if os.path.isfile(fleet.resolve_path(n))]
-    for _n, what in outside:
-        rows.append((what[0].upper() + what[1:], "kept outside", "by hand, at the hosting provider"))
+    for p in providers.PROVIDERS.values():
+        if os.path.isfile(fleet.resolve_path(p.token_file())):
+            rows.append(("The hosting provider's API token", "kept outside", "by hand, at the hosting provider"))
     return rows

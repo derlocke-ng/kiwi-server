@@ -939,7 +939,7 @@ class Control:
             raise KiwiError("this machine has a network already")
         elif not self.setup_code_ok(code, address):
             raise KiwiError("that is not the setup code. After five wrong tries, wait ten minutes")
-        who = providers.get(provider)
+        who = providers.require(provider, "list")
         handle = pysecrets.token_urlsafe(18)
         shutil.rmtree(os.path.join(self.run, "hoster"), ignore_errors=True)    # one sign-in at a time: an older one is dropped
         # a folder of its own: an older sign-in still finishing writes its login nowhere this one reads
@@ -951,9 +951,9 @@ class Control:
 
         def work():
             try:
-                who.login(state["token"], lambda url: state.update(state="signing-in", url=url),
-                          code=lambda c: state.update(user_code=c))
-                rows = who.servers(state["token"])
+                p = providers.session(who, state["token"])
+                providers.login(p, lambda url: state.update(state="signing-in", url=url), code=lambda c: state.update(user_code=c))
+                rows = providers.choices(p)
                 state.update(rows=rows, state="listed" if rows else "failed",
                              error="" if rows else "%s lists no server for this account" % who.name)
             except Exception as e:      # noqa: BLE001 - said on the page, whatever it was
@@ -3214,7 +3214,7 @@ class Control:
         state, masters, tried = cli.fleet_state(fleet), self._masters(), self.__dict__.setdefault("_image_tried", {})
         for name, version in sorted(waits.items()):
             h = fleet.hosts.get(name)
-            if h is None or not renew.can(fleet, h) or h.provider() != "netcup" or renew.record(state, name) or renew.held(state, name, version, now):
+            if h is None or not renew.can(fleet, h) or not h.provider() or renew.record(state, name) or renew.held(state, name, version, now):
                 continue
             if name in masters and any((rows.get(m) or {}).get("state") not in ("ok", "warn") for m in masters if m != name):
                 continue                    # it carries everyone now
@@ -5403,6 +5403,11 @@ class Control:
             # restarted where its system waits for it and back with its disk open and its rings answering before
             # the next; the first that is not well stops it (careful.py)
             return list(self.kiwi) + update_command(self.fleet_path, names, network_update or not hosts, check_masters or len(hosts) != 1)
+        if action.startswith("vps-") and len(hosts) == 1:
+            from . import config, providers
+            h = config.Fleet.load(self.fleet_path).hosts.get(hosts[0])
+            if h:
+                providers.require(h.provider() or providers.DEFAULT, action[4:])
         if action in ("vps-restart", "vps-snapshot"):
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -5874,7 +5879,7 @@ class Control:
                 if confirmed is not None:
                     install.check(plan, confirmed)
                 argv.append("--confirmed=" + install.confirmed(plan))
-            elif confirmed:
+            elif confirmed or again:
                 raise KiwiError("The server changed. Check the install again.")
         if action == "self-unlock-on":
             with self._self_lock:
@@ -5887,7 +5892,7 @@ class Control:
             # A plain next can install too. A second click must not wait for the first install to let go of
             # the server. Keep each job until its own end: stopping a waiter must not hide a running job.
             with self._turns:
-                sid = plan and plan["sid"]
+                sid = (plan["provider"], plan["sid"]) if plan and plan["sid"] is not None else None
                 for first, server in self._installs.values():
                     same = first["hosts"] == meta["hosts"] or sid is not None and server == sid
                     if (again or plan) and same and first["state"] in ("waiting", "running"):
@@ -8541,7 +8546,7 @@ class Control:
 
     def vps_server(self, name):
         """Only the snapshots need the provider. The page comes back for them, also when the first look failed."""
-        from . import config
+        from . import config, providers
         if self.locked():
             return {"error": "the secret store is closed: log in"}
         fleet = config.Fleet.load(self.fleet_path)
@@ -8553,6 +8558,10 @@ class Control:
             self._vps_looks = {n: look for n, look in self._vps_looks.items() if look["mark"] == mark and now <= look["until"]}
             if name not in fleet.hosts:
                 return {"error": "No such machine."}
+            at = fleet.hosts[name].provider() or providers.DEFAULT
+            rescue = providers.allows(at, "rescue") and os.path.isfile(kept)
+            if not providers.allows(at, "snapshots"):
+                return {"provider": at, "rescue_password": rescue}
             look = self._vps_looks.get(name)
             if not look:
                 look = self._vps_looks[name] = {"mark": mark, "until": now + 90}
@@ -8570,7 +8579,7 @@ class Control:
             answer = look.get("answer")
             if answer is not None:
                 del self._vps_looks[name]
-        return dict(answer or {"waiting": True}, rescue_password=os.path.isfile(kept))
+        return dict(answer or {"waiting": True}, provider=at, rescue_password=rescue)
 
     def _vps_snapshots(self, name):
         r = subprocess.run(list(self.kiwi) + ["vps", "snapshots", self.fleet_path, name, "--porcelain"], capture_output=True,
@@ -8585,8 +8594,11 @@ class Control:
 
     def rescue_password(self, name):
         """The root password of a rented machine's rescue system while it is on (kept by `vps rescue … on`), or None."""
-        from . import config
+        from . import config, providers
         fleet = config.Fleet.load(self.fleet_path)
+        h = fleet.hosts.get(name)
+        if h and not providers.allows(h.provider() or providers.DEFAULT, "rescue"):
+            return None
         kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
         return util.read_text(kept).strip() if os.path.isfile(kept) else None
 

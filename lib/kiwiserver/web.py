@@ -4415,8 +4415,8 @@ def make_app(control: Control):
         if until:
             return code_waits(until)
         hoster = str(body.get("hoster") or "")
-        if hoster not in providersmod.PROVIDERS:
-            why = "Kiwi Server signs in at %s." % " or ".join(providersmod.PROVIDERS)
+        if hoster not in providersmod.hosters():
+            why = "Kiwi Server signs in at %s." % " or ".join(providersmod.hosters())
             return JSONResponse({"error": why, "wrong": {"hoster": why}}, status_code=400)
         code = str(body.get("code") or "")
         if not control.setup_code_ok(code, who):
@@ -5168,7 +5168,7 @@ def make_app(control: Control):
         return shared_place(request, "/machines", uimod.add_machine_place(
             kind, w, not master, master, fields, schema.get("modules"), {k: q[k] for k in ("address", "name") if q.get(k)}),
             {"hoster": lambda p: slot_group(p, env.get_template("hoster.html").render(
-                hosters={x.id: x.name for x in providersmod.PROVIDERS.values()}))})
+                hosters={w["key"]: w["title"]}))})
 
     def add_one_page(request, **kw):
         """Add device: a step of kiwiserver.ui.add_device_place (addone), or with `made` its QR code, shown once."""
@@ -5374,7 +5374,7 @@ def make_app(control: Control):
         try:
             made, _moved, said = control.add_master(address, name, user=u, hoster=hoster, server=provider_server)
         except KiwiError as e:
-            return back_to_add(request, "rented", way if way in ("netcup", "elsewhere") else "elsewhere", e)
+            return back_to_add(request, "rented", way if providersmod.supports(way, "servers") else "elsewhere", e)
         return added(request, made, said, at_boot=at_boot)
 
     MEDIA_GONE = "The install media of %s are deleted."
@@ -5429,7 +5429,7 @@ def make_app(control: Control):
         """(id, name) of the hosting provider a way signs in at (the master's `netcup` way), or None."""
         if w.get("form") != "master" or w.get("key") == "elsewhere":
             return None
-        p = providersmod.PROVIDERS.get(w["key"]) or next(iter(providersmod.PROVIDERS.values()), None)
+        p = providersmod.PROVIDERS.get(w["key"])
         return (p.id, p.name) if p else None
 
     def way_fields(kind, w, router, presets, groups, default_group):
@@ -5594,7 +5594,7 @@ def make_app(control: Control):
                 "targets": [{"target": k, "text": x} for k, x in (schema.get("targets") or configmod.TARGETS).items()],
                 "providers": [{"provider": p.id, "name": p.name,
                                "login_kept": os.path.isfile(os.path.join(control.fleet_dir, p.token_file()))}
-                              for p in providersmod.PROVIDERS.values()],
+                              for p in providersmod.hosters().values()],
                 "sites": sites, "groups": groups, "default_group": default_group,
                 "default_gateway": router if router != "?" else "", "master": master}
 
@@ -5662,8 +5662,8 @@ def make_app(control: Control):
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
-        if provider not in providersmod.PROVIDERS:
-            return JSONResponse({"error": "Kiwi Server signs in at %s." % " or ".join(providersmod.PROVIDERS)}, status_code=404)
+        if not providersmod.supports(provider, "servers"):
+            return JSONResponse({"error": "Kiwi Server signs in at %s." % " or ".join(providersmod.hosters())}, status_code=404)
         try:
             handle = await run_in_threadpool(control.hoster_start, provider, "", address(request), who)
         except KiwiError as e:
@@ -9203,6 +9203,8 @@ def make_app(control: Control):
             server = control.vps_server(name)
         except (KiwiError, OSError) as e:
             server = {"error": str(e)}
+        if "provider" in server and not providersmod.allows(server["provider"], "server"):
+            return JSONResponse({"error": "No server snapshots or rescue system here."}, status_code=404) if wants_json(request) else RedirectResponse("/hosts/" + name, status_code=303)
         shown = None
         if request.query_params.get("show") == "rescue" and server.get("rescue_password") and not wants_json(request):
             need(request, "secrets")
@@ -10305,6 +10307,11 @@ def make_app(control: Control):
             if verb in ("settings-save", "settings-apply"):     # (one form, its two buttons: then= says which)
                 return {"post": "/hosts/%s/settings" % rest if rest else "/settings"}
             host = rest.split(":")[-1] if rest else ""
+            action = rest.partition(":")[0] if verb in ("machine", "run") else verb
+            if action.startswith("vps-") or action == "rescue":
+                at = (by.get(host) or {}).get("provider") or providersmod.DEFAULT
+                if not providersmod.allows(at, action.removeprefix("vps-")):
+                    return None
             # (XMPP's sign-up or the public accounts, on Accounts: what `accounts_act` calls them)
             kind = {"xmpp": "jabber-", "public": "public-"}.get(uimod.account_kind(rest)[0] or rest if verb in ("invite-make", "account-new")
                                                                 else uimod.account_kind(rest)[0], "")

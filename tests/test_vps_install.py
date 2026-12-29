@@ -31,7 +31,7 @@ def provider():
 
 def run(client, *argv):
     said = io.StringIO()
-    with mock.patch.object(netcup, "Netcup", return_value=client), mock.patch.object(netcup, "POLL_SECONDS", 0), \
+    with mock.patch.object(netcup, "Netcup", return_value=client), mock.patch.object(installmod, "POLL_SECONDS", 0), \
             mock.patch.object(remote, "_answers", return_value=False), mock.patch.object(remote, "speaks_ssh", return_value=False), \
             contextlib.redirect_stderr(said), contextlib.redirect_stdout(said):
         try:

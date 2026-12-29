@@ -16343,7 +16343,7 @@ class TestVps(Base):
             self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
         self.assertTrue(cli.fleet_state(f)["server_installs"]["netcup:7"]["pending"])
         self.built(mid="fresh")
-        with mock.patch.object(netcup, "INSTALL_TIMEOUT", 0):
+        with mock.patch("kiwiserver.install.INSTALL_TIMEOUT", 0):
             self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
         self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "fresh"})
 
@@ -16360,7 +16360,7 @@ class TestVps(Base):
             cli.change_state(f, lambda st: st.setdefault("installed_media", {}).__setitem__("x", "fedcba"))
         for what in (mock.patch.object(netcup.Netcup, "upload_iso", side_effect=meanwhile),
                      mock.patch.object(cli.statemod, "_write", side_effect=OSError(28, "No space left on device"))):
-            with what, mock.patch.object(netcup, "INSTALL_TIMEOUT", 0), mock.patch.object(netcup.Netcup, "power") as power, \
+            with what, mock.patch("kiwiserver.install.INSTALL_TIMEOUT", 0), mock.patch.object(netcup.Netcup, "power") as power, \
                     mock.patch.object(netcup.Netcup, "attach_iso") as attach:
                 try:
                     rc = self.run_cli("vps", "install", f.path, "x", "--yes")[0]

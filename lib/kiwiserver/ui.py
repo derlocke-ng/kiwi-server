@@ -7192,7 +7192,7 @@ def main_menu(side):
     for x in (
         ("Open fleet file…", "open", app), ("Start a new network…", "new", app), ("Join as controller…", "join", app),
         ("Restore network…", "restore", app), None, ("Sync now", "sync", app), None,
-        ("Status page", "/status", not app), None,
+        ("Status page", "/status", True), None,
         ("Preferences", "preferences", True), ("Help", "/help", True), ("About Kiwi Server" if app else "About", "about", True)):
         if x is None:
             if out and out[-1] is not None:     # (a line between two groups, never two in a row or at the top)

@@ -508,6 +508,8 @@ class TestHome(AtHome):
 
         def answers():
             self.wait_for(self.home)
+            # (the route, the note, then the file: a slow machine is in between)
+            self.wait_for(lambda: self.policy()["masters"][0]["dns"][1:])
             self.assertEqual(self.read("run/kiwi-client-watch/home.dns"), "a %s later\n" % G)
             self.assertEqual([m["dns"] for m in self.policy()["masters"]], [["10.10.0.1", G], ["10.11.0.2"]])
             os.makedirs(os.path.join(self.t, "udp", G))         # (the question takes the first 22 bytes, then its answer: no error)

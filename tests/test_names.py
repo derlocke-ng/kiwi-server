@@ -191,6 +191,18 @@ class TestNames(unittest.TestCase):
         disks.conn.call_sync.side_effect = Refused()
         self.assertEqual(self.raised(disks.objects), "not-allowed")
 
+    def test_not_complete(self):
+        """The recovery key where files of the network are missing: it says nothing about the key."""
+        c = mock.MagicMock(**{"_tries.return_value": [], "ready.return_value": False})
+        self.assertEqual(self.raised(controlmod.Control.open_with_recovery, c, "KEY"), "not-complete")
+        c._failed.assert_not_called()
+
+    def test_no_opening_key(self):
+        """A shared controller is known there, and has no key of its own to the store: the recovery key, as for an unknown one."""
+        api = controlsync.Api("https://control.test")
+        with mock.patch.object(api, "call", return_value=(404, {"error": "no key"})):
+            self.assertEqual(self.raised(api.opening, "/api/spare/store", "KEY", "abc"), "no-opening-key")
+
     def test_not_yours(self):
         """Not me for a device that did not join by that person's login."""
         self.assertEqual(self.raised(self.joins().not_me, "pixel", "laptop", True, "mira", False), "not-yours")

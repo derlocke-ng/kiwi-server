@@ -195,6 +195,14 @@ class TestNetworkBackup(Case):
         self.assertFalse([n for n in plain(fleet) if n.startswith("notes/")])
         self.assertEqual((backup.missing(fleet), backup.left_out(fleet)), (["notes/dated"], ["notes/pipe"]))
 
+    def test_a_spares_copies_stay_out_and_the_reports_beside_them_do_not(self):
+        """A machine may be called open: reports/open.json is its report, not the opening file of a copy."""
+        for name in ("reports/open.json", "0a1b/control/open.json", "0a1b/control/auto.key", "0a1b/control/audit.log"):
+            write(os.path.join(self.dir, "spare", name), "x")
+        fleet = self.network()
+        fleet.defaults["backup"]["extra"] = ["spare"]
+        self.assertEqual({n for n in plain(fleet) if n.startswith("spare/")}, {"spare/reports/open.json", "spare/0a1b/control/audit.log"})
+
     def test_a_folder_below_that_cannot_be_read_is_left_out_and_named(self):
         shut, access = os.path.join(self.dir, "notes", "lost+found"), os.access
         write(os.path.join(shut, "x"), "x")

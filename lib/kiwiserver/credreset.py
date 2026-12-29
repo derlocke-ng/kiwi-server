@@ -224,7 +224,7 @@ class CredentialReset:
             hear = c.told_of_removal(name, by)
             w.put_out(name, key, by)
             c.withdraw_invites_of(name)
-            self.audit(by, "removed controller %s: refused from now on, its key leaves the secret store when it opens" % name, **hear)
+            c.audit_later(by, "removed controller %s: refused from now on, its key leaves the secret store when it opens" % name, **hear)
         self.look()
 
     def _take_out(self):

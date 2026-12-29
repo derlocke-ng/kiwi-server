@@ -167,6 +167,8 @@ def apply(state, steps, stamps=None, now=None):
                 if new.get("replaces") != old["key"]:
                     continue
                 follows = True
+            elif new.get("key") != old["key"] and new.get("finished") == {"key": old["key"], "media": old["media"]}:
+                follows = True          # (it names the finished install it came after: the clock of its computer may be slow)
         if stamps is not None:
             if op in ("add", "remove") and len(step) < 3:
                 continue

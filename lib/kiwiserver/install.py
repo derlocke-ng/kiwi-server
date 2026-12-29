@@ -235,7 +235,12 @@ def check(p, answer):
     if not p["before"]["server"] and not providers.get(p["provider"] or providers.DEFAULT).is_id(p["ref"]):
         if answer == confirmed(dict(p, sid=None)):
             return
-    raise util.NamedError("install-changed", "The server, its disks or its install media changed. Check the install again. " + question(p))
+    # (a machine that was installed on several servers: the question cannot say which one a nickname means, and asked again it is the same)
+    unnamed = (p["before"]["server"] or {}).get("name") == p["name"] and answer == confirmed(
+        dict(p, sid=None, before=dict(p["before"], server=None)))
+    raise util.NamedError("install-changed", ("%s is server %s, where %s was installed before. Set vps.server to %s, then install again. "
+                          % (p["ref"], p["sid"], p["name"], p["sid"]) if unnamed else
+                          "The server, its disks or its install media changed. Check the install again. ") + question(p))
 
 
 def previous(p):

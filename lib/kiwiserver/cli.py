@@ -4955,7 +4955,7 @@ def cmd_vps(args):
             vps_snapshot(client, server, label, args.name, "kiwi-server %s, by hand" % VERSION, check_only=dry, before=before)
             vps_only_say(args, label)
         elif args.action == "revert":
-            vps_revert(args, client, server, label, before)
+            vps_revert(args, fleet, client, server, label, before)
         elif args.action == "rescue":
             vps_rescue(args, fleet, client, server, label, before)
         elif args.action == "install":
@@ -5094,7 +5094,7 @@ def vps_rescue(args, fleet, client, server, label, before):
     util.say("%s: its own system starts; an encrypted disk unlocks by its Tang servers as after any reboot" % label)
 
 
-def vps_revert(args, client, server, label, before):
+def vps_revert(args, fleet, client, server, label, before):
     """The server's disk back to a snapshot: what it wrote since is gone."""
     name = args.name
     if not name:
@@ -5110,9 +5110,10 @@ def vps_revert(args, client, server, label, before):
         if input("%s (%s server %s) goes back to %s; what it wrote since is gone. Type its name to go ahead: " % (
                 label, client.id, server["id"], name)).strip() != label:
             raise KiwiError("not confirmed, nothing touched")
-    util.say("%s: back to %s" % (label, name))
-    before()
-    client.revert(server["id"], name)
+    with one_install(fleet, server, args.target, client.id):        # (never under an installer that writes the disk)
+        util.say("%s: back to %s" % (label, name))
+        before()
+        client.revert(server["id"], name)
     util.say("%s: its disk is as it was at %s; it starts as it was then" % (label, name))
 
 

@@ -22903,7 +22903,7 @@ class TestWeb(WebBase):
         self.assertEqual(ask("DELETE", "/api/controllers/laptop")[0], 401)
         with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
                 mock.patch.object(self.c, "controllers", lambda: list(ways)), \
-                mock.patch.object(self.c, "remove", lambda name, user="admin": removed.append((name, user)) or ways.remove(
+                mock.patch.object(self.c, "remove", lambda name, user="admin", own=False: removed.append((name, user)) or ways.remove(
                     next(w for w in ways if w[0] == name))):
             rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "machine_pending": [], "machine_last": None, "seed_desktops": [],
                    "seed_left": ["fig immich"], "seed_off": ["fig paperless (switched off)"],

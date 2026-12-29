@@ -2660,9 +2660,10 @@ def stats(machines, devices):
     return out
 
 
-def picture_layout(machines, devices=0, per_row=4, linked=()):
+def picture_layout(machines, devices=0, per_row=4, linked=(), opened=None):
     """The network map's layout (picture.layout: boxes, lines, zones), as the page draws it (picture) and Kiwi reads it
-    (/api/home's map): (layout, linked networks) or (None, []) without a master and another machine."""
+    (/api/home's map): (layout, linked networks) or (None, []) without a master and another machine. `opened`: a box per
+    site where there are many machines, and the machines of that site ("": of none; picture.sites); None: each machine."""
     from . import picture as picmod
     masters = [m for m in machines if m["role"] == "master" and not m.get("standby_of")]
     rest = [m for m in machines if m["role"] and m["role"] != "master"]
@@ -2683,17 +2684,30 @@ def picture_layout(machines, devices=0, per_row=4, linked=()):
     others = [m for m in masters[1:]] + rest
     rows = [dict(name=m["name"], state=seen(m), cap=cap(m), site=m.get("site") or "home", up=m["state"] in ("ok", "warn", "bad"))
             for m in others]
+    if opened is not None:
+        rows = picmod.sites(rows, opened, per_row == 1)
     return picmod.layout(dict(name=master["name"], state=seen(master), cap=mcap), rows, standbys, nets,
                          width=340 if per_row == 1 else picmod.fit_width(rows, nets), narrow=per_row == 1), nets
 
 
-def picture(machines, devices=0, per_row=4, linked=()):
+def picture_goes(b):
+    """Where a click on a box of the network map leads."""
+    if b["kind"] in ("linked", "partner"):
+        return "/federation"
+    if b["kind"] == "site":             # (the map with its machines, or the table where they are too many)
+        if "lists" in b:
+            return "/machines" + ("?q=site:" + machtable.slug(b["lists"]) if b["lists"] else "")
+        return "/" + ("?" + urllib.parse.urlencode({"map": b["opens"]}) if b["opens"] else "") + "#map"
+    return "/hosts/%s" % b["name"]
+
+
+def picture(machines, devices=0, per_row=4, linked=(), opened=None):
     """The network as a family tree (SVG; the app draws the same, both from picture.layout): the
     masters on top, this network's with its standbys and the networks linked to it, the machines
     under it in a zone per site, a dotted line from each linked network to what it may reach here.
     Pointing at a machine or a linked network shows its lines and dims the rest. `per_row=1` is
     the narrow one for a phone: a list with a branch to each machine."""
-    lay, nets = picture_layout(machines, devices, per_row, linked)
+    lay, nets = picture_layout(machines, devices, per_row, linked, opened)
     if lay is None:
         return ""
     esc = markupsafe.escape
@@ -2714,7 +2728,9 @@ def picture(machines, devices=0, per_row=4, linked=()):
     for b in lay["boxes"]:
         kind = b["kind"]
         cls = {"master": "m", "standby": "sb", "linked": "ln", "partner": "pt"}.get(kind, "")
-        href = "/federation" if kind in ("linked", "partner") else "/hosts/%s" % esc(b["name"])
+        href, name = esc(picture_goes(b)), b.get("title") or b["name"]
+        if b.get("opens") == "":            # (the site whose machines stand beside: a click closes it)
+            cls = "m"
         cy = b["y"] + b["h"] // 2
         dot = ('<circle class="ring %s" cx="%d" cy="%d" r="9"/><circle class="%s" cx="%d" cy="%d" r="5"/>'
                % (esc(b["state"]), b["x"] + 20, cy, esc(b["state"]), b["x"] + 20, cy)
@@ -2725,7 +2741,7 @@ def picture(machines, devices=0, per_row=4, linked=()):
             what = shares.get(b["name"]) or []
             title = "%s — %s. May reach here: %s" % (b["name"], b["cap"], ", ".join(what) if what else "nothing")
         else:
-            title = "%s — %s%s" % (b["name"], b["cap"], ". Reached from: " + ", ".join(b["reached"]) if b["reached"] else "")
+            title = "%s — %s%s" % (name, b["cap"], ". Reached from: " + ", ".join(b["reached"]) if b["reached"] else "")
         chips, cx = [], b["x"] + b["w"] - 8
         for net in b["reached"] if kind not in ("linked", "partner") else []:
             cw = 10 + 6 * len(net)
@@ -2738,7 +2754,7 @@ def picture(machines, devices=0, per_row=4, linked=()):
         out.append('<g class="x" data-k="%s" data-h="%s" data-n="%s"><a href="%s"><title>%s</title><rect %sx="%d" y="%d" width="%d" '
                    'height="%d" rx="12"/>%s<text x="%d" y="%d">%s</text><text class="c" x="%d" y="%d">%s</text>%s</a></g>'
                    % (kind, esc(h), esc(n), href, esc(title), 'class="%s" ' % cls if cls else "", b["x"], b["y"], b["w"], b["h"], dot,
-                      b["x"] + 36, cy - 4, esc(b["name"]), b["x"] + 36, cy + 13, esc(b["line"]), "".join(chips)))
+                      b["x"] + 36, cy - 4, esc(name), b["x"] + 36, cy + 13, esc(b["line"]), "".join(chips)))
     return markupsafe.Markup('<svg viewBox="0 0 %d %d" style="max-width:%dpx" role="img" aria-label="Your network: the masters on top, '
                              'the machines under them, and what the linked networks may reach">%s</svg>%s'
                              % (lay["w"], lay["h"], lay["w"], "".join(out), PICTURE_JS))
@@ -8736,14 +8752,16 @@ def make_app(control: Control):
     def api_home(request: Request):
         """Home as the page shows it, as data for Kiwi (ui.home_json): its first line, tiles, masters, services down,
         problems, Network card, shortcuts, and the phone-width network map's layout (`map`: picture.layout's
-        {w, h, boxes, lines, zones}, each box with `to`, or null). Only reads, as /api/status."""
+        {w, h, boxes, lines, zones}, each box with `to`, or null; with `lists=1` a box per site where there are many
+        machines, and with `map=SITE` that site's machines). Only reads, as /api/status."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         net, ms, _st, info = page_net()
-        lay, _nets = picture_layout(ms, net.get("device_count") or 0, 1, (info or {}).get("linked"))
+        opened = (request.query_params.get("map") or "") if request.query_params.get("lists") else None
+        lay, _nets = picture_layout(ms, net.get("device_count") or 0, 1, (info or {}).get("linked"), opened)
         if lay is not None:
             for b in lay["boxes"]:
-                b["to"] = "/federation" if b["kind"] in ("linked", "partner") else "/hosts/%s" % b["name"]
+                b["to"] = picture_goes(b)
         return uimod.home_json(net, lay)
 
     @app.get("/api/services")
@@ -11117,8 +11135,9 @@ def make_app(control: Control):
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         changed = [n for n in to_apply(ms, info) if n != os.environ.get("KIWI_CONTROL_HOST")] \
             + [n for n in to_apply(ms, info) if n == os.environ.get("KIWI_CONTROL_HOST")]
-        wide = picture(ms, len(devs), 4, (info or {}).get("linked"))
-        narrow = picture(ms, len(devs), 1, (info or {}).get("linked"))
+        opened = request.query_params.get("map") or ""      # (the site whose box was opened)
+        wide = picture(ms, len(devs), 4, (info or {}).get("linked"), opened)
+        narrow = picture(ms, len(devs), 1, (info or {}).get("linked"), opened)
         common = dict(machines=ms, tok=tok, gone=control.gone(), leftover=control.leftover_places(), silent=silent, now=time.time(),
                       emergencies=[], changed=changed, looking=control.looking, looked=st.get("time"), alone=alone(),
                       restored=restored_now(), persons_gone=control.persons_gone(),
@@ -11126,7 +11145,7 @@ def make_app(control: Control):
         # (changes not applied yet: Home's own group now, for Kiwi too; not twice)
         slots = {"notices": lambda _p: markupsafe.Markup(env.get_template("notices.html").render(**dict(common, changed=[], shared_home=True))),
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
-                 "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
+                 "picture": lambda p: slot_group(p, '<div class="card pic" id="map"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}
         place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved(),
                                 emergency_logins=emergency_seen(request)))

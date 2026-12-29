@@ -13,7 +13,7 @@ network: {name, cap, reach: [what it may reach here: cloud.papaya, lychee, papay
 [what it opens to this network, as its DNS said; None: it did not say]}. What a linked network
 opens stands in a zone of its own, its machines as boxes of kind `partner`.
 Returns {w, h, boxes, lines, zones}:
-  boxes  {name, state, cap, kind (master, standby, linked, machine, partner), up, site, net, reached: [linked
+  boxes  {name, state, cap, kind (master, standby, linked, machine, partner, site: a whole site, from sites()), up, site, net, reached: [linked
          networks that may reach it], hosts: [the machine it is], x, y, w, h}
   lines  {d: [["M", x, y], ["L", x, y], ["C", x1, y1, x2, y2, x, y]], kind, up, hosts, nets}
          kind: trunk (a site's line from the master), away (the same, to a site that is not
@@ -29,7 +29,53 @@ ROW = BH + 14           # a row: its boxes and the gap above the next (where a r
 TOP, BAR = 46, 34       # in a zone: where the first row starts, where the bar runs
 
 
+FEW = 30                # so many machines stand in the picture one by one; of more, a box per site (the owner, 23 and 29 Dec 2026)
+MOST, MOST_NARROW = 40, 8       # so many sites' boxes, on a wide picture and on a phone's; the others are one box more
+SITES = "sites:"        # the zone those boxes stand in
+WRONG = (("bad", "critical"), ("down", "unreachable"), ("warn", "with warnings"))
+
+
+def _site_name(site):
+    return "On site" if site in ("", "home") else str(site)[:1].upper() + str(site)[1:]
+
+
+def sites(machines, opened="", narrow=False):
+    """The machines as the picture shows them: one by one while they are few; else a box per site (`site`: how many, how many of
+    them unreachable; those with something wrong first where not all sites fit), and the machines of the site that is `opened`.
+    A site's box has `opens`: its site ("" for the opened one: a click closes it), or `lists`: it has too many, or it is the box
+    of the sites that did not fit: the Machines table lists them (of that site; "" all)."""
+    machines = list(machines)
+    if len(machines) <= FEW:
+        return machines
+    boxes, own = [], []
+    for site, ms in _zones(machines):
+        wrong = next(((k, words, n) for k, words in WRONG for n in [sum(1 for m in ms if m["state"] == k)] if n), None)
+        b = {"name": SITES + "-".join(site.lower().split()), "title": _site_name(site), "kind": "site", "site": SITES,
+             "state": wrong[0] if wrong else "ok" if any(m.get("up") for m in ms) else "", "up": any(m.get("up") for m in ms),
+             "cap": "%d of %d %s" % (wrong[2], len(ms), wrong[1]) if wrong else "%d machine%s" % (len(ms), "" if len(ms) == 1 else "s"),
+             "holds": [m["name"] for m in ms]}
+        if len(ms) > FEW:
+            b["lists"] = site
+        else:
+            b["opens"] = "" if site == opened else site
+            if site == opened:
+                own = ms
+        boxes.append(b)
+    most = MOST_NARROW if narrow else MOST
+    if len(boxes) > most:
+        order = [k for k, _w in WRONG]
+        boxes.sort(key=lambda b: (b.get("opens") != "", order.index(b["state"]) if b["state"] in order else len(order)))
+        rest = [n for b in boxes[most:] for n in b["holds"]]
+        n = len(boxes) - most
+        boxes = boxes[:most] + [{"name": SITES, "title": "%d more site%s" % (n, "" if n == 1 else "s"), "kind": "site", "site": SITES,
+                                 "state": next((b["state"] for b in boxes[most:] if b["state"]), ""), "up": any(b["up"] for b in boxes[most:]),
+                                 "cap": "%d machines" % len(rest), "holds": rest, "lists": ""}]
+    return own + boxes
+
+
 def zone_label(site):
+    if site == SITES:
+        return "Sites"
     return "On site" if site in ("", "home") else str(site)[:1].upper() + str(site)[1:] + " · over the Internet"
 
 
@@ -42,7 +88,7 @@ def _zones(machines):
             out[s] = []
             order.append(s)
         out[s].append(m)
-    order.sort(key=lambda s: s != "home")
+    order.sort(key=lambda s: (s == SITES, s != "home"))
     return [(s, out[s]) for s in order]
 
 
@@ -85,7 +131,7 @@ def target(entry, names):
 def _box(boxes, item, kind, x, y, w, h):
     boxes.append(dict(item, kind=kind, x=int(x), y=int(y), w=int(w), h=int(h), up=item.get("up"), net=item.get("net", ""),
                       reached=list(item.get("reached") or []),
-                      hosts=[item["name"]] if kind in ("master", "standby", "machine", "partner") else []))
+                      hosts=[item["name"]] if kind in ("master", "standby", "machine", "partner", "site") else []))
     return boxes[-1]
 
 
@@ -131,10 +177,11 @@ def _line(lines, d, kind, up=None, hosts=(), nets=()):
 
 def _reached(machines, master, standbys, linked):
     """Each linked network's targets here, and for each machine the networks that reach it."""
-    names = {m["name"] for m in machines} | {master["name"]} | {s["name"] for s in standbys}
+    names = {h: m["name"] for m in machines for h in m.get("holds") or ()}        # (a machine that is in its site's box)
+    names.update({m["name"]: m["name"] for m in [*machines, master, *standbys]})
     reach = {}
     for n in linked:
-        reach[n["name"]] = sorted({t for t in (target(e, names) for e in n.get("reach") or []) if t})
+        reach[n["name"]] = sorted({names[t] for t in (target(e, names) for e in n.get("reach") or []) if t})
     by = {}
     for net, ts in reach.items():
         for t in ts:
@@ -264,7 +311,7 @@ def _wide(master, zones, standbys, linked, reach, width):
     route = {}          # a machine of ours: (trunk start x, its zone's middle, the bar's y, its drop's x, the zone's top)
     for k, ((site, ms), c, zw) in enumerate(zip(zones, cols, widths)):
         net = site[4:] if site.startswith("fed:") else ""
-        away = not net and site not in ("", "home")
+        away = not net and site not in ("", "home", SITES)
         hosts = [mm["name"] for mm in ms]
         nets = [net] if net else []
         bar_y = zy + BAR
@@ -272,7 +319,7 @@ def _wide(master, zones, standbys, linked, reach, width):
         for i, mm in enumerate(ms):
             r, j = divmod(i, c)
             bx, by_ = x + 30 + j * CW, zy + TOP + r * ROW
-            b = _box(boxes, mm, "partner" if net else "machine", bx, by_, BW, BH)
+            b = _box(boxes, mm, "partner" if net else mm.get("kind") or "machine", bx, by_, BW, BH)
             if not net:
                 by_name[mm["name"]] = b
             _line(lines, [["M", bx - 14, by_ + BH / 2], ["L", bx, by_ + BH / 2]], "fed" if net else "stub",
@@ -369,11 +416,11 @@ def _narrow(master, zones, standbys, linked, width):
                 y += 18
     last, everyone = 8 + MH, [m["name"]]
     for site, ms in zones:
-        away = site not in ("", "home")
+        away = site not in ("", "home", SITES)
         zy = y + 6
         y = zy + 30
         for mm in ms:
-            b = _box(boxes, mm, "machine", x0 + 48, y, w - 48, BH)
+            b = _box(boxes, mm, mm.get("kind") or "machine", x0 + 48, y, w - 48, BH)
             cy = y + BH / 2
             _line(lines, turn(tx, cy, b["x"]), "away" if away else "stub", bool(mm.get("up")), [mm["name"]], mm.get("reached") or [])
             everyone.append(mm["name"])

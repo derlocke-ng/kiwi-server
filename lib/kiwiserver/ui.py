@@ -257,10 +257,10 @@ def long_lists(place, here, params=None):
                     filter=dict(p["filter"], keep={k: v for k, v in view.items() if k not in ("q", "n-" + key)}) if own else dict(search(key, p.get("title")), placeholder="Search") if search(key, "") else None,
                     empty=p.get("empty") or ("" if groups else "No match."))
 
-    def of_many(ps):
+    def of_many(ps):                    # (long by its groups: a few machines with two services each are no long list)
         key = ps[0]["list"]
         q, most = asked(key)
-        if sum(len(p["rows"]) for p in ps) <= LONG and not q:
+        if len(ps) <= LONG and sum(len(p["rows"]) for p in ps) <= STEP and not q:
             return ps
         out, fit, _all, _left = _pick([("%s %s" % (p["title"], p.get("desc") or ""), p["rows"]) for p in ps], q, most)
         shown = [dict(ps[i], rows=rows) for i, rows in out.items()] or [group("", [none])]

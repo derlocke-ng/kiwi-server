@@ -79,6 +79,43 @@ class GroupTest(unittest.TestCase):
         self.assertEqual((g["long"]["search"], g["rows"][-1]["go"]), (None, "/?n-problems=100"))
 
 
+class MoreListsTest(unittest.TestCase):
+    """Recovery plan, Controllers and Activity."""
+    def test_a_list_that_is_longer_in_every_network(self):
+        rep = lambda n, how: {"checks": [{"id": "d%d" % i, "ok": i > 3, "title": "Backup of m%d" % i, "line": "x", "fix": ""} for i in range(n)],     # noqa: E731
+                              "cases": [{"id": "c%d" % i, "title": "Case %d" % i, "auto": "x", "how": [{"label": "Step %d" % s} for s in range(how if i == 0 else 2)]}
+                                        for i in range(9)]}
+        few = ui.recovery(rep(19, 20))
+        self.assertEqual(ui.long_lists(few, "/recovery"), few)
+        checks, cases = ui.long_lists(ui.recovery(rep(60, 119)), "/recovery", {"n-case-c0": "100"})["parts"]
+        self.assertEqual((checks["long"]["search"]["name"], checks["rows"][-1]["more"]), ("q-readiness", "50 of 60"))
+        self.assertNotIn("long", cases)
+        inner = cases["rows"][0]["expand"]
+        self.assertEqual((len(inner), inner[-1]["title"], inner[-1]["go"]), (101, "Show 20 more", "/recovery?n-case-c0=150"))
+        self.assertIn('<div class="adw-exp-in" data-list="case-c0">', str(uihtml.draw([cases], Ctx())))
+
+    def test_controllers_keeps_its_settings_under_the_list(self):
+        c = [{"name": "c%02d" % i, "words": "", "kind": "computer", "removable": True} for i in range(70)]
+        net = {"machines": [], "info": {}, "controllers": c, "keys": "hybrid", "side": "page"}
+        g = next(p for p in ui.long_lists(ui.controllers(net), "/controllers")["parts"] if p.get("title") == "Controllers")
+        self.assertEqual((g["rows"][49]["title"], [r["title"] for r in g["rows"][50:]]), ("c49", ["Show 20 more", "Controller keys"]))
+        g = next(p for p in ui.long_lists(ui.controllers(net), "/controllers", {"q-controllers": "c69"})["parts"] if p.get("title") == "Controllers")
+        self.assertEqual(titles(g), ["c69", "Controller keys"])
+
+    def test_activity_stays_in_its_order_and_keeps_its_filter(self):
+        def log(n):
+            return {"key": "activity", "parts": [ui.group("Day %d" % d, [ui.row("e%d-%d" % (d, i), "anna", needs=False, pills=[("failed", "bad")] if i == 40 else [])
+                                                                     for i in range(n)], list="activity", few=ui.STEP) for d in range(3)]}
+        self.assertEqual(ui.long_lists(log(16), "/activity"), log(16))
+        many = ui.long_lists(log(45), "/activity", {"show": "failed"})["parts"][0]
+        self.assertEqual([len(p["rows"]) for p in many["parts"]], [45, 5, 1])
+        self.assertEqual(many["parts"][0]["rows"][40]["title"], "e0-40")
+        self.assertEqual(many["parts"][-1]["rows"][0]["go"], "/activity?n-activity=100&show=failed")
+        self.assertEqual(many["long"]["search"]["keep"], {"show": "failed"})
+        found = ui.long_lists(log(45), "/activity", {"q-activity": "2-3"})["parts"][0]["parts"]
+        self.assertEqual([p["title"] for p in found], ["Day 2"])
+
+
 class FormTest(unittest.TestCase):
     """Access rules: a machine that is not shown keeps what its group may open there."""
     def rules(self, n=120):

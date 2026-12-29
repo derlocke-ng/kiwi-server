@@ -2327,7 +2327,10 @@ class RecoveryDialog(Area):
         if CLASSIC_UI:
             return self.show_classic(data, err)
         place = uimod.recovery(data, (err.splitlines() or [""])[-1])
-        shared_column(self.stack, self.win.ui_draw(place["parts"]))
+
+        def drawn():
+            col.show(self.win.ui_long(self, place, "/recovery", drawn))
+        col = shared_column(self.stack, self.win.ui_long(self, place, "/recovery", drawn))
         return False
 
     def show_classic(self, data, err):
@@ -3628,9 +3631,11 @@ class ActivityDialog(Area):
                                                         if self.host and self.own is None else [])
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=18, margin_bottom=30, margin_start=14,
                           margin_end=14)        # (a Column's measures, in the scrolling window this area has)
-            for w in self.win.ui_draw(uimod.audit_log(self.items, getattr(self, "which", "all"), missing, self.host)["parts"],
-                                      local={"show": self.pick}):
+            for w in self.win.ui_long(self, uimod.audit_log(self.items, getattr(self, "which", "all"), missing, self.host), "/activity",
+                                      self.fill, local={"show": self.pick}):
                 box.append(w)
+            adj = self.scroll.get_vadjustment()
+            GLib.idle_add(lambda top=adj.get_value(): adj.set_value(min(top, max(0.0, adj.get_upper() - adj.get_page_size()))) and False)
             self.scroll.set_child(Adw.Clamp(child=box, maximum_size=1040, tightening_threshold=760))
             return
         page = Adw.PreferencesPage()
@@ -13325,7 +13330,8 @@ class Window(Adw.ApplicationWindow):
         self.controller_list(Adw.PreferencesGroup())        # (asks the control node for its controllers and invites, once per visit)
         sign = self.sshca_groups()                           # (asks for the SSH CA, once per visit)
         slots = dict(self.ui_slots(), **{"sshca-sign": lambda _p: sign[1] if len(sign) > 1 else None})
-        return self.ui_draw(uimod.controllers(self.ui_net())["parts"], slots)
+        return self.ui_long(self, uimod.controllers(self.ui_net()), "/controllers",
+                            lambda: self.area_columns["controllers"].show(self.controllers_parts()), slots=slots)
 
     def render_fleet_classic(self):
         n = self.numbers()

@@ -40,7 +40,8 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            {kind: "many", parts, long}  groups that are one long list (Services), made by long_lists()
     group  {…, long: {key, search: {q, name, go, keep, label}}}  a long list (long_lists()): its search, and a row {…, more: "50 of 260"},
            the button Show 50 more; a table has `long` and `more` too. `list`: the groups with the same word are one list;
-           row {…, needs, follows, find}: does it need somebody, does it stay with the row above it, more words for the search
+           row {…, needs, follows, find, stays}: does it need somebody, does it stay with the row above it, more words for the
+           search, is it none of the list; group {…, few}: a list that is long from more rows on
     group  {…, key, fold}  fold: the group opens to its rows (Kiwi Server: a toggle in its heading; the page: <details>)
     field  row {…, field: {name, kind (switch, entry, choice, text, hidden), value, hint, options, help}}: a setting
     form   fields [{name, label, hint, pattern, required, value, number, kind: "text"}], a choice {…, kind: "choice",
@@ -143,8 +144,8 @@ STEP = 50           # a list shows so many rows, and so many more with each Show
 
 def list_view(params):
     """What of an address's parameters says how the place's lists are looked at: q (a table's own filter), q-LIST (a list's search),
-    n-LIST (how many of its rows)."""
-    return {k: str(v) for k, v in dict(params or {}).items() if (k == "q" or k[:2] in ("q-", "n-")) and str(v).strip()}
+    n-LIST (how many of its rows); and what else the place shows (Activity's `show`, the map's `map`)."""
+    return {k: str(v) for k, v in dict(params or {}).items() if (k in ("q", "show", "map") or k[:2] in ("q-", "n-")) and str(v).strip()}
 
 
 def list_address(here, view, **changes):
@@ -209,7 +210,8 @@ def long_lists(place, here, params=None):
     """The place with every long list as the page and Kiwi Server show it: from nine rows on a search, and what needs somebody
     on top; 50 rows, then Show 50 more. `here`: the place's address; `params`: its parameters (list_view). A list is a group's
     rows (its settings stay where they are), a table, or the groups that name one list (`list`: Services, a group a machine).
-    Overview's groups have no search. A part gets `long` = {key, search: {q, name, go, keep, label} or None}; the button is a row."""
+    Overview's groups have no search. A group's `few`: up to so many rows it has none either (a list that is longer in every network);
+    a row that `stays` is none of the list. What a row opens to is cut the same, without a search. A part gets `long` = {key, search: {q, name, go, keep, label} or None}; the button is a row."""
     view, home_ = list_view(params), place.get("key") == "home"
 
     def asked(key):
@@ -229,21 +231,33 @@ def long_lists(place, here, params=None):
             return None
         return row("Show %d more" % min(STEP, fit - shown), button_row=True, more="%d of %d" % (shown, fit),
                    go=list_address(here, view, **{"n__" + key: shown + STEP}))
+    fixed = lambda r: bool(r.get("field") or r.get("stays"))       # noqa: E731
+
+    def opened(r):
+        """A row that opens to more than 50 others: the first 50, and the button."""
+        inner = r.get("expand") or []
+        if len(inner) <= STEP:
+            return r
+        key = machtable.slug("-".join(r.get("mark") or (r["title"],)))
+        most = asked(key)[1]
+        button_ = more(key, most, len(inner))
+        return dict(r, expand=inner[:most] + ([button_] if button_ else []) + _carried(inner[most:]), long={"key": key, "search": None})
     none = row("No match", "Nothing in this list has these words", lines=0, needs=False)
 
     def of_group(p):
-        items = [r for r in p["rows"] if not r.get("field")]
+        p = dict(p, rows=[opened(r) for r in p["rows"]])
+        items, few = [r for r in p["rows"] if not fixed(r)], p.get("few") or LONG
         key = machtable.slug(str(p.get("key") or p.get("title") or "")).replace(":", "-")
         q, most = asked(key)
-        if not key or len(items) <= LONG and not q:
+        if not key or len(items) <= few and not q:
             return p
         out, fit, all_, left = _pick([("", items)], q, most)
-        first = next((i for i, r in enumerate(p["rows"]) if not r.get("field")), 0)
-        last = max((i for i, r in enumerate(p["rows"]) if not r.get("field")), default=0)
+        first = next((i for i, r in enumerate(p["rows"]) if not fixed(r)), 0)
+        last = max((i for i, r in enumerate(p["rows"]) if not fixed(r)), default=0)
         button_ = more(key, sum(1 for r in out.get(0, []) if not r.get("follows")), fit)
-        rows = p["rows"][:first] + (out.get(0) or [none]) + ([button_] if button_ else []) + [r for r in p["rows"][first:last] if r.get("field")] \
+        rows = p["rows"][:first] + (out.get(0) or [none]) + ([button_] if button_ else []) + [r for r in p["rows"][first:last] if fixed(r)] \
             + p["rows"][last + 1:] + _carried(left)
-        return dict(p, rows=rows, long={"key": key, "search": search(key, p.get("title")) if all_ > LONG else None})
+        return dict(p, rows=rows, long={"key": key, "search": search(key, p.get("title")) if all_ > few else None})
 
     def of_table(p):
         key, own = p.get("mark") or "machines", bool(p.get("filter"))
@@ -264,7 +278,7 @@ def long_lists(place, here, params=None):
     def of_many(ps):                    # (long by its groups: a few machines with two services each are no long list)
         key = ps[0]["list"]
         q, most = asked(key)
-        if len(ps) <= LONG and sum(len(p["rows"]) for p in ps) <= STEP and not q:
+        if len(ps) <= (ps[0].get("few") or LONG) and sum(len(p["rows"]) for p in ps) <= STEP and not q:
             return ps
         out, fit, _all, _left = _pick([("%s %s" % (p["title"], p.get("desc") or ""), p["rows"]) for p in ps], q, most)
         shown = [dict(ps[i], rows=rows) for i, rows in out.items()] or [group("", [none])]
@@ -3027,7 +3041,7 @@ def recovery(rep, error="", now=None):
                         buttons=[button(d["label"], d["do"]) for d in c.get("do") or []] if c["ok"] is not True else []))
     desc = ("1 gap, with what to do" if gaps == 1 else "%d gaps, each with what to do" % gaps if gaps else "No gaps found") \
         + (" · checked %s ago" % short(now - rep["looked"]) if rep.get("looked") else "")
-    parts = [group("Readiness", rows, desc=desc, link="docs/recovery.md",
+    parts = [group("Readiness", rows, desc=desc, link="docs/recovery.md", few=STEP,     # (two or three a machine; the gaps are first)
                    info="Could this network be restored? A triangle is a gap. A question mark is your choice, or cannot be told from here.")]
     cases = []
     for k in rep["cases"]:
@@ -3048,7 +3062,7 @@ def recovery(rep, error="", now=None):
             else:
                 inner.append(row(h["label"], h.get("line") or "", info=info_of(h.get("info")), buttons=[button(label, do)], lines=0))
         cases.append(row(k["title"], expand=inner, mark=("case", k["id"])))
-    parts.append(group("Scenarios", cases, desc="What happens automatically, and what you do"))
+    parts.append(group("Scenarios", cases, desc="What happens automatically, and what you do", few=STEP))
     if rep.get("ways"):
         parts.append(group("Ways in", [row(w["title"], w["line"], info=w.get("info") or "") for w in rep["ways"]],
                            desc="Each key and password, and what it opens", key="ways"))
@@ -4662,9 +4676,9 @@ def audit_log(items, show="all", missing=(), host=None):
             fits = len(both) <= TEXT_LIMITS["sub"]
             rows.append(row(title, both if fits else said, info=info_of("" if whole else ", ".join(hosts), "" if fits else line, i.get("info"),
                                                                        "With %s" % i["device"] if i.get("device") else ""),
-                            lines=3, go="/jobs/%s" % i["job"] if i.get("job") else None,
+                            lines=3, go="/jobs/%s" % i["job"] if i.get("job") else None, needs=False,      # (by time, whatever failed)
                             pills=[(word, "bad" if i.get("state") == "failed" else "dim")] if word else []))
-        parts.append(group(day, rows))
+        parts.append(group(day, rows, list="activity", few=STEP))
     if not shown:
         parts.append({"kind": "status", "icon": "document-open-recent-symbolic", "title": "Nothing here",
                       "desc": "Nothing of this kind in the last 30 days." if host
@@ -5709,12 +5723,12 @@ def admins_group(a):
                                        " %s." % (OFFBOARD_LAST if a.get("emergency_only") else LAST_ADMIN) if active == [p["name"]] else ""), "Remove"]}]))
         if st == "on" and not a.get("people"):
             rows.append(row("No admins yet", "Add admin… makes one", lines=0))
-    rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO,
+    rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO, stays=True,
                     switch={"on": bool(a.get("emergency_only")), "do": "password-emergency:%s" % ("off" if a.get("emergency_only") else "on")}
                     if st == "on" else None))
     if st in ("on", "off", "down") or (a.get("roles") and st != "locked"):
         on = bool(a.get("roles"))
-        rows.append(row("Controller roles", "By each controller's person" if on else "Off: every controller is an admin", info=ROLES_INFO,
+        rows.append(row("Controller roles", "By each controller's person" if on else "Off: every controller is an admin", info=ROLES_INFO, stays=True,
                         mark=("for", "controller-roles"),
                         switch={"on": on, "do": "controller-roles:%s" % ("off" if on else "on"), "ask": [
                             "Turn off controller roles?", "Every controller then manages the network as an admin.", "Turn off"] if on else [
@@ -5858,11 +5872,11 @@ def controllers(net):
                         if x.get("removable") else [])))
     keys = net.get("keys")
     if keys:
-        rows.append(row("Controller keys", "Hybrid: classical and post-quantum combined" if keys == "hybrid" else "Classical (X25519)",
+        rows.append(row("Controller keys", "Hybrid: classical and post-quantum combined" if keys == "hybrid" else "Classical (X25519)", stays=True,
                         buttons=[button("Rekey to hybrid…", "rekey")] if keys == "classic" and not net.get("rekey_pending") else [],
                         gap=True))
     if net.get("old_store"):
-        rows.append(row("Pre-rekey store", "Kept beside it; the old keys open it",
+        rows.append(row("Pre-rekey store", "Kept beside it; the old keys open it", stays=True,
                         buttons=[button("Delete…", "delete-old-store", "", ["Delete the secret store as it was before the rekey?",
                                                                             "The old keys open it.", "Delete"])], gap=True))
     parts = ([reset_part(net["reset"], net.get("side"))] if (net.get("reset") or {}).get("state") in ("waiting", "ready") else []) + (

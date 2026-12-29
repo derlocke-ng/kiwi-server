@@ -10412,7 +10412,7 @@ def make_app(control: Control):
         except (KiwiError, OSError) as e:
             rep, error = None, "The report could not be made: %s" % e
         if not classic(request):
-            return shared_place(request, "/recovery", uimod.recovery(rep, error or ""))
+            return shared_place(request, "/recovery", lists(request, "/recovery", uimod.recovery(rep, error or "")))
         return page("breaks.html", request, "/recovery", rep=rep, error=error)
 
     def try_page(request, status=200, **kw):
@@ -10672,7 +10672,7 @@ def make_app(control: Control):
         if not classic(request):
             net, _ms, _st, _info = page_net()
             log = control.audit_tail(200, ssh="beside", addresses=allowed(request, "controllers"))
-            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=log), show)
+            place = lists(request, "/activity", uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=log), show))
             body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/activity"))
             return page("ui.html", request, "/activity", live=True, adw=True, place=place, body=body)
         show, days = audit_days(show, allowed(request, "controllers"))
@@ -11282,7 +11282,7 @@ def make_app(control: Control):
             for c in net["controllers"]:
                 c["me"] = c["name"] == me
         net["spare"], net["reset"] = control.spare_state(), reset_state(request)
-        place = uimod.controllers(net)
+        place = lists(request, "/controllers", uimod.controllers(net))
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
                       show=request.query_params.get("show", ""))

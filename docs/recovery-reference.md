@@ -313,14 +313,17 @@ If both the network password and recovery key are lost, an admin controller can
 the machine's screen and the recovery key for the network backup.
 
 To fetch the newest backup, enter the **Address of one of its machines**
-(add `:PORT` if SSH uses another port) and a **New network password** twice.
+(add `:PORT` if SSH uses another port) and:
 
-The report names the machine and its address. The machine learns the new SSH key when it receives
-a network backup after the update. That key can only fetch the newest encrypted network backup.
-Anyone with your recovery key and the address can now fetch and open it.
+- **With one network password**: that password, as it was last. The network keeps it. A found recovery key alone fetches nothing.
+- **Where admins have accounts**: a **New network password** twice. The recovery key alone is enough, so anyone with it and the
+  address can fetch and open the network backup.
 
-If the machine refuses the recovery key alone, the page asks for the last network password and
-keeps it. Without that password or a reachable machine, choose **From a file…** or
+You need not know which it was: when the machine refuses the recovery key alone, the page asks for the last password.
+A machine learns the SSH key for this with each network backup, also after a change from one to the other. That key can
+only fetch the newest encrypted network backup. The report names the machine and its address.
+
+Without that password or a reachable machine, choose **From a file…** or
 **From offsite copy…** and enter a **New network password** of at least
 12 characters twice. For SFTP, compare the host key fingerprint with the
 provider's before sending the password. [Restore from the command line](backups-reference.md#restore-a-network-backup).

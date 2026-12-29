@@ -108,17 +108,22 @@ def read(secrets):
         return {}
 
 
-def note(secrets, public=None, now=None, recovery=None):
-    """Keep the password line through an upgrade, but not through a change of recovery key."""
+def note(secrets, public=None, now=None, recovery=None, alone=True):
+    """`recovery`: the line of the recovery key alone, `alone`: whether it lets anybody in (only where admins have accounts: a network
+    with one password asks for that too, the owner, 16 Dec 2026). A new recovery key ends the password's line of the old one."""
     was = read(secrets)
+    before = dict(was)
     if recovery and was.get("recovery") not in (None, recovery):
         was.pop("key", None)
-    if (not public or public == was.get("key")) and (not recovery or recovery == was.get("recovery")):
-        return False
+    if not alone:
+        recovery = None
+        was.pop("recovery", None)
     if public:
         was["key"] = public
     if recovery:
         was["recovery"] = recovery
+    if was == before:
+        return False
     was["at"] = int(time.time() if now is None else now)
     util.write_text(os.path.join(secrets, FILE), json.dumps(was) + "\n", 0o600)
     return True

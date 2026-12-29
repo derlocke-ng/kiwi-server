@@ -2504,6 +2504,7 @@ class Control:
         return dict(whose, mode=mode)
 
     def _copy_access(self, password):
+        """What fetches a network backup after the switch: the recovery key alone, or with `password` where there is one again."""
         from . import copylogin
         try:
             key = util.read_text(os.path.join(self.store.link, storemod.COPY_KEY)).strip()
@@ -2513,9 +2514,7 @@ class Control:
         if not storeopen.KEY.fullmatch(key) or (os.path.isfile(marked) and
                                                storemod.copy_key_names_another(util.read_bytes(marked), util.read_text(self.store.recipients))):
             raise KiwiError("The backup signing key is missing.")
-        lines = {"recovery": copylogin.pair(key)[1]}
-        if password:
-            lines["key"] = copylogin.pair(key, password)[1]
+        lines = {"key": copylogin.pair(key, password)[1]} if password else {"recovery": copylogin.pair(key)[1]}
         return {copylogin.FILE: storeopen.encode(dict(lines, at=int(self.clock())))}
 
     @contextlib.contextmanager
@@ -2636,8 +2635,8 @@ class Control:
             os.remove(self.salt_file + ".next")     # (cut before the store took it: the old one counts)
 
     def _note_copy_login(self, password=None):
-        """The next network backup puts these public lines on the machines. Only a login or a change of
-        password can supply the older one."""
+        """The next network backup puts this public line on the machines: the recovery key's alone where admins have accounts, else the
+        one of the recovery key and the password together, which only a login or a change of the password can supply."""
         from . import copylogin
         try:
             key = util.read_text(os.path.join(self.store.link, storemod.COPY_KEY)).strip()
@@ -2647,7 +2646,7 @@ class Control:
             if not re.fullmatch(r"[0-9a-f]{64}", key):
                 return
             public = copylogin.pair(key, password)[1] if password else None
-            if copylogin.note(self.store.link, public, recovery=copylogin.pair(key)[1]):
+            if copylogin.note(self.store.link, public, recovery=copylogin.pair(key)[1], alone=self.network_mode() == "accounts"):
                 self._sync_store()
                 self._copy_tried = -1e12
         except (KiwiError, OSError, ValueError) as e:
@@ -3405,7 +3404,7 @@ class Control:
         made = (state.get("copy") or {}).get("hosts") or {}
         newest = max([int(t) for t in made.values() if isinstance(t, (int, float))] or [0])
         mine = copylogin.read(self.store.link)
-        if not mine.get("recovery"):
+        if bool(mine.get("recovery")) != (self.network_mode() == "accounts"):
             self._note_copy_login()
             mine = copylogin.read(self.store.link)
         if (now - newest < self.COPY_EVERY and not copylogin.waits(mine, state)) or now - getattr(self, "_copy_tried", -1e12) < self.COPY_RETRY:

@@ -160,6 +160,15 @@ class TestRecovery(unittest.TestCase):
             copylogin.stored(state, "a", mine["recovery"])
             self.assertEqual(copylogin.ready(mine, state, ["a"]), ["a"])
 
+    def test_not_alone_beside_a_password(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertTrue(copylogin.note(d, "ssh-ed25519 pw", recovery="ssh-ed25519 key", alone=False, now=1))
+            self.assertEqual(copylogin.read(d), {"key": "ssh-ed25519 pw", "at": 1})
+            self.assertFalse(copylogin.note(d, recovery="ssh-ed25519 key", alone=False, now=2))
+            copylogin.note(d, recovery="ssh-ed25519 key", now=3)
+            self.assertTrue(copylogin.note(d, recovery="ssh-ed25519 key", alone=False, now=4))
+            self.assertEqual(copylogin.read(d), {"key": "ssh-ed25519 pw", "at": 4})
+
     def test_the_machine_to_fetch_from(self):
         def host(name, modules=(), wg_host="", port=22):
             return types.SimpleNamespace(name=name, modules=list(modules), role_settings_raw={"vpn-server": {"wg_host": wg_host}} if wg_host else {},

@@ -10466,6 +10466,8 @@ def make_app(control: Control):
             return login_page()
         try:
             good = control.try_recovery(recovery, u, address(request))
+        except storeopen.Damaged:
+            raise
         except KiwiError as e:              # (not looked at, or it could not be checked: never "not this network's")
             return try_page(request, error=str(e))
         if good:
@@ -10485,6 +10487,8 @@ def make_app(control: Control):
             return JSONResponse({"error": "a JSON object: {recovery}"}, status_code=400)
         try:
             good = await run_in_threadpool(control.try_recovery, body["recovery"], who, address(request))
+        except storeopen.Damaged:
+            raise
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         if good:

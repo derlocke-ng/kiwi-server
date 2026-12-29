@@ -6,14 +6,15 @@
 #   tests/drills/join-login-kanidm.sh [WORKDIR]      (the checkout is the folder it is run from; pictures in WORKDIR/join-*/shots)
 #
 # join-login-kanidm.py walks: a password only (waits, a device of hers says yes), Not me, a new password, no role, a wrong id, a
-# request from another address, a shared computer's login, then the same with a second factor required (no yes needed).
+# request from another address, a shared computer's login, then the same with a second factor required (no yes needed), and "Log in on
+# another device". join-login-app.py then walks Kiwi Server (GTK) against the same control node, in APP_IMAGE (its packages: app.yml).
 set -eu
 src=$PWD; D=${1:-/work/join-login-lab}; K=docker.io/kanidm; V=${KANIDM:-1.12.4}; P=${PAGE_IMAGE:-localhost/kiwi-suite:latest}
 B=mcr.microsoft.com/playwright/python:v1.55.0-noble
 umask 077
 mkdir -p -- "$D"; cd -- "$D"; D=$(mktemp -d "$PWD/join-XXXXXXXX"); cd "$D"
-mkdir q shots; run=${D##*/}; run=${run,,}; loop=
-end() { [ -z "$loop" ] || kill "$loop" 2>/dev/null || true; podman rm -f -i "$run-kanidm" "$run-page" "$run-walk" >/dev/null 2>&1; rm -f q/* ./*.pw client.json people.json accounts-*.sh; }
+mkdir q shots open; run=${D##*/}; run=${run,,}; loop=
+end() { [ -z "$loop" ] || kill "$loop" 2>/dev/null || true; podman rm -f -i "$run-kanidm" "$run-page" "$run-walk" "$run-browse" "$run-app" >/dev/null 2>&1; rm -f q/* ./*.pw client.json people.json accounts-*.sh door.sock; }
 trap end EXIT
 sed "s|^    ||" > server.toml <<'T'
     bindaddress = "0.0.0.0:8443"
@@ -65,4 +66,15 @@ while :; do
 done & loop=$!
 podman run --rm --name "$run-walk" --memory 3g --ipc=host "${py[@]}" "$B" sh -c \
   "pip install -q --break-system-packages --root-user-action=ignore playwright==1.55.0 2>&1 | grep -v notice; python3 tests/drills/join-login-kanidm.py walk" || { podman logs "$run-page" 2>&1 | tail -n 20; tail -n 5 loop.log; exit 1; }
+A=${APP_IMAGE:-localhost/kiwi-suite:app}
+if podman image exists "$A"; then       # Kiwi Server, without a network but the control page's door
+    cat /etc/ssl/certs/ca-certificates.crt page.crt > trust.pem 2>/dev/null || cp page.crt trust.pem
+    podman run -d --name "$run-browse" --memory 2g --ipc=host "${py[@]}" "$B" sh -c \
+      "pip install -q --break-system-packages --root-user-action=ignore playwright==1.55.0 >/dev/null 2>&1; python3 tests/drills/join-login-kanidm.py browse" >/dev/null
+    podman run --rm --name "$run-app" --timeout 600 --memory 3g --network none --privileged --add-host control.lab.test:127.0.0.1 -v "$src:/src:ro,z" -v "$D:/lab:z" \
+      -w /src -e CI=true -e KIWI_BOXED=1 -e KIWI_NONET=1 -e KIWI_SHOTS=/lab/shots -e SSL_CERT_FILE=/lab/trust.pem --entrypoint bash "$A" \
+      tests/drills/app-preview.sh tests/drills/join-login-app.py 2>&1 | grep -vE 'Gtk-WARNING|dconf|^$' | tail -n 60 | tee app.log
+    touch open/end
+    grep -q "^join-login-app: all passed" app.log || { podman logs "$run-browse" 2>&1 | tail -n 15; podman logs "$run-page" 2>&1 | tail -n 20; exit 1; }
+else echo "Kiwi Server was not walked: $A is not here"; fi
 echo "pictures: $D/shots"

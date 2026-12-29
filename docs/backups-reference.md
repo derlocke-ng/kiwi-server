@@ -150,7 +150,7 @@ any VPN:
 kiwi-server restore --ssh core@192.168.1.5 --into ~/kiwi
 ```
 
-Without an SSH key, use the recovery key and network password to fetch the newest copy from a machine that keeps one.
+Without an SSH key, use the recovery key, together with the network password where the network has one, to fetch the newest copy from a machine that keeps one.
 
 ```bash
 kiwi-server restore --fetch 192.168.1.5 --into ~/kiwi

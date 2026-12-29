@@ -117,11 +117,32 @@ class Accounts(tk.StoreBase):
             c.switch_to_password("short")
         c.switch_to_password(NEW)
         self.assertFalse(os.path.exists(c.open_file))
+        got = copylogin.read(c.store.link)          # the recovery key alone fetches no network backup any more
+        self.assertEqual((got["key"], got.get("recovery")), (copylogin.pair(store.copy_key_from(self.recovery), NEW)[1], None))
         c.lock_store()
         self.assertEqual(c.network_mode(), "password")
         self.assertIsNone(c.login(OLD))
         self.assertTrue(c.login(NEW))
         self.assertEqual(c.answers.held(), held)
+
+    def test_what_fetches_the_network_backup(self):
+        """With one password the machines take the recovery key and that password together. The key alone only while admins have
+        accounts, and what a machine has is replaced with its next network backup."""
+        c, key = self.c, store.copy_key_from(self.recovery)
+        alone, both, new = copylogin.pair(key)[1], copylogin.pair(key, OLD)[1], copylogin.pair(key, NEW)[1]
+
+        def on_a_machine():
+            c._note_copy_login()                    # (each opening does it, and the daily network backup)
+            mine, sent = copylogin.read(c.store.link), []
+            copylogin.install(None, "t", mine.get("key"), recovery=mine.get("recovery"), runner=lambda tgt, script, lines: sent.append(lines.decode()))
+            return [x for x in (alone, both, new) if x in sent[0]]
+        c.lock_store()
+        self.assertTrue(c.login(OLD))
+        self.assertEqual(on_a_machine(), [both])
+        c.switch_to_accounts()
+        self.assertEqual(on_a_machine(), [alone])
+        c.switch_to_password(NEW)
+        self.assertEqual(on_a_machine(), [new])
 
     def test_a_damaged_copy_keeps_the_password(self):
         c = self.c

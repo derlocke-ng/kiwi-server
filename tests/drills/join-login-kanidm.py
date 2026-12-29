@@ -1,5 +1,5 @@
 """The parts of join-login-kanidm.sh, each in a container of its own: people (their passwords and TOTP), serve (the control page), device (what
-Kiwi or Kiwi Server does, with controlsync's own calls), walk (the browser)."""
+Kiwi or Kiwi Server does, with controlsync's own calls), walk (the browser), browse (the browser of the app's walk, join-login-app.py)."""
 import asyncio
 import importlib.util
 import json
@@ -7,6 +7,7 @@ import os
 import secrets
 import ssl
 import sys
+import threading
 import time
 
 spec = importlib.util.spec_from_file_location("lock_drill", os.path.join(os.path.dirname(os.path.abspath(__file__)), "page-lock-kanidm.py"))
@@ -95,6 +96,12 @@ def serve():
     with open(LAB + "omar.pw", "w") as fh:
         fh.write(case.c.login_person("omar", groups=["admins"]))
 
+    def ticks():                            # (the control node's own timer does not run in a test's Control)
+        while True:
+            time.sleep(1)
+            case.c.join_logins.tick()
+    threading.Thread(target=ticks, daemon=True).start()
+
     async def pipe(reader, writer):
         while data := await reader.read(65536):
             writer.write(data)
@@ -108,8 +115,8 @@ def serve():
     async def main():
         ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         ctx.load_cert_chain(LAB + "page.crt", LAB + "page.key")
-        async with await asyncio.start_server(door, "127.0.0.1", 8443, ssl=ctx) as s:
-            await s.serve_forever()
+        async with await asyncio.start_server(door, "127.0.0.1", 8443, ssl=ctx) as s, await asyncio.start_unix_server(door, LAB + "door.sock", ssl=ctx):
+            await s.serve_forever()         # (the socket: for the app's container, which has no network)
     asyncio.run(main())
 
 
@@ -135,6 +142,12 @@ def device(what, name, *more):
         return
     with open(kept) as fh:
         got = json.load(fh)
+    if what == "cancel":
+        print(json.dumps(controlsync.join_cancel(api, got["id"])))
+        return
+    if what == "elsewhere":                 # Log in on another device, as Kiwi asks for it
+        print(json.dumps(api.call("POST", "/api/join/%s/elsewhere" % got["id"], {})))
+        return
     said = controlsync.join_state(api, got["name"], got["id"], got["key"])
     if said["state"] == "in" and "token" not in said:
         api.login(got["name"], got["key"], LAB + "scratch")
@@ -147,9 +160,70 @@ def device(what, name, *more):
     print(json.dumps(said))
 
 
+LAST = {}
+
+
+def gives(pg, name):
+    """The accounts' page filled in as it asks."""
+    who, steps, last = json.load(open(LAB + "people.json"))[name], [], LAST
+    for _ in range(7):
+        pg.wait_for_load_state("load")
+        if "id.lab.test" not in pg.url:
+            return steps
+        if pg.locator("#username:visible").count():
+            steps.append("name")
+            pg.fill("#username", name)
+        elif pg.locator("#totp:visible").count():
+            steps.append("totp")
+            while last.get(name) == int(time.time()) // 30:
+                time.sleep(1)
+            last[name] = int(time.time()) // 30
+            pg.fill("#totp", lock.totp(who["totp"]))
+        elif pg.locator("#password:visible").count():
+            steps.append("password")
+            pg.fill("#password", who["pw"])
+        else:
+            steps.append(pg.inner_text("body")[:160].replace("\n", " "))
+            button = pg.locator("form button[type=submit], form input[type=submit]")
+            if not button.count():
+                return steps
+            button.first.click()
+            pg.wait_for_timeout(1500)
+            continue
+        pg.keyboard.press("Enter")
+        pg.wait_for_timeout(1500)
+    return steps
+
+
+def browse():
+    """The browser of the computer Kiwi Server runs on: each page it opens, with who logs in there, until "end"."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        while not os.path.exists(LAB + "open/end"):
+            for f in sorted(os.listdir(LAB + "open")):
+                if not f.endswith(".json"):
+                    continue
+                with open(LAB + "open/" + f) as fh:
+                    want = json.load(fh)
+                os.remove(LAB + "open/" + f)
+                ctx = browser.new_context(ignore_https_errors=True)
+                pg = ctx.new_page()
+                pg.goto(want["page"])
+                steps = gives(pg, want["person"])
+                pg.click("button.primary")
+                pg.wait_for_load_state("load")
+                with open(LAB + "open/" + f[:-5] + ".new", "w") as fh:
+                    json.dump({"steps": steps, "text": pg.inner_text("body")}, fh)
+                os.rename(LAB + "open/" + f[:-5] + ".new", LAB + "open/" + f[:-5] + ".done")
+                ctx.close()
+            time.sleep(0.2)
+        browser.close()
+
+
 def walk():
     from playwright.sync_api import sync_playwright
-    bad, last = [], {}
+    bad = []
 
     def say(ok, what):
         print("PASS " if ok else "FAIL ", what, flush=True)
@@ -157,37 +231,6 @@ def walk():
 
     def call(*words):
         return json.loads(ask("device", *words))
-
-    def gives(pg, name):
-        """The accounts' page filled in as it asks."""
-        who, steps = json.load(open(LAB + "people.json"))[name], []
-        for _ in range(7):
-            pg.wait_for_load_state("load")
-            if "id.lab.test" not in pg.url:
-                return steps
-            if pg.locator("#username:visible").count():
-                steps.append("name")
-                pg.fill("#username", name)
-            elif pg.locator("#totp:visible").count():
-                steps.append("totp")
-                while last.get(name) == int(time.time()) // 30:
-                    time.sleep(1)
-                last[name] = int(time.time()) // 30
-                pg.fill("#totp", lock.totp(who["totp"]))
-            elif pg.locator("#password:visible").count():
-                steps.append("password")
-                pg.fill("#password", who["pw"])
-            else:
-                steps.append(pg.inner_text("body")[:160].replace("\n", " "))
-                button = pg.locator("form button[type=submit], form input[type=submit]")
-                if not button.count():
-                    return steps
-                button.first.click()
-                pg.wait_for_timeout(1500)
-                continue
-            pg.keyboard.press("Enter")
-            pg.wait_for_timeout(1500)
-        return steps
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -202,7 +245,7 @@ def walk():
             pg = ctx.new_page()
             pg.goto(got["page"])
             say("id.lab.test" in pg.url and "prompt=login" in pg.url or pg.locator("#username:visible").count() == 1, "%s: the page leads to the accounts" % name)
-            return ctx, pg, got, gives(pg, person)
+            return ctx, pg, got, gives(pg, person) if person else []
 
         print("--- a password only")
         ctx, pg, got, steps = phone("pixel", "mira")
@@ -246,6 +289,33 @@ def walk():
         r = pg.goto(SITE + "/join/" + "A" * 43)
         say(r.status == 404 and "Request over" in text(pg) and "mira" not in text(pg), "a wrong id tells nothing")
         shot(pg, "7-wrong-id")
+        ctx.close()
+
+        print("--- on another device, with a password alone")
+
+        def allow(page, name):
+            """Allow at this device on Controllers, and the page's own question after it."""
+            page.goto(SITE + "/controllers")
+            page.locator('form:has(input[name="name"][value="%s"]) button:has-text("Allow")' % name).first.click()
+            shot(page, "12-allow-" + name)
+            page.locator("#adw-alert .verb").click()
+            page.wait_for_load_state("load")
+        ctx, pg, got, steps = phone("slate", None)
+        say(call("laptop", "list")[1]["waiting"] == [], "a request nobody marked is on nobody's list")
+        say(call("elsewhere", "slate") == [200, {"state": "elsewhere"}] and call("state", "slate")["state"] == "elsewhere", "Log in on another device")
+        big.goto(SITE + "/controllers")
+        say("Nobody logged in yet" in text(big) and got["fingerprint"] in text(big), "it stands on Controllers of the other admin, with its fingerprint")
+        shot(big, "11-elsewhere")
+        big.goto(SITE + "/")
+        say("slate" not in text(big), "not on the Overview")
+        allow(big, "slate")
+        said = call("state", "slate")
+        say("slate waits for a yes" in text(big) and said["state"] == "yes" and said["by"] == ["admin", "recovery"],
+            "omar's Allow with a password alone is his login and no yes (%s)" % said)
+        shot(big, "14-waits-after-allow")
+        say(call("laptop", "slate", "allow")[0] == 200, "mira's laptop says yes")
+        said = call("state", "slate")
+        say(said["state"] == "in" and said["me"]["person"] == "omar" and said["me"]["role"] == "admin", "slate is in, as omar's (%s)" % said.get("me"))
         ctx.close()
 
         print("--- no role")
@@ -306,10 +376,38 @@ def walk():
         said = call("state", "miras")
         say(said["state"] == "yes", "so her phone waits for a yes (%s)" % said["state"])
         ctx.close()
+
+        print("--- on another device, with a second factor, and the same device again")
+        for name in ("kims", "fresh", "miras"):                         # (three of one address wait at most)
+            call("cancel", name)
+        ctx, pg, got, steps = phone("omars", "omar")                    # logged in on the phone, Add not pressed
+        say(got["name"] == "omars-2", "his phone asks again under its name (%s)" % got["name"])
+        call("elsewhere", "omars")
+        there = browser.new_context(ignore_https_errors=True, viewport={"width": 1180, "height": 820})
+        page = there.new_page()
+        page.goto(SITE + "/login/account")
+        steps = gives(page, "omar")
+        page.wait_for_url(SITE + "/", timeout=20000)
+        say("totp" in steps, "he logs in at the control page of a computer (%s)" % steps)
+        allow(page, "omars-2")
+        say("omars-2 is in" in text(page), "Allow lets it in at once")
+        pg.click("button.primary")
+        pg.wait_for_load_state("load")
+        say("Request over" in text(pg), "the phone's own page says that the request is over")
+        shot(pg, "13-over")
+        listed = lambda: {j["name"] for j in page.evaluate("fetch('/api/controllers/waiting').then(r=>r.json())")["joined"]}     # noqa: E731
+        page.wait_for_timeout(2500)
+        say({"omars", "omars-2"} <= listed(), "the old key is there until the new one is used (%s)" % sorted(listed()))
+        said = call("state", "omars")
+        say(said["state"] == "in" and said["me"]["person"] == "omar", "the new one is his, and is used")
+        page.wait_for_timeout(3000)
+        say("omars-2" in listed() and "omars" not in listed(), "the old key is out (%s)" % sorted(listed()))
+        there.close()
+        ctx.close()
         browser.close()
     print("join-login-kanidm: %s" % ("FAILED: %d" % len(bad) if bad else "all passed"))
     sys.exit(1 if bad else 0)
 
 
 if __name__ == "__main__":
-    {"people": people, "serve": serve, "device": device, "walk": walk}[sys.argv[1]](*sys.argv[2:])
+    {"people": people, "serve": serve, "device": device, "walk": walk, "browse": browse}[sys.argv[1]](*sys.argv[2:])

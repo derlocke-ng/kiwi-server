@@ -238,7 +238,7 @@ class EmergencyLoginTest(EmergencyBase):
             self.assertIn("five wrong tries", body)
             self.assertNotIn('name="password"', body)
             self.assertNotIn("mira", body)
-        self.assertIn("five wrong tries", self.send("/recover", form={"recovery": key})[1])
+        self.assertIn("Five wrong tries from here. The key was not looked at.", self.send("/recover", form={"recovery": key})[1])
         self.assertTrue(self.c.locked())
         self.later(10)
         status, body, headers = self.send("/recover", form={"recovery": key.lower(), "password": "ignored", "again": "different"})

@@ -81,8 +81,8 @@ Kiwi Server under **Controllers → This controller → Credential reset → Ask
    on its page. For each way back you need the setup code on its screen and the recovery key that goes with the backup.
 2. Choose where the network backup comes from.
 
-   - **Address of one of its machines**. Enter the address. If the machine refuses the recovery key alone, the page asks for the
-     last network password and keeps it. The new machine can fetch the backup only if the other one got a login for that when it
+   - **Address of one of its machines**. Enter the address. Where admins had accounts the recovery key is enough. A network with
+     one password also needs that password, as it was last: the page asks for it and keeps it. The new machine can fetch the backup only if the other one got a login for that when it
      received the backup. A network managed from Linux alone may lack it.
    - **From a file…** Choose the network backup you kept.
    - **From offsite copy…** Give the Offsite URL, user name and password. If asked, compare the SFTP host

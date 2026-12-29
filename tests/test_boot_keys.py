@@ -290,7 +290,7 @@ class TestWhatIsSaid(Node):
         ns = {"Adw": mock.Mock(AlertDialog=lambda **kw: dlg), "GLib": mock.Mock(idle_add=lambda f, *a: f(*a)), "json": json, "os": os,
               "threading": mock.Mock(Thread=lambda target, daemon: mock.Mock(start=target)),
               "run_cli": lambda *a, **kw: (0, '{"controllers": []}', "warning: Its key is still in lime's boot system.\n:: the control node is at 192.0.2.1\n")}
-        win = mock.Mock(toast=lambda *a: toasts.append(a), _controllers=None, current_scope="x")
+        win = mock.Mock(toast=lambda *a: toasts.append(a), _controllers=None, _admins=None, current_scope="x")
         win.doc.path = self.f.path
         with mock.patch.object(controlsync, "folder_too", lambda d: ""):
             test_app_changes.window_part("ask_remove_controller", ns)(win, "pixel")

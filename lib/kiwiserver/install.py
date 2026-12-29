@@ -48,8 +48,10 @@ def made(h, iso):
     """The settings that actually went into these bytes, alongside the id that the installer leaves on disk."""
     path = thin.find(iso)
     if h.target == "coreos-ram":           # no installer to make one; never inherit a disk installer's id
-        util.write_text(iso + ".id", os.urandom(8).hex() + "\n")
+        util.write_text(iso + ".id", (getattr(h, "ram_id", None) or os.urandom(8).hex()) + "\n")
     record = dict(disks(h), id=media_id(iso), bare=os.path.isfile(iso + ".bare"), sha256=thin.sha256(path) or util.sha256_file(path))
+    if h.target == "coreos-ram":
+        record["ram_console"] = True     # an older ISO may carry the network password hash: rebuild it before uploading
     keep(iso, record)
 
 
@@ -98,6 +100,11 @@ def checked_media(path, sha):
         raise
 
 
+def can_upload(h, image):
+    # Leave an attached image bootable and a local stick usable. An old RAM image must not be uploaded again.
+    return matches(h, image) and (h.target != "coreos-ram" or image.get("ram_console") is True)
+
+
 def manual(h, iso, sha=False):
     """Setup steps need only the build record. Check the bytes when handing out the image."""
     path = thin.find(iso)
@@ -105,7 +112,7 @@ def manual(h, iso, sha=False):
         if path:
             stamp = thin.stamp(path)
             rec = built(iso, stamp)
-            if matches(h, rec) and (not sha or rec["sha256"] == _sum(path, stamp)):
+            if can_upload(h, rec) and (not sha or rec["sha256"] == _sum(path, stamp)):
                 return rec
     except (OSError, util.KiwiError):
         pass
@@ -168,7 +175,7 @@ def plan(h, folder, sid=None, override=None, resolve=True):
     address = remote.public_address(h) or (str(net.get("address") or "").split("/")[0] if not net.get("dhcp", True) else "")
     return dict(disks(h), provider=h.provider(), ref=ref, address=address, sid=sid, before=before, image=image, stamp=stamp,
                 bare=os.path.isfile(iso + ".bare") and image.get("bare") is not False,
-                build=not matches(h, image) or bool(used(before, image)), join=join.wanted(h) and not os.path.isfile(join.path(h.fleet, h)))
+                build=not can_upload(h, image) or bool(used(before, image)), join=join.wanted(h) and not os.path.isfile(join.path(h.fleet, h)))
 
 
 def ram_image(old, key):
@@ -330,6 +337,7 @@ def boot_live(client, server, iso_path, key, say, check, sha256, previous, check
     if old and old == previous and old != key:
         try:
             client.delete_media(old)
+            return old
         except KiwiError as e:
             say("the OS image before (%s) stays in %s's storage: %s" % (old, client.name, e))
 

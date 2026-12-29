@@ -20,6 +20,8 @@ class FakeTc:
 
     def run(self, argv, mounts=(), capture=False, check=True):
         self.calls.append(argv)
+        if argv[0] == "gpgv":        # test_publisher.py checks real signatures
+            return types.SimpleNamespace(returncode=0)
         url = argv[-1]
         out = argv[argv.index("-o") + 1] if "-o" in argv else None
         if "/files/" in url:
@@ -46,7 +48,7 @@ class TestLanCache(unittest.TestCase):
         self.image = b"debian netinst"
         base = iso.DEBIAN_BASE % "amd64"
         self.sums = ("%s  debian-13.2.0-amd64-netinst.iso\n" % hashlib.sha256(self.image).hexdigest()).encode()
-        self.up = {base + "SHA256SUMS": self.sums, base + "debian-13.2.0-amd64-netinst.iso": self.image}
+        self.up = {base + "SHA256SUMS": self.sums, base + "SHA256SUMS.sign": b"signature", base + "debian-13.2.0-amd64-netinst.iso": self.image}
         self.held = {"cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.2.0-amd64-netinst.iso": self.image}
 
     def test_the_netinst_comes_from_the_cache_and_is_checked_against_debians_own_sums(self):

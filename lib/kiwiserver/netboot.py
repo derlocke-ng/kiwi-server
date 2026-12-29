@@ -417,9 +417,9 @@ def debian_piece(tc, host, preseed_text, files_dir, cache_dir, mac, https, ca_pe
     arch = d.get("arch") or "amd64"
     base = "https://%s%s/dists/%s/main/installer-%s/current/images/" % (
         d.get("mirror") or "deb.debian.org", (d.get("directory") or "/debian").rstrip("/"), d.get("release") or "stable", arch)
-    r = tc.run(["curl", "-fsSL", "--retry", "5", base + "SHA256SUMS"], mounts=[cache_dir], capture=True)
+    signed = isomod.debian_sums(tc, base, cache_dir, d.get("release") or "stable", arch)
     sums = {}
-    for line in (r.stdout or "").splitlines():
+    for line in signed.splitlines():
         parts = line.split()
         if len(parts) == 2:
             sums[parts[1].lstrip("./")] = parts[0]

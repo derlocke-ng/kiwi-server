@@ -395,4 +395,4 @@ def install(client, server, *args, **kw):
 
 def boot_live(client, server, *args, **kw):
     from . import install as installer, providers
-    installer.boot_live(providers.using(client), providers._server(server), *args, **kw)
+    return installer.boot_live(providers.using(client), providers._server(server), *args, **kw)

@@ -134,6 +134,28 @@ def aliases(d, links):
     return sorted(set("/dev/disk/by-id/" + name for name in names))
 
 
+def in_use(everything, mounts):
+    """(What the card list says, what to do before writing a stick). Both writers may unmount only desktop mounts."""
+    held = [x for x in everything[1:] if x.get("type") not in ("part", "disk")]
+    if any(SYSTEM.fullmatch(m) for m in mounts):
+        return "The system runs from it", "Choose another drive. The system runs from this one"
+    if "[SWAP]" in mounts or any(x.get("fstype") == "swap" for x in held):
+        return "Swap in use on it", "Turn off swap on this drive first"
+    if any(x.get("type") == "crypt" for x in held):
+        return "A LUKS volume on it is open", "Close the LUKS volume on this drive first"
+    if any(x.get("type") == "lvm" for x in held) or any(x.get("fstype") == "LVM2_member" for x in everything):
+        return "Holds LVM volumes", "Deactivate the LVM volumes or use another drive"
+    if any(str(x.get("type") or "").startswith("raid") for x in held) or any(
+            x.get("fstype") in ("linux_raid_member", "isw_raid_member", "ddf_raid_member", "zfs_member") for x in everything):
+        return "A RAID member", "Stop the RAID array or use another drive"
+    if held:
+        return "In use: %s" % held[0].get("name"), "Close %s first" % held[0].get("name")
+    for m in mounts:
+        if not AUTOMOUNT.fullmatch(m):
+            return "Mounted at %s" % m, "Unmount %s first" % m
+    return "", ""
+
+
 def drives(text, links=None, known=None, need=0):
     """The drives an image may go to, from lsblk's JSON (`lsblk -J -b -O`; `links`: {/dev/sdX: [by-id names]} where lsblk
     has no ID-LINK): [{name, dev, id, size, size_said, model, serial, tran, kind (card or drive), parts, refused, ask, unmount,
@@ -174,26 +196,10 @@ def drives(text, links=None, known=None, need=0):
         size = int(d.get("size") or 0)
         card = mmc or bool(CARD_WORDS.search(re.sub(r"[_/-]", " ", model + " " + " ".join(ids))))
         mounts = [m for x in everything for m in _mounts(x)]
-        held = [x for x in everything[1:] if x.get("type") not in ("part", "disk")]
-        refused = ""
-        if any(SYSTEM.fullmatch(m) for m in mounts):
-            refused = "The system runs from it"
-        elif "[SWAP]" in mounts or any(x.get("fstype") == "swap" and x.get("type") != "part" for x in held):
-            refused = "Swap in use on it"
-        elif any(x.get("type") == "crypt" for x in held):
-            refused = "A LUKS volume on it is open"
-        elif any(x.get("type") == "lvm" for x in held) or any(x.get("fstype") == "LVM2_member" for x in everything):
-            refused = "Holds LVM volumes"
-        elif any(str(x.get("type") or "").startswith("raid") for x in held) or any(
-                x.get("fstype") in ("linux_raid_member", "isw_raid_member", "ddf_raid_member", "zfs_member") for x in everything):
-            refused = "A RAID member"
-        elif held:
-            refused = "In use: %s" % held[0].get("name")
-        elif any(not AUTOMOUNT.fullmatch(m) for m in mounts):
-            refused = "Mounted at %s" % next(m for m in mounts if not AUTOMOUNT.fullmatch(m))
-        elif _yes(d.get("ro")):
+        refused, _todo = in_use(everything, mounts)
+        if not refused and _yes(d.get("ro")):
             refused = "Write-protected: its lock switch"
-        elif not BY_ID.fullmatch(ident or ""):
+        elif not refused and not BY_ID.fullmatch(ident or ""):
             refused = "Has no name that stays (by-id)"
         if not refused and not size:
             refused = "No card in the reader"

@@ -109,7 +109,8 @@ of=/dev/sdX bs=4M conv=fsync`.
 | `armbian.variant` | `minimal` | or `server` |
 | `armbian.reencrypt` | on for a master | Ask for a new [volume key](#the-disks-volume-key) when replacing the builder's one-time LUKS password |
 | `armbian.passphrase` | — | Your own LUKS password for the board, in plain text in the fleet file. An image from a builder gets it at the first apply |
-| `armbian.image_url` | — | another `.img.xz`, its `.sha` beside it (Armbian's own image only) |
+| `armbian.image_url` | — | another `.img.xz`. Kiwi checks Armbian's signature on its default download only. |
+| `armbian.image_sha256` | — | the SHA-256 to check for `image_url`. Without it Kiwi warns, checks a `.sha` file beside the image if there is one (that finds a broken download, not a forged one), and uses the image. |
 
 A board with a static IP address (`network.address`, `dhcp: false`) gets that
 address written at its first start, or with `adopt` for its next reboot: a file of

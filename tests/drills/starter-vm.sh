@@ -384,7 +384,9 @@ windows)
     check $? "port 80 shows the page with its button"
     r=$(curl -s -o page-wrong.html -w '%{http_code}' --max-time 10 --data n=1 "http://127.0.0.1:$P80/erase"); say "a wrong number: $r"
     sleep 3; [ "$r" = 403 ] && ! grep -aq 'kiwi: installing on' serial-windows.log; check $? "a POST with another number erases nothing"
-    r=$(curl -s -o page-yes.html -w '%{http_code}' --max-time 10 --data "n=$n" "http://127.0.0.1:$P80/erase"); say "the button: $r"
+    code=$(grep -aoE 'Install code: [0-9a-f]{6}' serial-windows.log | tail -1 | cut -d' ' -f3)
+    [ -n "$code" ] && ! grep -q "$code" page-live.html; check $? "the install code is on the console only"
+    r=$(curl -s -o page-yes.html -w '%{http_code}' --max-time 10 --data "n=$n&code=$code" "http://127.0.0.1:$P80/erase"); say "the button: $r"
     [ "$r" = 200 ] && grep -q 'Installing. This page changes when the machine has started again.' page-yes.html; check $? "the button's POST: the page says it installs"
     wait_log serial-windows.log 'kiwi: installed: take the stick out' 600; check $? "it installed ($(( $(date +%s) - t0 )) s)"
     up_checks serial-windows.log

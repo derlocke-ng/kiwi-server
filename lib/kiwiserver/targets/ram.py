@@ -1,12 +1,13 @@
 """coreos-ram: a master that lives in RAM only (docs/design/ram-master.md).
 
 The Fedora CoreOS live ISO with the host's live Ignition: every boot starts from the image,
-everything written stays in RAM, no disk is touched. The image holds no role. It holds one
-secret, the machine's SSH host key (signed by the fleet's SSH CA when there is one), so home
+everything written stays in RAM, no disk is touched. The image holds no role. It carries its own
+console password hash and the machine's SSH host key (signed by the fleet's SSH CA when there is one), so home
 knows it is talking to this master. After every boot the master waits with SSH only, and home
 pushes: `kiwi-server watch` sees a blank master and runs apply, which sends the role and puts
 back what the fleet keeps of the master (the WireGuard identity, the Let's Encrypt state).
 """
+import glob
 import hashlib
 import json
 import os
@@ -76,10 +77,36 @@ def scratch_unit():
             % SCRATCH_SCRIPT_PATH)
 
 
-# ---- the host key: the image's one secret ---------------------------------------------
+# ---- the machine's host key and each image's console password -------------------------
 
 def key_dir(host):
     return host.fleet.resolve_path("secrets/ram/%s" % host.name)
+
+
+def console_file(host, mid):
+    return os.path.join(key_dir(host), "console-%s.json" % mid)
+
+
+def consoles(host):
+    for path in sorted(glob.glob(os.path.join(glob.escape(key_dir(host)), "console-*.json"))):
+        try:
+            yield path, json.loads(util.read_text(path))
+        except FileNotFoundError:       # the previous image went away meanwhile
+            pass
+
+
+def temporary_console(host, mid, key):
+    # Only the updater's temporary ISO has no other copy. A person may still have the media they made.
+    path = console_file(host, mid)
+    if os.path.isfile(path):
+        record = json.loads(util.read_text(path))
+        util.write_text(path, json.dumps(dict(record, temporary=key)), 0o600)
+
+
+def retired(host, key):
+    for path, record in consoles(host):
+        if key and record.get("temporary") == key:
+            os.unlink(path)
 
 
 def host_key(host):
@@ -126,10 +153,17 @@ ISSUE = ("This master lives in RAM. After every boot it waits for its role:\n"
 
 def build_butane(host):
     """The live system's Ignition: the base system and the host key, nothing of the role."""
+    from .. import export, iso as isomod
     co = host.cfg["coreos"]
     files, dirs, links, units = [], [], [], []
     f = coreos_t._file
-    user = coreos_t.admin_user(host)
+    # Two builds of the same CoreOS release can both boot. Show which one this is even before login.
+    host.ram_id = isomod.media_id()
+    password = export.password()
+    for path, record in list(consoles(host)):       # a render that no image was made from: its files are written over now
+        if not record.get("version"):
+            os.unlink(path)
+    user = coreos_t.admin_user(host, util.sha512_crypt(password, host.ram_id))
     coreos_t.base_system(host, files, links)
     # Nothing in /etc survives a restart. Give systemd-sysctl the file at boot, even before home sends the role.
     files.append(f(baseline.SYSCTL_PATH, baseline.sysctl_text(host)))
@@ -144,13 +178,14 @@ def build_butane(host):
                   f(sshca.DROP_IN, "HostCertificate %s\nTrustedUserCAKeys %s\n" % (sshca.HOST_CERT, sshca.USER_CA))]
     # logs in RAM, and not much of it: gone at every reboot
     files.append(f("/etc/systemd/journald.conf.d/50-kiwi-ram.conf", "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n"))
-    files.append(f("/etc/issue.d/50-kiwi-ram.issue", ISSUE))
+    files.append(f("/etc/issue.d/50-kiwi-ram.issue", ISSUE + "Image %s. Find its console password in Logins.\n" % host.ram_id))
     dirs.append({"path": ROLE_DIR, "mode": 0o700})
     disk = settings(host)["scratch_disk"]
     if disk:
         files.append(f(SCRATCH_SCRIPT_PATH, SCRATCH_SCRIPT % shlex.quote(disk), mode=0o755))
         units.append({"name": SCRATCH_UNIT, "enabled": True, "contents": scratch_unit()})
     coreos_t.passthrough(co, files, dirs, units)
+    util.write_text(console_file(host, host.ram_id), json.dumps({"id": host.ram_id, "user": user["name"], "password": password}), 0o600)
     return coreos_t.assemble(user, files, dirs, links, units)
 
 
@@ -170,8 +205,13 @@ def live_kargs(host):
 
 def iso(tc, host, ign_path, out_iso, cache_dir):
     """The stock live ISO with this host's live Ignition: the whole system, no installer."""
-    from .. import iso as isomod
+    from .. import iso as isomod, renew
     base = isomod.fcos_base_iso(tc, host.cfg["coreos"]["stream"], cache_dir)
+    if getattr(host, "ram_id", None):
+        path = console_file(host, host.ram_id)
+        stock = renew.STOCK.match(os.path.basename(base))
+        record = dict(json.loads(util.read_text(path)), version=stock.group(1) if stock else os.path.basename(base))
+        util.write_text(path, json.dumps(record), 0o600)
     argv = ["coreos-installer", "iso", "customize", "--live-ignition", ign_path]
     for k in live_kargs(host):
         argv += ["--live-karg-append", k]

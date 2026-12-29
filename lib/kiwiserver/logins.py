@@ -39,6 +39,11 @@ def admin_password_file(host, own=False):
 def console(host):
     """The admin user's password, for the machine's screen: from the secret store, else as the
     fleet file still has it written. SSH takes keys only."""
+    if host.target == "coreos-ram":
+        from .targets import ram
+        return [{"module": "console", "label": "Console password · %s" % " · ".join(filter(None, (r.get("version"), r["id"]))),
+                 "address": "", "user": r["user"], "password": r["password"], "has_password": True,
+                 "note": "Use the image number on the machine's screen."} for _, r in ram.consoles(host)]
     try:
         with open(admin_password_file(host), encoding="utf-8") as fh:
             pw = fh.read().strip()

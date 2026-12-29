@@ -270,7 +270,7 @@ def host_readme(host, o, bundle=None):
     if host.target == "coreos-ram":
         L += ["%s.bu / %s.ign" % (host.name, host.name),
               "    Butane and Ignition of the live system. " + providers.ram_boot(ram_t.settings(host)["scratch_disk"]),
-              "    No role in it; its one secret is the SSH host key in secrets/ram/%s/." % host.name, "",
+              "    It carries the SSH host key and its own console password hash. Find the password in Logins.", "",
               "%s.iso" % host.name,
               "    The whole system: boot from it every time (a hosting provider's CD-ROM, a USB stick).",
               "    After every boot it waits; kiwi-server ram-watch (or apply) applies its role.",
@@ -1467,8 +1467,7 @@ class Renderer:
         if host.target == "coreos-ram":
             os.makedirs(o.media, exist_ok=True)
             ram_t.iso(self.tc, host, o.ign, o.iso, cache_dir)
-            # the live system carries no role; its one secret is the machine's SSH host key
-            util.write_text(o.bare_mark, "this ISO carries no role and none of its secrets, only the machine's SSH host key\n", 0o644)
+            util.write_text(o.bare_mark, "This ISO carries no role. It has the SSH host key and its own console password hash.\n", 0o644)
             return o
         if host.target != "armbian" and not host.cfg.get("disk"):
             raise KiwiError("%s: disk: is required to build an ISO (it is wiped on boot)" % host.name)
@@ -3932,7 +3931,7 @@ def cmd_logins(args):
     """What a person types to get into each service: the address, the user name and the
     password, from the fleet on this computer. The passwords are this command's output."""
     fleet, roles, ms = load(args)
-    rows = []
+    rows, shown = [], []
     for h in fleet.select(args.hosts):
         errs = h.validate(roles) or settings_errors(roles, ms, h)
         if errs and args.hosts:
@@ -3943,7 +3942,16 @@ def cmd_logins(args):
             util.warn("left out: %s" % errs[0])
         else:
             row["logins"] = loginsmod.for_host(h, roles[h.role], ms)
+            if h.target == "coreos-ram" and any(x["module"] == "console" for x in row["logins"]):
+                shown.append(h.name)
         rows.append(row)
+    if shown and not os.environ.get("KIWI_CONTROL_JOB"):     # the control page records who asked there
+        from . import auditchain
+        directory = os.path.join(fleet.dir, "control")
+        with util.dir_lock(directory):
+            auditchain.append(os.path.join(directory, "audit.jsonl"), {
+                "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": getpass.getuser(), "what": "logins shown",
+                "hosts": shown}, auditchain.key_from_seed(fleet.dir))
     if args.porcelain:
         print(json.dumps({"hosts": rows}, indent=2))
         return
@@ -4565,7 +4573,8 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
                 return None
             if not kept:
                 util.write_text(base + ".renewal", "made for a change of its OS image\n", 0o600)
-            renewal.begin(server["id"], thin.find(r.build(h, cache).iso), _iso_key(h), version, had,
+            # The build record and .renewal belong to the ISO name. begin finds the bytes (possibly .thin) before upload.
+            renewal.begin(server["id"], r.build(h, cache).iso, _iso_key(h), version, had,
                           update=r.updating or h.name in getattr(r, "catch_up", ()),
                           pending_images=getattr(r, "pending_images", {}).get(h.name))
         except (KiwiError, OSError) as e:
@@ -4775,7 +4784,9 @@ def vps_install(args, fleet, client, server):
             raise KiwiError("Could not record the installation of %s (%s). The installer did not start." % (h.name, e)) from e
         say = lambda m: util.say("%s: %s" % (h.name, m))    # noqa: E731
         if ram:
-            installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
+            deleted = installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
+            if deleted:
+                ram_t.retired(h, deleted)
         else:
             installmod.install(client, current, media, key, say, check_start, digest, check_provider)
             # the system in RAM this server ran before is over: the ISO it started from is on no record after `finish`

@@ -77,7 +77,7 @@ def counts(line):
     text = _PREFIX.sub("", line.strip())
     return line.startswith('{"') or bool(_NOT_TOLD.match(line)) or any(
         p.match(text) for p in (_ORDER, _UPDATING, _SENDING, _POSTPONED, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED, _WAIT, _IMAGE, ROLE_WAIT, _DEFERRED,
-                                _WOKE_SENT, _WOKE, _WOKE_NOT))
+                                _WOKE_SENT, _WOKE, _WOKE_NOT, _BEGINS, _LEFT_OUT))
 
 
 class Kept:

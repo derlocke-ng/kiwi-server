@@ -108,13 +108,11 @@ first_key() {
 [ -s "$d/key" ] || first_key || exit 0
 ''' + updateskip.CHECK + r'''# Zincati is already running between windows. Its service condition covers a boot.
 # Check again on every agent tick, even when the control node cannot be reached.
+zincati_off() { case $(LC_ALL=C systemctl is-active zincati.service 2>/dev/null) in inactive|failed|dead|unknown) ;; *) return 1 ;; esac; }
 skip_check() {
     if skip_until=$(kiwi_skipped); then
-        # (while it runs on, the control node does not hear that this window is left out)
-        if systemctl is-active -q zincati.service 2>/dev/null; then
-            systemctl stop zincati.service
-            ! systemctl is-active -q zincati.service 2>/dev/null || skip_until=0
-        fi
+        # (while it runs on, or nobody can say, the control node does not hear that this window is left out)
+        zincati_off || { timeout 30 systemctl stop zincati.service 2>/dev/null; zincati_off; } || skip_until=0
     elif [ -f "$skip_file" ]; then
         skip_clear
     fi
@@ -129,7 +127,7 @@ skip_clear() {
             # The empty file goes only when it runs: until then every tick tries again.
             timeout 30 systemctl start zincati.service 2>/dev/null
             systemctl is-active -q zincati.service 2>/dev/null || return 1 ;;
-        disabled*|masked*|static|indirect|linked*|not-found|*"No such file"*) ;;    # not there, or switched off by a person
+        disabled*|masked*|static|indirect|linked*|alias|generated|transient|not-found|*"No such file"*|*"does not exist"*) ;;    # not there, or switched off by a person
         *) return 1 ;;                                                              # no telling now: the next tick asks again
     esac
     rm -f "$skip_file" && sync "$st"

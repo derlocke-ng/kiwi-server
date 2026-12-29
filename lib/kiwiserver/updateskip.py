@@ -47,6 +47,7 @@ class Skips:
     def __init__(self, folder):
         self.path = os.path.join(folder, "updates-skip.json")
         self.lock = threading.Lock()
+        self.press = threading.Lock()       # (control.skip_updates: one person's press at a time)
 
     def _read(self):
         try:

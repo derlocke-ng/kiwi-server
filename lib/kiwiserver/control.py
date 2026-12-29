@@ -6599,6 +6599,7 @@ class Control:
                 if meta["action"] == "self-update" and set(meta["hosts"]) & self.skips.current(self.clock()).keys():
                     refuse = "The control node skips this window."
                     self._release_started, left_out = "", True      # its next window starts it anew
+                    meta["left_out"] = True
                 if (meta["action"] == "rotate-wireguard" and ask.get("at") == "switch"
                         and ask.get("module") in self.skips.current(self.clock())
                         # (cut off after the new key was sent: the master may have it, so it goes on)
@@ -10353,6 +10354,11 @@ class Control:
                 continue
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
             persons = own and e.get("action") != "update" and e.get("user") != "control"
+            if not own and e.get("user") == "control":      # what waited was this node's own: now a person asked for it too
+                persons = e.get("action") == "update" and meta["action"] not in ("update", "self-update")
+                e["user"] = meta.get("user") or ""
+            if not own and meta["action"] in ("update", "self-update"):
+                e.pop("own_update", None)
             if h in waiting:
                 e["action"] = "update"
                 # Let the machine's own timer have its turn. A person's Retry still works at once.
@@ -12152,25 +12158,32 @@ class Control:
         host = config.Fleet.load(self.fleet_path).hosts.get(name)
         if host is None:
             raise KiwiError("There is no machine of that name.")
+        with self.skips.press:                  # one press after the other: each puts back only what it found itself
+            if on:
+                before = self.skips.current(self.clock()).get(name)
+                until = self.skips.skip(host, self.clock())
+                if self._updates_now(name):     # (a restart may be a moment away: too late for this window)
+                    self.skips.put(name, before)
+                    raise KiwiError("%s is updating now." % name)
+            else:
+                self.skips.forget(name)
+                until = 0
         if on:
-            before = self.skips.current(self.clock()).get(name)
-            until = self.skips.skip(host, self.clock())
-            if self._updates_now(name):         # (a restart may be a moment away: too late for this window)
-                self.skips.put(name, before)
-                raise KiwiError("%s is updating now." % name)
             self.audit(user, "skipped a maintenance window", hosts=[name], until=until)
         else:
-            self.skips.forget(name)
-            until = 0
             self.audit(user, "undid the update skip", hosts=[name])
         return {"machine": name, "until": until}
 
     def _updates_now(self, name):
-        """Is an update that nobody asked for at this machine at the moment?"""
-        for jid in list(self._procs):
+        """Is an update that nobody asked for at this machine at the moment? (A self-update from the moment it has its turn:
+        _run_job writes that down first, then looks at the skips. A person's update that waited runs as `control` too.)"""
+        for jid in list(self._working):
             job = self.job(jid) or {}
-            if job.get("action") in ("update", "self-update") and job.get("user") == "control" and name in (job.get("hosts") or []) and (
-                    job["action"] == "self-update" or any(s["name"] == name and s["state"] == "running" for s in self.summary(job)["steps"])):
+            if job.get("user") != "control" or name not in (job.get("hosts") or []):
+                continue
+            if job["action"] == "self-update" or job["action"] == "update" and (
+                    job.get("network_update") or job.get("until") or job.get("keep_skips")) and any(
+                    s["name"] == name and s["state"] == "running" for s in self.summary(job)["steps"]):
                 return True
         return False
 

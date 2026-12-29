@@ -881,9 +881,11 @@ def emergency_part(logins):
         return row(name if r["known"] or not r["name"] else "%s · unknown name" % name,
                    " · ".join(x for x in ("Not %s" % name if denied else "", util.at(r["at"], "%d %b %H:%M"), r["text"], r.get("controller") or "", r.get("address") or "") if x),
                    dot="bad" if denied else "warn", lines=2, buttons=[buttons[x] for x in ("mine", "not-mine", "dismiss") if x in r["can"]])
-    rows = [one(r) for r in logins[:5]]
-    if len(logins) > 5:
-        rows.append(row("%d more" % (len(logins) - 5)))
+    # The reader's own answers first, then dismissals. Fill up to five without hiding an answer.
+    ordered = sorted(logins, key=lambda r: (not r["can"], "dismiss" in r["can"]))
+    rows = [one(r) for i, r in enumerate(ordered) if i < 5 or r["can"]]
+    if len(logins) > len(rows):
+        rows.append(row("%d more" % (len(logins) - len(rows))))
     return group("Emergency login", rows, desc="With the network password, not confirmed yet",
                  info="The name is what somebody typed. That person confirms it with their own account.", key="emergency-logins")
 
@@ -2848,7 +2850,7 @@ def server_place(name, server, shown=None):
                   buttons=[button("Leave" if on else "Start…", "vps-rescue:%s:%s" % ("off" if on else "on", name))])]
     parts.append(group("Rescue system", rescue))
     if on:      # (a group of its own: a group with a secret gives Kiwi only that address)
-        parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0) if shown else
+        parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0, password=True) if shown else
                                              row("Show", "Each time in the audit log", buttons=[button("Show", "rescue:%s" % name)])],
                            secret="/api/hosts/%s/rescue-password" % name))
     return {"key": "server", "title": "Server snapshots", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
@@ -4005,7 +4007,7 @@ def desktop_overview(v, said, now):
         # (secret: a controller gets it only on asking, shown once, never in a place it keeps)
         # (True: kept, and not asked for yet; each time it is shown is in the audit log)
         shown = row("Show", go="/desktops/%s?show=luks" % name, mark=("luks", name)) if v["luks"] is True \
-            else row(v["luks"], copy=True, lines=0, mark=("luks", name))
+            else row(v["luks"], copy=True, lines=0, password=True, mark=("luks", name))
         parts.append(group("LUKS password", [shown],
                            desc=enrol[2] if enrol else DESK_LUKS_WAITS if v.get("luks_waits") else "",
                            info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))

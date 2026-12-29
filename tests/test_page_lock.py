@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -105,7 +106,157 @@ def gui_method(name, **env):
     return env[name]
 
 
+class LockScriptTest(unittest.TestCase):
+    @unittest.skipUnless(have("node"), "node not installed")
+    def test_idle_and_accepted_use(self):
+        # Run the page's actual script with a clock, a second tab and the two HTTP replies.
+        script = pagelock.JS.removeprefix("<script>").removesuffix("</script>").replace(
+            "{{ lock.js | tojson }}", "{after:300,left:300}")
+        subprocess.run(["node", "-e", """
+const assert=require('node:assert/strict');
+async function check(status){
+  let now=0,tick,bc,left=false,events={},messages=[];
+  const setInterval=f=>tick=f, addEventListener=(k,f)=>events[k]=f, dispatchEvent=()=>{}, scrollTo=()=>{},scrollY=0;
+  const Date={now:()=>now}, location={search:'',replace:()=>left=true};
+  const body={querySelectorAll:()=>[],appendChild(){},insertBefore(){}};
+  const password={textContent:'shown'};
+  const document={body,documentElement:{style:{}},addEventListener,querySelectorAll:s=>s.includes('[data-password]')?[password]:[],
+    createDocumentFragment:()=>({}),getElementById:()=>({focus(){},addEventListener,content:{cloneNode(){}},querySelector:()=>({}),remove(){}})};
+  const BroadcastChannel=class{constructor(){bc=this}postMessage(m){messages.push(m.t)}};
+  const L={mark:'one',other:()=>document.cookie!=='kiwi_page=one',wait:[],on:false,fetch:async()=>({status,ok:status===204,
+    json:async()=>({mark:'one',state:'open',left:290})})};
+  const window={BroadcastChannel,kiwiLock:L}, flush=()=>new Promise(setImmediate);
+""" + script + """
+  if(!status){
+    now=200000; events.visibilitychange(); await flush();
+    now=301000; tick(); await flush(); assert.ok(L.on);
+    assert.equal(password.textContent,'••••••••');
+    events.visibilitychange(); await flush(); assert.ok(L.on);
+    bc.onmessage({data:{mark:'one',t:'unlocked'}}); await flush(); assert.ok(!L.on);
+    now=600000; tick(); await flush(); assert.ok(L.on);
+    document.cookie='kiwi_page=one'; events.visibilitychange(); await flush(); assert.ok(!L.on);
+  }else{
+    now=20000; events.keydown(); assert.deepEqual(messages,[]); await flush();
+    assert.equal(messages.includes('used'),status===204);
+    assert.equal(left,status===401);
+    if(status===423)assert.ok(L.on);
+  }
+}
+Promise.all([0,423,401,204,500].map(check)).catch(e=>{console.error(e);process.exitCode=1});
+"""], check=True)
+
+
 class PageLockTest(LockBase):
+    def test_only_navigation_and_forms_count(self):
+        for path, headers in (("/api/jobs/x/log?offset=0", {}), ("/api/applying", {}), ("/api/invites", {}),
+                              ("/api/controllers", {}), ("/api/devices/a/seen", {}), ("/page-lock", {"Sec-Fetch-Mode": "navigate"}),
+                              ("/controllers", {"Accept": "text/html, application/json"}), ("/controllers", {"Accept": "*/*"}),
+                              ("/controllers", {"Accept": "text/html", "Sec-Fetch-Mode": "cors"}),
+                              ("/controllers", {"Accept": "text/html", "method": "HEAD"}),
+                              ("/controllers?auto=1", {"Sec-Fetch-Mode": "navigate"})):
+            with self.subTest(path, **headers):
+                self.later(.2)
+                self.assertFalse(self.took(self.send(path, cookie=self.cookie, **headers)[2]))
+        self.later(3)
+        self.assertEqual(self.get("/page-lock")[1]["state"], "locked")
+
+    def test_link_without_script_and_form_count(self):
+        for headers in ({"Accept": "text/html,*/*"}, {"Sec-Fetch-Mode": "navigate"}):
+            self.later(4)
+            self.assertTrue(self.took(self.send("/controllers", cookie=self.cookie, **headers)[2]))
+        self.later(4)
+        self.assertEqual(self.form("/controllers/password-mode", emergency_only="")[0], 303)
+        self.later(4)
+        self.assertEqual(self.get("/page-lock")[1]["state"], "open")
+
+    def machine(self):
+        self.c.fleet_info = mock.Mock(return_value={"hosts": [dict(name="a", hostname="a.home", role="node", phase="applied", modules=[], sites=[])]})
+
+    def test_automatic_reloads(self):
+        from kiwiserver import web
+        self.machine()
+        self.c.erase_asked = lambda name: None
+        self.c.vps_server = lambda name: {"waiting": True}
+        for path in ("/hosts/a/remove", "/hosts/a/server"):
+            with self.subTest(path):
+                self.assertIn("auto=1", self.send(path, cookie=self.cookie)[2]["Refresh"])
+        for script in (web.LIVE, web.TEMPLATES["job.html"], pagelock.HEAD_JS):
+            self.assertNotIn("location.reload()", script)
+            self.assertIn("kiwiReload()", script)
+        self.assertIn('searchParams.set("auto","1")', web.TEMPLATES["base.html"])
+        self.assertIn("auto=1", web.TEMPLATES["play.html"])
+
+    def test_secret_pages(self):
+        self.machine()
+        self.c.machine_password = self.c.rescue_password = lambda name: "shown-password"
+        self.c.vps_server = lambda name: {"rescue_password": True}
+        self.c.job = lambda jid: {"state": "ok"}
+        self.c.log = lambda *a: ("job text", 8)
+        with mock.patch.dict(os.environ, KIWI_UI="shared"):
+            for path in ("/controllers", "/hosts/a", "/hosts/a/server", "/settings"):
+                with self.subTest(path):
+                    self.assertNotIn("Cache-Control", self.send(path, cookie=self.cookie)[2])
+            self.c.admins = lambda: {"state": "on", "people": [{"name": "mira", "link": "https://id.x/reset"}]}
+            for path, value in (("/controllers", "https://id.x/reset"), ("/api/controllers", "https://id.x/reset"),
+                                ("/hosts/a?show=luks", "shown-password"), ("/hosts/a/server?show=rescue", "shown-password"),
+                                ("/api/jobs/x/log?text=1", "job text"), ("/api/jobs/x/log?text=1&download=1", "job text")):
+                with self.subTest(path):
+                    status, body, headers = self.send(path, cookie=self.cookie)
+                    self.assertEqual(status, 200)
+                    self.assertIn(value, str(body))
+                    self.assertEqual(headers.get("Cache-Control"), "no-store")
+                    if value == "shown-password":
+                        self.assertRegex(body, r'data-password[^>]*>shown-password')
+                        self.assertIn("[data-password]", pagelock.JS)
+
+    def test_link_file_shown_once(self):
+        link = {"for": "fruit", "file": "link.yaml", "text": "signed-file"}
+        self.c.take_card = lambda *a, **kw: (["ok"], link, [])
+        for look in ("shared", "classic"):
+            with self.subTest(look), mock.patch.dict(os.environ, KIWI_UI=look):
+                _, body, headers = self.send("/federation/card", form={"csrf": self.c.csrf(self.token)}, cookie=self.cookie)
+                self.assertIn("signed-file", body)
+                self.assertEqual(headers.get("Cache-Control"), "no-store")
+
+    def test_game_password_response(self):
+        self.machine()
+        paths = ("/api/machines", "/api/machines/a")
+        for path in paths:
+            self.assertNotIn("Cache-Control", self.send(path, cookie=self.cookie)[2])
+        self.c.fleet_info()["hosts"][0]["games"] = [{"name": "one", "password": "game password"}]
+        for path in paths:
+            with self.subTest(path):
+                _, body, headers = self.send(path, cookie=self.cookie)
+                self.assertIn("game password", str(body))
+                self.assertEqual(headers.get("Cache-Control"), "no-store")
+
+    def test_locked_mark_and_used(self):
+        for path, form in (("/lock-page", {"csrf": self.c.csrf(self.token)}), ("/controllers", None)):
+            with self.subTest(path):
+                headers = self.send(path, form=form, cookie=self.cookie)[2]
+                self.assertIn("kiwi_page=locked", headers.get("Set-Cookie", ""))
+        self.assertEqual(self.form("/page-used")[0], 423)
+
+    def test_ended_login(self):
+        self.c._logins.clear()
+        with self.subTest("state"):
+            self.assertEqual(self.c.page_state(self.token), ("", 0))
+        self.assertEqual(self.form("/unlock-page", password=self.PW)[0], 401)
+
+    def test_clock_back_with_never(self):
+        self.c.lock_after = lambda: 0
+        self.later(-2)
+        self.assertEqual(self.c.page_state(self.token)[0], "locked")
+        self.assertEqual(self.form("/unlock-page", password=self.PW)[0], 200)
+
+    def test_lock_routes_after_takeover(self):
+        self.c.charge.over = (1, "other")
+        for path, status, form in (("/page-lock", 200, None), ("/page-used", 204, {}), ("/lock-page", 200, {}),
+                                   ("/unlock-page", 200, {"password": self.PW}), ("/login/back", 303, None)):
+            with self.subTest(path):
+                got = self.get(path, Accept="application/json") if form is None else self.form(path, **form)
+                self.assertEqual(got[0], status)
+
     def test_five_minutes_unused_and_nothing_is_answered(self):
         """No script has to run for it: the login's cookie alone."""
         self.assertEqual(self.get("/controllers")[0], 200)
@@ -156,20 +307,23 @@ class PageLockTest(LockBase):
     def test_the_network_password_opens_the_same_login(self):
         csrf, old = self.c.csrf(self.token), self.cookie
         self.later(2)
-        self.get("/controllers")                                        # (a second tab: a newer cookie of the same login)
+        self.took(self.send("/controllers", cookie=self.cookie, Accept="text/html")[2])  # (a second tab: a newer cookie of the same login)
         self.later(6)
         self.assertEqual(self.form("/unlock-page", password="not the password")[0], 403)
         self.assertEqual(self.get("/")[0], 423)
         self.assertEqual(self.form("/unlock-page", password=self.PW)[0], 200)
         self.assertEqual(self.c.csrf(self.token), csrf)                 # (a form that was typed into before is still good)
-        self.assertEqual((self.get("/controllers")[0], self.send("/controllers", cookie=old)[0]), (200, 200))
+        self.assertEqual((self.get("/controllers")[0], self.send("/controllers", cookie=old)[0]), (200, 303))
         said = [(e["user"], e["what"]) for e in self.c.audit_tail(2)]
         self.assertEqual(sorted(said), [("admin", "login failed"), ("admin", "unlocked the control page")])
         self.later(5.1)
         status, where, headers = self.send("/unlock-page", form={"password": self.PW, "back": "/controllers?tab=x", "csrf": csrf}, cookie=self.cookie)
         self.assertEqual((status, headers["location"]), (303, "/controllers?tab=x"))       # (without a script)
+        self.assertTrue(self.took(headers))
         for back in ("//evil.example/", "https://evil.example/", "/\\evil.example", "", "x"):
-            self.assertEqual(self.send("/unlock-page", form={"password": self.PW, "back": back, "csrf": csrf}, cookie=self.cookie)[2]["location"], "/")
+            headers = self.send("/unlock-page", form={"password": self.PW, "back": back, "csrf": csrf}, cookie=self.cookie)[2]
+            self.assertEqual(headers["location"], "/")
+            self.took(headers)
 
     def test_wrong_tries_count_as_wrong_logins(self):
         self.later(6)
@@ -185,7 +339,7 @@ class PageLockTest(LockBase):
     def test_lock_now_locks_every_cookie_of_the_login_and_no_other_login(self):
         old, other = self.cookie, None
         self.later(1)
-        self.took(self.send("/controllers", cookie=self.cookie)[2])
+        self.took(self.send("/controllers", cookie=self.cookie, Accept="text/html")[2])
         mine, self.cookie = self.cookie, ""
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         other, self.cookie = self.cookie, mine
@@ -197,6 +351,8 @@ class PageLockTest(LockBase):
         self.assertEqual(self.get("/")[0], 423)
         self.now[0] += 3600
         self.assertEqual(self.form("/unlock-page", password=self.PW)[0], 200)
+        self.assertEqual(self.c.session(self.token), "admin")
+        self.assertIsNone(self.c.session(mine.partition("=")[2]))  # locked and unlocked in the same second
 
     def test_a_clock_put_back_does_not_keep_the_page_open(self):
         self.now[0] -= 3600
@@ -239,7 +395,7 @@ class PageLockTest(LockBase):
         t = threading.Thread(target=listen, args=(self.cookie,), daemon=True)
         t.start()
         self.later(4)
-        self.assertEqual(self.get("/controllers")[0], 200)
+        self.assertEqual(self.get("/controllers", Accept="text/html")[0], 200)
         self.later(4)
         for n in ("2", "3"):                                            # (3: two minutes later, and nobody clicked since)
             mark[0] = n
@@ -329,6 +485,25 @@ class AccountLockTest(LockBase):
         self.assertEqual(self.by_account(), (303, "/"))
         self.assertEqual(self.c.session(self.token), "account:mira")
 
+    def test_return_place_of_a_different_or_ended_login(self):
+        self.later(6)
+        self.at["person"] = "omar"
+        path = "/login/account?unlock=1&back=/private"
+        self.assertEqual(self.by_account(path), (303, "/"))
+        self.later(6)
+
+        def after_logout(*a, **kw):
+            self.c.logout(self.token)
+            return "omar", ["admins"]
+        with mock.patch.object(play, "signed_in", after_logout):
+            self.assertEqual(self.by_account(path), (303, "/"))
+
+    def test_return_place_in_bytes(self):
+        self.later(6)
+        place = "/" + "é" * 500
+        status, to = self.by_account("/login/account?unlock=1&back=" + urllib.parse.quote(place))
+        self.assertEqual((status, json.loads('"' + to + '"')), (303, place[:-1]))
+
     def test_the_account_is_asked_every_time(self):
         """The browser may still be signed in at the accounts: without a password given now nobody gets in, whatever became of the address."""
         self.assertEqual(self.asked["prompt"], "login")
@@ -352,7 +527,7 @@ class AccountLockTest(LockBase):
         self.assertNotIn("Network password", body)
         way = re.search(r'data-account href="([^"]+)"', body).group(1).replace("&amp;", "&")
         self.assertEqual(self.by_account(way), (303, "/controllers"))
-        self.assertEqual((self.c.csrf(self.token), self.send("/controllers", cookie=locked)[0]), (csrf, 200))
+        self.assertEqual((self.c.csrf(self.token), self.send("/controllers", cookie=locked)[0]), (csrf, 303))
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "unlocked the control page")
         self.later(6)
         status, body = self.by_account("/login/account?unlock=tab")     # (in a tab of its own, over what was typed)
@@ -364,7 +539,7 @@ class AccountLockTest(LockBase):
         locked, mark = self.cookie, self.c.page_mark(self.token)
         self.later(6)
         self.at["person"] = "omar"
-        self.assertEqual(self.by_account("/login/account?unlock=tab")[0], 200)
+        self.assertEqual(self.by_account("/login/account?unlock=tab"), (303, "/"))
         self.assertEqual(self.c.session(self.token), "account:omar")
         self.assertNotEqual(self.c.page_mark(self.token), mark)         # (by it the waiting page knows that it is not its login)
         self.assertEqual(self.c.page_state(locked.partition("=")[2])[0], "")
@@ -443,6 +618,17 @@ class LoginPageTest(LockBase):
             self.c.lock_store()
             self.assertEqual(self.shown()[1:], (True, False))           # (a closed store opens with it only)
 
+    def test_login_caches(self):
+        self.c._why_kept = (self.c.clock() + 30, "")
+        self.c.set_password_emergency(True)
+        with self.subTest("mode"):
+            self.assertTrue(self.c.password_shown())
+        self.c._back_heard = (self.c.clock(), True)
+        self.later(-1)
+        self.c.charge.now = lambda: {"before": "old"}
+        self.c.admin_back = lambda: ""
+        self.assertFalse(control.Control.back_here(self.c))
+
     def test_a_no_is_not_asked_of_the_accounts_at_every_look(self):
         self.c.set_password_emergency(True)
         asked = mock.Mock(return_value="")
@@ -488,6 +674,8 @@ class SettingTest(LockBase):
         for damaged in ("defaults: [", "defaults: [oops]", "defaults: []", "defaults: {security: oops}", "[]", ""):
             util.write_text(self.c.fleet_path, damaged)
             self.assertEqual(self.c.lock_after(), 30, damaged)
+        util.write_text(self.c.fleet_path, "defaults:\n  security:\n")
+        self.assertEqual(self.c.lock_after(), 5)
         util.write_text(self.c.fleet_path, "defaults: {}")
         self.assertEqual(self.c.lock_after(), 5)
 

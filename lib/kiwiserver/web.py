@@ -119,10 +119,10 @@ LIVE = """<script>(function () {
         clearInterval(asks); asks = 0; missed = 0;
         /* a page without a mark is the answer to a form: it may show something once (a token, a code), so it stays */
         if (typed || !meta) goes({title: "The control node is back", line: typed ? "What you typed here is not saved." : "What this page shows may be shown only once."}, true);
-        else location.reload();
+        else kiwiReload();
       } else if (!planned || planned.quiet) {       /* only the stream ended */
         clearInterval(asks); asks = 0;
-        if (es && es.readyState === 2) { es = null; if (!reopened++) start(); else if (!touched && meta) location.reload(); }   /* (or the login) */
+        if (es && es.readyState === 2) { es = null; if (!reopened++) start(); else if (!touched && meta) kiwiReload(); }   /* (or the login) */
       }
     }).catch(function () {
       if (!missed++) since = new Date();
@@ -223,7 +223,8 @@ BASE = """{% set hb = bar if bar is defined else {} %}{% set hbn = namespace(tit
 {% if live %}<meta name="kiwi-mark" content="{{ mark }}">{% endif %}
 <title>{% block title %}{% if hb_on and hbn.title %}{{ hbn.title }} · {% endif %}Kiwi{% endblock %}</title>
 """ + FAVICON + """
-<script>(function(){var t=document.cookie.match(/(?:^|; )kiwi_theme=(light|dark)/);if(t)document.documentElement.dataset.theme=t[1]})()</script>
+<script>function kiwiReload(){if(window.kiwiLock&&kiwiLock.on)return;var u=new URL(location.href);u.searchParams.set("auto","1");location.replace(u)}
+(function(){var t=document.cookie.match(/(?:^|; )kiwi_theme=(light|dark)/);if(t)document.documentElement.dataset.theme=t[1]})()</script>
 """ + pagelock.IN_HEAD + """<style>
 /* libadwaita's named colours (1.6 and later), light and dark, as Kiwi Server shows them: one product (the owner, 8 Dec 2026) */
 :root{color-scheme:light;--bg:#fafafb;--fg:rgb(0 0 6/80%);--card:#fff;--side:#ebebed;--line:rgb(0 0 6/7%);--line2:rgb(0 0 6/15%);--muted:rgb(0 0 6/45%);
@@ -1391,13 +1392,13 @@ function clock(){const s=Math.round((Date.now()-since)/1000);return Math.floor(s
 async function away(){if(!since)since=Date.now();window.kiwiAway=1;const kd=document.getElementById("kiwi-down");if(kd)kd.remove();el.className="banner warn";
 el.textContent="The control node restarts{{ ' to update itself' if job.restarts_control and job.action != 'reboot' else '' }} · "+clock()+". This page reloads when it is back.";
 let up=false;try{up=(await fetch("/healthz",{cache:"no-store"})).ok}catch(e){}
-if(up){setTimeout(()=>location.reload(),1500)}else setTimeout(away,3000)}
+if(up){setTimeout(()=>kiwiReload(),1500)}else setTimeout(away,3000)}
 async function poll(){let r;try{r=await fetch("/api/jobs/{{ job.id }}{% if may_log %}/log?offset="+off{% else %}"{% endif %})}catch(e){r={ok:false,status:0}}
-if(!r.ok){if(r.status==401||r.status==404){if(since){location.reload();return}}return away()}
+if(!r.ok){if(r.status==401||r.status==404){if(since){kiwiReload();return}}return away()}
 let d;try{d=await r.json()}catch(e){return away()}
 {% if may_log %}log.textContent+=d.text;off=d.offset;{% endif %}el.textContent=d.state=="waiting"&&d.waits?"Waiting: "+d.waits+".":say[d.state]||d.state;
 el.className="banner "+(d.state=="ok"||(d.state=="restarted"&&!{{ "true" if cut else "false" }})?"{{ 'warn' if job.said else 'ok' }}":d.state=="failed"?"bad":"warn");
-if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"||"{{ job.state }}"=="waiting"))return location.reload();
+if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"||"{{ job.state }}"=="waiting"))return kiwiReload();
 {% if may_log %}const u=log.textContent.match(/https:\\/\\/[^\\s"']+/g),o=document.getElementById("open");
 if(u&&d.state=="running"){const a=document.getElementById("openlink");a.href=a.textContent=u[u.length-1];o.style.display=""}else o.style.display="none";{% endif %}
 if(d.state=="waiting"||d.state=="running")setTimeout(poll,1500)}
@@ -2130,7 +2131,7 @@ The audit log keeps the account's name and what was done.</p>
 else {"title": "Game servers"} %}{% block title %}Kiwi: game servers{% endblock %}{% block main %}
 <style>main{max-width:980px}.who{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .who form{display:inline}.acts form{display:inline}.acts button{margin:2px 4px 2px 0}pre{white-space:pre-wrap;max-height:70vh;overflow:auto}</style>
-{% if refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}
+{% if refresh %}<meta http-equiv="refresh" content="{{ refresh }};url=?job={{ job }}&amp;auto=1">{% endif %}
 {% if person %}<div class="who"><span></span><span class="muted">{{ person }} ·
 <form method="post" action="out">{{ tok }}<button>Log out</button></form></span></div>{% endif %}
 {% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
@@ -3125,7 +3126,7 @@ def make_app(control: Control):
                    ("/api/fleet", COPY_MAX), ("/api/state", COPY_MAX),      # a controller's, read once its token is checked
                    ("/scim/", 2 << 20), ("/accounts/import", 4 << 20)]      # (each says in its own words what is too much)
     app.add_middleware(bodylimit.BodyLimit, limits=BODY_LIMITS)
-    PASSIVE = ("/setup/hoster/", "/machines/hoster/", "/static/", "/favicon", "/api/v1/events")
+    PASSIVE = ("/page-lock", "/play/", "/setup/hoster/", "/machines/hoster/", "/static/", "/favicon", "/api/v1/events")
     V1_OWN = ("state", "ack", "events")      # /api/v1/ routes with no older name
 
     @app.middleware("http")
@@ -3156,7 +3157,8 @@ def make_app(control: Control):
 
     # what a node that another one replaced goes on answering: whether it is one, a login, and a person's word that the
     # other one is gone (Control.act_again)
-    STAYS_OPEN = ("/healthz", "/api/charge", "/api/charge/again", "/api/controller/hello", "/login", "/login/who", "/login/account", "/logout", "/lock", "/controllers/act-again")
+    STAYS_OPEN = ("/healthz", "/api/charge", "/api/charge/again", "/api/controller/hello", "/login", "/login/who", "/login/account",
+                  "/login/back", "/page-lock", "/page-used", "/lock-page", "/unlock-page", "/logout", "/lock", "/controllers/act-again")
 
     @app.middleware("http")
     async def in_charge_only(request: Request, call_next):
@@ -3224,8 +3226,11 @@ def make_app(control: Control):
         if not who or (script and state != "open"):
             return {}
         account = who.startswith("account:")
+        after = control.lock_after() * 60
+        used = page_use(request)
         return {"name": who[8:] if account else who, "account": account, "mark": control.page_mark(tok), "back": back,
-                "js": {"after": control.lock_after() * 60, "left": math.floor(left), "csrf": control.csrf(tok)} if script else None}
+                "js": {"after": after, "left": after if used and after else math.floor(left), "used": used,
+                       "csrf": control.csrf(tok)} if script else None}
 
     def own_place(where):
         """A place of this page to go back to, else its front page: never another site's address."""
@@ -3254,6 +3259,10 @@ def make_app(control: Control):
         r = page("locked.html", request, lock=lock_of(request, back, script=False), error=error)
         r.status_code = 423
         r.headers.update({pagelock.HEAD: "1", "Cache-Control": "no-store"})
+        return marked_locked(request, r)
+
+    def marked_locked(request, r):
+        r.set_cookie(pagelock.MARK, "locked", samesite="strict", secure=request.url.scheme == "https", max_age=12 * 3600)
         return r
 
     @app.middleware("http")
@@ -3306,16 +3315,31 @@ def make_app(control: Control):
     async def too_big(request: Request, exc):
         return JSONResponse({"error": "too big"}, status_code=413)
 
+    def page_use(request):
+        if "authorization" in request.headers:
+            return False
+        if request.method == "GET":
+            if "auto" in request.query_params or request.url.path.startswith(PASSIVE):
+                return False
+            mode = request.headers.get("sec-fetch-mode")
+            if mode is not None:
+                return mode == "navigate"
+            return "text/html" in request.headers.get("accept", "").lower() and not wants_json(request)
+        route = getattr(request.scope.get("route"), "path", "")
+        return request.method not in ("HEAD", "OPTIONS") and (getattr(request.state, "posted", False) or route in PAGE_WRITES)
+
     @app.middleware("http")
     async def keep_session(request: Request, call_next):
         """A page used: the time of the login's last use moves on (Control.refresh). The page's own reloads
         (?auto=1) and polls do not count, or a tab left open would never end its login. And at which of the page's names a
         controller asks is noted: a former one is served as long as somebody uses it (names.py)."""
         response = await call_next(request)
+        if getattr(request.state, "secret_shown", False):
+            response.headers["Cache-Control"] = "no-store"
         if getattr(request.state, "controller", None):
             await run_in_threadpool(control.client_at, request.state.controller, request.headers.get("host"), who="controller_at")
         tok = request.cookies.get(COOKIE)
-        if tok and not getattr(request.state, "lan_only", False) and "auto" not in request.query_params and not request.url.path.startswith(PASSIVE) \
+        if tok and not getattr(request.state, "lan_only", False) and page_use(request) \
                 and COOKIE not in (response.headers.get("set-cookie") or ""):
             new = control.refresh(tok)
             if new and new != tok:
@@ -3421,7 +3445,10 @@ def make_app(control: Control):
                 frame["side"] = dict(frame["side"], areas=[a for a in frame["side"]["areas"]
                                                            if not lacks(who, "GET", "/" if a[0] == "home" else "/" + a[0])])
         # a page with a private key, a recovery key, an invite or a join code in it is kept by no browser and no proxy
-        secret = any(kw.get(k) for k in ("config", "invite", "invite_qr", "join", "made", "cert", "key", "luks_password", "recovery", "shown"))
+        secret = any(kw.get(k) for k in ("config", "invite", "invite_qr", "join", "made", "cert", "signed", "key", "luks_password", "recovery", "shown"))
+        place = kw.get("place") or {}
+        secret = secret or place.get("shown_once") or any(
+            p.get("once") or any(r.get("password") for r in p.get("rows", [])) for p in place.get("parts", []))
         text = env.get_template(template).render(tok=tok, nav=nav, shell=frame, **kw)
         if limited:
             text = uihtml.only(text, lambda method, url, fields: not lacks(who, method, url, fields))
@@ -3628,6 +3655,7 @@ def make_app(control: Control):
             return bearer(request) if "authorization" in request.headers else None
         u = control.session(request.cookies.get(COOKIE))
         if u and util.same_mark(control.csrf(request.cookies.get(COOKIE)), csrf):
+            request.state.posted = True
             return u
         # a controller by its token: no browser sends that header by itself, so no other site can make it post
         return bearer(request) if "authorization" in request.headers else None
@@ -4062,7 +4090,7 @@ def make_app(control: Control):
             return RedirectResponse("./", status_code=303)
         text, _off = control.log(job)
         running = j.get("state") in ("waiting", "running")
-        return play_page(request, log=text, running=running, refresh=2 if running else 0,
+        return play_page(request, log=text, job=job, running=running, refresh=2 if running else 0,
                          title="%s, asked by %s" % ((j.get("hosts") or ["?"])[0], j["user"][5:]))
 
     @app.post("/play/out")
@@ -4988,6 +5016,8 @@ def make_app(control: Control):
     def page_used(request: Request, csrf: str = Form("")):
         """Somebody clicked or typed on the page: keep_session moves the login's last use on."""
         if not posted(request, csrf):
+            if own_mark(request, csrf):
+                return JSONResponse({"error": "locked"}, status_code=423, headers={pagelock.HEAD: "1", "Cache-Control": "no-store"})
             return JSONResponse({"error": "log in"}, status_code=401)
         return Response(status_code=204)
 
@@ -5003,7 +5033,8 @@ def make_app(control: Control):
         if not tok:
             return login_page()
         control.lock_page(tok)
-        return JSONResponse({"state": "locked"}) if wants_json(request) else RedirectResponse("/", status_code=303)
+        r = JSONResponse({"state": "locked"}) if wants_json(request) else RedirectResponse("/", status_code=303)
+        return marked_locked(request, r)
 
     @app.post("/unlock-page")
     def unlock_page(request: Request, password: str = Form(""), back: str = Form("/"), csrf: str = Form("")):
@@ -5037,7 +5068,8 @@ def make_app(control: Control):
         if unlock and not getattr(request.state, "lan_only", False):
             who, login = control.page_login(request.cookies.get(COOKIE))
             if who and who.startswith("account:"):
-                about = login + "." + ("" if unlock == "tab" else base64.urlsafe_b64encode(own_place(back)[:1000].encode()).decode())
+                place = own_place(back).encode()[:1000].decode(errors="ignore")
+                about = login + "." + ("" if unlock == "tab" else base64.urlsafe_b64encode(place.encode()).decode())
         try:
             where, state = playmod.begin(control._session_key, c["client"], control.play_conf(c["issuer"]), home, fresh=True, about=about)
         except KiwiError as e:
@@ -5067,6 +5099,7 @@ def make_app(control: Control):
             token = control.unlock_person(login, person, address(request), groups)
             if not token:                   # somebody else, or it ended: a login of their own, and nothing of the one before
                 control.end_login(login)
+                login = ""
         token = token or (None if fail else control.login_person(person, address(request), groups))
         if not token:
             r = login_view(request, fail or "That account may not manage the network.", account=True)
@@ -5099,9 +5132,10 @@ def make_app(control: Control):
         if not token:
             time.sleep(1)
             return page("recover.html", error="That is not this network's recovery key. After five wrong tries, wait ten minutes.")
+        pending = control.emergency_logins.begin("recovery-key", address(request)) if control.password_emergency() else None
         control.look()
-        if control.password_emergency():        # (this login belongs to a person as well)
-            return who_view(control.emergency_logins.begin("recovery-key", address(request)))
+        if pending:
+            return who_view(pending)
         r = went(request, "/", "The new password is set: log in with it from now on.", who=(control.session(token), ""))
         secure = request.url.scheme == "https"
         logged_in(r, token, secure)
@@ -6281,7 +6315,7 @@ def make_app(control: Control):
                     if pw:
                         control.audit(user(request), "LUKS password shown", hosts=[name], address=address(request))
                         place = dict(place, parts=[uimod.group("LUKS password", [uimod.row(pw, "Each time is in the audit log",
-                                                                                         copy=True, lines=0)],
+                                                                                         copy=True, lines=0, password=True)],
                                                                info=uimod.MACHINE_LUKS_INFO)] + list(place["parts"]))
                 to = {"overview": "/hosts/%s" % name, "settings": "/hosts/%s/settings" % name}
                 marks = {k: lambda _p, k=k: markupsafe.Markup("<!--kiwi:%s-->" % k) for k in ("details", "extras")}
@@ -6422,7 +6456,7 @@ def make_app(control: Control):
             return went(request, "/hosts/" + name, error=e)
         answer = shared_place(request, "/machines", uimod.remove_place(q or {"host": name, "asking": True}))
         if q is None:           # (asked in the background: this page looks again by itself)
-            answer.headers["Refresh"] = "2"
+            answer.headers["Refresh"] = "2;url=?auto=1"
         return answer
 
     @app.get("/api/hosts/{name}/erase")
@@ -7942,6 +7976,7 @@ def make_app(control: Control):
             if show in ("errors", "changes"):
                 whole = "\n".join(jobsummary.shown(whole.splitlines(), show)) + "\n"
             head = {"Content-Disposition": 'attachment; filename="kiwi-%s.log"' % jid} if download else {}
+            head["Cache-Control"] = "no-store"
             return PlainTextResponse(whole, headers=head)
         text, off = control.log(jid, offset)
         now = control.job(jid)
@@ -7987,6 +8022,7 @@ def make_app(control: Control):
         found = sorted((h.get("name") or "", g.get("name") or "", g["password"]) for h in rows for g in h.get("games") or [] if g.get("password"))
         who = found and allowed(request, "secrets") and (user(request) or bearer(request))
         if who:
+            request.state.secret_shown = True
             control.shown(who, hashlib.sha256(json.dumps(found).encode()).hexdigest(), "game server passwords shown",
                           hosts=sorted({n for n, _g, _p in found}), address=address(request))
 
@@ -9124,6 +9160,7 @@ def make_app(control: Control):
         """The first admin's password link is on this place for its day: into the audit log, once for each who saw it."""
         for p in (admins or {}).get("people") or []:
             if p.get("link"):
+                request.state.secret_shown = True
                 control.shown(user(request) or bearer(request), hashlib.sha256(p["link"].encode()).hexdigest(), "password link shown",
                               name=p["name"], address=address(request))
 
@@ -9340,7 +9377,7 @@ def make_app(control: Control):
                 control.audit(user(request), "rescue password shown", hosts=[name], address=address(request))
         answer = shared_place(request, "/machines", uimod.server_place(name, server, shown))
         if server.get("waiting") and not shown:
-            answer.headers["Refresh"] = "3"
+            answer.headers["Refresh"] = "3;url=?auto=1"
         return answer
 
     @app.get("/hosts/{name}/install-media")
@@ -11338,8 +11375,8 @@ def make_app(control: Control):
     @app.get("/api/emergency-logins")
     def api_emergency_logins(request: Request):
         """{logins: [{id, name, known, why, text, at, address, controller, state: open | not-me, can: [mine, not-mine, dismiss, name]}]}: the
-        emergency logins nobody confirmed yet. `can`: what who asks may say to one: the person it names, by an account of their own or
-        their own controller; dismiss: another admin; name: the controller that opened the store without a name."""
+        emergency logins nobody confirmed yet. The person it names may deny it and, as an admin, confirm it with their own account
+        or controller. Another admin can dismiss it. The controller that opened the store without a name can add one."""
         if not asking(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         return JSONResponse({"logins": emergency_seen(request)}, headers={"Cache-Control": "no-store"})
@@ -11564,6 +11601,8 @@ def make_app(control: Control):
         if not changed:
             await run_in_threadpool(time.sleep, 1)
             return JSONResponse({"error": "that is not this network's recovery key; after five wrong tries, wait ten minutes"}, status_code=400)
+        if control.password_emergency():
+            await run_in_threadpool(control.controller_emergency, "recovery-key", who, address(request))
         await run_in_threadpool(control.look)
         return {"changed": True}
 

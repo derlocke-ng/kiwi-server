@@ -653,6 +653,7 @@ class Control:
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
         self.emergency_logins = emergencylogin.EmergencyLogins(self)
         self._logins = {}           # login id -> its token's parts as last used (_token): one login, whichever of its cookies asks
+        self._last_unlock = {}      # login id -> earliest last use of a cookie that still counts
         self._page_locked = set()   # login ids that are locked until somebody unlocks them (pagelock.py)
         self._lock_after_kept = (None, pagelock.DEFAULT)
         self._why_kept, self._why_lock = (0, ""), threading.Lock()     # why the network password is taken, as asked last (password_now)
@@ -3398,7 +3399,7 @@ class Control:
         result = self._login(password, address, who, look)
         return result[0] if result else None
 
-    def _login(self, password, address, who, look):
+    def _login(self, password, address, who, look, controller=False):
         """(token, opened in this call, emergency mode) on success. Only the check under the store lock decides who opened it."""
         self._login_why.set("")
         now = self.clock()
@@ -3465,7 +3466,7 @@ class Control:
             return None
         # (with Emergency only on it belongs to a person: the page asks who, and only then it is a login. emergencylogin.py)
         mode = self.password_emergency() if opened else why not in ("daily", "")
-        emergency = who == "admin" and mode
+        emergency = not controller and who == "admin" and mode
         token = self.emergency_logins.begin(why, address) if emergency else self._token("admin", int(now))
         if storemod.public_of(identity) != self._control_key():     # (looked at after the token: a change ends the tokens before it)
             self._login_why.set("The network password was just changed. Log in with the new one.")
@@ -3485,7 +3486,7 @@ class Control:
             return "daily"
         if not self.accounts_answer():
             return "accounts-down" if self.admin_client() else "no-admin"
-        return "" if self._admin_now() and set(self.admin_accounts()) & self.accounts_been() else "no-admin"
+        return "" if self._admin_now() and (set(self.admin_accounts()) & self.accounts_been()) - self.barred()[1] else "no-admin"
 
     def password_taken(self):
         return bool(self.password_why())
@@ -3547,7 +3548,7 @@ class Control:
             except (KiwiError, OSError):
                 pass
             return True, False
-        result = self._login(password, address, who, look=True)
+        result = self._login(password, address, who, look=True, controller=True)
         if not result:
             return False, False
         _token, opened, mode = result
@@ -3559,8 +3560,11 @@ class Control:
         ok, emergency = self._open_store(password, who, address)
         if not emergency:
             return ok, None
+        return True, self.controller_emergency("store-closed", who, address, person)
+
+    def controller_emergency(self, why, who, address, person=""):
         own = self.controller_persons().get(who) or ""
-        return True, self.emergency_logins.add("store-closed", person if own in ("", self.SHARED, self.NOBODY) else own, address, controller=who)
+        return self.emergency_logins.add(why, person if own in ("", self.SHARED, self.NOBODY) else own, address, controller=who)
 
     def _end_logins(self, who):
         """Two changes in one second must end the login made in between as well."""
@@ -3575,12 +3579,14 @@ class Control:
 
     def _token(self, user, issued, login=None, *ends):
         """A new login has its own id, also in the same second as another. Refresh moves only the time of its last use."""
-        got = (user, issued, int(self.clock()), login or pysecrets.token_hex(16), *(ends or self._login_ends(user)))
+        used = max(int(self.clock()), self._last_unlock.get(login, 0))
+        got = (user, issued, used, login or pysecrets.token_hex(16), *(ends or self._login_ends(user)))
         if not login:
             old = self.clock() - SESSION_HOURS * 3600
             for k in [k for k, g in list(self._logins.items()) if g[1] < old]:
                 self._logins.pop(k, None)
                 self._page_locked.discard(k)
+                self._last_unlock.pop(k, None)
         self._logins[got[3]] = got
         body = "|".join(map(str, (urllib.parse.quote(user, safe=":"), *got[1:])))       # (an emergency login's name is what somebody typed)
         return "%s|%s" % (body, hmac.new(self._session_key, body.encode(), hashlib.sha256).hexdigest())
@@ -3620,12 +3626,15 @@ class Control:
         now = self.clock()
         if not got or now > got[1] + SESSION_HOURS * 3600 or self.locked() or self._has_ended(got):
             return "", 0
-        used, after = max(got[2], self._logins.get(got[3], got)[2]), self.lock_after() * 60
+        current = self._logins.get(got[3])
+        if not current or got[2] < self._last_unlock.get(got[3], 0):
+            return "", 0
+        used, after = max(got[2], current[2]), self.lock_after() * 60
         left = used + (after or SESSION_IDLE_MINUTES * 60) - now
         if not after and left < 0:
             return "", 0
         # (a clock that was put back must not keep a page open for as long)
-        if got[3] in self._page_locked or (after and (left <= 0 or used > now + 60)):
+        if got[3] in self._page_locked or used > now + 60 or (after and left <= 0):
             self._page_locked.add(got[3])
             return "locked", 0
         return "open", left
@@ -3655,9 +3664,13 @@ class Control:
         got = self._logins.get(login)
         if not self._state(got)[0]:
             return None
-        self._page_locked.discard(login)
         self.audit(got[0], "unlocked the control page", address=address)
-        return self._token(got[0], got[1], *got[3:])
+        # A manual lock and unlock can fall in the same second as the last click.
+        now = int(self.clock())
+        self._last_unlock[login] = now if got[2] > now + 60 else max(now, got[2] + 1)
+        token = self._token(got[0], got[1], *got[3:])
+        self._page_locked.discard(login)
+        return token
 
     def unlock_page(self, token, password, address="?"):
         """The same login goes on, opened with the network password: its new token, or None (login_why). Wrong ones count as
@@ -8346,7 +8359,7 @@ class Control:
         if not charge["before"]:
             return True
         at, said = getattr(self, "_back_heard", None) or (None, None)
-        if at is not None and self.clock() - at < 60:
+        if at is not None and 0 <= self.clock() - at < 60:
             return said
         back = self.admin_back()
         heard = chargemod.ask([back[:-len("/login/back")]], [None], os.path.join(self.dir, "ca.pem"), timeout=5) if back else None
@@ -8371,6 +8384,7 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         self._password_put(lambda kept, been: kept.update(emergency_only=bool(on)))
+        self._why_kept = (0, "")
         self.audit(user, "network password: %s" % ("emergency only" if on else "daily login"))
 
     def _password_kept(self):

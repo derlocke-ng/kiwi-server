@@ -17,7 +17,7 @@ MARK = "kiwi_page"              # the cookie a script may read: which login this
 
 def minutes(defaults):
     """security.lock_after of the network's defaults, in minutes; 0: never. What is not one of AFTER counts as not set."""
-    if not isinstance(defaults, dict) or not isinstance(defaults.get("security", {}), dict):
+    if not isinstance(defaults, dict) or not isinstance(defaults.get("security"), (dict, type(None))):
         raise ValueError("defaults and security must be mappings")
     block = defaults.get("security")
     v = str(block.get("lock_after")) if isinstance(block, dict) and block.get("lock_after") is not None else ""
@@ -65,7 +65,7 @@ SCREEN = """{% macro screen(lock, tok, error="") %}<div class="lk" id="kiwi-lock
 # none is asked for anew. And every fetch of the page's scripts waits while the page is locked, and goes on after it.
 HEAD_JS = """<script>(function(){var L=window.kiwiLock={mark:{{ lock.mark | tojson }},on:false,held:{},wait:[]},raw=L.fetch=window.fetch.bind(window);
 L.other=function(){var m=document.cookie.match(/(?:^|; )""" + MARK + """=([^;]*)/);return !m||m[1]!==L.mark};
-function gone(){if(!L.other())return;document.documentElement.style.display='none';location.reload()}
+function gone(){if(L.on||!L.other())return;document.documentElement.style.display='none';kiwiReload()}
 var n=performance.getEntriesByType&&performance.getEntriesByType('navigation')[0];L.back=n&&n.type==='back_forward';if(L.back)gone();
 addEventListener('pageshow',function(e){if(e.persisted)gone()});
 function later(x){return L.on?new Promise(function(ok){L.wait.push(function(){ok(x)})}):x}
@@ -78,23 +78,25 @@ return later(r)})}})()</script>"""
 # the page's own part: covers it after `after` seconds without a click or a key, in every tab of the browser at once. What it covers is
 # taken out of the page and put back as it was. The server's word counts (GET /page-lock): it is asked when the time is up.
 JS = """<script>(function(){var L=window.kiwiLock,C={{ lock.js | tojson }},T=document.getElementById('kiwi-lock-t');if(!L||!T)return;
-var EACH=15000,until=Date.now()+C.left*1000,sent=Date.now(),timer=0,kept=null,y=0,at=[],mod=[],focus=null,title='',again=0;
+var EACH=15000,until=Date.now()+C.left*1000,sent=Date.now(),timer=0,kept=null,y=0,at=[],mod=[],focus=null,title='';
 var bc=window.BroadcastChannel?new BroadcastChannel('kiwi-page'):null;
 function tell(t){if(bc)bc.postMessage({t:t,mark:L.mark,until:until})}
 function post(to,more){var b=new URLSearchParams(more||{});b.set('csrf',C.csrf);return L.fetch(to,{method:'POST',body:b,headers:{Accept:'application/json'},credentials:'same-origin',cache:'no-store'})}
-function leave(){L.on=true;kept=null;document.documentElement.style.display='none';location.replace('/')}
+function leave(){L.on=true;kept=null;document.documentElement.style.display='none';location.replace('/?auto=1')}
 function mark(v,s){document.cookie='""" + MARK + """='+v+';path=/;max-age='+Math.ceil(s||43200)+';samesite=strict'+(location.protocol==='https:'?';secure':'')}
 /* a click or a key: the server hears of it at once, then every 15 seconds at most, and once after the last one */
 function used(){if(L.on||!C.after||timer)return;var d=EACH-(Date.now()-sent);if(d<=0)say();else timer=setTimeout(say,d)}
-function say(){clearTimeout(timer);timer=0;if(L.on)return;sent=Date.now();until=sent+C.after*1000;tell('used');
-post('/page-used').then(function(r){if(r.status===423)cover()}).catch(function(){})}
+function say(){clearTimeout(timer);timer=0;if(L.on)return;sent=Date.now();var next=sent+C.after*1000;
+post('/page-used').then(function(r){if(r.status===423)return L.cover();if(r.status===401)return leave();
+if(r.status===204&&!L.on){until=Math.max(until,next);tell('used')}}).catch(function(){})}
+if(C.used&&!L.back)tell('used');
 ['pointerdown','keydown'].forEach(function(t){addEventListener(t,used,{capture:true,passive:true})});
 function dirty(root){return [].some.call(root.querySelectorAll('form input,form textarea,form select'),function(i){
 if(/^(hidden|search|submit|button)$/.test(i.type)||i.disabled)return false;if(i.type==='checkbox'||i.type==='radio')return i.checked!==i.defaultChecked;
 if(i.tagName==='SELECT')return [].some.call(i.options,function(o){return o.selected!==o.defaultSelected})&&[].some.call(i.options,function(o){return o.defaultSelected});
 return i.value!==i.defaultValue})}
 function hide(){document.querySelectorAll('.showpw[data-on]').forEach(function(b){b.click()});
-if(/[?&]show=/.test(location.search))document.querySelectorAll('[id^="luks-"],code.jc').forEach(function(e){e.textContent='••••••••'})}
+document.querySelectorAll('[data-password],[id^="luks-"],code.jc').forEach(function(e){e.textContent='••••••••'})}
 function cover(){if(L.on)return;L.on=true;clearTimeout(timer);timer=0;hide();mark('locked');dispatchEvent(new Event('kiwi-locked'));
 var b=document.body,un=dirty(b);y=scrollY;at=[].filter.call(b.querySelectorAll('*'),function(e){return e.scrollTop>0||e.scrollLeft>0}).map(function(e){return [e,e.scrollTop,e.scrollLeft]});
 focus=document.activeElement;mod=[].filter.call(b.querySelectorAll('dialog[open]'),function(d){return d.matches(':modal')});title=document.title;kept=document.createDocumentFragment();while(b.firstChild)kept.appendChild(b.firstChild);
@@ -108,13 +110,18 @@ function open_(left,own){if(!L.on||!kept)return;var s=document.getElementById('k
 document.title=title;L.on=false;mark(L.mark,left);mod.forEach(function(d){d.removeAttribute('open');d.showModal()});scrollTo(0,y);at.forEach(function(a){a[0].scrollTop=a[1];a[0].scrollLeft=a[2]});if(focus&&focus.focus)focus.focus({preventScroll:true});
 sent=Date.now();until=sent+left*1000;if(own)tell('unlocked');L.held={};L.wait.splice(0).forEach(function(f){f()});dispatchEvent(new Event('kiwi-unlocked'))}
 /* what the server says: this login is open, locked, or no more this one */
-function ask(){L.fetch('/page-lock?auto=1',{headers:{Accept:'application/json'},credentials:'same-origin',cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
-if(!j.state)return L.on?leave():0;if(j.mark!==L.mark)return leave();if(j.state==='open'&&j.left>1){if(L.on)open_(j.left);else until=Date.now()+j.left*1000}
-else if(j.state==='open'){clearTimeout(again);again=setTimeout(ask,2000);cover()}else cover()}).catch(function(){})}
+function ask(active){L.fetch('/page-lock?auto=1',{headers:{Accept:'application/json'},credentials:'same-origin',cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+if(!j.state)return L.on?leave():0;if(j.mark!==L.mark)return leave();if(j.state!=='open'||j.left<=1)return cover();
+/* A longer server timeout alone is no evidence of use in this browser. */
+if(active){if(L.on)open_(j.left);else until=Date.now()+j.left*1000}
+else until=Math.min(until,Date.now()+j.left*1000)}).catch(function(){})}
 if(C.after)setInterval(function(){if(!L.on&&Date.now()>=until){cover();ask()}},1000);
-document.addEventListener('visibilitychange',function(){if(document.hidden)return;if(C.after&&!L.on&&Date.now()>=until)cover();ask()});if(L.back)ask();
-if(bc)bc.onmessage=function(e){var m=e.data;if(m.t==='unlocked'||m.t==='account')return ask();if(m.t==='out')return L.other()?leave():0;if(m.mark!==L.mark)return;
-if(m.t==='used')until=Math.max(until,m.until);else if(m.t==='locked')cover()};
+document.addEventListener('visibilitychange',function(){if(document.hidden)return;if(C.after&&!L.on&&Date.now()>=until)cover();
+/* Another tab can restore our mark after cover(), even when the broadcast was missed. */
+ask(L.on&&!L.other())});if(L.back)ask();
+if(bc)bc.onmessage=function(e){var m=e.data;if(m.t==='account')return ask(true);if(m.t==='out')return L.other()?leave():0;if(m.mark!==L.mark)return;
+if(m.t==='unlocked')return ask(true);
+if(m.t==='used'&&m.until>Date.now()){if(L.on)return ask(true);until=Math.max(until,m.until)}else if(m.t==='locked')cover()};
 L.cover=function(){cover();tell('locked')};
 document.addEventListener('submit',function(e){var f=e.target,to=f.getAttribute&&f.getAttribute('action');
 if(to==='/lock-page'){e.preventDefault();L.cover();post('/lock-page').catch(function(){})}},true)})()</script>"""

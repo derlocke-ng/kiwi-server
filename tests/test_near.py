@@ -498,6 +498,29 @@ class TestAtHome(AtHome):
         self.assertIn("VPN groups cannot be read", warned.call_args_list[0][0][0])
         self.assertEqual((self.nodes_of(c)[1], self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))     # (not kept)
 
+    def test_a_change_between_the_report_and_the_fetch(self):
+        c = self.with_desk()
+        key = c._agent_keys()["lime"]
+        when = str(int(time.time()))
+        def fetch():
+            got, why = c.piece("lime", when, pieces.request_signature(key, "lime", when, "near"), "near")
+            self.assertIsNone(why)
+            return pieces.unseal(key, got[0]).decode()
+        with mock.patch.object(c, "_client_profile", return_value=(b"", "x")), mock.patch.object(c, "_client_asks", return_value=("k", None)), \
+                mock.patch.object(c, "_signed_for", side_effect=lambda key, what, name, body: (body, "signed")):
+            c.near_line("lime")
+            c.client_answer("desk", "", b"")
+            self.assertIn("desk ", fetch())
+            self.assertTrue(c.client_near("desk", when, "", "")[0])
+            with mock.patch.object(c, "_leaving", return_value={"desk"}):
+                self.assertIsNone(c.client_near("desk", when, "", "")[0])
+                self.assertNotIn("desk ", fetch())
+            data = yaml.safe_load(read(c.fleet_path))
+            data["clients"]["desk"].update(kind="managed", auto_connect=False)
+            write(c.fleet_path, yaml.safe_dump(data))
+            self.assertIsNone(c.client_near("desk", when, "", "")[0])
+            self.assertNotIn("desk ", fetch())
+
     def test_a_removal_ends_it(self):
         c = self.with_desk()
         self.assertEqual((self.nodes_of(c)[1], self.told_to(c, "kumquat")), (["lime", "nashi"], ["desk"]))

@@ -90,13 +90,17 @@ first_key() {
     by fk_send
     if [ "$out" != 200 ]; then logger -t kiwi-agent "its own key: the control node said $out $(head -c 200 "$resp" 2>/dev/null)"; return 1; fi
     read -r _ at s sealed rest < <(grep '^kiwi-key ' "$resp" | head -n 1)
-    if [ -z "$sealed" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s' "$NAME" "$at" "$sealed" | kiwi_hmac "$d/media-key" 2>/dev/null)" != "$s" ]; then
+    if ! [[ $at =~ ^[0-9]{1,12}$ ]] || (( now - 10#$at > 300 || 10#$at - now > 300 )); then
+        logger -t kiwi-agent "its own key: the answer has no time or is too far from this machine's clock"; return 1
+    fi
+    if [ -z "$sealed" ] || [ -z "$rest" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s\n%s' "$NAME" "$at" "$boot" "$sealed" | kiwi_hmac "$d/media-key" 2>/dev/null)" != "$rest" ] \
+            || [ "$(printf 'kiwi-key\n%s\n%s\n%s' "$NAME" "$at" "$sealed" | kiwi_hmac "$d/media-key" 2>/dev/null)" != "$s" ]; then
         logger -t kiwi-agent "its own key: the answer is not signed by the control node"; return 1
     fi
     (umask 077; printf '%s' "$sealed" | base64 -d 2>/dev/null \
         | openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$d/media-key" -out "$d/key.new" 2>/dev/null) \
-        && [ -s "$d/key.new" ] && sync "$d/key.new" 2>/dev/null; [ -s "$d/key.new" ] || { rm -f "$d/key.new"; return 1; }
-    mv -f "$d/key.new" "$d/key" && rm -f "$d/media-key" "$d/media-id" && logger -t kiwi-agent "its own key came: the install media's is gone"
+        && [ -s "$d/key.new" ] && sync "$d/key.new" 2>/dev/null || { rm -f "$d/key.new"; return 1; }
+    mv -f "$d/key.new" "$d/key" && sync "$d" && rm -f "$d/media-key" "$d/media-id" && logger -t kiwi-agent "its own key came: the install media's is gone"
 }
 [ -s "$d/key" ] || first_key || exit 0
 orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGNATURE"
@@ -747,7 +751,7 @@ logins() {
     : >> "$old"
     for try in 1 2; do
         timeout 15 journalctl -q "${from[@]}" -t sshd-session -t sshd -t sudo -t systemd-logind --no-pager -o json \
-            --output-fields=MESSAGE,SESSION_ID,LEADER,_SYSTEMD_SESSION,_PID,_COMM,_UID 2>"$err" \
+            --output-fields=MESSAGE,SESSION_ID,LEADER,_SYSTEMD_SESSION,_PID,_COMM,_UID,_EXE 2>"$err" \
         | awk -v old="$old" -v cur="$cur.next" -v keep="$old.next" -v admin="${ADMIN:-}" '
             # a string field of one object (flat, as journalctl writes it; a quote inside a text is \", so "KEY":" is found
             # only where a field begins). What is no string (null, bytes as numbers) is "". Line ends in a text become spaces
@@ -788,7 +792,11 @@ logins() {
                     came[pid] = who; sent++; print "kiwi-login in " at " " who
                 }
                 else if (root && c == "systemd-logind" && s ~ /^[A-Za-z0-9_]+$/ && (lead in came)) by[s] = came[lead]
-                else if (c == "sudo" && ses != "" && (ses in by) && m ~ /TTY=/ && match(m, /COMMAND=[^ ]+/) && at ~ /^[0-9]+$/) {
+                # sudo writes as the user. The journal may miss the executable if the process has ended.
+                else if (c == "sudo" && ses != "" && (ses in by) && m ~ /TTY=/ && at ~ /^[0-9]+$/) {
+                    exe = field($0, "_EXE")
+                    if (!root && exe != "" && exe !~ /^\/(usr\/)?bin\/sudo( \(deleted\))?$/) next
+                    if (!match(m, /COMMAND=[^ ]+/)) next
                     p = substr(m, RSTART + 8, RLENGTH - 8); sub(/.*\//, "", p)
                     if (p != "" && !((ses, p) in ran)) { ran[ses, p] = 1; sent++; print "kiwi-login sudo " at " " substr(p, 1, 40) " " by[ses] }
                 }
@@ -1049,7 +1057,7 @@ def check_netboot_fetch(key_text, name, when, sign, mac, now):
 def done_lines(body):
     """[(id, exit code, what it said)] of the orders a report says it ran."""
     out = []
-    for line in body.decode(errors="replace").splitlines():
+    for line in facts.directives(body).decode(errors="replace").splitlines():
         if line.startswith("kiwi-done "):
             parts = line.split(" ", 3)
             if len(parts) >= 3 and parts[2].lstrip("-").isdigit():
@@ -1104,12 +1112,14 @@ def check_first_key(key_text, name, when, boot, media, sign, now=None):
     return None
 
 
-def key_line(media_key_text, name, at, own_key):
+def key_line(media_key_text, name, at, own_key, boot):
     """The answer to a first contact: the machine's own key, sealed with the media's key and signed with it."""
     from . import pieces
     sealed = base64.b64encode(pieces.seal(media_key_text, own_key.encode())).decode()
     sign = hmac.new(media_key_text.encode(), ("kiwi-key\n%s\n%d\n%s" % (name, at, sealed)).encode(), hashlib.sha256).hexdigest()
-    return "kiwi-key %d %s %s" % (at, sign, sealed)
+    # The first four words also reach install media made before the answer named the boot.
+    bound = hmac.new(media_key_text.encode(), ("kiwi-key\n%s\n%d\n%s\n%s" % (name, at, boot, sealed)).encode(), hashlib.sha256).hexdigest()
+    return "kiwi-key %d %s %s %s" % (at, sign, sealed, bound)
 
 
 def signature(key_text, name, when, boot, body):

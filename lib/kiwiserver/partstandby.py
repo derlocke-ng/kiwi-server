@@ -43,7 +43,7 @@ import shlex
 import subprocess
 import time
 
-from . import fleetstate, remote, unitsh, util
+from . import facts, fleetstate, remote, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/standby"
@@ -1118,7 +1118,7 @@ GATE_LINE = re.compile(r"^gate=([a-z0-9-]+) (open|closed)\b ?([A-Za-z0-9.-]*)", 
 
 def gates(text):
     """{part: ("open" or "closed", its standby)} as a machine's report says it (facts.SCRIPT)."""
-    return {part: (how, standby) for part, how, standby in GATE_LINE.findall(text or "")}
+    return {part: (how, standby) for part, how, standby in GATE_LINE.findall(facts.directives(text or ""))}
 
 
 def runs_on(raw, state, machine, part, standby):

@@ -79,8 +79,9 @@ class TestClientProfileAndOrders(unittest.TestCase):
             "logger": 'shift 2; echo "$*" >> %(t)s/logged\n',
             "flock": 'exit 0\n',
         }
+        w("control.pem", desktop_keys.pair("control")[0], 0o600)
         for name, body in stubs.items():
-            w("bin/" + name, "#!/bin/bash\n" + body % {"t": self.t}, 0o755)
+            w("bin/" + name, "#!/bin/bash\n" + (desktop_keys.REPLY.replace("T/", self.t + "/") if name == "curl" else "") + body % {"t": self.t}, 0o755)
         self.w("bin/lsblk", "exit 0\n", 0o755)          # no disk of this computer is ever looked at
         # every path of the system the script touches lies in the test's folder
         self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION, "cil": clientagent.CIL})
@@ -130,6 +131,72 @@ class TestClientProfileAndOrders(unittest.TestCase):
                 return f.read()
         except FileNotFoundError:
             return ""
+
+    def test_only_the_answer_to_this_report_can_drop_the_nodes(self):
+        self.w("state/near", "old\n")
+        self.answer("near -")
+        self.w("replay.report", "")
+        self.run_agent()
+        self.assertEqual(self.read("state/near"), "old\n")
+        os.remove(self.t + "/replay.report")
+        self.run_agent()
+        self.assertEqual(self.read("state/near"), "")
+        self.w("state/near", "new\n")
+        self.w("replay.report", "")
+        self.run_agent()
+        self.assertEqual(self.read("state/near"), "new\n")
+
+    def test_the_profile_must_be_the_one_named_and_signed_for_this_request(self):
+        import hashlib
+        self.answer("profile " + "0" * 64)
+        self.run_agent()
+        self.assertFalse(self.read("imported"))
+        self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
+        self.w("replay.profile", "")
+        self.run_agent()
+        self.assertFalse(self.read("imported"))
+
+    def test_a_profile_order_says_when_it_failed(self):
+        at = int(time.time())
+        for oid, signed in (("bad", False), ("good", True)):
+            self.w("profile.sign", desktop_keys.answer("profile", "desk", self.profile, "control" if signed else "wrong"))
+            self.answer("order %s profile - %d %s" % (oid, at, desktop_keys.by_control(clientagent.order_text("desk", oid, "profile", "-", at))))
+            self.run_agent()
+            self.assertIn("kiwi-done %s %s" % (oid, "0 applied again" if signed else "1 "), self.read("run/sent." + ("3" if signed else "1")))
+
+    def test_a_profile_order_waiting_for_the_disk_has_not_succeeded(self):
+        self.clevis_stub()
+        self.cryptsetup_stub("old-password-23", "clevis-key")
+        self.w("state/disk.key", "old-password-23")
+        self.w("add-fails", "")
+        self.with_disk_password("new-password-45")
+        at = int(time.time())
+        self.answer("order a profile - %d %s" % (at, desktop_keys.by_control(clientagent.order_text("desk", "a", "profile", "-", at))))
+        self.run_agent()
+        self.assertIn("kiwi-done a 1 the disk", self.read("run/sent.1"))
+        self.assertEqual(self.read("state/disk.key"), "old-password-23")
+
+    def test_a_short_write_keeps_the_ca(self):
+        script = clientagent.install_script(FakeFleet({"desk": {}}), "desk", "https://control.test", CA_TEXT)
+        script = script.replace(clientagent.DIR, self.t + "/agent").replace(clientagent.SCRIPT_PATH, self.t + "/bin/kiwi-client-agent")
+        script = script.replace("/etc/systemd/system", self.t + "/units").replace("/var/lib/kiwi-client", self.t + "/state")
+        self.w("bin/systemctl", "#!/bin/sh\nexit 0\n", 0o755)
+        self.w("bin/cat", '#!/bin/bash\n[ $# = 0 ] || exec /bin/cat "$@"\nIFS= read -r line || exit 0\n'
+               'if [ "$line" = "-----BEGIN CERTIFICATE-----" ]; then echo partial; exit 1; fi\necho "$line"; /bin/cat\n', 0o755)
+        self.w("agent/ca.pem", "previous")
+        self.w("bin/kiwi-client-agent", "previous", 0o755)
+        env = dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"])
+        self.w("install", script)
+        r = subprocess.run(["sh", self.t + "/install"], input="", text=True, capture_output=True, env=env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.read("agent/ca.pem"), "previous")
+        self.assertEqual(self.read("bin/kiwi-client-agent"), "previous")
+        os.remove(self.t + "/bin/cat")
+        subprocess.run(["sh", self.t + "/install"], input="first public", text=True, env=env, check=True)
+        self.assertEqual(self.read("agent/ca.pem"), CA_TEXT)
+        self.assertEqual(self.read("agent/first"), "first")
+        self.assertEqual(self.read("agent/answers.pub"), "public")
+        self.assertEqual(os.stat(self.t + "/bin/kiwi-client-agent").st_mode & 0o777, 0o755)
 
     def test_a_new_profile_is_applied_once(self):
         import hashlib
@@ -231,7 +298,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w("profile", newer.decode())
         self.w("profile.sign", desktop_keys.answer("profile", "desk", newer))
         self.answer("profile " + hashlib.sha256(newer).hexdigest())
-        installer = "echo \"installed $(cat)\" > %s/run/installed\n" % self.t
+        installer = "VERSION=%d\necho \"installed $(cat)\" > %s/run/installed\n" % (clientagent.VERSION + 1, self.t)
         self.w("agent.new", installer)
         self.w("agent.sign", desktop_keys.answer("agent", "desk", installer.encode()))
         curl = self.read("bin/curl").replace("case $u in */api/client/profile)",
@@ -258,6 +325,13 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()
         self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed")))
         self.assertIn("its new agent is not signed by the control node", self.read("logged"))
+
+        # signed for this request, but older than the version the profile names
+        older = installer.replace("VERSION=%d" % (clientagent.VERSION + 1), "VERSION=1")
+        self.w("agent.new", older)
+        self.w("agent.sign", desktop_keys.answer("agent", "desk", older.encode()))
+        self.run_agent()
+        self.assertFalse(os.path.exists(self.t + "/run/installed"))
 
     def test_a_named_master_is_asked_for_before_the_connection_is_made(self):
         """With every name asked through the VPN, a connection made anew while the tunnel was down could not find
@@ -853,22 +927,35 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
         def order(oid, what, key="control", when=at):
             return "order %s %s - %d %s" % (oid, what, when, desktop_keys.by_control(clientagent.order_text("desk", oid, what, "-", when), key))
+        self.w("bin/systemd-run", '#!/bin/bash\necho "systemd-run $*" >> %s/said\nwhile [[ $1 == --* ]]; do shift; done\n'
+               'printf "%%s\\0" "$@" > %s/queued\n' % (self.t, self.t), 0o755)
+        self.w("bin/rpm-ostree", "#!/bin/sh\necho upgrade failed >&2\nexit 7\n", 0o755)
         self.answer(order("a1", "update"), order("a2", "reboot"), order("a3", "update", key="other"),
                     order("a4", "update", when=at - 3600), "order a5 update - %d" % at,
                     # a sum made with the public half, as a machine's orders are signed with its key: no signature here
                     "order a6 update - %d %s" % (at, machineagent.order_signature(KEY, "desk", "a6", "update", "-", at)))
         self.run_agent()
         said = self.read("said")
-        self.assertIn("--unit=kiwi-order-a1 rpm-ostree upgrade", said)
+        self.assertIn("--unit=kiwi-order-a1", said)
         self.assertEqual(said.count("systemd-run"), 1)                                # a2, a3, a4: not run
         told = self.read("run/sent.1")                                                # the report after, at once
-        self.assertIn("kiwi-done a1 0 started", told)
+        self.assertNotIn("kiwi-done a1 ", told)
         self.assertIn("kiwi-done a2 2 not an order this agent takes: reboot", told)
         self.assertIn("kiwi-done a4 2 too old", told)
         self.assertNotIn("a3", told)
         for oid in ("a3", "a5", "a6"):
             self.assertIn("order %s is not signed by the control node" % oid, self.read("logged"))
+        # systemd expands a doubled dollar in the arguments before running the unit
+        cmd = [s.replace("$$", "$") for s in self.read("queued").split("\0")[:-1]]
+        r = subprocess.run(cmd, cwd=self.t, env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]), capture_output=True)
+        self.assertEqual(r.returncode, 7)
+        self.w("replay.report", "")
+        self.run_agent()
+        self.assertIn("kiwi-done a1 7 upgrade failed", self.read("run/sent.2"))
+        os.remove(self.t + "/replay.report")
         self.run_agent()                                                              # an order runs once
+        self.assertIn("kiwi-done a1 7 upgrade failed", self.read("run/sent.3"))
+        self.assertFalse(os.path.exists(self.t + "/state/update-a1.done"))
         self.assertEqual(self.read("said").count("systemd-run"), 1)
 
     def test_a_restart_is_a_managed_desktops_and_tells_who_is_logged_in(self):
@@ -974,8 +1061,11 @@ class TestClientAgent(unittest.TestCase):
         w("agent/ca.pem", "")
         w("agent/facts.sh", clientagent.FACTS % {"version": clientagent.VERSION})
         # curl: keeps the headers and the body it was given, says 200
-        w("bin/curl", "#!/bin/bash\nb=; : > %(t)s/run/head\nwhile [ $# -gt 0 ]; do case $1 in -H) echo \"$2\" >> %(t)s/run/head; shift ;;"
-                      " --data-binary) b=${2#@}; shift ;; esac; shift; done\ncp \"$b\" %(t)s/run/sent; printf 200\n" % {"t": self.t}, 0o755)
+        w("control.pem", desktop_keys.pair("control")[0], 0o600)
+        w("bin/curl", "#!/bin/bash\n" + desktop_keys.REPLY.replace("T/", self.t + "/") + (
+            'b=; u=report; : > %(t)s/run/head\nwhile [ $# -gt 0 ]; do case $1 in -H) echo "$2" >> %(t)s/run/head; shift ;;'
+            ' -D) h=$2; shift ;; -o) o=$2; shift ;; --data-binary) b=${2#@}; shift ;; esac; shift; done\n'
+            'cp "$b" %(t)s/run/sent; printf 200\n' % {"t": self.t}), 0o755)
         w("bin/logger", "#!/bin/bash\necho \"$*\" >> %s/run/logged\n" % self.t, 0o755)
         w("bin/flock", "#!/bin/bash\nexit 0\n", 0o755)
         self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION, "cil": clientagent.CIL})

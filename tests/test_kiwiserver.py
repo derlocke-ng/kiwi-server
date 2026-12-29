@@ -17423,7 +17423,10 @@ class TestAgent(Base):
             a.answer({"forget": True})
             a.answer({"argv": ["list", f.path, "--porcelain"]})
             self.assertEqual(len(calls), 5)
-        self.assertTrue(agent.reads(["secrets", f.path, "status"]) and agent.reads(["sources", f.path, "list"]))
+        self.assertTrue(agent.reads(["secrets", "status", f.path, "--porcelain"]) and agent.reads(["sources", f.path, "list"]))
+        for words in ("secrets close status", "secrets init status", "sources new list", "sources new list folder",
+                      "sources --name list new folder", "sources update list"):
+            self.assertFalse(agent.reads(words.split()), words)
 
 
 class TestApplyWaves(unittest.TestCase):

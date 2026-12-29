@@ -26,7 +26,7 @@ import time
 
 from . import VERSION, util
 
-READS = {("list",), ("logins",), ("version",), ("names",), ("validate",), ("secrets", "status"), ("sources", "list")}
+READS = {("list",), ("logins",), ("version",), ("names",), ("validate",), ("secrets", "status")}
 IDLE = 1800
 
 
@@ -47,9 +47,10 @@ def reads(argv):
     """Is this a command the agent answers? Only the ones that change nothing."""
     if not argv:
         return False
-    first = (argv[0],)
-    two = tuple(argv[:1]) + tuple(a for a in argv[2:3] if not a.startswith("-"))
-    return first in READS or (len(argv) >= 3 and two in READS)
+    if argv[0] == "sources":       # a missing network moves the action one place, and new takes no network
+        from . import front
+        return len(argv) >= 3 and argv[1] != "new" and not argv[1].startswith("-") and front.is_network(argv[1]) and argv[2] == "list"
+    return (argv[0],) in READS or tuple(argv[:2]) in READS
 
 
 def _stamp(argv):

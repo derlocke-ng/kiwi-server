@@ -3201,6 +3201,9 @@ def make_app(control: Control):
                 await asyncio.sleep(0.1)
         over = control.charge.over
         if over is None:
+            # Machine reports have their own hold below. The CA is public, even while the control nodes wait.
+            if agent and path not in ("/api/report", "/api/machines/report", "/api/client/ca", "/api/device/near") and control.charge.holds():
+                return JSONResponse({"error": "waiting for the control node"}, status_code=503)
             return await call_next(request)
         if agent:
             return JSONResponse({"error": control.charge.holds()}, status_code=421)
@@ -7467,13 +7470,14 @@ def make_app(control: Control):
     reporting = {}              # a machine's name -> [its reports' turn, how many hold or wait for it]
 
     @contextlib.asynccontextmanager
-    async def in_order(name):
+    async def in_order(name, prefix=""):
         """One machine's reports one after the other, in the order they came (asyncio.Lock: first come, first served). They
         run in threads now, and two at once could leave the older one's state over the newer's (backlog 547). Kept only while
         one is asked."""
         if not HOST.match(name or ""):          # (refused in report: no machine of that name)
             yield
             return
+        name = prefix + name
         turn = reporting.setdefault(name, [asyncio.Lock(), 0])
         turn[1] += 1
         try:
@@ -7550,7 +7554,7 @@ def make_app(control: Control):
         h = request.headers
         line, why = await run_in_threadpool(control.first_key, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
                                             h.get("x-kiwi-boot") or "", h.get("x-kiwi-media") or "", h.get("x-kiwi-sign") or "",
-                                            request.client.host if request.client else "")
+                                            address(request))
         if line is None:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         return PlainTextResponse(line + "\n")
@@ -7620,23 +7624,32 @@ def make_app(control: Control):
         body = await request.body()          # (clientagent.LIMIT bytes at most: BODY_LIMITS)
         h = request.headers
         name = h.get("x-kiwi-client") or ""
+        async with in_order(name, "client:"):
+            return await client_reported(name, h, body)
+
+    async def client_reported(name, h, body):
+        if control.charge.holds():          # the other control node may have taken over while this one waited its turn
+            return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         held = h.get("x-kiwi-answers") or ""
         why = await run_in_threadpool(control.client_report, name, h.get("x-kiwi-time") or "", held, h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         await run_in_threadpool(control.client_at, name, h.get("host"))
         if control.charge.holds():
-            return PlainTextResponse("")
+            return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         if h.get("x-kiwi-orders") == "1":
-            return PlainTextResponse("".join(line + "\n" for line in await run_in_threadpool(control.client_answer, name, held, body)))
+            lines = await run_in_threadpool(control.client_answer, name, held, body)
+            return await run_in_threadpool(desktop_reply, h, "report", "".join(line + "\n" for line in lines).encode())
         return JSONResponse({"ok": True})
 
-    @app.post("/api/client/first-key")
+    @app.post("/api/client/first-key", dependencies=[Depends(desktop_check)])
     async def client_first_key(request: Request):
         """A computer that was just enrolled registers the public half of the signing key it made. No login: signed with the
         one-time key its enrolment code brought (Control.client_enrol)."""
         body = await request.body()
         h = request.headers
+        if not await run_in_threadpool(control.first_try, address(request), True):
+            return PlainTextResponse("too many tries from here: again in a minute", status_code=429, headers={"Retry-After": "60"})
         why = await run_in_threadpool(control.client_enrol, h.get("x-kiwi-client") or "", body, h.get("x-kiwi-sign") or "")
         if why:
             return PlainTextResponse(why + "\n", status_code=410 if why == clientagentmod.CODE_USED else
@@ -7697,6 +7710,18 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
+    def desktop_reply(h, what, body, sign=None):
+        # The request signature is fresh even for two reports in one second. Desktops fetching their first
+        # update still check X-Kiwi-Sign, so the signature for this request travels beside it.
+        headers = {"Cache-Control": "no-store"}
+        if sign:
+            headers["X-Kiwi-Sign"] = sign
+        got, reply = control._signed_for(h.get("x-kiwi-answers"), what, h.get("x-kiwi-client"), body, h.get("x-kiwi-sign"))
+        if got is None:
+            return JSONResponse({"error": reply}, status_code=503)
+        headers["X-Kiwi-Reply"] = reply
+        return PlainTextResponse(body, headers=headers)
+
     @app.get("/api/client/agent", dependencies=[Depends(desktop_check)])
     def client_agent(request: Request):
         """The newest agent for a person's computer, asked for with its own key, signed with the key of its answers."""
@@ -7705,7 +7730,7 @@ def make_app(control: Control):
                                          h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
-        return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
+        return desktop_reply(h, "agent", body, sig)
 
     @app.get("/api/client/profile", dependencies=[Depends(desktop_check)])
     def client_profile(request: Request):
@@ -7716,7 +7741,7 @@ def make_app(control: Control):
         body, sig = control.client_profile(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-answers") or "", h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
-        return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
+        return desktop_reply(h, "profile", body, sig)
 
     @app.get("/api/client/near", dependencies=[Depends(desktop_check)])
     def client_near(request: Request):
@@ -7727,7 +7752,7 @@ def make_app(control: Control):
                                         h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 404 if sig.startswith("no node") else 403)
-        return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
+        return desktop_reply(h, "near", body, sig)
 
     @app.get("/api/device/near")
     def device_near(request: Request):

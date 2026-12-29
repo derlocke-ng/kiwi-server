@@ -37,7 +37,7 @@ import tempfile
 import time
 from urllib.parse import urlparse
 
-from . import atrest, iso as isomod, remote, util
+from . import atrest, facts, iso as isomod, remote, util
 from .targets import debian as debian_t
 from .util import KiwiError
 
@@ -720,6 +720,7 @@ def told(queue, book, node, body, clock=time.time):
     over too; one it could not take is marked failed; a request after a machine's file went, or from an address that
     is not the machine's, is said once (again, refused: _alarm). ([(mac, record, what)] of what changed, [macs it holds
     that nothing here names: it is told to drop them])."""
+    body = facts.directives(body or "")
     text = body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")
     mine = {m: rec for m, rec in booked(book, clock).items() if rec.get("via") == node}
     out, drops, holds, fetched = [], [], set(), set()

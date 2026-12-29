@@ -680,7 +680,7 @@ class Control:
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
         self._netboot_lock = threading.Lock()     # the installers that wait: a report's word or the sweep, one at a time
         self._media_lock = threading.Lock()       # install media's keys: a first contact or a report's word, one at a time
-        self._media_open = {v.get("host") for v in self._media_now()[0].values() if not v.get("done") and not v.get("refused")}
+        self._media_open = {v.get("host") for v in self._media_now()[0].values() if not v.get("waiting") and not v.get("done") and not v.get("refused")}
         self._media_tries = {}                     # address -> times of its first contacts in the last minute
         self._netboot_since = clock()             # an installer queued before this lost its RAM with a restart
         self._join_tries = {}                 # address -> {n: wrong codes, until: refused until}: the invites' back-off
@@ -3034,8 +3034,8 @@ class Control:
     def _note_kept(self, name, body):
         """A machine that became the standby kept what it held of the app beside the copy (partstandby.PULL): where, once, in
         the audit log. It is there for 14 days, and nowhere else."""
-        from . import fleetstate
-        found = sorted({(p.decode(), path.decode(errors="replace").strip()) for p, _at, path in self.KEPT_LINE.findall(body)})
+        from . import facts, fleetstate
+        found = sorted({(p.decode(), path.decode(errors="replace").strip()) for p, _at, path in self.KEPT_LINE.findall(facts.directives(body))})
         if self._kept_seen.get(name) == found or (not found and name not in self._kept_seen):
             return
         had = (fleetstate.read(self.fleet_dir).get("standby_kept") or {}).get(name) or []
@@ -9305,6 +9305,8 @@ class Control:
         """What removed machines (or desktops) last said: the next one of that name has said nothing yet."""
         from . import clientagent
         for n in names:
+            for cache in ("_near_told", "_near_desk_told"):
+                self.__dict__.get(cache, {}).pop(n, None)
             paths = [at(self.reports_dir, n) for at in (clientagent.report_path, clientagent.clock_path, clientagent.enrol_path)] if desktops \
                 else [os.path.join(self.reports_dir, n + end) for end in (".txt", ".last")]
             for path in paths:
@@ -10341,8 +10343,12 @@ class Control:
         key, why = self._client_asks("near", name, when, held, sign)
         if key is None:
             return None, why
-        text = self.__dict__.get("_near_desk_told", {}).get(name)
-        text = self._client_near(name) if text is None else text
+        leaves = self._leaving()
+        if name in leaves:
+            return None, "this desktop is being removed"
+        stamp, text = self.__dict__.get("_near_desk_told", {}).get(name, (None, ""))
+        if stamp != (self._gen, self._rev(), leaves):
+            text = self._client_near(name)
         if not text:
             return None, "no node at its site"
         return self._signed_for(key, "near", name, text.encode())
@@ -10410,9 +10416,11 @@ class Control:
         key = self._agent_keys().get(name)
         if not key:
             return None
+        # Another report must not change the answer under its checksum. A change of rights must.
+        stamp = self._gen, self._rev(), self._leaving()
         text = self.near_text(name)
         total = near.total(text)
-        self.__dict__.setdefault("_near_told", {})[name] = (total, text)
+        self.__dict__.setdefault("_near_told", {})[name] = (stamp, text)
         at = int(self.clock())
         return "near %s %d %s" % (total, at, near.signature(key, name, total, at))
 
@@ -10730,7 +10738,9 @@ class Control:
             if why:
                 return None, why
         if kind == pieces.NEAR:             # sealed with its key, as its secrets bundle is; the ones its last line named
-            total, text = self.__dict__.get("_near_told", {}).get(name) or ("-", "")
+            stamp, text = self.__dict__.get("_near_told", {}).get(name, (None, ""))
+            if stamp and stamp != (self._gen, self._rev(), self._leaving()):
+                text = self.near_text(name)
             if not text:
                 return None, "no neighbours for this machine now"
             blob = pieces.seal(key, text.encode())
@@ -10922,9 +10932,16 @@ class Control:
             self._had_disk(name)
         # (not one that names another LUKS password than the last: its agent takes the one from before off the disk now; nor one from
         # another LAN: it is named the nodes there with the answer)
-        had = self._desk_facts(name)
-        if self.clock() - self._reported_at.get("client:" + name, 0) < 10 and all((says.get(k) or "") == (had.get(k) or "") for k in ("disk", "place", "near", "home")):
-            return None
+        if self.clock() - self._reported_at.get("client:" + name, 0) < 10:
+            from . import machineagent
+            try:
+                last = util.read_text(clientagent.report_path(self.reports_dir, name))
+            except OSError:
+                last = ""
+            had = clientagent.parse(last)
+            keys = ("disk", "place", "near", "home", "profile", "killswitch", "network_mode", "agent")
+            if all((says.get(k) or "") == (had.get(k) or "") for k in keys) and machineagent.done_lines(body) == machineagent.done_lines(last.encode()):
+                return None
         self._reported_at["client:" + name] = self.clock()
         clientagent.keep(self.reports_dir, name, body)
         self._desk_joined(name, body)
@@ -11043,7 +11060,7 @@ class Control:
                                           util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))).encode()
         return self._signed_for(key, "agent", name, body)
 
-    def _signed_for(self, key, what, name, body):
+    def _signed_for(self, key, what, name, body, nonce=""):
         """(body, its signature with this pair), or (None, why not). A profile that names another pair than this node's as the
         one of now is not signed: the desktop would take its answers from who has that one."""
         from . import clientagent
@@ -11051,7 +11068,7 @@ class Control:
         if any(x != [self.answers.half()] for x in names):
             return None, "its profile cannot be given out now"
         try:
-            return body, self.answers.sign(key, clientagent.answer_text(what, name, body))
+            return body, self.answers.sign(key, clientagent.answer_text(what, name, body, nonce))
         except KiwiError as e:
             return None, str(e)
 
@@ -11072,8 +11089,9 @@ class Control:
         if not self.locked():
             from . import near
             try:                        # (kept until it fetched it, as a machine's: near_line)
+                stamp = self._gen, self._rev(), self._leaving()
                 text = self._client_near(name)
-                self.__dict__.setdefault("_near_desk_told", {})[name] = text
+                self.__dict__.setdefault("_near_desk_told", {})[name] = (stamp, text)
                 lines.append("near %s" % near.total(text))
                 lines += self._client_tickets(name)
             except (KiwiError, OSError, ValueError) as e:
@@ -11651,7 +11669,7 @@ class Control:
                 if "done" in o:
                     continue
                 update = not client and o["what"] == "update"
-                if o["id"] in done and (o.get("state") in ("waiting", "sent") or update and o.get("state") == "gone"):
+                if o["id"] in done and (o.get("state") in ("waiting", "sent") or o["what"] == "update" and o.get("state") == "gone"):
                     rc, said = done[o["id"]]
                     state = "ok" if rc == 0 else "failed"
                     if update:
@@ -11697,7 +11715,7 @@ class Control:
 
     @property
     def _media_path(self):
-        """On disk: {"ids": {media id: {host, made, boot, at, address, done, refused, said}}, "settled": {machine: when
+        """On disk: {"ids": {media id: {host, made, boot, at, address, waiting, done, refused, said}}, "settled": {machine: when
         the newest media it took its key with were made}}. No secret."""
         return os.path.join(self.dir, "media-keys.json")
 
@@ -11715,7 +11733,7 @@ class Control:
         old = self.clock() - self.MEDIA_KEPT
         ids = {k: v for k, v in ids.items() if float(v.get("made") or 0) >= old}      # older ones are refused by their age
         util.write_text(self._media_path, json.dumps({"ids": ids, "settled": settled}, sort_keys=True) + "\n", 0o600)
-        self._media_open = {v.get("host") for v in ids.values() if not v.get("done") and not v.get("refused")}
+        self._media_open = {v.get("host") for v in ids.values() if not v.get("waiting") and not v.get("done") and not v.get("refused")}
 
     def _media_settled(self, name):
         """A report signed with the machine's own key: it has its key, its media's first contact is over, and media made
@@ -11723,7 +11741,7 @@ class Control:
         with self._media_lock:
             ids, settled = self._media_now()
             for v in ids.values():
-                if v.get("host") == name and not v.get("refused") and not v.get("done"):
+                if v.get("host") == name and not v.get("waiting") and not v.get("refused") and not v.get("done"):
                     v["done"] = True
                     settled[name] = max(int(settled.get(name) or 0), int(v.get("made") or 0))
             self._media_keep(ids, settled)
@@ -11738,6 +11756,19 @@ class Control:
             util.warn("control: %s's install media: %s%s" % (name, what, " (from %s)" % address if address else ""))
         ids[rec.get("media")] = rec
 
+    def first_try(self, address, desktop=False):
+        """First contacts per address, counted apart so an enrolment never holds up install media."""
+        now = self.clock()
+        who = ("desktop", address) if desktop else address
+        with self._media_lock:
+            tries = [t for t in self._media_tries.get(who, []) if now - t < 60]
+            if len(tries) >= self.MEDIA_TRIES:
+                return False
+            self._media_tries[who] = tries + [now]
+            if len(self._media_tries) > 1000:
+                self._media_tries = {a: ts for a, ts in self._media_tries.items() if ts and now - ts[-1] < 60}
+            return True
+
     def first_key(self, name, when, boot, media, sign, address=""):
         """A machine from bare install media asks for its own key with the media's (machineagent.first_key): (the
         line that answers it, None) or (None, why not). Each media's key is taken once: again for the same start of
@@ -11751,12 +11782,8 @@ class Control:
         if not HOST.match(name or "") or not agent.MEDIA_ID.match(media or "") or not re.match(r"^[0-9a-f-]{8,64}$", boot or ""):
             return None, "no such machine"
         now = self.clock()
-        tries = [t for t in self._media_tries.get(address, []) if now - t < 60]
-        if len(tries) >= self.MEDIA_TRIES:
+        if not self.first_try(address):
             return None, "too many tries from here: again in a minute"
-        self._media_tries[address] = tries + [now]
-        if len(self._media_tries) > 1000:
-            self._media_tries = {a: ts for a, ts in self._media_tries.items() if ts and now - ts[-1] < 60}
         try:
             if name not in self._agent_keys():
                 return None, "not signed with its install media's key"
@@ -11774,6 +11801,8 @@ class Control:
         with self._media_lock:
             ids, settled = self._media_now()
             had = ids.get(media)
+            if had and had.get("waiting") and had.get("host") == name:
+                had = None
             if had is None and (now - made > self.MEDIA_KEPT or made > now + 3600 or made <= int(settled.get(name) or 0)):
                 self._media_refused(ids, media, {"media": media, "host": name, "made": made, "at": int(now), "boot": boot,
                                                  "address": address or "", "refused": True}, "old install media used", address)
@@ -11785,18 +11814,20 @@ class Control:
                     self._media_keep(ids, settled)
                 return None, "these install media were used already: make new ones"
             if had is None:
+                # A shutdown may have gone unheard. Wait for silence without spending the media or tying them to a boot.
+                if self._reported_lately(name):
+                    if media not in ids:
+                        self._media_refused(ids, media, {"media": media, "host": name, "made": made, "waiting": True},
+                                            "install media used while it ran", address)
+                        self._media_keep(ids, settled)
+                    return None, "%s reported recently. Its install media will try again in a minute." % name
                 ids[media] = {"media": media, "host": name, "made": made, "boot": boot, "at": int(now), "address": address or ""}
                 self.audit("control", "%s took its own report key: its install media's key is used up" % name, host=name)
-                if self._reported_lately(name):
-                    # another start than the one that runs: a reinstall says goodbye first (kiwi-last); somebody else
-                    # with these media does not
-                    self._media_refused(ids, media, dict(ids[media]), "install media used while it ran", address)
-                    ids[media].update(said=True)
                 self._media_keep(ids, settled)
         own = self._agent_keys().get(name)
         if not own:
             return None, "not signed with its install media's key"
-        return agent.key_line(mkey, name, int(now), own), None
+        return agent.key_line(mkey, name, int(now), own, boot), None
 
     def _reported_lately(self, name):
         """Did the machine report with its own key in the last MEDIA_RUNNING seconds, and not say it goes down since?"""
@@ -11921,7 +11952,8 @@ class Control:
 
     def _links_heard(self, name, body):
         """What each linked network said to this one's master, of its report: kept, and taken by the loop (links_tick)."""
-        from . import linkinfo
+        from . import facts, linkinfo
+        body = facts.directives(body)
         shows = linkinfo.SERVES.search(body.decode("utf-8", "replace")) if b"alias_cert=" in body else None
         self._links_hears(("machine", name), shows and shows.group(1))     # (what this network tells its linked ones has it)
         got = linkinfo.said(body)
@@ -12201,8 +12233,8 @@ class Control:
         "applied" and the next change was measured against what it never got (the outside review of 20 Dec 2026, U6).
         Its fingerprint is put aside while the role is failed, so it counts as changed, and comes back when the role
         is in after all (a retry on the machine itself, which nobody else notes)."""
-        from . import fleetstate
-        failed = re.search(rb"^role_failed=\S", body, re.M) is not None
+        from . import facts, fleetstate
+        failed = re.search(rb"^role_failed=\S", facts.directives(body), re.M) is not None
         if not failed and self._role_failed.get(name) is False:
             return                  # (while it says failed it is looked at each time: a retry notes its fingerprint at its start)
         try:

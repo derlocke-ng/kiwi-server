@@ -36,7 +36,7 @@ class TestFirstKey(StoreBase):
         return self.c.first_key("a", now, boot, media, agent.first_key_signature(k, "a", now, boot, media), address)
 
     def own_of(self, line, media):
-        _w, at, sign, sealed = line.split()
+        _w, at, sign, sealed = line.split()[:4]          # what the previous agent reads
         mk = agent.media_key(self.fleet, self.host, media)
         import base64
         import hashlib
@@ -78,7 +78,8 @@ class TestFirstKey(StoreBase):
         self.assertEqual(self.ask(older)[0], None)
         self.assertEqual(sorted(x["text"] for x in self.c.odd("laptop")), ["Somebody used a's install media again after it was set up",
                                                                            "Somebody used old install media of a"])
-        # newer media (a reinstall) are let through
+        # newer media (a reinstall) are let through once the machine has stopped
+        os.utime(os.path.join(self.c.reports_dir, "a.txt"), (0, 0))
         self.assertIsNone(self.ask(mid("0000bbbb", ago=-2), boot="11111111-4e5f-6071-8293-a4b5c6d7e8f9")[1])
 
     def test_media_of_more_than_400_days_are_refused(self):
@@ -90,7 +91,13 @@ class TestFirstKey(StoreBase):
         os.makedirs(self.c.reports_dir, exist_ok=True)
         with open(os.path.join(self.c.reports_dir, "a.txt"), "w") as f:
             f.write("facts of a\n")
-        self.assertIsNone(self.ask(mid())[1])                                  # let through: it may be the machine
+        media = mid()
+        for _ in range(2):
+            self.assertIsNone(self.ask(media)[0])
+        self.assertIsNone(self.report())                  # the old machine cannot spend the waiting media
+        self.assertIsNone(self.ask(media)[0])
+        os.utime(os.path.join(self.c.reports_dir, "a.txt"), (0, 0))
+        self.assertIsNone(self.ask(media, boot="11111111-4e5f-6071-8293-a4b5c6d7e8f9")[1])
         self.assertEqual([x["text"] for x in self.c.odd("laptop")], ["Install media of a were used while it was running"])
 
     def test_a_reinstall_that_said_goodbye_is_quiet(self):
@@ -100,6 +107,14 @@ class TestFirstKey(StoreBase):
                 fh.write("x\n")
         self.assertIsNone(self.ask(mid())[1])
         self.assertEqual(self.c.odd("laptop"), [])
+
+    def test_first_contacts_count_under_the_lock(self):
+        class Tries(dict):
+            def get(tries, *args):
+                self.assertTrue(self.c._media_lock.locked())
+                return super().get(*args)
+        self.c._media_tries = Tries()
+        self.assertIsNone(self.ask(mid())[1])
 
     def test_many_tries_from_one_address_wait(self):
         for _ in range(self.c.MEDIA_TRIES):
@@ -143,6 +158,8 @@ class TestAgentFirstKey(unittest.TestCase):
         self.w("agent/media-id", "0123456789abcdef", 0o600)
         self.w("agent/media-key", "the-media-key", 0o600)
         self.w("agent/ca.pem", "")
+        self.w("boot", BOOT)
+        self.w("bin/date", "#!/bin/sh\necho 1800000000\n", 0o755)
         self.w("agent/facts.sh", "echo facts of quince\n")
         # curl: the first contact gets `first`, a report `answer`; each request is kept with its headers
         self.w("bin/curl", "#!/bin/bash\no=; b=; u=; hs=\nwhile [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; "
@@ -152,7 +169,7 @@ class TestAgentFirstKey(unittest.TestCase):
                % {"t": self.t}, 0o755)
         self.w("bin/logger", "#!/bin/bash\necho \"logger $*\" >> %s/logged\n" % self.t, 0o755)
         self.w("bin/flock", "#!/bin/bash\nexit 0\n", 0o755)
-        self.script = (agent.SCRIPT.replace("/etc/kiwi-server/agent", self.t + "/agent")
+        self.script = (agent.SCRIPT.replace("/proc/sys/kernel/random/boot_id", self.t + "/boot").replace("/etc/kiwi-server/agent", self.t + "/agent")
                        .replace("/var/lib/kiwi-server/agent", self.t + "/state")
                        .replace("/run/kiwi-agent", self.t + "/run/kiwi-agent"))
 
@@ -178,8 +195,16 @@ class TestAgentFirstKey(unittest.TestCase):
                     out.append(f.read())
         return out
 
+    def test_only_this_boot_and_a_recent_answer_count(self):
+        for at, boot in ((1800000000, "11111111-4e5f-6071-8293-a4b5c6d7e8f9"), (1799999000, BOOT), (1800001000, BOOT)):
+            with self.subTest(at=at):
+                self.w("first", agent.key_line("the-media-key", "quince", at, "wrong", boot) + "\n")
+                self.run_agent()
+                self.assertFalse(os.path.exists(self.t + "/agent/key"))
+                self.assertTrue(os.path.exists(self.t + "/agent/media-key"))
+
     def test_it_takes_its_own_key_once_and_reports_with_it(self):
-        self.w("first", agent.key_line("the-media-key", "quince", int(time.time()), "the-machines-own-key") + "\n")
+        self.w("first", agent.key_line("the-media-key", "quince", 1800000240, "the-machines-own-key", BOOT) + "\n")
         self.run_agent()
         with open(os.path.join(self.t, "agent", "key")) as f:
             self.assertEqual(f.read(), "the-machines-own-key")
@@ -197,7 +222,7 @@ class TestAgentFirstKey(unittest.TestCase):
         """As a report does (machineagent.addresses): a control node whose name gives no connection yet is asked at its LAN address."""
         with open(os.path.join(self.t, "agent", "conf"), "a") as f:
             f.write("AT=192.168.2.71\n")
-        self.w("first", agent.key_line("the-media-key", "quince", int(time.time()), "the-machines-own-key") + "\n")
+        self.w("first", agent.key_line("the-media-key", "quince", 1800000240, "the-machines-own-key", BOOT) + "\n")
         with open(os.path.join(self.t, "bin", "curl")) as f:
             curl = f.read()
         self.w("bin/curl", curl.replace("#!/bin/bash\n", "#!/bin/bash\ncase \" $* \" in *\" --resolve \"*) ;; *) printf 000; exit 7 ;; esac\n", 1), 0o755)
@@ -208,7 +233,7 @@ class TestAgentFirstKey(unittest.TestCase):
             self.assertEqual(f.read(), "192.168.2.71\n")
 
     def test_an_answer_not_signed_with_the_media_key_is_not_taken(self):
-        self.w("first", agent.key_line("another-key", "quince", int(time.time()), "somebody-elses-key") + "\n")
+        self.w("first", agent.key_line("another-key", "quince", 1800000000, "somebody-elses-key", BOOT) + "\n")
         self.run_agent()
         self.assertFalse(os.path.exists(os.path.join(self.t, "agent", "key")))
         self.assertTrue(os.path.exists(os.path.join(self.t, "agent", "media-key")))

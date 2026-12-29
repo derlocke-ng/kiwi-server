@@ -503,6 +503,12 @@ def lasts(days):
     return util.count(days, "day") if days < 60 else util.count(days / 7, "week") if days < 730 else "years"
 
 
+def directives(body):
+    """Just the probe and agent lines. Some callers already have those, without the human output."""
+    mark = MARK + "\n"
+    return body.rpartition(mark.encode() if isinstance(body, bytes) else mark)[2]
+
+
 def split(text):
     """(what `status` shows a person, the probe's lines). An answer that was cut off before those still says since when the
     role is applied: without it the page called a running machine one that was never set up (19 Dec 2026)."""
@@ -815,7 +821,7 @@ def parse(data, local_now=None):
     masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
     handshakes, addresses = [], []
     here_now = int(local_now if local_now is not None else time.time())
-    for line in data.splitlines():
+    for line in directives(data).splitlines():
         key, sep, value = line.partition("=")
         if not sep:
             if line.startswith("kiwi-engine near "):

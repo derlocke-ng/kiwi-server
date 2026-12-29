@@ -51,7 +51,7 @@ import ipaddress
 import os
 import re
 
-from . import machineagent, pieces, util, wgconf
+from . import facts, machineagent, pieces, util, wgconf
 from .util import KiwiError
 
 KIND = "near"
@@ -80,6 +80,7 @@ def said(body):
     "direct" or "master"}, how it reaches each neighbour now; `address`: its own LAN address (facts' `lan`, a private one), ""
     without."""
     out = {"port": None, "lan": "", "place": "", "here": "", "ways": {}, "address": ""}
+    body = facts.directives(body or "")
     for line in (body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")).splitlines():
         if line.startswith("place=") or line.startswith("here="):
             key, _, value = line.partition("=")

@@ -926,6 +926,13 @@ class TestSavedThere(SaveOnNodeBase):
 
 
 class TestRunCli(unittest.TestCase):
+    def test_only_reads_go_to_the_helper(self):
+        reads = gui_part("AGENT_READS", "agent_reads")["agent_reads"]
+        for words in ("secrets status fleet.yaml --porcelain", "sources fleet.yaml list --check"):
+            self.assertTrue(reads(words.split()), words)
+        for words in ("secrets close status", "sources new list", "sources --name list new folder"):
+            self.assertFalse(reads(words.split()), words)
+
     def test_a_command_stopped_after_its_time_keeps_what_it_said(self):
         """run_cli: TIMED_OUT, with what was said until then, and the time in words that fit it."""
         import subprocess

@@ -430,12 +430,12 @@ def _set_in_the_settings(host, new):
     the one that is set goes in after it, as one a person chose (the owner, 28 Dec 2026: who set it relies on it). In two steps:
     the installed card may have that very password while the image waits, and the first step tells the two cards apart. One typed
     since (LUKS password… in the menu) is the newer word."""
-    typed = str((host.cfg.get(host.target) or {}).get("passphrase") or "")
+    typed = str((host.cfg.get(systems.get(host.target).BLOCK) or {}).get("passphrase") or "")
     if not typed or typed == new or chosen(host):
         return
     why = untypable(typed)
     if why:
-        util.warn("%s: %s.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, host.target, why))
+        util.warn("%s: %s.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, systems.get(host.target).BLOCK, why))
         return
     _make(own_file(host), 0, typed)
 

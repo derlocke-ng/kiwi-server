@@ -22,17 +22,22 @@ LIKE = ""
 OLD = ("bookworm", "bullseye", "buster", "stretch", "oldstable", "oldoldstable", "12", "11", "10", "9")
 
 
+def _block(cfg):
+    d = cfg.get("debian")
+    return d if isinstance(d, dict) else {}
+
+
 def encrypted(cfg):
-    d = cfg.get("debian") or {}
+    d = _block(cfg)
     return bool(d.get("encrypt") or d.get("partitioning") == "crypto")
 
 
 def one_time_password(cfg):
-    return encrypted(cfg) and not cfg["debian"].get("passphrase")
+    return encrypted(cfg) and not _block(cfg).get("passphrase")
 
 
 def noswap(cfg):
-    return str((cfg.get("debian") or {}).get("release") or "trixie").lower() not in OLD
+    return str(_block(cfg).get("release") or "trixie").lower() not in OLD
 
 
 def window_files(host):

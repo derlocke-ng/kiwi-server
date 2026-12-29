@@ -110,11 +110,11 @@ class Role(_profiles.Profile):
         # machine; Debian on a board takes a setting for debian (bare's extra packages) too. Decided here, the profiles
         # are kiwi-modules'.
         for system in systems.every():
-            if system.IN_RAM and system.LIKE in self.targets and (self.node_type == "master" or not self.stack) and system.NAME not in self.targets:
+            if system.IN_RAM and system.LIKE and system.LIKE in self.targets and (self.node_type == "master" or not self.stack) and system.NAME not in self.targets:
                 self.targets.append(system.NAME)
         for targets in [self.targets] + [s.targets for s in self.settings]:
             for system in systems.every():
-                if not system.IN_RAM and system.LIKE in targets and system.NAME not in targets:
+                if not system.IN_RAM and system.LIKE and system.LIKE in targets and system.NAME not in targets:
                     targets.insert(targets.index(system.LIKE) + 1, system.NAME)
         for setting in self.settings:
             if setting.key == "wg_mtu" and "(WG_MTU)" in setting.help:

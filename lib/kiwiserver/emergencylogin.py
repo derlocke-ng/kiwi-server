@@ -23,7 +23,8 @@ NO_NAME = "no name"
 TRIES = 300                     # of a notification, one a minute: a channel that is dead for good is not asked for ever
 # why the password was taken: (in the audit log, on the page)
 WHY = {"store-closed": ("the store was closed", "Store closed"), "accounts-down": ("the accounts were down", "Accounts down"),
-       "no-admin": ("no admin with an account", "No admin account"), "recovery-key": ("with the recovery key", "Recovery key")}
+       "no-admin": ("no admin with an account", "No admin account"), "recovery-key": ("with the recovery key", "Recovery key"),
+       "new-device": ("to let a device in", "New device")}
 SAID = "emergency login: "      # the audit log's sentence, then the reason
 TOLD = "Emergency login with the network password"
 DENIED = "denied an emergency login: "

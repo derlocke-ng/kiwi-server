@@ -13,6 +13,7 @@
 #   accounts.sh disable|enable NAME          whether it may log in at all (Kanidm's expiry: 1970, or none)
 {% if internal %}
 #   accounts.sh factors                      second factor policy, enrolled admins and people, as JSON
+#   accounts.sh login NAME                   what a login of this account proves (a second factor?), and which password it has
 #   accounts.sh groups                       the groups with their members, as JSON (Kanidm's own too)
 #   accounts.sh group GROUP make|delete      a group made or deleted (never Kanidm's own: idm_*, system_*, domain_*)
 #   accounts.sh group GROUP add|remove NAME [NAME…]   several accounts into or out of a group at once
@@ -297,6 +298,18 @@ case "${1:-}" in
             fi
         done < "$work/admins"
         printf '{"required":%s,"kinds":"%s","enrolled":[%s],"people":%s}\n' "$required" "$kinds" "$(paste -sd, "$work/enrolled")" "$(cat "$work/all")" ;;
+    login)      # is a second factor required of this account, by the rule for everyone or for a group that gives it a role? And the id of
+                # its password, which a new password changes (Kanidm 1.12.4). Without an answer it fails: never "required"
+        name_ok "$2"
+        k person get "$2" > "$work/who" 2>/dev/null && grep -qx "name: $2" "$work/who" || exit 4
+        second=false
+        for g in idm_all_persons admins operators viewers; do
+            [ "$g" = idm_all_persons ] || grep -q "^memberof: $g@" "$work/who" || continue
+            in_group "$g" > /dev/null || exit 4
+            if grep -Eq '^credential_type_minimum: (mfa|passkey|attested_passkey|attested_residentkey)$' "$work/group"; then second=true; fi
+        done
+        k person credential status "$2" > "$work/status" 2>/dev/null || exit 4      # (with only a passkey: nothing, and it ends well)
+        printf '{"name": "%s", "second_factor": %s, "credential": "%s"}\n' "$2" "$second" "$(sed -n 's/^uuid: *\([0-9a-f-]*\)$/\1/p' "$work/status" | head -n 1)" ;;
     groups)     # a JSON list of the groups as Kanidm says them (their members as name@domain)
         k group list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
     group)

@@ -35,7 +35,7 @@ import time
 import urllib.parse
 import yaml
 
-from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
+from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
 from . import shape as shapemod
 from .util import KiwiError
 
@@ -664,6 +664,7 @@ class Control:
         self._moves_lock = threading.RLock()  # a computer's move begun, asked about, given up: one at a time
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
         self.emergency_logins = emergencylogin.EmergencyLogins(self)
+        self.join_logins = joinlogin.JoinLogins(self)      # who joins by a login of their person, and what "Not me" puts out
         self._logins = {}           # login id -> its token's parts as last used (_token): one login, whichever of its cookies asks
         self._last_unlock = {}      # login id -> earliest last use of a cookie that still counts
         self._signed_in = {}        # login id -> when its person last signed in at the accounts
@@ -4869,7 +4870,8 @@ class Control:
                 if getattr(self, "_barred", None) is None:
                     self._barred = self.offboarding().barred()
         reset = getattr(self, "_cred_reset", None)          # (removed while the store was closed: CredentialReset.remove)
-        return (self._barred[0] | frozenset(reset.wait.out), self._barred[1]) if reset and reset.wait.out else self._barred
+        out = frozenset(reset.wait.out if reset else ()) | getattr(getattr(self, "join_logins", None), "out", frozenset())     # ("Not me", its key goes next)
+        return (self._barred[0] | out, self._barred[1]) if out else self._barred
 
     JOIN_BACKOFF = 900      # the longest a source of wrong codes waits before its next try is looked at
 
@@ -5004,7 +5006,7 @@ class Control:
             return True
         if whose is None:
             return None
-        if not self.roles_on(whose):
+        if not self._role_counts(name, whose):
             return True
         person = self.controller_persons(whose).get(name) or ""
         if person == self.SHARED:
@@ -5144,6 +5146,10 @@ class Control:
         whose = whose or self._whose()
         return whose is None or whose.get("roles") is True
 
+    def _role_counts(self, controller, whose):
+        """Does its person's role count for this controller? For one that a login let in always (_let_in), else once roles do."""
+        return self.roles_on(whose) or whose["controllers"].get(controller, {}).get("login") is True
+
     def whose_unknown(self):
         """Can it not be said now whose the controllers are (_whose: the store is closed and has no copy of it)?"""
         return self._whose() is None
@@ -5251,7 +5257,7 @@ class Control:
 
             def change(got):
                 was = got["controllers"].pop(controller, None) or {}
-                stays = {k: was[k] for k in ("key", "device") if k in was}      # (its key and its phone's place are not the person's)
+                stays = {k: was[k] for k in ("key", "device", "login") if k in was}      # (its key and its phone's place are not the person's)
                 if person or stays:
                     got["controllers"][controller] = dict(stays, keys=[sums[controller]], **({"person": person} if person else {}))
                 if self._ids.get(person):       # (the account itself: the next one of this name is somebody else)
@@ -5294,12 +5300,18 @@ class Control:
         self.audit(user, "%s: admin here %s" % (controller, "on" if on else "off"))
         self._follow_now()
 
-    def _let_in(self, name, key, meta=None):
+    def _let_in(self, name, key, meta=None, person=""):
         """A new controller's key, under self.lock. Once roles count it has no person yet, so its key proves it and opens
         nothing until an admin sets one; before that it is an admin's, a recipient of the network's data. `meta`: its
-        invite's; a phone's code names the phone's own place on the VPN, kept from here on (_own_new)."""
+        invite's; a phone's code names the phone's own place on the VPN, kept from here on (_own_new). `person`: whose login let
+        it in (joinlogin.py). It has that person's role from here on, also where roles do not count for the others."""
+        from . import may
         entry = {"keys": [self._key_sum(key)]}
-        if self.roles_on():
+        if person:
+            entry.update(person=person, login=True, **({"id": self._ids[person]} if self._ids.get(person) else {}))
+            if not self._ids.get(person):
+                self._roles_looked = 0          # (its id with the next look at the accounts: _persons_ids)
+        if self.roles_on() or (person and may.role_of_groups(self.role_groups().get(person) or []) != "admin"):
             entry["key"] = key
         else:
             if dict(self.store.ways()).get(name) != key:        # (its second try, after a save that failed)
@@ -5612,7 +5624,8 @@ class Control:
             return asked
         name = inside[0] if inside else name
         base, n = name, 2
-        while not inside and (name in taken or name in OWN_USERS):      # (admin: the page's login in the audit log; it gets a number too)
+        asking = self.join_logins.names()
+        while not inside and (name in taken or name in OWN_USERS or name in asking):      # (admin: the page's login in the audit log; it gets a number too)
             name, n = "%s-%d" % (base, n), n + 1
         invite = self._joins.pop(hit, None)     # used
         if invite is None:                      # (withdrawn this moment)
@@ -5655,7 +5668,7 @@ class Control:
         meta}, or the waiting request whose code this is again (`same`: all of those)."""
         if key in dict(self.controllers()).values() or any(w["key"] == key for w in self._waiting.values()):
             return None
-        taken = set(dict(self.controllers())) | set(self._waiting) | set(OWN_USERS)
+        taken = set(dict(self.controllers())) | set(self._waiting) | set(OWN_USERS) | self.join_logins.names()
         base, n = name, 2
         while name in taken:
             name, n = "%s-%d" % (base, n), n + 1
@@ -5690,11 +5703,12 @@ class Control:
             return "waits", w["fingerprint"]
         if (name or "") in self._refused and name not in dict(self.controllers()):
             return "refused", None
-        return None
+        said = self.join_logins.standing(name or "")
+        return said if said and name not in dict(self.controllers()) else None
 
     def waiting_fingerprint(self, name):
         w = self._waiting.get(name or "")
-        return w["fingerprint"] if w else None
+        return w["fingerprint"] if w else (self.join_logins.standing(name or "") or ("", None))[1]
 
     def joining(self):
         """[{name, fingerprint, invite, since, from, again}]: the requests that wait for a yes, oldest first."""
@@ -6009,7 +6023,7 @@ class Control:
                 prior, sent = old["keys"], new.get("keys")
                 keys = isinstance(sent, list) and all(isinstance(k, str) for k in sent) and was in prior and \
                     set(sent) in (set(prior) | {now}, (set(prior) - {was}) | {now})
-            if not keys or any(old.get(k) != new.get(k) for k in ("person", "id", "key", "admin")):
+            if not keys or any(old.get(k) != new.get(k) for k in ("person", "id", "key", "admin", "login")):
                 raise KiwiError("Another admin sets your controller's person and Admin here. Nothing was taken.")
 
     def _push_checked(self, recipients):
@@ -6184,7 +6198,7 @@ class Control:
         if who in ("control", "recovery"):      # the control node's own key (the network password's), the recovery key
             return "admin"
         whose = self._whose()
-        if not self.roles_on(whose):
+        if not self._role_counts(who, whose):
             return "admin"
         person = self.controller_persons(whose).get(who) or "" if whose is not None else ""
         if person in ("", self.NOBODY):
@@ -8521,7 +8535,7 @@ class Control:
                 with contextlib.suppress(KiwiError, OSError):       # (out of admins, and not into the next group: no admin from now on)
                     self.roles_read()
             raise util.failed(r.stderr, "not done")
-        if words and words[0] not in ("factors", "list", "invites", "requests", "where", "groups", "members"):
+        if words and words[0] not in ("factors", "login", "list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
         if told:
             self.people_soon()
@@ -9220,7 +9234,7 @@ class Control:
         out = {}
         for e in self.audit_tail(lines, ssh=False)[::-1]:
             who = str(e.get("user") or "")
-            if e.get("what") == "login" and who.startswith("account:"):
+            if re.match(r"login($| on )", str(e.get("what"))) and who.startswith("account:"):
                 out[who[8:]] = timeline.said_at(e.get("time"), "%d %b %H:%M")
         return out
 
@@ -9312,8 +9326,12 @@ class Control:
         no login. Only while the store is open."""
         if not self._person_may(person, address, groups):
             return None
+        return self.person_session(person, address)
+
+    def person_session(self, person, address="?", on=""):
+        """The session of a person who may log in here (_person_may looked just now). `on`: the shared computer it is for."""
         who = "account:" + person
-        self.audit(who, "login", address=address)
+        self.audit(who, "login on %s" % on if on else "login", address=address)
         if person not in (self._password_kept().get("been") or []):
             self._password_put(lambda kept, been: been.add(person))
         first = self.first_admin()
@@ -13934,6 +13952,8 @@ class Control:
     # don't want to be bombarded if something happens that should happen", but "emergency stuff or something weird"). Few, and
     # certain: each is a line of the audit log. The text is for a lock screen: machines, no addresses, no names of people
     ODD = {"joined as controller with a controller invite": "A new controller joined the network",
+           "joined as controller by a login": "New device, by a login: %s",
+           "asks to manage the network, by a login": "%s asks to join: allow or refuse it",
            "changed the control password": "The network password was changed",
            "the recovery key set a new control password": "The network password was changed with the recovery key",
            "stopped the credential reset": "The credential reset was stopped",
@@ -13969,7 +13989,7 @@ class Control:
                 wrong = [x for x in wrong if t - x < 600] + [t]
                 if len(wrong) == self.WRONG_IN_A_ROW:
                     out.append({"key": "logins:%d" % t, "text": "%d wrong passwords in a row at the control page" % len(wrong), "at": int(t)})
-            elif what == "login":
+            elif re.match(r"login($| on )", str(what)):
                 wrong = []
             elif str(what).startswith((emergencylogin.SAID, emergencylogin.DENIED)):
                 wrong, denied = [], str(what).startswith("denied")
@@ -14946,6 +14966,7 @@ class Control:
                             self.keys_follow()
                         raise
                     self.keys_follow()
+                    self.join_logins.tick()
                     self.allow_follow()
                     self.allow_log_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

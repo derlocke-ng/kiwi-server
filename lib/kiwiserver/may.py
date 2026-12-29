@@ -160,6 +160,8 @@ ROUTES.update(_routes(
     "GET:/api/device/near",
     # a controller that joins or proves its key
     "POST:/api/controller/hello POST:/api/join POST:/api/controller/join",
+    # a device that joins by its person's login (joinlogin.py): the page of its request, known by an id that only the device has
+    "GET:/join/{ident} POST:/join/{ident}/add POST:/join/{ident}/password POST:/api/join/{ident}/recovery POST:/api/join/{ident}/cancel",
     # the game page: its own login and group
     "GET:/play/ GET:/play/signin GET:/play/back POST:/play/do GET:/play/log POST:/play/out",
     # SCIM: its own token
@@ -167,6 +169,8 @@ ROUTES.update(_routes(
     "GET:/scim/v2/{rest:path} POST:/scim/v2/{rest:path} PUT:/scim/v2/{rest:path} PATCH:/scim/v2/{rest:path}",
     "DELETE:/scim/v2/{rest:path}"))
 ROUTES.update(_routes(SELF, "POST:/logout GET:/api/me"))
+# devices that wait for a yes, or that joined by a login: their person and the admins, each what is theirs (JoinLogins._can)
+ROUTES.update(_routes(SELF, "GET:/api/controllers/waiting POST:/api/controllers/waiting/{name} POST:/api/controllers/joined/{name} POST:/join-request/{what}"))
 # emergency logins: the person one names and the other admins, each what is theirs (EmergencyLogins.seen_by)
 ROUTES.update(_routes(SELF, "GET:/api/emergency-logins POST:/api/emergency-logins/{ident}/name POST:/api/emergency-logins/{ident}/{what} POST:/emergency-login/{what}"))
 ROUTES.update(_routes(WATCH, "GET:/api/watch"))
@@ -259,7 +263,7 @@ ROUTES.update(_routes(
     "GET:/hosts/{name}/luks-new POST:/hosts/{name}/luks-new",
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",
-    "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
+    "POST:/api/controllers/password POST:/api/controllers/stopped/{person}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/controllers/{name}/admin-here",
     "POST:/api/control/password",
     # the network password and the recovery key both lost (credreset.py); its stop and its state: every controller, below

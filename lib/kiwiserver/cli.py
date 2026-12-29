@@ -8127,6 +8127,23 @@ def cmd_control(args):
         if not got:
             util.say("no emergency login waits to be confirmed")
         return
+    if args.action == "joins":          # the devices that ask to join by a login
+        what, more = args.link or "", getattr(args, "more", None) or []
+        if what not in ("", "allow", "refuse", "not-me", "again") or bool(what) != bool(more) or len(more) > 2:
+            raise KiwiError("allow, refuse or not-me and the device, or again and the account, as `control joins` lists them")
+        got = controlsync.joins_api(fleet_dir, what, *(more + ["", ""])[:2], key=key)
+        if args.porcelain:
+            print(json.dumps(got))
+            return
+        for r in got["waiting"]:
+            print("%s  waits for a yes  %s  from %s  %s" % (r["name"], r["fingerprint"], r["from"], r.get("person") or ""))
+        for r in got["joined"]:
+            print("%s  joined %s  from %s  %s" % (r["name"], util.at(r["at"]), r["from"], r["person"]))
+        for r in got["stopped"]:
+            print("%s  joins by login stopped since %s" % (r["name"], util.at(r["at"])))
+        if not any(got.values()):
+            util.say("no device waits, and none joined by a login lately")
+        return
     if args.action == "credential-reset":       # both lost: a controller asks for new ones
         control_credential_reset(args, fleet_dir, key)
         return
@@ -8576,7 +8593,7 @@ def cmd_serve(args):
 
 
 ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
-ACCOUNT_OPS = ("factors", "create", "link", "list", "delete", "jabber", "desktop", "member", "members", "role",
+ACCOUNT_OPS = ("factors", "login", "create", "link", "list", "delete", "jabber", "desktop", "member", "members", "role",
                # (the SCIM API's, scim.py: accounts module 1.4.1)
                "update", "disable", "enable", "groups", "group")
 ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access")
@@ -8584,7 +8601,7 @@ ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "i
 ACCOUNT_ACCESS = ("disable", "enable", "delete", "member", "group", "role", "update")
 # the ones that only read: with --dry-run they run as they are (erase: its own look), every other one only says what
 # it would do; a word that is none of them is refused as without --dry-run
-ACCOUNT_READS = ("factors", "list", "invites", "requests", "groups", "members", "where")
+ACCOUNT_READS = ("factors", "login", "list", "invites", "requests", "groups", "members", "where")
 # the services that can sign people in with the network's accounts, and where Forgejo & co. come back to
 CONNECTABLE = {"git": ("Forgejo", lambda s, h: s.get("git_hostname") or "git." + h.hostname, "/user/oauth2/accounts/callback"),
                "cloud": ("Nextcloud", lambda s, h: s.get("nc_hostname") or "cloud." + h.hostname, "/apps/user_oidc/code"),
@@ -16580,7 +16597,7 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "device", "invites", "controllers", "admins", "settings",
-                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "emergency-logins", "offboard"],
+                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "emergency-logins", "joins", "offboard"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; device: its tunnel; invites: the controller invites that are out; controllers: the "
@@ -16592,14 +16609,16 @@ def build_parser():
                         "new-password: a new network password, with the recovery key; "
                         "credential-reset: that password and the recovery key both lost: a controller asks for new ones; "
                         "emergency-logins: the network password's emergency logins that nobody confirmed; "
+                        "joins: the devices that ask to join by a login, and those that did lately; "
                         "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
                                            "order, orders: the machine; add: phone, vpn (a device), desktop or managed; device: its name; "
                                            "scim: new (shown once) or withdraw; spare: the machine, or off; "
-                                           "credential-reset: ask, confirm, stop or finish; emergency-logins: the answer")
-    s.add_argument("more", nargs="*", help="credential-reset confirm, stop: the request (NAME@TIME); emergency-logins: its ID; run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
+                                           "credential-reset: ask, confirm, stop or finish; emergency-logins: the answer; "
+                                           "joins: allow, refuse, not-me or again")
+    s.add_argument("more", nargs="*", help="credential-reset confirm, stop: the request (NAME@TIME); emergency-logins: its ID; joins: the device and its fingerprint, or the account; run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
     s.add_argument("--group", help="add: the VPN group of the device or desktop")
     s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")
     s.add_argument("--traffic", choices=["everything", "network"],

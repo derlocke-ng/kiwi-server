@@ -1,0 +1,578 @@
+"""A phone or computer joins by its person's login (docs/design/controllers.md, "Joining is logging in").
+
+The device sends its public key and gets the address of a page. There its person logs in with the network's accounts. With a second
+factor required for that person the login is the yes. Else the request waits for one: from a device of theirs, another admin, or the
+recovery key. A request is an entry in memory for fifteen minutes. Only its id, which that device alone knows, says how it stands.
+A shared computer asks for a login instead (`session`): a login of the control page, sealed to its key, and no controller.
+
+What joined within the last seven days ("That was not me") and whose joins are stopped is in joins.json beside the audit log."""
+import base64
+import contextlib
+import json
+import os
+import re
+import secrets
+import threading
+from dataclasses import dataclass, field
+
+from . import emergencylogin, pagelock, store as storemod, util
+from .util import KiwiError
+
+SECONDS, SESSION_SECONDS = 900, 300
+EACH, ALL = 3, 200              # open requests of one address, and of all
+KEPT = 7 * 86400                # how long "That was not me" is offered
+NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,27}")
+OPEN = ("login", "yes")
+FULL = "Three requests from here wait already. Cancel one, or try again in 15 minutes."
+
+
+@dataclass
+class Ask:
+    id: str
+    name: str
+    key: str
+    client: str
+    address: str
+    since: float
+    until: float
+    session: bool = False
+    state: str = "login"        # login, yes, in, refused
+    reason: str = ""            # of a refusal: no-role, not-allowed, account-blocked
+    person: str = ""
+    factor: bool = False        # the accounts require a second factor of this person
+    credential: str = ""        # which password it was, as the accounts number them
+    proof: str = field(default="", repr=False)
+    key_yes: bool = False       # the recovery key said yes
+    emergency: str = ""         # its emergency login, which has no name before the login
+    token: str = field(default="", repr=False)
+
+    @property
+    def fingerprint(self):
+        return storemod.fingerprint(self.key)
+
+    @property
+    def kind(self):
+        return "computer" if self.client == "kiwi-server" else "phone"
+
+
+class JoinLogins:
+    def __init__(self, control):
+        self.c, self.path = control, os.path.join(control.dir, "joins.json")
+        self._lock, self._asks, self._going = threading.RLock(), {}, threading.Lock()
+        self.out = frozenset(r["name"] for r in self.kept()["joined"] if r.get("out"))      # put out, their keys not gone yet
+
+    # ---- what stays on the disk ----
+    def kept(self):
+        try:
+            got = json.loads(util.read_text(self.path))
+            joined, stopped = got["joined"], got["stopped"]
+            if isinstance(joined, list) and all(isinstance(r, dict) and isinstance(r.get("name"), str) for r in joined) \
+                    and isinstance(stopped, dict) and all(isinstance(s, dict) for s in stopped.values()):
+                return {"joined": joined, "stopped": stopped}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            util.warn("control: %s cannot be read: %s" % (self.path, e))
+        return {"joined": [], "stopped": {}}
+
+    def _keep(self, change):
+        with self._lock:
+            got = self.kept()
+            change(got)
+            old = self.c.clock() - KEPT
+            got["joined"] = [r for r in got["joined"] if r.get("out") or float(r.get("at") or 0) > old]
+            util.write_text(self.path, json.dumps(got, sort_keys=True) + "\n", 0o600)
+            self.out = frozenset(r["name"] for r in got["joined"] if r.get("out"))
+
+    # ---- the requests ----
+    def _sweep(self):
+        now = self.c.clock()
+        for ident, a in list(self._asks.items()):
+            if a.until < now and a.token:       # (a login nobody fetched)
+                self._end(a)
+            if a.until < now and a.state == "yes" and not a.reason:
+                a.state = "over"
+                self.c.audit("control", "join request not answered", host=a.name, hosts=[a.name], fingerprint=a.fingerprint)
+            if a.until + SECONDS < now:         # (until then its device still hears that it is over)
+                self._asks.pop(ident, None)
+
+    def _end(self, a):
+        got = self.c._parts(a.token)
+        if got:
+            self.c.end_login(got[3])
+        a.token = ""
+
+    def _open(self, a):
+        return a.state in OPEN and a.until >= self.c.clock()
+
+    def names(self):
+        """The names that requests hold: nobody else joins with one meanwhile."""
+        with self._lock:
+            return {a.name for a in self._asks.values() if self._open(a) and not a.session}
+
+    def begin(self, name, key, address, client="", session=False):
+        """The request of a device, or None. NamedError "too-many": three of that address are open."""
+        from .control import OWN_USERS
+        c = self.c
+        if not c.ready() or not NAME.fullmatch(name or "") or not storemod.is_public(key):
+            return None
+        other = storemod.kind_error(key, c.store.pq())
+        if other:
+            c.audit("?", "join refused: a controller key of the other kind", address=address)
+            raise storemod.KindError(other)
+        taken = dict(c.controllers())
+        if key in taken.values():
+            return None
+        with self._lock:
+            self._sweep()
+            for a in [a for a in self._asks.values() if a.key == key]:
+                self._drop(a)
+            there = [a for a in self._asks.values() if self._open(a)]
+            if len(there) >= ALL or sum(a.address == address for a in there) >= EACH:
+                raise util.NamedError("too-many", FULL)
+            base, n = name, 2
+            while not session and (name in taken or name in c._waiting or name in self.names() or name in OWN_USERS):
+                name, n = "%s-%d" % (base[:24], n), n + 1
+            now = c.clock()
+            a = Ask(secrets.token_urlsafe(32), name, key, client, address, now, now + (SESSION_SECONDS if session else SECONDS), session is True)
+            self._asks[a.id] = a
+            return a
+
+    def _drop(self, a):
+        self._asks.pop(a.id, None)
+        if a.token:
+            self._end(a)
+        if a.state == "yes" and a.until >= self.c.clock():
+            self.c.audit(a.person or "?", "took back the request to manage the network", host=a.name, fingerprint=a.fingerprint)
+
+    def cancel(self, ident):
+        """Its device gives up. False: there is no such request."""
+        with self._lock:
+            a = self._asks.get(ident)
+            if a is None:
+                return False
+            self._drop(a)
+            return True
+
+    def at(self, ident, address):
+        """The request of this id for the page at that address, else None: the page is for the device that asked, and nobody else logs in there."""
+        with self._lock:
+            self._sweep()
+            a = self._asks.get(ident)
+            return a if a is not None and a.address == address else None
+
+    def by(self, a):
+        """Who can say yes: the person's own devices by name, then "admin" and "recovery" without a name."""
+        c = self.c
+        whose, barred = c.controller_persons(), c.barred()[0]
+        own = sorted(n for n, p in whose.items() if a.person and p == a.person and n not in barred and n not in storemod.OWN_WAYS)
+        admin = bool(set(c.admin_accounts()) - {a.person} - c.barred()[1]) or any(
+            n not in own and n not in barred and n not in storemod.OWN_WAYS and n != storemod.EMERGENCY and whose.get(n) != c.SHARED
+            and c.role_of(n, controller=True, kept=True) == "admin" for n, _k in c.controllers())
+        return own + (["admin"] if admin else []) + (["recovery"] if "recovery" in dict(c.store.ways()) else [])
+
+    def shown(self, a):
+        """{state, until, by, reason} of a request, as its device is told."""
+        out = {"state": "over" if a.until < self.c.clock() else a.state, "until": int(a.until)}
+        if out["state"] in OPEN and self.c.locked():
+            out["state"] = "closed"
+        if out["state"] == "yes":
+            out["by"] = self.by(a)
+        if out["state"] == "refused":
+            out["reason"] = a.reason
+        return out
+
+    def hello(self, ident, name, address):
+        """What hello says to the right id beside its answer: `shown`, or {"challenge"} once, a shared computer's login sealed
+        to its key. None: no such request, or one that is in."""
+        with self._lock:
+            self._sweep()
+            a = self._asks.get(ident)
+            if a is None or a.name != name or (a.session and a.address != address):
+                return None
+            if a.state == "in" and not a.session:
+                return None
+            if a.state != "in" or a.until < self.c.clock():
+                return self.shown(a)
+            self._asks.pop(a.id)                # (once: the answer that got lost is a new login)
+        if not self.c.session(a.token):         # (its role ended meanwhile, or its logins were)
+            self._end(a)
+            return {"state": "refused", "until": int(a.until), "reason": "no-role"}
+        return {"challenge": base64.b64encode(storemod.encrypt_to(a.key, a.token.encode())).decode(), "session": True}
+
+    def standing(self, name):
+        """For hello without the id, as every request that waits: ("waits", fingerprint), ("refused", None) or None."""
+        with self._lock:
+            self._sweep()
+            for a in reversed(list(self._asks.values())):
+                if a.name == name and not a.session and a.until >= self.c.clock() and a.state in (*OPEN, "refused"):
+                    return ("waits", a.fingerprint) if a.state in OPEN else ("refused", None)
+        return None
+
+    # ---- the login ----
+    def factor(self, person):
+        """(is a second factor required of them, which password they have) as the accounts say it now. No answer: not required,
+        so that the request waits for a yes."""
+        try:
+            got = self.c.accounts("login", person)
+            return got.get("second_factor") is True, got["credential"] if isinstance(got.get("credential"), str) else ""
+        except (KiwiError, OSError, ValueError, AttributeError) as e:
+            util.warn("control: whether %s needs a second factor could not be read: %s" % (person, e))
+            return False, ""
+
+    def _refuse(self, a, reason):
+        a.state, a.reason, a.proof = "refused", reason, ""
+
+    def _account(self, a):
+        """Why this account lets no device in now: "" when it may."""
+        if a.person in self.c.barred()[1]:
+            return "account-blocked"
+        if a.person and not self.c.account_role(a.person):
+            return "no-role"
+        return "" if a.session or a.key_yes or a.person not in self.kept()["stopped"] else "account-blocked"
+
+    def login(self, ident, address, person, groups):
+        """Its person logged in on its page. They still press Add there: `proof` of the request is for that form."""
+        c, a = self.c, self.at(ident, address)
+        if a is None or a.state != "login" or not self._open(a) or c.locked():
+            return a
+        may = c._person_may(person, address, groups)
+        if not may and c.locked():
+            return a
+        factor = self.factor(person) if may and not a.session else (False, "")
+        with self._lock:
+            if a.state != "login" or not self._open(a):
+                return a
+            a.person, (a.factor, a.credential) = person, factor
+            if not may:
+                self._refuse(a, "account-blocked" if person in c.barred()[1] else "no-role")
+                return a
+            stop = self.kept()["stopped"].get(person)
+            if stop and not a.session and stop.get("credential") and a.credential and stop["credential"] != a.credential:
+                self._lift(person)
+                c.audit("control", "joins by login of %s go on: the password was changed" % person)
+            why = self._account(a)
+            if why:
+                self._refuse(a, why)
+                c.audit("account:" + person, "join refused: joins by login are stopped", host=a.name, address=address)
+                return a
+            a.proof = secrets.token_urlsafe(24)
+        return a
+
+    def confirm(self, ident, address, proof):
+        """Add, pressed by the person who logged in there. Returns the request."""
+        c, a = self.c, self.at(ident, address)
+        with self._lock:
+            if a is None or not self._open(a) or a.state != "login" or not a.proof or not util.same_mark(a.proof, proof or "") or c.locked():
+                return a
+            a.proof = ""
+            why = self._account(a)
+            if why:
+                self._refuse(a, why)
+                return a
+            if a.session:
+                a.token, a.state = c.person_session(a.person, address, on=a.name), "in"
+                return a
+            a.state = "yes"
+        if a.emergency:
+            with contextlib.suppress(KiwiError, OSError):
+                c.emergency_logins.give_name(a.emergency, a.person, "", address)
+        if a.factor or a.key_yes:
+            try:
+                self._let_in(a, "its login" if a.factor else "the recovery key", a.name)
+            except (KiwiError, OSError):        # (a job holds the store, a full disk: Add can be pressed again)
+                with self._lock:
+                    if a.state == "yes":
+                        a.state, a.proof = "login", secrets.token_urlsafe(24)
+                raise
+        else:
+            c.audit("account:" + a.person, "asks to manage the network, by a login", host=a.name, hosts=[a.name], address=a.address, fingerprint=a.fingerprint)
+        return a
+
+    def password(self, ident, address, typed):
+        """The network password on the page of a request, in a network where it logs in. "" when it was taken, else why not. It opens a
+        closed store, and says yes where no accounts are, or for an admin whom nobody else can let in."""
+        c, a = self.c, self.at(ident, address)
+        if a is None or not self._open(a):
+            return ""
+        alone = self.password_says_yes(a)
+        if not c.locked() and not alone:
+            return "Log in with your account."
+        token = c.login(typed, address, look=True)
+        if not token:
+            return c.login_why or "Wrong password. After five tries, wait ten minutes."
+        if token.startswith(emergencylogin.PENDING):    # (an emergency: named after the device, and the person once they log in)
+            token = c.emergency_logins.enter(token, a.person or a.name, address)
+        if a.session and self.password_says_yes(a):
+            a.token, a.state = token, "in"
+            return ""
+        c.end_login(c._parts(token)[3])                 # (it was for this request, not for the page)
+        if self.password_says_yes(a):
+            if a.person:
+                c.emergency_logins.add("new-device", a.person, address)
+            a.state = "yes"
+            self._let_in(a, "the network password", a.name)
+        return ""
+
+    def password_says_yes(self, a):
+        """Does the network password count as the yes here? Without accounts it is the login. With them only for an admin who logged in,
+        when no other device or admin could say it (the owner, 29 Dec 2026)."""
+        c = self.c
+        if c.network_mode() != "password":
+            return False
+        if not c.account_login():
+            return not c.locked()
+        return a.state == "yes" and not c.locked() and c.account_role(a.person) == "admin" and not set(self.by(a)) - {"recovery"} and bool(c.password_now())
+
+    def recovery(self, ident, key, address):
+        """The recovery key as the yes: None without such a request, False for a wrong key. It opens a closed store, and says
+        nothing of who asks: the login still does."""
+        c = self.c
+        with self._lock:
+            self._sweep()
+            a = self._asks.get(ident)
+            if a is None or a.session or not self._open(a):
+                return None
+        if not c.open_with_recovery(key, address):
+            return False
+        with self._lock:
+            if not self._open(a):
+                return None
+            first, a.key_yes = not a.key_yes, True
+        if first:
+            a.emergency = c.emergency_logins.add("recovery-key", a.person if a.state == "yes" else "", address)["id"]
+        if a.state == "yes":
+            self._let_in(a, "the recovery key", a.name)
+        return True
+
+    # ---- the yes ----
+    def _let_in(self, a, how, user):
+        """The key becomes a controller's, with its person, under the locks of every join. Whatever changed since the login counts."""
+        c = self.c
+        with c.lock.turn(c._join_lock):
+            with self._lock:
+                if a.state != "yes" or not self._open(a) or self._asks.get(a.id) is not a:
+                    raise KiwiError("nobody asks as %s now" % a.name)
+                why = self._account(a)
+                if why:
+                    self._refuse(a, why)
+                    return
+                if a.name in dict(c.controllers()) or a.name in c._waiting:
+                    a.until = c.clock() - 1             # (another device has the name now: it asks again)
+                    return
+            with c.lock:
+                c._let_in(a.name, a.key, person=a.person)
+                c.note_kind(a.name, a.kind)
+            a.state = "in"
+        c.audit(user, "allowed %s to manage the network" % a.name if user != a.name else "joined as controller by a login", host=a.name,
+                hosts=[a.name], address=a.address, fingerprint=a.fingerprint, how=how)
+        if user != a.name:
+            c.audit(a.name, "joined as controller by a login", host=a.name, hosts=[a.name], address=a.address, how=how)
+        try:
+            row = {"name": a.name, "sum": c._key_sum(a.key), "person": a.person, "at": int(c.clock()), "from": a.address, "kind": a.kind,
+                   "credential": a.credential, "how": how}
+            self._keep(lambda got: got["joined"].append(row))
+        except OSError as e:
+            util.warn("control: %s joined, and Not me cannot be offered for it: %s" % (a.name, e))
+        c._follow_now()
+
+    def _can(self, a, who, controller, person):
+        """What `who` can do about this request: allow and refuse, refuse alone, or nothing. `person`: whose word it is by their own
+        account or device. A shared controller's person is only what it says, and a login of the page with the same password is no
+        second yes."""
+        c, own = self.c, bool(a.person) and person == a.person
+        if controller and who == a.name:
+            return []
+        if own:
+            return ["allow", "refuse"] if controller else ["refuse"]
+        said = c.person_of(who) if controller else ""
+        if c.role_of(who, controller=controller) == "admin" and (not a.person or said != a.person):
+            return ["allow", "refuse"]
+        return []
+
+    def waiting(self, who, controller, person):
+        """The requests that wait for a yes and that `who` can do something about, oldest first."""
+        with self._lock:
+            self._sweep()
+            asks = sorted((a for a in self._asks.values() if a.state == "yes" and self._open(a)), key=lambda a: a.since)
+        out = []
+        for a in asks:
+            can = self._can(a, who, controller, person)
+            if can:
+                out.append({"name": a.name, "fingerprint": a.fingerprint, "invite": None, "since": int(a.since), "until": int(a.until),
+                            "from": a.address, "again": False, "person": a.person, "kind": a.kind, "can": can})
+        return out
+
+    def asked(self, name):
+        with self._lock:
+            self._sweep()
+            return next((a for a in self._asks.values() if a.name == name and a.state == "yes" and self._open(a)), None)
+
+    def answer(self, name, allow, who, controller, person, fingerprint=""):
+        """Allow or Refuse. `fingerprint`: of the key that was shown there."""
+        c, a = self.c, self.asked(name)
+        can = self._can(a, who, controller, person) if a else []
+        if not can:
+            raise KiwiError("nobody asks as %s now" % name)
+        if c.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if ("allow" if allow else "refuse") not in can:
+            raise util.NamedError("not-yours", "Allow it on a device of yours, or ask an admin.")
+        if allow and fingerprint and fingerprint != a.fingerprint:
+            raise KiwiError("%s asks with another key now, with the fingerprint %s: compare it again" % (name, a.fingerprint))
+        if allow:
+            self._let_in(a, "a yes", who)
+            if a.state != "in":
+                raise KiwiError("%s was not let in: its account may not manage the network now." % name)
+            return name
+        with self._lock:
+            if not self._open(a):
+                raise KiwiError("nobody asks as %s now" % name)
+            self._refuse(a, "not-allowed")
+        c.audit(who, "refused %s, who asked to manage the network" % name, host=name, fingerprint=a.fingerprint)
+        return name
+
+    # ---- afterwards: "That was not me" ----
+    def _here(self, r, keys):
+        return r["name"] in keys and self.c._key_sum(keys[r["name"]]) == r.get("sum") and not r.get("out")
+
+    def joined(self, who, controller, person, admin):
+        """What joined by a login in the last seven days and is still in, newest first: for its person, and for an admin."""
+        rows = self.kept()["joined"]
+        keys = dict(self.c.controllers()) if rows else {}
+        old = self.c.clock() - KEPT
+        return [dict({k: r.get(k) for k in ("name", "person", "at", "from", "kind")}, mine=bool(person) and r.get("person") == person)
+                for r in reversed(rows) if self._here(r, keys) and float(r.get("at") or 0) > old and r.get("person")
+                and not (controller and r["name"] == who) and (admin or (person and r["person"] == person))]
+
+    def stopped(self, person, admin):
+        """Whose joins by a login are stopped: {name, at, can}. `can`: another admin lets them go on."""
+        return [{"name": n, "at": s.get("at") or 0, "can": ["again"] if admin and n != person else []}
+                for n, s in sorted(self.kept()["stopped"].items()) if admin or n == person]
+
+    def not_me(self, name, who, controller, person, admin, address="?"):
+        """The device goes out, and no other one joins by a login of this account until its password changed or another admin allows
+        it. First what stops the next one, then the key: a cut in between is finished by the tick."""
+        c = self.c
+        r = next((r for r in self.joined(who, controller, person, admin) if r["name"] == name), None)
+        if r is None:
+            raise util.NamedError("not-yours", "%s did not join by a login in the last seven days." % name)
+        whose = r["person"]
+        with self._lock:
+            kept = next(x for x in self.kept()["joined"] if x["name"] == name and self._here(x, dict(c.controllers())))
+        credential = kept.get("credential") or self.factor(whose)[1]
+
+        def change(got):
+            got["stopped"][whose] = {"at": int(c.clock()), "by": who, "credential": credential}
+            for x in got["joined"]:
+                if x["name"] == name and x.get("sum") == kept["sum"]:
+                    x["out"] = True
+        self._keep(change)
+        with self._lock:
+            for a in self._asks.values():
+                if a.person == whose and not a.session and self._open(a):
+                    self._refuse(a, "account-blocked")
+        c.audit(who, "put out %s: its person did not add it" % name, host=name, hosts=[name], address=address)
+        # refused from this moment (barred). Its key goes after a job that runs: nobody waits here for that
+        threading.Thread(target=self._after, args=(name, whose), daemon=True).start()
+        return whose
+
+    def _after(self, name, whose):
+        try:
+            self.tick()
+            self.c.tell_all("A device was put out", "%s joined with the login of %s, who says: not me. Change that password, then rotate the keys." % (name, whose))
+        except Exception as e:          # noqa: BLE001 -- the device is out whether or not a message went
+            util.warn("control: nobody was told that %s was put out: %s" % (name, e))
+
+    def tick(self):
+        """The keys of what was put out, once the store is open and no job runs."""
+        c = self.c
+        if not self.out or c.locked() or not self._going.acquire(blocking=False):
+            return
+        try:
+            self._remove_out(c)
+        finally:
+            self._going.release()
+
+    def _remove_out(self, c):
+        for r in [r for r in self.kept()["joined"] if r.get("out")]:
+            keys = dict(c.controllers())
+            if r["name"] in keys and c._key_sum(keys[r["name"]]) == r.get("sum"):
+                try:
+                    c.remove(r["name"], "control")
+                except (KiwiError, OSError) as e:
+                    util.warn("control: %s stays refused, its key goes later: %s" % (r["name"], e))
+                    continue
+            self._keep(lambda got, r=r: got.update(joined=[x for x in got["joined"] if (x["name"], x.get("sum")) != (r["name"], r.get("sum"))]))
+
+    def _lift(self, person):
+        self._keep(lambda got: got["stopped"].pop(person, None))
+
+    def again(self, person, who, by, admin):
+        """Another admin lets this account's logins add devices again. `by`: the account of who asks."""
+        if person not in self.kept()["stopped"]:
+            raise KiwiError("Joins by login of %s are not stopped." % person)
+        if not admin or by == person:
+            raise util.NamedError("not-yours", "Another admin allows it, or a new password.")
+        self._lift(person)
+        self.c.audit(who, "allowed joins by login of %s again" % person)
+
+
+# ---- the page of a request ----
+JOIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="lk-h">""" + pagelock.PERSON_ICON + """<h1>{{ title }}</h1>
+{% if name %}<p class="muted"><b>{{ name }}</b></p>{% endif %}</div>
+{% if refresh %}<meta http-equiv="refresh" content="5">{% endif %}
+<div class="card">{% for line in lines %}<p>{{ line }}</p>{% endfor %}
+{% if fingerprint %}<p class="muted">Fingerprint<br><code>{{ fingerprint }}</code></p>{% endif %}
+{% if error %}<p class="bad" role="alert">{{ error }}</p>{% endif %}
+{% if proof %}<form method="post" action="/join/{{ id }}/add"><input type="hidden" name="proof" value="{{ proof }}">
+<div class="actions ends"><a href="/join/{{ id }}">Another account</a><button class="primary">{{ go }}</button></div></form>{% endif %}
+{% if password %}<form method="post" action="/join/{{ id }}/password"><label for="pw">Network password</label>
+<input id="pw" type="password" name="password" autocomplete="current-password" required>
+<div class="actions"><button class="primary">{{ go }}</button></div></form>{% endif %}
+{% if account %}<a class="btn primary wide" href="/join/{{ id }}">Log in with account</a>{% endif %}</div></div>{% endblock %}"""
+TEMPLATES = {"join.html": JOIN}
+
+OVER = {"title": "Request over", "lines": ["This page is for the device that asked, for 15 minutes. Start again there."]}
+REFUSED = {"no-role": "%s has no role in this network. Ask an admin.", "not-allowed": "Somebody refused this device.",
+           "account-blocked": "No device joins by the login of %s now. Change the password, or ask an admin."}
+
+
+def page_of(joins, a, error=""):
+    """What the page of a request shows now: the values of join.html."""
+    if a is None:
+        return dict(OVER)
+    c, said = joins.c, joins.shown(a)
+    state, app = said["state"], "Kiwi Server" if a.kind == "computer" else "Kiwi"
+    about = {"id": a.id, "name": a.name, "error": error}
+    if state == "over":
+        return dict(OVER)
+    if state == "refused":
+        words = REFUSED.get(a.reason) or REFUSED["not-allowed"]
+        return dict(about, title="Not added", lines=[words % a.person if "%s" in words else words])
+    if state == "in":
+        return dict(about, title="Logged in" if a.session else "Added", lines=["Go back to %s." % app])
+    if state == "closed":
+        if c.network_mode() == "password":
+            return dict(about, title="Secret store closed", lines=["The network password opens it."], password=True, go="Open")
+        return dict(about, title="Secret store closed", refresh=True, lines=["An admin's phone or computer opens it." if a.session else
+                                                                             "An admin's phone or computer opens it. Or type the recovery key in %s." % app])
+    if state == "yes":
+        by = [n for n in said["by"] if n not in ("admin", "recovery")]
+        lines = ["Allow it on %s." % " or ".join(by)] if by else []
+        if "admin" in said["by"]:
+            lines.append("Another admin can allow it too." if by else "An admin can allow it.")
+        if "recovery" in said["by"] and c.account_role(a.person) == "admin":
+            lines.append("Or type the recovery key in %s." % app)
+        mine = joins.password_says_yes(a)
+        return dict(about, title="Waits for a yes", lines=lines or ["Ask an admin."], fingerprint=a.fingerprint, password=mine, go="Allow", refresh=not mine)
+    if a.proof:
+        lines = ["Logged in as %s." % a.person] + (["At %s." % a.address] if a.session else [])
+        return dict(about, title="Log in on this computer?" if a.session else "Add this %s?" % a.kind, lines=lines, proof=a.proof,
+                    go="Log in" if a.session else "Add", fingerprint="" if a.session else a.fingerprint)
+    if joins.password_says_yes(a):
+        return dict(about, title="Log in on this computer?" if a.session else "Add this %s?" % a.kind, lines=["At %s." % a.address] if a.session else [],
+                    password=True, go="Log in" if a.session else "Add", fingerprint="" if a.session else a.fingerprint)
+    if not c.account_login():
+        return dict(about, title="No account login", lines=["The accounts are not connected. Use Add controller on the control page."])
+    return dict(about, title="Log in", lines=[], account=True)

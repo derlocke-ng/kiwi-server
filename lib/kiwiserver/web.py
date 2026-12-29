@@ -32,7 +32,7 @@ from . import addflow, addone, adminlogin, adopt, freshlogin
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
-from . import VERSION, charge as chargemod, credreset, datadisk, emergencylogin, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, pagelock, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
+from . import VERSION, charge as chargemod, credreset, datadisk, emergencylogin, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, joinlogin, pagelock, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
 from . import facts, may as maymod, scim as scimmod, store as storemod, storeopen, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
@@ -594,7 +594,7 @@ MENUS = """{% macro item(name, line="", pic="") %}{% if pic %}{{ icon(pic) }}{% 
 {% else %}<a class="mi" role="menuitem" href="{{ add_links[key] }}">{{ item(name, line, pic) }}</a>{% endif %}{% endfor %}</div></details>{% endif %}{% endmacro %}"""
 
 TEMPLATES = {
-    **pagelock.TEMPLATES,
+    **pagelock.TEMPLATES, **joinlogin.TEMPLATES,
     "base.html": BASE,
     "menus.html": MENUS,
     "step.html": STEP,
@@ -3142,7 +3142,7 @@ def make_app(control: Control):
 
     async def password_route(request):
         path = request.scope["path"]
-        if path in password_posts or (path == "/api/credential-reset" and request.query_params.get("what") == "finish"):
+        if path in password_posts or re.fullmatch(r"/join/[^/]+/password", path) or (path == "/api/credential-reset" and request.query_params.get("what") == "finish"):
             return True
         if path in ("/controllers/recovery", "/controllers/move", "/controllers/recovery-key", "/controllers/move-key",
                     "/login/recovery", "/login/who", "/login/finish", "/api/store/open"):
@@ -5331,7 +5331,7 @@ def make_app(control: Control):
         if not c or not home:
             return RedirectResponse("/login", status_code=303)
         verifier, since, about = playmod.begun(control._session_key, request.cookies.get(ACCOUNT_STATE), state)
-        confirming = (about or "").startswith("confirm:")
+        confirming, joins = (about or "").startswith("confirm:"), (about or "").startswith("join:")
         fail = token = None
         if error or not code or not verifier:
             fail = "The sign-in did not finish%s." % (" (%s)" % error[:80] if error else "")
@@ -5345,6 +5345,11 @@ def make_app(control: Control):
             proof = confirmations.confirm(about.partition(":")[2], "" if fail else person, () if fail else groups)
             r = page("finish.html", proof=proof) if proof else login_view(request, fail or freshlogin.EXPIRED)
             r.headers["Cache-Control"] = "no-store"
+            r.delete_cookie(ACCOUNT_STATE)
+            return r
+        if joins:           # (no login of this browser: only the request of this device goes on)
+            ident = about.partition(":")[2]
+            r = join_page(request, ident, fail) if fail else join_shown(control.join_logins.login(ident, address(request), person, groups))
             r.delete_cookie(ACCOUNT_STATE)
             return r
         # (the browser sends no login along from the accounts' page, SameSite=Strict: the signed state says which one is locked)
@@ -5366,6 +5371,48 @@ def make_app(control: Control):
         logged_in(r, token, True)
         r.delete_cookie(ACCOUNT_STATE)
         return r
+
+    # ---- a device joins by its person's login (joinlogin.py): the page its request named -------------------------------
+    def join_shown(a, error=""):
+        r = page("join.html", **joinlogin.page_of(control.join_logins, a, error))
+        r.headers["Cache-Control"] = "no-store"
+        r.status_code = 200 if a else 404
+        return r
+
+    def join_page(request, ident, error=""):
+        return join_shown(control.join_logins.at(ident, address(request)), error)
+
+    @app.get("/join/{ident}")
+    def join_by_login(request: Request, ident: str):
+        """The page of a request to join (POST /api/join with login). Its person logs in at the accounts, always anew. From another
+        address than the request's, or with an id that is none, it says the same: over."""
+        a = control.join_logins.at(ident, address(request))
+        c, home = control.admin_client(), control.admin_back()
+        if a and c and home and control.join_logins.shown(a)["state"] == "login" and control.account_login():
+            try:
+                return account_redirect(c, home, "join:" + a.id)
+            except KiwiError as e:
+                return join_shown(a, str(e))
+        return join_shown(a)
+
+    @app.post("/join/{ident}/add")
+    def join_add(request: Request, ident: str, proof: str = Form("")):
+        """Add, by the person who logged in on this page: `proof` is in the form of the page they came back to, once."""
+        try:
+            return join_shown(control.join_logins.confirm(ident, address(request), proof))
+        except (KiwiError, OSError) as e:
+            return join_page(request, ident, str(e))
+
+    @app.post("/join/{ident}/password")
+    def join_password(request: Request, ident: str, password: str = Form("")):
+        """The network password there, in a network that has one: it opens the store, or is the yes (JoinLogins.password)."""
+        try:
+            error = control.join_logins.password(ident, address(request), password)
+        except (KiwiError, OSError) as e:
+            error = str(e)
+        if error:
+            time.sleep(1)
+        return join_page(request, ident, error)
 
     @app.get("/recover")
     def recover_form():
@@ -10954,6 +11001,8 @@ def make_app(control: Control):
                 "reset-stop": {"post": "/credential-reset/stop", "fields": {"by": rest.partition(":")[0], "at": rest.partition(":")[2]}},
                 "reset-confirm": {"post": "/credential-reset/confirm", "fields": {"by": rest.partition(":")[0], "at": rest.partition(":")[2]}},
                 **{"emergency-%s" % w: {"post": "/emergency-login/" + w, "fields": {"ident": rest}} for w in emergencylogin.ANSWERS},
+                **{"join-%s" % w: {"post": "/join-request/" + w, "fields": {"name": rest.partition(":")[0], "fingerprint": rest.partition(":")[2],
+                                                                            "back": "/controllers" if here == "/controllers" else "/"}} for w in uimod.JOIN_ANSWERS},
                 "reset-ask": None, "reset-finish": None, "page-password": {"post": "/controllers/password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
@@ -11087,7 +11136,7 @@ def make_app(control: Control):
                  "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}
         place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved(),
-                                mode=control.network_mode(), emergency_logins=emergency_seen(request)))
+                                mode=control.network_mode(), emergency_logins=emergency_seen(request), joining=joining(request)))
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
         return page("ui.html", request, "/", live=True, adw=True, place=place, body=body)
 
@@ -11202,7 +11251,7 @@ def make_app(control: Control):
             net["viewer_own"] = [w.strip() for w in request.headers.get("x-kiwi-own", "")[:500].split(",")]
             for c in net["controllers"]:
                 c["me"] = c["name"] == me
-        net["spare"], net["reset"] = control.spare_state(), reset_state(request)
+        net["spare"], net["reset"], net["joining"] = control.spare_state(), reset_state(request), joining(request)
         place = uimod.controllers(net)
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
@@ -12113,6 +12162,41 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
 
+    async def join_asked(request, body):
+        """POST /api/join {name, key, client, "login": true}, without a code: the device's person logs in on the page `login`. With
+        "session": true it is a shared computer: a login of the page for five minutes' asking, and no controller."""
+        try:
+            a = await run_in_threadpool(control.join_logins.begin, str(body.get("name") or ""), str(body.get("key") or ""), address(request),
+                                        str(body.get("client") or "")[:40], body.get("session") is True)
+        except storemod.KindError as e:
+            return JSONResponse({"error": str(e)}, status_code=403)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=429 if util.named(e, "too-many") else 409)
+        if a is None:
+            await asyncio.sleep(1)
+            return JSONResponse({"error": "refused"}, status_code=403)
+        return JSONResponse({"name": a.name, "waits": True, "fingerprint": a.fingerprint, "login": "/join/" + a.id}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/join/{ident}/recovery")
+    async def join_recovery(request: Request, ident: str):
+        """{recovery}: the recovery key as the yes to this request -> {good: true}. 400: it is not, or five wrong ones in ten minutes. 404: no such request."""
+        body = await api_body(request)
+        if body is None or not isinstance(body.get("recovery"), str):
+            return JSONResponse({"error": "a JSON object: {recovery}"}, status_code=400)
+        try:
+            good = await run_in_threadpool(control.join_logins.recovery, ident, body["recovery"], address(request))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        if good:
+            return {"good": True}
+        await run_in_threadpool(time.sleep, 1)
+        return JSONResponse({"error": "unknown"}, status_code=404) if good is None else JSONResponse({"error": WRONG_KEY}, status_code=400)
+
+    @app.post("/api/join/{ident}/cancel")
+    def join_cancel(ident: str):
+        """The device takes its request back -> {}. 404: no such request."""
+        return {} if control.join_logins.cancel(ident) else JSONResponse({"error": "unknown"}, status_code=404)
+
     @app.post("/api/join")
     @app.post("/api/controller/join")          # the word list of 8 Dec 2026; the old name stays
     async def api_join(request: Request):
@@ -12120,6 +12204,8 @@ def make_app(control: Control):
             body = await request.json()
         except ValueError:
             body = {}
+        if isinstance(body, dict) and body.get("login") is True and not body.get("code"):
+            return await join_asked(request, body)
         try:
             name = await run_in_threadpool(control.join, str(body.get("code") or ""), str(body.get("name") or ""),
                                            str(body.get("key") or ""), address(request), str(body.get("client") or ""))
@@ -12158,6 +12244,15 @@ def make_app(control: Control):
             finally:
                 waiting_hellos[0] -= 1
         asked = str(body.get("name") or "") if isinstance(body, dict) else ""
+        ident = body.get("join") if isinstance(body, dict) else None
+        if isinstance(ident, str) and ident:        # (a device that joins by a login: how its request stands is for its id alone)
+            said = await run_in_threadpool(control.join_logins.hello, ident, asked, who)
+            if said and "challenge" in said:
+                return JSONResponse(said, headers={"Cache-Control": "no-store"})
+            if said:
+                fp = control.waiting_fingerprint(asked)
+                return JSONResponse(dict({"error": "waits" if said["state"] in ("login", "yes", "closed") else "refused", "join": said}, **({"fingerprint": fp} if fp else {})),
+                                    status_code=403, headers={"Cache-Control": "no-store"})
         state = control.join_state(asked)          # a joining device asks until a controller answered its request
         if state is not None:
             return JSONResponse({"error": state[0], "fingerprint": state[1]} if state[1] else {"error": state[0]}, status_code=403)
@@ -12218,31 +12313,92 @@ def make_app(control: Control):
                                  **({"why": "store-closed"} if closed else {})),
                             headers={"Cache-Control": "no-store"})
 
-    @app.get("/api/controllers/waiting")
-    async def api_joining(request: Request):
-        """The devices that asked to manage the network and wait for a yes: [{name, fingerprint, invite, since, from,
-        again}] (docs/design/controllers.md, "A device that is in says yes")."""
-        if not bearer(request):
-            return JSONResponse({"error": "who?"}, status_code=401)
-        return {"waiting": control.joining()}
+    def joining(request):
+        """The devices that wait for a yes, those that joined by a login lately and whose joins are stopped, each what is for who asks."""
+        name, person, _by_key, controller = emergency_asker(request)
+        ones, admin, theirs = control.join_logins, role(request) == "admin", bool(controller)
+        # (one with a controller invite, Control.join_approval: any admin's controller answers it, the page shows it)
+        invited = [dict(w, person="", kind="", can=["allow", "refuse"] if theirs else []) for w in control.joining()] if admin else []
+        return {"waiting": sorted(invited + ones.waiting(name, theirs, person), key=lambda w: w["since"]),
+                "joined": ones.joined(name, theirs, person, admin), "stopped": ones.stopped(person, admin)}
 
-    @app.post("/api/controllers/waiting/{name}")
-    async def api_answer_join(request: Request, name: str):
-        """{"allow": true|false, "fingerprint"}: a controller's yes or no to a device that asked to manage the network. With the
-        fingerprint it showed, only that key is let in."""
-        who = bearer(request)
-        if not who:
+    def join_answer(request, what, name, fingerprint=""):
+        """allow or refuse one that waits, not-me for one that joined, again for an account whose joins are stopped. KiwiError why not."""
+        who, person, _by_key, controller = emergency_asker(request)
+        ones, admin, theirs = control.join_logins, role(request) == "admin", bool(controller)
+        if control.cred_reset().waits() and what != "refuse":
+            raise Frozen()
+        if what == "not-me":
+            ones.not_me(name, who, theirs, person, admin, address(request))
+        elif what == "again":
+            ones.again(name, who, person, admin)
+        elif ones.asked(name) is None and admin and theirs:
+            control.answer_join(name, what == "allow", who, fingerprint)
+        else:
+            ones.answer(name, what == "allow", who, theirs, person, fingerprint)
+        return name
+
+    async def join_answered(request, what, name, body=None):
+        if not asking(request):
             return JSONResponse({"error": "who?"}, status_code=401)
-        body = await api_body(request)
-        if body is None or not isinstance(body.get("allow"), bool):
-            return JSONResponse({"error": 'a JSON object: {"allow": true or false}'}, status_code=400)
         try:
-            done = await run_in_threadpool(control.answer_join, name, body["allow"], who, str(body.get("fingerprint") or ""))
+            done = await run_in_threadpool(join_answer, request, what, name, str((body or {}).get("fingerprint") or ""))
         except storemod.KindError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=404 if "nobody asks" in str(e) else 400)
-        return {"name": done, "allowed": body["allow"]}
+            return JSONResponse({"error": str(e)}, status_code=404 if "nobody asks" in str(e) else 403 if util.named(e, "not-yours") else 400)
+        return {"name": done, "allowed": what in ("allow", "again")}
+
+    @app.get("/api/controllers/waiting")
+    def api_joining(request: Request):
+        """{waiting: [{name, fingerprint, invite, since, from, again, person, kind, can: [allow, refuse]}], joined: [{name, person, at,
+        from, kind, mine}], stopped: [{name, at, can: [again]}]}: the devices that asked to manage the network and wait for a yes
+        (docs/design/controllers.md, "A device that is in says yes"), those that joined by a login in the last seven days, and
+        the accounts whose logins let no device in after "Not me". An admin sees all, anybody else their own."""
+        if not asking(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return JSONResponse(joining(request), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/controllers/waiting/{name}")
+    async def api_answer_join(request: Request, name: str):
+        """{"allow": true|false, "fingerprint"}: a yes or no to a device that asked to manage the network. With the
+        fingerprint it showed, only that key is let in."""
+        body = await api_body(request)
+        if body is None or not isinstance(body.get("allow"), bool):
+            return JSONResponse({"error": 'a JSON object: {"allow": true or false}'}, status_code=400)
+        return await join_answered(request, "allow" if body["allow"] else "refuse", name, body)
+
+    @app.post("/api/controllers/joined/{name}")
+    async def api_not_me(request: Request, name: str):
+        """{"mine": false}: "That was not me" to a device that joined by a login. It goes out, and no other joins by that account's login
+        until its password changed or another admin allows it."""
+        body = await api_body(request)
+        if body is None or body.get("mine") is not False:
+            return JSONResponse({"error": 'a JSON object: {"mine": false}'}, status_code=400)
+        return await join_answered(request, "not-me", name)
+
+    @app.post("/api/controllers/stopped/{person}")
+    async def api_joins_again(request: Request, person: str):
+        """{"allow": true}: another admin lets the logins of this account add devices again."""
+        body = await api_body(request)
+        if body is None or body.get("allow") is not True:
+            return JSONResponse({"error": 'a JSON object: {"allow": true}'}, status_code=400)
+        return await join_answered(request, "again", person)
+
+    @app.post("/join-request/{what}")
+    def page_join_answer(request: Request, what: str, name: str = Form(""), fingerprint: str = Form(""), back: str = Form("/"), csrf: str = Form("")):
+        """Allow, Refuse, Not me and Allow again on the Overview and on Controllers."""
+        if not posted(request, csrf):
+            return login_page()
+        back = back if back in ("/", "/controllers") else "/"
+        try:
+            if what not in uimod.JOIN_ANSWERS:
+                raise KiwiError("Nothing was done.")
+            join_answer(request, what, name, fingerprint)
+        except KiwiError as e:
+            return went(request, back, error=e)
+        return went(request, back, {"allow": "%s is in." % name, "refuse": "%s is refused." % name, "again": "Logins of %s can add devices again." % name,
+                                    "not-me": "%s is out. Change the password now, then rotate the keys." % name}[what])
 
     def waiting_now():
         """The machines that wait for their unlock now, with since when (control.waiting_since)."""

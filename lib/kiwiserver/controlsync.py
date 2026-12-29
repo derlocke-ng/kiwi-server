@@ -2528,6 +2528,22 @@ def emergency_api(fleet_dir, what="", ident="", key=None):
     return out["logins"]
 
 
+def joins_api(fleet_dir, what="", name="", fingerprint="", key=None):
+    """The devices that wait for a yes, joined by a login lately, or are stopped (joinlogin.py): {waiting, joined, stopped}, after
+    `what` was said to one: allow, refuse, not-me, or again (of an account)."""
+    api, _key = api_for(fleet_dir, key)
+    if what:
+        where, body = {"allow": ("waiting", {"allow": True, "fingerprint": fingerprint}), "refuse": ("waiting", {"allow": False, "fingerprint": fingerprint}),
+                       "not-me": ("joined", {"mine": False}), "again": ("stopped", {"allow": True})}[what]
+        status, out = api.call("POST", "/api/controllers/%s/%s" % (where, urllib.parse.quote(name, safe="")), body)
+        if status != 200:
+            raise KiwiError(out.get("error") or "the control node did not take it (%d)" % status)
+    status, out = api.call("GET", "/api/controllers/waiting")
+    if status != 200 or not isinstance(out.get("waiting"), list):
+        raise KiwiError(out.get("error") or "the control node did not say it (%d)" % status)
+    return {k: out.get(k) or [] for k in ("waiting", "joined", "stopped")}
+
+
 def reset_api(api, what="", body=None, key=None):
     """The credential reset (credreset.py) as the control node has it, after `what`: ask, confirm, stop or finish. `key`: this
     controller's own secret key, sent only when the store is closed there: it opens it for this one step."""

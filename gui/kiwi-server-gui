@@ -7880,6 +7880,7 @@ class Window(Adw.ApplicationWindow):
         self.watching, self.watcher, self.watch_due, self.last_poll = None, None, False, 0     # control watch
         self.following = False    # a fetch after the control node said something changed (follow_there)
         self.writers = []         # the app's own commands that write the network's file right now (writing())
+        self.joining = None             # the devices that wait for a yes or joined by a login lately (joinlogin.py)
         self.emergency_logins = None    # the emergency logins nobody confirmed, as this controller sees them (emergencylogin.py)
         self.unsaved = None       # what waits to be saved on the control node (Control.unsaved)
         self.reset = None         # a credential reset as this controller sees it (credreset.py)
@@ -8728,7 +8729,7 @@ class Window(Adw.ApplicationWindow):
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
             self.saved_at, self.settings_wrong = {}, {}
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
-            self.checked = self.reset = self.unsaved = self.emergency_logins = self._last_live = None
+            self.checked = self.reset = self.unsaved = self.emergency_logins = self.joining = self._last_live = None
             self._control_said = 0
             self.down, self.node_away = ({}, 0), False
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
@@ -11948,7 +11949,7 @@ class Window(Adw.ApplicationWindow):
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
                 "reset": self.reset if self.doc.path else None, "unsaved": self.unsaved if self.doc.path else None,
-                "emergency_logins": self.emergency_logins if self.doc.path else None,
+                "emergency_logins": self.emergency_logins if self.doc.path else None, "joining": self.joining if self.doc.path else None,
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
                 **({"admins": self._admins[1]} if getattr(self, "_admins", None) and self._admins[0] == self.doc.path
                    and self._admins[1] else {}),
@@ -12133,6 +12134,8 @@ class Window(Adw.ApplicationWindow):
                                          setattr(self, "_controllers_asked", False)),
             "emergency-mine": lambda: self.emergency_answer("mine", rest), "emergency-not-mine": lambda: self.emergency_answer("not-mine", rest),
             "emergency-dismiss": lambda: self.emergency_answer("dismiss", rest),
+            "join-allow": lambda: self.join_answer("allow", rest), "join-refuse": lambda: self.join_answer("refuse", rest),
+            "join-not-me": lambda: self.join_answer("not-me", rest), "join-again": lambda: self.join_answer("again", rest),
             "reset-ask": lambda: self.reset_do("ask"), "reset-confirm": lambda: self.reset_do("confirm", rest),
             "reset-stop": lambda: self.reset_do("stop", rest), "reset-finish": lambda: self.reset_finish(),
             "network-password": lambda: self.new_network_password(), "recovery-try": self.try_recovery_key,
@@ -12464,6 +12467,27 @@ class Window(Adw.ApplicationWindow):
             got = run_cli(self.cli, ["control", "credential-reset", path, what] + ([which.replace(":", "@")] if which else []) + ["--porcelain"],
                           timeout=150)
             GLib.idle_add(done, *got)
+        threading.Thread(target=work, daemon=True).start()
+
+    def join_answer(self, what, which):
+        """Allow, Refuse, Not me or Allow again, with this controller's key (`control joins`). `which`: NAME, or NAME:FINGERPRINT."""
+        path, gen = self.doc.path, self.generation
+        name, _, fingerprint = which.partition(":")
+
+        def done(rc, out, err):
+            if gen != self.generation:
+                return False
+            if rc == 0:
+                self.joining = json.loads(out)
+                self.toast({"allow": "%s is in", "refuse": "%s is refused", "not-me": "%s is out: change the password now",
+                            "again": "Logins of %s can add devices again"}[what] % name)
+                self.render_current()
+            else:
+                self.alert("Waiting devices", (err or out).strip().replace("error: ", ""))
+            return False
+
+        def work():
+            GLib.idle_add(done, *run_cli(self.cli, ["control", "joins", path, what, name] + ([fingerprint] if fingerprint else []) + ["--porcelain"], timeout=60))
         threading.Thread(target=work, daemon=True).start()
 
     def emergency_answer(self, what, ident):
@@ -14278,6 +14302,7 @@ class Window(Adw.ApplicationWindow):
             if os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):       # (to a control node)
                 GLib.idle_add(self.answer_reset, gen, ask(["control", "credential-reset", path, "--porcelain"], 60)[0])
                 GLib.idle_add(self.answer_logins, gen, ask(["control", "emergency-logins", path, "--porcelain"], 60)[0])
+                GLib.idle_add(self.answer_joining, gen, ask(["control", "joins", path, "--porcelain"], 60)[0])
             if isinstance(self.doc.data.get("clients"), dict) and self.doc.data["clients"] and self.doc.path == path:
                 # the desktops, for the Machines table: what the control node last heard of each
                 got, cerr = ask(["client", "list", path, "--porcelain"], 60)
@@ -14345,6 +14370,12 @@ class Window(Adw.ApplicationWindow):
         No answer: what was known stays shown."""
         if gen == self.generation and reset and reset != self.reset:
             self.reset = reset
+            self.render_current()
+        return False
+
+    def answer_joining(self, gen, got):
+        if gen == self.generation and got and got != self.joining:
+            self.joining = got
             self.render_current()
         return False
 

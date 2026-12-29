@@ -1335,6 +1335,7 @@ class TestUpdateNetwork(tk.Base):
         self.now, self.log, self.newest = [2e9], [], NEW
         self.roles = lambda name: 0
         self.images = lambda name: 0
+        self.answers = {}
         for name, w in self.w.items():
             w.fleet = self.f
             w.op = lambda what, name=name: self.log.append("%s: %s" % (name, what))
@@ -1369,10 +1370,13 @@ class TestUpdateNetwork(tk.Base):
             return said.split(b"\n")[1] if ram.STATE_PROBE in text else b""
 
         def role(tgt, script, prefix="", **k):
+            name = name_of(tgt)
             if script == cli.UPDATE_IMAGES:
-                return self.images(name_of(tgt))
-            self.w[name_of(tgt)].send()
-            return self.roles(name_of(tgt))
+                if self.answers.get(name):
+                    k["images"].append("images: " + self.answers[name].pop(0))
+                return self.images(name), tgt
+            self.w[name].send()
+            return self.roles(name), tgt
 
         def nap(s):
             self.now[0] += s
@@ -1383,7 +1387,7 @@ class TestUpdateNetwork(tk.Base):
             tk.write(o.iso + ".bare", "no role in it")
             return o
         with contextlib.ExitStack() as st:
-            for p in (mock.patch.object(remote, "run", run), mock.patch.object(remote, "run_apart", tk.apart(role)),
+            for p in (mock.patch.object(remote, "run", run), mock.patch.object(remote, "run_apart", role),
                       mock.patch.object(remote, "answering", lambda h: remote.target(h)),
                       mock.patch.object(connect, "resolves", lambda n, s: True),
                       mock.patch.object(careful, "to_ask", lambda r, roles, h: ([], False)),
@@ -1417,6 +1421,46 @@ class TestUpdateNetwork(tk.Base):
         self.assertNotIn(renew.KEY, cli.fleet_state(self.f))
         steps = jobsummary.summarize(["gate", "gate-b"], out.splitlines(), "ok")["steps"]
         self.assertEqual([(s["name"], s["state"]) for s in steps], [("gate", "ok"), ("gate-b", "ok")])
+
+    def test_a_newer_release_advertised_but_not_fetched_is_still_waiting(self):
+        with mock.patch.object(renew, "stock_version", return_value=OLD):
+            rc, out, err = self.update("gate")
+        self.assertEqual((rc, self.log), (75, ["gate: role"]), out + err)
+        self.assertNotIn("update complete", out)
+        step, = jobsummary.summarize(["gate"], out.splitlines(), "stopped")["steps"]
+        self.assertEqual(step["state"], "waiting")
+        self.assertIn(NEW, step["error"])
+
+    def test_the_last_answer_for_each_image_counts_across_the_reboot(self):
+        self.answers = {"gate": ["photo=held", "photo=new"], "gate-b": ["photo=held music=back", "photo=current"]}
+        rc, out, err = self.update()
+        self.assertEqual(rc, 75, out + err)
+        self.assertIn("gate: update complete", out)
+        self.assertNotIn("gate-b: update complete", out)
+        first, second = jobsummary.summarize(["gate", "gate-b"], out.splitlines(), "stopped")["steps"]
+        self.assertEqual((first["state"], second["state"]), ("ok", "waiting"))
+        self.assertNotIn("photo", str([first, second]))
+        self.assertEqual([x.split()[0] for x in second["images"]], ["music"])
+        self.assertIn("music", second["error"])
+        self.assertEqual(set(self.w["gate-b"].store.values()), {OLD, NEW})
+
+    def test_a_held_image_that_was_updated_after_the_reboot_is_done(self):
+        self.answers = {"gate": ["photo=held", "photo=new"]}
+        rc, out, err = self.update("gate")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("gate: update complete", out)
+        self.assertNotIn("photo", str(jobsummary.summarize(["gate"], out.splitlines(), "ok")))
+
+    def test_an_image_held_after_the_reboot_keeps_the_rollback_image(self):
+        self.answers = {"gate": ["photo=current", "photo=held"]}
+        rc, out, err = self.update("gate")
+        self.assertEqual(rc, 75, out + err)
+        self.assertNotIn("update complete", out)
+        self.assertTrue(renew.record(cli.fleet_state(self.f), "gate").get("images_left"))
+        self.assertEqual(set(self.w["gate"].store.values()), {OLD, NEW})
+        self.answers = {"gate": ["photo=new"]}
+        self.assertEqual(self.update("gate")[0], 0)
+        self.assertEqual(list(self.w["gate"].store.values()), [NEW])
 
     def test_the_newest_already(self):
         self.newest = OLD

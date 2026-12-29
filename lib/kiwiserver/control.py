@@ -2017,6 +2017,9 @@ class Control:
             kept = self._keep_unsaved() if lost else None
             if not pushed:
                 self.save_fleet()
+            elif not free and kept is None and self.store.is_open():
+                # A stalled push skips Store.lock, but the file may already have been replaced.
+                kept = self.store.keep_if_replaced(self._identity)
             # Leave the links in place until the save or the encrypted copy has succeeded.
             with self.answers.steady(), self._key_lock:
                 if kept is not None or not free:
@@ -2558,7 +2561,7 @@ class Control:
             state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
         except (OSError, ValueError):
             return {}
-        return state if isinstance(state, dict) else {}
+        return state if isinstance(state, dict) and (state.get("ca") is None or isinstance(state["ca"], dict)) else {}
 
     def rotation(self):
         """Machines still on the old SSH keys (pending) or the old seed (seed_pending), and when
@@ -2585,12 +2588,12 @@ class Control:
         ca_dir = os.path.join(self.fleet_dir, "secrets", "ca")
         ca = None                       # (a network without a CA yet: nothing to rotate)
         # (and who each step waits for, and when the control node takes it by itself: rotation_steps)
-        steps = self.rotation_steps(state) if (os.path.isfile(os.path.join(ca_dir, "kiwiCA.cross.pem"))
+        steps = self.rotation_steps(state) if (state.get("ca") or os.path.isfile(os.path.join(ca_dir, "kiwiCA.cross.pem"))
                                                or any((state.get("wireguard") or {}).values())) else {}
         if os.path.isfile(os.path.join(ca_dir, "kiwiCA.pem")):
             ca = {"under_way": os.path.isfile(os.path.join(ca_dir, "kiwiCA.cross.pem")), "begun": (state.get("ca") or {}).get("begun"),
                   "kind": (state.get("ca") or {}).get("kind"), "last": last.get("ca")}
-            ca.update((steps.get("ca") or {}) if ca["under_way"] else {})
+            ca.update(steps.get("ca") or {})
         # the masters whose VPN server the network data keeps (secrets/wg-easy/MASTER.json): the ones it can rotate
         wg_dir = os.path.join(self.fleet_dir, "secrets", "wg-easy")
         masters = []
@@ -2734,8 +2737,7 @@ class Control:
             return {}
         try:
             fleet = config.Fleet.load(self.fleet_path)
-            machines, desktops = rotatemod.agent_reports(fleet, self.reports_dir, self.agents_seen(), sure=True)
-            counted = rotatemod.agent_reports(fleet, self.reports_dir, rotatemod.agents_seen(self._seen_path(), fleet, now), sure=True)
+            machines, desktops = rotatemod.agent_reports(fleet, self.reports_dir, rotatemod.agents_seen(self._seen_path(), fleet, now), sure=True)
         except (KiwiError, OSError, ValueError):
             return {}
         mem, out = self._rotation_memory(), {}
@@ -2756,6 +2758,10 @@ class Control:
                          "finishes": None if rotatemod.ca_undoes(fleet, state) is not None else
                          ready("ca", (state.get("ca") or {}).get("begun") or "?", waits)}
             out["ca"]["finishes_words"] = when(out["ca"]["finishes"])
+        elif state.get("ca") and isinstance(state["ca"].get("begun"), str) and state["ca"]["begun"] and not state["ca"].get("undo"):
+            # Finish removes the cross certificate last. A cut before saving rotation.json leaves only that step.
+            if rotatemod.certs.finished_rotation(rotatemod.ca_dir(fleet)):
+                out["ca"] = {"waits": [], "finishing": True}
         out["wireguard"] = {}
         for master, e in sorted((state.get("wireguard") or {}).items()):
             if not e or master not in fleet.hosts:
@@ -2770,7 +2776,7 @@ class Control:
                     # (one that did not end goes on at once: the master may have the new key already)
                     row["switches"] = now if window == "-" or e.get("put") else pieces.window_next(window, now, h.cfg.get("timezone") or "UTC")
             else:
-                fw = rotatemod.wireguard_waits(fleet, master, *counted, step="finish")
+                fw = rotatemod.wireguard_waits(fleet, master, machines, desktops, step="finish")
                 row["waits"] = [{"name": n, "why": w} for n, w in fw]
                 row["finishes"] = ready("wireguard:" + master, e["switched"], fw)
             row["switches_words"], row["finishes_words"] = when(row["switches"]), when(row["finishes"])
@@ -5536,7 +5542,9 @@ class Control:
             if at in ("switch", "switch-anyway"):       # (the job asks again: it can start later)
                 from . import rotate as rotatemod
                 row = (self.rotation_steps().get("wireguard") or {}).get(module) or {}
-                waits = [(w["name"], w["why"]) for w in row.get("switch_waits") or []]
+                if not isinstance(row.get("switch_waits"), list):
+                    raise KiwiError("Cannot switch. Check the rotation and the list of devices.")
+                waits = [(w["name"], w["why"]) for w in row["switch_waits"]]
                 named = asked.split(",") if asked else [n for n, _why in waits] if at == "switch-anyway" else []
                 if any(n not in named for n, _why in waits):
                     raise rotatemod.not_fetched(module, waits)

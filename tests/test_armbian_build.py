@@ -53,6 +53,19 @@ class TestBoardBuild(unittest.TestCase):
         self.assertEqual(self.host.validate(None), [])
         self.assertFalse(any("armbian.builder_dir" in w for w in self.host.warnings))
 
+    def test_a_bad_build_folder_leaves_the_previous_media(self):
+        from kiwiserver import cli
+        self.cfg["builder_dir"] = "/tmp/.."
+        out = mock.Mock(media=self.d, iso=self.d + "/opi.img.xz")
+        for end in (".img", ".img.xz", ".img.sha256", ".img.xz.sha256"):
+            util.write_text(self.d + "/opi" + end, "previous")
+        renderer = mock.Mock()
+        renderer.render.return_value = out, []
+        with mock.patch.object(cli.isomod, "room_for"), self.assertRaisesRegex(util.KiwiError, "builder_dir"):
+            cli.Renderer._build(renderer, self.host, self.d)
+        for end in (".img", ".img.xz", ".img.sha256", ".img.xz.sha256"):
+            self.assertEqual(util.read_text(self.d + "/opi" + end), "previous")
+
     def met(self):
         """The board was set up: its SSH host key is on record."""
         util.write_text(self.host.fleet.resolve_path("secrets/known_hosts"), "10.0.0.9 ssh-ed25519 AAAA\n%s ssh-ed25519 AAAA\n"

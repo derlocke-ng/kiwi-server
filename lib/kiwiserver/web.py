@@ -1833,12 +1833,14 @@ onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until 
 <button class="small">Skip {{ n }}</button></form>{% endfor %}</div>{% endfor %}</div></details>{% endif %}
 {% set n0 = 3 if rot.rings else 2 %}
 {% if rot.ca %}<details class="lf"{% if rot.ca.under_way %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ said_at(rot.ca.begun, "%Y-%m-%d") }}: the old and the new CA are trusted
-{%- elif rot.ca.last %}Last rotated {{ said_at(rot.ca.last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+{%- elif rot.ca.finishing %}Finish was interrupted{% elif rot.ca.last %}Last rotated {{ said_at(rot.ca.last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">A new CA beside the old one. Every machine gets a certificate from the new CA at once; machines, desktops and
 controllers trust both with their next update, and a device that has only the old CA certificate still reaches every machine.
 A day after every machine and desktop trusts the new CA, and the apps that read it at their start have restarted in their
 maintenance window, the control node finishes: from then on only the new CA is trusted.</p>
-{% if rot.ca.under_way %}<p class="muted small">Before it finishes: phones and computers where the CA certificate was imported by hand
+{% if rot.ca.finishing %}<form method="post" action="/run">{{ tok }}
+<input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="finish"><button class="primary">Finish now</button></form>
+{% elif rot.ca.under_way %}<p class="muted small">Before it finishes: phones and computers where the CA certificate was imported by hand
 need the new one (linked networks learn it over the link): <a href="/api/client/ca" download="kiwiCA.pem">kiwiCA.pem</a> (both CA certificates).</p>
 {% if rot.ca.waits %}<p class="small">Finish waits for: {% for w in rot.ca.waits %}<strong>{{ w.name }}</strong> ({{ w.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
 <button class="primary" disabled title="Finish waits until every machine, desktop and linked network trusts the new CA and their apps have restarted">Finish now</button>

@@ -5698,7 +5698,9 @@ def rotate_keys(net, rot):
     if ca:
         kinds = dict((k, n) for k, n, _l in CA_KINDS)
         kind = kinds.get(ca.get("kind") or "", ca.get("kind") or "")
-        if ca.get("under_way"):
+        if ca.get("finishing"):
+            rows = [row("CA certificate", "Finish was interrupted", buttons=[button("Finish now", "rotate:ca:finish", "suggested")])]
+        elif ca.get("under_way"):
             rows = [row("CA certificate", "Under way since %s: old and new CA trusted" % _day(ca.get("begun")),
                         info=info_of("Finish waits for %s" % _who_why(ca["waits"])) if ca.get("waits") else "",
                         menu=[{"label": "Undo…", "line": "The old CA signs again", "do": "rotate:ca:undo",

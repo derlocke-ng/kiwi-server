@@ -2864,7 +2864,7 @@ REMOVE = ("systemctl disable --now -q %s.timer 2>/dev/null || true; systemctl di
 
 def names(fleet):
     """The fleet's clients: {name: its block} from `clients:` at the top of the fleet file."""
-    raw = (getattr(fleet, "raw", None) or {}).get("clients") or {}
+    raw = (getattr(fleet, "raw", None) or {}).get("clients", {})
     if not isinstance(raw, dict):
         raise KiwiError("clients: must be a mapping of a name to its settings")
     out = {}

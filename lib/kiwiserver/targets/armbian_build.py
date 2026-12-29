@@ -280,13 +280,17 @@ def compile_args(cfg):
         ("CRYPTROOT_SSH_UNLOCK_PORT", "2222"), ("PREFER_DOCKER", "no"), ("COMPRESS_OUTPUTIMAGE", "sha,xz")))
 
 
+def check_builder_dir(host):
+    why = config.armbian_builder_problem(host.cfg["armbian"].get("builder_dir"))
+    if why:
+        raise KiwiError("%s: %s" % (host.name, why))
+
+
 def image(host, out_img):
     """Build the board's encrypted image on its builder and fetch it to `out_img` (an .img.xz), its SHA-256 checked against
     the one the framework wrote beside it."""
+    check_builder_dir(host)
     cfg = host.cfg["armbian"]
-    why = config.armbian_builder_problem(cfg.get("builder_dir"))
-    if why:
-        raise KiwiError("%s: %s" % (host.name, why))
     builder, wdir = Builder(host), str(cfg.get("builder_dir") or "/var/tmp/kiwi-armbian-build").rstrip("/") or "/"
     if not cfg.get("board"):
         raise KiwiError("%s: armbian.board is needed to build its disk image" % host.name)

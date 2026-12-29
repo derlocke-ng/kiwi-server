@@ -19658,10 +19658,9 @@ class TestControl(StoreBase):
         self.assertEqual(c.reload_if_pushed(), "reloaded")              # the minute's loop takes it after
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed a third time")
         # ... and one whose control password is another: the old key no longer opens it
-        keys = [k for n, k in st.ways() if n != "control"]
-        r2 = os.path.join(self.tmp, "r2")
-        write(r2, "\n".join(keys) + "\n")
-        subprocess.run([store._tool("age"), "-e", "-R", r2, "-o", st.file], input=store.snapshot(tree), check=True)
+        keys = [(n, k) for n, k in st.ways() if n != "control"] + [("control", store.keygen(st.pq())[1])]
+        write(st.recipients, st._ways_text(keys, st.store_id()))
+        subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file], input=store.snapshot(tree), check=True)
         self.assertEqual(c.reload_if_pushed(), "locked")
         self.assertTrue(c.locked())
 
@@ -19872,7 +19871,7 @@ class TestControlSync(StoreBase):
             return real(tgt, script.replace('cd "$d"; ', 'rm -rf "${incoming:?}"/*; cd "$d"; ', 1), data, **kw)
         with open(self.f.path, "a") as fh:
             fh.write("# changed here\n")
-        with mock.patch.object(remote, "run", emptied), self.assertRaises(KiwiError):
+        with mock.patch.object(remote, "run", emptied), self.assertRaisesRegex(KiwiError, "the push came incomplete"):
             controlsync.push(self.f, self.h, "t")
         self.assertEqual({n: util.read_bytes(os.path.join(self.node, n)) for n in had}, had)
 

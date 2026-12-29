@@ -1697,13 +1697,16 @@ def agent_reports(fleet, reports_dir, seen=(), sure=False):
 UNSURE_DAYS = 30        # and a phone not seen for longer no longer holds a switch back (Kiwi gone from it)
 
 
-def _said(path):
+def _said(path, agents=True):
     """The names a list has, or None when it is not known."""
     try:
         got = json.loads(util.read_text(path))
     except (OSError, ValueError):
         return None
-    return dict.fromkeys(map(str, got)) if isinstance(got, list) else got if isinstance(got, dict) else None
+    # Only agents-seen.json used to be a list of names. Even [] means a lost phone record.
+    if agents and isinstance(got, list) and all(isinstance(n, str) and n for n in got):
+        return dict.fromkeys(got)
+    return got if isinstance(got, dict) else None
 
 
 def _time(t):
@@ -1712,10 +1715,7 @@ def _time(t):
 
 def _desktops(fleet):
     from . import clientagent
-    try:
-        return set(clientagent.names(fleet))
-    except KiwiError:
-        return set()
+    return set(clientagent.names(fleet))
 
 
 def reported(path):
@@ -1737,8 +1737,8 @@ def agents_seen(path, fleet, now):
 def phones_kept(path, fleet, now):
     """What kiwi-phones.json says: {name: {seen, told, near, ...}}, {"unsure": when it was lost} for a device it may have named. `fleet`: or
     what loads it, asked only then."""
-    got = _said(path)
-    good = {n: e for n, e in (got or {}).items() if isinstance(e, dict) and isinstance(e.get("told") or [], list)
+    got = _said(path, agents=False)
+    good = {n: e for n, e in (got or {}).items() if isinstance(e, dict) and isinstance(e.get("told", []), list)
             and all(e.get(k) is None or _time(e[k]) for k in ("seen", "near", "unsure")) and any(e.get(k) for k in ("seen", "near", "unsure"))}
     if got is not None and good == got:
         return got

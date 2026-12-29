@@ -227,6 +227,8 @@ class TestUpdateTakesThemInTurn(Base):
             name = tgt.split("@")[-1].split(".")[0]
             if name in self.away:
                 remote._fail(tgt, subprocess.CompletedProcess([], 255, b"", ("ssh: connect to host %s port 22: Connection timed out" % name).encode()))
+            if self.checking == "lost" and 'rm -f "$mark"' in text and "checking-images" in text:
+                raise KiwiError("lost connection")
             if self.checking and "/var/lib/kiwi-server/checking-images" in text:
                 cmd = text.replace("/var/lib/kiwi-server", self.tmp).replace("/run/kiwi-apply.lock", self.tmp + "/apply.lock")
                 return subprocess.check_output(["sh", "-c", cmd])
@@ -727,6 +729,21 @@ class TestUpdateTakesThemInTurn(Base):
                 self.assertEqual((rc, seen), (int(not back), [True, True]), out + err)
                 self.assertEqual(os.path.exists(self.checking), not back)
 
+    def test_a_failed_cleanup_does_not_stop_a_completed_update(self):
+        self.checking = "lost"
+        rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("lost connection", err)
+        for name in self.f.hosts:
+            self.assertIn("%s: update complete" % name, out)
+
+    def test_a_held_image_keeps_the_mark_until_the_update_finishes(self):
+        self.checking = os.path.join(self.tmp, "checking-images")
+        self.answer = "images: photo=held"
+        rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "gate")
+        self.assertEqual(rc, 75, out + err)
+        self.assertTrue(os.path.isfile(self.checking))
+
     def test_a_held_image_is_not_a_completed_update(self):
         listed = {"hosts": [{"name": n, "phase": "applied"} for n in self.f.hosts]}
         self.answer = "images: repo/photo=held other=current"
@@ -758,6 +775,17 @@ class TestUpdateTakesThemInTurn(Base):
         step = jobsummary.summarize(["lime"], out.splitlines(), "stopped")["steps"][0]
         self.assertIn("runbook", step["error"])
         self.assertIn("OS image", step["error"])
+
+    def test_an_existing_os_hold_counts_even_when_the_runbook_could_not_be_installed(self):
+        from kiwiserver import runbook
+        self.prints = b"held\n"
+        self.checking = os.path.join(self.tmp, "checking-images")
+        with mock.patch.object(runbook, "after_apply", return_value=None), mock.patch.object(careful, "needs_restart", return_value=(False, BOOT)):
+            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate")
+        self.assertEqual(rc, 75, out + err)
+        self.assertNotIn("update complete", out)
+        self.assertIn("earlier OS image", out)
+        self.assertTrue(os.path.isfile(self.checking))
 
     def test_the_role_can_hold_an_image_the_update_does_not_fetch(self):
         self.role_answer = "images: repo/photo=held"

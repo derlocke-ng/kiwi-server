@@ -55,6 +55,15 @@ def left_in(d, prefix):
 
 
 class TestWhatAStoreHolds(unittest.TestCase):
+    def test_a_bad_second_header_or_a_cut_between_files_loses_neither(self):
+        data = tar_of(("one", "first"), ("two", "second"))
+        for damaged in (data[:1024] + b"!" + data[1025:], data[:1024], data[:1600], data[:2048], data[:2560],
+                        data[:-1], data[:-1] + b"!", data[:1023] + b"!" + data[1024:], data[:1024] + bytes(512) + data[1536:]):
+            with self.subTest(size=len(damaged)), tempfile.TemporaryDirectory() as tree:
+                with self.assertRaises(store.BrokenArchive):
+                    store.extract(damaged, tree)
+                self.assertFalse(os.listdir(tree))
+
     def test_a_link_out_of_the_store_is_left_out_and_the_store_opens(self):
         """A store is encrypted for public keys: what is in it stays inside it. A link that points out of it is not made
         (util._write follows links), the rest opens, and it is said; one to a place inside it is kept."""
@@ -487,8 +496,9 @@ class TestChangingWhoCanOpen(StoreBase):
         old = self.init()
         st = self.st
         decrypt, new = st._decrypt, store.keygen(st.pq())[0]
-        with mock.patch.object(st, "_decrypt", lambda key: decrypt(key)[:-1]), self.assertRaisesRegex(KiwiError, "new recovery key.*both"):
+        with mock.patch.object(st, "_decrypt", lambda key: decrypt(key)[:-1]), self.assertRaisesRegex(util.NamedError, "new recovery key.*both") as why:
             st.new_recovery(secret=new)
+        self.assertEqual(util.error_name(why.exception), "recovery-not-sent")
         self.assertEqual(decrypt(new), store.snapshot(st.link))
         with self.assertRaises(KiwiError):
             decrypt(old)
@@ -1042,6 +1052,34 @@ class TestFailedStoreWrites(StoreBase):
 
 
 class TestLockTimer(unittest.TestCase):
+    def test_an_earlier_timer_that_will_not_stop_keeps_its_deadline(self):
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        st = store.Store(d)
+        write(st.recipients, "# store: timer\n")
+        path = os.path.join(d, "locks_at")
+        self.enterContext(mock.patch.object(st, "_locks_at_file", return_value=path))
+        self.enterContext(mock.patch.object(util, "host_which", return_value=True))
+        old = "kiwi-lock-timer-next.timer"
+        active = {old}
+        write(path, "12345 asked next")
+
+        def run(argv, **kw):
+            if "systemd-run" in argv:
+                active.add(argv[argv.index("--unit") + 1] + ".timer")
+            elif old in argv:
+                if missing:
+                    raise OSError("no systemctl")
+                return subprocess.CompletedProcess(argv, 1)
+            else:
+                active.remove(argv[-1])
+            return subprocess.CompletedProcess(argv, 0)
+        for missing in (False, True):
+            with mock.patch.object(subprocess, "run", run), mock.patch.object(util, "warn") as warn:
+                self.assertFalse(store.schedule_lock(st, "fleet.yaml", "6h", asked=True))
+            self.assertIn("earlier timer", str(warn.call_args))
+            self.assertEqual(active, {old})
+            self.assertEqual(util.read_text(path), "12345 asked next")
+
     def test_a_failed_replacement_keeps_the_timer_and_its_deadline(self):
         d = self.enterContext(tempfile.TemporaryDirectory())
         st = store.Store(d)

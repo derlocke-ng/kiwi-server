@@ -235,6 +235,8 @@ class TestDiskFull(MachineBase):
     def test_a_job_that_broke_off_holds_old_images_back_for_a_day_only(self):
         self.put("pct", "93")
         self.put("checking-images", "update")
+        self.tick()
+        self.assertEqual(self.did(), [])
         os.utime(os.path.join(self.net, "checking-images"), (time.time() - 90000,) * 2)
         with open(os.path.join(self.bin, "kiwi-stack"), "w") as fh:
             fh.write('#!/bin/bash\necho "kiwi-stack $*" >> "$NET/did"\n')

@@ -150,6 +150,8 @@ def summarize(hosts, lines, state="running", update=None):
         m = _COMPLETE.match(line)
         if m:
             at(m.group(1)).update(state="ok", step="", error="")
+            at(m.group(1)).pop("images", None)
+            applied.pop(m.group(1), None)
             waits.pop(m.group(1), None)
             continue
         m = _IMAGE.match(line)
@@ -178,6 +180,9 @@ def summarize(hosts, lines, state="running", update=None):
         m = _SENDING.match(line)
         if m:
             s = at(m.group(1))
+            # A second pass lists all images still waiting, including those it did not fetch again.
+            s.pop("images", None)
+            applied.pop(m.group(1), None)
             if s["state"] in ("waiting", "running"):
                 s.update(state="running", step=STEP["running"])
             continue

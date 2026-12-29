@@ -1442,6 +1442,9 @@ class Renderer:
             return o
         if host.target != "armbian" and not host.cfg.get("disk"):
             raise KiwiError("%s: disk: is required to build an ISO (it is wiped on boot)" % host.name)
+        builder = host.target == "armbian" and host.cfg["armbian"].get("encrypt") and host.cfg["armbian"].get("builder")
+        if builder:
+            armbian_build.check_builder_dir(host)        # before removing the last image and its checksum
         os.makedirs(o.media, exist_ok=True)
         isomod.room_for(os.path.dirname(o.media), host.name, isomod.THIN_ROOM if thin.wanted() and host.target in ("coreos", "ucore") else isomod.MEDIA_ROOM)
         thin.drop(o.iso)        # made anew, and maybe the other way than before (another operating system)
@@ -1451,7 +1454,7 @@ class Renderer:
                 thin.drop(previous)
                 if os.path.isfile(previous + ".sha256"):
                     os.unlink(previous + ".sha256")
-        if host.target == "armbian" and host.cfg["armbian"].get("encrypt") and host.cfg["armbian"].get("builder"):
+        if builder:
             # encrypted: built with Armbian's framework on its builder; the rest comes with adopt and apply
             armbian_build.image(host, o.iso)
         elif host.target == "armbian":       # the board's own image, the first boot written in
@@ -2982,7 +2985,7 @@ def cmd_next(args):
                            typed_path(path), h.name, " --at " + shlex.quote(given) if given else ""))
 
     first = luks.at_first_boot(h)
-    media = first or (luks.uses_one_time_key(h) and luks.one_time_key(h)) or luks.supplied_key(h)
+    media = first or any(luks.on_media(h))
     if anew:
         pass                            # installed again as asked: what answers there now is erased, not set up
     elif addr and media and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
@@ -4472,7 +4475,7 @@ def renew_image(args, fleet, roles, ms, r, h, role, well, ready):
 def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
     """Update network, a master in RAM: a newer OS image than the one it runs from is made here, goes to its provider, and
     the master starts from it (renew.py). True when it did, False when there was no newer image to take, None when
-    the release is held. NotNow: nothing was taken down. KiwiError: it is back on the one before."""
+    the release is held or cannot be fetched yet. NotNow: nothing was taken down. KiwiError: it is back on the one before."""
     try:
         had = _renewal(fleet, h, None).look()[0]
         if not osimagemod.made(had):        # (never "update complete" for one nobody could look at)
@@ -4513,8 +4516,8 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
             isomod.LAN_CACHE = lan_cache(fleet, roles, ms, cache)
             version = renewmod.stock_version(isomod.fcos_base_iso(r.tc, stream, cache))
             if not osimagemod.newer(version, had):
-                util.warn("%s: OS image %s cannot be fetched yet. It stays on %s" % (h.name, newest, had))
-                return False
+                util.say("%s: update held: OS image %s cannot be fetched yet. Try again later." % (h.name, newest))
+                return None
             if not kept:
                 util.write_text(base + ".renewal", "made for a change of its OS image\n", 0o600)
             renewal.begin(server["id"], thin.find(r.build(h, cache).iso), _iso_key(h), version, had, update=r.updating or h.name in getattr(r, "catch_up", ()))
@@ -6751,7 +6754,8 @@ def cmd_apply(args):
     refuse_names_left_out(fleet, r, hosts)
     failed = []
     waiting = set()
-    unfinished = set()        # a release that failed before: no automatic retry at every status check
+    os_held = set()        # a release that failed before: no automatic retry at every status check
+    image_lines, images_held = {}, set()
     checking = os.urandom(16).hex()
     missed = {n for n, action in (remembered.get("apply_waiting") or {}).items() if action == "update"}
     # A setup over SSH and the watch that sends a blank master its role cannot do a careful update.
@@ -6798,7 +6802,10 @@ def cmd_apply(args):
                 change_state(fleet, lambda state: state.setdefault("apply_waiting", {}).update({name: "update"}))
 
     def image_result(name, rc, lines):
-        missing = jobsummary.image_waits("\n".join(lines))
+        # A master in RAM gets its role again after the reboot. Only a later answer for the same image replaces one.
+        image_lines.setdefault(name, []).extend(lines)
+        missing = jobsummary.image_waits("\n".join(image_lines[name]))
+        images_held.discard(name)
         for what in missing:
             util.say("%s: image waits: %s" % (name, what))
         if rc == 75:
@@ -6807,14 +6814,20 @@ def cmd_apply(args):
             util.warn("%s: the container images were not updated — %s"
                       % (name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
         elif missing:
-            unfinished.add(name)
+            images_held.add(name)
             util.say("%s: update held: %s" % (name, missing[0]))
 
-    def complete(name):
-        if name in unfinished:
+    def complete(h, checked=False):
+        name = h.name
+        if name in os_held or name in images_held:
             return
         if name in catch_up:
             change_state(fleet, lambda state: (state.get("apply_waiting") or {}).pop(name, None))
+        if checked:
+            try:
+                remote.run(remote.reach(h), IMAGES_CHECKED % checking)
+            except (KiwiError, OSError) as e:
+                util.warn("%s: could not clear the update mark (%s). The runbook ignores it after a day." % (name, e))
         util.say("%s: update complete" % name)
 
     def answers(h):
@@ -6915,9 +6928,9 @@ def cmd_apply(args):
                 from . import runbook as runbookmod
                 had_book = h.name in (fleet_state(fleet).get("runbook_hosts") or [])
                 booked = runbookmod.after_apply(fleet, h, tgt, r.script, had_book)
-                if update and getattr(args, "reboot", False) and any(row[1] == "update-failed" for row in booked or []):
+                if update and getattr(args, "reboot", False):       # a failed install leaves the earlier runbook's hold in place
                     if remote.run(tgt, "if [ -s /var/lib/kiwi-server/runbook/os.hold ]; then echo held; fi").strip() == b"held":
-                        unfinished.add(h.name)
+                        os_held.add(h.name)
                         util.say("%s: update held: its runbook went back to the earlier OS image because some apps did not run" % h.name)
                 if booked is not None and bool(booked) != had_book:
                     def book_note(state, name=h.name, on=bool(booked)):
@@ -7052,7 +7065,7 @@ def cmd_apply(args):
                     if left:
                         images[h.name] = left
                 if update and not left and h.name not in waiting:
-                    complete(h.name)
+                    complete(h)
                 return
             # only the stack changed since its last apply (a part's settings, the network's names): only
             # the stack's steps run there, its files and a restart of what changed (the owner, 22 Nov
@@ -7185,7 +7198,8 @@ def cmd_apply(args):
 
             def send(h=h):              # its role once more, after a start from another OS image
                 one(h, "", after_boot=True)
-                if h.name in waiting and h.name not in failed:
+                # Renewal clears images_left and can delete the previous OS image as soon as this returns.
+                if h.name not in failed and (h.name in waiting or h.name in images_held or h.name in os_held):
                     raise renewmod.ImagesWaiting(h.name)
                 if h.name in failed:
                     failed.remove(h.name)
@@ -7289,7 +7303,7 @@ def cmd_apply(args):
                 try:
                     renewed = renew_image(args, fleet, roles, ms, r, h, send, well, lambda h=h: others_carry(h))
                     if renewed is None:
-                        unfinished.add(h.name)
+                        os_held.add(h.name)
                     if renewed:
                         began = time.time()
                         bad = [x for x in carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
@@ -7378,8 +7392,7 @@ def cmd_apply(args):
                 util.say("%s: its VPN server and its Pi-hole are back%s" % (
                     h.name, ", %s shook hands with it" % util.count(len(before[1]), "peer", "peers") if before[1] else ""))
             if (r.updating or h.name in catch_up) and h.name not in images and h.name not in waiting and h.name not in behind + postponed:
-                remote.run(remote.reach(h), IMAGES_CHECKED % checking)
-                complete(h.name)
+                complete(h, checked=True)
     hosts_waves = []
     if not careful:
         ordinary = [h for h in hosts if h.name not in catch_up]
@@ -7447,8 +7460,8 @@ def cmd_apply(args):
                                   + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])
                                   + ([("not rebooted: %s" % ", ".join(postponed))] if postponed else [])
                                   + ([("not on the newest OS image: %s" % ", ".join(behind))] if behind else [])))
-    if waiting or unfinished:
-        raise renewmod.ImagesWaiting(", ".join(sorted(waiting | unfinished)))
+    if waiting or os_held or images_held:
+        raise renewmod.ImagesWaiting(", ".join(sorted(waiting | os_held | images_held)))
 
 
 def self_unlock_for_update(h, run=remote.run, reach=remote.reach):
@@ -11275,8 +11288,7 @@ def _rotation_waits(args, fleet, what, master=None):
     fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
     if reports is not None:
         seen = os.environ.get("KIWI_AGENTS_SEEN") or ""
-        machines, desktops = rotate.agent_reports(fleet, reports, rotate.reported(seen) if what == "ca" else
-                                                  rotate.agents_seen(seen, fleet, time.time()), sure=True)
+        machines, desktops = rotate.agent_reports(fleet, reports, rotate.agents_seen(seen, fleet, time.time()), sure=True)
         # (the apps each machine's containers are of: the pieces' sums beside the reports, in the control node's memory)
         parts = {n: (piecesmod.read_sums(os.path.join(os.path.dirname(reports), "pieces"), n) or {}).get("parts") or {}
                  for n in machines}

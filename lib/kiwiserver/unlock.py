@@ -2965,7 +2965,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
     `ways`: only these (lan_ways); none of them: nothing is sent."""
     if not takes_password(host):
         raise KiwiError("%s: its boot system has no SSH (unlock.ssh): type the LUKS password at its console" % host.name)
-    key = luks.current_key(host) or luks.one_time_key(host)
+    key = luks.shown_key(host) or luks.one_time_key(host)
     if not key:
         raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
     if ways is not None and not ways:

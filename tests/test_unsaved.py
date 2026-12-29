@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -517,11 +518,51 @@ class Restarted(WebBase):
     def test_a_broken_push_keeps_even_an_unchanged_store(self):
         st = self.c.store
         before = storemod.snapshot(st.link)
-        util.write_bytes(st.file, storemod.encrypt_bytes(st.recipients, b"broken tar"), 0o600)
+        with tarfile.open(fileobj=io.BytesIO(before)) as tar:
+            cut = tar.getmembers()[1].offset
+        util.write_bytes(st.file, storemod.encrypt_bytes(st.recipients, before[:cut]), 0o600)
         with mock.patch.object(st, "keep", side_effect=OSError("full")), self.assertRaisesRegex(OSError, "full"):
             self.c.reload_if_pushed()
         self.assertEqual(storemod.snapshot(st.link), before)
         with self.assertRaisesRegex(util.KiwiError, "Cannot read the files"):
+            self.c.reload_if_pushed()
+        self.assertTrue(self.c.locked())
+        saved, = [f for f in os.listdir(self.c.dir) if f.startswith("secrets.age.unsaved-")]
+        self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)), before)
+
+    def test_a_cut_store_is_kept_before_closing_even_by_hand(self):
+        st = self.c.store
+        before = storemod.snapshot(st.link)
+        util.write_bytes(st.file, util.read_bytes(st.file)[:-1], 0o600)
+        with mock.patch.object(st, "keep", side_effect=OSError("full")):
+            for close in (self.c.reload_if_pushed, self.c.lock_store, st.lock):
+                with self.subTest(close=close), self.assertRaisesRegex(OSError, "full"):
+                    close()
+                self.assertTrue(st.is_open())
+                self.assertEqual(storemod.snapshot(st.link), before)
+            with mock.patch.object(st, "closing", return_value=contextlib.nullcontext(False)), self.assertRaisesRegex(OSError, "full"):
+                self.c.lock_store()
+            self.assertTrue(st.is_open())
+        self.c.lock_store()
+        self.assertTrue(self.c.locked())
+        saved, = [f for f in os.listdir(self.c.dir) if f.startswith("secrets.age.unsaved-")]
+        self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)), before)
+
+    def test_damage_is_no_change_of_password(self):
+        st = self.c.store
+        before = storemod.snapshot(st.link)
+        other = storemod.encrypt_to(storemod.keygen()[1], before)
+        for data in (util.read_bytes(st.file)[:-8], other, other[:60]):
+            with self.subTest(size=len(data)):
+                util.write_bytes(st.file, data, 0o600)
+                if data == other[:60]:         # even with another list, the header has to open
+                    util.write_text(st.recipients, st._ways_text([("control", storemod.keygen()[1])], st.store_id()))
+                with self.assertRaises(storemod.BrokenArchive):
+                    st.unlock(self.c._identity)
+                with mock.patch.object(st, "keep", side_effect=OSError("full")), self.assertRaisesRegex(OSError, "full"):
+                    self.c.reload_if_pushed()
+                self.assertTrue(st.is_open())
+        with self.assertRaises(storemod.BrokenArchive):
             self.c.reload_if_pushed()
         self.assertTrue(self.c.locked())
         saved, = [f for f in os.listdir(self.c.dir) if f.startswith("secrets.age.unsaved-")]

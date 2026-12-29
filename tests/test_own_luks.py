@@ -157,6 +157,44 @@ class TestOwnLuks(Base):
             luks.swap(h, "core@fig")
         self.assertEqual((disk.key, luks.current_key(h), self.left(h)), (OWN, OWN, ["fig.key"]))
 
+    def test_the_first_boot_uses_the_installer_password_even_after_a_change_of_settings(self):
+        h = self.machine(once="first")
+        h.cfg["debian"]["passphrase"] = OWN
+        h.cfg["unlock"]["ssh"] = True
+        h.cfg["network"].update(dhcp=False, address="192.168.1.23/24")
+        self.assertTrue(luks.at_first_boot(h))
+        self.assertEqual((luks.shown_key(h), logins.disk(h)[0]["password"]), ("first", "first"))
+        with mock.patch.object(remote, "speaks_ssh", side_effect=[True, False]):
+            self.assertEqual(cli._first_boot_waits(h), "192.168.1.23")
+        sent = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+        with mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(unlock, "_unlock_key", return_value="id"):
+            unlock.type_key(h, runner=sent, ways=[("192.168.1.23", 2222, None)])
+        self.assertEqual(sent.call_args.kwargs["input"], b"first")
+        write(h.fleet.resolve_path("secrets/known_hosts"), "192.168.1.23 ssh-ed25519 OLD\n")
+        self.assertFalse(luks.at_first_boot(h))
+        self.assertEqual(luks.shown_key(h), OWN)
+        # Either disk may be in it. Next offers Unlock, which checks the boot system that answers.
+        with mock.patch.object(cli, "load", return_value=(h.fleet, self.roles, self.ms)), mock.patch.object(cli, "main", return_value=0) as run, \
+                mock.patch.object(cli, "next_step", return_value=("install", "")), mock.patch.object(remote, "speaks_ssh", side_effect=[True, False]), \
+                mock.patch.object(cli, "_has_started", return_value=False), mock.patch.object(remote, "_answers", return_value=False):
+            cli.cmd_next(cli.build_parser().parse_args(["next", h.fleet.path, h.name, "--yes"]))
+        run.assert_called_once_with(["unlock", h.fleet.path, h.name, "--manual"])
+
+    def test_a_password_on_debian_media_stays_until_the_first_apply(self):
+        h = self.machine()
+        h.cfg["debian"]["passphrase"] = OWN
+        luks.install_key(h)
+        h.cfg["debian"]["passphrase"] = "later"
+        self.assertFalse(luks.at_first_boot(h))       # only a one-time password goes to an unknown boot system
+        self.assertEqual((luks.shown_key(h), logins.disk(h)[0]["password"]), (OWN, OWN))
+
+    def test_the_twelve_newest_passwords_in_a_single_history_are_tried(self):
+        h = self.machine()
+        for i in range(13):
+            luks.keep_earlier(h, str(i))
+        luks.forget_earlier(h)
+        self.assertEqual(luks.aside_keys(h), [str(i) for i in range(12, 0, -1)])
+
     def test_debian_passphrase_set_after_the_install_media_were_made(self):
         h = self.machine()
         once = luks.install_key(h)

@@ -160,7 +160,7 @@ def aside_keys(host, most=12):
     # (set aside before 2.450.0: a folder a day)
     days = [x for x in sorted(os.listdir(top) if os.path.isdir(top) else [], reverse=True) if re.fullmatch(r"\d{4}-\d\d-\d\d", x)]
     for f in mine + [os.path.join(top, day, "%s.%s" % (host.name, kind)) for day in days for kind in _KEYS]:
-        out += [ln for ln in _read(f).splitlines() if ln and ln not in out]
+        out += [ln for ln in reversed(_read(f).splitlines()) if ln and ln not in out]
     return out[:most]
 
 
@@ -276,6 +276,8 @@ def one_time_key(host):
 
 def at_first_boot(host):
     """Installed with a one-time key and not yet applied: there is no key on record but that."""
+    if host.target == "debian":
+        return _unasked(host, on_media(host)[0])
     return uses_one_time_key(host) and bool(one_time_key(host)) and not current_key(host)
 
 
@@ -293,14 +295,20 @@ def _met(host):
 def unasked(host):
     """A board that was never set up, with an image from a builder and armbian.passphrase: until its first apply it opens with the
     one-time password, not with that one. (A board that runs on its old card has been met: it keeps its own while an image waits.)"""
-    once = one_time_key(host) if uses_one_time_key(host) else ""
-    return bool(once) and not _read(key_file(host)) and not _met(host) \
-        and not _read(_path(host.fleet, host.name, "seen")).startswith(_mark(once) + " ")
+    return _unasked(host, one_time_key(host) if uses_one_time_key(host) else "")
+
+
+def _unasked(host, key):
+    # Media made for later say nothing about the disk in a machine we already met.
+    return bool(key) and not _read(key_file(host)) and not _met(host) \
+        and not _read(_path(host.fleet, host.name, "seen")).startswith(_mark(key) + " ")
 
 
 def shown_key(host):
-    """What a person types at the machine now: its LUKS password, and before its first apply the one-time one of its install
-    (also where armbian.passphrase is set: the new card opens with that one only after the apply, and who set it knows it)."""
+    """What a person types at the machine now. A setting changed after making the installer is not on it."""
+    if host.target == "debian":
+        once, supplied = on_media(host)
+        return (once or supplied) if _unasked(host, once or supplied) else current_key(host)
     return one_time_key(host) if at_first_boot(host) or unasked(host) else current_key(host)
 
 

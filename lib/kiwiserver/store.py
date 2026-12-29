@@ -302,6 +302,9 @@ def _decrypt_blob(identity, blob, ram=None):
         with contextlib.suppress(OSError):
             os.remove(path)
     if r.returncode != 0:
+        # Only after reading the header can age say that none of its recipients match.
+        if b"no identity matched" not in (r.stderr or b""):
+            raise BrokenArchive("Cannot read the encrypted secret store. Check the copy that was sent")
         raise WrongKey("that key does not open this secret store")
     return r.stdout
 
@@ -461,7 +464,7 @@ def with_files(data, more):
 
 
 class BrokenArchive(KiwiError):
-    """A pushed store that opens but cannot be unpacked, distinct from a full RAM."""
+    """A damaged store, distinct from a changed password or a full RAM."""
 
 
 def extract(data, target):
@@ -482,8 +485,17 @@ def _extract(data, target):
     os.makedirs(target, mode=0o700, exist_ok=True)
     root = os.path.realpath(target)
     left = []                           # the links that point out of it, not made
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r") as tar:
-        for m in tar.getmembers():
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+        members = tar.getmembers()
+        # tarfile takes a bad header after a file for the end too. Our writer ends with two zero blocks
+        # and fills the last record with zeros. Check all of it before writing even the first file.
+        if len(data) % tarfile.RECORDSIZE or len(data) - tar.offset < 2 * tarfile.BLOCKSIZE or any(data[tar.offset:]):
+            raise tarfile.ReadError("incomplete secret store")
+        for m in members:
+            end = m.offset_data + m.size
+            if any(data[end:end + (-m.size % tarfile.BLOCKSIZE)]):
+                raise tarfile.ReadError("damaged padding after a file")
+        for m in members:
             if os.path.isabs(m.name) or ".." in m.name.split("/"):
                 raise KiwiError("the secret store holds a path that is not allowed: %s" % m.name)
             dest = os.path.join(target, m.name)
@@ -1072,7 +1084,7 @@ class Store:
                 if self._decrypt(secret) != snapshot(self._tree()):
                     raise KiwiError("the files read back differ from the open secret store")
             except (KiwiError, OSError) as e:
-                raise KiwiError("The secret store now uses the new recovery key. The check failed (%s). Keep both recovery keys and leave the secret store open" % e)
+                raise util.NamedError("recovery-not-sent", "The secret store now uses the new recovery key. The check failed (%s). Keep both recovery keys and leave the secret store open" % e)
         return secret
 
     def take_recovery(self, public, copy_key):
@@ -1804,6 +1816,15 @@ class Store:
         util.warn("Your changes are kept in %s" % path)
         return path
 
+    def keep_if_replaced(self, identity=None):
+        # A push may have damaged the only copy on disk. A manual close must retry a failed rescue too.
+        try:
+            self._unchanged_on_disk()
+        except KiwiError:
+            data = snapshot(self.link)
+            self.keep("secrets", data, identity=identity)
+            return data
+
     def close_kept(self, data):
         # Never mark the old tree saved. If we stop before unlinking it, the next run still sees the edits.
         if self.is_open():
@@ -2190,7 +2211,14 @@ class Store:
             blob = util.read_bytes(self.file)
         except OSError as e:
             raise KiwiError("%s could not be read: %s" % (self.file, e.strerror or e))
-        data, pairs = self._decrypt(identity, blob), answers.Answers(self)
+        try:
+            data = self._decrypt(identity, blob)
+        except WrongKey:
+            # age hides the recipients' names. A push that still lists this key should have opened with it.
+            if self.is_open() and public_of(identity) in _listed(self.recipients):
+                raise BrokenArchive("Cannot open the secret store with a key on its list. Check the copy that was sent")
+            raise
+        pairs = answers.Answers(self)
         had = pairs._state()
         home = self._open(data, kept)
         try:
@@ -2228,7 +2256,7 @@ class Store:
             except KiwiError as e:
                 if self.changed():
                     raise
-                # Nothing to save: this one can close. Even an unfinished change of keys must wait for the file to open again.
+                # Even an unfinished change of keys must wait for the file to open again.
                 util.warn(str(e))
                 return False
             self._finish()
@@ -2298,6 +2326,7 @@ class Store:
                 self.sync()
                 if self.changed():
                     raise KiwiError("The secret store changed while closing. Your changes are still in %s. Try again" % self.link)
+                self.keep_if_replaced()
             if ram and not self.exists():       # is_open also says no when only the encrypted file went away
                 raise KiwiError("%s is missing. Your changes are still in %s. Put the file back before closing the secret store" % (self.file, self.link))
             if ram or not os.path.isdir(self._home_runtime()):
@@ -2583,16 +2612,25 @@ def schedule_lock(store, fleet_path, after, asked=False):
         return False
     if not util.host_which("systemd-run"):
         return False
+
+    def stop(name):
+        try:
+            return subprocess.run(util.on_host(["systemctl", "--user", "stop", name + ".timer"]), capture_output=True).returncode == 0
+        except OSError:
+            return False
+    warning = "Could not stop the earlier timer. Check when the secret store closes before going on."
     # Take turns between two names. Until the new timer runs and its deadline is saved, the old one stays.
     path, unit = store._locks_at_file(), _lock_unit(store)
     with util.dir_lock(os.path.dirname(path), None, read=True):
         try:
-            had = util.read_text(path).split()
+            before = util.read_text(path)
         except FileNotFoundError:
-            had = []
+            before = ""
+        had = before.split()
         timed = had and had[0] != "0"
         other = timed and "next" not in had
         if timed and not util.host_which("systemctl"):
+            util.warn(warning)
             return False
         new, old = (unit + "-next", unit) if other else (unit, unit + "-next")
         r = subprocess.run(util.on_host(["systemd-run", "--user", "--quiet", "--unit", new, "--on-active", after]
@@ -2603,8 +2641,12 @@ def schedule_lock(store, fleet_path, after, asked=False):
             util.write_text(path, "%d%s%s" % (int(time.time()) + _seconds(after), " asked" if asked else "", " next" if other else ""), 0o600)
         except OSError:
             if timed:
-                subprocess.run(util.on_host(["systemctl", "--user", "stop", new + ".timer"]), capture_output=True)
+                stop(new)
             raise
-        if timed:
-            subprocess.run(util.on_host(["systemctl", "--user", "stop", old + ".timer"]), capture_output=True)
+        if timed and not stop(old):
+            # Both would run. In particular a five-minute timer could close a store just opened for hours.
+            stop(new)
+            util.write_text(path, before, 0o600)
+            util.warn(warning)
+            return False
     return True

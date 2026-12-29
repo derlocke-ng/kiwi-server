@@ -58,7 +58,7 @@ def actions(x):
 
 class AppPlaces(unittest.TestCase):
     def setUp(self):
-        self.env = dict(os=os, urllib=urllib, json=json, CLASSIC_UI=False, uimod=ui, areasmod=areas, machtable=machtable,
+        self.env = dict(os=os, urllib=urllib, json=json, CLASSIC_UI=False, uimod=ui, areasmod=areas, addone=addone, machtable=machtable,
                         Gtk=mock.Mock(), Adw=mock.Mock(), GLib=mock.Mock(idle_add=lambda f, *a: f(*a)), Column=mock.Mock(),
                         KiwiError=util.KiwiError, DeviceDialog=type("DeviceDialog", (), {}), shared_column=mock.Mock(),
                         menu_button=mock.Mock(), svg_picture=mock.Mock(), threading=mock.Mock())

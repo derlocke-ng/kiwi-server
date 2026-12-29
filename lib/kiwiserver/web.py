@@ -595,7 +595,7 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 {% else %}<p><strong>The control page moves then.</strong> Like every service of your network it opens on your VPN only, at
 <code>{{ m.control_url }}</code>: put the phone or PC you hold on the VPN first
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>{% endif %}
-<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, m.control_url) }}{% else %}{{ (home_ask if no_vpn() else vpn_ask) % (m.name, m.control_url) }}{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
+<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ (lost_home_ask if no_vpn() else lost_ask) % (m.name, m.control_url) }}{% else %}{{ (home_ask if no_vpn() else vpn_ask) % (m.name, m.control_url) }}{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set up</button></form></div>
 {% elif m.phase == "install" %}{% if m.media and system(m.target).MEDIA == "board" %}{% set im = media_info(m.name) %}<p><strong>{{ board_words.ready }}</strong></p>
 <p>{{ im.file }} <span class="muted">{{ (m.media / 1048576) | round | int }} MB</span><br><span class="muted">SHA-256</span> <code style="word-break:break-all">{{ im.sha256 or "" }}</code></p>
@@ -5302,7 +5302,6 @@ def make_app(control: Control):
                     error=error, out=out, accounts_out=there, keys_wait=control.OPENING_DUE if control._opening_due() else "", names=names,
                     accounts=accounts, password=not account or not accounts and control.password_shown(),
                     emergency=account and not accounts and control.password_emergency(), typed=typed,
-                    help=not account and not damage and bool(control.admin_accounts()),
                     same_site=len(here) > 2 and here[1:] == (urllib.parse.urlsplit(there).hostname or "").split(".")[1:],
                     domain=(control.fleet_info() or {}).get("domain") or "")
         if names:
@@ -5313,17 +5312,24 @@ def make_app(control: Control):
     def login_help(request: Request):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
-        accounts = control.network_mode() == "accounts"
+        accounts, account = control.network_mode() == "accounts", control.account_login()
+        shown = not accounts and control.password_shown()
         # (nobody is logged in: the same rows for everybody, by what the login page shows, never how many admins or devices there are)
         rows = [uimod.row("Another admin", "Sends you a reset link",
                           info="In Accounts, choose your name and Reset link. It sets a new password and second factor."),
                 uimod.row("Your phone or computer", "Makes a reset link in Kiwi or Kiwi Server",
                           info="Use your own device in Controllers. In Kiwi or Kiwi Server, choose your name and Reset link."),
-                ] if accounts or control.account_login() else []
+                ] if accounts or account else []
         recover = "/login/recovery" if accounts else "/recover"
         rows.append(uimod.row("Recovery key", "Logs you in once. All admins are told." if accounts else "Sets a new network password", go=recover))
+        if not accounts:
+            rows += [uimod.row("Kiwi Server", "Controllers, Network password, New…", info="On a controller. It asks for the recovery key and a new network password."),
+                     uimod.row("No recovery key", "Kiwi Server: Controllers, Credential reset",
+                               info="An admin's controller asks for a new network password and a new recovery key. Any controller can stop it.")]
+        if not accounts and not shown:
+            rows.append(uimod.row("Network password", "For an emergency only"))
         return page("login-help.html", parts=uihtml.draw([uimod.group(rows=rows)], PageCtx(request, {"machines": []})), recover=recover,
-                    domain=(control.fleet_info() or {}).get("domain"), password=not accounts and control.password_shown(), accounts_out=accounts_out())
+                    domain=(control.fleet_info() or {}).get("domain"), password=shown and (account or control.locked() or bool(control.admin_accounts())), accounts_out=accounts_out())
 
     @app.get("/login")
     def login_form(request: Request, out: str = ""):
@@ -8941,6 +8947,7 @@ def make_app(control: Control):
     LOOK_FIRST = "First look whether these are your machines as they were last, and publish the restored network."
     LOST_WORDS = "It gets the name, the apps and the data of %s, from the backups. The lost machine must stay switched off from now on."
     LOST_ASK = "Set up this machine as %s now? The lost one must not come back onto the network. The control page moves to %s, on your VPN."
+    LOST_HOME_ASK = LOST_ASK.replace("on your VPN", "in your local network")
     MEDIA_OLD = "Its install media are outdated: they were made before its keys were rotated."
     OVER_VPN = "3. At its first start it comes onto the VPN by itself. A few minutes later:"
     # (Debian: installed with a one-time password. Fedora CoreOS and uCore get theirs with the first apply)
@@ -8995,7 +9002,7 @@ def make_app(control: Control):
     env.globals.update(replacement=installmod.REPLACEMENT, board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
                        board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
     env.globals.update(adopt_href=adopt_href, adopted_words=uimod.ADOPTED_WORDS, not_adopted_words=uimod.NOT_ADOPTED_WORDS, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=install_ask, without_media=without_media, moving_words=moving_words,
-                       media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, no_vpn=alone, moves_home=MOVES_HOME, home_ask=HOME_ASK, vpn_ask=VPN_ASK, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
+                       media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, no_vpn=alone, moves_home=MOVES_HOME, home_ask=HOME_ASK, vpn_ask=VPN_ASK, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, lost_home_ask=LOST_HOME_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -9073,7 +9080,7 @@ def make_app(control: Control):
             if m.get("lost"):
                 title = "This machine takes the place of %s." % name
                 text = LOST_WORDS % name + "\n" + text.split("\n", 1)[1]
-                acts[0]["confirm"] = LOST_ASK % (name, to)
+                acts[0]["confirm"] = (LOST_HOME_ASK if alone() else LOST_ASK) % (name, to)
             reach = control.page_reach()
             more["reach"] = reach
             if not reach["ok"]:         # nothing could open the page there: the way onto the VPN comes first

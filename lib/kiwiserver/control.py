@@ -676,6 +676,7 @@ class Control:
         self._ends_here = {}                  # job -> what it says of this node's own restart, which it ends with (ending())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
         self._links_new, self._links_refused = set(), {}      # linked networks heard since links_tick; what was not taken of each
+        self._links_took, self._links_late = {}, {}           # when each one changed something here; what it said beyond LINK_CHANGES, its sum
         self._links_said, self._links_other = {}, False       # what each one, and each machine's alias_cert, said last; something else since
         self._page_name = ("", 0)             # (the page's name as the network's file has it, since when) (old_address)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
@@ -8108,6 +8109,8 @@ class Control:
             found = fedmod.partners(self.fleet_dir)
         except (yaml.YAMLError, KiwiError):
             raw, found = None, {}
+        for name in found:
+            self._links_forget(name)
         said, apply = link_said(said, raw if isinstance(raw, dict) else {}, found, info,
                                 (tmp, self.run, self.fleet_dir, os.path.realpath(self.fleet_dir)))
         return said, signed, apply
@@ -8187,6 +8190,7 @@ class Control:
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(self.links_dir, name + ".json"))
             self._links_new.discard(name)
+            self._links_forget(name)
             self._links_refused.pop(name, None)
             self._links_said.pop(("network", name), None)
         self.audit(user, "ended the link with another network", partners=[name])
@@ -14074,8 +14078,26 @@ class Control:
         for partner, what in got:
             if partner in linked:
                 linkinfo.keep(self.links_dir, partner, what, self.clock())
+                self._links_late[partner] = hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()
+        self._links_due()
+
+    LINK_CHANGES = 6            # an hour: how often what one linked network says changes this one's data, which is encrypted anew each time
+
+    def _links_due(self):
+        """What a linked network said is taken now, or, where it changed something here LINK_CHANGES times within the hour, later: then what it
+        said last (one that says each minute that the link ended, and that it did not)."""
+        now = self.clock()
+        for partner, what in list(self._links_late.items()):
+            took = self._links_took[partner] = [t for t in self._links_took.get(partner, ()) if 0 <= now - t < 3600]
+            if len(took) < self.LINK_CHANGES:
+                del self._links_late[partner]
                 self._links_new.add(partner)
-                self._links_hears(("network", partner), hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest())
+                self._links_hears(("network", partner), what)
+
+    def _links_forget(self, name):
+        """A person took its link file, or ended the link: what it says next is taken at once."""
+        self._links_took.pop(name, None)
+        self._links_late.pop(name, None)
 
     def _links_hears(self, who, what):
         """Something else than before is told to the linked networks after it: what they have is not said again, and the next is."""
@@ -14095,6 +14117,7 @@ class Control:
         """What linked networks said since, taken: a rotated CA, the certificates it signed for this network's machines,
         its machines' requests (linkinfo.take). The networks something changed for."""
         from . import config, linkinfo
+        self._links_due()
         if not self._links_new or self.locked() or self.restored() is not None:
             return []
         if not self.lock.acquire(blocking=False):       # a job has the network: the next round
@@ -14113,9 +14136,11 @@ class Control:
                 except (KiwiError, OSError, ValueError) as e:       # (what it had taken of it by then is kept too)
                     util.warn("control: what the linked network %s said: %s" % (partner, e))
                     broke = True
+                    self._links_took.setdefault(partner, []).append(self.clock())
                     continue
                 if done:
                     changed[partner] = done
+                    self._links_took.setdefault(partner, []).append(self.clock())
                 if bad:
                     refused[partner] = bad
             if changed or broke:

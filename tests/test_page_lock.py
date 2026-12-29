@@ -493,6 +493,15 @@ class CornerTest(LockBase):
         self.accounts()                         # (admins with accounts of their own: somebody else can log in here)
         self.assertEqual([e[1] for e in self.corner()[1]], ["Lock now", "Switch user", "Log out"])
 
+    def test_the_lock_screens_second_button(self):
+        """Nobody else can log in with one password: Log out. With accounts there is somebody (backlog 728)."""
+        ends = lambda: re.search(r'action="/logout">.*?<button class="link">([^<]*)<', self.get("/controllers")[1], re.S).group(1)       # noqa: E731
+        self.later(6)
+        self.assertEqual(self.get("/controllers")[0], 423)
+        self.assertEqual(ends(), "Log out")
+        self.accounts()
+        self.assertEqual(ends(), "Switch user")
+
     def test_an_account_and_its_role(self):
         self.accounts()
         for person, group, role in (("mira", "admins", "Admin"), ("kai", "viewers", "Viewer")):
@@ -560,7 +569,7 @@ class AccountLockTest(LockBase):
             self.assertEqual(code, 200)
             self.assertNotIn("set-cookie", headers)
             self.assertNotIn("mira", body)
-            for words in ("Another admin", "Your phone or computer", 'href="/recover">Recovery key', "Sets a new network password"):
+            for words in ("Another admin", "Your phone or computer", 'href="/recover">Recovery key', "Sets a new network password", "Kiwi Server", "No recovery key"):
                 self.assertIn(words, body)
             self.assertGreaterEqual(body.count('class="pm adw-help"'), 2)
         self.assertEqual(self.c.page_state(self.token)[0], "locked")
@@ -642,13 +651,16 @@ class LoginPageTest(LockBase):
     def shown(self):
         body = self.send("/login")[1]
         account, password = "Log in with account" in body, 'name="password"' in body
-        for words in ('href="/recover"', "Credential reset"):           # (one password: as before accounts came)
-            self.assertEqual(body.count(words), 1)
-        if account:
-            self.assertEqual(body.count('href="/login/help">Can\'t log in?'), 1)
-            self.assertEqual('name="password"' in self.send("/login/help")[1], password)
-        self.assertEqual("Forgot the password?" in body, password)
-        return account, password, "Trouble logging in?" in body
+        self.assertEqual(body.count('href="/login/help">Can\'t log in?'), 1)            # (one way to help, in every kind of network)
+        for words in ('href="/recover"', "Credential reset", "Forgot", "Trouble logging in?"):
+            self.assertNotIn(words, body)
+        self.assertNotIn("<details", body.split("Can't log in?")[0].replace("<details><summary>Network password</summary>", ""))
+        said = self.send("/login/help")[1]
+        for words in ('href="/recover">Recovery key', "Sets a new network password", "Controllers, Network password, New…", "Controllers, Credential reset"):
+            self.assertEqual(said.count(words), 1, words)
+        self.assertEqual("For an emergency only" in said, not password)
+        self.assertEqual(('name="password"' in said, "Another admin" in said), (password and (account or self.c.locked()), account))
+        return account, password
 
     def test_a_wrong_password_beside_the_accounts_can_be_typed_again(self):
         self.accounts()
@@ -672,26 +684,26 @@ class LoginPageTest(LockBase):
         self.assertEqual(self.send("/login", form={"password": self.PW})[0], 303)
 
     def test_the_network_password_is_there_while_it_would_be_taken(self):
-        self.assertEqual(self.shown(), (False, True, False))            # (no accounts)
+        self.assertEqual(self.shown(), (False, True))            # (no accounts)
         self.accounts()
-        self.assertEqual(self.shown(), (True, True, False))
+        self.assertEqual(self.shown(), (True, True))
         self.c.set_password_emergency(True)
         self.c.accounts_answer = lambda: self.answers
         self.answers = True
-        self.assertEqual(self.shown(), (True, True, False))             # (no admin logged in with an account yet: the login takes it)
+        self.assertEqual(self.shown(), (True, True))             # (no admin logged in with an account yet: the login takes it)
         self.assertTrue(self.c.login(self.PW))
         with mock.patch.object(self.c, "_admin_now", lambda: True), mock.patch.object(self.c, "admin_accounts", lambda: ["mira"]), \
                 mock.patch.object(self.c, "accounts_been", lambda: {"mira"}):
             self.later(0.6)                                             # (an answer counts for half a minute)
-            self.assertEqual(self.shown(), (True, False, True))
+            self.assertEqual(self.shown(), (True, False))
             self.assertIsNone(self.c.login(self.PW))
             self.answers = False                                        # (they went down: half a minute at most)
             self.later(0.6)
-            self.assertEqual(self.shown(), (True, True, False))
+            self.assertEqual(self.shown(), (True, True))
             self.assertTrue(self.c.login(self.PW))
             self.answers = True
             self.c.lock_store()
-            self.assertEqual(self.shown(), (False, True, False))        # (a closed store opens with it only)
+            self.assertEqual(self.shown(), (False, True))        # (a closed store opens with it only)
 
     def test_login_caches(self):
         self.c._why_kept = (self.c.clock() + 30, "")

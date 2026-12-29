@@ -23,7 +23,7 @@ what you typed. After an emergency login on an accounts network, **Unlock with a
 login and shows the login page. 12 hours after the login
 you are logged out. Another time, or never: **Network settings**, *Security*, **Lock after**.
 
-If you lost the shared network password, choose **Forgot the password?** on the login page or
+If you lost the shared network password, choose **Can't log in? → Recovery key** on the login page or
 **Controllers → This controller → Network password → New…** in Kiwi Server. Use the recovery key to set a new password.
 If you lost both, use an admin controller. In Kiwi Server choose **Controllers → This controller → Credential reset → Ask…**.
 The wait is 24 hours unless a second admin controller confirms the request

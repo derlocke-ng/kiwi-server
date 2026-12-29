@@ -50,7 +50,7 @@ CSS = """<style>.lk{min-height:92vh;display:flex;flex-direction:column;justify-c
 
 HELP_LINK = """<p class="lk-h small"><a href="/login/help">Can't log in?</a></p>"""
 
-# `lock`: {name, account, help, mark, back, js: {after, left, csrf}}. The page itself (423, nothing underneath), or in a <template> of every
+# `lock`: {name, account, help (somebody has an account to log in with), mark, back, js: {after, left, csrf}}. The page itself (423, nothing underneath), or in a <template> of every
 # page for the script. The forms work without a script as well.
 SCREEN = """{% macro screen(lock, tok, error="") %}<div class="lk" id="kiwi-lock"><div class="lk-h">""" + LOCK_ICON + """<h1>Locked</h1>
 <p class="muted">Logged in as <b>{{ lock.name }}</b></p></div>
@@ -61,7 +61,7 @@ SCREEN = """{% macro screen(lock, tok, error="") %}<div class="lk" id="kiwi-lock
 {% else %}<div class="card"><form method="post" action="/unlock-page" id="kiwi-unlock">{{ tok }}<input type="hidden" name="back" value="{{ lock.back or "/" }}">
 <label for="kiwi-pw">Network password</label><input id="kiwi-pw" type="password" name="password" autocomplete="current-password" required autofocus></form>
 <p class="muted" data-kept hidden>Unsaved input is kept</p><p class="bad" role="alert"{% if not error %} hidden{% endif %}>{{ error }}</p>
-<div class="actions ends"><form class="inline" method="post" action="/logout">{{ tok }}<button class="link">Switch user</button></form>
+<div class="actions ends"><form class="inline" method="post" action="/logout">{{ tok }}<button class="link">{{ "Switch user" if lock.help else "Log out" }}</button></form>
 <button class="primary" form="kiwi-unlock">Unlock</button></div></div>{% endif %}
 {% if lock.help %}""" + HELP_LINK + """{% endif %}</div>{% endmacro %}"""
 
@@ -181,12 +181,6 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 {% set other_account %}<p class="muted">Asked for another account? <a href="{{ accounts_out }}" target="_blank" rel="noopener">Log out there</a>.</p>{% endset %}
 {% set closed %}{% if locked %}<p class="warn"><strong>Secret store closed.</strong>{{ info("After a restart. No automation until it is open.") }}</p>
 {% if auto and auto.disk %}<p class="muted">Locked by hand, or the key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}{% endif %}{% endset %}
-{% set forgot %}<details><summary>{{ "Forgot the password?" if password else "Trouble logging in?" }}</summary>
-{% if folded and accounts_out and not ask_out %}{{ other_account }}{% endif %}
-{% if not password %}<p class="muted">Network password: for an emergency only.</p>{% endif %}
-<p><a href="/recover">Reset with the recovery key</a>.</p>
-<p class="muted">Or in Kiwi Server: <em>Controllers</em>, <em>Network password</em>.</p>
-<p class="muted">Recovery key lost too: <em>Controllers</em>, <em>Credential reset</em>, in Kiwi Server.</p></details>{% endset %}
 {% if joining %}<div class="card"><p>The login for <b>{{ joining.name }}</b> did not finish.</p>
 <a class="btn primary wide" href="/join/{{ joining.id }}">Continue</a></div>{% endif %}
 {% if folded %}<div class="card">
@@ -198,14 +192,13 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 <form method="post" action="/login" class="card">
 {% if emergency %}<p class="muted">Emergency only: while the accounts are down.</p>{% endif %}
 <label for="pw">Network password</label><input id="pw" type="password" name="password" autocomplete="current-password"{% if typed %} autofocus{% endif %}>
-<div class="actions"><button>Log in</button></div></form></details>{% endif %}
-{{ forgot }}{% endif %}
+<div class="actions"><button>Log in</button></div></form></details>{% endif %}{% endif %}
 """ + HELP_LINK + """{% else %}
 <form method="post" action="/login" class="card">{{ closed }}
 <label for="pw">Network password</label><input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button></div></form>
-{{ forgot }}{% if help or account_login %}""" + HELP_LINK + """{% endif %}{% endif %}
+""" + HELP_LINK + """{% endif %}
 {% if reset %}<p class="warn"><strong>Credential reset under way.</strong> Any controller can stop it.</p>{% endif %}</div>
 {% if out %}<script>(function(){if(window.BroadcastChannel)new BroadcastChannel('kiwi-page').postMessage({t:'out'});
 {% if accounts_out %}fetch({{ accounts_out | tojson }},{mode:'no-cors',credentials:'include',cache:'no-store'}).catch(function(){}){% endif %}})()</script>{% endif %}{% endblock %}"""

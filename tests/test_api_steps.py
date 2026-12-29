@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import config, install, providers  # noqa: E402
+from kiwiserver import config, install, providers, util  # noqa: E402
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
 
 MB = 1048576
@@ -307,7 +307,16 @@ class TestSteps(WebBase):
         self.assertIn("the data of papaya, from the backups. The lost machine must stay switched off", card["text"])
         self.assertEqual(card["actions"][0]["job"], {"action": "setup", "hosts": ["papaya"], "only": True})
         self.assertIn("Set up this machine as papaya now?", card["actions"][0]["confirm"])
+        self.assertIn(", on your VPN.", card["actions"][0]["confirm"])
         self.same_as_the_page(steps, home)
+        # without a master there is no VPN it could move to (backlog 728)
+        util.write_text(os.path.join(self.c.run, "fleet.json"), "{}")           # (known already: a page never waits for it)
+        steps, _order, home = self.steps({"hosts": hosts["hosts"][1:]})
+        self.assertIn("The lost one must not come back onto the network.", steps["papaya"]["actions"][0]["confirm"])
+        self.assertNotIn("VPN", json.dumps(steps["papaya"]))
+        self.assertIn("in your local network.", steps["papaya"]["actions"][0]["confirm"])
+        self.assertIn("in your local network.", home)
+        self.assertNotIn("moves to https://control.home, on your VPN", home)
 
     def test_one_machine_and_one_that_was_lost(self):
         self.login()

@@ -447,8 +447,8 @@ After five wrong keys from one address in ten minutes, wait until the oldest try
 
 ### The password is forgotten
 
-On a password network, *Forgot the password?* takes the recovery key and a new password.
-When admins use accounts, open **Can't log in?** and choose **Recovery key** for one emergency login.
+On the login page, **Can't log in?** lists every way back in. On a password network its **Recovery key** sets a new password.
+When admins use accounts, its **Recovery key** gives one emergency login.
 In Kiwi Server you can set a new password under *Controllers*, *This controller*, *Network password*, **New…**.
 On a controller you can also run this command.
 
@@ -847,7 +847,7 @@ and its next proved login clears any earlier capabilities.
 | `POST /api/credential-reset/finish` | `{password, recovery, copy_key, key?}` by the controller that asked: `recovery` is the public half of the recovery key it made, `copy_key` its copy key. 409 with `closed: true`: the secret store is closed, send the controller's own secret key as `key`. 409 with `begun: true`: keep both, they count from now on. No answer, or one that is not the control node's own (502): `last` of the state says whether it was done. While a reset is under way, a change of settings, accounts or controllers gets 423 `{error, reset: true}` |
 | `POST /api/store/lock` | *Close store*, as the *Activity* page's button: `{closed: true}`, after the running job, written in the audit log under the controller asking. No automatic check or job runs until the next login. `POST /api/store/close` is the same |
 | `POST /api/control/password` | `{old, new, again}` changes the network password as *Change password* on *Rotate keys*, with its checks and words: `again`, when given, must be `new`, the new one has 12 characters at least, `old` must be right (400 with the reason), 409 while the secret store is closed. `{changed: true}`; the audit log names the controller, and neither password goes into a log or an answer |
-| `POST /api/recover` | `{recovery, new, again}`: a forgotten network password, as the login page's *Forgot the password?* does it, asked by a controller, whatever its role: the recovery key counts. The key opens a closed store. With **Emergency only** on this also records the controller's emergency login. `{changed: true}`, then with `emergency` as in `POST /api/store/open`; 400 for a wrong recovery key, a short password or an `again` that is not `new`. After five wrong recovery keys no more is taken for ten minutes. Neither goes into a log or an answer |
+| `POST /api/recover` | `{recovery, new, again}`: a forgotten network password, as *Recovery key* under the login page's *Can't log in?* does it, asked by a controller, whatever its role: the recovery key counts. The key opens a closed store. With **Emergency only** on this also records the controller's emergency login. `{changed: true}`, then with `emergency` as in `POST /api/store/open`; 400 for a wrong recovery key, a short password or an `again` that is not `new`. After five wrong recovery keys no more is taken for ten minutes. Neither goes into a log or an answer |
 | `POST /api/recovery/try` | `{recovery}`: is it this network's recovery key? It is compared, nothing is opened; the day is kept for the Recovery plan. `{good: true}`; 400 for another key, and after five wrong ones within ten minutes for any. Admins, when controllers have roles |
 | `GET /api/sshca` | the network's SSH CA as Controllers shows it: `{made, fingerprint}`; `made` is false while the secret store is closed |
 | `POST /api/sshca/sign` | *Sign SSH key*: `{public_key, days}` (one line of a `.pub` file; `days` from 1 to 365, 30 when left out) gives `{certificate, days}`, the certificate that lets that SSH key in on every machine as the network's admin user, to be saved beside the key with `-cert.pub` at the end of its name. 400: not a public SSH key, or `days` out of range; 409: the secret store is closed |

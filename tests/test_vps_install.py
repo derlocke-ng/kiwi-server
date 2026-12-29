@@ -1302,6 +1302,12 @@ class TestInstall(unittest.TestCase):
         self.assertNotIn("Everything on that server", master["you"])
         gate.cfg["vps"]["provider"] = "elsewhere"
         self.assertIn("kiwi-server build", recovery.rebuild_commands(gate, "fleet.yaml"))
+        # a network without a master has no VPN, so no device on it that could be lost (backlog 728)
+        self.assertIn("device", [c["id"] for c in cases])
+        del self.f.hosts["gate"]
+        cases = recovery.cases(self.f, known, None, {}, {}, "fleet.yaml")
+        self.assertNotIn("device", [c["id"] for c in cases])
+        self.assertNotIn("your VPN", json.dumps(cases))
 
     def test_reusing_media_needs_no_new_join_group(self):
         c = control.Control(self.path)

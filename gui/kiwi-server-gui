@@ -6646,7 +6646,7 @@ class DeviceDialog(Area):
         """What it is, or how a PC is managed; the last choice opens the form."""
         if way or kind == "phone":
             return self.show_form(way or kind)
-        place = uimod.add_device_place(kind)
+        place = uimod.add_device_place(kind, alone=self.win.no_master())
         here = {r["go"]: lambda _rest, r=r: self.step(*[x.partition("=")[2] for x in r["go"].partition("?")[2].split("&")])
                 for r in place["parts"][0]["rows"]}
         self.nav.push(self.step_page(place["sub"] or place["title"], self.win.ui_draw(place["parts"], local=here)))
@@ -6911,8 +6911,9 @@ class DeviceDialog(Area):
             note.set_label(why)
             note.set_visible(True)
         if v.get("manage"):
-            return self.by_control_node("desktop", name, v.get("group"), v["traffic"], failed)
-        self.add_computer(name, bool(v["vpn"]), v["traffic"] == "everything", v.get("group"), failed, managed=self.form_kind == "managed")
+            return self.by_control_node("desktop", name, v.get("group"), v.get("traffic"), failed)
+        traffic = v.get("traffic") or addone.traffic_default(self.form_kind)        # (without a master neither is asked)
+        self.add_computer(name, bool(v.get("vpn")), traffic == "everything", v.get("group"), failed, managed=self.form_kind == "managed")
 
     def client_command(self, args, name, added, then):
         """`kiwi-server client add` or `remove`, beside the window. Both write the network's file, and with
@@ -6961,8 +6962,8 @@ class DeviceDialog(Area):
         control node, which also checks that its group opens the admin pages. Then this copy is brought up to date,
         and its join code or its config is shown with its invite."""
         win = self.win
-        args = ["control", "add", win.doc.path, kind, name, "--manage", "--traffic", traffic, "--porcelain"] + \
-            (["--group", group] if group else [])
+        args = ["control", "add", win.doc.path, kind, name, "--manage", "--porcelain"] + \
+            (["--traffic", traffic] if traffic else []) + (["--group", group] if group else [])
 
         def work():
             rc, out, err = run_cli(win.cli, args, timeout=600)

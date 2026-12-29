@@ -2942,7 +2942,7 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None,
     if status == 423 and out.get("closed"):
         raise util.NamedError("push-closed", out["error"])
     if status == 400 and out.get("why") in OTHER_KEYS:
-        raise util.NamedError(out["why"], "%s. This controller takes the control node's keys, and its other changes stay, with: "
+        raise util.NamedError(str(out["why"]), "%s. This controller takes the control node's keys, and its other changes stay, with: "
                                           "kiwi-server control push %s --take-keys%s" % (out["error"], fleet_name, " --keep " + keep if keep else ""),
                               page="%s. This controller can take the control node's keys, and its other changes stay" % out["error"])
     if status != 200:

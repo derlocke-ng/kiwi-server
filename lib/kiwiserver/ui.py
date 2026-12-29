@@ -4084,6 +4084,8 @@ def devices(net, q="", now=None):
     [{name, kind, report, why}]."""
     from . import machtable
     now = now or time.time()
+    machines = (net.get("info") or {}).get("hosts") or []
+    alone = bool(machines) and not any(h.get("role") == "master" for h in machines)     # (no VPN: docs/design/no-master.md)
     t = machtable.device_table(net.get("devices") or [], q)
     words = t["q"].lower().split()
 
@@ -4101,6 +4103,8 @@ def devices(net, q="", now=None):
               for g in (t["sites"] if by_site else [{"site": "", "slug": "", "devices": t["devices"]}])]
     if net.get("locked"):
         empty, groups = "The secret store is closed: open it and the devices show.", []
+    elif not t["all"] and alone:
+        empty, groups = "No VPN without a master. %s makes a phone a controller." % areas.add_label("device"), []
     elif not t["all"]:
         empty, groups = "No device yet: %s puts a phone or a PC on the VPN." % areas.add_label("device"), []
     elif not t["shown"]:
@@ -4130,7 +4134,7 @@ def devices(net, q="", now=None):
     # the network's CA, for a phone or PC that has only the VPN (plain WireGuard): its sites' certificates check out
     # (the research of 13 Dec 2026: offered only while a CA rotation ran)
     parts.append(group("", [go_row("Use this network", "QR code for a person who only uses its services", "Show…", "/devices/use", "flat")]))
-    parts.append(group("", [row("CA certificate", "For a device with only the VPN",
+    parts.append(group("", [row("CA certificate", "For devices without a Kiwi app" if alone else "For a device with only the VPN",
                                 buttons=[button("Download", "/api/client/ca?download=1", "flat")])]))
     parts.append(group("This controller", [go_row("Connect this controller", "Split tunnel: network only",
                                                   "Connect…", "connect")], where="app"))
@@ -5499,14 +5503,14 @@ def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", a
     title = next((t for k, t, _x in addone.KINDS if k == kind), "")
     place = {"key": "add-device", "title": "Add device", "sub": title, "back": {"to": "/devices", "label": "Devices"}}
     if not title:
-        return dict(place, parts=[group(addone.ASK["kind"], add_choice(addone.KINDS, "/add?kind=")),
+        return dict(place, parts=[group(addone.ASK["kind"], add_choice(addone.KINDS_ALONE if alone else addone.KINDS, "/add?kind=")),
                                   {"kind": "note", "text": "A server, a board or a router:", "links": [("Add machine", "/machines/add")]},
-                                  {"kind": "note", "text": "A PC on your VPN already:", "links": [("Add controller", "/controllers")]}])
+                                  {"kind": "note", "text": "A PC in your network already:" if alone else "A PC on your VPN already:", "links": [("Add controller", "/controllers")]}])
     if kind == "pc" and not way:
         return dict(place, back={"to": "/add", "label": addone.ASK["kind"]}, parts=[
-            group(addone.ASK["way"], add_choice(addone.PC_WAYS, "/add?kind=pc&way="))])
+            group(addone.ASK["way"], add_choice([w for w in addone.PC_WAYS if w[0] != "vpn" or not alone], "/add?kind=pc&way="))])
     what, title = way or kind, next((t for k, t, _x in addone.PC_WAYS if k == way), title)
-    parts = [group(title, [add_rows(f) for f in addone.fields(what, groups, pick, name)])]
+    parts = [group(title, [add_rows(f) for f in addone.fields(what, groups, pick, name, alone)])]
     if missing:
         lacks, _dot, then = missing.partition(". ")
         parts.insert(0, group("", [row(lacks, then.rstrip("."), icon=["dialog-warning-symbolic", "warn", ""], go="/machines")]))

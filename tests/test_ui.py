@@ -1219,6 +1219,12 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(next(c for c in one["parts"][1]["counts"] if c["label"] == "1 guests")["on"])
         self.assertEqual(ui.devices(net, "nothing-like-it")["parts"][1]["empty"], "No device matches.")
         self.assertIn("secret store is closed", ui.devices(dict(net, locked=True))["parts"][1]["empty"])
+        # without a master (backlog 728): nobody is sent onto a VPN there is not
+        none = dict(net, devices=[])
+        self.assertIn("puts a phone or a PC on the VPN", ui.devices(none)["parts"][1]["empty"])
+        alone = ui.devices(dict(none, info=dict(net["info"], hosts=[h for h in net["info"]["hosts"] if h.get("role") != "master"])))
+        self.assertEqual(alone["parts"][1]["empty"], "No VPN without a master. Add device… makes a phone a controller.")
+        self.assertNotIn("only the VPN", str(alone))
         # Connect this controller: Kiwi Server's; the page's messages: its own
         self.assertIn("This controller", [p.get("title") for p in ui.for_side(place["parts"], "app")])
         self.assertNotIn("This controller", [p.get("title") for p in ui.for_side(place["parts"], "page")])

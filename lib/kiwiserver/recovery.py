@@ -1149,15 +1149,16 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                                     if spare is not None else ""),
                     "you": you, "how": how})
 
-    # a device
-    out.append({"id": "device", "title": "Device lost", "auto": "Nothing: it stays on your VPN", "more": "",
-                "by_itself": "Nothing. It stays on your VPN until you remove it.",
-                "you": "Remove it under Devices. From that moment its WireGuard key no longer works, even with its WireGuard "
-                       "config still in the Kiwi app or the WireGuard app on it. If it was also a controller, do what the next "
-                       "case says too.",
-                "how": [_how("Remove it", "kiwi-server device remove %s <device>" % f, "/devices", "device",
-                             "Its WireGuard key stops working at once"),
-                        _how("Also a controller", line="Then do Controller lost too")]})
+    # a device (without a master there is no VPN, and none has a place on it: a phone is a controller, the case after this one)
+    if masters:
+        out.append({"id": "device", "title": "Device lost", "auto": "Nothing: it stays on your VPN", "more": "",
+                    "by_itself": "Nothing. It stays on your VPN until you remove it.",
+                    "you": "Remove it under Devices. From that moment its WireGuard key no longer works, even with its WireGuard "
+                           "config still in the Kiwi app or the WireGuard app on it. If it was also a controller, do what the next "
+                           "case says too.",
+                    "how": [_how("Remove it", "kiwi-server device remove %s <device>" % f, "/devices", "device",
+                                 "Its WireGuard key stops working at once"),
+                            _how("Also a controller", line="Then do Controller lost too")]})
 
     # a machine of the network taken (recovery audit, 9 Dec 2026: no case said what to do)
     out.append({"id": "stolen", "title": "Machine stolen", "auto": "Its disk stays locked outside your site", "more": "",

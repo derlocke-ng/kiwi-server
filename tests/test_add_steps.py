@@ -75,6 +75,11 @@ class StepsTest(unittest.TestCase):
         self.assertEqual(names("pc", "vpn"), ["name", "group", "manage", "traffic"])
         self.assertEqual(names("pc", "desktop"), ["name", "vpn", "group", "manage", "traffic"])
         self.assertEqual(names("pc", "managed"), ["name", "vpn", "group", "traffic"])
+        # without a master there is no VPN to put a desktop on (backlog 728): nothing of it is asked, and no way that is only a VPN offered
+        alone = lambda way: list(fields_of(ui.add_device_place("pc", way, alone=True)))        # noqa: E731
+        self.assertEqual((alone("desktop"), alone("managed")), (["name", "manage"], ["name"]))
+        self.assertEqual([r["go"] for r in ui.add_device_place("pc", alone=True)["parts"][0]["rows"]], ["/add?kind=pc&way=desktop", "/add?kind=pc&way=managed"])
+        self.assertNotIn("VPN", str(ui.add_device_place(alone=True)) + str(ui.add_device_place("pc", alone=True)))
         phone = fields_of(ui.add_device_place("phone", groups=groups, pick="admins"))
         self.assertTrue(phone["manage"]["field"]["value"])               # (its group opens the admin services)
         self.assertEqual(phone["traffic"]["field"]["value"], "everything")

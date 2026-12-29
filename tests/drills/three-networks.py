@@ -359,12 +359,12 @@ def store_closed(n, by="page"):
 
 
 def forgotten(n):
-    """Forgot the password? with the recovery key: a new password, the old one is refused, the devices go on."""
+    """Can't log in? with the recovery key: a new password, the old one is refused, the devices go on."""
     ctx = n.seat("elsewhere")
     pg = ctx.new_page()
     pg.goto(SITE + "/login")
-    pg.click("text=Forgot the password?")
-    pg.wait_for_timeout(300)
+    pg.click("text=Can't log in?")
+    answered(pg)
     n.shot(pg, "forgot")
     pg.click("a[href='/recover']")
     answered(pg)

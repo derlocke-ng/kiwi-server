@@ -1756,6 +1756,16 @@ class TestWhatIsShown(unittest.TestCase):
         self.assertEqual(n["info"], "/srv/v.kept-20231114-1")
         self.assertRegex(n["line"], r"^vault, until \d\d \w+$")
 
+    def test_several_of_one_part_are_one_row(self):
+        f = facts.parse("now=1700000000\nuptime=90000\napplied=1 x\nstandby_kept=vault 1699990000 /srv/v.kept-2\nstandby_kept=vault 1699500000 /srv/v.kept-1\n"
+                        "standby_kept=paste 1699990000 /srv/p.kept-1\n", local_now=1700000000)
+        notes = facts.assess(f)[2]
+        rows = [x for x in facts.details(notes) if x["title"] == "Old data kept"]
+        self.assertEqual([x["line"].split(",")[0] for x in rows], ["vault", "paste"])
+        self.assertRegex(rows[0]["line"], r"^vault, 2 folders, the last until 2\d Nov$")
+        self.assertRegex(rows[0]["info"], r"^/srv/v\.kept-1 until 2\d Nov, /srv/v\.kept-2 until 2\d Nov$")
+        self.assertIn(rows[0]["info"], next(str(n) for n in notes if "vault" in n))
+
 
 if __name__ == "__main__":
     unittest.main()

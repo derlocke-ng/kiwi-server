@@ -8631,6 +8631,7 @@ class Window(Adw.ApplicationWindow):
                          ("connect", self.connect_dialog),
                          ("recovery", lambda: self.doc.path and self.select_scope(":recovery")),
                          ("backups", lambda: self.doc.path and self.select_scope(":backups")),
+                         ("controllers", lambda: self.doc.path and self.select_scope(":controllers")),
                          ("delete-network", self.delete_network_dialog),
                          ("unlock-picture", lambda: self.doc.path and self.select_scope(":unlock")),
                          ("rebuild-host", lambda: self.is_host() and RebuildDialog(self, self.current_scope).present(self))):

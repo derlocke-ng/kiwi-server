@@ -1925,11 +1925,14 @@ def assess(f, quiet=(), now=None):
             problems.append(warn("its replica of %s (warm standby) is %s old%s" % (
                 k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old",
                 "%s, fetched %s ago" % (k["part"], lasts_s(k["age"]))))
-    for k in f.get("standby_kept") or []:
-        # what this machine wrote before the part went to the other one, beside the copy it keeps now (partstandby.PULL)
-        until = util.at(k["at"] + 14 * 86400, "%d %b")
-        notes.append(Note("its own data of %s from before the switchover is in %s until %s" % (k["part"], k["path"], until),
-                          "Old data kept", "%s, until %s" % (k["part"], until), k["path"]))
+    # what this machine wrote before a part went to the other one, beside the copy it keeps now (partstandby.PULL): one row for each part
+    for part in dict.fromkeys(k["part"] for k in f.get("standby_kept") or []):
+        kept = sorted((k["at"], k["path"]) for k in f["standby_kept"] if k["part"] == part)
+        places = ["%s until %s" % (path, util.at(at + 14 * 86400, "%d %b")) for at, path in kept]
+        last = util.at(kept[-1][0] + 14 * 86400, "%d %b")
+        notes.append(Note("its own data of %s from before the switchover is in %s" % (part, ", ".join(places)), "Old data kept",
+                          "%s, until %s" % (part, last) if len(kept) == 1 else "%s, %d folders, the last until %s" % (part, len(kept), last),
+                          kept[0][1] if len(kept) == 1 else ", ".join(places)))
     for o in f.get("onion") or []:
         if not o["ok"]:
             notes.append(Note("the onion service %s did not answer through Tor at the last status check" % o["service"],

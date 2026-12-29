@@ -261,7 +261,10 @@ people() {      # nora and nils on north's cloud, sara and sven on south's, by N
     local x m u; for x in quince:nora quince:nils medlar:sara medlar:sven; do m=${x%:*} u=${x#*:}
         occ $m user:info $u >/dev/null 2>&1 </dev/null && continue
         ctl "sed -n 's/^$u //p' /run/lk/people" | on $m "read -r OC_PASS; export OC_PASS; podman exec -u www-data -e OC_PASS nextcloud-aio-nextcloud php /var/www/html/occ user:add --password-from-env $u" >/dev/null 2>&1
-        check $? "$u has an account on $m's cloud"; done; }
+        check $? "$u has an account on $m's cloud"; done
+    # Nextcloud 35 takes five new shares in 20 minutes from one other cloud and refuses the next with 429 (the giver reads
+    # "Failed to create share"). This drill makes more, so the limit is off in the lab
+    for m in quince medlar; do occ $m config:system:set ratelimit.protection.enabled --type=boolean --value=false >/dev/null 2>&1 </dev/null; check $? "$m's cloud takes as many shares as the drill makes"; done; }
 
 t_share() {     # [--big MB] [--keep]
     people
@@ -274,11 +277,15 @@ seen_by() {     # what a person of one network sees of the other cloud without a
             say "SEEN $n's device, no login: cloud.$m/$c: $(dev $n "curl -s -m 12 -o /dev/null -w '%{http_code} %{size_download} bytes' -H 'OCS-APIRequest: true' --cacert /run/lk/dev/both-$n.pem https://cloud.$m.$o.internal/$c" 2>/dev/null)"; done; done; }
 
 works() { ctl "python3 /run/lk/share.py --look" >/dev/null 2>&1; }      # the share that stands (share --keep): changed by sara, read by nora
-back() {        # SECONDS WHAT: how long until the share that stands works again
+back() {        # SECONDS WHAT: how long until the share that stands works again. Nextcloud looks after a cloud that did not answer
+                # once in ten minutes, however soon the link is back (its storages' RECHECK_TTL_SEC); a new share works at once
     local t=$SECONDS; wait_for "$1" works; check $? "$2: the share that stood works again ($((SECONDS - t)) s after)"; }
 
+both_ways() { [ "$(code_of north https://cloud.medlar.south.internal/status.php)" = "200 0" ] && [ "$(code_of south https://cloud.quince.north.internal/status.php)" = "200 0" ]; }
 restart() {     # MACHINE: restarted. A control node's store stays closed then (plain disks here); the share must not need it
-    local m=$1; vh "$V reboot $N-$m >/dev/null"; sleep 20; wait_for 240 answers ${IP[$m]}; check $? "$m is up again"; back 300 "$m restarted"; }
+    local m=$1; vh "$V reboot $N-$m >/dev/null"; sleep 20; wait_for 240 answers ${IP[$m]}; check $? "$m is up again"; back 900 "$m restarted"
+    # (a node's tunnel may be the last to come back: up to three minutes after its master)
+    wait_for 200 both_ways; check $? "both devices open the other cloud"; }
 
 cut() {         # the link away for CUT seconds: nothing passes between the two masters
     local s=${CUT:-900}; vh "nft -f -" <<NFT
@@ -291,21 +298,44 @@ NFT
     check $? "the link is cut"; sleep 30
     say "SEEN during the cut: $(ctl "python3 /run/lk/share.py --while-cut" 2>&1 | tr '\n' ' ')"
     ! works; check $? "the share does not work while the link is away"
-    sleep $((s > 90 ? s - 90 : 1)); vh "nft delete table bridge lk608"; back 300 "the link was away for $s s"; }
+    sleep $((s > 90 ? s - 90 : 1)); vh "nft delete table bridge lk608"; back 900 "the link was away for $s s"; }
 
 keys() {        # a new WireGuard key on north's master: announced, then switched. The lab's devices take their configs again after it
     local f=north/fleet.yaml l=$LOGS/keys.log
     { k north rotate $f wireguard tarte && k north apply $f tarte quince && k north rotate $f wireguard tarte --switch --anyway; } > "$l" 2>&1 </dev/null
     check $? "north's master has a new WireGuard key"
     ctl "rm -f /home/anna/north/secrets/devices/dev-north.conf.old"; k north device add $f dev-north --reuse-peer >> "$l" 2>&1 </dev/null; k north device add $f pc-north --split --reuse-peer >> "$l" 2>&1 </dev/null
-    pc >/dev/null; t_devices >/dev/null; back 300 "new WireGuard key on tarte"; }
+    pc >/dev/null; t_devices >/dev/null; back 900 "new WireGuard key on tarte"; }
 
 t_again() {
-    local x; ctl "python3 /run/lk/share.py --keep" | grep FAIL; ctl 'test -s /run/lk/kept'; check $? "a share that stands"
+    local x; people; ctl 'cat > /run/lk/share.py; rm -f /run/lk/kept' < "$top/tests/drills/linked-clouds-share.py"
+    wait_for 400 ctl 'python3 /run/lk/share.py --keep'; ctl 'test -s /run/lk/kept'; check $? "a share that stands"
     for x in ${STEPS:-tarte crostata quince medlar cut keys}; do say "==== $x"
         case $x in cut|keys) $x ;; *) restart $x ;; esac
         t_check; t_share --big 0; done
     open_control north; open_control south; }
+
+t_unlink() {    # there is no step for it: the linked network's block goes from federation.yaml, on one side first, then on the other
+    local n m o; people; ctl 'cat > /run/lk/share.py' < "$top/tests/drills/linked-clouds-share.py"; ctl 'python3 /run/lk/share.py --keep' | grep FAIL
+    for n in north south; do o=$(other $n)
+        as "${ADMIN[$n]}" "/opt/kiwi/bin/kiwi-server control pull $n/fleet.yaml" > "$LOGS/unlink-$n.log" 2>&1 </dev/null
+        ctl "python3 - /home/${ADMIN[$n]}/$n/federation.yaml $o" <<'PY'
+import os, sys, yaml
+p, name = sys.argv[1:]
+d = yaml.safe_load(open(p)); d.pop(name)
+if d: open(p, "w").write(yaml.safe_dump(d))
+else: os.remove(p)
+PY
+        k $n control push $n/fleet.yaml >> "$LOGS/unlink-$n.log" 2>&1 </dev/null; check $? "$n no longer has $o as a linked network"
+        for m in ${MASTER[$n]} ${NODE[$n]}; do by_control $n $m; done; sleep 60; on ${NODE[$n]} 'kiwi-stack held' >/dev/null 2>&1 </dev/null; sleep 60
+        say "==== after $n unlinked"; left; done; }
+
+left() {        # what is left of the link, on each side
+    local n o m; for n in north south; do o=$(other $n) m=${NODE[$n]}
+        say "SEEN $n: its device and $o's cloud: name '$(dev $n "dig +short +time=3 cloud.${NODE[$o]}.$o.internal" 2>/dev/null | tail -n 1)', answer $(code_of $n https://cloud.${NODE[$o]}.$o.internal/status.php)"
+        say "SEEN $n: on ${MASTER[$n]} wg-fed: $(on ${MASTER[$n]} 'podman exec km-vpn-server wg show wg-fed peers 2>&1 | wc -l' </dev/null) peer line(s); on $m: $(on $m 'ip route | grep -c "kiwi-mesh-a.*proto static scope link src"; ls /home/user/docker/kiwi/ca' </dev/null | tr '\n' ' ')"; done
+    say "SEEN sara: $(ctl 'python3 /run/lk/share.py --while-cut' 2>&1 | tr '\n' ' ')"
+    say "SEEN nora still has it shared with: $(occ quince sharing:list 2>/dev/null </dev/null | grep -c sara) share(s) in her cloud's list"; }
 
 t_seen() { seen_by; }
 
@@ -314,7 +344,7 @@ t_status() { vh "$V list --all | grep -E 'Id|$N-'; du -sh $D"; "$HOME/kiwi-dev/t
 t_pc() { pc; }
 
 case ${1:-} in
-vms|networks|pc|link|devices|check|share|again|seen|status) c=$1; shift; "t_$c" "$@" ;;
+vms|networks|pc|link|devices|check|share|again|seen|unlink|status) c=$1; shift; "t_$c" "$@" ;;
 on) shift; on "$@"; exit ;;
 kiwi) shift; k "$@"; exit ;;
 dev) shift; dev "$@"; exit ;;

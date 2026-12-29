@@ -11499,6 +11499,7 @@ def cmd_rotate(args):
     if not args.action and getattr(args, "porcelain", False):
         # Rotate keys as JSON (Kiwi Server's dialog, kiwiserver.ui.rotate_keys): the control node's word with who each
         # step waits for, else what this network's folder says
+        from . import controlsync
         fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
         print(json.dumps(controlsync.rotation_api(fleet_dir) if controlsync.remote_of(fleet_dir) else rotate.overview(fleet, ms, unknown)))
         return

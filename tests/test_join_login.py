@@ -506,8 +506,9 @@ class TestJoins(Joins):
         self.assertEqual(self.state(ident)["state"], "closed")
         status, got = self.says("waiting/pixel", {"allow": True}, who="laptop")
         self.assertEqual((status, "the secret store is closed" in got["error"]), (400, True), got)
-        with self.assertRaisesRegex(util.KiwiError, "the secret store is closed"):      # also where the route let it through
-            self.c.join_logins.answer("pixel", True, "laptop", True, "mira")
+        for allow in (True, False):                                             # also where the route let it through
+            with self.assertRaisesRegex(util.KiwiError, "the secret store is closed"):
+                self.c.join_logins.answer("pixel", allow, "laptop", True, "mira")
         self.assertTrue(self.c.locked())
         self.assertNotIn("pixel", dict(self.c.controllers()))
         self.assertEqual(self.send("/join/%s/password" % ident, form={"password": self.PW}, **{"X-Real-IP": PHONE})[0], 404)
@@ -747,8 +748,10 @@ class TestOnePassword(Joins):
         self.network("password")
         self.c.set_roles(False)
         self.factor = True
-        self.adds(self.ident(), person="jonas", groups=["operators@x"])
-        self.assertEqual(self.comes_in(), "operator")
+        with mock.patch.object(self.c.store, "add", wraps=self.c.store.add) as add:     # its key opens the store at no moment
+            self.adds(self.ident(), person="jonas", groups=["operators@x"])
+            self.assertEqual(self.comes_in(), "operator")
+        add.assert_not_called()
         self.assertEqual(self.c.role_of("laptop", controller=True), "admin")    # (the others as before)
         self.assertNotIn("pixel", dict(self.c.store.ways()))
         self.c.keys_follow()

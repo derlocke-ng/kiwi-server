@@ -3522,6 +3522,8 @@ def make_app(control: Control):
         place = kw.get("place") or {}
         secret = secret or place.get("shown_once") or any(
             p.get("once") or any(r.get("password") for r in p.get("rows", [])) for p in place.get("parts", []))
+        if 'data-list="' in str(kw.get("body") or ""):
+            kw["body"] += markupsafe.Markup(uihtml.LIST_JS)
         text = env.get_template(template).render(tok=tok, nav=nav, shell=frame, **kw)
         if limited:
             text = uihtml.only(text, lambda method, url, fields: not lacks(who, method, url, fields))
@@ -8861,6 +8863,7 @@ def make_app(control: Control):
             place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable, export=True,
                                         shown=kw.get("shown")), now)
             ctx = PageCtx(request, page_net()[0], {}, "/accounts")
+            place = lists(request, "/accounts", place)
             body = uihtml.draw(place["parts"], ctx)
             resp = page("ui.html", request, "/accounts", adw=True, place=place, body=body, error=wrong,
                         acts_html=place_menu(place, ctx, "More for Accounts"))
@@ -9960,6 +9963,7 @@ def make_app(control: Control):
         if kw.get("tor_saved"):
             said.append(uimod.group("", [uimod.row("Saved", "The machine gets it with the next Apply", icon=ok, lines=0,
                                                    buttons=[uimod.button("Update network", "update-all", "suggested")])]))
+        place = lists(request, "/access", place)
         body = uihtml.draw(said + place["parts"], PageCtx(request, page_net()[0], {}, "/access"))
         resp = page("ui.html", request, "/access", adw=True, place=place, body=body, key=kw.get("key"),
                     error=kw.get("error"))
@@ -11098,6 +11102,13 @@ def make_app(control: Control):
             if part.get("desc") else "")) if part.get("title") else ""
         return markupsafe.Markup('<section class="adw-group">%s%s</section>' % (head, inner))
 
+    def lists(request, here, place):
+        """The place with its long lists as they are looked at (uimod.long_lists): 50 rows, what is searched, what Show 50 more
+        asked for. A controller gets every row, as before; with `lists=1` it gets what the page shows."""
+        if wants_json(request) and not request.query_params.get("lists"):
+            return place
+        return uimod.long_lists(place, here, request.query_params if request.method == "GET" else None)
+
     def shared_home(request):
         net, ms, st, info = page_net()
         devs = control.devices()
@@ -11119,6 +11130,7 @@ def make_app(control: Control):
                                                  % (wide, narrow)) if wide else ""}
         place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved(),
                                 emergency_logins=emergency_seen(request)))
+        place = lists(request, "/", place)
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
         return page("ui.html", request, "/", live=True, adw=True, place=place, body=body)
 
@@ -11134,7 +11146,7 @@ def make_app(control: Control):
             net["titles"] = {m["name"]: m.get("title") or m["name"] for m in (control.schema() or {}).get("modules") or []}
         except (KiwiError, OSError, ValueError, KeyError):
             net["titles"] = {}
-        place = uimod.machines(net, request.query_params.get("q") or "")
+        place = lists(request, "/machines", uimod.machines(net, request.query_params.get("q") or ""))
         body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/machines"))
         return page("ui.html", request, "/machines", live=True, adw=True, place=place, body=body)
 
@@ -11143,7 +11155,7 @@ def make_app(control: Control):
         (up or down, its 90 days, its availability and response time)."""
         net, _ms, _st, _info = page_net()
         net["health"], net["onion"] = services_known(net), onion_or_none() or {}
-        place = uimod.services(net, time.time())
+        place = lists(request, "/services", uimod.services(net, time.time()))
         body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/services"))
         return page("ui.html", request, "/services", live=True, adw=True, place=place, body=body)
 
@@ -11175,7 +11187,7 @@ def make_app(control: Control):
     def shared_backups(request, **kw):
         """Backups from kiwiserver.ui: the network backup, then each machine's, as Kiwi Server has them."""
         net, _ms, _st, _info = page_net()
-        place = uimod.backups(net)
+        place = lists(request, "/backups", uimod.backups(net))
         body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/backups"))
         return page("ui.html", request, "/backups", live=True, adw=True, place=place, body=body, error=kw.get("error"))
 
@@ -11202,7 +11214,7 @@ def make_app(control: Control):
             clients = []
         net["devices"] = control.device_rows()
         net["desktops_seen"] = [{"name": c["name"], "kind": c.get("kind") or "", "report": c} for c in clients]
-        place = uimod.devices(net, q)
+        place = lists(request, "/devices", uimod.devices(net, q))
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         warning = kw.pop("say", "")
         common = dict(kw, tok=tok, leftover=control.leftover_places(), alone=alone(), now=time.time())

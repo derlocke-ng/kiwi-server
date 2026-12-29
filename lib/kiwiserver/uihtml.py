@@ -204,8 +204,9 @@ def row(r, ctx):
         a = ctx.act(r.get("go"), r["title"])
         if a is None:
             return ""
-        if "href" in a:
-            return '<a class="adw-row button-row" href="%s">%s</a>' % (esc(a["href"]), esc(r["title"]))
+        if "href" in a:                     # (`more`: Show 50 more of a long list, and of how many; LIST_JS)
+            return '<a class="adw-row button-row"%s href="%s">%s%s</a>' % (" data-more" if r.get("more") else "", esc(a["href"]), esc(r["title"]), (
+                '<span class="caption dim">%s</span>' % esc(r["more"])) if r.get("more") else "")
         return posted(a, asks(None, a.get("confirm") or "", r["title"]), '<button class="adw-row button-row">%s%s</button>' % (
             theme_icon(r["icon"][0]) if r.get("icon") else "", esc(r["title"])), ctx, "adw-rowform")
     if r.get("expand"):                     # AdwExpanderRow: a row that opens to the rows inside
@@ -332,6 +333,26 @@ def spark(bars):
     return '<span class="ks-spark">%s</span>' % "".join(out)
 
 
+def search(f, ctx):
+    """A list's search (kiwiserver.ui.long_lists; a table's filter): what is typed is asked of the server, Enter or not (LIST_JS).
+    Inside another form (Access rules) its form goes after that one, as posted()'s."""
+    keep = "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in sorted((f.get("keep") or {}).items()))
+    outside = getattr(ctx, "outside", None)
+    ident = "xf%d" % len(outside) if outside is not None else ""
+    entry = '%s<input type="search" name="%s" value="%s" placeholder="%s" aria-label="%s"%s%s>' % (
+        theme_icon("system-search-symbolic"), esc(f.get("name") or "q"), esc(f["q"]), esc(f.get("placeholder") or "Search"),
+        esc(f.get("label") or "Filter"), " autofocus" if f["q"] else "", ' form="%s"' % ident if ident else "")
+    if ident:
+        outside.append('<form id="%s" method="get" action="%s" role="search">%s</form>' % (ident, esc(f["go"]), keep))
+        return '<div class="adw-filter">%s</div>' % entry
+    return '<form class="adw-filter" method="get" action="%s" role="search">%s%s</form>' % (esc(f["go"]), keep, entry)
+
+
+def listed(p):
+    """The mark of a long list's rows, by which LIST_JS puts the next ones in their place; "" for any other list."""
+    return ' data-list="%s"' % esc(p["long"]["key"]) if p.get("long") else ""
+
+
 def group(p, ctx):
     """AdwPreferencesGroup: its title, its description, and on the title's line its ⓘ and small flat buttons (Kiwi
     Server's header); then its rows in a boxed list."""
@@ -343,12 +364,14 @@ def group(p, ctx):
             ('<h2 class="heading">%s</h2>' % esc(p["title"])) if p.get("title") else "",
             ('<p class="adw-desc dim">%s</p>' % esc(p["desc"])) if p.get("desc") else "",
             ('<div class="adw-hs">%s</div>' % suffix) if suffix else "")
+    find = search(p["long"]["search"], ctx) if (p.get("long") or {}).get("search") else ""
     rows = "".join(row(r, ctx) for r in p["rows"])
+    rows = '%s<div class="boxed-list"%s>%s</div>' % (find, listed(p), rows) if rows else ""
     anchor = (' id="%s"' % esc(p["key"].replace(":", "-"))) if p.get("key") else ""      # (an address leads to it: /access#tor)
     if p.get("fold"):                   # (Kiwi Server: a toggle in the heading hides the list; the heading stays)
         return ('<details class="adw-group adw-gfold"%s><summary>%s%s</summary>%s</details>' % (
-            anchor, head, theme_icon("pan-end-symbolic", "ico sym adw-exparrow"), ('<div class="boxed-list">%s</div>' % rows) if rows else ""))
-    return '<section class="adw-group"%s>%s%s</section>' % (anchor, head, ('<div class="boxed-list">%s</div>' % rows) if rows else "")
+            anchor, head, theme_icon("pan-end-symbolic", "ico sym adw-exparrow"), rows))
+    return '<section class="adw-group"%s>%s%s</section>' % (anchor, head, rows)
 
 
 def tiles(p, ctx):
@@ -440,9 +463,7 @@ def table(p, ctx):
     narrow = [{"label": b["label"], "line": b.get("tip") or "", "do": b["do"], "narrow": True}
               for b in p["buttons"] if b.get("narrow") == "menu"]
     more = menu(_menu_entries(narrow + p["menu"], ctx), ctx, "For every machine")
-    line = ('<div class="adw-mline"><form class="adw-filter" method="get" action="/machines" role="search">%s<input type="search" '
-            'name="q" value="%s" placeholder="%s" aria-label="Filter the machines"%s></form>%s%s</div>' % (
-                theme_icon("system-search-symbolic"), esc(f["q"]), esc(f["placeholder"]), " autofocus" if f["q"] else "", buttons, more))
+    line = '<div class="adw-mline">%s%s%s</div>' % (search(dict(f, go="/machines", label="Filter the machines"), ctx), buttons, more)
     bar = p["bar"]
     many, desks = ([b for b in (bar or {}).get(k) or [] if not (ctx.act(b["do"], b["label"]) is None and refused(ctx, b["do"]))] for k in ("machines", "desktops"))
     # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar comes up at the foot when something is ticked)
@@ -515,7 +536,14 @@ def table(p, ctx):
     empty = ('<p class="caption dim adw-empty">%s</p>' % esc(p["empty"])) if p["empty"] else ""
     return ('<div class="adw-mtop"><div class="adw-counts">%s</div>%s</div>'
             '<form id="mt" class="adw-col adw-mt %s" method="post" action="/run-many">%s%s%s</form>%s%s' % (
-                counts, line, hide, ctx.tok, "".join(sites), bar_html, empty, TABLE_JS))
+                counts, line, hide, ctx.tok, long_rows(p, "".join(sites), ctx), bar_html, empty, TABLE_JS))
+
+
+def long_rows(p, rows, ctx):
+    """A table's rows; of a long one with the mark LIST_JS knows them by, and Show 50 more under them."""
+    if not p.get("long"):
+        return rows
+    return '<div class="adw-long"%s>%s%s</div>' % (listed(p), rows, '<div class="boxed-list">%s</div>' % row(p["more"], ctx) if p.get("more") else "")
 
 
 def _why(why, ctx):
@@ -547,12 +575,11 @@ def grid(p, ctx):
     f, buttons = p.get("filter"), "".join(control(b, ctx) for b in others)
     if f or buttons:
         out.append('<div class="adw-mline">%s%s</div>' % (
-            ('<form class="adw-filter" method="get" action="%s" role="search">%s<input type="search" name="q" value="%s" placeholder="%s" '
-             'aria-label="%s"%s></form>' % (esc(f["go"]), theme_icon("system-search-symbolic"), esc(f["q"]), esc(f["placeholder"]),
-                                            esc(f.get("label") or "Filter"), " autofocus" if f["q"] else "")) if f else '<span class="adw-fill"></span>',
+            search(f, ctx) if f else '<span class="adw-fill"></span>',
             buttons))
     head = '<div class="adw-tr adw-thead">%s</div>' % "".join(
         '<span class="c-%s"%s>%s</span>' % (esc(k), (' title="%s"' % esc(tip)) if tip else "", esc(h)) for k, h, tip in cols)
+    folds = []
     for g in p["groups"]:
         rows = []
         for r in g["rows"]:
@@ -580,10 +607,11 @@ def grid(p, ctx):
                                                                      esc(mark[0] or "row"), esc(mark[1]), "".join(cells)))
         lst = '<div class="boxed-list adw-table">%s%s</div>' % (head, "".join(rows))
         if g.get("title"):
-            out.append('<details class="adw-fold adw-site" open><summary>%s<span class="heading">%s</span><span class="caption dim">(%d)</span>'
+            folds.append('<details class="adw-fold adw-site" open><summary>%s<span class="heading">%s</span><span class="caption dim">(%d)</span>'
                        '</summary>%s</details>' % (theme_icon("pan-end-symbolic", "ico sym arrow"), esc(g["title"]), g["n"], lst))
         else:
-            out.append(lst)
+            folds.append(lst)
+    out.append(long_rows(p, "".join(folds), ctx))
     if p.get("empty"):
         out.append('<p class="caption dim adw-empty">%s</p>' % esc(p["empty"]))
     widths = list(p.get("widths") or [])
@@ -884,14 +912,43 @@ FOOT_JS = """<script>(function(){var f=document.currentScript.previousElementSib
 if(!f||f.dataset.foot)return;f.dataset.foot=1;var bar=f.querySelector('.adw-sbar'),note=bar.querySelector('[data-note]'),only=(bar.dataset.apply||'').split(' ').filter(Boolean);
 function key(n){return n.replace(/^[a-z]+:/,'')}
 function count(){var names={},late=false;f.querySelectorAll('input[name],select[name],textarea[name]').forEach(function(e){
-var t=e.type;if(t=='hidden'||t=='search'||t=='submit'||e.name=='csrf')return;var ch=(t=='checkbox'||t=='radio')?e.checked!=e.defaultChecked:
+var t=e.type;if(e.dataset.kept){names[key(e.name)]=1;return}if(t=='hidden'||t=='search'||t=='submit'||e.name=='csrf')return;var ch=(t=='checkbox'||t=='radio')?e.checked!=e.defaultChecked:
 e.tagName=='SELECT'?[].some.call(e.options,function(o){return o.selected!=o.defaultSelected}):e.value!=e.defaultValue;
 if(ch){var k=key(e.name);names[k]=1;if(only.some(function(p){return k==p||k.indexOf(p+'.')==0}))late=true}});
 var n=Object.keys(names).length;note.textContent=n?n+(n==1?' change':' changes'):note.dataset.note;note.classList.toggle('dim',!n);
 var r=bar.querySelector('[type=reset]');if(r)r.disabled=!n;var s=bar.querySelector('[data-blue=save]'),a=bar.querySelector('[data-blue=apply]');
 if(s&&a){s.classList.toggle('suggested',!late);a.classList.toggle('suggested',late)}}
 f.addEventListener('input',count);f.addEventListener('change',count);
-f.addEventListener('reset',function(){setTimeout(function(){f.querySelectorAll('input[data-module]').forEach(function(c){c.dispatchEvent(new Event('change'))});count()})});count()})()</script>"""
+f.addEventListener('reset',function(){if(f.querySelector('[data-kept]')){location.reload();return}setTimeout(function(){f.querySelectorAll('input[data-module]').forEach(function(c){c.dispatchEvent(new Event('change'))});count()})});count()})()</script>"""
+
+
+# a long list's search and its Show 50 more, without the page anew: the same address is asked, and the list's rows are taken from
+# the answer; ticks, open rows and settings changed but not saved stay (one that the search leaves out goes along in a hidden field)
+LIST_JS = """<script>(function(){if(window.ksList)return;window.ksList=1;var asked=0,made=0,wait;
+function at(path,k,v){var p=new URLSearchParams(location.pathname==path?location.search:'');['auto','answer'].forEach(function(x){p.delete(x)});
+if(k.indexOf('q-')==0)p.delete('n-'+k.slice(2));if(v)p.set(k,v);else p.delete(k);var q=p.toString();return path+(q?'?'+q:'')}
+function state(l){var s={open:[],ticks:[],kept:l.ksKept||{}};l.querySelectorAll('details[id][open]').forEach(function(d){s.open.push(d.id)});
+l.querySelectorAll('input[name=host]:checked,input[name=desk]:checked').forEach(function(x){s.ticks.push(x.name+' '+x.value)});
+if(l.closest('form.adw-sheet'))l.querySelectorAll('input[name],select[name],textarea[name]').forEach(function(e){if(e.type=='hidden')return;var b=e.type=='checkbox';
+var was=e.tagName=='SELECT'?[].filter.call(e.options,function(o){return o.defaultSelected})[0]:0;
+if(b?e.checked!=e.defaultChecked:e.tagName=='SELECT'?!(was&&was.selected):e.value!=e.defaultValue)s.kept[e.name]={on:!b||e.checked,value:e.value};else delete s.kept[e.name]});return s}
+function put(l,s){l.ksKept=s.kept;s.open.forEach(function(i){var d=document.getElementById(i);if(d)d.open=true});
+l.querySelectorAll('input[name=host],input[name=desk]').forEach(function(x){if(s.ticks.indexOf(x.name+' '+x.value)>=0)x.checked=true});
+Object.keys(s.kept).forEach(function(n){var k=s.kept[n],e=[].filter.call(l.querySelectorAll('[name]'),function(x){return x.name==n}),v=e.filter(function(x){return x.type!='hidden'})[0];
+if(v){if(v.type=='checkbox')v.checked=k.on;else v.value=k.value;return}e.forEach(function(x){x.remove()});
+var h=document.createElement('input');h.type='hidden';h.name=n;h.value=k.value;h.dataset.kept='1';h.disabled=!k.on;l.appendChild(h)});
+if(window.mtn&&document.getElementById('mt'))mtn();var f=l.closest('form');if(f)f.dispatchEvent(new Event('change'))}
+function get(url,key,then){var mine=++asked;fetch(url,{headers:{Accept:'text/html'}}).then(function(r){if(!r.ok||r.redirected)throw 0;return r.text()}).then(function(t){
+if(mine!=asked)return;var d=new DOMParser().parseFromString(t,'text/html'),at='[data-list="'+key+'"]',n=d.querySelector(at),l=document.querySelector(at);if(!n||!l)throw 0;
+n.querySelectorAll('[form]').forEach(function(b){var f=d.getElementById(b.getAttribute('form'));if(!f)return;if(!f.dataset.at){var c=document.importNode(f,true);
+c.id=f.dataset.at='xl'+(++made);document.body.appendChild(c)}b.setAttribute('form',f.dataset.at)});var s=state(l);l.innerHTML=n.innerHTML;put(l,s);history.replaceState(null,'',url);if(then)then(l)}).catch(function(){if(mine==asked&&!document.querySelector('.adw-sheet [data-kept]'))location.href=url})}
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[data-more]');if(!a||e.ctrlKey||e.metaKey||e.shiftKey)return;
+var l=a.closest('[data-list]');if(!l)return;e.preventDefault();var u=new URL(a.href),k='n-'+l.dataset.list;
+get(at(u.pathname,k,u.searchParams.get(k)),l.dataset.list,function(l){var b=l.querySelector('a[data-more]'),r=l.querySelectorAll('.adw-row a,.adw-tr a.heading,summary');if(b)b.focus({preventScroll:true});else if(r.length)r[r.length-1].focus({preventScroll:true})})});
+function ask(i){get(at(i.form.getAttribute('action'),i.name,i.value.trim()),i.name.slice(2))}
+document.addEventListener('input',function(e){var i=e.target;if(i.type!='search'||!i.name||i.name.indexOf('q-')!=0)return;clearTimeout(wait);wait=setTimeout(function(){ask(i)},250)});
+document.addEventListener('submit',function(e){var i=[].filter.call(e.target.elements,function(x){return x.type=='search'&&x.name.indexOf('q-')==0})[0];
+if(i){e.preventDefault();clearTimeout(wait);ask(i)}},true)})()</script>"""
 
 
 def sheet(p, ctx):
@@ -937,6 +994,9 @@ def draw(parts, ctx):
             buttons = "".join(control(b, ctx, "adw-btn pill") for b in p.get("buttons") or [])
             out.append('<div class="adw-status">%s<h2 class="title-1">%s</h2><p class="dim">%s</p>%s</div>' % (
                 theme_icon(p["icon"], "ico sym big"), esc(p["title"]), esc(p["desc"]), ('<div>%s</div>' % buttons) if buttons else ""))
+        elif p["kind"] == "many":            # groups that are one long list (Services: a group a machine)
+            out.append('%s<div class="adw-long"%s>%s</div>' % (search(p["long"]["search"], ctx) if p["long"].get("search") else "", listed(p),
+                                                              draw(p["parts"], ctx)))
         elif p["kind"] == "sheet":
             out.append(sheet(p, ctx))
         elif p["kind"] == "apps":
@@ -1225,6 +1285,7 @@ a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor
 .ks-count.warn{color:var(--adw-warning)}.ks-count.bad{color:var(--adw-error)}.ks-count.ok{color:var(--adw-success)}
 .ks-count.on{background:color-mix(in srgb,currentColor 25%,transparent)}
 .adw-mline{display:flex;align-items:center;gap:8px}.adw-filter{flex:1;position:relative;margin:0}
+.adw-long{display:contents}.adw-group>.adw-filter,.adw-col>.adw-filter{flex:none;margin-bottom:8px}
 .adw-filter input{width:100%;box-sizing:border-box;padding-left:32px}.adw-filter .ico{position:absolute;left:9px;top:9px;opacity:.8}
 .adw-mbar{display:flex;align-items:center;gap:8px;min-height:34px;position:sticky;bottom:0;z-index:3;padding:8px 12px;margin:0 -12px;
 background:var(--adw-bg);border-top:1px solid var(--adw-shade)}

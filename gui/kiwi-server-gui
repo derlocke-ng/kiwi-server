@@ -13022,9 +13022,11 @@ class Window(Adw.ApplicationWindow):
     def unlock_group(self, how, group):
         """The PCs and laptops of a VPN group (backlog 460), as the control page's /unlock/group: Automatic for `how` hours (0: until it is
         switched off), `off`: no longer, or their At boot. Disk unlock asks again after it."""
-        self.spawn(["unlock", self.doc.path, "--group=" + group] + (["--stop"] if how == "off" else ["--at-boot", how] if how == "on-demand" else
+        from kiwiserver import unlock as unlockmod
+        at_boot = {value: label for value, label, _line in unlockmod.AT_BOOT}
+        self.spawn(["unlock", self.doc.path, "--group=" + group] + (["--stop"] if how == "off" else ["--at-boot", how] if how in at_boot else
                                                                    ["--for", "on" if how == "0" else how]),
-                   "%s: %s…" % (group, "stopping" if how == "off" else "On demand" if how == "on-demand" else "Automatic"))
+                   "%s: %s…" % (group, "stopping" if how == "off" else at_boot.get(how, "Automatic")))
         self.areas_stale.add("unlock")
 
     def unlock_set(self, what, value, host):

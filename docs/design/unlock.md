@@ -84,17 +84,30 @@ a time: *Automatic for 8 h*, or 1, 4 or 24 hours, or until he switches it off. U
   a machine has an address of the group.
 - A running time counts above At boot and above the pause: a person started it for these computers. Of several groups the time that
   ends last counts. It gives the Tang servers' keys only, never the emergency key.
-- `defaults.unlock.groups: {secure-dev: on-demand}` is At boot of the group's computers. A computer's own At boot counts before it. In
-  several groups with a setting the strictest counts (On demand, Planned restarts, Automatic).
+- `defaults.unlock.groups: {secure-dev: on-demand}` is At boot of the group's computers. A computer's own At boot counts before it, and
+  setting the group's never changes it: the row then says *2 of 3 On demand*. In several groups with a setting the strictest
+  counts (On demand, Planned restarts, Automatic).
+- The groups are the ones the VPN server has: a fleet file that names none has the app's own (`tangkeys.vpn_groups`). If they cannot be
+  read, no list is sent and the Tang servers keep theirs. A computer whose VPN address cannot be read gets no time, and the strictest
+  At boot it could have.
+- The button is there while Tang would open at least one computer of the group: its disk is bound, enough of its Tang servers are on, and it is
+  not Automatic already.
 - **The Tang server ends the time itself.** Its list names such a computer `NAME@UNTIL`, and the signed line has the control node's time
   now. The Tang server counts the rest by its machine's uptime. So its clock does not matter, and the time ends without the
   control node. It ends with the look of every minute before the end, at most 65 seconds early and never late.
 - The same end told again never makes a time longer, and none is longer than a day.
+- **Two lines for one list.** The control node's answer to a machine's report always has the line of every release, `tang`, with the names
+  that have no end. While a time runs, a second one follows, `tang-until`, with all names, the ends and the time now, signed
+  too. A Tang server's machine takes the second where both are there. After an update the control node is newer than its machines
+  until their next apply: their script reads the first line, so Automatic goes on, and the group waits there until the apply.
+  A newer script takes the first line alone as a list without times.
 - **Only the control node's word begins one.** After a restart of its machine a Tang server answers for these computers
   with the control node's next answer, about a minute later. It never does so by its own list or another Tang host's: somebody may
   have pressed Stop meanwhile. Another Tang host's newer list can end one.
 - Start and Stop are no job, because a job waits for the ones before it. The time is in what the network remembers
-  (`.kiwi-state.json`, `unlock_groups`), beside the minutes of Unlock disk; a restored network backup does not bring it back.
+  (`.kiwi-state.json`, `unlock_groups`), beside the minutes of Unlock disk. A network backup does not bring it back (on the control node
+  or with `kiwi-server restore`), another computer's copy cannot send one, and a restored network starts none before it is published.
+- A computer that comes into a group or leaves it: the Tang servers are told at once if the group has an At boot or a time runs.
 - Who may: as Unlock disk, an operator. The group's At boot: an admin. Activity has who, which group and until when, and who pressed Stop.
 - What stays: a Tang server that is cut off from the control node hears a Stop late, as every change (*Not heard yet*). While
   the control node does not answer, nobody can press Stop; the end holds. If the control node's own clock is set back by less than two

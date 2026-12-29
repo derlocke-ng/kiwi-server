@@ -8063,6 +8063,7 @@ class Control:
             self._rules_changed(names)
         for name, got in moved.items():
             self._audit_groups(user, name, got)
+        self._groups_moved(moved)
         if todo or moved:
             self.fleet_info(fresh=True)
         return names + list(moved)
@@ -12019,7 +12020,15 @@ class Control:
         with every answer to its report: one that was off while a setting changed has the newest a minute after its start. With
         them those of the other Tang hosts of its site, signed with their keys: it keeps them and serves them to those hosts, read
         only, for a start while this node is away (docs/design/unlock.md). [] for a machine that runs none."""
-        if name not in self._tangs():
+        try:
+            tangs = self._tangs()
+        except KiwiError as e:          # (no list is sent, so the ones they have stay: said once, not with every report)
+            if self.__dict__.get("_tangs_why") != str(e):
+                self._tangs_why = str(e)
+                util.warn("control: the Tang servers keep the lists they have: %s" % e)
+            return []
+        self._tangs_why = None
+        if name not in tangs:
             return []
         out = self._tang_lines_of(name)
         for peer in self._tang_peers().get(name) or []:
@@ -12036,9 +12045,9 @@ class Control:
         got = agent.fresh_report_at(self.reports_dir, name, self.clock())
         said = (facts.parse(got[0]).get("tang_said") or {}) if got else {}
         here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
-        return [tangkeys.line(key, name, container, tangkeys.numbered(here, types.SimpleNamespace(name=name), ring, names,
-                                                                         int((said.get(ring) or {}).get("n") or 0)), names, self.clock())
-                for ring, container, names in mine]
+        return [x for ring, container, names in mine
+                for x in tangkeys.lines(key, name, container, tangkeys.numbered(here, types.SimpleNamespace(name=name), ring, names,
+                                                                                 int((said.get(ring) or {}).get("n") or 0)), names, self.clock())]
 
     def _tangs(self):
         """{machine: [(Tang server, its container, [whom it may always answer for])]}; kept while the fleet's files stay."""
@@ -12082,10 +12091,12 @@ class Control:
         `stop`: no longer. No job: one waits for those before it, and a Stop must not wait. What it changes is what the network remembers
         (.kiwi-state.json), which no job holds; then every Tang server hears it at once. The group as it is then."""
         import types
-        from . import tangkeys
+        from . import tangkeys, unlock
         rows = {g["name"]: g for g in self.unlock_groups()}
         if self.charge.over is not None and self.charge.holds():        # (another one is the control node now: start() refuses so too)
             raise util.NamedError("not-in-charge", self.charge.holds())
+        if self.restored() is not None:
+            raise KiwiError("Publish the restored network first")
         here = types.SimpleNamespace(dir=self.fleet_dir)
         if stop:        # (also of a group whose computers left it meanwhile)
             if not tangkeys.stop_group_time(here, group):
@@ -12095,8 +12106,7 @@ class Control:
             if group not in rows:
                 raise KiwiError("There is no VPN group %s with a PC or laptop" % group)
             if not rows[group]["can"]:
-                raise KiwiError("%s: %s" % (group, "its computers are Automatic already" if any(m["acts"] for m in rows[group]["members"])
-                                            else "none of its computers has a Tang server"))
+                raise KiwiError("%s: %s" % (group, unlock.group_cannot(rows[group])))
             entry = tangkeys.set_group_time(here, group, hours, self.person_of(user) or str(user).split(":")[-1], self.clock())
             self.audit(user, "unlock-group", group=group, hours=entry["hours"], until=entry["until"])
         self._settle_tang()
@@ -12799,6 +12809,8 @@ class Control:
                 raise KiwiError("the fleet file could not be changed in place: change clients: %s by hand" % name)
             util.write_text(path, text, 0o600)
             self.save_fleet()
+        if "rings" in changes:
+            self._settle_tang()
         self.audit(user, "changed the settings of the desktop %s" % name)
 
     def desk_settings_now(self, name):
@@ -15063,12 +15075,23 @@ class Control:
             self.save_fleet()
         if got.get("changed"):
             self._audit_groups(user, name, got)
+            self._groups_moved([name])
             self.fleet_info(fresh=True)
         return got
 
+    def _groups_moved(self, names):
+        """These devices came into a VPN group or left one: where that decides whether a computer unlocks by itself (the group's At boot, or
+        its time that runs), the Tang servers are told now."""
+        import yaml
+        try:
+            data = yaml.safe_load(util.read_text(self.fleet_path)) or {}
+            bound = {str(n) for n, b in (data.get("clients") or {}).items() if isinstance(b, dict) and b.get("unlock")}
+            if bound & set(names) and (self.group_times() or ((data.get("defaults") or {}).get("unlock") or {}).get("groups")):
+                self._settle_tang()
+        except (OSError, yaml.YAMLError, AttributeError) as e:      # (they hear it with their next report)
+            util.warn("control: %s" % e)
+
     def _audit_groups(self, user, name, got):
-        if self.group_times():          # (it left a group whose computers unlock by themselves now, or came into one)
-            self._settle_tang()
         self.audit(user, "%s: VPN groups %s" % (name, ", ".join(got.get("groups") or []) or "none"))
 
     def _device_groups(self, name, groups, new=""):

@@ -19,6 +19,8 @@ import time
 
 from . import providers, util
 
+HERE_ONLY = ("unlock_groups",)      # (kept by the keeper alone: a computer asks it to start or stop a VPN group's time, and never sends one)
+
 FILE = ".kiwi-state.json"
 OUTBOX = os.path.join("control", "state-out.json")     # changes made here, not taken by the control node yet
 HANDED = os.path.join("control", "state-handed")       # this copy's own notes went to the control node once
@@ -65,7 +67,7 @@ def restored(data):
         state = json.loads(data)
     except ValueError:
         return data
-    if not isinstance(state, dict) or state.pop("unlock_groups", None) is None:
+    if not isinstance(state, dict) or not [1 for k in HERE_ONLY if state.pop(k, None) is not None]:
         return data
     return (json.dumps(state, indent=1, sort_keys=True) + "\n").encode()
 
@@ -335,7 +337,9 @@ def take(fleet_dir, theirs, sent=0):
 def receive(fleet_dir, steps):
     """On the keeper: a computer's changes. Returns the state after them. A step older than the last
     change of its line here gives way (the review of 22 Nov 2026: an outbox sent hours later wrote
-    over newer values); one without a time is taken, as before."""
+    over newer values); one without a time is taken, as before. Never one of HERE_ONLY: an older copy would start again what a
+    person stopped."""
+    steps = [s for s in steps if not (isinstance(s, (list, tuple)) and len(s) > 1 and isinstance(s[1], (list, tuple)) and s[1] and str(s[1][0]) in HERE_ONLY)]
     with lock(fleet_dir):
         stamps, now = _times(fleet_dir), int(time.time())
         state = apply(read(fleet_dir, strict=True), steps, stamps, now)

@@ -4,10 +4,14 @@ Stop holds; nothing new where there is no such group; who may."""
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import types
 import unittest
+import urllib.error
+import urllib.request
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
@@ -16,7 +20,7 @@ import test_kiwiserver as t  # noqa: E402
 import test_unlock_set as us  # noqa: E402
 from test_api_forms import FormsBase  # noqa: E402
 from test_tang_keys import Sandbox  # noqa: E402
-from kiwiserver import cli, config, control as controlmod, fleetstate, may, roles as rolesmod, tangkeys, timeline, ui, unlock, util  # noqa: E402
+from kiwiserver import backup, clientagent, cli, config, control as controlmod, fleetstate, may, rings, roles as rolesmod, tangkeys, timeline, ui, unitsh, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 NOW = 1767000000                # the control node's time
@@ -133,6 +137,7 @@ class TestTheTangServerEndsIt(unittest.TestCase):
 
     def test_unlock_disk_beside_it_keeps_its_minutes(self):
         self.s.t("may", "4", "dev-1@%d" % (NOW + HOUR), at=NOW)
+        self.assertEqual(self.open(), ["dev-1"])                    # (the group alone)
         self.s.t("open", "5", "dev-1")
         self.s.t("may", "5", at=NOW + 60)                           # Stop
         self.assertEqual(self.open(), ["dev-1"])
@@ -140,25 +145,101 @@ class TestTheTangServerEndsIt(unittest.TestCase):
         self.s.t("fill")
         self.assertEqual(self.open(), [])
 
-    def test_the_signed_line_with_its_time(self):
-        name, end = "kn-tang-infra", "dev-1@%d" % (NOW + HOUR)
+    def test_one_name_is_never_another(self):
+        """Another Tang host begins no time: also not of a name that a pattern would take for the one that has one."""
+        self.s.t("keys", "a.b", "axb")
+        self.s.t("may", "4", "axb@0", at=NOW)
+        self.s.t("heard", "5", "a.b@0", "axb@0", at=NOW)
+        self.assertEqual(self.open("a.b", "axb"), ["axb"])
+
+    def test_a_list_without_times_ends_them_whoever_wrote_it(self):
+        """A control node from before tells it over SSH with its own script, which knows no notes of times."""
+        self.s.t("may", "4", "dev-1@%d" % (NOW + HOUR), "dev-2@0", "quince", at=NOW)
+        self.assertEqual(self.open(), ["dev-1", "dev-2", "quince"])
+        util.write_text(os.path.join(self.s.db(), "machines", "may"), "quince\n")
+        self.s.t("fill")
+        self.assertEqual(self.open(), ["quince"])
+
+    def take(self, *lines, peer=False):
         path = os.path.join(self.s.root, "answer")
-        good = tangkeys.line("k-lychee", "lychee", name, 7, [end, "quince"], NOW)
-        bad = [good.replace(" %d " % NOW, " %d " % (NOW - 8 * HOUR)), good.replace(end, "dev-1@0"), good.replace(end, "dev-2@%d" % (NOW + HOUR))]
-        util.write_text(path, "\n".join(bad) + "\n")
-        got = self.s.h("take", path)
-        self.assertEqual((self.open(), got.stderr.count("did not sign")), ([], 3))
-        util.write_text(path, good + "\n")
-        self.s.h("take", path)
+        util.write_text(path, "\n".join(lines) + "\n")
+        if not peer:
+            return self.s.h("take", path)
+        util.write_text(os.path.join(self.s.root, "as-peer"), util.read_text(self.s.host).replace('take "$2"; keep "$2"', 'take "$2" peer'))
+        return subprocess.run(["sh", os.path.join(self.s.root, "as-peer"), "take", path], text=True, capture_output=True, env=self.s.env, timeout=30)
+
+    def both(self, number, *names, at=NOW):
+        return tangkeys.lines("k-lychee", "lychee", "kn-tang-infra", number, names, at)
+
+    def test_the_two_lines_of_a_list_and_their_signatures(self):
+        end = "dev-1@%d" % (NOW + HOUR)
+        plain, full = self.both(7, end, "quince")
+        self.assertEqual((plain.split()[:5], full.split()[:6]), (["tang", "lychee", "kn-tang-infra", "7", "quince"],
+                                                                 ["tang-until", "lychee", "kn-tang-infra", "7", end + ",quince", str(NOW)]))
+        self.assertEqual(len(self.both(7, "quince")), 1)                            # no time runs: the line of every release, alone
+        for bad in (full.replace(" %d " % NOW, " %d " % (NOW - 8 * HOUR)), full.replace(end, "dev-1@0"), full.replace(end, "dev-2@%d" % (NOW + HOUR)),
+                    full.replace("tang-until", "tang"), full + " more", " ".join(plain.split()[:4] + [end + ",quince", plain.split()[5]])):
+            self.take(bad)
+            self.assertEqual(self.open(), [], bad)
+        for n, lines in ((7, self.both(7, end, "quince")), (8, self.both(8, end, "quince")[::-1])):     # whichever comes first
+            self.take(*lines)
+            self.assertEqual(self.open(), ["dev-1", "quince"])
+            self.assertEqual(util.read_text(os.path.join(self.s.db(), "machines", "may.n")), "%d\n" % n)
+        self.take(plain, full, *self.both(9, "quince"))             # a newer one without times: Stop
+        self.assertEqual(self.open(), ["quince"])
+
+    def test_a_control_node_from_before_sends_only_the_first(self):
+        self.take("tang lychee kn-tang-infra 7 dev-2,quince " + BEFORE_SIGNED)
+        self.assertEqual(self.open(), ["dev-2", "quince"])
+
+    def test_the_lists_of_several_other_tang_hosts(self):
+        """One holds an older list with times, another the newer one without: the newer one counts."""
+        self.take(*self.both(5, "dev-1@0", "quince"))
         self.assertEqual(self.open(), ["dev-1", "quince"])
+        self.take(*(self.both(5, "dev-1@0", "quince") + self.both(6, "dev-2")), peer=True)
+        self.assertEqual(self.open(), ["dev-2"])
+        got = self.both(7, "dev-1@0", "quince")
+        self.assertEqual(self.take(*[x.replace(" lychee ", " lime ") for x in got]).returncode, 0)
+        self.assertEqual(util.read_text(os.path.join(self.s.root, "peer-lists")).splitlines(), [x.replace(" lychee ", " lime ") for x in got])     # (it serves both kinds)
+
+
+# how a Tang server's machine reads the control node's answer with the script of 2.449.0, and what that release signs
+BEFORE = r'''set -eu
+%s
+mac() { kiwi_hmac "$agent/key" 2>/dev/null; }
+keys() { shift 2; echo "$*"; }
+me=lychee run=rt containers=kn-tang-infra word=may agent=$2
+while read -r kind host c n names s rest; do
+    [ "$kind" = tang ] && [ "$host" = "$me" ] && [ -n "$s" ] && [ -z "$rest" ] || continue
+    case " $containers " in *" $c "*) ;; *) continue ;; esac
+    case $n in ""|*[!0-9]*) continue ;; esac
+    case $names in ""|*[!a-z0-9.,-]*) continue ;; esac
+    case ",$names," in *,-[!,]*|*,.*|*,,*) continue ;; esac
+    if [ "$(printf 'tang\n%%s\n%%s\n%%s\n%%s' "$host" "$c" "$n" "$names" | mac)" != "$s" ]; then
+        echo "$c: a list that the control node did not sign: left" >&2; continue
+    fi
+    [ "$names" != - ] || names=
+    keys "$run" "$c" "$word" "$n" $(printf '%%s' "$names" | tr , ' ')
+done < "$1"
+''' % unitsh.HMAC
+BEFORE_SIGNED = "532a4627c3cef41ec47bddddd517aed7f4347c3420eb4d443fa946a108a202da"
 
 
 class TestAMachineNotAppliedYet(unittest.TestCase):
+    def test_its_script_goes_on_reading_its_ordinary_lists(self):
+        """A control node is updated first, its machines at their next apply. The script from before takes the list without the names that
+        have an end, also while a time runs, and says nothing about the line it does not know."""
+        d = tempfile.mkdtemp(prefix="unlock-groups-")
+        self.addCleanup(shutil.rmtree, d, True)
+        util.write_text(os.path.join(d, "key"), "k-lychee")
+        for names, want in ((["quince", "papaya"], "may 7 papaya quince"), (["quince", "dev-1@%d" % NOW, "dev-2@0"], "may 7 quince"), (["dev-1@0"], "may 7"), ([], "may 7")):
+            util.write_text(os.path.join(d, "answer"), "\n".join(tangkeys.lines("k-lychee", "lychee", "kn-tang-infra", 7, names, NOW)) + "\n")
+            got = subprocess.run(["sh", "-s", "--", os.path.join(d, "answer"), d], input=BEFORE, text=True, capture_output=True, timeout=30)
+            self.assertEqual((got.stdout.strip(), got.stderr), (want, ""), names)
+
     def test_a_script_that_ends_no_time_is_given_none(self):
         """The script that lies on the Tang server's machine ends the time. One from before this release has no such look: the
         computers stay silent there until its machine is applied."""
-        import subprocess
-        import tempfile
         d = tempfile.mkdtemp(prefix="unlock-groups-")
         self.addCleanup(shutil.rmtree, d, True)
         path, sent = os.path.join(d, "kiwi-tang-keys"), []
@@ -181,12 +262,12 @@ class Network(us.Controls):
            "dev-book": ("10.8.20.4", {}), "desk-1": ("10.8.30.2", {"rings": ["infra"], "at_boot": "on-demand"}),
            "alone": ("10.8.0.77", {"rings": ["infra"], "at_boot": "on-demand"})}
 
-    def network(self, defaults=None, member_of=None, pcs=None, lychee=None):
+    def network(self, defaults=None, member_of=None, pcs=None, lychee=None, groups=True):
         raw = us.network(self, lychee=lychee).raw
         raw["defaults"].update(defaults or {})
         raw["hosts"]["sorbet"] = {"role": "master", "network": {"dhcp": True}, "disk": "/dev/sda", "master": {"vpn-server": dict(
-            {"wg_host": "vpn.example.org", "groups": {"secure-dev": {"subnet": "10.8.20.0/24"}, "office": {"subnet": "10.8.30.0/24"},
-                                                      "family": {"subnet": "10.8.40.0/24"}}}, **({"member_of": member_of} if member_of else {}))}}
+            {"wg_host": "vpn.example.org"}, **({"groups": {"secure-dev": {"subnet": "10.8.20.0/24"}, "office": {"subnet": "10.8.30.0/24"},
+                                                           "family": {"subnet": "10.8.40.0/24"}}} if groups else {}), **({"member_of": member_of} if member_of else {}))}}
         pcs = self.PCS if pcs is None else pcs
         raw["clients"] = {n: {"unlock": dict(u)} for n, (_a, u) in pcs.items()}
         for n, (address, _u) in pcs.items():
@@ -222,7 +303,8 @@ class TestWhoIsOpened(Network):
         for hours in (-1, 25, True, "8", 1.5, None):
             with self.assertRaises(KiwiError):
                 self.give(f, "office", hours)
-        fleetstate.change(f.dir, lambda s: s["unlock_groups"].update(office={"until": NOW + 99 * HOUR, "hours": 99}, x="y", family={"until": "0"}))
+        fleetstate.change(f.dir, lambda s: s["unlock_groups"].update(office={"until": NOW + 99 * HOUR, "hours": 99}, x="y", family={"until": "0"},
+                                                                     guests={"until": NOW + 60, "hours": 0}, routers={"until": 0, "hours": 8}))
         self.assertEqual(tangkeys.group_times(f, NOW), {})
 
     def test_in_several_groups_the_time_that_ends_last_counts(self):
@@ -240,8 +322,56 @@ class TestWhoIsOpened(Network):
         self.assertTrue(any(n.startswith("dev-1@") for n in self.allowed(f)))
         f = self.network(member_of={"dev-1": []})
         self.assertFalse(any(n.startswith("dev-1") for n in self.allowed(f)))
-        os.remove(os.path.join(self.tmp, "secrets", "devices", "dev-1.conf"))        # its address cannot be read: in no group
-        self.assertFalse(any(n.startswith("dev-1") for n in self.allowed(self.network(pcs={}))))
+
+    def test_a_computer_whose_groups_are_not_known_stays_closed(self):
+        """Its VPN address cannot be read. It has no time then, and by a group's At boot it is not taken for one in no group."""
+        def lost(**k):
+            f = self.network(**k)
+            os.remove(os.path.join(self.tmp, "secrets", "devices", "dev-2.conf"))
+            return f
+        f = lost()
+        self.assertEqual(self.allowed(f), ["dev-2", "fig", "lychee"])               # (no group decides anything here)
+        self.give(f, "secure-dev")
+        self.assertIn("dev-2", self.allowed(f))
+        self.assertIn("dev-2", tangkeys.computers(f))
+        for groups, there in (({"office": "on-demand"}, False), ({"office": "planned", "family": "automatic"}, False), ({"office": "automatic"}, True)):
+            f = lost(defaults={"unlock": {"groups": groups}})
+            self.assertEqual("dev-2" in self.allowed(f), there, groups)
+        f = lost(defaults={"unlock": {"at_boot": "on-demand", "groups": {"secure-dev": "automatic"}}})
+        self.assertEqual([n.split("@")[0] for n in self.allowed(f)], ["dev-1"])     # (its time runs, and dev-2 is in that group too)
+        pcs = dict(self.PCS, **{"dev-2": ("10.8.20.3", {"rings": ["infra"], "at_boot": "automatic"})})
+        f = lost(defaults={"unlock": {"groups": {"office": "on-demand"}}}, pcs=pcs)
+        self.assertIn("dev-2", self.allowed(f))                                     # its own At boot counts first
+        said = []
+        with mock.patch.object(tangkeys, "ask", lambda *a, **k: ""), mock.patch.object(util, "warn", said.append):
+            tangkeys.settle(f, {"infra": (f.hosts["papaya"], 7500)})
+        self.assertEqual(said, ["dev-2: its VPN address cannot be read, so its VPN groups are not known"])
+
+    def test_the_vpn_apps_own_groups_count_whoever_loaded_the_fleet(self):
+        """vpn-server.groups is not in the fleet file: `family` is the app's own. Every list is made from a fleet loaded anew."""
+        f = self.network({"unlock": {"at_boot": "on-demand", "groups": {"family": "automatic"}}}, pcs={"den": ("10.8.5.3", {"rings": ["infra"]})}, groups=False)
+        self.assertEqual((tangkeys.computers(f), self.allowed(f)), ({"den": ["family"]}, ["den"]))
+        asked = []
+        servers = unlock.ring_servers(f, lambda h: rolesmod.resolve_settings(self.roles[h.role], h, self.ms))
+        with mock.patch.object(tangkeys, "ask", lambda s, r, cmd, names, **k: asked.append(list(names)) or ""):
+            cli._settle(f.path, {"infra": servers["infra"]})
+            self.assertEqual(rings.switch(f, servers["infra"][0], "infra", "on", servers), "")
+            with mock.patch.object(tangkeys, "install"):
+                rings.after_apply(servers["infra"][0], None, config.Fleet.load(f.path), {"infra": servers["infra"]})
+        self.assertEqual(asked, [["den"]] * 3)
+
+    def test_groups_that_cannot_be_read_leave_the_lists_as_they_are(self):
+        f = self.network({"unlock": {"groups": {"secure-dev": "on-demand"}}})
+        f.masters()[0].role_settings_raw["vpn-server"]["groups"] = "secure-dev"
+        with self.assertRaisesRegex(KiwiError, "the VPN groups cannot be read"):
+            self.allowed(f)
+        with mock.patch.object(tangkeys, "ask", lambda *a, **k: self.fail("a list was sent")):
+            self.assertIn("the VPN groups cannot be read", "".join(tangkeys.settle(f, {"infra": (f.hosts["papaya"], 7500)}).values()))
+        c = controlmod.Control(f.path, kiwi_cmd=[sys.executable, "-c", "pass"], run_dir=os.path.join(self.tmp, "ram"), clock=lambda: NOW)
+        said = []
+        with mock.patch.object(tangkeys, "vpn_groups", mock.Mock(side_effect=KiwiError("the VPN groups cannot be read"))), mock.patch.object(util, "warn", said.append):
+            self.assertEqual((c.tang_lines("papaya"), c.tang_lines("papaya")), ([], []))
+        self.assertEqual(said, ["control: the Tang servers keep the lists they have: the VPN groups cannot be read"])
 
     def test_the_pause_leaves_a_time_a_person_started(self):
         f = self.network({"unlock": {"paused": True}})
@@ -267,13 +397,24 @@ class TestWhoIsOpened(Network):
         self.assertEqual(fleetstate.restored(b"no json"), b"no json")
         self.assertEqual(fleetstate.restored(b'{"applied": {}}'), b'{"applied": {}}')
 
+    def test_another_copy_of_the_network_brings_none_to_the_control_node(self):
+        """POST /api/v1/state: what an older copy remembers would start again what a person stopped, and nobody would read who did."""
+        f = self.network()
+        entry = {"until": 0, "hours": 0, "by": "mira"}
+        state = fleetstate.receive(f.dir, [["set", ["unlock_groups"], {"office": entry}], ["set", ["unlock_groups", "secure-dev"], entry, NOW],
+                                           ["set", ["applied", "papaya"], 5], "x"])
+        self.assertEqual((state.get("unlock_groups"), state["applied"], tangkeys.group_times(f)), (None, {"papaya": 5}, {}))
+        self.give(f, "secure-dev", 0)
+        fleetstate.receive(f.dir, [["del", ["unlock_groups", "secure-dev"]]])
+        self.assertEqual(list(tangkeys.group_times(f)), ["secure-dev"])
+
 
 class TestOnTheControlNode(Network):
-    def control(self, f):
-        c = controlmod.Control(f.path, kiwi_cmd=[sys.executable, "-c", "pass"], run_dir=os.path.join(self.tmp, "ram"), clock=lambda: NOW)
+    def control(self, f, kiwi=(sys.executable, "-c", "pass"), log=False):
+        c = controlmod.Control(f.path, kiwi_cmd=list(kiwi), run_dir=os.path.join(self.tmp, "ram"), clock=lambda: NOW)
         self.logged, self.settled = [], []
-        for name, value in (("locked", lambda: False), ("_settle_tang", lambda: self.settled.append(1)),
-                            ("audit", lambda user, what, **more: self.logged.append((user, what, more)))):
+        for name, value in (("locked", lambda: False), ("_settle_tang", lambda: self.settled.append(self.allowed(config.Fleet.load(f.path)))),
+                            *([] if log else [("audit", lambda user, what, **more: self.logged.append((user, what, more)))])):
             p = mock.patch.object(c, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -293,7 +434,38 @@ class TestOnTheControlNode(Network):
         self.assertEqual(c._tangs()["papaya"][0][2], ["dev-2", "fig", "lychee"])
         self.assertEqual(self.logged, [("account:mira", "unlock-group", {"group": "secure-dev", "hours": 8, "until": NOW + 8 * HOUR}),
                                        ("account:mira", "unlock-group-stop", {"group": "secure-dev"})])
-        self.assertEqual(self.settled, [1, 1])
+        self.assertEqual(self.settled, [["dev-1@%d" % got["until"], "dev-2", "fig", "lychee"], ["dev-2", "fig", "lychee"]])
+
+    def test_the_answer_to_a_report_has_the_list_of_every_release_first(self):
+        f = self.network()
+        c = self.control(f)
+        with mock.patch.object(c, "_agent_keys", lambda: {"papaya": "k-papaya"}), mock.patch.object(c, "_tang_peers", lambda: {}):
+            before = c.tang_lines("papaya")
+            self.assertEqual([x.split()[0] + " " + x.split()[4] for x in before], ["tang dev-2,fig,lychee"])
+            end = c.unlock_group("secure-dev", 8)["until"]
+            now = c.tang_lines("papaya")
+        self.assertEqual([x.split()[0] + " " + x.split()[4] for x in now], ["tang dev-2,fig,lychee", "tang-until dev-1@%d,dev-2,fig,lychee" % end])
+        self.assertEqual(now[0].split()[3], now[1].split()[3])                      # the same list, so the same number
+        self.assertGreater(int(now[0].split()[3]), int(before[0].split()[3]))
+
+    def test_activity_names_the_group_and_its_end(self):
+        """What the control node writes for a start, a Stop and an At boot, as Activity shows it."""
+        c = self.control(self.network(), log=True)
+        c.unlock_group("secure-dev", 8, user="account:mira")
+        c.unlock_group("secure-dev", user="account:mira", stop=True)
+        job, end = c.start("at-boot", [], user="account:mira", at="on-demand", module="secure-dev"), time.time() + 60
+        while (c.job(job) or {}).get("state") in ("waiting", "running") and time.time() < end:
+            time.sleep(0.05)
+        got = {i["action"]: (i["what"], i["line"], i["who"]) for i in (timeline._logged(e) for e in c.audit_tail(20)) if i}
+        self.assertEqual(got["unlock-group"], ("Automatic unlock for a VPN group", "secure-dev · until %s" % util.at(NOW + 8 * HOUR, "%-d %b %H:%M"), "mira"))
+        self.assertEqual(got["unlock-group-stop"], ("Stopped automatic unlock of a VPN group", "secure-dev", "mira"))
+        self.assertEqual(got["at-boot"][1], "On demand for the VPN group secure-dev")
+
+    def test_a_restored_network_starts_none_before_it_is_published(self):
+        c = self.control(self.network())
+        with mock.patch.object(c, "restored", lambda: {"at": None}), self.assertRaisesRegex(KiwiError, "Publish the restored network first"):
+            c.unlock_group("secure-dev", 8)
+        self.assertEqual((self.logged, self.settled, fleetstate.read(self.tmp).get("unlock_groups")), ([], [], None))
 
     def test_what_is_refused(self):
         c = self.control(self.network(pcs=dict(self.PCS, **{"den": ("10.8.40.2", {})})))
@@ -304,12 +476,28 @@ class TestOnTheControlNode(Network):
         self.assertEqual((self.logged, self.settled, fleetstate.read(self.tmp).get("unlock_groups")), ([], [], None))
 
     def test_a_computer_that_changes_its_groups_is_told_to_the_tang_servers(self):
+        kiwi = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "kiwi-server"),)
+        c = self.control(self.network(), kiwi)
+        c.set_device_groups("dev-1", ["family"])
+        self.assertEqual(self.settled, [])                          # nothing of its groups decides how it unlocks
+        end = c.unlock_group("office", 1)["until"]
+        c.set_device_groups("dev-1", ["office"])
+        c.set_device_groups("dev-1", [])
+        self.assertEqual([[n for n in names if n.startswith("dev-1")] for names in self.settled], [[], ["dev-1@%d" % end], []])
+        # ...and with a group that has an At boot of its own, while no time runs
+        c = self.control(self.network({"unlock": {"groups": {"office": "on-demand"}}}), kiwi)
+        fleetstate.change(self.tmp, lambda s: s.pop("unlock_groups"))
+        c.set_device_groups("dev-2", ["office"])
+        c.set_device_groups("dev-2", ["secure-dev"])
+        c.set_device_groups("dev-book", ["office"])                 # (no Tang server)
+        self.assertEqual(self.settled, [["fig", "lychee"], ["dev-2", "fig", "lychee"]])
+
+    def test_a_computer_that_changes_its_tang_servers_too(self):
         c = self.control(self.network())
-        c._audit_groups("admin", "dev-1", {"groups": []})
-        self.assertEqual(self.settled, [])
-        c.unlock_group("secure-dev", 1)
-        c._audit_groups("admin", "dev-1", {"groups": []})
-        self.assertEqual(self.settled, [1, 1])
+        with mock.patch.object(c, "save_fleet"):
+            c.set_computer("dev-2", rings=[])
+            c.set_computer("dev-2", managed=False)
+        self.assertEqual(self.settled, [["fig", "lychee"]])
 
     def test_at_boot_of_a_group_is_a_job_of_who_may_change_settings(self):
         me = types.SimpleNamespace(kiwi=["kiwi-server"], fleet_path="f")
@@ -352,12 +540,21 @@ class TestTheCommandLine(Network):
         self.run_cli(f, "--group", "secure-dev", "--for", "on")
         self.assertEqual(tangkeys.group_times(f)["secure-dev"]["until"], 0)
 
-    def test_a_groups_at_boot_takes_only_a_less_strict_own_one(self):
-        f = self.network(pcs=dict(self.PCS, **{"dev-2": ("10.8.20.3", {"rings": ["infra"], "at_boot": "automatic"})}))
-        self.run_cli(f, "--group", "secure-dev", "--at-boot", "planned")
-        now = config.Fleet.load(f.path).raw["clients"]
-        self.assertEqual((now["dev-1"]["unlock"].get("at_boot"), now["dev-2"]["unlock"].get("at_boot")), ("on-demand", None))
-        self.assertEqual(now["desk-1"]["unlock"]["at_boot"], "on-demand")
+    def test_a_groups_at_boot_leaves_every_computers_own_one(self):
+        own = {"rings": ["infra"], "at_boot": "automatic"}
+        f = self.network(pcs={"dev-1": ("10.8.20.2", {"rings": ["infra"]}), "dev-2": ("10.8.20.3", own), "dev-book": ("10.8.20.4", {"rings": ["infra"]})})
+        clients = config.Fleet.load(f.path).raw["clients"]
+        for value, there in (("on-demand", ["dev-2", "fig", "lychee"]), ("planned", ["dev-2", "fig", "lychee"]), ("automatic", ["dev-1", "dev-2", "dev-book", "fig", "lychee"])):
+            _said, asked = self.run_cli(f, "--group", "secure-dev", "--at-boot", value)
+            self.assertIn(("infra", "may", there), asked)
+            f = config.Fleet.load(f.path)
+            self.assertEqual((f.raw["clients"], f.defaults["unlock"]["groups"]), (clients, {"secure-dev": value}))
+        self.run_cli(f, "--group", "secure-dev", "--at-boot", "on-demand")
+        f = config.Fleet.load(f.path)
+        servers = unlock.ring_servers(f, lambda h: rolesmod.resolve_settings(self.roles[h.role], h, self.ms))
+        row = ui.unlock_group(unlock.groups_now(unlock.group_rows(f, servers), {})[0])
+        self.assertEqual((row["sub"], [b["label"] for b in row["buttons"]], row["menu"][-1]["label"]),
+                         ("3 PCs · 2 of 3 On demand", ["Automatic for 8 h"], "On demand"))
 
     def test_what_is_refused(self):
         f = self.network()
@@ -380,6 +577,43 @@ class TestTheRows(Network):
         machine = {"name": "lychee", "way": "by itself", "line": "via papaya", "chip": "Tang", "rings": [], "power_cut": "opens"}
         titles = [p.get("title") for p in ui.nbde([machine], ("ok", ""), groups=[])["parts"]]
         self.assertNotIn("VPN groups", titles)
+
+    def test_a_computer_with_a_number_for_a_name(self):
+        """YAML reads `123:` as a number."""
+        f = self.network(pcs={})
+        t.write(os.path.join(self.tmp, "secrets", "devices", "123.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.20.9/32\n")
+        text = util.read_text(f.path).replace("clients: {}", "clients:\n  123:\n    unlock: {rings: [infra], at_boot: on-demand}")
+        util.write_text(f.path, text)
+        f = config.Fleet.load(f.path)
+        self.assertEqual(list(f.raw["clients"]), [123])
+        self.assertEqual([(g["name"], [m["name"] for m in g["members"]], g["can"]) for g in self.rows(f)], [("secure-dev", ["123"], True)])
+        self.give(f, "secure-dev", 0)
+        self.assertIn("123@0", self.allowed(f))
+
+    def test_how_many_tang_servers_its_disk_needs(self):
+        """As its disk is bound (clientagent.unlock_tree): all that it names, unless its settings say fewer."""
+        for more, off, can in (({}, ["infra"], False), ({}, [], True), ({"threshold": 1}, ["infra"], True), ({"threshold": 1}, ["infra", "home"], False),
+                               ({"rings": ["infra", "gone"]}, [], False)):
+            f = self.network(pcs={"dev-1": ("10.8.20.2", dict({"rings": ["infra", "home"], "at_boot": "on-demand"}, **more))})
+            servers = unlock.ring_servers(f, lambda h: rolesmod.resolve_settings(self.roles[h.role], h, self.ms))
+            for ring in off:
+                servers[ring][0].module_settings["tang"]["stopped"] = [ring]
+            g = unlock.groups_now(unlock.group_rows(f, servers), {})[0]
+            self.assertEqual((g["members"][0]["chip"], g["can"]), ("Tang" if can else "Tang off", can), (more, off))
+            tree = clientagent.unlock_tree("dev-1", {"unlock": {"rings": ["infra", "home"], "via": {"infra": "http://a", "home": "http://b"}, **{k: v for k, v in more.items() if k == "threshold"}}},
+                                           servers, lambda *a: "{}")
+            self.assertEqual(json.dumps(tree).count('"t": %d' % more.get("threshold", 2)) > 0, True, tree)
+
+    def test_no_button_where_it_would_open_none(self):
+        f = self.network()
+        for said, chip in (({"crypt": 0}, "Not encrypted"), ({"crypt": 1, "clevis": 0}, "LUKS password")):
+            g = self.rows(f, {n: said for n in self.PCS})[1]
+            self.assertEqual(({m["chip"] for m in g["members"]}, g["can"]), ({chip}, False))
+            r = ui.unlock_group(g)
+            self.assertEqual((r.get("buttons") or [], [m["label"] for m in r.get("menu") or []]), ([], ["On demand"]))
+        self.assertTrue(self.rows(f, {})[1]["can"])                                 # nothing said yet: not known, so it can be asked for
+        for acts, words in (([""], "has a Tang server"), (["automatic", ""], "Automatic already"), (["on-demand", "automatic"], "unlocks none")):
+            self.assertIn(words, unlock.group_cannot({"members": [{"acts": a} for a in acts]}))
 
     def group(self, **more):
         g = {"name": "secure-dev", "at_boot": "", "until": None, "hours": None, "by": "", "can": True, "members": [
@@ -415,24 +649,55 @@ class TestTheRows(Network):
         self.assertEqual((r["sub"], r.get("buttons") or [], r.get("menu") or []), ("2 PCs, 1 laptop", [], []))
 
     def test_a_laptop_and_its_chip_by_what_its_agent_said(self):
-        from kiwiserver import clientagent
+        line = next(x for x in clientagent.FACTS.splitlines() if "chassis_type" in x)
+        for number, laptop in ((3, False), (10, True), (31, True), ("", False)):       # (desktop, notebook, convertible, no such file)
+            path = os.path.join(self.tmp, "chassis_type")
+            util.write_text(path, "%s\n" % number)
+            got = subprocess.run(["sh", "-c", line.replace("/sys/class/dmi/id/chassis_type", path if number else path + "-none")], capture_output=True, text=True, timeout=30)
+            self.assertEqual((clientagent.parse(got.stdout).get("chassis"), got.stderr), ("laptop" if laptop else None, ""), number)
         self.assertEqual(clientagent.parse("chassis laptop\ncrypt 1\nclevis 1\n")["chassis"], "laptop")
         self.assertNotIn("chassis", clientagent.parse("chassis spaceship\n"))
         got = {m["name"]: (m["kind"], m["chip"]) for m in self.rows(self.network(), {
             "dev-1": {"chassis": "laptop", "crypt": 1, "clevis": 0}, "dev-2": {"crypt": 1, "clevis": 1}, "dev-book": {"crypt": 0}})[1]["members"]}
         self.assertEqual(got, {"dev-1": ("laptop", "LUKS password"), "dev-2": ("PC", "Tang"), "dev-book": ("PC", "Not encrypted")})
 
-    def test_activity_names_the_group_and_its_end(self):
-        log = [{"time": "2026-12-29T10:00:00+0100", "user": "admin", "person": "mira", "what": "unlock-group", "group": "secure-dev", "hours": 8, "until": NOW},
-               {"time": "2026-12-29T10:05:00+0100", "user": "admin", "person": "mira", "what": "unlock-group-stop", "group": "secure-dev"},
-               {"time": "2026-12-29T10:06:00+0100", "user": "admin", "what": "at-boot", "hosts": [], "at": "on-demand", "group": "secure-dev", "job": "j"}]
-        got = {i["action"]: (i["what"], i["line"], i["who"]) for i in (timeline._logged(e) for e in log)}
-        self.assertEqual(got["unlock-group"], ("Automatic unlock for a VPN group", "secure-dev · until %s" % util.at(NOW, "%-d %b %H:%M"), "mira"))
-        self.assertEqual(got["unlock-group-stop"], ("Stopped automatic unlock of a VPN group", "secure-dev", "mira"))
-        self.assertEqual(got["at-boot"][1], "On demand for the VPN group secure-dev")
-
 
 class TestTheApi(FormsBase):
+    PCS, network, allowed = Network.PCS, Network.network, Network.allowed
+
+    def test_a_group_opened_and_stopped_over_it(self):
+        """The whole way: the request, the control node's own method, and the list its Tang server would hear."""
+        self.log_in()
+        f, settled = self.network(), []
+        with mock.patch.object(self.c, "_settle_tang", lambda: settled.append(self.allowed(config.Fleet.load(f.path), now=time.time()))):
+            status, got, _h = self.call("POST", "/api/unlock/group", {"group": "secure-dev", "hours": 1})
+            self.assertEqual((status, got["group"]["by"], got["group"]["hours"]), (200, "phone", 1), got)
+            until = got["group"]["until"]
+            status, got, _h = self.call("POST", "/api/unlock/group", {"group": "secure-dev", "stop": True})
+            self.assertEqual((status, got["group"]["until"]), (200, None))
+            self.assertEqual(self.call("POST", "/api/unlock/group", {"group": "secure-dev", "stop": True})[0], 409)
+        self.assertEqual(settled, [["dev-1@%d" % until, "dev-2", "fig", "lychee"], ["dev-2", "fig", "lychee"]])
+
+    def test_another_page_cannot_start_one_with_the_pages_login(self):
+        """A browser that names no origin: the page's own mark, or Fetch Metadata that says it is the page (own_pages_only)."""
+        self.log_in()
+        asked, body = [], json.dumps({"group": "secure-dev", "hours": 8}).encode()
+
+        def post(**headers):
+            req = urllib.request.Request(self.url + "/api/unlock/group", data=body, headers=dict({"Cookie": self.cookie, "Content-Type": "application/json"}, **headers))
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code
+        with mock.patch.object(self.c, "unlock_group", lambda *a: asked.append(a) or {}):
+            for bad in ({}, {"Origin": "null"}, {"Origin": "null", "X-Kiwi-CSRF": "x"}, {"Origin": "https://cloud.papaya.example"}, {"Sec-Fetch-Site": "same-site"}):
+                self.assertEqual((post(**bad), asked), (403, []), bad)
+            for good in ({"Origin": self.url}, {"Origin": "null", "Sec-Fetch-Site": "same-origin"}, {"Origin": "null", "X-Kiwi-CSRF": self.c.csrf(self.cookie.partition("=")[2])}):
+                self.assertEqual(post(**good), 200, good)
+        self.assertEqual(len(asked), 3)
+
     def test_the_route(self):
         self.log_in()
         asked = []

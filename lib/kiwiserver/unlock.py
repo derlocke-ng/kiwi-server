@@ -3483,20 +3483,22 @@ def group_rows(fleet, servers):
     ("": none), members: [{name, rings: Tang servers its disk is bound to, off: too few of them are on, acts}]}]. Machines are never in
     it. groups_now() adds what changes by the minute."""
     from . import rings as ringsmod, tangkeys
-    modes, blocks, out = tangkeys.group_modes(fleet), (getattr(fleet, "raw", None) or {}).get("clients") or {}, {}
+    modes, blocks, out = tangkeys.group_modes(fleet), tangkeys.clients(fleet), {}
     for name, groups in sorted(tangkeys.computers(fleet).items()):
         u = blocks[name].get("unlock") if isinstance(blocks[name].get("unlock"), dict) else {}
-        rings = [str(r) for r in u.get("rings") or [] if str(r) in servers]
+        named = [str(r) for r in u.get("rings") or []]
+        rings = [r for r in named if r in servers]
         on = [r for r in rings if not ringsmod.is_stopped(servers, r)]
-        for g in groups:
-            out.setdefault(g, []).append({"name": name, "rings": len(rings), "off": len(on) < tangkeys.binding(u)["threshold"],
+        for g in groups or []:          # (a PC's disk needs every Tang server it names, unless its settings say fewer: clientagent.unlock_tree)
+            out.setdefault(g, []).append({"name": name, "rings": len(rings), "off": len(on) < int(u.get("threshold") or len(named)),
                                           "acts": tangkeys.acts(fleet, u, groups)})
     return [{"name": g, "at_boot": modes.get(g, ""), "members": out[g]} for g in sorted(out)]
 
 
 def groups_now(rows, times, said=None):
     """group_rows with what is true now: `times` (tangkeys.group_times) and what Kiwi Agent said of each computer (`said`: {name:
-    facts}). Each group: until (None: no time runs, 0: until switched off), hours, by, can (a computer there would be opened by it).
+    facts}). Each group: until (None: no time runs, 0: until switched off), hours, by, can (a computer there would be opened by it: Tang
+    is its chip, and it does not unlock by itself already).
     Each computer: kind (PC or laptop) and its chip: Tang, Tang off, LUKS password, or Not encrypted."""
     out = []
     for g in rows:
@@ -3509,8 +3511,15 @@ def groups_now(rows, times, said=None):
                             "acts": m["acts"] if m["rings"] else ""})
         t = times.get(g["name"]) or {}
         out.append({"name": g["name"], "at_boot": g["at_boot"], "members": members, "until": t.get("until"), "hours": t.get("hours"),
-                    "by": t.get("by") or "", "can": any(m["acts"] not in ("", "automatic") for m in members)})
+                    "by": t.get("by") or "", "can": any(m["chip"] == TANG and m["acts"] not in ("", "automatic") for m in members)})
     return out
+
+
+def group_cannot(g):
+    """Why hours of Automatic would open none of a group's computers (its `can` is false), for one who asks for them."""
+    acts = [m["acts"] for m in g["members"] if m["acts"]]
+    return ("none of its computers has a Tang server" if not acts else "its computers are Automatic already" if set(acts) == {"automatic"}
+            else "Tang unlocks none of its computers now")
 
 
 def group_acts(g):

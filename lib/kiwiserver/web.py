@@ -3536,7 +3536,7 @@ def make_app(control: Control):
 
     # These API changes take the page's login too. The others ask for their own token or proof.
     PAGE_WRITES = ("/api/controllers/accounts", "/api/controllers/waiting/{name}", "/api/controllers/joined/{name}", "/api/controllers/stopped/{person}",
-                   "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}")
+                   "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}", "/api/unlock/group")
 
     @app.middleware("http")
     async def own_pages_only(request: Request, call_next):

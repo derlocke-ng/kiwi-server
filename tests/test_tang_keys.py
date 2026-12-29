@@ -976,7 +976,7 @@ class TestWhoMay(unittest.TestCase):
     def test_the_line_is_signed_with_the_machines_key(self):
         a = tangkeys.line("k", "lime", "kn-tang-infra", 4, ["quince", "papaya"])
         self.assertEqual(a.split()[:5], ["tang", "lime", "kn-tang-infra", "4", "papaya,quince"])
-        self.assertNotEqual(a.split()[6], tangkeys.line("k2", "lime", "kn-tang-infra", 4, ["papaya", "quince"]).split()[6])
+        self.assertNotEqual(a.split()[5], tangkeys.line("k2", "lime", "kn-tang-infra", 4, ["papaya", "quince"]).split()[5])
         self.assertEqual(tangkeys.line("k", "lime", "kn-tang-infra", 4, []).split()[4], "-")
 
     def servers(self, f):

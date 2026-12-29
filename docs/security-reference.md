@@ -361,7 +361,8 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
 - **The PCs and laptops of a VPN group** can be Automatic for some hours: **Automatic for 8 h** in *Disk unlock*, or 1, 4 or 24
   hours, or until you switch it off (`kiwi-server unlock FLEET --group NAME --for 8h`, `--for on`, `--stop`). Each Tang server ends the time
   itself, also while the control node is off, and does not need the right time for it. After a restart it answers for them again
-  with the control node's next word. Servers are never part of it. The time counts before each computer's own At boot and
+  with the control node's next word. After an update of Kiwi, a Tang server on a machine without its next apply yet does not open them.
+  A restored network backup brings no time back. Servers are never part of it. The time counts before each computer's own At boot and
   before the pause. `defaults.unlock.groups: {NAME: on-demand}` (`--group NAME --at-boot on-demand`) is At boot of the group's
   computers that have none of their own.
 - **A Tang server's own switch** (`kiwi-server ring FLEET NAME off|on`, the switch in *Disk unlock*, `tang.stopped`): off,

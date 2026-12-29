@@ -15335,10 +15335,8 @@ def unlock_group(args, fleet, roles, ms):
     group = args.group
     if args.host or sum(1 for x in (args.hours_for, args.stop, args.at_boot) if x) != 1:
         raise KiwiError("--group takes one of --for HOURS, --stop and --at-boot, and no machine")
-    if group not in {g for its in tangkeys.computers(fleet).values() for g in its} and not args.stop:
-        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))     # (groups of the vpn-server app's own)
-        if group not in {g["name"] for g in unlock.group_rows(fleet, servers)}:
-            raise KiwiError("there is no VPN group %s with a PC or laptop" % group)
+    if not args.stop and not any(group in (its or []) for its in tangkeys.computers(fleet).values()):
+        raise KiwiError("there is no VPN group %s with a PC or laptop" % group)
     if args.at_boot:
         if not forward_to_control(fleet, "at-boot", [], group, at=args.at_boot):
             set_group_at_boot(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)), group, args.at_boot)
@@ -15353,7 +15351,7 @@ def unlock_group(args, fleet, roles, ms):
             if not tangkeys.stop_group_time(fleet, group):
                 raise KiwiError("%s: no time is running" % group)
         elif not rows[group]["can"]:
-            raise KiwiError("%s: none of its computers waits for a person, or none has a Tang server" % group)
+            raise KiwiError("%s: %s" % (group, unlock.group_cannot(rows[group])))
         else:
             import getpass
             tangkeys.set_group_time(fleet, group, hours, getpass.getuser())
@@ -15364,24 +15362,16 @@ def unlock_group(args, fleet, roles, ms):
 
 
 def set_group_at_boot(fleet, servers, group, value):
-    """At boot of a VPN group's PCs and laptops (defaults.unlock.groups). It counts after a computer's own, so one of them whose own is less
-    strict (Automatic under On demand) loses it; a stricter one stays."""
+    """At boot of a VPN group's PCs and laptops (defaults.unlock.groups). A computer's own At boot counts before it and stays as it is."""
     import yaml
-    from . import fleettext, tangkeys
+    from . import fleettext
     text = util.read_text(fleet.path)
     raw = yaml.safe_load(text) or {}
     block = dict((raw.get("defaults") or {}).get("unlock") or {})
     block["groups"] = dict(block.get("groups") if isinstance(block.get("groups"), dict) else {}, **{group: value})
-    todo = [(("defaults", "unlock"), block)]
-    for name, its in tangkeys.computers(fleet).items():
-        own = ((raw.get("clients") or {}).get(name) or {}).get("unlock")
-        if group in its and isinstance(own, dict) and own.get("at_boot") in tangkeys.MODES \
-                and tangkeys.MODES.index(own["at_boot"]) < tangkeys.MODES.index(value):
-            todo.append((("clients", name, "unlock"), {k: v for k, v in own.items() if k != "at_boot"}))
-    for path, new in todo:
-        text = fleettext.put(text, path, new)
-        if not text:
-            raise KiwiError("%s could not be written into the fleet file" % ".".join(path))
+    text = fleettext.put(text, ("defaults", "unlock"), block)
+    if not text:
+        raise KiwiError("defaults.unlock could not be written into the fleet file")
     _write_checked(fleet, text)
     util.say("%s: %s" % (group, {v: label for v, label, _line in unlock.AT_BOOT}[value]))
     _settle(fleet.path, servers)

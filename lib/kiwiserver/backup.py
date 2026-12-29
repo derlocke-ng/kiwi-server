@@ -687,7 +687,10 @@ def restore_copy(data, identity, into, unsigned_ok=False, emergency=False):
     directory that holds a network already: nothing is written. What this same copy wrote before it was
     cut off (a full disk, a power cut) is no other network: run again, it goes on (the outside review of 20 Dec
     2026, C2). Returns (the fleet file's name, the files written)."""
+    from . import fleetstate
     fleet_name, plain, kept = open_copy(data, identity, unsigned_ok, emergency)
+    if fleetstate.FILE in plain:
+        plain[fleetstate.FILE] = fleetstate.restored(plain[fleetstate.FILE])
 
     def another(name):                  # there, and not as this copy has it (a link on the way there too)
         mine = kept.get(name, plain.get(name))

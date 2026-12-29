@@ -52,7 +52,7 @@ up() { cut -d. -f1 /proc/uptime; }
 thp() { cat "machines/$1.thp" 2>/dev/null || true; }
 mine() { for x in "$1" "$1.old"; do [ ! -s "machines/$x.adv" ] || echo "$x"; done; }    # NAME or NAME.now, and the key before it
 every() { for x in "$1" "$1.old" "$1.now" "$1.now.old"; do [ ! -s "machines/$x.adv" ] || echo "$x"; done; }
-always() { grep -qsx "${1%.old}" /dev/shm/kiwi/may; }
+always() { grep -qsxF "${1%.old}" /dev/shm/kiwi/may; }
 answers() { [ -e "/dev/shm/kiwi/$1.jwk" ]; }
 into() {        # it answers for this key
     cp "machines/$1.jwk" "/dev/shm/kiwi/$1.new"; chown "$own" "/dev/shm/kiwi/$1.new"; mv -f "/dev/shm/kiwi/$1.new" "/dev/shm/kiwi/$1.jwk"
@@ -82,12 +82,18 @@ over() {        # minutes whose end has come (NAME.min holds it, in seconds sinc
         [ "$now" -lt "$end" ] || rm -f "$m"
     done
 }
-running() {     # the PCs whose VPN group's time runs: "NAME UNTIL END" each, END in seconds since the machine started (0: until switched off)
+running() {     # the PCs whose VPN group's time runs: "NAME UNTIL END" each, END in seconds since the machine started (0: until switched off).
+    # Only while its list says so too: a control node from before writes one without times, and forgets the notes here
     now=$(up); [ -e /dev/shm/kiwi/until ] || return 0
-    while read -r x _till end; do
+    while read -r x till end; do
         case $end in ""|*[!0-9]*) continue ;; esac
+        grep -qsxF "$x@$till" machines/may || continue
         if [ "$end" = 0 ] || [ "$end" -gt $((now + TICK_S)) ]; then echo "$x"; fi
     done < /dev/shm/kiwi/until
+}
+noted() {       # NAME UNTIL: the END that is noted for them, or nothing
+    [ -e /dev/shm/kiwi/until ] || return 0
+    while read -r x till end; do [ "$x $till" != "$1 $2" ] || { echo "$end"; return 0; }; done < /dev/shm/kiwi/until
 }
 listed() {      # the list in the memory: the names without an end, and those whose time runs
     { grep -v @ machines/may 2>/dev/null || true; running; } > /dev/shm/kiwi/may.new; mv -f /dev/shm/kiwi/may.new /dev/shm/kiwi/may
@@ -100,7 +106,7 @@ timed() {       # COMMAND AT NAME[@UNTIL]...: the ends of the VPN groups' times,
         n=${x%@*} till=${x##*@}
         case $x in *@*) ;; *) continue ;; esac
         case $till in ""|*[!0-9]*) continue ;; esac
-        had=$(grep "^$n $till " /dev/shm/kiwi/until 2>/dev/null | head -n 1 | cut -d' ' -f3) || had=
+        had=$(noted "$n" "$till")
         if [ "$word" = heard ]; then [ -n "$had" ] || continue; end=$had
         elif [ "$till" = 0 ]; then end=0
         else
@@ -280,32 +286,44 @@ KIWI_TANG_KEYS
 }
 KIWI_HMAC_HERE
 mac() { kiwi_hmac "$agent/key" 2>/dev/null; }
-# FILE: the lines "tang MACHINE CONTAINER NUMBER NAMES AT SIGNATURE" for this machine's Tang servers (NAMES: a,b@UNTIL or -), signed by the
+# FILE: the lines "tang MACHINE CONTAINER NUMBER NAMES SIGNATURE" for this machine's Tang servers (NAMES: a,b or -), signed by the
 # control node with this machine's key as it signs its pieces. SCRIPT's `may` refuses a lower number than it has. FILE peer:
-# from the other Tang hosts, which confirms nothing (SCRIPT's `heard`)
+# from the other Tang hosts, which confirms nothing (SCRIPT's `heard`). While a VPN group's time runs there is a second line for the
+# same list, "tang-until MACHINE CONTAINER NUMBER NAMES AT SIGNATURE", with a,b@UNTIL: it counts instead of the first one. A script
+# from before knows only the first kind, and a control node from before sends only that (docs/design/unlock.md)
 take() {
-    word=may; [ "${2:-}" != peer ] || word=heard
+    word=may; [ "${2:-}" != peer ] || word=heard; full=
+    take_kind tang-until "$1" && take_kind tang "$1"
+}
+take_kind() {   # KIND FILE
     me=$(sed -n 's/^NAME=//p' "$agent/conf" 2>/dev/null | tr -d "\"'" | head -n 1)
     [ -n "$me" ] && [ -s "$agent/key" ] || { echo "no machine agent here" >&2; return 1; }
-    while read -r kind host c n names at s rest; do
-        [ "$kind" = tang ] && [ "$host" = "$me" ] && [ -n "$s" ] && [ -z "$rest" ] || continue
+    while read -r kind host c n names s more rest; do
+        [ "$kind" = "$1" ] && [ "$host" = "$me" ] && [ -n "$s" ] && [ -z "$rest" ] || continue
+        at=
+        if [ "$kind" = tang-until ]; then
+            at=$s s=$more; case $at in ""|*[!0-9]*) continue ;; esac; [ -n "$s" ] || continue
+        elif [ -n "$more" ]; then continue; fi
         case " $containers " in *" $c "*) ;; *) continue ;; esac
         case $n in ""|*[!0-9]*) continue ;; esac
-        case $at in ""|*[!0-9]*) continue ;; esac
         case $names in ""|*[!a-z0-9.,@-]*) continue ;; esac
+        case "$at,$names" in ,*@*) continue ;; esac
         case ",$names," in *,-[!,]*|*,.*|*,,*|*,@*) continue ;; esac
-        if [ "$(printf 'tang\n%s\n%s\n%s\n%s\n%s' "$host" "$c" "$n" "$names" "$at" | mac)" != "$s" ]; then
+        if [ "$(printf '%s\n%s\n%s\n%s\n%s' "$kind" "$host" "$c" "$n" "$names${at:+
+$at}" | mac)" != "$s" ]; then
             echo "$c: a list that the control node did not sign: left" >&2; continue
         fi
+        if [ -n "$at" ]; then full="$full $c/$n"        # (this list, or a newer one, came with its times: not the same again without)
+        else for x in $full; do if [ "${x%/*}" = "$c" ] && [ "${x##*/}" -ge "$n" ]; then continue 2; fi; done; fi
         [ "$names" != - ] || names=
         # shellcheck disable=SC2046
-        keys "$run" "$c" "$word" "$n" "$at" $(printf '%s' "$names" | tr , ' ') >/dev/null || true
-    done < "$1"
+        keys "$run" "$c" "$word" "$n" "${at:-0}" $(printf '%s' "$names" | tr , ' ') >/dev/null || true
+    done < "$2"
 }
 keep() {        # FILE: the other Tang hosts' lines of the control node's answer, to serve them
     me=$(sed -n 's/^NAME=//p' "$agent/conf" 2>/dev/null | tr -d "\"'" | head -n 1)
     f=PEER_FILE; mkdir -p "${f%/*}"; chmod 0755 "${f%/*}"
-    grep '^tang ' "$1" 2>/dev/null | awk -v me="$me" '$2 != me' | head -n 200 > "PEER_FILE.new" || true
+    grep -E '^tang(-until)? ' "$1" 2>/dev/null | awk -v me="$me" '$2 != me' | head -n 200 > "PEER_FILE.new" || true
     chmod 0644 "PEER_FILE.new"; mv -f "PEER_FILE.new" "PEER_FILE"
 }
 ask_peers() {   # what the other Tang hosts of this site hold for this one
@@ -565,8 +583,11 @@ def group_modes(fleet):
 
 
 def group_mode(fleet, groups):
-    """At boot that a PC has from its VPN groups; several with one: the strictest. None: from none of them."""
-    known = group_modes(fleet) if groups else {}
+    """At boot that a PC has from its VPN groups; several with one: the strictest. None: from none of them. `groups` None (computers()
+    does not know them): the strictest that it could have, of every group's and the network's."""
+    known = group_modes(fleet) if groups is None or groups else {}
+    if groups is None:
+        return max(list(known.values()) + [mode({}, getattr(fleet, "defaults", None))], key=MODES.index) if known else None
     return max((known[g] for g in groups if g in known), key=MODES.index, default=None)
 
 
@@ -580,7 +601,7 @@ def group_times(fleet, now=None):
     for g, e in (got.items() if isinstance(got, dict) else ()):
         if not isinstance(e, dict) or any(isinstance(e.get(k), bool) or not isinstance(e.get(k), int) for k in ("until", "hours")):
             continue
-        if e["until"] == 0 or now < e["until"] <= now + min(e["hours"], 24) * 3600 + 120:
+        if e["until"] == e["hours"] == 0 or 1 <= e["hours"] <= 24 and now < e["until"] <= now + e["hours"] * 3600 + 120:
             out[str(g)] = {"until": e["until"], "hours": e["hours"], "by": str(e.get("by") or "")}
     return out
 
@@ -622,22 +643,45 @@ def stop_group_time(fleet, group):
     return bool(was)
 
 
-def computers(fleet):
-    """{PC: its VPN groups}, the first one first, of every PC and laptop with Kiwi Agent (`clients:`). One whose VPN address cannot be
-    read, and that no setting names a group for, is in none."""
-    from . import access
-    names = [str(n) for n, b in ((getattr(fleet, "raw", None) or {}).get("clients") or {}).items() if isinstance(b, dict) and str(n) not in fleet.hosts]
-    masters = fleet.masters() if names and hasattr(fleet, "masters") else []
+def vpn_groups(fleet):
+    """The VPN's groups, whoever loaded the fleet: a file that names none has the vpn-server app's own, also where its apps' settings were
+    not filled in (every list is made from a fleet loaded anew: the reviews of 29 Dec 2026). KiwiError when they cannot be read."""
+    from kiwimodules import modules
+    masters = fleet.masters() if hasattr(fleet, "masters") else []
     if not masters:
+        return {}
+    raw = (masters[0].role_settings_raw or {}).get("vpn-server") or {}
+    got = ((getattr(masters[0], "module_settings", None) or {}).get("vpn-server") or {}).get("groups")
+    if got is None and isinstance(raw, dict):
+        got = raw.get("groups")
+        if got is None:
+            got = next(s.default for s in modules.discover().get("vpn-server").settings if s.key == "groups")
+    if not isinstance(got, dict):
+        raise KiwiError("the VPN groups cannot be read: vpn-server.groups of %s" % masters[0].name)
+    return got
+
+
+def clients(fleet):
+    """{PC: its block} of `clients:`, by the name as text (YAML reads 123 as a number)."""
+    got = (getattr(fleet, "raw", None) or {}).get("clients")
+    return {str(n): b if isinstance(b, dict) else {} for n, b in (got.items() if isinstance(got, dict) else ()) if str(n) not in fleet.hosts}
+
+
+def computers(fleet):
+    """{PC: its VPN groups}, the first one first, of every PC and laptop with Kiwi Agent (`clients:`). None instead of them: not known,
+    its VPN address cannot be read and no setting names a group for it (`allowed` does not take it for one in no group)."""
+    from . import access
+    names = list(clients(fleet))
+    groups = vpn_groups(fleet) if names else {}
+    if not groups:
         return {n: [] for n in names}
-    # (as resolved where they are: a fleet file that names no groups has the vpn-server app's)
-    groups = ((getattr(masters[0], "module_settings", None) or {}).get("vpn-server") or {}).get("groups") or fleet.vpn_groups()
-    named, out = fleet.member_of(), {}
+    named, out = {str(n): g for n, g in fleet.member_of().items()}, {}
     for n in names:
         try:
             its = named[n] if isinstance(named.get(n), list) else access.its_groups(groups, {}, n, fleet.device_ips([n])[n])[0]
         except KiwiError:
-            its = []
+            out[n] = None
+            continue
         out[n] = [str(g) for g in its if str(g) in groups and g != access.JOIN_GROUP]
     return out
 
@@ -707,16 +751,17 @@ def allowed(fleet, ring, stopped=False, now=None):
     """Those it may always answer for, as its list has them: NAME, or NAME@UNTIL for a PC whose VPN group a person made Automatic until
     then (0: until switched off), whatever its own At boot and the pause say. `stopped`: a person switched this Tang server off: nobody.
     One whose settings no longer name it stays while its disk is bound to it: a restart between Save and the next bind opens it as
-    before."""
+    before. KiwiError when the VPN groups count and cannot be read: a list made without them would open whom it must not."""
     if stopped:
         return []
     times, out = group_times(fleet, now), []
-    its = computers(fleet) if times or group_modes(fleet) else {}
+    its = computers(fleet) if times or group_modes(fleet) else {}       # (None in it: a PC whose groups are not known)
     for n, (u, rings) in sorted(_named(fleet).items()):
         if ring not in rings:
             continue
-        until = ends_last(times, its.get(n) or [])
-        if acts(fleet, u, its.get(n) or []) == "automatic":
+        groups = its.get(n, [])
+        until = ends_last(times, groups or [])
+        if acts(fleet, u, groups) == "automatic":
             out.append(n)
         elif until is not None:
             out.append("%s@%d" % (n, until))
@@ -768,19 +813,27 @@ def unlock_json(fleet, rel):
     return unlock._json_at(fleet, rel)
 
 
-def signature(key_text, host, container, number, names, at):
-    """As HOST_SCRIPT's `take` checks it, with the machine's own key (machineagent.py signs its pieces so)."""
+def _signed(key_text, *words):
+    """The words and their signature with the machine's own key, as HOST_SCRIPT's `take` checks it (machineagent.py signs its pieces so)."""
     import hashlib
     import hmac
-    text = "tang\n%s\n%s\n%d\n%s\n%d" % (host, container, int(number), ",".join(names) or "-", int(at))
-    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+    words = [str(w) for w in words]
+    return " ".join(words + [hmac.new(key_text.encode(), "\n".join(words).encode(), hashlib.sha256).hexdigest()])
 
 
-def line(key_text, host, container, number, names, at=None):
-    """`tang MACHINE CONTAINER NUMBER NAMES AT SIGNATURE`, for the answer to that machine's report. AT: the time now."""
-    names, at = sorted(names), time.time() if at is None else at
-    return "tang %s %s %d %s %d %s" % (host, container, int(number), ",".join(names) or "-", int(at),
-                                       signature(key_text, host, container, number, names, at))
+def line(key_text, host, container, number, names):
+    """`tang MACHINE CONTAINER NUMBER NAMES SIGNATURE`, for the answer to that machine's report: those without an end only. Every
+    release reads it, so a Tang server's machine that was not applied since an update goes on hearing its lists."""
+    return _signed(key_text, "tang", host, container, int(number), ",".join(sorted(n for n in names if "@" not in n)) or "-")
+
+
+def lines(key_text, host, container, number, names, at):
+    """The list for that answer: `line`, and while a VPN group's time runs the whole of it beside that, with the control node's time AT
+    now: `tang-until MACHINE CONTAINER NUMBER NAMES AT SIGNATURE`, which a script from before leaves alone."""
+    out = [line(key_text, host, container, number, names)]
+    if any("@" in n for n in names):
+        out.append(_signed(key_text, "tang-until", host, container, int(number), ",".join(sorted(names)), int(at)))
+    return out
 
 
 def settle(fleet, servers, only=None, had=None):
@@ -800,6 +853,12 @@ def settle(fleet, servers, only=None, had=None):
             if not keeps:
                 raise
             ask(s, r, "may", names, number=numbered(fleet, s, r, names, int(keeps.group(1))))
+    if group_times(fleet) or group_modes(fleet):
+        try:
+            for n in sorted(n for n, groups in computers(fleet).items() if groups is None and n in _named(fleet)):
+                util.warn("%s: its VPN address cannot be read, so its VPN groups are not known" % n)
+        except KiwiError:
+            pass                        # (said for every Tang server, which keeps its list)
     return _each(servers_of(servers, only), call)
 
 

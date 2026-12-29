@@ -264,58 +264,31 @@ done
 exit 0
 '''
 
-# stdin: the disk's key, the device, the Clevis tree, the slots to free, "prove" or nothing. With a second master one
-# line more: the same tree without the extra ways, or "keep" when it has just that already. The new binding is in place
-# before an old one goes, so a run that is cut off still leaves a way in; with "prove" the old ones go only once the new one
-# gave the disk's key from this machine (its Tang servers answer for it then: _rebind opens them for these minutes). Where
-# the header has no room for it, Self-unlock gives its up first; where there is still none, that is said before the old one
-# goes (the outside review of 25 Dec 2026, 3.4).
-BIND_SCRIPT = luks._PRELUDE + selfunlock.BINDINGS + r'''
-IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r prove; IFS= read -r fallback || fallback=
+# stdin: key, device, tree, old slots, optional smaller tree. Only a key from the new slot
+# that opens this disk may replace the old bindings.
+BIND_SCRIPT = luks._PRELUDE + r'''
+IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r fallback || fallback=
 printf %s "$key" > "$d/key"
-bound=
-if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1
-elif [ "$fallback" = keep ]; then
-    # Two ways to a Tang server take more room. Even on its own the new binding might not fit.
-    echo "could not bind the disk through both masters: the Clevis binding before stays" >&2; exit 4
-elif [ -n "$fallback" ]; then
-    # Required, the keys or the Tang servers changed too. Try exactly what would have been bound with one master.
-    tree=$fallback
+slots() { clevis luks list -d "$dev" </dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p'; }
+before=$(slots | tr '\n' ' ')
+if ! clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then
+    if [ -z "$fallback" ] || ! clevis luks bind -y -k "$d/key" -d "$dev" sss "$fallback"; then
+        echo "The disk could not add a binding. Check for room in its header and run Apply. Existing bindings stay." >&2
+        exit 4
+    fi
     echo "one way only"
-    if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1; fi
 fi
-if [ -z "$bound" ] && [ -n "$(self_slot "$dev")" ] && SELF_PATH off >/dev/null; then
-    echo "self-unlock off"
-    if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1; fi
-fi
-if [ -z "$bound" ]; then
-    # no room for a second binding in the header (CoreOS: Ignition's holds every ring's
-    # advertisement): the old one first, while the key opens the disk, then the new one
-    cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1 || exit 1
-    [ -n "$old" ] || exit 1
-    # the new one cannot be tried in the header before the old one goes: the same tree is tried here instead, a secret of no
-    # use sealed with it and opened again from this machine, as its boot system asks (no cmp: not every image has diffutils)
-    if [ -n "$prove" ]; then
-        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$d/try"
-        if ! clevis encrypt sss "$tree" -y < "$d/try" > "$d/try.jwe" 2>/dev/null \
-                || ! timeout 40 clevis decrypt < "$d/try.jwe" > "$d/try.back" 2>/dev/null || [ "$(cat "$d/try")" != "$(cat "$d/try.back")" ]; then
-            echo "the new binding did not give the disk's key from here: the one before stays" >&2; exit 3
-        fi
-    fi
-    echo "no room beside the old binding: it goes first, and the LUKS password opens the disk meanwhile"
-    for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
-    clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree" || { echo "the disk opens only with its key now" >&2; exit 1; }
-    exit 0
-fi
-if [ -n "$prove" ] && [ -n "$old" ]; then
-    new=; for s in $(bindings "$dev" | sed -n 's/^\([0-9]*\): .*/\1/p'); do case " $old " in *" $s "*) ;; *) new=$s ;; esac; done
-    if [ -z "$new" ] || ! timeout 40 clevis luks pass -d "$dev" -s "$new" </dev/null >/dev/null 2>&1; then
-        [ -z "$new" ] || clevis luks unbind -f -d "$dev" -s "$new" </dev/null >/dev/null 2>&1
-        echo "the new binding did not give the disk's key from here: the one before stays" >&2; exit 3
-    fi
+[ -n "$old" ] || exit 0
+new=
+for slot in $(slots); do case " $before $old " in *" $slot "*) ;; *) new=$slot ;; esac; done
+if [ -z "$new" ] || ! timeout 40 clevis luks pass -d "$dev" -s "$new" </dev/null > "$d/said" 2>/dev/null \
+    || ! tail -n 1 "$d/said" > "$d/key" || [ ! -s "$d/key" ] \
+    || ! cryptsetup open --test-passphrase --key-slot "$new" --key-file="$d/key" "$dev" >/dev/null 2>&1; then
+    [ -z "$new" ] || clevis luks unbind -f -d "$dev" -s "$new" </dev/null >/dev/null 2>&1
+    echo "The new binding could not open the disk. The previous binding stays." >&2; exit 3
 fi
 for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
-'''.replace("SELF_PATH", selfunlock.PATH)
+'''
 
 
 # An encrypted board (armbian.encrypt): at its first start Armbian grows the partition to the
@@ -566,11 +539,24 @@ for disk in $(boot_disks); do
             # Some versions list only the emergency tree. Without Required a restart has to wait.
             need=$(printf '%s' "$line" | grep -o '"t":[0-9]*' | cut -d: -f2 | sort -rn | head -n 1)
             case $line in *'"sss"'*) [ "${need:-1}" -gt 1 ] || continue ;; esac
-            # Both masters give the same server's advertisement. Count its keys once, even if signed again.
-            ok=$(for url in $(printf '%s' "$line" | grep -o '"url":"[^"]*"' | cut -d'"' -f4 | sort -u); do
-                adv=$(curl -fs --max-time 5 "$url/adv") || continue
-                [ -n "$adv" ] && printf '%s\n' "$adv" | tr -d '\n' | sed 's/.*"payload" *: *"\([^"]*\)".*/\1/' | sha256sum
-            done | sort -u | wc -l)
+            # One line per child of the Required policy. A nested child lists alternative routes.
+            ok=$(printf '%s' "$line" | grep -Eo '[{}]|"t":[0-9]+|"url":"[^"]*"' | awk '
+                /^{/ { parent[++n]=node; node=n }
+                /^}/ { node=parent[node] }
+                /^"t"/ && substr($0,5)+0 > 1 { main=node }
+                /^"url"/ { url[node]=substr($0,8,length($0)-8) }
+                END {
+                    for (i in url) {
+                        policy=parent[parent[i]]
+                        if (!main || policy==main) print url[i]
+                        else if (parent[parent[policy]]==main) ways[policy]=ways[policy] " " url[i]
+                    }
+                    for (i in ways) print ways[i]
+                }' | while read -r ways; do
+                for url in $ways; do
+                    if adv=$(curl -fs --max-time 5 "$url/adv") && [ -n "$adv" ]; then echo yes; break; fi
+                done
+            done | wc -l)
             if [ "$ok" -ge "${need:-1}" ]; then fine=1; break; fi
         fi
     done
@@ -602,6 +588,7 @@ install -d /usr/local/sbin
 cat > %(path)s.new
 chmod 0755 %(path)s.new
 mv %(path)s.new %(path)s
+rm -f /var/lib/kiwi-server/engine/rings*.tried
 for unit in kiwi-staged-reboot kiwi-reboot-if-required; do
     # (asked for up to 30 minutes: its Tang servers' machine may restart in the same window)
     printf '[Service]\n# no restart for updates while the disk could not be opened again\nExecCondition=%(path)s 1800 window\n' | kiwi_unit $unit.service.d/rings.conf
@@ -1098,7 +1085,7 @@ def tang_pin(host, ring, server, port, adv):
     return pin
 
 
-def pins(host, servers, rings=None, key=None):
+def pins(host, servers, rings=None, key=None, fresh=False):
     """Where this host finds each of its rings, and the key each must answer with: the machine's own key there (tangkeys.py),
     `key` another one of its own (NAME.now, its emergency key). The controller's Tang server: its general key."""
     from . import tangkeys
@@ -1117,19 +1104,20 @@ def pins(host, servers, rings=None, key=None):
             raise KiwiError("%s cannot be unlocked by the Tang server %s: it runs that Tang server itself" % (host.name, ring))
         thp, _general = ring_facts(server, ring)
         name = key or host.name
-        adv = tangkeys.advs(host.fleet, server, ring, [name])[name]
+        adv = tangkeys.advs(host.fleet, server, ring, [name], fresh=fresh)[name]
         out.append(dict(tang_pin(host, ring, server, port, adv), thp=thp))
     return out
 
 
-def tree(host, servers):
+def tree(host, servers, fresh=False):
     """The Clevis configuration for this host's rings: N of them, each with the machine's own key. Where more than one is
     required: those, or its emergency key on any one of them (silent but for the minutes after Unlock disk)."""
-    return tree_of(*_tree_pins(host, servers))
+    return tree_of(*_tree_pins(host, servers, fresh))
 
 
-def _tree_pins(host, servers):
-    return pins(host, servers), int(host.cfg["unlock"]["threshold"]), pins(host, servers, key=host.name + ".now") if emergency(host) else None
+def _tree_pins(host, servers, fresh):
+    now = pins(host, servers, key=host.name + ".now", fresh=fresh) if emergency(host) else None
+    return pins(host, servers, fresh=fresh), int(host.cfg["unlock"]["threshold"]), now
 
 
 def emergency(host):
@@ -1138,13 +1126,14 @@ def emergency(host):
     return int(u.get("threshold") or 1) > 1 and len(u.get("rings") or []) > 1 and OPERATOR not in [str(r) for r in u["rings"]]
 
 
-def tree_of(main, n, now=None, plain=False):
+def tree_of(main, n, now=None, route=None):
     """[{url, adv}] of its Tang servers, how many must answer, and the emergency key's: Clevis's sss tree."""
     def policy(group, need):
         pins = {}
         for p in group:
             adv = json.loads(p["adv"]) if isinstance(p["adv"], str) else p["adv"]
-            ways = [{"url": u, "adv": adv} for u in [p["url"]] + ([] if plain else p.get("also", []))]
+            urls = [p["url"]] + p.get("also", [])
+            ways = [{"url": u, "adv": adv} for u in (urls if route is None else [urls[route]])]
             if need > 1 and len(ways) > 1:      # two ways to one Tang server still give only one response
                 pins.setdefault("sss", []).append({"t": 1, "pins": {"tang": ways}})
             else:
@@ -1955,12 +1944,11 @@ class BootSSHFailed(KiwiError):
     """The binding was made or checked before Boot SSH failed."""
 
 
-def _binding_trees(host, servers):
+def _binding_trees(host, servers, fresh=False):
     if not getattr(host, "relay_urls", None):
-        return tree(host, servers), None
-    # Both trees must have the very same keys, including the emergency key.
-    keys = _tree_pins(host, servers)
-    return tree_of(*keys), tree_of(*keys, plain=True)
+        return tree(host, servers, fresh), ()
+    keys = _tree_pins(host, servers, fresh)
+    return tree_of(*keys), (tree_of(*keys, route=0), tree_of(*keys, route=-1))
 
 
 def bind(host, tgt, servers, force=False):
@@ -1972,7 +1960,7 @@ def bind(host, tgt, servers, force=False):
     key = luks.current_key(host)
     if not key:
         raise KiwiError("%s: unlock: is set but its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
-    wanted_tree, plain = _binding_trees(host, servers)
+    wanted_tree, singles = _binding_trees(host, servers, force)
     leash = leash_script(host, wanted_tree)     # (a leash that cannot work is refused before the disk changes)
     iface = str((host.cfg.get("network") or {}).get("interface") or "")     # a board with two ports: the one named
     said = set()        # (the kernels whose boot system was not made, said once: the steps below try them again)
@@ -1980,7 +1968,7 @@ def bind(host, tgt, servers, force=False):
         out = _boot_run(host, tgt, PREPARE_DEBIAN, (_ip_setting(host) + "\n" + iface + "\n").encode())
         if not images_said(host, out, said)[0] and b"updated" in out:
             util.say("%s: the initramfs now brings up the network at boot" % host.name)
-    changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers, plain=plain)
+    changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers, singles=singles)
     if coreos and b"updated" in remote.run(tgt, BOOT_NETWORK_COREOS, ("\n".join(boot_network_kargs(host)) + "\n").encode()):
         util.say("%s: its boot brings up the network for its Tang servers from the next boot on" % host.name)
     # (CoreOS too: one that stood alone first opened with its password only, and never rebooted for updates again once it
@@ -2015,22 +2003,18 @@ def bind(host, tgt, servers, force=False):
         if coreos:
             util.say("%s: SSH in the initramfs comes with the next boot" % host.name)
     try:        # its data disks: bound to the same keys, its LUKS password in a second key slot
-        got = data_disks(host, tgt, wanted_tree, servers=servers, anew=force, plain=plain)
+        got = data_disks(host, tgt, wanted_tree, servers=servers, anew=force, singles=singles)
     except KiwiError as e:
         if force:
             raise
         util.warn("%s: the key slots of its data disks were not looked at: %s" % (host.name, str(e).splitlines()[-1][:160]))
         got = {}
-    # new keys (rotate ring, rotate tang): the keys before go next, and a data disk still bound to them stayed locked after its
-    # next restart. One that is not there now is bound anew when it is back: its LUKS password opens it meanwhile
-    left = sorted(at for at, words in got.items() if words not in DATA_FINE + ("missing",))
+    # Keep the old keys and servers until every disk has the new binding.
+    left = [at for at, way in data_rows(host) if got.get(at) != ("bound" if way == "tang" else "file")]
     if force and left:
-        raise KiwiError("%s: its data disk at %s is still bound to the old Tang keys: %s" % (host.name, left[0], got[left[0]]))
-    # its binding on record once every disk of it has it: the Tang servers it was bound to before answer for it no longer
-    # (tangkeys.allowed). Before its data disks, a data disk still bound to them stayed locked at its next start (the review of
-    # 26 Dec 2026); one that was not looked at, or did not take it, keeps them answering until the next apply
-    from . import tangkeys
-    if not left and (got or not data_rows(host)):
+        raise KiwiError("The data disk at %.80s still needs the old Tang keys." % left[0])
+    if not left:
+        from . import tangkeys
         tangkeys.applied_now(host.fleet, host.name, tangkeys.binding(host.cfg["unlock"]))
     return changed
 
@@ -2131,13 +2115,13 @@ while read -r at way key <&3; do
     dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null) || dev=
     [ -b "$dev" ] || { echo "data $at missing"; continue; }
     kf=/etc/kiwi-server/disks/$name.key
-    opens() { cryptsetup open --test-passphrase --key-file="$1" "$dev" >/dev/null 2>&1; }
+    opens() { cryptsetup open --test-passphrase --key-file="$1" ${2:+--key-slot "$2"} "$dev" >/dev/null 2>&1; }
     same() { [ -e "$1" ] && [ -e "$2" ] && [ "$(sha256sum < "$1")" = "$(sha256sum < "$2")" ]; }
     by_tang() {     # [SLOT]: the key its Tang servers give for it (in that slot), from this machine, now: into $d/cl
         : > "$d/cl"
         for x in ${1:-$(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p')}; do
             # (the last line: cryptsetup's warning on a machine low on memory comes before the key, ADD_KEY_SCRIPT)
-            timeout 40 clevis luks pass -d "$dev" -s "$x" 2>/dev/null > "$d/said" && tail -n 1 "$d/said" > "$d/cl" && [ -s "$d/cl" ] && opens "$d/cl" && return 0
+            timeout 40 clevis luks pass -d "$dev" -s "$x" 2>/dev/null > "$d/said" && tail -n 1 "$d/said" > "$d/cl" && [ -s "$d/cl" ] && opens "$d/cl" "$x" && return 0
             : > "$d/cl"
         done
         return 1
@@ -2267,7 +2251,7 @@ true
 """ % luks.DATA_TABLE
 
 
-def _data_marks(host, tgt, rows, wanted_tree, plain=None):
+def _data_marks(host, tgt, rows, wanted_tree, singles=()):
     """{place: "right", "plain" or "stale"}: is each data disk bound to the keys of `wanted_tree`, by its Clevis tokens, without asking
     a Tang server. A machine's own key is silent while its At boot says so (tangkeys.py): a binding that gave no key counted
     as one to keys that are gone, and was made anew at every apply. A disk whose tokens say nothing is left out: DATA_SCRIPT
@@ -2279,19 +2263,19 @@ def _data_marks(host, tgt, rows, wanted_tree, plain=None):
         if len(parts) == 4 and parts[0] == "data" and parts[2] == "token":
             lines.setdefault(parts[1], []).append("token " + parts[3])
     want, out = _sig(wanted_tree, keys=True), {}
-    one = _sig(plain, keys=True) if plain else None
+    single = {_sig(t, keys=True) for t in singles}
     for at, got in lines.items():
         keys = _bound_keys("\n".join(got))
         if keys:
             out[at] = "stale"
             if len(got) == 1 and set(keys.values()) == {want}:
                 out[at] = "right"
-            elif one and len(got) == 1 and set(keys.values()) == {one}:
+            elif len(got) == 1 and set(keys.values()) <= single:
                 out[at] = "plain"
     return out
 
 
-def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, anew=False, plain=None):
+def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, anew=False, singles=()):
     """The key slots of this machine's encrypted data disks, as its way asks for them (data_way, DATA_SCRIPT), after
     its role. `wanted_tree`: the Clevis tree its system disk is bound to (bind hands it over), else worked out from
     `servers` (ring_servers). `password_only`: its LUKS password alone (`rotate luks`): in place of the ones it had
@@ -2309,19 +2293,19 @@ def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, a
     if way == "tang":
         try:
             if wanted_tree is None and servers is not None:
-                wanted_tree, plain = _binding_trees(host, servers)
+                wanted_tree, singles = _binding_trees(host, servers, anew)
         except KiwiError as e:      # (a Tang server's machine is away: the disks open as before until it answers)
             util.warn("%s: its data disks were not bound to its Tang servers: %s" % (host.name, str(e).splitlines()[-1][:160]))
         if wanted_tree is not None:
             tree_line = json.dumps(wanted_tree, separators=(",", ":"))
-            if plain:
-                tree_line += "\t" + json.dumps(plain, separators=(",", ":"))
+            if singles:
+                tree_line += "\t" + json.dumps(singles[0], separators=(",", ":"))
             want_t, want_u = str(int(wanted_tree.get("t", 1))), "".join(u + " " for u in sorted(set(tang_urls(wanted_tree))))
             if anew:                    # (no binding it has is the one that is wanted)
                 want_t = "anew"
     marks, prove = {}, False
     if tree_line:
-        marks = _data_marks(host, tgt, rows, wanted_tree, None if anew else plain)
+        marks = _data_marks(host, tgt, rows, wanted_tree, () if anew else singles)
         # a binding made anew is proven before the ones it had go: where Tang servers can be asked, they answer for it these
         # minutes (without its emergency key), as for the system disk (_rebind), and no longer
         prove = (want_t == "anew" or any(marks.get(at) != "right" for at, _w in rows)) and servers is not None \
@@ -2457,42 +2441,35 @@ def _listing(host, tgt, key):
     return listing
 
 
-def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, plain=None):
+def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=()):
     listing = _listing(host, tgt, key)
     if not listing.startswith("device "):
         raise KiwiError("%s: no disk on the machine opens with the LUKS password on record" % host.name)
     dev = listing.split()[1]
-    now = _bound(listing)
-    if _right(listing, wanted_tree) and not force:
+    if not force and _right(listing, wanted_tree):
         return False
-    old = " ".join(b[0] for b in now)
-    # the new binding proven before the old one goes, where its Tang servers can be asked now: opened for these minutes
-    # (planned: without the emergency key), closed again after
+    old = " ".join(b[0] for b in _bound(listing))
     from . import tangkeys
-    prove = bool(old) and servers is not None and not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]]
-    if prove:
+    lend = old and servers is not None and not _forwarded_rings(host) and OPERATOR not in host.cfg["unlock"]["rings"]
+    keep = not force and any(_right(listing, t) for t in singles)
+    lines = [key, dev, json.dumps(wanted_tree, separators=(",", ":")), old]
+    if singles and not keep:
+        lines.append(json.dumps(singles[0], separators=(",", ":")))
+    if lend:
         tangkeys.lend(host.fleet, servers, [host.name], 2)
-    keep = old and not force and plain and _right(listing, plain)
-    data = "%s\n%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if prove else "")
-    if plain:
-        data += "keep\n" if keep else json.dumps(plain, separators=(",", ":")) + "\n"
     try:
-        said = remote.run(tgt, BIND_SCRIPT, data.encode())
+        said = remote.run(tgt, BIND_SCRIPT, ("\n".join(lines) + "\n").encode())
     except KiwiError as e:
         if not keep or getattr(e, "status", None) not in (3, 4):
             raise
-        util.warn("%s: the second way to its Tang servers was not added: %s" % (host.name, e))
+        util.warn("%s kept its route to Tang. Check for room in the header and run Apply." % host.name)
         return False
     finally:
-        if prove:
+        if lend:
             tangkeys.unlend(host.fleet, servers, [host.name])
     if b"one way only" in said:
-        wanted_tree = plain
-        util.warn("%s: could not bind the disk through both masters: bound through the first one only" % host.name)
-    if b"self-unlock off" in said:
-        util.warn("%s: Self-unlock is off: its LUKS header has no room for both" % host.name)
-    if b"no room beside the old binding" in said:
-        util.warn("%s: no room beside its old Clevis binding: it went first, and its LUKS password opened the disk meanwhile" % host.name)
+        wanted_tree = singles[0]
+        util.warn("%s can reach Tang through only the first master." % host.name)
     after = _listing(host, tgt, key)        # (by the tokens: which keys it is bound to now, without asking a Tang server)
     if _bound_keys(after) and not _right(after, wanted_tree):
         raise KiwiError("%s: its disk is not bound to the keys its Tang servers have for it now" % host.name)

@@ -11474,10 +11474,7 @@ def cmd_rotate(args):
                 names = [r for r in names if set(args.waive) & set(rotate.ring_pending(fleet, r))]
 
         def rebind(h):
-            # to its own new key on each Tang server (tangkeys.py; Clevis's own regen would bind to the general key), with
-            # its LUKS password: no Tang server has to answer for it. Where the header has no room beside the old binding,
-            # BIND_SCRIPT takes the old one out first. Bound is what its tokens say (unlock._right), never what was sent. Its
-            # data disks too, to the same keys: bind raises while one is still bound to the keys before (they go next)
+            # Keep the old keys answering until every disk has taken the new keys.
             unlock.bind(h, remote.reach(h), servers, force=True)
         
         left = []

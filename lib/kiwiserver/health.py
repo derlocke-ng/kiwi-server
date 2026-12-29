@@ -385,6 +385,9 @@ def restarts(state, events, restarted, last, now=None):
     go = ("/hosts/%s" % names[0]) if len(names) == 1 else "/unlock" if waits else "/machines"
     if leash and len(names) > 1:
         text += " Reboot on Tang loss restarted %s." % ", ".join(sorted(leash))
+    after = [r["after"] for r in restarted or [] if r.get("after") and r["host"] in back]
+    if after:
+        text = "The restart happened some time since %s." % min(after) + (" Tang was lost." if leash else " It was not planned.")
     return [{"kind": "restart", "level": "bad" if waits else "info", "title": title, "text": text, "go": go,
              "hosts": names}] + out
 

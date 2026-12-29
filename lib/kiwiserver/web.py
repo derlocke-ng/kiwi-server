@@ -7516,8 +7516,8 @@ def make_app(control: Control):
         h = request.headers
         # (in a thread: what a report sets going may wait for the network's lock, and the page waits for nothing)
         why = await run_in_threadpool(control.report, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
-                                      h.get("x-kiwi-boot") or "", h.get("x-kiwi-sign") or "", body)
-        if not why:
+                                      h.get("x-kiwi-boot") or "", h.get("x-kiwi-sign") or "", body, stale=False)
+        if why is None:
             control.reported_to(h.get("x-kiwi-host") or "", h.get("host"))
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
@@ -7531,10 +7531,10 @@ def make_app(control: Control):
                 return JSONResponse({"error": "waiting for the control node"}, status_code=503)
             if name not in keys:
                 return JSONResponse({"error": "no such machine"}, status_code=403)
-            lines = await run_in_threadpool(control.answer, name, body)
+            lines = [] if why is False else await run_in_threadpool(control.answer, name, body)
             if lines is None:
                 return JSONResponse({"error": "could not record the jobs. Try again."}, status_code=503)
-            if h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
+            if why is None and h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
                 # an agent that keeps its machine current: the pieces it should run (docs/design/engine.md)
                 try:
                     want = await run_in_threadpool(control.want, h.get("x-kiwi-host") or "")

@@ -85,6 +85,7 @@ def cryptsetup(args, s):
     opt(args, "--type")
     uuid = opt(args, "--uuid")
     kf = opt(args, "--key-file")
+    slot = opt(args, "--key-slot")
     test = flags(args, "--test-passphrase")
     token = opt(args, "--token-id")
     cmd = args.pop(0)
@@ -108,7 +109,7 @@ def cryptsetup(args, s):
         return 0
     if cmd == "open":
         d = disk(s, args[0])
-        if not d.get("luks") or sum_of(kf) not in d["slots"].values():
+        if not d.get("luks") or sum_of(kf) not in (d["slots"].values() if slot is None else [d["slots"].get(slot)]):
             return 2
         if not test:
             d["open"] = args[1]
@@ -202,7 +203,7 @@ def clevis(args, s):
             return 2
         if s.get("low_memory"):     # (cryptsetup's own warning, which Clevis lets through: tests/test_opens.py)
             print("Warning: keyslot operation could fail as it requires more than available memory.")
-        sys.stdout.write(d["clevis"][slot]["key"])
+        sys.stdout.write(os.environ.get("FAKE_PASS") or d["clevis"][slot]["key"])
         return 0
     if cmd == "unlock":
         if not d.get("clevis") or not s.get("tang") or s.get("silent"):

@@ -109,7 +109,7 @@ class TestTheWay(test_kiwiserver.Base):
         self.assertLess(one.index("rc, tgt = remote.run_apart(tgt, times + run_role("), one.rindex("data_disk_keys(h, tgt)"))
         bind = util.read_text(unlock.__file__)
         bind = bind[bind.index("def bind(host, tgt, servers, force=False):"):bind.index("def data_way(host):")]
-        self.assertIn("data_disks(host, tgt, wanted_tree, servers=servers, anew=force, plain=plain)", bind)     # both trees of its system disk
+        self.assertIn("data_disks(host, tgt, wanted_tree, servers=servers, anew=force, singles=singles)", bind)     # both trees of its system disk
 
 
 @unittest.skipUnless(all(shutil.which(t) for t in ("sh", "bash", "awk", "base64", "realpath", "timeout")), "sh, bash or coreutils missing")
@@ -345,12 +345,14 @@ class TestTheKeySlots(OnTheMachine):
         old = {"cfg": '{"t":1,"pins":{"tang":[{"url":"http://192.168.1.9:7500"}]}}', "key": "the-old-binding"}
         self.put(tang=False, a={"slots": [PW, "the-old-binding"], "clevis": {"1": old}, "fs": "xfs"})
         self.table((at, "uuid-a", "tang"))
-        for _run in (1, 2):             # (and no binding more with each run)
+        for answer in ("", "the-old-binding"):
+            self.put(tang=bool(answer))
+            self.env["FAKE_PASS"] = answer
             said = self.run_slots([(at, "tang", "-")])
             self.assertIn("waits", said[at][-1])
             self.assertEqual(self.disk("a")["clevis"], {"1": old})
             self.assertEqual(len(self.disk("a")["slots"]), 2)
-        self.put(tang=True)
+        del self.env["FAKE_PASS"]
         self.assertEqual(self.run_slots([(at, "tang", "-")])[at], ["bound now", "bound"])
         self.assertIn(URL, json.dumps(self.disk("a")["clevis"]))
         self.assertNotIn("192.168.1.9", json.dumps(self.disk("a")["clevis"]))
@@ -592,15 +594,24 @@ class TestTheAgent(OnTheMachine):
                                                                          "key": "clevis-key-%d" % n}}}
         self.put(system=bound(a, 1), data=bound(a, 2), fresh={"slots": ["made-on-the-machine"]})
         self.system("system")
-        self.table((self.p("data"), "uuid-data", "tang"), (self.p("new"), "uuid-fresh", "tang"))
+        self.table((self.p("data"), "uuid-data", "tang"))
         self.low_memory()                                                       # (a warning before the key: no part of it)
         self.assertEqual(self.rings([a]), "ok")                                 # two bound disks, one of them the system's: no doubt
         self.assertEqual((self.urls("system"), self.urls("data")), ([a], [a]))
+        clevis = os.path.join(self.t, "bin", "clevis")
+        tool = util.read_text(clevis)
+        write(clevis, tool.replace("exec ", 'case "$*" in *"luks bind"*data*) exit 1 ;; esac\nexec '))
+        self.assertTrue(self.rings([b]).startswith("waits "))
+        self.assertEqual((self.urls("system"), self.urls("data")), ([b], [a]))
+        write(clevis, tool)
+        os.utime(os.path.join(self.t, "engine", "rings.uuid-data.tried"), (1, 1))
         self.assertTrue(self.rings([b]).startswith("bound "))                   # its Tang server moved
         self.assertEqual((self.urls("system"), self.urls("data")), ([b], [b]))  # the data disk with it
         self.assertEqual(len(self.disk("data")["clevis"]), 1)                   # the old binding is gone
         self.assertTrue(self.opens("data", PW) and self.opens("system", PW))    # the LUKS password stays in its slot
         self.assertEqual(self.disk("fresh")["clevis"], {})                      # one not bound yet: the control node's (its first binding)
+        self.table((self.p("new"), "uuid-fresh", "tang"))
+        self.assertTrue(self.rings([b]).startswith("waits "))
         os.remove(os.path.join(self.t, "keys", "table"))                        # no data disk of this network's: never touched
         self.assertTrue(self.rings([a]).startswith("bound "))
         self.assertEqual((self.urls("system"), self.urls("data")), ([a], [b]))

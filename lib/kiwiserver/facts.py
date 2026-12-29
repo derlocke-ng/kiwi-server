@@ -1880,8 +1880,7 @@ def assess(f, quiet=(), now=None):
                              % (swap[5:].strip() or "a swap partition or file"), "swap-plain"))
     rb = str(f.get("rings_bind") or "")
     if rb.startswith("waits "):     # its pieces name other Tang servers, and it could not bind its disk to them itself
-        problems.append(warn("its disk is still bound to other Tang servers than its settings name: %s" % rb[6:].strip(),
-                             "rings-bind"))
+        problems.append(warn(rb[6:].strip(), "rings-bind"))
     if f.get("plain_data_disks"):
         n = f["plain_data_disks"]
         problems.append(warn("%s not encrypted: whoever takes %s can read everything on %s"

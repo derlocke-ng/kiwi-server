@@ -2287,9 +2287,6 @@ class TestAdopt(Base):
         for f in os.listdir(lib):
             if f.endswith(".py"):
                 self.assertNotIn("luks regen", util.read_text(os.path.join(lib, f)), f)
-        # a bind that does not fit beside the old one: the old one first, while the key opens the disk
-        self.assertLess(unlock.BIND_SCRIPT.index("cryptsetup open --test-passphrase"),
-                        unlock.BIND_SCRIPT.index("clevis luks unbind -f -d \"$dev\" -s \"$slot\" || exit 1; done\n    clevis luks bind"))
 
     def test_new_host_key_forgets_the_address(self):
         calls = []
@@ -6900,7 +6897,8 @@ S=%s
 case "$1 $2" in
 "luks list") cat "$S/listing" 2>/dev/null ;;
 "luks pass") echo x >> "$S/asked"; [ -f "$S/dead" ] && exit 1; printf 'k%%s' "${@: -1}" ;;
-"luks bind") [ -f "$S/full" ] && { echo "no free key slot" >&2; exit 1; }
+"luks bind") [ -f "$S/transient" ] && exit 1
+             [ -f "$S/full" ] && { echo "no free key slot" >&2; exit 1; }
              echo "bind $(cat "$5") ${@: -1}" >> "$S/log"; echo "3: sss '${@: -1}'" >> "$S/listing" ;;
 "luks unbind") echo "unbind ${@: -1}" >> "$S/log"; grep -v "^${@: -1}:" "$S/listing" > "$S/l.new"; mv "$S/l.new" "$S/listing" ;;
 esac
@@ -6923,7 +6921,7 @@ esac
             return "1: sss '%s'\n" % json.dumps({"t": t, "pins": {"tang": [{"url": u} for u in urls]}}, separators=(",", ":"))
 
         def go(listing, *marks):
-            for x in ("log", "dead", "full"):
+            for x in ("log", "dead", "full", "transient"):
                 if os.path.exists(os.path.join(st, x)):
                     os.unlink(os.path.join(st, x))
             for x in marks:
@@ -6945,32 +6943,32 @@ esac
         self.assertEqual(go(bound(1, b))[1], [])                                # and now it is bound so
         tree(2, a, b)                                                           # two of them now
         self.assertEqual(go(bound(1, a, b))[1][-1], "unbind 1")
-        self.assertEqual(go(bound(1, a), "dead"),                               # the old ones do not answer: it waits
-                         ("waits none of the Tang servers its disk is bound to answers now", []))
-        said, log = go(bound(1, a), "full")
-        self.assertEqual((said, log), ("waits the new binding did not take: no free key slot", []))   # the old one stays
         asked, tried = os.path.join(st, "asked"), os.path.join(eng, "rings.tried")
-        before = util.read_text(asked)
-        self.assertEqual(go(bound(1, a))[1], [])
-        tree(1, b)
-        self.assertEqual(go(bound(1, a))[1], [])                                # even a change waits 15 minutes
+        for reason, minutes in zip(["transient", "dead"] * 5, (15, 30, 60, 120, 240, 480, 960, 1440, 1440, 1440)):
+            self.assertTrue(go(bound(1, a), reason)[0].startswith("waits "))
+            before = util.read_text(asked)
+            os.utime(tried, (1, time.time() - minutes * 60 + 60))
+            self.assertEqual(go(bound(1, a))[1], [])
+            self.assertEqual(util.read_text(asked), before)
+            os.utime(tried, (1, time.time() - minutes * 60 - 1))
+        self.assertIn("unbind 1", go(bound(1, a))[1])
+        self.assertFalse(os.path.exists(tried))
+        self.assertIn("Apply", go(bound(1, a), "full")[0])
         os.utime(tried, (1, 1))
-        tree(2, a, b)
-        self.assertEqual(go(bound(1, a))[1], [])                                # the tree that did not fit waits for Apply
-        self.assertEqual(util.read_text(asked), before)                          # no Tang exchange either
+        self.assertEqual(go(bound(1, a))[1], [])
+        go(bound(2, a, b))     # Apply installed the right tree.
+        self.assertFalse(os.path.exists(tried))
         tree(1, b)
         self.assertEqual(go(bound(1, a) + bound(1, a).replace("1:", "2:", 1))[1][-2:], ["unbind 1", "unbind 2"])
         self.assertFalse(os.path.exists(tried))
-        self.assertEqual(go("")[0], "waits its disk has no Tang binding to open with yet")
+        self.assertEqual(go("")[0], "waits The disk has no Tang binding yet. Run Apply.")
         os.unlink(os.path.join(folder, "tree.json"))                            # its pieces name none: nothing said
         self.assertEqual(go(bound(1, a)), (None, []))
         # its report says what waits; the page shows it as a problem with Apply
-        f = facts.parse("engine_rings=waits none of the Tang servers its disk is bound to answers now\n")
-        self.assertEqual(f["rings_bind"], "waits none of the Tang servers its disk is bound to answers now")
-        _state, problems, _notes = facts.assess(f)
-        p = next(x for x in problems if x.get("key") == "rings-bind")
-        self.assertEqual(p["text"], "its disk is still bound to other Tang servers than its settings name: none of the Tang "
-                                    "servers its disk is bound to answers now")
+        why = "The disk kept its binding. The agent will try again."
+        f = facts.parse("engine_rings=waits " + why + "\n")
+        self.assertEqual(f["rings_bind"], "waits " + why)
+        self.assertIn(why, [p["text"] for p in facts.assess(f)[1] if p.get("key") == "rings-bind"])
         self.assertEqual(facts.actions("rings-bind"), [{"label": "Apply", "run": "apply"}])
         self.assertFalse(any(x.get("key") == "rings-bind" for x in facts.assess(facts.parse("engine_rings=bound 1765300000\n"))[1]))
 
@@ -9050,9 +9048,8 @@ class TestNoLockout(Base):
         if opens is not None:
             write(os.path.join(d, "clevis-luks-pass"), "#!/bin/sh\nexit 0\n")
             os.chmod(os.path.join(d, "clevis-luks-pass"), 0o755)
-        # Two forwards to the same server give its same keys, even when it signs the advertisement anew.
-        write(os.path.join(d, "curl"), "#!/bin/sh\nfor a; do u=$a; done\ncase \" %s \" in *\" $u \"*) "
-              "printf '{\"payload\":\"%%s\",\"signature\":\"%%s\"}\\n' \"$(echo \"$u\" | sed 's/gate2/gate/')\" \"$u\"; exit 0 ;; esac\nexit 7\n"
+        # The same server can change its advertisement between calls.
+        write(os.path.join(d, "curl"), '#!/bin/sh\nfor a; do u=$a; done\ncase " %s " in *" $u "*) echo "$u" ;; *) exit 7 ;; esac\n'
               % " ".join(x + "/adv" for x in up))
         for f in ("findmnt", "lsblk", "clevis", "curl"):
             os.chmod(os.path.join(d, f), 0o755)
@@ -11895,7 +11892,7 @@ class TestUnlock(Base):
         with a, b:
             self.assertTrue(unlock.bind(f.hosts["lychee"], "core@lychee", self.servers(f)))
         script, data = [(c[1], c[2].decode().splitlines()) for c in calls if c[1] == unlock.BIND_SCRIPT][-1]
-        self.assertEqual(data[3:], ["2", "prove"])          # the new one proven before the old one goes (the review, 3.4)
+        self.assertEqual(data[3:], ["2"])          # the new one proven before the old one goes (the review, 3.4)
         self.assertLess(script.index("luks bind"), script.index("luks unbind"))
 
     def test_the_disk_key_never_lands_on_a_command_line(self):
@@ -19616,6 +19613,7 @@ class TestControl(StoreBase):
         self.assertEqual(timeline._logged(start)["what"], "Exported a person's data · dora")
 
     def test_jobs(self):
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {"vps": {"provider": "netcup", "server": "7"}}}})
         self.init()
         c = self.control()
         jid = c.start("apply", ["fig"], wait=True)
@@ -19691,8 +19689,8 @@ class TestControl(StoreBase):
         # whole network, 13 Dec 2026)
         self.assertEqual(c.argv("update", ["b"])[-4:], ["--update", "--careful", "--reboot", "b"])
         self.assertEqual(c.argv("update", ["new", "nobody"])[-1:], ["new"])
-        self.assertEqual(c.argv("vps-restart", ["a"])[-4:], ["vps", "restart", c.fleet_path, "a"])     # at its provider
-        self.assertEqual(c.argv("vps-snapshot", ["a"])[-4:], ["vps", "snapshot", c.fleet_path, "a"])
+        for action in ("restart", "snapshot"):
+            self.assertEqual(c.argv("vps-" + action, ["a"])[-5:], ["vps", action, c.fleet_path, "a", "--confirmed=netcup:7"])
         self.assertEqual(c.argv("rotate-luks", ["a"])[-4:], ["rotate", c.fleet_path, "luks", "a"])
         with self.assertRaises(KiwiError):
             c.argv("rotate-luks", [])                   # never every machine by leaving the name out
@@ -19705,9 +19703,8 @@ class TestControl(StoreBase):
         for hosts, at in ((["a"], ""), (["a"], "198.51.33.0/24"), (["a"], "*"), (["a"], "--yes"), ([], "198.51.33.20"), (["a", "b"], "198.51.33.20")):
             with self.assertRaises(KiwiError):
                 c.argv("address-allow", hosts, at=at)
-        self.assertEqual(c.argv("vps-revert", ["a"], at="kiwi-20261213-1400")[-7:],
-                         ["vps", "revert", c.fleet_path, "a", "--name", "kiwi-20261213-1400", "--yes"])
-        self.assertEqual(c.argv("vps-rescue", ["a"], at="on")[-7:], ["vps", "rescue", c.fleet_path, "a", "--name", "on", "--yes"])
+        for action, at in (("revert", "kiwi-20261213-1400"), ("rescue", "on")):
+            self.assertEqual(c.argv("vps-" + action, ["a"], at=at)[-8:], ["vps", action, c.fleet_path, "a", "--confirmed=netcup:7", "--name", at, "--yes"])
         for bad in (("vps-rescue", "maybe"), ("vps-revert", "x; rm -rf /"), ("vps-revert", "")):
             with self.assertRaises(KiwiError):
                 c.argv(bad[0], ["a"], at=bad[1])
@@ -29336,6 +29333,8 @@ class TestFirstRunPage(StoreBase):
             with urllib.request.urlopen(urllib.request.Request(self.url + "/api/report", data=body, method="POST", headers=head)) as r:
                 return r.read().decode()
         self.assertIn('"ok"', post(False))
+        self.assertEqual(post(True), "")     # A repeated report cannot take an order.
+        when += 1
         got = post(True)
         self.assertTrue(got.startswith("order %s start kn-vault " % o["id"]), got)
 
@@ -29363,12 +29362,11 @@ class TestFirstRunPage(StoreBase):
         netboot.enqueue(self.c.netboot_dir, mac, data, self.c.netboot_book)
 
         def report(name, luks, swap="ok"):
-            when, body = int(time.time()), ("now=%d\nluks=%s\nswap=%s\n" % (time.time(), luks, swap)).encode()
+            when, body = self.c._sent.get(name, int(time.time())) + 1, ("now=%d\nluks=%s\nswap=%s\n" % (time.time(), luks, swap)).encode()
             head = {"X-Kiwi-Host": name, "X-Kiwi-Time": str(when), "X-Kiwi-Boot": "b1", "Content-Type": "text/plain",
                     "X-Kiwi-Sign": agentmod.signature(keys[name], name, when, "b1", body)}
             with urllib.request.urlopen(urllib.request.Request(self.url + "/api/report", data=body, method="POST", headers=head)) as r:
                 r.read()
-            self.c._reported_at.pop(name, None)
 
         def get(name, m=mac, key=None):
             when = int(time.time())
@@ -29554,10 +29552,11 @@ class TestFirstRunPage(StoreBase):
         os.chmod(rolebash, 0o755)
 
         def tick():
+            if self.c._sent.get(name) == int(time.time()):
+                time.sleep(1)
             env = dict(os.environ, KIWI_AGENT_DIR=d, KIWI_AGENT_STATE=st, KIWI_ENGINE_DIR=eng, KIWI_STACK_BIN=stack, KIWI_AGENT_RUN=run,
                        KIWI_PENDING_FILE=pending, KIWI_ROLE_BASH=rolebash)
             subprocess.run(["bash", agent], env=env, check=True, capture_output=True)
-            self.c._reported_at.pop(name, None)                 # (the page keeps one report in ten seconds, or one that says other pieces)
 
         def applied():
             try:
@@ -29800,7 +29799,7 @@ class TestFirstRunPage(StoreBase):
         # the network's zone (zone.py, docs/design/names.md): a master answers for names, so its answer names the zone
         # too, signed with its key
         def answer(who):
-            when, body = int(time.time()), b"facts\n"
+            when, body = self.c._sent.get(who, int(time.time())) + 1, b"facts\n"
             k = agentmod.key(fleet, fleet.hosts[who])
             head = {"X-Kiwi-Host": who, "X-Kiwi-Time": str(when), "X-Kiwi-Boot": "b1", "Content-Type": "text/plain",
                     "X-Kiwi-Sign": agentmod.signature(k, who, when, "b1", body), "X-Kiwi-Orders": "1", "X-Kiwi-Engine": "1"}
@@ -30174,7 +30173,7 @@ class TestFirstRunPage(StoreBase):
         self.c.look = lambda: None
 
         def post(name, sign, when=None, raw=body):
-            when = when or int(time.time())
+            when = when or self.c._sent.get(name, int(time.time())) + 1
             req = urllib.request.Request(self.url + "/api/report", data=raw, method="POST", headers={
                 "X-Kiwi-Host": name, "X-Kiwi-Time": str(when), "X-Kiwi-Boot": "boot1", "X-Kiwi-Sign": sign(when),
                 "Content-Type": "text/plain"})
@@ -31485,7 +31484,7 @@ class TestFirstRunPage(StoreBase):
         # a master at a hoster Kiwi Server installs at: the one button, after a confirmation
         data = self.data()
         master = next(n for n, h in data["hosts"].items() if h["role"] == "master")
-        data["hosts"][master]["vps"] = {"provider": "netcup"}
+        data["hosts"][master]["vps"] = {"provider": "netcup", "server": "7"}
         util.write_text(os.path.realpath(fleet), yaml.safe_dump(data, sort_keys=False))
         cli.record_applied(config.Fleet.load(fleet), master)
         self.c.kiwi = [sys.executable, "-c", "import sys; sys.path.insert(0, %r); from kiwiserver import cli; "
@@ -32341,7 +32340,7 @@ class TestRecovery(Base):
         backlog 458; the fleet file refuses it, nothing is carried over.)"""
         host = types.SimpleNamespace(name="desk", cfg={"unlock": {"rings": ["infra", "home"], "threshold": 1}})
         fake = {r: {"url": "http://10.0.0.%d:7500" % i, "thp": "t", "adv": "{}"} for i, r in enumerate(["infra", "home"], 1)}
-        with mock.patch.object(unlock, "pins", lambda h, s, rings=None, key=None: [fake[r] for r in (rings or h.cfg["unlock"]["rings"])]), \
+        with mock.patch.object(unlock, "pins", lambda h, s, rings=None, **kw: [fake[r] for r in (rings or h.cfg["unlock"]["rings"])]), \
                 mock.patch.object(unlock, "emergency", lambda h: False):
             tree = unlock.tree(host, {})
         self.assertEqual(tree["t"], 1)

@@ -108,7 +108,7 @@ class TestTheBindingOnRecordAfterItsDataDisks(us.Controls):
             if isinstance(data, Exception):
                 raise data
             return data
-        with mock.patch.object(unlock, "tree", lambda host, servers: {"pin": "tang"}), \
+        with mock.patch.object(unlock, "tree", return_value={"pin": "tang"}), \
                 mock.patch.object(unlock.luks, "current_key", lambda host: "k"), \
                 mock.patch.object(unlock.remote, "run", lambda *a, **k: b""), \
                 mock.patch.object(unlock, "_rebind", lambda *a, **k: True), \
@@ -124,7 +124,9 @@ class TestTheBindingOnRecordAfterItsDataDisks(us.Controls):
         before = {"rings": ["infra"], "threshold": 1}
         self.assertEqual(self.bind(f, {"/srv": "bound to keys its Tang servers no longer have"}), before)
         self.assertEqual(self.bind(f, util.KiwiError("lychee: its data disks did not answer")), before)
-        self.assertEqual(self.bind(f, {"/srv": "missing"}), {"rings": ["home"], "threshold": 1})      # (bound anew when it is back)
+        for state in ("missing", "absent"):
+            self.assertEqual(self.bind(f, {"/srv": state}), before)
+        self.assertEqual(self.bind(f, {"/srv": "bound"}), {"rings": ["home"], "threshold": 1})
 
     def test_without_data_disks_at_once(self):
         f = us.network(self)

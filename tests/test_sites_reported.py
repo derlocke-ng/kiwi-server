@@ -249,10 +249,12 @@ class LanUnlockTest(Base):
         from kiwiserver import modules, tangkeys
         hosts = self.hosts("office")
         hosts["lime"]["target"] = target
+        if target == "debian":
+            hosts["lime"]["debian"] = {"encrypt": True}
         if target == "armbian":
             hosts["lime"]["armbian"] = {"encrypt": True, "board": "rockpi-4b"}
         if second:
-            hosts["gate2"] = {"role": "master", "master": {"vpn-server": {"wg_host": endpoint, "unlock_relay": forwards or {}}}}
+            hosts["gate2"] = {"role": "master", "master": {"mesh_subnet": "10.9.0.0/16", "vpn-server": {"wg_host": endpoint, "unlock_relay": forwards or {}}}}
         if both:
             hosts["pear"] = {"network": lan("192.168.2.40/24"), "node": {"vpn_ip": "10.8.0.40", "modules": ["tang"],
                                                                         "tang": {"rings": {"other": "7501"}}}}
@@ -267,6 +269,7 @@ class LanUnlockTest(Base):
                     util.write_text(os.path.join(self.tmp, "secrets", name + ".home" + suffix + ".conf"), "[Interface]\nAddress = 10.8.0.%d/32\n" % i)
         f = self.fleet(hosts)
         h, roles, ms = f.hosts["lime"], rolesmod.discover(), modules.discover()
+        self.assertEqual(f.errors + f.validate(roles), [])
         r = cli.Renderer(f, roles, os.path.join(self.tmp, "out"), None, ms)
         prepare = r.prepare
 
@@ -280,7 +283,7 @@ class LanUnlockTest(Base):
         keys = {s.name + "/" + ring: {n: json.dumps({"key": n + "/" + ring}) for n in ("lime", "lime.now")}
                 for ring, (s, port) in servers.items() if ring != unlock.OPERATOR}
         with mock.patch.object(unlock, "ring_facts", return_value=("print", "{}")), \
-                mock.patch.object(tangkeys, "advs", lambda f, s, ring, names: keys[s.name + "/" + ring]), \
+                mock.patch.object(tangkeys, "advs", lambda f, s, ring, names, **kw: keys[s.name + "/" + ring]), \
                 mock.patch.object(tangkeys, "_known", return_value=keys), mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.tmp):
             h.unlock_pins = unlock.pins(h, servers)
             tree = unlock.tree(h, servers)
@@ -329,9 +332,10 @@ class LanUnlockTest(Base):
 
     def test_a_second_route_does_not_hide_the_local_tang_server_from_the_leash(self):
         h = self.fleet(self.hosts()).hosts["lime"]
-        pins = [{"url": "http://192.168.2.30:7500", "adv": {}}, {"url": "http://127.0.0.1:7599", "adv": {}},
-                {"url": "http://gate:7600", "adv": {}, "also": ["http://gate2:7600"]}]
-        self.assertEqual(unlock.leash_urls(h, unlock.tree_of(pins, 2)), ["http://192.168.2.30:7500"])
+        local = "http://192.168.2.30:7500"
+        remote = {"t": 1, "pins": {"tang": [{"url": "http://gate:7600"}, {"url": "http://gate2:7600"}]}}
+        tree = {"t": 2, "pins": {"tang": [{"url": local}, {"url": "http://127.0.0.1:7599"}], "sss": [remote]}}
+        self.assertEqual(unlock.leash_urls(h, tree), [local])
 
 
 class RunbookTest(Base):

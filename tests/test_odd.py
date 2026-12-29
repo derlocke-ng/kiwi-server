@@ -51,10 +51,15 @@ print(os.environ["CODE"])
         for code in ("503", "403", "200"):
             self.assertIn("kiwi-goodbye one reboot an update", send("two", code))
         self.assertNotIn("kiwi-goodbye", send("two", "200"))
-        self.assertIn("kiwi-last", send("two", "503", "last"))
+        util.write_text(d + "/going-down", "the leash: Tang is gone")
+        self.assertIn("the leash", send("two", "503", "last"))
         util.write_text(d + "/systemctl", "#!/bin/sh\necho running\n", 0o755)
-        self.assertNotIn("kiwi-goodbye", send("two", "200"))     # the shutdown was cancelled
+        self.assertNotIn("kiwi-goodbye", send("two", "503"))     # the shutdown was cancelled offline
+        self.assertFalse(os.path.exists(d + "/going-down"))
         self.assertNotIn("kiwi-goodbye", send("three", "200"))
+        util.write_text(d + "/going-down", "the leash: Tang is gone")
+        send("three", "503")
+        self.assertFalse(os.path.exists(d + "/going-down"))
 
 
 @unittest.skipUnless(AGE, "age not installed")
@@ -103,15 +108,15 @@ class TestOdd(StoreBase):
         self.assertEqual(self.texts(), ["damson restarted, not planned"])
         for h in ("kumquat", "nashi"):
             self.c.audit("control", "restarted unasked", hosts=[h])
-        self.assertEqual(self.texts(), ["3 machines restarted at once, not planned: a power cut?"])
+        self.assertEqual(self.texts(), ["3 machines restarted, not planned."])
         self.assertEqual(self.texts(now=time.time() + 25 * 3600), [])                             # yesterday's is in the audit log
 
-    def say(self, name, boot, body=b"os=Debian\nuptime=40\n"):
+    def say(self, name, boot, body=b"os=Debian\nuptime=40\n", sent=None):
         self.now += 20
         self.c.clock = lambda: self.now
         self.c._agent_keys = lambda: {name: "k"}
         self.c._back = lambda name: None
-        when = str(self.now)
+        when = str(sent or self.now)
         self.assertIsNone(self.c.report(name, when, boot, machineagent.signature("k", name, when, boot, body), body))
 
     def start_again(self):
@@ -124,20 +129,30 @@ class TestOdd(StoreBase):
         for name in ("damson", "nashi", "kumquat"):
             self.say(name, "one")
         self.start_again()
-        self.say("damson", "two")           # this node alone is quiet, the others said goodbye while it was away
-        for name in ("nashi", "kumquat"):
+        self.assertEqual(self.c._boots, dict.fromkeys(("damson", "nashi", "kumquat"), "one"))
+        for name in ("damson", "nashi", "kumquat"):
             self.say(name, "two", b"uptime=40\nkiwi-goodbye one reboot an update\n")
-        self.assertEqual(self.texts(), [])
         self.now += 2000
-        self.say("nashi", "three", b"uptime=40\nkiwi-goodbye one reboot an update\n")   # it belongs to a different boot
+        self.assertEqual(self.texts(), [])
+        self.say("nashi", "three", b"uptime=40\nkiwi-goodbye one reboot an update\n")
         self.assertEqual(self.texts(), ["nashi restarted, not planned"])
 
-    def test_a_quick_report_of_another_boot_is_taken_before_the_agent_drops_its_goodbye(self):
-        self.say("lime", "one")
+    def test_only_newer_reports_can_change_anything(self):
+        self.say("lime", "a")
         self.now -= 18
-        self.say("lime", "two", b"kiwi-goodbye one reboot an update\n")
-        self.say("lime", "two")
-        self.assertEqual(self.texts(), [])
+        self.say("lime", "b", b"new")
+        latest = self.now
+        self.start_again()
+        self.say("lime", "a", b"old", latest - 1)
+        self.say("lime", "c", b"repeat", latest)
+        self.say("lime", "b", b"kiwi-last reboot", latest)
+        self.assertNotIn("lime", self.c._reported_at)
+        self.assertEqual(self.c.down(), [])
+        self.say("lime", "b", b"newer")
+        self.say("lime", "a", b"old", self.now - 1)
+        self.assertEqual(util.read_text(self.c.reports_dir + "/lime.txt"), "newer")
+        self.assertEqual(self.c._boots["lime"], "b")
+        self.assertEqual(sum(e["what"] == "restarted unasked" for e in self.c.audit_tail(10)), 1)
 
     def test_the_times_of_the_restarts_decide_which_were_together(self):
         for n in ("damson", "nashi", "kumquat"):
@@ -148,7 +163,7 @@ class TestOdd(StoreBase):
         self.say("damson", "two", b"uptime=5000\n")
         first = self.now - 5000
         self.say("kumquat", "two", b"uptime=5020\n")
-        self.assertEqual(self.texts(), ["nashi restarted, not planned", "2 machines restarted at once, not planned: a power cut?"])
+        self.assertEqual(self.texts(), ["nashi restarted, not planned", "2 machines restarted, not planned."])
         self.assertEqual(self.c.odd()[-1]["at"], first)
         self.assertEqual(sum(e.get("at") == first for e in self.c.audit_tail(10)), 2)
 
@@ -174,17 +189,33 @@ class TestOdd(StoreBase):
                 self.say(name, after)
             self.assertEqual(list(self.c._restart_news), ["kumquat"])
 
-    @mock.patch.dict(os.environ, KIWI_CONTROL_HOST="damson")
-    def test_this_nodes_update_beside_an_unasked_restart(self):
-        for name in ("damson", "nashi"):
-            self.say(name, "one")
-        with self.c._working_on({"id": "j", "user": "pixel", "action": "self-update", "hosts": ["damson"]}):
-            self.now += 1800         # during a long update the agent still reports
-            self.say("damson", "one")
-            self.start_again()
-        self.say("nashi", "two")
-        self.say("damson", "two")
+    def test_a_job_that_never_sent_the_restart(self):
+        self.say("nashi", "one")
+        with mock.patch.object(self.c.charge, "asks", return_value=True), mock.patch.object(self.c, "_spare_read", side_effect=util.LockBusy()):
+            jid = self.c.start("reboot", ["nashi"], user="admin", wait=True)
+        self.assertEqual(self.c.job(jid)["state"], "failed")
+        self.assertEqual(self.c.down(), [])
+        self.start_again()
+        self.say("nashi", "two", b"uptime=1")
         self.assertEqual(self.texts(), ["nashi restarted, not planned"])
+
+    def test_a_failed_or_stopped_job_does_not_restore_went(self):
+        for state in ("failed", "stopped"):
+            util.write_text(self.c.dir + "/jobs/" + state + ".json", json.dumps(dict(state=state, went={"lime": time.time()}, came={})))
+        self.start_again()
+        self.assertEqual(self.c.down(), [])
+
+    def test_only_complete_plans_survive(self):
+        self.say("lime", "one")
+        path = self.c._boots_path
+        kept = json.loads(util.read_text(path))
+        plan = dict(start=self.now, until=self.now + 600, job="j")
+        for bad in ({"until": self.now + 600}, dict(plan, job=[]), dict(plan, start=True), dict(plan, until=0), dict(plan, until="later")):
+            kept["planned"] = {"lime": bad, "": plan, "unknown": plan}
+            util.write_text(path, json.dumps(kept))
+            self.start_again()
+            self.assertEqual(self.c._planned, {})
+            self.say("lime", "one")
 
     @mock.patch.dict(os.environ, KIWI_CONTROL_HOST="damson")
     def test_the_spare_has_no_boot_of_its_own_to_compare_yet(self):
@@ -198,30 +229,26 @@ class TestOdd(StoreBase):
             self.say("lime", "three")
             self.assertEqual(self.texts(), ["lime restarted, not planned"])
 
-    def test_only_a_recent_report_counts_even_when_the_file_is_new(self):
+    def test_a_long_silence_dates_the_last_report(self):
         self.say("lime", "one")
-        self.say("nashi", "one")
+        date = util.at(self.now, "%Y-%m-%d")
         self.now += 8 * 86400
-        self.say("nashi", "one")                 # the same boot, but its last report must move forward
         self.start_again()
-        self.say("lime", "two")
-        self.say("nashi", "two")
-        self.assertEqual(self.texts(), ["nashi restarted, not planned"])
+        self.say("lime", "two", b"uptime=200000")
+        self.assertIn("some time since " + date, self.texts()[0])
+        self.now += 400
+        self.assertIn("some time since " + date, health.restarts({}, [], self.c._restarts_due(), {}, self.now)[0]["text"])
 
-    def test_switched_off_ends_in_a_week_or_when_the_same_boot_reports(self):
-        self.say("lime", "one")
-        self.say("lime", "one", b"kiwi-last poweroff\n")
-        self.assertEqual([x["name"] for x in self.c.down()], ["lime"])
-        self.assertEqual(self.c._planned["lime"]["until"], self.now + 7 * 86400)
-        self.now += 7 * 86400
-        self.assertEqual(self.c.down(), [])
-        self.say("lime", "one")
-        self.say("lime", "one", b"kiwi-last halt\n")
-        self.say("lime", "one")
+    def test_a_cancelled_goodbye_or_tang_loss_is_forgotten(self):
+        for name, why in (("lime", b"poweroff"), ("nashi", b"reboot the leash"), ("kumquat", b"reboot")):
+            self.say(name, "one")
+            self.say(name, "one", b"kiwi-last " + why)
+            self.say(name, "one")
         self.assertEqual(self.c.down(), [])
         self.start_again()
-        self.say("lime", "two")
-        self.assertEqual(self.texts(), ["lime restarted, not planned"])
+        for name in ("lime", "nashi", "kumquat"):
+            self.say(name, "two")
+        self.assertEqual(self.texts(), ["3 machines restarted, not planned."])
 
     def test_tang_loss_is_told_by_name_even_when_its_goodbye_came_late(self):
         self.say("lime", "one")
@@ -242,18 +269,19 @@ class TestOdd(StoreBase):
         self.c.tell()
         self.assertEqual([x["why"] for x in self.c.restarted()], ["Reboot on Tang loss"] * 2)
 
-    def test_a_plan_and_a_late_report_without_uptime(self):
-        for name in ("lime", "nashi", "kumquat"):
+    def test_the_estimated_start_must_be_inside_the_plan(self):
+        for name in ("late", "early", "inside", "now"):
             self.say(name, "one")
-            self.c._goes_down(name, "reboot", by="pixel", job="j")
+        for name in self.c._boots:
+            self.c._goes_down(name, "reboot", job="j")
+        start = self.now
+        self.say("now", "two", b"os=Debian")
         self.now += 10800
         self.start_again()
-        self.say("lime", "two", b"os=Debian\n")     # no uptime
-        self.say("nashi", "two", b"uptime=0\n")     # just booted, long after the plan ended
-        self.assertEqual(self.texts(), ["nashi restarted, not planned"])
-        self.say("kumquat", "one")                 # the plan ran out and the machine was still there
-        self.say("kumquat", "two", b"os=Debian\n")
-        self.assertEqual(sorted(self.c._restart_news), ["kumquat", "nashi"])
+        self.say("late", "two", b"os=Debian")
+        self.say("early", "two", b"uptime=%d" % (self.now + 21 - start))
+        self.say("inside", "two", b"uptime=%d" % (self.now + 20 - start))
+        self.assertEqual(sorted(self.c._restart_news), ["early", "late"])
 
     @mock.patch.dict(os.environ, KIWI_CONTROL_HOST="damson")
     def test_a_power_cut_took_this_node_too(self):
@@ -264,6 +292,9 @@ class TestOdd(StoreBase):
             self.say("kumquat", "one")
             for n in order:
                 self.say(n, "again%d" % i)
+            self.assertEqual(self.texts()[0], "2 machines restarted, not planned.")
+            self.c.opened()["nashi"] = {"boot": "again%d" % i, "how": "tang"}
+            self.assertEqual(self.c._restarts_due(), [])
             self.now += 400
             due = self.c._restarts_due()
             self.assertEqual([x["host"] for x in due], ["damson", "nashi"])
@@ -279,27 +310,14 @@ class TestOdd(StoreBase):
             self.assertEqual(sum(e["what"] == "restarted unasked" for e in self.c.audit_tail(30)), 2 * (i + 1))
 
     @mock.patch.dict(os.environ, KIWI_CONTROL_HOST="damson")
-    def test_a_restart_here_alone_and_planned_restarts_are_quiet(self):
-        for n in ("damson", "nashi", "kumquat"):
-            self.say(n, "one")
+    def test_the_control_node_alone_is_reported_after_a_few_minutes(self):
+        self.say("damson", "one")
         self.start_again()
-        self.say("damson", "two")                         # only this node
-        self.say("nashi", "one")
-        self.say("kumquat", "one")
-        self.now += 1000
+        self.say("damson", "two")
         self.assertEqual(self.texts(), [])
-        self.say("damson", "two", b"kiwi-last reboot an update\n")
-        self.c._goes_down("nashi", "reboot", by="pixel", job="j")
-        self.start_again()
-        self.say("damson", "three")
-        self.say("nashi", "two")
-        self.say("kumquat", "two")                       # the only one nobody planned
-        self.assertEqual(self.texts(), ["kumquat restarted, not planned"])
-        self.c._forget_reports(["nashi"])
-        self.start_again()
-        self.say("nashi", "new")
-        self.say("kumquat", "two")
-        self.assertEqual(self.texts(), ["kumquat restarted, not planned"])
+        self.now += 400
+        self.assertEqual(self.texts(), ["damson restarted, not planned"])
+        self.assertEqual([x["host"] for x in self.c._restarts_due()], ["damson"])
 
     def test_only_the_boot_that_said_goodbye_was_planned(self):
         self.say("lime", "one")
@@ -333,51 +351,15 @@ class TestOdd(StoreBase):
         self.assertEqual(self.texts(), ["lime restarted, not planned"])
         self.assertEqual(sum(e["what"] == "restarted unasked" for e in self.c.audit_tail(30)), 1)
 
-    def test_a_restart_is_unasked_only_when_it_was(self):
-        """Through the machine's own reports: one that said it goes down, or that a job restarted, came back as it should."""
-        self.c._agent_keys = lambda: {"damson": "k", "nashi": "k", "kumquat": "k"}
-        self.c.look = lambda *a, **k: None
-        clock = [time.time()]
-        self.c.clock = lambda: clock[0]
-        told = lambda: [e["hosts"] for e in reversed(self.c.audit_tail(50)) if e.get("what") == "restarted unasked"]     # noqa: E731
-
-        def say(name, boot, body=b"os=Debian\n"):
-            clock[0] += 20
-            with mock.patch.object(machineagent, "check", lambda *a, **k: None):
-                self.assertIsNone(self.c.report(name, str(int(clock[0])), boot, "x", body))
-        for n in ("damson", "nashi", "kumquat"):
-            say(n, "one")                                               # (the first report of each: nothing to compare with)
-        self.assertEqual(told(), [])
-        self.c._goes_down("damson", "reboot", by="pixel", job="j")       # a job restarted it
-        say("damson", "two")
-        say("nashi", "one", b"kiwi-last update the system's updates")    # it went down by itself and said so
-        say("nashi", "two")
-        self.assertEqual(told(), [])
-        say("kumquat", "one")
-        say("kumquat", "two")                                           # it was just gone, and is there again
-        self.assertEqual(told(), [["kumquat"]])
-        say("kumquat", "two")
-        self.assertEqual(told(), [["kumquat"]])
-        # ...and told in the next look's message once it is known who opened its disk (health.restarts), else after a while
-        self.assertEqual(self.c._restarts_due(), [])
-        self.c.opened()["kumquat"] = {"boot": "two", "how": "tang", "by": [], "at": clock[0]}
-        self.assertEqual([(x["host"], x["how"]) for x in self.c._restarts_due()], [("kumquat", "tang")])
-        say("damson", "three", b"os=Debian\nuptime=40\n")
-        self.assertEqual([x["host"] for x in self.c._restarts_due()], ["kumquat"])      # (damson: who opened it is not known yet)
-        clock[0] += 400
-        got = {x["host"]: x for x in self.c._restarts_due()}
-        self.assertEqual((got["damson"]["how"], got["damson"]["at"]), ("", int(clock[0] - 400 - 40)))
-        self.c.opened()["damson"] = {"boot": "three", "how": "password", "by": ["control"], "at": clock[0]}
-        self.assertEqual(sorted(x["host"] for x in self.c._restarts_due()), ["kumquat"])     # (opened through Kiwi: told then)
-        # once the look's message told it, a closed Kiwi reads it in /api/watch for a day (527): kumquat, by Tang
-        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": clock[0], "hosts": []}))
-        self.c.locked = lambda: False
+    def test_unlocking_with_a_password_does_not_hide_a_restart(self):
+        self.say("lime", "one")
+        self.say("lime", "two")
+        self.c.opened()["lime"] = {"boot": "two", "how": "password"}
+        util.write_text(self.c.run + "/status.json", json.dumps({"time": self.now, "hosts": []}))
         self.c.tell()
-        got = {x["host"]: x for x in self.c.restarted()}
-        self.assertEqual(got["kumquat"], {"host": "kumquat", "at": got["kumquat"]["at"], "how": "tang"})
-        self.assertNotIn("damson", got)                                   # (opened through Kiwi: told then)
-        self.assertEqual(self.c._restarts_due(), [])                      # (told once)
-        clock[0] += controlmod.Control.RESTART_TOLD_KEEP + 1
+        self.assertEqual([x["host"] for x in self.c.restarted()], ["lime"])
+        self.assertEqual(self.c._restarts_due(), [])
+        self.now += self.c.RESTART_TOLD_KEEP + 1
         self.assertEqual(self.c.restarted(), [])
 
 

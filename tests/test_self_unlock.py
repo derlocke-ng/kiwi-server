@@ -257,13 +257,15 @@ class TestAnApplyLeavesIt(unittest.TestCase):
         self.assertNotIn("clevis luks list", unlock.LIST_SCRIPT.replace(selfunlock.BINDINGS, ""))
         self.assertIn("grep -v", agent.SCRIPT.split("\nring_bind() {")[1].split("\n}")[0])
 
-    def test_no_room_for_the_tang_servers_it_gives_its_own_up_first(self):
+    def test_a_full_header_keeps_self_unlock_too(self):
         self.bindings("31")
+        before = self.m.head()
         self.m.put("no-bind")
         self.m.script("kiwi-self-unlock", 'echo "self $*" >> %s/log; [ "$1" != off ] || rm -f %s/no-bind' % (self.tmp, self.tmp), "sbin")
         r = self.m.sh(unlock.BIND_SCRIPT, data="%s\n%s\n%s\n1\n" % (self.m.PASSWORD, self.m.own, fake_luks.TANG))
-        self.assertEqual((r.returncode, r.stdout.split("\n")[0]), (0, "self-unlock off"), r.stderr)
-        self.assertEqual([ln.split()[2] for ln in self.m.log("clevis")], ["bind", "bind", "unbind"])     # (the old one goes last)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.m.head(), before)
+        self.assertEqual(self.m.log("self"), [])
 
     def test_the_leash_takes_it_back_before_it_locks_the_machine(self):
         text = unlock.LEASH_SCRIPT
@@ -833,8 +835,8 @@ class TestTheControlNode(StoreBase):
 
     def report(self, name, *lines, boot="one", now=None):
         body = ("\n".join(("now=%d" % (now or time.time()),) + lines) + "\n").encode()
-        when = str(int(time.time()))
-        self.c._reported_at.pop(name, None)
+        self.sent = getattr(self, "sent", int(time.time())) + 1
+        when = str(self.sent)
         with mock.patch.object(self.c, "start", side_effect=lambda a, h, **kw: self.jobs.append((a, h, kw))):
             self.assertIsNone(self.c.report(name, when, boot, agent.signature(agent.key(self.fl, self.fl.hosts[name]), name, when, boot, body), body))
 

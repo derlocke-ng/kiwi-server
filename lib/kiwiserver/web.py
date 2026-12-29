@@ -8054,9 +8054,12 @@ def make_app(control: Control):
 
     @app.post("/api/store/open")
     async def api_store_open(request: Request):
-        """{password}: the secret store opened with the network password by a controller (Kiwi, when the control node
+        """{password, person?}: the secret store opened with the network password by a controller (Kiwi, when the control node
         restarted and its store is closed), with the login's checks: five wrong ones from one address in ten
-        minutes wait. {open: true}; 403 for a wrong password or while it waits. The audit log names the controller."""
+        minutes wait. {open: true}; 403 for a wrong password or while it waits. The audit log names the controller. With
+        Emergency only on it is an emergency login (emergencylogin.py) of the controller's person: {open, emergency: {id, name, known}}.
+        A controller without a person, or a shared one, says who it is in `person`; without it the store opens all the same, and
+        `emergency` has reason: person-missing (then POST /api/emergency-logins/{id}/name)."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -8064,10 +8067,13 @@ def make_app(control: Control):
         password = str((body or {}).get("password") or "")
         if not password:
             return JSONResponse({"error": "a JSON object: {password}"}, status_code=400)
-        if not await run_in_threadpool(control.open_store, password, who, address(request)):
+        done, row = await run_in_threadpool(control.open_store_as, password, who, address(request), str((body or {}).get("person") or ""))
+        if not done:
             return JSONResponse({"error": "the password did not open it (or too many tries: wait ten minutes)"},
                                 status_code=403)
-        return {"open": True}
+        if row is None:
+            return {"open": True}
+        return {"open": True, "emergency": dict({k: row[k] for k in ("id", "name", "known")}, **({} if row["name"] else {"reason": "person-missing"}))}
 
     def restored_now():
         """The network backup that waits to be published (Control.restored), with whose key opens the secret store again; or None."""
@@ -11308,39 +11314,53 @@ def make_app(control: Control):
 
     # ---- the network password and the recovery key both lost (credreset.py; docs/design/controllers.md) -----------------
     def emergency_asker(request):
-        """(who asks, the account whose word it is, an admin by an account or a controller?) for emergencylogin.seen_by. A shared controller's
+        """(who asks, the account whose word it is, an admin by an account or a controller?, the controller) for emergencylogin.seen_by. A shared controller's
         person is what somebody named there, and an emergency login's name what somebody typed: neither confirms anything."""
         who = asking(request)
         if not who:
-            return None, "", False
+            return None, "", False, ""
         name, controller = who[-1]
         person = control.controller_persons().get(name) or "" if controller else name[8:] if name.startswith("account:") else ""
         return name, "" if person in (control.SHARED, control.NOBODY) else person, \
-            role(request) == "admin" and (controller or not emergencylogin.by_password(name))
+            role(request) == "admin" and (controller or not emergencylogin.by_password(name)), name if controller else ""
 
     def emergency_seen(request):
         """The emergency logins nobody confirmed, as who asks sees them: an admin all of them, anybody else the ones in their name."""
-        name, person, admin = emergency_asker(request)
+        name, person, admin, controller = emergency_asker(request)
         if not name:
             return []
-        return [r for r in control.emergency_logins.seen_by(person, admin) if role(request) == "admin" or r["can"]]
+        return [r for r in control.emergency_logins.seen_by(person, admin, controller) if role(request) == "admin" or r["can"]]
 
     def emergency_answer(request, ident, what):
-        name, person, admin = emergency_asker(request)
-        control.emergency_logins.answer(ident, what, name, person, admin, address(request))
+        name, person, admin, controller = emergency_asker(request)
+        control.emergency_logins.answer(ident, what, name, person, admin, controller, address(request))
 
     @app.get("/api/emergency-logins")
     def api_emergency_logins(request: Request):
-        """{logins: [{id, name, known, why, text, at, address, controller, state: open | not-me, can: [mine, not-mine, dismiss]}], names}: the
+        """{logins: [{id, name, known, why, text, at, address, controller, state: open | not-me, can: [mine, not-mine, dismiss, name]}]}: the
         emergency logins nobody confirmed yet. `can`: what who asks may say to one: the person it names, by an account of their own or
-        their own controller; dismiss: another admin."""
+        their own controller; dismiss: another admin; name: the controller that opened the store without a name."""
         if not asking(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         return JSONResponse({"logins": emergency_seen(request)}, headers={"Cache-Control": "no-store"})
 
+    @app.post("/api/emergency-logins/{ident}/name")
+    async def api_emergency_name(request: Request, ident: str):
+        """{person}: whose the emergency login is that this controller made without a name, once -> the list (GET). 409 {error, reason}:
+        person-missing, or login-named: it has one already, or is another controller's."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        try:
+            await run_in_threadpool(control.emergency_logins.give_name, ident, str((body or {}).get("person") or ""), who, address(request))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e), "reason": util.error_name(e) or ""}, status_code=409, headers={"Cache-Control": "no-store"})
+        return await run_in_threadpool(api_emergency_logins, request)
+
     @app.post("/api/emergency-logins/{ident}/{what}")
     def api_emergency_answer(request: Request, ident: str, what: str):
-        """mine (That was me), not-mine or dismiss -> the list (GET). 409 {error, reason}: `reason` confirmed: somebody did already;
+        """mine (That was me), not-mine or dismiss -> the list (GET). 409 {error, reason}: `reason` login-confirmed: somebody did already;
         not-yours: only the person it names."""
         if not asking(request):
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -11363,7 +11383,7 @@ def make_app(control: Control):
             emergency_answer(request, ident, what)
         except KiwiError as e:
             return went(request, "/", error=e)
-        return went(request, "/", {"mine": "The emergency login is confirmed.", "not-mine": "Denied. The other admins are told.",
+        return went(request, "/", {"mine": "The emergency login is confirmed.", "not-mine": "Denied, the other admins are told.",
                                    "dismiss": "The emergency login is dismissed."}[what])
 
     def reset_state(request):
@@ -11679,7 +11699,13 @@ def make_app(control: Control):
         name, controller = who[-1]
         person = control.person_of(name) if controller else name[8:] if name.startswith("account:") else ""
         closed = not mine and controller and control.locked() and control.whose_unknown()
-        return JSONResponse(dict({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person},
+        # for an app's login and lock screens, which say what the page's say (docs/control-reference.md)
+        why = control.password_now()
+        shown = {"login": {"by": "controller" if controller else "account" if name.startswith("account:") else "password",
+                           "name": person or name, "emergency": not controller and emergencylogin.is_one(name)},
+                 "account_login": bool(control.admin_client() and control.admin_back()),
+                 "password": {"taken": bool(why), "why": why}, "lock_after": control.lock_after()}
+        return JSONResponse(dict({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person, **shown},
                                  **({"why": "store-closed"} if closed else {})),
                             headers={"Cache-Control": "no-store"})
 

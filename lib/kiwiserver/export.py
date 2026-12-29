@@ -28,7 +28,7 @@ import shlex
 import shutil
 import time
 
-from . import VERSION, erase as erasemod, remote, util
+from . import VERSION, emergencylogin, erase as erasemod, remote, util
 from .util import KiwiError
 
 # lowercase letters and digits on the same key on German and US keyboards, none taken for
@@ -593,7 +593,7 @@ def read_part(part, out, name, m):
 def _names(entry, name):
     """Does an audit line name the account: theirs (account:<name> logged in, started a job), or one about them (an
     account made, a group, an erase, an export)?"""
-    if str(entry.get("user") or "") == "account:" + name:
+    if str(entry.get("user") or "") in ("account:" + name, emergencylogin.user(name)):
         return True
     return name in re.split(r"[\s,:@/]+", str(entry.get("name") or ""))
 

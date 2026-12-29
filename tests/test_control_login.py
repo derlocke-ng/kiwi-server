@@ -738,7 +738,7 @@ class LoginTest(WebBase):
             _, _, headers = self.send("/login/account")
             state = urllib.parse.parse_qs(urllib.parse.urlsplit(headers["Location"]).query)["state"][0]
             status, _, answer = self.send("/login/back?code=ok&state=" + state, cookie=headers["Set-Cookie"].partition(";")[0])
-            self.assertEqual(status, 303)
+            self.assertEqual(status, 200)           # (a page of our own that goes on: pagelock.ARRIVED)
             return answer["Set-Cookie"].partition(";")[0]
         with mock.patch.object(play, "signed_in", return_value=("anna", {"admins"})):
             old = login()
@@ -772,13 +772,15 @@ class LoginTest(WebBase):
         new = "a different network password"
         self.c.lock_store()
         self.c.arm_auto.reset_mock()
-        self.assertEqual(self.ask("/recover", {"password": new, "again": new, "recovery": key})[0], 303)
-        self.assertEqual(self.send("/api/me", cookie=self.cookie)[1]["name"], "admin")
+        status, body = self.ask("/recover", {"password": new, "again": new, "recovery": key})[:2]
+        self.assertEqual(status, 200)               # (Emergency only is on: whose login is it?)
+        self.cookie = "kiwi_session=" + self.c.emergency_logins.enter(re.search('name="mark" value="([^"]+)"', body).group(1), "anna", "127.0.0.1")
+        self.assertEqual(self.send("/api/me", cookie=self.cookie)[1]["name"], "emergency (anna)")
         self.assertEqual(self.send("/api/me", cookie="kiwi_session=" + self.token)[0], 401)
         self.assertFalse(self.c._held_closed)
         self.c.arm_auto.assert_called_once()
         self.assertEqual(copylogin.read(self.c.store.link)["key"], copylogin.pair(store.copy_key_from(key), new)[1])
-        self.assertEqual(self.c.audit_tail(1)[0]["what"], "login")
+        self.assertRegex(self.c.audit_tail(1)[0]["what"], "^emergency login: with the recovery key")
         self.assertIsNone(self.c.login(new))
         self.c.lock_store()
         self.assertIsNone(self.c.login(self.PW))
@@ -1095,7 +1097,7 @@ class LoginTest(WebBase):
                 new, cookie = begin()
                 self.assertNotIn("Set-Cookie", self.send(back + "?error=cancelled&state=" + old, cookie=cookie)[2])
                 with mock.patch.object(play, "signed_in", return_value=("anna", {"admins", "games"})):
-                    self.assertEqual(self.send(back + "?code=ok&state=" + new, cookie=cookie)[0], 303)
+                    self.assertEqual(self.send(back + "?code=ok&state=" + new, cookie=cookie)[0], 200 if back == "/login/back" else 303)
                 new, cookie = begin()
                 with mock.patch.object(play, "signed_in", side_effect=util.KiwiError("account refused")):
                     failed = self.send(back + "?code=bad&state=" + new, cookie=cookie)[2]

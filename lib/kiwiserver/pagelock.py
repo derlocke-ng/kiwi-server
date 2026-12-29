@@ -160,11 +160,12 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 
 # after the right network password, with Emergency only on: whose login it is (emergencylogin.py)
 WHO = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="lk-h">""" + PERSON_ICON + """<h1>Who are you?</h1><p class="muted">Emergency login · {{ why }}</p></div>
-<form method="post" action="/login/who" class="card"><input type="hidden" name="mark" value="{{ mark }}">
-{% for n in names %}<p style="margin:0 0 8px"><button class="wide" name="known" value="{{ n }}" formnovalidate>{{ n }}</button></p>{% endfor %}
-<label for="who">{{ "Another name" if names else "Name" }}</label><input id="who" name="person" maxlength="40" autocomplete="off" required{% if not names %} autofocus{% endif %}>
+<div class="card">{% if names %}<form method="post" action="/login/who"><input type="hidden" name="mark" value="{{ mark }}">
+{% for n in names %}<p style="margin:0 0 8px"><button class="wide" name="known" value="{{ n }}">{{ n }}</button></p>{% endfor %}</form>{% endif %}
+{# (a form of its own: Enter in the field presses the first button of its form, and that was the first admin's name) #}
+<form method="post" action="/login/who"><input type="hidden" name="mark" value="{{ mark }}"><label for="who">{{ "Another name" if names else "Name" }}</label><input id="who" name="person" maxlength="40" autocomplete="off" required{% if not names %} autofocus{% endif %}>
 {% if error %}<p class="bad" role="alert">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">Log in</button></div></form></div>{% endblock %}"""
+<div class="actions"><button class="primary">Log in</button></div></form></div></div>{% endblock %}"""
 
 LOCKED = """{% extends "base.html" %}{% from "lock-screen.html" import screen with context %}{% block main %}{{ screen(lock, tok, error or "") }}{% endblock %}"""
 TEMPLATES = {"lock-screen.html": SCREEN, "locked.html": LOCKED, "unlocked.html": UNLOCKED, "arrived.html": ARRIVED, "who.html": WHO, "login.html": LOGIN}

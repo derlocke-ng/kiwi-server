@@ -167,7 +167,7 @@ ROUTES.update(_routes(
     "DELETE:/scim/v2/{rest:path}"))
 ROUTES.update(_routes(SELF, "POST:/logout GET:/api/me"))
 # emergency logins: the person one names and the other admins, each what is theirs (EmergencyLogins.seen_by)
-ROUTES.update(_routes(SELF, "GET:/api/emergency-logins POST:/api/emergency-logins/{ident}/{what} POST:/emergency-login/{what}"))
+ROUTES.update(_routes(SELF, "GET:/api/emergency-logins POST:/api/emergency-logins/{ident}/name POST:/api/emergency-logins/{ident}/{what} POST:/emergency-login/{what}"))
 ROUTES.update(_routes(WATCH, "GET:/api/watch"))
 ROUTES.update(_routes(
     JOB,

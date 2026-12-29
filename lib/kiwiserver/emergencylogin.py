@@ -107,8 +107,11 @@ class EmergencyLogins:
         name = name.lower() if name.lower() in self.known() else name
         row = {"id": secrets.token_hex(8), "name": name, "known": name in self.known(), "why": why, "at": int(self.control.clock()),
                "address": address, "controller": controller, "state": "open"}
-        with self._lock:
-            self._put(self.rows() + [row])
+        try:
+            with self._lock:
+                self._put(self.rows() + [row])
+        except OSError as e:            # (a full disk: nobody is locked out for it, and the audit log and the others know)
+            util.warn("an emergency login is not kept for the Overview: %s" % e)
         self._said(row)
         self.control.tell_all(TOLD, "%s. Who it was: Overview." % WHY[why][1])
         return row
@@ -122,12 +125,12 @@ class EmergencyLogins:
         """The name of one that a controller without a person made: by that controller only, once."""
         name = clean(typed)
         if not name:
-            raise KiwiError("Type a name.")
+            raise util.NamedError("person-missing", "Type a name.")
         with self._lock:
             rows = self.rows()
             row = next((r for r in rows if r["id"] == ident and r.get("controller") == controller and not r["name"]), None)
             if row is None:
-                raise KiwiError("There is no emergency login without a name here.")
+                raise util.NamedError("login-named", "This emergency login has a name already.")
             name = name.lower() if name.lower() in self.known() else name
             row.update(name=name, known=name in self.known())
             self._put(rows)
@@ -135,24 +138,26 @@ class EmergencyLogins:
         return row
 
     # ---- afterwards ----
-    def seen_by(self, person="", admin=False):
+    def seen_by(self, person="", admin=False, controller=""):
         """The ones nobody confirmed, newest first, as who looks sees them: `person`, an account ("": none), `admin`: with that role by an
         account or a controller, never by the network password. `can`: mine, not-mine for the person it names; dismiss for another
-        admin once it was denied, or when nobody of that name can answer."""
+        admin once it was denied, or when nobody of that name can answer; name for the `controller` that opened the store without one."""
         known = self.known()
         out = []
         for r in reversed(self.rows()):
-            mine = bool(person) and r["name"] == person and r["state"] == "open"
-            can = ["mine", "not-mine"] if mine else ["dismiss"] if admin and (r["state"] == "not-me" or r["name"] not in known) else []
+            mine = bool(person) and r["name"].lower() == person.lower() and r["state"] == "open"        # (typed before there was an account, too)
+            own = bool(controller) and r.get("controller") == controller
+            can = ["mine", "not-mine"] if mine else ["name"] if own and not r["name"] else \
+                ["dismiss"] if admin and not own and (r["state"] == "not-me" or r["name"].lower() not in known) else []
             out.append(dict(r, text=WHY.get(r["why"], ("", ""))[1], can=can))
         return out
 
-    def answer(self, ident, what, by, person="", admin=False, address="?"):
+    def answer(self, ident, what, by, person="", admin=False, controller="", address="?"):
         """That was me, That was not me, or Dismiss."""
         with self._lock:
-            row = next((r for r in self.seen_by(person, admin) if r["id"] == ident), None)
+            row = next((r for r in self.seen_by(person, admin, controller) if r["id"] == ident), None)
             if row is None:
-                raise util.NamedError("confirmed", "This emergency login is confirmed already.")
+                raise util.NamedError("login-confirmed", "This emergency login is confirmed already.")
             if what not in row["can"]:
                 raise util.NamedError("not-yours", "Only %s can confirm it, with their own account." % row["name"] if row["name"] in self.known()
                                       else "Another admin has to dismiss it.")

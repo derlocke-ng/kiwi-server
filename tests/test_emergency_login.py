@@ -78,6 +78,15 @@ class EmergencyLoginTest(EmergencyBase):
             time.sleep(0.1)
         self.assertEqual(self.c.job(jid)["state"], "ok")                        # (no job of it is refused as a stranger's)
 
+    def test_enter_in_the_name_field_picks_nobody_elses_name(self):
+        """29 Dec 2026, in Chromium: Enter presses the first button of the field's form, which was mira's. The names are a form of their own."""
+        self.answers = False
+        forms = re.findall(r"<form.*?</form>", self.password()[1], re.S)
+        typed = [f for f in forms if 'name="person"' in f]
+        self.assertEqual(len(typed), 1)
+        self.assertNotIn('name="known"', typed[0])
+        self.assertEqual(sum('name="known"' in f for f in forms), 1)
+
     def test_nobody_learns_a_name_without_the_password(self):
         self.answers = False
         status, body = self.password(NOT_THIS)
@@ -177,7 +186,7 @@ class AfterwardsTest(EmergencyBase):
         self.assertEqual(e["user"], "account:mira")
         self.assertRegex(e["what"], r"^confirmed an emergency login: mira, ")
         self.assertEqual(auditwords.said(e)["title"], "Emergency login confirmed")
-        self.assertEqual(self.answer("mine", mira, "gone")[1]["reason"], "confirmed")
+        self.assertEqual(self.answer("mine", mira, "gone")[1]["reason"], "login-confirmed")
 
     def test_a_denied_one_stays_until_another_admin_has_seen_it(self):
         mira, omar = self.account("mira"), self.account("omar")
@@ -224,6 +233,9 @@ class AfterwardsTest(EmergencyBase):
         self.assertEqual(self.ones.rows(), [])
         self.answers = False
         self.assertEqual(self.enter(known="mira")[0], 303)                      # (a damaged file locks nobody out)
+        with mock.patch.object(self.ones, "_put", side_effect=OSError("no space left on device")):
+            self.assertEqual(self.enter(known="mira")[0], 303)                  # (nor a full disk)
+        self.assertEqual(self.me(), "emergency (mira)")
 
     def test_every_channel_is_told(self):
         del self.c.tell_all
@@ -237,14 +249,90 @@ class AfterwardsTest(EmergencyBase):
         self.assertNotIn("mira", " ".join(str(a) for a in send.call_args[0]))   # (no name of a person: it may land on a lock screen)
 
 
+class AppTest(EmergencyBase):
+    """What an app needs for the same screens as the page (docs/control-reference.md, "For an app")."""
+
+    def setUp(self):
+        super().setUp()
+        self.persons = {}
+        self.c.controller_persons = lambda: self.persons
+
+    def app(self, path, name="phone", body=None):
+        with mock.patch.object(self.c, "controller", lambda _token: name):
+            return self.send(path, body=body, cookie="", Authorization="Bearer x")[:2]
+
+    def open(self, person=None, name="phone"):
+        self.c.lock_store()
+        return self.app("/api/store/open", name, dict({"password": self.PW}, **({} if person is None else {"person": person})))
+
+    def test_the_store_opened_by_a_controller_is_its_persons_emergency(self):
+        self.persons = {"phone": "mira"}
+        status, got = self.open("omar")                                          # (its own person, whatever is sent)
+        self.assertEqual((status, got["open"], got["emergency"]["name"], got["emergency"]["known"]), (200, True, "mira", True))
+        self.assertNotIn("reason", got["emergency"])
+        e = next(e for e in self.c.audit_tail(5) if e["user"] == "emergency (mira)")
+        self.assertEqual(e["what"], "emergency login: the store was closed, on phone")
+        self.assertEqual(self.told, [emergencylogin.TOLD])
+        self.assertEqual(self.app("/api/emergency-logins")[1]["logins"][0]["can"], ["mine", "not-mine"])
+        self.assertEqual(self.app("/api/emergency-logins/%s/mine" % got["emergency"]["id"], body={}), (200, {"logins": []}))
+
+    def test_a_controller_without_a_person_is_asked_and_never_locked_out(self):
+        for person in ("", self.c.SHARED, self.c.NOBODY):
+            self.persons = {"phone": person}
+            status, got = self.open()                                            # (an app that does not know the field)
+            self.assertEqual((status, got["open"], got["emergency"]["reason"]), (200, True, "person-missing"))
+            self.assertFalse(self.c.locked())
+            self.assertEqual(self.c.audit_tail(1)[0]["what"], "emergency login: the store was closed, no name, on phone")
+            ident = got["emergency"]["id"]
+            path = "/api/emergency-logins/%s/name" % ident
+            self.assertEqual(self.app(path, "tablet", {"person": "omar"})[0], 409)       # (another controller's)
+            self.assertEqual(self.app(path, body={"person": " "})[1]["reason"], "person-missing")
+            status, got = self.app(path, body={"person": "Omar"})
+            self.assertEqual((status, [r["name"] for r in got["logins"] if r["id"] == ident] or [r["name"] for r in self.ones.rows() if r["id"] == ident]),
+                             (200, ["omar"]))
+            self.assertEqual(self.app(path, body={"person": "mira"})[1]["reason"], "login-named")
+            got = self.open("Jo")[1]["emergency"]
+            self.assertEqual(got, {"id": got["id"], "name": "Jo", "known": False})
+
+    def test_no_emergency_without_the_setting_or_with_an_open_store(self):
+        self.persons = {"phone": "mira"}
+        self.assertEqual(self.app("/api/store/open", body={"password": self.PW}), (200, {"open": True}))
+        self.c.set_password_emergency(False)
+        self.assertEqual(self.open(), (200, {"open": True}))
+        self.assertEqual(self.app("/api/store/open", body={"password": NOT_THIS})[0], 200)       # (open already)
+        self.c.lock_store()
+        self.assertEqual(self.app("/api/store/open", body={"password": NOT_THIS})[0], 403)
+        self.assertEqual((self.ones.rows(), self.told), ([], []))
+
+    def test_what_api_me_says(self):
+        self.persons = {"phone": "mira"}
+        me = self.app("/api/me")[1]
+        self.assertEqual((me["name"], me["person"], me["login"]), ("phone", "mira", {"by": "controller", "name": "mira", "emergency": False}))
+        self.assertEqual((me["password"], me["lock_after"]), ({"taken": False, "why": ""}, 5))
+        self.assertIsInstance(me["account_login"], bool)
+        me = self.send("/api/me", cookie=self.account("omar"))[1]
+        self.assertEqual(me["login"], {"by": "account", "name": "omar", "emergency": False})
+        self.answers = False
+        self.later(0.6)
+        self.enter(known="mira")
+        me = self.get("/api/me")[1]
+        self.assertEqual((me["role"], me["login"]), ("admin", {"by": "password", "name": "emergency (mira)", "emergency": True}))
+        self.assertEqual(me["password"], {"taken": True, "why": "accounts-down"})
+        self.c.lock_store()
+        self.assertEqual(self.app("/api/me")[1]["password"]["why"], "store-closed")
+        self.assertTrue(self.c.open_store(self.PW, "phone"))
+        self.c.set_password_emergency(False)
+        self.assertEqual(self.app("/api/me")[1]["password"], {"taken": True, "why": "daily"})
+
+
 class WordsTest(unittest.TestCase):
     def test_every_reason_has_its_words(self):
         for why, (sentence, word) in emergencylogin.WHY.items():
             for mark in ("", ", unknown name", ", no name"):
                 for on in ("", ", on pixel"):
                     got = auditwords.said({"what": emergencylogin.SAID + sentence + mark + on})
-                    self.assertEqual((got["title"], got["line"]), ("Emergency login", word + mark), (why, mark, on))
-                    self.assertEqual(got["info"], "On pixel." if on else "")
+                    self.assertEqual((got["title"], got["line"]), ("Emergency login", mark[2:].capitalize() or word), (why, mark, on))
+                    self.assertEqual(got["info"], " ".join(x for x in (word + "." if mark else "", "On pixel." if on else "") if x))
 
     def test_which_names_are_one(self):
         self.assertTrue(emergencylogin.is_one(emergencylogin.user("mira")))

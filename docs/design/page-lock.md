@@ -39,18 +39,23 @@ the documentation says so.
 ## An account is asked for its password every time
 
 The browser can still be signed in at the accounts (Kanidm) when the page locks or somebody presses *Switch user* or *Log out*. Then
-*Log in with account* lets whoever sits there in without a password. That is so today: `play.begin` asks for no fresh login.
-Read in the source of the Kanidm we ship (1.12.4, 28 December 2026; still to try in the lab):
+*Log in with account* would let whoever sits there in without a password. Tried with the Kanidm we ship (1.12.4) on 28 December 2026:
 
 - `prompt=login` makes it ask the person who is signed in for the password again. `auth_time` in the ID token says when that was.
-- It asks the *same* person. Somebody else cannot log in until the sign-in there has ended: `/ui/logout` does that.
+- It asks the *same* person. Somebody else cannot log in until the sign-in there has ended: `/ui/logout` does that, and it leads to
+  Kanidm's own login page, never back to ours.
+- Without `prompt=login` nothing is asked and `auth_time` stays the old one. `prompt=select_account` and `login_hint` are ignored.
 
-So *Unlock with account* sends `prompt=login`, and the page takes the answer only for the same person and with an `auth_time` after
-the lock. *Switch user* and *Log out* end the sign-in at the accounts too, then show the login page.
+So every login with an account at this page sends `prompt=login`, not only *Unlock with account*: another tab would otherwise open a
+locked page without a password. The page takes the answer only with an `auth_time` after it asked, and an unlock only for the same
+person. The accounts' own clock is what counts (`iat` less `auth_time`), so a clock that is off locks nobody out.
+
+*Switch user* and *Log out* end the sign-in at the accounts too, where the accounts and the control page are names of the same
+domain: the accounts' cookie is sent only then (`SameSite=Lax`). Elsewhere the login page says so and links to their logout.
 
 ## An emergency login belongs to a person
 
-Today it is in the audit log as "admin", like every login with the network password, and nothing says that it was an emergency.
+It was in the audit log as "admin", like every login with the network password, and nothing said that it was an emergency.
 The owner, 28 December 2026: "bind it to a user in the end". So with *Emergency only* on:
 
 1. After the password the page asks *Who are you?*. The admins this page knows from earlier logins are not listed for a stranger: the
@@ -61,6 +66,11 @@ The owner, 28 December 2026: "bind it to a user in the end". So with *Emergency 
 3. The other admins are told at once, and Overview shows the emergency login until it is confirmed.
 4. Once the accounts are back, mira confirms it with her own account: *That was me*, or *That was not me*. Only then it is proven.
    The name alone is only her word, since several people know the password.
+
+Another admin can take one away that was denied, or whose name no admin has (*Dismiss*); the network password's own login never can.
+A new password set with the recovery key asks *Who are you?* too. A controller that opens the closed store with the network password
+makes an emergency login of its person; one without a person is asked for the name after the store is open, so an app that does
+not know the question locks nobody out.
 
 Later, if he wants it: an emergency code of each admin's own. It opens the store by itself, as a controller's key does, so the login is
 proven to be that person's without the accounts, and one person's code can be taken away.
@@ -87,7 +97,12 @@ The page decides this as the login does, by the same function, so nothing is hid
 
 They count as wrong logins do (the same limit for each address and account). The lock screen says nothing else about the login.
 
-## To build
+## What is told of an emergency login
+
+Every notification channel and every controller get "Emergency login with the network password", without a name: it can land on a lock
+screen. The name, the address and the reason are on the Overview and in the audit log.
+
+## Built from this list
 
 1. The token's time of the last use against `lock_after`; `423` for pages, `/api/*` and the live stream; `POST /unlock-page`.
 2. The lock screen and its script: cover, keep, all tabs (`BroadcastChannel`), the account's tab, *Lock now*.

@@ -189,6 +189,12 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(sys.stdin, "isatty", lambda: False), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.raised(cli.offsite_host_key, "sftp://sftp.example.org:23/kiwi", None, Sftp({})), "offsite-host-key")
 
+    def test_person_missing(self):
+        """The name of an emergency login that a controller without a person made (Kiwi asks for it): an empty one."""
+        from kiwiserver import emergencylogin
+        c = mock.Mock(dir=self.tmp)
+        self.assertEqual(self.raised(emergencylogin.EmergencyLogins(c).give_name, "x", " ", "pixel"), "person-missing")
+
     def test_code(self):
         """The setup code is asked for again when the restore begins: the fifth wrong try can have come meanwhile."""
         from kiwiserver import control

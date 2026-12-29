@@ -16514,7 +16514,7 @@ def build_parser():
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
                                            "order, orders: the machine; add: phone, vpn (a device), desktop or managed; device: its name; "
                                            "scim: new (shown once) or withdraw; spare: the machine, or off; "
-                                           "credential-reset: ask, confirm, stop or finish; emergency-logins: mine, not-mine or dismiss")
+                                           "credential-reset: ask, confirm, stop or finish; emergency-logins: the answer")
     s.add_argument("more", nargs="*", help="credential-reset confirm, stop: the request (NAME@TIME); emergency-logins: its ID; run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
     s.add_argument("--group", help="add: the VPN group of the device or desktop")
     s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")

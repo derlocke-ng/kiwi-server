@@ -404,6 +404,7 @@ class LoginPageTest(LockBase):
         self.assertTrue(self.c.login(self.PW))
         with mock.patch.object(self.c, "_admin_now", lambda: True), mock.patch.object(self.c, "admin_accounts", lambda: ["mira"]), \
                 mock.patch.object(self.c, "accounts_been", lambda: {"mira"}):
+            self.later(0.6)                                             # (an answer counts for half a minute)
             self.assertEqual(self.shown(), (True, False, True))
             self.assertIsNone(self.c.login(self.PW))
             self.answers = False                                        # (they went down: half a minute at most)
@@ -416,14 +417,33 @@ class LoginPageTest(LockBase):
 
     def test_a_no_is_not_asked_of_the_accounts_at_every_look(self):
         self.c.set_password_emergency(True)
-        asked = mock.Mock(return_value=False)
-        with mock.patch.object(self.c, "password_taken", asked):
+        asked = mock.Mock(return_value="")
+        with mock.patch.object(self.c, "password_why", asked):
             for _ in range(5):
                 self.assertFalse(self.c.password_shown())
             self.assertEqual(asked.call_count, 1)
             self.later(1)
             self.c.password_shown()
             self.assertEqual(asked.call_count, 2)
+            now = self.c.clock()
+            with mock.patch.object(self.c, "clock", lambda: now - 86400):       # (the clock was a day ahead and is set right)
+                self.c.password_shown()
+                self.assertEqual(asked.call_count, 3)
+
+    def test_accounts_that_hang_hold_one_visitor_and_hide_nothing(self):
+        self.c.set_password_emergency(True)
+        go = threading.Event()
+        self.addCleanup(go.set)
+        with mock.patch.object(self.c, "password_why", lambda: go.wait(20) and ""):
+            first = threading.Thread(target=self.c.password_shown)
+            first.start()
+            while not self.c._why_lock.locked():
+                pass
+            before = time.monotonic()
+            self.assertTrue(self.c.password_shown())
+            self.assertLess(time.monotonic() - before, 2)
+            go.set()
+            first.join(10)
 
 
 class SettingTest(LockBase):

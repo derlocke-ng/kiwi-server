@@ -655,7 +655,7 @@ class Control:
         self._logins = {}           # login id -> its token's parts as last used (_token): one login, whichever of its cookies asks
         self._page_locked = set()   # login ids that are locked until somebody unlocks them (pagelock.py)
         self._lock_after_kept = (None, pagelock.DEFAULT)
-        self._taken_no, self._taken_lock = 0, threading.Lock()      # until when the login page need not ask again
+        self._why_kept, self._why_lock = (0, ""), threading.Lock()     # why the network password is taken, as asked last (password_now)
         self._logged_out = set()              # as long as this process can check the cookie, even after a clock correction
         self._logout_lock = threading.Lock()
         self._ident = None                    # the key the password made, while the store is open (_identity)
@@ -1130,6 +1130,8 @@ class Control:
                 how, "; %d of its files have no place on a control node and were left out" % len(left) if left else "",
                 "; %s asked for it and is a controller" % phone if phone else ""), address=address)
             session = self.login(password, address)
+            if str(session or "").startswith(emergencylogin.PENDING):       # (Emergency only came with the backup: the login page asks who)
+                session = None
         except Exception as e:      # noqa: BLE001 - a full disk, say: logging in on the page works later
             util.warn("restore: the network is back, but %s" % e)
         return recovery, session
@@ -3490,26 +3492,33 @@ class Control:
     def password_taken(self):
         return bool(self.password_why())
 
-    def password_shown(self):
-        """Does the login page show the network password? As password_taken says it. It asks the accounts, and this page is anybody's:
-        a no counts for half a minute, one asks at a time, and accounts that take longer than five seconds count as down."""
-        if self.locked() or not self.password_emergency():
-            return True
-        if self._taken_no > self.clock():
-            return False
-        if self._taken_lock.acquire(blocking=False):
-            done = threading.Event()
+    def password_now(self):
+        """password_why for the login page and the apps, `store-closed` too. It asks the accounts, and that page is anybody's: an answer
+        counts for half a minute, one asks at a time, and accounts that take longer than five seconds count as down."""
+        if self.locked():
+            return "store-closed"
+        if not self.password_emergency():
+            return "daily"
+        if 0 < self._why_kept[0] - self.clock() <= 30:      # (a clock that was set back keeps no answer for longer)
+            return self._why_kept[1]
+        if not self._why_lock.acquire(blocking=False):      # (somebody asks right now: nobody waits in line for it, and nothing is hidden)
+            return self._why_kept[1] or "accounts-down"
+        done, got = threading.Event(), []
 
-            def ask():
-                try:
-                    if not self.password_taken():
-                        self._taken_no = self.clock() + 30
-                finally:
-                    self._taken_lock.release()
-                    done.set()
-            threading.Thread(target=ask, daemon=True).start()
-            done.wait(5)
-        return self._taken_no <= self.clock()
+        def ask():
+            try:
+                got.append(self.password_why())
+                self._why_kept = (self.clock() + 30, got[0])
+            finally:
+                self._why_lock.release()
+                done.set()
+        threading.Thread(target=ask, daemon=True).start()
+        done.wait(5)
+        return got[0] if got else "accounts-down"
+
+    def password_shown(self):
+        """Does the login page show the network password? Nothing is hidden that would let somebody in."""
+        return bool(self.password_now())
 
     def _look_after_login(self):
         try:
@@ -3538,6 +3547,17 @@ class Control:
                 pass
             return True
         return self.login(password, address, who=who, look=True) is not None
+
+    def open_store_as(self, password, who, address="?", person=""):
+        """(open?, its emergency login or None): open_store, and with Emergency only on whose use of the network password that was: the
+        controller's person; `person`, as somebody typed it, for a controller without one or a shared one. Without either it opens too."""
+        closed = self.locked()
+        if not self.open_store(password, who, address):
+            return False, None
+        if not closed or not self.password_emergency():
+            return True, None
+        own = self.controller_persons().get(who) or ""
+        return True, self.emergency_logins.add("store-closed", person if own in ("", self.SHARED, self.NOBODY) else own, address, controller=who)
 
     def _end_logins(self, who):
         """Two changes in one second must end the login made in between as well."""

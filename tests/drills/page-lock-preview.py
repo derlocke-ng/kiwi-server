@@ -3,10 +3,12 @@
 accounts (Kanidm's way of 28 December 2026: a page of another site, cut off from the tab that opened it by COOP, its login cookie Lax).
 
     podman run --rm --network host -v "$PWD":/src:ro,z -w /src --entrypoint python3 -e PYTHONPATH=/src/lib \\
-        ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/page-lock-preview.py [port [seconds]]
+        ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/page-lock-preview.py [port [seconds [emergency]]]
 
 Open http://localhost:PORT (8751); the accounts are at http://127.0.0.1:PORT+1: any name, any password. The page locks after `seconds`
 (20). Network password: printed. Walk: type into a form, wait, unlock both ways, a second tab, Switch user, Back.
+With `emergency`: Emergency only is on, mira and omar are its admins, and the accounts are down until http://127.0.0.1:PORT+1/up is
+opened (/down: again). Walk: the password, Who are you?, the Overview as mira and as omar.
 """
 import http.server
 import os
@@ -22,7 +24,7 @@ os.environ.setdefault("KIWI_UI", "shared")
 import test_page_lock as t                                   # noqa: E402
 
 port, seconds = int(sys.argv[1]) if len(sys.argv) > 1 else 8751, int(sys.argv[2]) if len(sys.argv) > 2 else 20
-codes = {}
+emergency, codes, up = "emergency" in sys.argv[3:], {}, []
 
 
 class Accounts(http.server.BaseHTTPRequestHandler):
@@ -42,6 +44,9 @@ class Accounts(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         at = urllib.parse.urlsplit(self.path)
         q = dict(urllib.parse.parse_qsl(at.query))
+        if at.path in ("/up", "/down"):
+            up[:] = [1] if at.path == "/up" else []
+            return self.answer(200, "accounts: " + at.path[1:])
         if at.path == "/ui/logout":
             return self.answer(303, Location="/ui/login", Set_Cookie="bearer=; Max-Age=0; Path=/")
         if at.path == "/ui/oauth2":
@@ -78,6 +83,11 @@ def main():
     c.admin_back = lambda: "http://localhost:%d/login/back" % port
     c.play_conf = lambda issuer: dict(t.CONF, authorization_endpoint="http://127.0.0.1:%d/ui/oauth2" % (port + 1))
     c.lock_after = lambda: seconds / 60
+    if emergency:
+        c.accounts_answer, c.roles_read, c.tell_all = lambda: bool(up), lambda: True, lambda title, text: print("told:", title, "/", text, flush=True)
+        for person in ("mira", "omar"):
+            c.login_person(person, "10.0.0.2", ["admins@x"])
+        c.set_password_emergency(True)
     threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", port + 1), Accounts).serve_forever, daemon=True).start()
     print("http://localhost:%d   password: %s" % (port, case.PW), flush=True)
     with mock.patch.object(t.play, "_get", get):

@@ -371,6 +371,13 @@ class TestWhose(ExportBase):
         os.unlink(self.audit)
         self.assertEqual(exportmod.audit_lines(self.audit, "dora"), [])
 
+    def test_an_emergency_login_in_their_name_is_theirs(self):
+        before = exportmod.audit_lines(self.audit, "dora")
+        with open(self.audit, "a") as fh:
+            for who in ("dora", "omar"):
+                fh.write('\n{"time": "2026-12-29T09:00:00+0100", "user": "emergency (%s)", "what": "emergency login: the store was closed"}\n' % who)
+        self.assertEqual(len(exportmod.audit_lines(self.audit, "dora")), len(before) + 1)
+
     def test_a_line_of_json_that_is_no_log_entry_is_left_out(self):
         before = exportmod.audit_lines(self.audit, "dora")
         with open(self.audit, "a") as fh:

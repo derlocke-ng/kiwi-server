@@ -452,7 +452,8 @@ class TestTheControlNodeSaysIt(StoreBase):
 
     def report(self, name, boot_id, *lines, ago=0):
         body = ("\n".join(("now=%d" % time.time(),) + lines) + "\n").encode()
-        now = str(int(time.time()))
+        self.sent = max(int(time.time()), getattr(self, "sent", 0) + 1)         # (one a second: the same one twice is a repeat)
+        now = str(self.sent)
         self.c._reported_at.pop(name, None)
         self.assertIsNone(self.c.report(name, now, boot_id, agent.signature(agent.key(self.fl, self.fl.hosts[name]), name, now, boot_id, body), body))
 

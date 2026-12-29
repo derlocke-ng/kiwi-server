@@ -111,13 +111,14 @@ class TestOdd(StoreBase):
         self.assertEqual(self.texts(), ["3 machines restarted, not planned."])
         self.assertEqual(self.texts(now=time.time() + 25 * 3600), [])                             # yesterday's is in the audit log
 
-    def say(self, name, boot, body=b"os=Debian\nuptime=40\n", sent=None):
+    def say(self, name, boot, body=b"os=Debian\nuptime=40\n", sent=None, late=False):
         self.now += 20
         self.c.clock = lambda: self.now
         self.c._agent_keys = lambda: {name: "k"}
         self.c._back = lambda name: None
         when = str(sent or self.now)
-        self.assertIsNone(self.c.report(name, when, boot, machineagent.signature("k", name, when, boot, body), body))
+        why = self.c.report(name, when, boot, machineagent.signature("k", name, when, boot, body), body)
+        self.assertIn("a later time is here already", why) if late else self.assertIsNone(why)
 
     def start_again(self):
         # A power cut takes all of RAM, including the last reports and the shutdown messages.
@@ -143,16 +144,30 @@ class TestOdd(StoreBase):
         self.say("lime", "b", b"new")
         latest = self.now
         self.start_again()
-        self.say("lime", "a", b"old", latest - 1)
-        self.say("lime", "c", b"repeat", latest)
-        self.say("lime", "b", b"kiwi-last reboot", latest)
+        self.say("lime", "a", b"old", latest - 1, late=True)
+        self.say("lime", "c", b"repeat", latest, late=True)
+        self.say("lime", "b", b"kiwi-last reboot", latest, late=True)
         self.assertNotIn("lime", self.c._reported_at)
         self.assertEqual(self.c.down(), [])
         self.say("lime", "b", b"newer")
-        self.say("lime", "a", b"old", self.now - 1)
+        self.say("lime", "a", b"old", self.now - 1, late=True)
         self.assertEqual(util.read_text(self.c.reports_dir + "/lime.txt"), "newer")
         self.assertEqual(self.c._boots["lime"], "b")
         self.assertEqual(sum(e["what"] == "restarted unasked" for e in self.c.audit_tail(10)), 1)
+
+    def test_two_reports_of_one_second(self):
+        """The agent reports again as soon as an order ran: its result does not wait for the next minute."""
+        self.say("lime", "a", b"first")
+        at = self.now
+        self.say("lime", "a", b"with a result", at)
+        self.assertEqual(util.read_text(self.c.reports_dir + "/lime.txt"), "with a result")
+        with mock.patch.object(self.c, "_take_report") as take:
+            for body in (b"first", b"with a result"):                                       # either one again is a repeat
+                self.say("lime", "a", body, at)
+            take.assert_not_called()
+            take.return_value = None
+            self.say("lime", "a", b"a third", at)
+            take.assert_called_once()
 
     def test_the_times_of_the_restarts_decide_which_were_together(self):
         for n in ("damson", "nashi", "kumquat"):

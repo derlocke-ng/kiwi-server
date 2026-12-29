@@ -107,6 +107,23 @@ cryptsetup reencrypt --batch-mode --progress-frequency 30 --key-file="$d/key" "$
 '''                          # not `exec`: the shell has to live on to run the trap that removes the key
 
 
+BOOT_KEY = "kiwi-install.key"       # on the boot partition of such a CoreOS machine, until its first apply
+
+# CoreOS at a provider without a drive: nothing opens its disk from the boot partition any more (opens_itself_once), and what the
+# first login needed goes too. A kernel argument that stays for a moment names a file that is gone: the boot asks for the password then.
+FORGET_BOOT_KEY = r'''
+set -eu
+unshare -m sh -c 'mount -o remount,rw /boot && if [ -f /boot/@KEY@ ]; then shred -u /boot/@KEY@ || rm -f /boot/@KEY@; fi; sync'
+if [ -f /etc/crypttab ]; then sed -i '/^root[[:space:]]/d' /etc/crypttab; fi
+rm -f /etc/luks/root
+systemctl disable --quiet @UNIT@ 2>/dev/null || true
+rm -f /etc/systemd/system/@UNIT@ @NUMBER@ /etc/kiwi-server/first-login.sh
+for k in $(rpm-ostree kargs | tr ' ' '\n' | grep '^rd.luks.key='); do
+    for i in 1 2 3 4 5 6; do rpm-ostree kargs --delete-if-present="$k" >/dev/null && break; sleep 10; done
+done
+'''.replace("@KEY@", BOOT_KEY).replace("@UNIT@", "kiwi-first-login.service").replace("@NUMBER@", "/etc/kiwi-server/first-login")
+
+
 def _path(fleet, name, kind):
     return fleet.resolve_path("secrets/luks/%s.%s" % (name, kind))
 
@@ -191,9 +208,20 @@ def _make(path, length, chosen=""):
     return key
 
 
+def opens_itself_once(host):
+    """CoreOS at a provider whose servers have no TPM and no drive (reinstall.py): its install media carry a one-time LUKS password, and
+    until the first apply its disk opens with it from the boot partition. uCore restarts twice before that apply."""
+    from . import providers
+    co = host.cfg.get("coreos") or {}
+    return host.target in ("coreos", "ucore") and providers.reinstalls(host.provider()) and bool(host.cfg.get("encryption", True)) \
+        and not co.get("luks") and not co.get("boot_device")
+
+
 def uses_one_time_key(host):
     """Installed with a one-time key that the first apply replaces: an encrypted Debian install,
-    or an encrypted board whose image kiwi-server built (armbian.encrypt with a builder)."""
+    an encrypted board whose image kiwi-server built (armbian.encrypt with a builder), or CoreOS at some providers."""
+    if opens_itself_once(host):
+        return True
     if host.target == "armbian":
         a = host.cfg.get("armbian") or {}
         return bool(a.get("encrypt") and a.get("builder"))     # armbian_build.image always uses install_key
@@ -258,7 +286,8 @@ def _one_time(host):
         _forget_install_boot(host)
         key = _make(path, ONCE_LENGTH)
         # stderr: `script` and --porcelain keep stdout for their payload
-        print(":: made %s — %s's disk asks for this LUKS password at its first boot; the first apply replaces it"
+        print((":: made %s — %s's disk opens with this LUKS password; the first apply replaces it" if opens_itself_once(host) else
+               ":: made %s — %s's disk asks for this LUKS password at its first boot; the first apply replaces it")
               % (path, host.name), file=sys.stderr)
     return key
 
@@ -446,6 +475,8 @@ def _chosen_is_on(host):
 
 
 def wants_reencrypt(host):
+    if opens_itself_once(host):         # its one-time password lay on the boot partition of a rented server
+        return True
     setting = (host.cfg.get("armbian" if host.target == "armbian" else "debian") or {}).get("reencrypt")
     return host.role == "master" if setting is None else bool(setting)
 
@@ -560,6 +591,8 @@ def _swap(host, tgt, keep):
     if once and wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())
+    if once and opens_itself_once(host):
+        remote.run(tgt, FORGET_BOOT_KEY)
     if once:
         _set_in_the_settings(host, new)     # (before the one-time one goes: a run that is cut off comes by here again)
     util.settle(next_path, key_path)

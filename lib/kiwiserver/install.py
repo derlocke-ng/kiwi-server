@@ -190,6 +190,8 @@ def attached(fleet, client, sid, restart=False):
     """Under the server lock, before replacing its record or starting it. A RAM image is the system
     itself, so a restart is safe only while its disk settings still match."""
     client = providers.using(client)
+    if providers.reinstalls(client.id):
+        return None                 # no media are attached there: an install again erases the server and starts from the beginning
     old = fleetstate.read(fleet.dir, strict=True).get("server_installs", {}).get(providers.server_key(client.id, sid))
     if not old or not old["pending"] and not (restart and (old["target"] == "coreos-ram" or old.get("updated"))):
         return None
@@ -242,6 +244,9 @@ def previous(p):
     if not old:
         return ""
     at = p["provider"] or providers.DEFAULT
+    if old["pending"] and providers.reinstalls(at):
+        return ("An install of %s on %s server %s started. Kiwi Server did not see it finish. The server may run a temporary system, "
+                "and it costs money until you delete it there." % (old["name"], at, p["sid"]))
     if old["pending"]:
         return ("An install of %s on %s server %s started. Kiwi Server did not see it finish. "
                 "Check whether %s is still attached at %s. Let the install finish before restarting." % (old["name"], at, p["sid"], old["key"], at))

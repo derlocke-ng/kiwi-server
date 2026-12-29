@@ -134,6 +134,11 @@ class Provider:
     def rescue_off(self, sid):
         raise NotImplementedError
 
+    def reinstall(self, sid, start):
+        """The server anew with one of the provider's stock systems, which erases it. `start`: the start configuration by its form
+        (reinstall.start_config). Back when the new system runs."""
+        raise NotImplementedError
+
     def offers(self):
         raise NotImplementedError
 
@@ -292,7 +297,7 @@ class Netcup(Provider):
         self._api.rescue_off(int(sid))
 
 
-GROUPS = ("servers", "disks", "power", "media", "snapshots", "rescue", "create")
+GROUPS = ("servers", "disks", "power", "media", "snapshots", "rescue", "create", "reinstall")
 KINDS = ("sign-in", "not-found", "busy", "refused", "away", "not-able")
 LONGEST = 3600          # seconds: a plug-in gives up on its own long before (15 minutes)
 WAITS = 120             # ...and a question waits so long for the one before it at the same login
@@ -306,7 +311,7 @@ class Plugin(Provider):
         self.can = tuple(g for g in GROUPS if g in about["can"])
         self.fields = tuple(dict(f) for f in about["fields"])
         self.untested = about["status"] != "ready"
-        self.iso = {k: str(about["iso"][k]) for k in ("way", "how", "cost")}
+        self.iso = {k: str(about["iso"][k]) for k in ("way", "how", "cost")} if about["iso"] else None
         self._ids = re.compile(about["ids"])
         self._program = os.path.join(folder, "provider.py")
 
@@ -526,6 +531,9 @@ class Plugin(Provider):
     def rescue_off(self, sid):
         self._ask("rescue_off", id=sid)
 
+    def reinstall(self, sid, start):
+        self._ask("reinstall", id=sid, start=dict(start))
+
     def offers(self):
         return self._rows(self._ask("offers"))
 
@@ -556,6 +564,7 @@ PROVIDERS.update((k, p) for k, p in shipped().items() if k not in PROVIDERS)
 DEFAULT = Netcup.id             # vps.server without vps.provider, and a server named directly
 NEVER = netcup.NEVER
 INSTALL = ("servers", "power", "media", "disks")
+REINSTALL = ("servers", "power", "reinstall")       # no drive for the install media: reinstall.py
 VPS = {"login": (), "list": ("servers",), "probe": ("servers",), "install": INSTALL, "detach": ("servers", "media"),
        "restart": ("servers", "power"), "snapshot": ("servers", "snapshots"), "snapshots": ("servers", "snapshots"),
        "revert": ("servers", "snapshots"), "rescue": ("servers", "power", "rescue"),
@@ -574,6 +583,8 @@ def supports(name, *groups):
 def allows(name, action):
     if action == "server":      # one page for the two groups
         return allows(name, "snapshots") or allows(name, "rescue")
+    if action == "install":
+        return bool(installs(name))
     return action in VPS and supports(name, *VPS[action])
 
 
@@ -614,7 +625,12 @@ def iso_words(name):
 
 def installs(name):
     """Where Kiwi can install by itself. Else the machine gets its media made and is started by hand."""
-    return name if supports(name, *INSTALL) else ""
+    return name if supports(name, *INSTALL) or reinstalls(name) else ""
+
+
+def reinstalls(name):
+    """Where the install starts from a stock system of the provider: there is no drive for the install media, and no TPM."""
+    return supports(name, *REINSTALL) and not supports(name, *INSTALL)
 
 
 def session(who, token_path, base=None):

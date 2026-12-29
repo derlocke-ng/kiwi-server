@@ -9340,13 +9340,16 @@ class Control:
             setupmod.add_host(path, name, "master", address=str(address).strip())
             if picked:              # the install knows where and which, and has the login
                 provider, row, login = picked
-                vps = {"provider": provider, "server": row["id"]}
-                text = fleettext.put(util.read_text(path), ["hosts", name, "vps"], vps)
-                if text is None:
-                    data = yaml.safe_load(util.read_text(path))
-                    data["hosts"][name]["vps"] = vps
-                    text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
-                util.write_text(path, text, 0o600)
+                more = {"vps": {"provider": provider, "server": row["id"]}}
+                if setupmod.master_target(provider):
+                    more["target"] = setupmod.master_target(provider)
+                for key, value in more.items():
+                    text = fleettext.put(util.read_text(path), ["hosts", name, key], value)
+                    if text is None:
+                        data = yaml.safe_load(util.read_text(path))
+                        data["hosts"][name][key] = value
+                        text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
+                    util.write_text(path, text, 0o600)
                 keep = os.path.join(self.fleet_dir, providers.get(provider).token_file())
                 util.make_folder(os.path.dirname(keep))
                 util.write_bytes(keep, util.read_bytes(login), 0o600)

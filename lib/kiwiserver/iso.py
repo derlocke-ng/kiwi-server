@@ -229,6 +229,26 @@ def mark_script(host, mid):
     return MARK_SCRIPT.replace("@ID@", mid).replace("@HOST@", host.name).replace("@MARK@", MARK)
 
 
+ONCE_SCRIPT = r"""#!/bin/bash
+# kiwi-server: the one-time LUKS password onto the boot partition, until the first apply replaces it (luks.opens_itself_once)
+kiwi_once() {
+    local p m
+    udevadm settle --timeout=30 2>/dev/null || true
+    p=$(lsblk -lnpo NAME,FSTYPE,LABEL | awk '$2 == "ext4" && $3 == "boot" { print $1; exit }')
+    m=$(mktemp -d)
+    mount "$p" "$m" || return 1
+    (umask 077; printf %s '@KEY@' > "$m/@FILE@")
+    umount "$m"; rmdir "$m"
+}
+kiwi_once || exit 1
+"""
+
+
+def once_script(key):
+    from . import luks
+    return ONCE_SCRIPT.replace("@KEY@", key).replace("@FILE@", luks.BOOT_KEY)
+
+
 POWEROFF_SCRIPT = """#!/bin/bash
 # kiwi-server: the install is done — turn the machine off so the install media
 # can be removed before it boots again (install.on_done: poweroff)
@@ -400,6 +420,11 @@ def customize_args(tc, host, ign_path, work, poweroff=True):
         argv += ["--dest-karg-append", str(k)]
     post = os.path.join(work, host.name + ".post-install.sh")
     post_text = mark_script(host, mid)
+    once = getattr(host, "unlock_once", None)
+    if once and once["key"]:
+        from . import luks
+        post_text += once_script(once["key"]).split("\n", 1)[1]
+        argv += ["--dest-karg-append", "rd.luks.key=%s=/%s:LABEL=boot" % (once["uuid"], luks.BOOT_KEY)]
     if poweroff:
         # the live system would reboot into the installed disk — with the stick
         # or the provider's ISO still first in the boot order, that boots the

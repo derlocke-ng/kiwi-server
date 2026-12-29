@@ -503,6 +503,12 @@ def onto_the_vpn(path, said=None):
     return changed
 
 
+def master_target(provider):
+    """The operating system of a new master at a provider, where it is not Debian: "" for that. Without a drive for its install media
+    Kiwi installs CoreOS there (reinstall.py)."""
+    return "coreos" if provider in providers.PROVIDERS and providers.reinstalls(provider) else ""
+
+
 @_adding
 def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False, modules=None):
     """A new host block at the end of `hosts:`, written as text so the file's comments stay.
@@ -864,7 +870,8 @@ def questions(found=None):
              **({"help": "No master yet needs this machine's static IP address at home, and it could not find it here (it is "
                          "reached through a forwarded port): give it under On site."}
                 if os.environ.get("KIWI_STARTER") == "1" and not found.get("this") else {}),
-             "options": [{"value": p.id, "label": "A rented server at %s (untested). %s" % (p.name, providers.iso_way(p.id)) if p.untested else
+             "options": [{"value": p.id, "label": "A rented server at %s (untested). %s" % (p.name, "Kiwi Server installs it for you" if providers.installs(p.id) else
+                                                                                         providers.iso_way(p.id)) if p.untested else
                           "A rented server at %s (%s)" % (p.name, "Kiwi Server installs it for you" if providers.installs(p.id) else "you start it from the install media")}
                          for p in hosters.values()] + [
                 {"value": "vps", "label": "A rented server somewhere else (you start it from the install media)"},
@@ -1303,6 +1310,9 @@ def make(answers, fleet_dir, run=None):
         defaults["unlock"] = dict(defaults.get("unlock") or {}, at_boot=a["at_boot"])
     hosts = {} if alone else {m: {"role": "master", "target": "debian", "disk": a.get("master_disk") or "auto", "master": master,
                                   "debian": {"encrypt": True}, "unlock": {"ssh": True}}}
+    if hosts and master_target(a.get("master_where")):
+        hosts[m]["target"] = master_target(a["master_where"])
+        del hosts[m]["debian"]
     if a.get("master_where") in providers.PROVIDERS:
         hosts[m]["vps"] = {"provider": a["master_where"]}
         if a.get("provider_server"):    # picked from the hoster's list: the install knows which one

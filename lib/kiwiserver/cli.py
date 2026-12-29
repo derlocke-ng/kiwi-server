@@ -19,13 +19,14 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import uuid
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgconf, wgplain
 from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, machtable, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import careful as carefulmod, install as installmod, jobsummary, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
-from . import osimage as osimagemod, renew as renewmod, selfunlock
+from . import osimage as osimagemod, reinstall as reinstallmod, renew as renewmod, selfunlock
 from .areas import NOT_REMOVED
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
@@ -1419,8 +1420,13 @@ class Renderer:
                 elif os.path.exists(stale):
                     os.unlink(stale)
         else:
-            host.unlock_standin = False
-            if unlock.wanted(host):      # the thumbprints go into the Ignition: Ignition binds the disk
+            host.unlock_standin, host.unlock_once = False, None
+            if host.target in ("coreos", "ucore") and providers.reinstalls(host.provider()):
+                # no TPM there, and no Tang server at home that it reaches: the first apply makes the binding
+                host.unlock_pins = None
+                host.unlock_once = {"number": reinstallmod.make_number(host), "uuid": str(uuid.uuid4()),
+                                    "key": luks.install_key(host) if luks.opens_itself_once(host) else ""}
+            elif unlock.wanted(host):      # the thumbprints go into the Ignition: Ignition binds the disk
                 self.scan()             # a ring at another site: through the master's relay (unlock.via filled in)
                 # uCore restarts twice before its first apply (ucore_units), and only that apply brings the Boot SSH a Tang
                 # server is forwarded through: bound to it now, it waited at its first restart for good. Its TPM until then
@@ -4670,12 +4676,15 @@ def vps_install(args, fleet, client, server):
     if args.confirmed is not None:
         installmod.check(p, args.confirmed)
     ram = h.target == "coreos-ram"
+    anew = providers.reinstalls(client.id)
+    if anew:
+        reinstallmod.refuse(h, client)
     memory = server.get("memory_mb") or 0
-    if h.target != "debian" and unlock.wanted(h) and memory and memory < COREOS_LUKS_MIB:
+    if h.target != "debian" and (unlock.wanted(h) or luks.opens_itself_once(h)) and memory and memory < COREOS_LUKS_MIB:
         raise KiwiError("%s has %d MiB of memory, and encrypting a CoreOS root copies the whole root into memory at the first boot: "
                         "it runs out and stops in emergency mode, with nothing to see from here. Give it about 4 GiB, or target: debian"
                         % (h.name, memory))
-    disks = client.disks(sid) if not ram or p["scratch"] else None
+    disks = client.disks(sid) if "disks" in client.can and (not ram or p["scratch"]) else None
     want = disks[0].get("device") if disks and not ram else None
     if want and h.cfg.get("disk") not in (want, "auto"):
         raise KiwiError("%s: disk: says %s, but the server's disk is %s (%s): set disk: %s and build again"
@@ -4806,7 +4815,9 @@ def vps_install(args, fleet, client, server):
         except OSError as e:
             raise KiwiError("Could not record the installation of %s (%s). The installer did not start." % (h.name, e)) from e
         say = lambda m: util.say("%s: %s" % (h.name, m))    # noqa: E731
-        if ram:
+        if anew:
+            current = reinstallmod.install(client, h, current, media, digest, say, check_start, check_provider)
+        elif ram:
             installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
         else:
             installmod.install(client, current, media, key, say, check_start, digest, check_provider)
@@ -4829,6 +4840,9 @@ def vps_install(args, fleet, client, server):
             util.say("%s: next: kiwi-server ram-watch %s applies its role once it answers" % (h.name, typed_path(fleet.path)))
             return
         _installed(fleet, h, current)
+        if anew:
+            reinstallmod.first_login(h, reinstallmod.reachable(current), reinstallmod.SYSTEM_WAIT)
+            say("its SSH host key is proven and on record")
 
 
 def _installed(fleet, h, server):
@@ -4837,7 +4851,7 @@ def _installed(fleet, h, server):
     if os.path.isfile(known):                          # the reinstall made new host keys, and this is why
         for a in addresses + [h.hostname]:
             subprocess.run(["ssh-keygen", "-q", "-R", a, "-f", known], capture_output=True)
-    if luks.uses_one_time_key(h):
+    if luks.uses_one_time_key(h) and not luks.opens_itself_once(h):
         if h.cfg["unlock"].get("ssh"):
             util.say("%s: the disk waits for its LUKS password: kiwi-server unlock %s %s --manual" % (h.name, typed_path(fleet.path), h.name))
         else:
@@ -7047,6 +7061,8 @@ def cmd_apply(args):
                               "%s: its name %s resolves on the VPN only, and no other address of it is on record here: give "
                               "it one with Apply over IP address" % (h.name, h.hostname))
         try:
+            if reinstallmod.number_of(h):       # installed at a provider without a drive: nothing goes there before its host key is proven
+                reinstallmod.first_login(h, remote.address_of(tgt))
             if not args.no_run and h.target == "ucore":
                 coreos_t.wait_for_ucore(h.name, tgt)    # a fresh one restarts twice by itself first
             refuse_older_page(h, tgt)       # before anything changes there
@@ -10926,7 +10942,7 @@ def _render_or_build(args, build):
                 _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
                 o = r.build(h, cache_dir_for(args))
                 util.say("%s: %s (%d MB)" % (h.name, o.iso, thin.size(thin.find(o.iso) or o.iso) >> 20))
-                if luks.uses_one_time_key(h) and not (h.target == "armbian" and util.from_an_app()):   # (a board's: its build said it)
+                if luks.uses_one_time_key(h) and not luks.opens_itself_once(h) and not (h.target == "armbian" and util.from_an_app()):   # (a board's: its build said it)
                     util.say("%s: at its first boot the disk asks for the one-time LUKS password in %s" % (h.name, luks.once_file(h)))
             else:
                 o, produced = r.render(h)

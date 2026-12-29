@@ -27,7 +27,10 @@ var document = {hidden: false, body: {appendChild: (x) => body.push(x)}, createE
   querySelector: (s) => s === "main" ? main : META ? {content: "m"} : null, addEventListener: (t, f) => (listeners[t] = listeners[t] || []).push(f)};
 function EventSource() { this.on = {}; this.readyState = 1; streams.push(this); }
 EventSource.prototype = {addEventListener: function (t, f) { this.on[t] = f; }, close: function () { this.readyState = 2; }};
-var window = {EventSource: EventSource, fetch: 1, DOMParser: function () {}};
+var window = {EventSource: EventSource, fetch: 1, DOMParser: function () {}}, events = {};
+function addEventListener(t, f) { (events[t] = events[t] || []).push(f); }
+window.addEventListener = addEventListener;
+function dispatchEvent(e) { (events[e.type] || []).forEach((f) => f(e)); }
 function fetch() { return up ? Promise.resolve({ok: true, status: 200}) : Promise.reject(new Error("refused")); }
 function setInterval(f) { timers[++count] = f; return count; }
 function clearInterval(n) { delete timers[n]; }
@@ -185,6 +188,12 @@ class DownOnThePageTest(WebBase):
                 got = ""
                 while "event: down" not in got or not got.endswith("\n\n"):
                     got += r.readline().decode()
+                # End the stream before stopping the test server. The locked page gets no second down event.
+                self.assertTrue(self.c.lock_page(cookie.partition("=")[2]))
+                self.c._came_up(n, "b2")
+                rest = r.read()
+                self.assertIn(b"event: gone", rest)
+                self.assertNotIn(b"event: down", rest)
         said = json.loads(re.search(r"event: down\ndata: (.*)\n", got).group(1))
         self.assertEqual([x["name"] for x in said["down"]], [n])
         self.assertEqual(said["say"]["title"], "%s restarts" % n)
@@ -202,6 +211,10 @@ class OpenPageTest(unittest.TestCase):
             r = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
             return json.loads(r.stdout)
+        shown("dispatchEvent({type:'kiwi-locked'})",
+              "if (streams.length !== 1 || streams[0].readyState !== 2) throw Error('stream still open')",
+              "dispatchEvent({type:'kiwi-unlocked'})", "dispatchEvent({type:'kiwi-unlocked'})",
+              "if (streams.length !== 2 || streams[1].readyState !== 1) throw Error('expected one new stream')")
         say = json.dumps({"down": [1], "say": {"title": "papaya restarts", "line": "Planned by anna, since 15:02."}})
         told, none, cut = "ev('down', %s)" % say, "ev('down', {down: [], say: null})", "broken()"
         self.assertEqual(shown(told), {"text": "papaya restarts|Planned by anna, since 15:02.", "loads": 0, "asks": True})

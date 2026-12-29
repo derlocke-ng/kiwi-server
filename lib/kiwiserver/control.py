@@ -2151,26 +2151,18 @@ class Control:
         """A login by the network password for who just changed it, after the old logins ended: an emergency login stays that person's."""
         return self._token(user if emergencylogin.is_one(user) else "admin", int(self.clock()))
 
-    def tell_all(self, title, text):
-        """On every notification channel of the network, at once and beside what goes on: what the other admins have to hear of."""
-        def work():
-            from . import notify
-            only = None
-            for tries in range(3):
+    def tell_all(self, title, text, only=None):
+        """One attempt from the emergency login worker. Return the channels still owed this message."""
+        from . import notify
+        cfg, network = self.cred_reset()._channels()
+        got = notify.send(cfg, "Kiwi %s: %s" % (network, title), text, "emergency", network, only=only)
+        for way, ok, why in got:
+            if ok or not only:
                 try:
-                    cfg, network = self.cred_reset()._channels()
-                    got = notify.send(cfg, "Kiwi %s: %s" % (network, title), text, "emergency", network, **({"only": only} if only else {}))
-                except Exception as e:      # noqa: BLE001 -- said; what it tells of is in the audit log and on the Overview
-                    util.warn("control: not told: %s: %s" % (title, e))
-                    return
-                only = [way for way, ok, _why in got if not ok]
-                for way, ok, why in got:
-                    if ok or not tries:
-                        self.audit("control", "told by %s: %s" % (way, title) if ok else "could not tell by %s: %s" % (way, why))
-                if not only or tries == 2:
-                    return
-                time.sleep(60)
-        threading.Thread(target=work, daemon=True).start()
+                    self.audit("control", "told by %s: %s" % (way, title) if ok else "could not tell by %s: %s" % (way, why))
+                except Exception as e:      # noqa: BLE001 -- a failed audit receipt does not undo delivery
+                    util.warn("control: could not log delivery by %s: %s" % (way, e))
+        return sorted(set(only or [way for way, _, _ in got]) - {way for way, ok, _ in got if ok})
 
     def reset_password(self, recovery, new, address="?", user=None):
         """The recovery key in place of a forgotten password: it opens the store, and the page
@@ -3403,6 +3395,11 @@ class Control:
         The password is right when the key it makes opens the store (locked) or is the store's control key (open). Five wrong ones from one address
         in ten minutes: it waits until the oldest is ten minutes old. `who`: whom the audit log
         names (a controller that opens the store with the network password: open_store)."""
+        result = self._login(password, address, who, look)
+        return result[0] if result else None
+
+    def _login(self, password, address, who, look):
+        """(token, opened in this call, emergency mode) on success. Only the check under the store lock decides who opened it."""
         self._login_why.set("")
         now = self.clock()
         recent = self._tries(address, now)
@@ -3467,7 +3464,8 @@ class Control:
             self._login_why.set("The secret store was closed meanwhile. Log in again.")
             return None
         # (with Emergency only on it belongs to a person: the page asks who, and only then it is a login. emergencylogin.py)
-        emergency = who == "admin" and self.password_emergency()
+        mode = self.password_emergency() if opened else why not in ("daily", "")
+        emergency = who == "admin" and mode
         token = self.emergency_logins.begin(why, address) if emergency else self._token("admin", int(now))
         if storemod.public_of(identity) != self._control_key():     # (looked at after the token: a change ends the tokens before it)
             self._login_why.set("The network password was just changed. Log in with the new one.")
@@ -3478,7 +3476,7 @@ class Control:
         if look and opened:
             self._look_after_login()            # (a thread of its own, but "looking" counts before the page that follows is drawn)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
-        return token
+        return token, opened, mode
 
     def password_why(self):
         """Why the network password logs in at this moment, with the store open: daily, accounts-down, no-admin; "" when it does not:
@@ -3539,23 +3537,28 @@ class Control:
     def open_store(self, password, who, address="?"):
         """The secret store opened with the network password by a controller (Kiwi: POST /api/store/open), with the
         login's checks and its waiting after five wrong ones. True when it is open (already, or now)."""
+        return self._open_store(password, who, address)[0]
+
+    def _open_store(self, password, who, address):
         if not self.locked():
             try:            # open already: nothing depends on the password, but the right one is worth a note (copylogin.py)
                 if password and storemod.public_of(self._password_key(password)) == self._control_key():
                     self._note_copy_login(password)
             except (KiwiError, OSError):
                 pass
-            return True
-        return self.login(password, address, who=who, look=True) is not None
+            return True, False
+        result = self._login(password, address, who, look=True)
+        if not result:
+            return False, False
+        _token, opened, mode = result
+        return True, opened and mode
 
     def open_store_as(self, password, who, address="?", person=""):
         """(open?, its emergency login or None): open_store, and with Emergency only on whose use of the network password that was: the
         controller's person; `person`, as somebody typed it, for a controller without one or a shared one. Without either it opens too."""
-        closed = self.locked()
-        if not self.open_store(password, who, address):
-            return False, None
-        if not closed or not self.password_emergency():
-            return True, None
+        ok, emergency = self._open_store(password, who, address)
+        if not emergency:
+            return ok, None
         own = self.controller_persons().get(who) or ""
         return True, self.emergency_logins.add("store-closed", person if own in ("", self.SHARED, self.NOBODY) else own, address, controller=who)
 
@@ -3604,8 +3607,9 @@ class Control:
             st = os.stat(self.fleet_path)
             mark = (st.st_mtime_ns, st.st_size, st.st_ino)
             if self._lock_after_kept[0] != mark:
-                data = yaml.safe_load(util.read_text(self.fleet_path)) or {}
-                self._lock_after_kept = (mark, pagelock.minutes((data.get("defaults") if isinstance(data, dict) else None) or {}))
+                data = yaml.safe_load(util.read_text(self.fleet_path))
+                if isinstance(data, dict):
+                    self._lock_after_kept = (mark, pagelock.minutes(data.get("defaults", {})))
         except (OSError, ValueError, yaml.YAMLError):
             pass                    # (as it was read last)
         return self._lock_after_kept[1]
@@ -13008,7 +13012,7 @@ class Control:
             elif str(what).startswith((emergencylogin.SAID, emergencylogin.DENIED)):
                 wrong, denied = [], str(what).startswith("denied")
                 if not str(what).endswith(", on " + who):       # (the phone it was done on knows)
-                    out.append({"key": "emergency-%s:%d" % ("denied" if denied else "login", t), "at": int(t),
+                    out.append({"key": "emergency-%s:%s" % ("denied" if denied else "login", e.get("emergency_id") or int(t)), "at": int(t),
                                 "text": "The person it names denied an emergency login" if denied else emergencylogin.TOLD})
             elif what in self.ODD and e.get("user") != who:
                 text = self.ODD[what]
@@ -13873,6 +13877,10 @@ class Control:
                 self.netboot_sweep()        # an installer past its time goes, also while the store is closed
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                 util.warn("control: the installers that wait: %s" % e)
+            try:
+                self.emergency_logins.retry()      # including unfinished work after a restart
+            except Exception as e:      # noqa: BLE001 -- the next tick tries again
+                util.warn("control: emergency logins: %s" % e)
             try:                            # a credential reset's waiting time: it counts with the store closed, too
                 self.cred_reset().look()
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end

@@ -1150,8 +1150,11 @@ class Form:
             opts = list(self.targets)
         elif field["path"] == ("role",):
             opts = [r["name"] for r in self.roles]
-        inh = self.inherited(field)
-        cur = self.current(field)
+        inh, cur = self.inherited(field), self.current(field)
+        if inh is not None:
+            inh = str(inh)
+        if cur is not None:
+            cur = str(cur)
         words = field.get("labels") or {}      # (At boot: Automatic, not by-itself, as the control page says it)
         labels = [words.get(o, o) for o in opts]
         if self.scope != "defaults":
@@ -12434,9 +12437,11 @@ class Window(Adw.ApplicationWindow):
 
     def emergency_answer(self, what, ident):
         """That was me, Not me or Dismiss for an emergency login, with this controller's key (`control emergency-logins`)."""
-        path = self.doc.path
+        path, gen = self.doc.path, self.generation
 
         def done(rc, out, err):
+            if gen != self.generation:
+                return False
             if rc == 0:
                 self.emergency_logins = json.loads(out)["logins"]
                 self.toast({"mine": "Confirmed", "not-mine": "Denied: the other admins are told"}.get(what, "Dismissed"))
@@ -14241,6 +14246,7 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(self.answer_fleet, gen, store, listing, err)
             if os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):       # (to a control node)
                 GLib.idle_add(self.answer_reset, gen, ask(["control", "credential-reset", path, "--porcelain"], 60)[0])
+                GLib.idle_add(self.answer_logins, gen, ask(["control", "emergency-logins", path, "--porcelain"], 60)[0])
             if isinstance(self.doc.data.get("clients"), dict) and self.doc.data["clients"] and self.doc.path == path:
                 # the desktops, for the Machines table: what the control node last heard of each
                 got, cerr = ask(["client", "list", path, "--porcelain"], 60)
@@ -14308,6 +14314,13 @@ class Window(Adw.ApplicationWindow):
         No answer: what was known stays shown."""
         if gen == self.generation and reset and reset != self.reset:
             self.reset = reset
+            self.render_current()
+        return False
+
+    def answer_logins(self, gen, got):
+        """Like the credential reset, independent of how old the machines' answers are."""
+        if gen == self.generation and got and got["logins"] != self.emergency_logins:
+            self.emergency_logins = got["logins"]
             self.render_current()
         return False
 
@@ -14391,7 +14404,6 @@ class Window(Adw.ApplicationWindow):
                 self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
                 self.silent = live.get("silent") or []                 # its services that do not answer (Overview: Services down)
                 self.unsaved = live.get("unsaved")                     # changes that are not on its disk yet
-                self.emergency_logins = live.get("emergency_logins")
             if live.get("from") == "control":
                 self._control_said = now
             if self.checked:        # not at the first look: then everything would be new

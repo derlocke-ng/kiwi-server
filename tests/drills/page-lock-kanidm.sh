@@ -11,8 +11,18 @@
 set -eu
 src=$PWD; D=${1:-/work/page-lock-lab}; K=docker.io/kanidm; V=${KANIDM:-1.12.4}; P=${PAGE_IMAGE:-localhost/kiwi-suite:latest}
 B=mcr.microsoft.com/playwright/python:v1.55.0-noble
-end() { podman rm -f -i lock-kanidm lock-page lock-walk >/dev/null 2>&1; }; trap end EXIT; end
-rm -rf "$D"; mkdir -p "$D/cli" "$D/shots"; cd "$D"; umask 077
+umask 077
+mkdir -p -- "$D"
+cd -- "$D"
+D=$(mktemp -d "$PWD/lock-XXXXXXXX")
+cd "$D"
+mkdir cli shots
+run_name=${D##*/}
+containers=()
+end() {
+  if (( ${#containers[@]} )); then podman rm -f -i "${containers[@]}" >/dev/null 2>&1; fi
+}
+trap end EXIT
 cat > server.toml <<'T'
 bindaddress = "0.0.0.0:8443"
 db_path = "/data/kanidm.db"
@@ -22,9 +32,10 @@ domain = "id.lab.test"
 origin = "https://id.lab.test:18443"
 T
 podman run --rm -v "$D:/data:z" $K/server:$V /sbin/kanidmd cert-generate -c /data/server.toml >cert.log 2>&1
-podman run -d --name lock-kanidm --memory 1g -p 127.0.0.1:18443:8443 -v "$D:/data:z" $K/server:$V /sbin/kanidmd server -c /data/server.toml >/dev/null
+id=$(podman run -d --name "$run_name-kanidm" --memory 1g -p 127.0.0.1:18443:8443 -v "$D:/data:z" $K/server:$V /sbin/kanidmd server -c /data/server.toml)
+containers+=("$id")
 for _ in $(seq 30); do curl -sk https://127.0.0.1:18443/status >/dev/null && break; sleep 1; done
-podman exec lock-kanidm /sbin/kanidmd recover-account idm_admin -c /data/server.toml 2>&1 | grep -oE 'new_password[^,}]*' | sed 's/new_password[": ]*//; s/"//g' | tr -d ' \n' > admin.pw
+podman exec "$run_name-kanidm" /sbin/kanidmd recover-account idm_admin -c /data/server.toml 2>&1 | grep -oE 'new_password[^,}]*' | sed 's/new_password[": ]*//; s/"//g' | tr -d ' \n' > admin.pw
 k() { podman run --rm --network host --add-host id.lab.test:127.0.0.1 -e KANIDM_URL=https://id.lab.test:18443 -e KANIDM_CA_PATH=/data/ca.pem \
   -e KANIDM_PASSWORD="$(cat admin.pw)" -v "$D/cli:/root:z" -v "$D:/data:ro,z" $K/tools:$V kanidm "$@" -D idm_admin </dev/null; }
 k login >/dev/null 2>&1
@@ -42,7 +53,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=control.lab.test -ke
 hosts=(--network host --add-host id.lab.test:127.0.0.1 --add-host control.lab.test:127.0.0.1 --add-host control.other.test:127.0.0.1)
 run=("${hosts[@]}" -v "$src:/src:ro,z" -v "$D:/lab:z" -w /src -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/src/lib:/src/tests)
 podman run --rm "${run[@]}" --entrypoint python3 "$P" tests/drills/page-lock-kanidm.py people
-podman run -d --name lock-page --memory 2g "${run[@]}" --entrypoint python3 "$P" tests/drills/page-lock-kanidm.py serve >/dev/null
+id=$(podman run -d --name "$run_name-page" --memory 2g "${run[@]}" --entrypoint python3 "$P" tests/drills/page-lock-kanidm.py serve)
+containers+=("$id")
 for _ in $(seq 30); do curl -sk -o /dev/null https://127.0.0.1:8443/login && break; sleep 1; done
-podman run --rm --name lock-walk --memory 3g --ipc=host "${run[@]}" "$B" sh -c \
-  "pip install -q --break-system-packages --root-user-action=ignore playwright==1.55.0 2>&1 | grep -v notice; python3 tests/drills/page-lock-kanidm.py walk" || { podman logs lock-page 2>&1 | tail -n 20; exit 1; }
+podman run --rm --name "$run_name-walk" --memory 3g --ipc=host "${run[@]}" "$B" sh -c \
+  "pip install -q --break-system-packages --root-user-action=ignore playwright==1.55.0 2>&1 | grep -v notice; python3 tests/drills/page-lock-kanidm.py walk" || { podman logs "$run_name-page" 2>&1 | tail -n 20; exit 1; }

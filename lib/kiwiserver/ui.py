@@ -881,7 +881,10 @@ def emergency_part(logins):
         return row(name if r["known"] or not r["name"] else "%s · unknown name" % name,
                    " · ".join(x for x in ("Not %s" % name if denied else "", util.at(r["at"], "%d %b %H:%M"), r["text"], r.get("controller") or "", r.get("address") or "") if x),
                    dot="bad" if denied else "warn", lines=2, buttons=[buttons[x] for x in ("mine", "not-mine", "dismiss") if x in r["can"]])
-    return group("Emergency login", [one(r) for r in logins], desc="With the network password, not confirmed yet",
+    rows = [one(r) for r in logins[:5]]
+    if len(logins) > 5:
+        rows.append(row("%d more" % (len(logins) - 5)))
+    return group("Emergency login", rows, desc="With the network password, not confirmed yet",
                  info="The name is what somebody typed. That person confirms it with their own account.", key="emergency-logins")
 
 

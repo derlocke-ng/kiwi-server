@@ -5,7 +5,7 @@ yet (Control.login). Several people know it, so the page then asks who it is, an
 "emergency (mira)". The name is only that person's word until they confirm the login with their own account: That was me, or That was
 not me. A name that is no known admin is taken as well, and marked: nobody is locked out.
 
-emergency-logins.json beside the audit log: the ones nobody has confirmed yet (names, times, addresses; no secret).
+emergency-logins.json beside the audit log: unconfirmed logins and any still owed an audit entry or a notification.
 """
 import json
 import os
@@ -19,7 +19,6 @@ from .util import KiwiError
 PENDING = "who|"                # what Control.login gives in place of a login: the password was right, the name is missing
 PENDING_SECONDS = 600
 NO_NAME = "no name"
-MOST = 100                      # kept at most; the audit log has every one
 # why the password was taken: (in the audit log, on the page)
 WHY = {"store-closed": ("the store was closed", "Store closed"), "accounts-down": ("the accounts were down", "Accounts down"),
        "no-admin": ("no admin with an account", "No admin account"), "recovery-key": ("with the recovery key", "Recovery key")}
@@ -52,23 +51,125 @@ class EmergencyLogins:
     def __init__(self, control):
         self.control, self.path = control, os.path.join(control.dir, "emergency-logins.json")
         self._lock, self._pending = threading.RLock(), {}
+        self._running = {}       # one worker each for audit and notification, True when another pass is needed
+        self._warned = False
+
+    @staticmethod
+    def _valid(r):
+        if not (isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("id", "name", "controller", "address", "why"))
+                and r["id"] and r["why"] in WHY and r.get("state") in ("open", "not-me", "mine", "dismiss")
+                and isinstance(r.get("known"), bool) and type(r.get("at")) is int and 0 <= r["at"] < 253402214400):
+            return False
+        for key in ("named", "denied", "resolved"):
+            if key in r:
+                event = r[key]
+                if not (isinstance(event, dict) and isinstance(event.get("by"), str) and isinstance(event.get("address"), str)
+                        and isinstance(event.get("audited"), bool)):
+                    return False
+        for event in (r, r.get("denied", {})):
+            if not all(isinstance(event.get(k, True), bool) for k in ("audited", "told")):
+                return False
+            ways = event.get("ways", [])
+            if not isinstance(ways, list) or not all(isinstance(w, str) for w in ways):
+                return False
+        return True
 
     def rows(self):
         try:
             got = json.loads(util.read_text(self.path))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return []
-        return [r for r in got if isinstance(r, dict) and r.get("id")] if isinstance(got, list) else []
+        except ValueError:
+            got = None
+        rows = [r for r in got if self._valid(r)] if isinstance(got, list) else []
+        with self._lock:
+            damaged = not isinstance(got, list) or len(rows) != len(got)
+            if damaged and not self._warned:
+                util.warn("control: skipped damaged emergency login data in %s" % self.path)
+            self._warned = damaged
+        return rows
 
     def _put(self, rows):
-        util.write_text(self.path, json.dumps(rows[-MOST:]) + "\n", 0o600)
+        util.write_text(self.path, json.dumps(rows) + "\n", 0o600)
+
+    @staticmethod
+    def _due(row, field):
+        # Older records predate the flags. Do not announce them all again on upgrade.
+        if not row.get(field, True):
+            yield "login", row
+        for key in (("named", "denied", "resolved") if field == "audited" else ("denied",)):
+            if not row.get(key, {}).get(field, True):
+                yield key, row[key]
+
+    def retry(self, rows=None):
+        """At each change and on the control node's timer, including its first tick after a restart."""
+        with self._lock:
+            if rows is None:
+                rows = self.rows()
+            for field in ("audited", "told"):
+                if field in self._running:
+                    self._running[field] = True
+                elif any(event for r in rows for event in self._due(r, field)):
+                    self._running[field] = False
+                    threading.Thread(target=self._work, args=(field, rows), daemon=True).start()
+
+    def _work(self, field, rows):
+        while True:
+            for row in rows:
+                for key, event in self._due(row, field):
+                    try:
+                        if field == "audited":
+                            self._audit(row, key, event)
+                            self._finish(row["id"], key, audited=True)
+                        else:
+                            failed = self._tell(row, key, event)
+                            self._finish(row["id"], key, told=not failed, ways=failed or [])
+                    except Exception as e:      # noqa: BLE001 -- left outstanding for the next tick
+                        util.warn("control: emergency login %s not %s: %s" % (row["id"], field, e))
+            with self._lock:
+                if not self._running.pop(field):
+                    return
+                rows = self.rows()
+                self._running[field] = False
+
+    def _finish(self, ident, key, **change):
+        """Neither worker holds the lock while it works. Keep any answer or other result that came meanwhile."""
+        with self._lock:
+            rows = self.rows()
+            row = next((r for r in rows if r["id"] == ident), None)
+            if row is None:
+                return
+            (row if key == "login" else row[key]).update(change)
+            if "resolved" in row and not any(self._due(row, "told")) and not any(self._due(row, "audited")):
+                rows.remove(row)
+            self._put(rows)
+
+    def _tell(self, row, key, event):
+        args = ("Emergency login denied", "The person it names says: not me. Change the network password.") if key == "denied" else (
+            TOLD, "%s. Who it was: Overview." % WHY[row["why"]][1])
+        return self.control.tell_all(*args, **({"only": event["ways"]} if event.get("ways") else {}))
+
+    def _audit(self, row, key, event):
+        details = {"address": event["address"], "emergency_id": row["id"]}
+        if key == "login":
+            name = "" if "named" in row else row["name"]       # the opening, even if the name came before the retry
+            mark = ", no name" if not name else "" if row["known"] else ", unknown name"
+            said = WHY[row["why"]][0] + mark + (", on " + row["controller"] if row["controller"] else "")
+            self.control.audit(user(name), "emergency login: %s" % said, **details)
+        elif key == "named":
+            self.control.audit(user(row["name"]), "named the emergency login on %s" % row["controller"], **details)
+        else:
+            which = "%s, %s" % (row["name"] or NO_NAME, util.at(row["at"], "%d %b %H:%M"))
+            self.control.audit(event["by"], "denied an emergency login: %s" % which if key == "denied" else
+                               "confirmed an emergency login: %s" % which if row["state"] == "mine" else
+                               "dismissed an emergency login: %s" % which, **details)
 
     def known(self):
         """The admins this node knows: who the accounts said has that role, however long ago, and logged in here once."""
         from . import may
         c = self.control
         admins = {n for n, groups in c.role_groups().items() if may.role_of_groups(groups) == "admin"}
-        return sorted(admins & c.accounts_been() or admins)
+        return sorted(admins & c.accounts_been() or admins) if admins else []
 
     # ---- the page: first the password, then the name ----
     def begin(self, why, address):
@@ -103,23 +204,21 @@ class EmergencyLogins:
 
     def add(self, why, name, address, controller=""):
         """One emergency login: kept until it is confirmed, in the audit log, and the others are told. `controller`: through which."""
-        name = clean(name)
-        name = name.lower() if name.lower() in self.known() else name
-        row = {"id": secrets.token_hex(8), "name": name, "known": name in self.known(), "why": why, "at": int(self.control.clock()),
-               "address": address, "controller": controller, "state": "open"}
+        if why not in WHY:
+            raise ValueError("unknown emergency login reason")
+        name, known = clean(name), self.known()
+        name = name.lower() if name.lower() in known else name
+        row = {"id": secrets.token_hex(8), "name": name, "known": name in known, "why": why, "at": int(self.control.clock()),
+               "address": address, "controller": controller, "state": "open", "audited": False, "told": False}
         try:
             with self._lock:
                 self._put(self.rows() + [row])
-        except OSError as e:            # (a full disk: nobody is locked out for it, and the audit log and the others know)
+                self.retry([row])
+        except OSError as e:            # a full disk must not lock anybody out
             util.warn("an emergency login is not kept for the Overview: %s" % e)
-        self._said(row)
-        self.control.tell_all(TOLD, "%s. Who it was: Overview." % WHY[why][1])
+            for action in (self._audit, self._tell):
+                threading.Thread(target=action, args=(row, "login", row), daemon=True).start()
         return row
-
-    def _said(self, row):
-        said = WHY[row["why"]][0] + ("" if row["known"] else ", unknown name" if row["name"] else ", no name") + (
-            ", on " + row["controller"] if row["controller"] else "")
-        self.control.audit(user(row["name"]), "emergency login: %s" % said, address=row["address"])
 
     def give_name(self, ident, typed, controller, address="?"):
         """The name of one that a controller without a person made: by that controller only, once."""
@@ -128,13 +227,14 @@ class EmergencyLogins:
             raise util.NamedError("person-missing", "Type a name.")
         with self._lock:
             rows = self.rows()
-            row = next((r for r in rows if r["id"] == ident and r.get("controller") == controller and not r["name"]), None)
+            row = next((r for r in rows if r["id"] == ident and r.get("controller") == controller and r["state"] == "open" and not r["name"]), None)
             if row is None:
                 raise util.NamedError("login-named", "This emergency login has a name already.")
-            name = name.lower() if name.lower() in self.known() else name
-            row.update(name=name, known=name in self.known())
+            known = self.known()
+            name = name.lower() if name.lower() in known else name
+            row.update(name=name, known=name in known, named={"by": controller, "address": address, "audited": False})
             self._put(rows)
-        self._said(dict(row, address=address))
+            self.retry([row])
         return row
 
     # ---- afterwards ----
@@ -142,14 +242,22 @@ class EmergencyLogins:
         """The ones nobody confirmed, newest first, as who looks sees them: `person`, an account ("": none), `admin`: with that role by an
         account or a controller, never by the network password. `can`: mine, not-mine for the person it names; dismiss for another
         admin once it was denied, or when nobody of that name can answer; name for the `controller` that opened the store without one."""
-        known = self.known()
+        try:
+            rows = [r for r in self.rows() if r["state"] in ("open", "not-me")]
+        except OSError as e:
+            util.warn("control: cannot read emergency logins: %s" % e)
+            return []
+        if not rows:
+            return []
+        known = self.known() if admin else []
         out = []
-        for r in reversed(self.rows()):
+        for r in reversed(rows):
             mine = bool(person) and r["name"].lower() == person.lower() and r["state"] == "open"        # (typed before there was an account, too)
             own = bool(controller) and r.get("controller") == controller
             can = ["mine", "not-mine"] if mine else ["name"] if own and not r["name"] else \
                 ["dismiss"] if admin and not own and (r["state"] == "not-me" or r["name"].lower() not in known) else []
-            out.append(dict(r, text=WHY.get(r["why"], ("", ""))[1], can=can))
+            shown = {k: r[k] for k in ("id", "name", "known", "why", "at", "address", "controller", "state")}
+            out.append(dict(shown, text=WHY[r["why"]][1], can=can))
         return out
 
     def answer(self, ident, what, by, person="", admin=False, controller="", address="?"):
@@ -161,10 +269,13 @@ class EmergencyLogins:
             if what not in row["can"]:
                 raise util.NamedError("not-yours", "Only %s can confirm it, with their own account." % row["name"] if row["name"] in self.known()
                                       else "Another admin has to dismiss it.")
-            self._put([dict(r, state="not-me") if r["id"] == ident else r for r in self.rows() if r["id"] != ident or what == "not-mine"])
-        which = "%s, %s" % (row["name"] or NO_NAME, util.at(row["at"], "%d %b %H:%M"))
-        self.control.audit(by, "confirmed an emergency login: %s" % which if what == "mine" else "denied an emergency login: %s" % which if what == "not-mine"
-                           else "dismissed an emergency login: %s" % which, address=address)
-        if what == "not-mine":
-            self.control.tell_all("Emergency login denied", "The person it names says: not me. Change the network password.")
+            rows = self.rows()
+            saved = next(r for r in rows if r["id"] == ident)
+            answer = {"by": by, "address": address, "audited": False}
+            if what == "not-mine":
+                saved.update(state="not-me", denied=dict(answer, told=False))
+            else:
+                saved.update(state=what, resolved=answer)
+            self._put(rows)
+            self.retry([saved])
         return row

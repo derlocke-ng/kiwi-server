@@ -9230,7 +9230,8 @@ def status_from_control(fleet, args):
     """For a program that reads all machines (the app, --porcelain): the control node's last look,
     when this computer is joined to one, instead of a login to every machine from here. The
     control node looks all the time, and the machines report to it by themselves. None when it
-    cannot say, or its look is old: then the machines are asked from here, as before."""
+    cannot say. With an old or incomplete look, keep only the current emergency logins
+    and ask the machines from here."""
     from . import controlsync
     if (args.hosts or args.ssh or getattr(args, "reports", None) or getattr(args, "stream", False) or getattr(args, "direct", False)
             or not args.porcelain or os.environ.get("KIWI_CONTROL_HOST") or not controlsync.remote_of(fleet.dir)):
@@ -9247,7 +9248,7 @@ def status_from_control(fleet, args):
         at = h["seen"] if h.get("seen") is not None else when
         return isinstance(at, (int, float)) and time.time() - at <= CONTROL_LOOK_AGE
     if not rows or {h["host"] for h in rows} != names or not all(fresh(h) for h in rows):
-        return None             # a machine it does not know yet, or an old word on one: asked from here
+        return {"emergency_logins": seen["emergency_logins"]} if "emergency_logins" in seen else None
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
     return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
             "unsaved": seen.get("unsaved"),             # (what waits to be saved there: Control.unsaved)
@@ -9310,7 +9311,7 @@ def cmd_status(args):
     each = getattr(args, "as_they_answer", False)
     late = []           # the control node's look, when it comes while the machines are asked from here
     seen = control_soon(fleet, args, late) if each else status_from_control(fleet, args)
-    if seen is not None:
+    if seen is not None and "hosts" in seen:
         print(json.dumps(seen, indent=None if each else 2), flush=True)
         return
     hosts = fleet.select(args.hosts)
@@ -9454,10 +9455,12 @@ def cmd_status(args):
         return {"host": h.name, "target": tgt, "ok": True, "output": human, "state": state,
                 "problems": problems, "notes": notes, "details": facts.details(notes), "facts": measured}
     if each or getattr(args, "stream", False):  # each machine's row as one line of JSON, as it answers (the control node's look)
-        up = set()
+        up, direct = set(), []
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
             for fut in concurrent.futures.as_completed([pool.submit(ask, h) for h in hosts]):
                 o = fut.result()
+                if each:
+                    direct.append(o)
                 up |= {o["host"]} if o["ok"] else set()
                 if o["ok"] and o["facts"].get("applied"):
                     record_applied(fleet, o["host"], only_new=True)
@@ -9466,7 +9469,7 @@ def cmd_status(args):
                     name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
                 print(json.dumps(o), flush=True)
         if late and late[0]:        # it knows more than the machines say here: its emergencies, services that do not answer
-            print(json.dumps(late[0]), flush=True)
+            print(json.dumps({"hosts": direct, **late[0]}), flush=True)
         accounts_again(args, fleet, roles, ms, up)
         return
     with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
@@ -9478,7 +9481,7 @@ def cmd_status(args):
             name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
     up = {o["host"] for o in out if o["ok"]}
     if args.porcelain:
-        print(json.dumps({"hosts": out}, indent=2), flush=True)
+        print(json.dumps({"hosts": out, **(seen or {})}, indent=2), flush=True)
         accounts_again(args, fleet, roles, ms, up)
         return
     for o in out:

@@ -17,7 +17,9 @@ MARK = "kiwi_page"              # the cookie a script may read: which login this
 
 def minutes(defaults):
     """security.lock_after of the network's defaults, in minutes; 0: never. What is not one of AFTER counts as not set."""
-    block = (defaults or {}).get("security")
+    if not isinstance(defaults, dict) or not isinstance(defaults.get("security", {}), dict):
+        raise ValueError("defaults and security must be mappings")
+    block = defaults.get("security")
     v = str(block.get("lock_after")) if isinstance(block, dict) and block.get("lock_after") is not None else ""
     return 0 if v == "never" else int(v) if v in AFTER else DEFAULT
 

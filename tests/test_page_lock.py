@@ -1,4 +1,5 @@
 """The control page locks itself (docs/design/page-lock.md, pagelock.py): the server's side, with a page whose script never runs."""
+import ast
 import base64
 import json
 import os
@@ -16,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import test_control_login as logins  # noqa: E402
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import config, control, pagelock, play, store, util  # noqa: E402
+from kiwiserver import config, control, form, machineagent, pagelock, play, store, util  # noqa: E402
 
 CLIENT = {"client": "papaya-control-page", "secret": "s", "issuer": "https://id.papaya.example/oauth2/openid/papaya-control-page"}
 CONF = {"authorization_endpoint": "https://id.papaya.example/ui/oauth2", "token_endpoint": "https://id.papaya.example/oauth2/token",
@@ -95,6 +96,15 @@ class LockBase(WebBase):
         return (303, to.group(1)) if self.new and to else (status, headers.get("location") or body)
 
 
+def gui_method(name, **env):
+    """Run a desktop method against stand-ins without needing GTK."""
+    path = os.path.join(os.path.dirname(__file__), "..", "gui", "kiwi-server-gui")
+    tree = ast.parse(util.read_text(path))
+    method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
+    exec(compile(ast.Module(body=[method], type_ignores=[]), path, "exec"), env)
+    return env[name]
+
+
 class PageLockTest(LockBase):
     def test_five_minutes_unused_and_nothing_is_answered(self):
         """No script has to run for it: the login's cookie alone."""
@@ -135,7 +145,9 @@ class PageLockTest(LockBase):
         self.assertEqual(self.send("/page-used", form={"csrf": "x"}, cookie=self.cookie)[0], 401)
 
     def test_what_is_open_to_everybody_stays_so_and_shows_nothing_of_the_login(self):
+        """Compatibility with the public pages while the original login is locked."""
         self.later(6)
+        self.assertEqual(self.get("/controllers")[0], 423)
         for path in ("/healthz", "/login", "/status", "/api/ca"):
             with self.subTest(path):
                 self.assertEqual(self.get(path)[0], self.send(path)[0])
@@ -277,7 +289,16 @@ class PageLockTest(LockBase):
             self.assertEqual(self.send("/api/me", cookie=self.cookie, Authorization="Bearer tok")[:2][0], 200)
             self.assertEqual(self.send("/api/me", cookie=self.cookie, Authorization="Bearer other")[0], 423)
         # an agent's report has its signature: judged by it, with such a cookie as without
-        self.assertEqual(self.send("/api/report", body={}, cookie=self.cookie)[0], self.send("/api/report", body={})[0])
+        name, key = next(iter(self.c._agent_keys().items()))
+        with mock.patch.object(self.c, "_back"):
+            for cookie in ("", self.cookie):
+                self.later(1)
+                when = str(int(self.c.clock()))
+                body = ("os Fedora\nuptime %s\n" % when).encode()
+                headers = {"X-Kiwi-Host": name, "X-Kiwi-Time": when, "X-Kiwi-Boot": "b1", "Content-Type": "text/plain",
+                           "X-Kiwi-Sign": machineagent.signature(key, name, when, "b1", body)}
+                self.assertEqual(self.send("/api/report", body=body, cookie=cookie, **headers)[:2], (200, {"ok": True}))
+                self.assertEqual(util.read_bytes(os.path.join(self.c.reports_dir, name + ".txt")), body)
 
     def test_a_store_that_closed_meanwhile_opens_with_the_password(self):
         self.later(6)
@@ -381,11 +402,18 @@ class AccountLockTest(LockBase):
                 play.asked_since(token, CLIENT["issuer"], CLIENT["client"], since, now)
 
     def test_a_clock_that_differs_locks_nobody_out(self):
+        """Compatibility with clocks ahead and behind, both checked by asked_since."""
+        mark = self.c.page_mark(self.token)
         self.at["off"] = -3 * 3600
         self.later(6)
-        self.assertEqual(self.by_account("/login/account?unlock=1"), (303, "/"))
-        self.at["off"] = 3 * 3600
-        self.assertEqual(self.by_account("/login/account", cookie=""), (303, "/"))
+        self.assertEqual(self.get("/")[0], 423)
+        with mock.patch.object(play, "asked_since", wraps=play.asked_since) as checked:
+            self.assertEqual(self.by_account("/login/account?unlock=1"), (303, "/"))
+            self.assertEqual((self.c.page_mark(self.token), self.get("/")[0]), (mark, 200))
+            checked.assert_called_once()
+            self.at["off"] = 3 * 3600
+            self.assertEqual(self.by_account("/login/account", cookie=""), (303, "/"))
+            self.assertEqual(checked.call_count, 2)
 
 
 class LoginPageTest(LockBase):
@@ -455,8 +483,35 @@ class SettingTest(LockBase):
             with self.subTest(value):
                 util.write_text(self.c.fleet_path, text.replace("defaults:\n", "defaults:\n  security: {lock_after: %s}\n" % value, 1))
                 self.assertEqual(self.c.lock_after(), minutes)
-        util.write_text(self.c.fleet_path, "defaults: [")               # (unreadable: as it was read last)
+        util.write_text(self.c.fleet_path, "defaults: {security: {lock_after: 30}}")
+        self.assertEqual(self.c.lock_after(), 30)
+        for damaged in ("defaults: [", "defaults: [oops]", "defaults: []", "defaults: {security: oops}", "[]", ""):
+            util.write_text(self.c.fleet_path, damaged)
+            self.assertEqual(self.c.lock_after(), 30, damaged)
+        util.write_text(self.c.fleet_path, "defaults: {}")
         self.assertEqual(self.c.lock_after(), 5)
+
+    def test_numeric_minutes_survive_both_pages_and_the_app(self):
+        path = self.c.fleet_path
+        text = util.read_text(path).replace("defaults:\n", "defaults:\n  security: {lock_after: 30}\n", 1)
+        util.write_text(path, text)
+        self.c.schema = lambda: {}
+        self.c.fleet_info = lambda **kw: {}
+        for look in ("classic", "shared"):
+            with self.subTest(look), mock.patch.dict(os.environ, KIWI_UI=look):
+                html = self.get("/settings")[1]
+                options = re.search(r'<select[^>]*name="f:security.lock_after"[^>]*>(.*?)</select>', html, re.S).group(1)
+                self.assertIn('value="30" selected>30 minutes', options)
+                self.assertEqual(self.ask("/settings", {"csrf": self.c.csrf(self.token), "f:security.lock_after": "30"})[0], 303)
+                self.assertEqual(util.read_text(path), text)
+        field = dict(form.BASE_GROUPS)["Security"][0]
+        widget, app = mock.Mock(), mock.Mock(scope="defaults")
+        app.current.return_value = form.Doc.parse(text).get(None, field["path"])
+        app.inherited.return_value = field["default"]
+        enum_row = gui_method("enum_row", Adw=mock.Mock(), Gtk=mock.Mock(), whole_choice=lambda _: widget)
+        enum_row(app, field)
+        widget.set_selected.assert_called_once_with(field["options"].index("30"))
+        app.write.assert_not_called()
 
     def test_what_may_be_written(self):
         for good in (None, 5, "15", 30, "60", "never"):

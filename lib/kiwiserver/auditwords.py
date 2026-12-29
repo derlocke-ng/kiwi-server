@@ -25,6 +25,7 @@ WORDS = (
       for why, word in (("the store was closed", "Store closed"), ("the accounts were down", "Accounts down"), ("no admin with an account", "No admin account"),
                         ("with the recovery key", "Recovery key")) for mark in ("", ", unknown name", ", no name") for on in ("", ", on (.+)")),
     (r"emergency login: (.+)", "Emergency login", "{0}"),
+    (r"named the emergency login on (.+)", "Emergency login named", "On {0}"),
     (r"confirmed an emergency login: (.+)", "Emergency login confirmed", "For {0}"),
     (r"denied an emergency login: (.+)", "Emergency login denied", "For {0}"),
     (r"dismissed an emergency login: (.+)", "Emergency login dismissed", "For {0}"),

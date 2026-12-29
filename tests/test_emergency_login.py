@@ -1,18 +1,21 @@
 """An emergency login belongs to a person (emergencylogin.py; docs/design/page-lock.md): with Emergency only on, the network password logs in
 while the store is closed, the accounts are down or no admin has an account; the page then asks who it is."""
+import json
 import os
 import re
 import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 import test_page_lock as lock  # noqa: E402
-from kiwiserver import auditwords, control, emergencylogin, notify, store  # noqa: E402
+from test_kiwiserver import eventually  # noqa: E402
+from kiwiserver import auditwords, cli, control, controlsync, emergencylogin, notify, store, ui, util  # noqa: E402
 
 NOT_THIS = "not the password"
 
@@ -32,6 +35,9 @@ class EmergencyBase(lock.LockBase):
         self.cookie = ""
         self.ones = self.c.emergency_logins
 
+    def settled(self):
+        self.assertTrue(eventually(lambda: not self.ones._running, seconds=10))
+
     def password(self, password=None):
         status, body, headers = self.send("/login", form={"password": password or self.PW})
         self.took(headers)
@@ -43,6 +49,7 @@ class EmergencyBase(lock.LockBase):
         self.mark = re.search(r'name="mark" value="([^"]+)"', body).group(1)
         status, got, headers = self.send("/login/who", form=dict(who, mark=self.mark))
         self.took(headers)
+        self.settled()
         return status, got
 
     def me(self):
@@ -52,7 +59,10 @@ class EmergencyBase(lock.LockBase):
         return "kiwi_session=" + self.c.login_person(person, "10.0.0.2", ["admins@x"])
 
     def answer(self, what, cookie, ident=None):
-        return self.send("/api/emergency-logins/%s/%s" % (ident or self.ones.rows()[-1]["id"], what), body={}, cookie=cookie, **{"Sec-Fetch-Site": "same-origin"})[:2]
+        path = "/api/emergency-logins/%s/%s" % (ident or self.ones.rows()[-1]["id"], what)
+        result = self.send(path, body={}, cookie=cookie, **{"Sec-Fetch-Site": "same-origin"})[:2]
+        self.settled()
+        return result
 
 
 class EmergencyLoginTest(EmergencyBase):
@@ -88,12 +98,17 @@ class EmergencyLoginTest(EmergencyBase):
         self.assertEqual(sum('name="known"' in f for f in forms), 1)
 
     def test_nobody_learns_a_name_without_the_password(self):
+        """Compatibility with the login page, including the response to an expired name question."""
         self.answers = False
         status, body = self.password(NOT_THIS)
+        self.assertEqual(status, 200)
         self.assertNotIn("mira", body)
         self.assertNotIn("mira", self.send("/login")[1])
         for mark in ("", "who|", "who|x", self.token, "admin|1|2|3|4|5|6|7"):
             status, body, headers = self.send("/login/who", form={"mark": mark, "person": "mira"})
+            self.assertEqual(status, 200, mark)
+            self.assertIn("That took too long. Log in again.", body)
+            self.assertIn('name="password"', body)
             self.assertFalse(self.took(headers), mark)
             self.assertNotIn('value="mira"', body)
 
@@ -148,9 +163,27 @@ class EmergencyLoginTest(EmergencyBase):
         self.assertEqual(self.me(), "emergency (mira)")
 
     def test_a_daily_password_asks_nobody(self):
+        """Compatibility with daily login after switching Emergency only off."""
+        self.answers = False
+        self.assertIn("Who are you?", self.password()[1])
         self.c.set_password_emergency(False)
         self.assertEqual(self.password()[0], 303)
         self.assertEqual((self.me(), self.ones.rows(), self.told), ("admin", [], []))
+
+    def test_one_mode_read_per_login(self):
+        self.answers = False
+        with mock.patch.object(self.c, "password_emergency", side_effect=[False, True]) as mode:
+            self.assertEqual(self.c.session(self.c.login(self.PW)), "admin")
+            self.assertEqual(mode.call_count, 1)
+            mark = self.c.login(self.PW)
+            self.assertEqual(self.ones.why_of(mark), "Accounts down")
+            self.assertEqual(mode.call_count, 2)
+
+    def test_no_history_for_empty_lists(self):
+        with mock.patch.object(self.c, "accounts_been", side_effect=AssertionError), mock.patch.object(self.c, "role_groups", return_value={}) as roles:
+            self.assertEqual(self.ones.seen_by(admin=True), [])
+            roles.assert_not_called()
+            self.assertEqual(self.ones.known(), [])
 
     def test_the_recovery_keys_login_is_somebodys_too(self):
         self.c.look = mock.Mock()
@@ -216,6 +249,7 @@ class AfterwardsTest(EmergencyBase):
         self.assertEqual(self.send("/emergency-login/mine", form={"ident": ident, "csrf": "x"}, cookie=mira)[2]["location"], "/login")
         self.assertEqual(len(self.ones.rows()), 1)
         self.assertEqual(self.send("/emergency-login/mine", form={"ident": ident, "csrf": csrf}, cookie=mira)[0], 303)
+        self.settled()
         self.assertEqual(self.ones.rows(), [])
 
     def test_a_viewer_sees_none_but_their_own(self):
@@ -237,16 +271,114 @@ class AfterwardsTest(EmergencyBase):
             self.assertEqual(self.enter(known="mira")[0], 303)                  # (nor a full disk)
         self.assertEqual(self.me(), "emergency (mira)")
 
+    def restart(self):
+        self.settled()
+        self.ones = self.c.emergency_logins = emergencylogin.EmergencyLogins(self.c)
+        # No new login or request. The first timer tick alone must pick up the saved work.
+        stop = threading.Event()
+        with mock.patch.object(self.c, "netboot_sweep", stop.set), mock.patch.object(self.c.cred_reset(), "look"), \
+                mock.patch.object(self.c, "locked", return_value=True), mock.patch.object(self.c, "try_auto", return_value=False):
+            self.c.loop(stop)
+        self.settled()
+
     def test_every_channel_is_told(self):
         del self.c.tell_all
-        sent = threading.Event()
-        with mock.patch.object(notify, "send", side_effect=lambda *a, **k: sent.set() or [("mail", True, "")]) as send, \
-                mock.patch.object(self.c.cred_reset(), "_channels", lambda: ({}, "example")):
+        cfg = {"mail": {"host": "smtp", "to": ["admin"]}, "ntfy": {"url": "push"}, "webhook": {"url": "hook"},
+               "team": {"mail": ["team"], "ntfy": "team-push"}}
+        with mock.patch.object(self.c.cred_reset(), "_channels", side_effect=[OSError("busy"), (cfg, "example"), (cfg, "example")]), \
+                mock.patch.object(notify, "_mail") as mail, mock.patch.object(notify, "_ntfy") as push, \
+                mock.patch.object(notify, "_webhook", side_effect=[OSError("busy"), None]) as hook:
             self.answers = False
             self.enter(known="mira")
-            self.assertTrue(sent.wait(10))
-        self.assertIn("Emergency login", send.call_args[0][1])
-        self.assertNotIn("mira", " ".join(str(a) for a in send.call_args[0]))   # (no name of a person: it may land on a lock screen)
+            row = self.ones.rows()[-1]
+            self.assertEqual((row["audited"], row["told"]), (True, False))
+            self.restart()
+            self.assertEqual(self.ones.rows()[-1]["ways"], ["webhook"])
+            self.restart()
+            self.assertTrue(self.ones.rows()[-1]["told"])
+            self.assertEqual([x.args[0]["to"] for x in mail.call_args_list], [["team"], ["admin"]])
+            self.assertEqual([x.args[0]["url"] for x in push.call_args_list], ["team-push", "push"])
+            self.assertEqual(hook.call_count, 2)
+            for channel in (mail, push, hook):
+                for call in channel.call_args_list:
+                    self.assertIn(emergencylogin.TOLD, call.args[1])
+                    self.assertNotIn("mira", str(call.args))
+
+    def test_audit_and_notification_do_not_hold_up_login_or_each_other(self):
+        gate, entered, told = threading.Event(), threading.Event(), threading.Event()
+
+        def blocked(*a, **kw):
+            entered.set()
+            gate.wait(10)
+            raise OSError("audit unavailable")
+        self.answers = False
+        mark = self.c.login(self.PW)
+        with mock.patch.object(self.c, "audit", blocked), mock.patch.object(self.c, "tell_all", lambda *a: told.set()):
+            try:
+                token = self.ones.enter(mark, "omar", "?")
+                self.assertEqual(self.c.session(token), "emergency (omar)")
+                self.assertTrue(entered.wait(5) and told.wait(5))
+                self.assertTrue(eventually(lambda: self.ones.rows()[-1]["told"], seconds=5))
+                self.assertIn("audited", self.ones._running)
+            finally:
+                gate.set()
+                self.settled()
+        self.assertFalse(self.ones.rows()[-1]["audited"])
+        self.restart()
+        self.assertTrue(self.ones.rows()[-1]["audited"])
+        self.assertEqual(self.c.audit_tail(1)[0]["user"], "emergency (omar)")
+
+    def test_denial_and_dismissal_survive_each_other_and_a_restart(self):
+        ident = self.ones.rows()[0]["id"]
+        self.told.clear()
+        with mock.patch.object(self.c, "audit", side_effect=OSError("busy")):
+            self.ones.answer(ident, "not-mine", "account:mira", person="mira")
+            self.settled()
+            self.assertEqual(self.told, ["Emergency login denied"])
+            self.ones.answer(ident, "dismiss", "account:omar", admin=True)
+            self.settled()
+            self.assertEqual(self.ones.seen_by(admin=True), [])
+        self.restart()
+        self.assertEqual(self.ones.rows(), [])
+        self.assertEqual(self.told, ["Emergency login denied"])
+        self.assertEqual([e["what"].split()[0] for e in self.c.audit_tail(2)], ["dismissed", "denied"])
+
+    def test_confirmation_does_not_cancel_an_undelivered_message(self):
+        self.told.clear()
+        with mock.patch.object(self.c, "tell_all", side_effect=OSError("offline")):
+            row = self.ones.add("accounts-down", "omar", "?")
+            self.settled()
+            self.ones.answer(row["id"], "mine", "account:omar", person="omar")
+            self.settled()
+            for _ in range(3):
+                self.ones.retry()
+                self.settled()
+            saved = self.ones.rows()[-1]
+            self.assertTrue(saved["audited"] and saved["resolved"]["audited"])
+            self.assertFalse(saved["told"])
+            self.assertEqual([r["name"] for r in self.ones.seen_by()], ["mira"])
+        self.restart()
+        self.assertEqual(self.told, [emergencylogin.TOLD])
+        self.assertEqual([r["name"] for r in self.ones.rows()], ["mira"])
+
+    def test_older_logins_remain_answerable(self):
+        first = self.ones.rows()[0]
+        self.ones._put([first] + [dict(first, id=str(i), name="name%s" % i) for i in range(99)])
+        self.ones.add("accounts-down", "omar", "?")
+        self.settled()
+        rows = self.ones.seen_by("mira", True)
+        self.assertEqual(len(rows), 101)
+        self.assertEqual([r["title"] for r in ui.emergency_part(rows)["rows"]],
+                         ["omar", "name98", "name97", "name96", "name95", "96 more"])
+        self.assertEqual(self.answer("mine", self.account("mira"), first["id"])[0], 200)
+
+    def test_damaged_records_are_reported_once_and_skipped(self):
+        good = self.ones.rows()[0]
+        self.ones._put([{"id": "one"}, dict(good, at=10**100), dict(good, name=[]), good, dict(good, why="daily"), dict(good, known=1)])
+        with mock.patch.object(util, "warn") as warn:
+            for _ in range(2):
+                self.assertEqual([r["id"] for r in self.ones.seen_by(admin=True)], [good["id"]])
+            warn.assert_called_once()
 
 
 class AppTest(EmergencyBase):
@@ -259,7 +391,9 @@ class AppTest(EmergencyBase):
 
     def app(self, path, name="phone", body=None):
         with mock.patch.object(self.c, "controller", lambda _token: name):
-            return self.send(path, body=body, cookie="", Authorization="Bearer x")[:2]
+            result = self.send(path, body=body, cookie="", Authorization="Bearer x")[:2]
+            self.settled()
+            return result
 
     def open(self, person=None, name="phone"):
         self.c.lock_store()
@@ -294,6 +428,26 @@ class AppTest(EmergencyBase):
             got = self.open("Jo")[1]["emergency"]
             self.assertEqual(got, {"id": got["id"], "name": "Jo", "known": False})
 
+    def test_only_the_controller_that_opened_the_store_is_recorded(self):
+        states = iter([True, True, False])
+        with mock.patch.object(self.c, "locked", lambda: next(states, False)), mock.patch.object(self.c, "_open") as opened:
+            self.assertEqual(self.c.open_store_as(self.PW, "phone"), (True, None))
+            opened.assert_not_called()
+        self.assertEqual(self.ones.rows(), [])
+
+    def test_two_openings_in_one_second_and_a_later_name(self):
+        first = self.open()[1]["emergency"]["id"]
+        second = self.open("mira")[1]["emergency"]["id"]
+        self.assertEqual(self.app("/api/emergency-logins/%s/name" % first, body={"person": "omar"})[0], 200)
+        log = self.c.audit_tail(20)
+        self.assertEqual(auditwords.said(log[0])["title"], "Emergency login named")
+        for entry in log:
+            entry["time"] = log[0]["time"]
+        with mock.patch.object(self.c, "audit_tail", return_value=log):
+            keys = [o["key"] for o in self.c.odd("tablet") if o["text"] == emergencylogin.TOLD]
+        self.assertCountEqual(keys, ["emergency-login:" + first, "emergency-login:" + second])
+        self.assertEqual(self.told, [emergencylogin.TOLD] * 2)
+
     def test_no_emergency_without_the_setting_or_with_an_open_store(self):
         self.persons = {"phone": "mira"}
         self.assertEqual(self.app("/api/store/open", body={"password": self.PW}), (200, {"open": True}))
@@ -323,6 +477,43 @@ class AppTest(EmergencyBase):
         self.assertTrue(self.c.open_store(self.PW, "phone"))
         self.c.set_password_emergency(False)
         self.assertEqual(self.app("/api/me")[1]["password"], {"taken": True, "why": "daily"})
+
+
+class DesktopTest(unittest.TestCase):
+    def test_a_late_answer_belongs_to_the_old_network(self):
+        callbacks = []
+        app = mock.Mock(generation=1, emergency_logins=[], cli="kiwi-server")
+        thread = lambda target, daemon: SimpleNamespace(start=target)  # noqa: E731
+        answer = lock.gui_method("emergency_answer", json=json, threading=SimpleNamespace(Thread=thread),
+                                 GLib=SimpleNamespace(idle_add=lambda *args: callbacks.append(args)),
+                                 run_cli=lambda *a, **kw: (0, '{"logins": [{"id":"old"}]}', ""))
+        answer(app, "mine", "one")
+        app.generation = 2
+        done, *args = callbacks.pop()
+        done(*args)
+        self.assertEqual(app.emergency_logins, [])
+        app.toast.assert_not_called()
+        app.render_current.assert_not_called()
+
+    def test_login_list_is_independent_of_machine_age(self):
+        from test_silent_control_node import app_window
+        fleet = SimpleNamespace(dir=".", hosts={"one": {}})
+        args = SimpleNamespace(hosts=[], ssh=False, porcelain=True)
+        rows = [{"id": "login"}]
+        seen = {"hosts": [{"host": "one"}], "time": time.time() - 901, "emergency_logins": rows}
+        with mock.patch.object(controlsync, "status_api", return_value=seen), mock.patch.object(controlsync, "remote_of", return_value=True), \
+                mock.patch.dict(os.environ, KIWI_CONTROL_HOST=""):
+            self.assertEqual(cli.status_from_control(fleet, args), {"emergency_logins": rows})
+        app, _ = app_window()
+        app.emergency_logins = None
+        answer = lock.gui_method("answer_logins")
+        answer(app, app.generation, {"logins": rows})
+        app.answer_machines(app.generation, {"hosts": []})
+        answer(app, app.generation, None)
+        answer(app, app.generation - 1, {"logins": []})
+        self.assertEqual(app.emergency_logins, rows)
+        answer(app, app.generation, {"logins": []})
+        self.assertEqual(app.emergency_logins, [])
 
 
 class WordsTest(unittest.TestCase):

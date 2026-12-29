@@ -150,13 +150,15 @@ DEFAULTS = {
         "kernel_arguments": [],
         "non_free_firmware": True,
         "iso_url": None,
+        "iso_sha256": None,
     },
     "armbian": {
         "board": None,           # its name at dl.armbian.com: odroidn2, odroidm1, uefi-arm64, ...
         "release": "trixie",
         "branch": "current",
         "variant": "minimal",    # minimal or server
-        "image_url": None,       # another .img.xz (its .sha beside it)
+        "image_url": None,       # another .img.xz
+        "image_sha256": None,
         # its root is in LUKS: an image built with Armbian's build framework (CRYPTROOT_ENABLE), its
         # key in secrets/luks/<host>.key. Then unlock.rings binds it as a Debian machine's disk.
         "encrypt": False,

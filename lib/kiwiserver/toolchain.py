@@ -18,7 +18,7 @@ import subprocess
 from . import util
 from .util import KiwiError
 
-TOOLS = ("butane", "coreos-installer", "xorriso", "cpio", "gzip", "curl", "xz", "sfdisk", "debugfs", "e2fsck", "certutil")
+TOOLS = ("butane", "coreos-installer", "xorriso", "cpio", "gzip", "curl", "gpgv", "xz", "sfdisk", "debugfs", "e2fsck", "certutil")
 IMAGE = "localhost/kiwi-server-toolchain"
 
 

@@ -31,12 +31,14 @@ file. It carries no secret and no network data: every starter stick is the same.
 
 **The live system (the starter stick)** installs, and is careful about where:
 
-- It lists the disks and leaves out the starter stick it started from and every removable or
-  USB disk. With exactly one disk left it installs there. With none it does not install: it
-  says so on the screen and on a small page at the machine's IP address, and waits. With
-  several, the page shows them with one button each (an idea from KIWI NG's disk dialog); the
-  one pressed is erased and installed on, the others stay as they are (built in 2.154.0). A
-  stopped install shows the installer's last lines on that page.
+- It leaves out the starter stick and every removable or USB disk. With no suitable disk,
+  it waits. With just one empty disk it installs automatically. Checking that every byte
+  is zero can take a while. With several disks, choose one on the page.
+- Use a trusted local network. The stick serves `http://kiwi.local` on port 80. To erase a
+  disk, pick a disk or install without encryption, enter the six characters on the computer's
+  screen. The QR code holds the address and code. After five wrong answers, restart from
+  the stick. At the keyboard, type ERASE or PLAIN when asked. No code is needed there.
+  A stopped install shows the installer's last lines on the page.
 - A disk that already holds a Kiwi system is not installed over. The live system says
   "this machine is installed already: take the stick out", and waits. A starter stick left
   in a machine whose firmware starts from USB first does not reinstall it every boot.
@@ -58,7 +60,7 @@ file. It carries no secret and no network data: every starter stick is the same.
 - The disk is encrypted (since 2.159.0, design/encryption.md): the Tang servers (the
   network's servers that let disks unlock at boot) do not exist before there is a network, so the machine's TPM unlocks it until the network adopts it and
   binds it to its Tang servers or to the LUKS password. A machine without a TPM 2.0 (or with
-  less than 4 GB) installs only after PLAIN at its screen or the page's button, and then
+  less than 4 GB) installs only after PLAIN at its screen or confirmation with the code on the page, and then
   says on every page that its disk is not encrypted.
 
 ## What the page does after the first-run setup

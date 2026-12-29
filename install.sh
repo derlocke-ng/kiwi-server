@@ -103,6 +103,19 @@ do_install() {
     # compiled the whole library again (0.46 s instead of 0.18 s, 16 Dec 2026). A newer Python ignores it: slower, not wrong
     python3 -m compileall -q "$LIB/kiwiserver" "$LIB/kiwimodules" "$LIB/shamir_mnemonic" >/dev/null 2>&1 || true
 
+    # This installer never needs root. If the computer has no gpgv, bring it in the same image as the ISO tools.
+    if ! command -v gpgv >/dev/null 2>&1; then
+        local rt
+        for rt in podman docker; do
+            command -v "$rt" >/dev/null 2>&1 && break
+        done
+        if ! command -v "$rt" >/dev/null 2>&1; then
+            warn "Install gpgv to check Debian and Armbian downloads (gnupg2 on Fedora)."
+        elif ! "$rt" run --rm --pull=never localhost/kiwi-server-toolchain gpgv --version >/dev/null 2>&1; then
+            "$PREFIX/bin/kiwi-server" toolchain build || warn "Install gpgv or run kiwi-server toolchain build again."
+        fi
+    fi
+
     say "done — try: kiwi-server doctor  |  kiwi-server init  |  kiwi-server-gui"
     if ! command -v butane >/dev/null 2>&1 || ! command -v coreos-installer >/dev/null 2>&1 ||
        ! command -v xorriso >/dev/null 2>&1; then

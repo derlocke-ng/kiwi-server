@@ -56,7 +56,7 @@ from kiwiserver import shape  # noqa: E402
 from kiwiserver import watchdog as watchdogmod  # noqa: E402
 from kiwiserver import access as accessmod  # noqa: E402
 from kiwiserver import fleettext, onion as onionmod  # noqa: E402
-from kiwiserver import starter  # noqa: E402
+from kiwiserver import qr, starter  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+0000000000000000000 test@kiwi"
@@ -992,10 +992,13 @@ print("\n".join(d.get("sigs", [])))
         write(os.path.join(self.tmp, "disks.json"), json.dumps(full))
         write(os.path.join(fake, "lsblk"), self.FAKE_LSBLK)
         write(os.path.join(fake, "wipefs"), self.FAKE_WIPEFS)
+        # A tiny disk stands in for every /dev name. The raw disk test uses its own files.
+        write(os.path.join(fake, "blockdev"), '#!/bin/sh\necho 4096\n')
+        write(os.path.join(fake, "cmp"), '#!/bin/bash\nif [[ $3 == /dev/* ]]; then set -- "$1" "$2" /dev/zero "$4"; fi\nexec /usr/bin/cmp "$@"\n')
         write(os.path.join(fake, "findmnt"), '#!/bin/sh\necho "$FAKE_LIVE"\n')
         write(os.path.join(fake, "mount"), '#!/bin/sh\nfor p in $FAKE_MARKED; do [ "$p" = "$3" ] && touch "$4/kiwi-starter.installed"; done\nexit 0\n')
         write(os.path.join(fake, "umount"), '#!/bin/sh\nrm -f "$1"/*\n')
-        for t in ("lsblk", "wipefs", "findmnt", "mount", "umount"):
+        for t in ("lsblk", "wipefs", "findmnt", "mount", "umount", "blockdev", "cmp"):
             os.chmod(os.path.join(fake, t), 0o755)
         path = os.path.join(self.tmp, "live.sh")
         write(path, script or starter.install_script())
@@ -1031,8 +1034,8 @@ print("\n".join(d.get("sigs", [])))
                          "several /dev/vda /dev/vdb")
         self.assertEqual(self.decide(dict({"/dev/vda": {"SIZE": 8 * self.G}}, **self.OTHERS)), "small /dev/vda")
         self.assertEqual(self.decide(dict(vda, **{"/dev/vdb": {"SIZE": 15 * self.G}})), "install /dev/vda")
-        # blank: an empty partition table is blank; a partition, a file system or any other signature is not
-        self.assertEqual(self.decide({"/dev/vda": dict(blank, sigs=["gpt", "PMBR"])}), "install /dev/vda")
+        # a partition table counts even when it has no partitions
+        self.assertEqual(self.decide({"/dev/vda": dict(blank, sigs=["gpt", "PMBR"])}), "ask /dev/vda")
         self.assertEqual(self.decide({"/dev/vda": dict(blank, sigs=["ext4"], FSTYPE="ext4")}), "ask /dev/vda")
         self.assertEqual(self.decide({"/dev/vda": dict(blank, sigs=["zfs_member"])}), "ask /dev/vda")
         self.assertEqual(self.decide({"/dev/vda": dict(blank, parts=[{"NAME": "/dev/vda1"}])}), "ask /dev/vda")
@@ -1056,6 +1059,13 @@ print("\n".join(d.get("sigs", [])))
         self.assertIn("sdc  64.0 GB  Card  (removable, left alone)", text)
         self.assertNotIn("zram", text)
         self.assertIn("too small", self.decide({"/dev/vda": {"SIZE": 8 * self.G}}, call="describe"))
+
+    def test_raw_disk(self):
+        path = os.path.join(self.tmp, "disk")
+        for data, answer in ((bytes(4096), "install"), (os.urandom(4096), "ask"), (bytes(2048) + b"x" + bytes(2047), "ask"),
+                             (bytes(4095) + b"x", "ask"), (bytes(4095), "ask")):
+            util.write_bytes(path, data, 0o600)
+            self.assertEqual(self.decide({path: {"SIZE": 20 * self.G}}), answer + " " + path)
 
     def test_what_a_disk_holds(self):
         def holds(d, name="/dev/vda"):
@@ -1111,19 +1121,42 @@ print("\n".join(d.get("sigs", [])))
                                capture_output=True, text=True, env=dict(os.environ, KIWI_PAGE_DIR=os.path.join(self.tmp, "page")))
             self.assertEqual(r.returncode == 0, yes, repr(typed))
 
-    def page(self, request, state="ask", nonce="12345678901234567890"):
+    def test_install_code_on_the_console_only(self):
+        path = os.path.join(self.tmp, "live.sh")
+        write(path, starter.install_script())
         d = os.path.join(self.tmp, "page")
-        shutil.rmtree(d, ignore_errors=True)
-        os.makedirs(d)
-        write(os.path.join(d, "state"), state + "\n")
-        write(os.path.join(d, "message"), "kiwi: one disk <here>\nInstalling Kiwi ERASES this disk\n")
-        if nonce:
-            write(os.path.join(d, "nonce"), nonce + "\n")
+        codes = []
+        for _ in range(2):
+            # Capture only the console, with the journal on stdout as usual.
+            r = subprocess.run(["bash", "-c", '. "$0"; start_page; say() { echo "$*"; echo "$*" >&2; }; code_screen', path],
+                               text=True, capture_output=True, env=dict(os.environ, KIWI_PAGE_DIR=d), check=True)
+            code = util.read_text(os.path.join(d, "code")).strip()
+            self.assertRegex(code, "^[0-9a-f]{6}$")
+            self.assertIn("Install code: " + code, r.stderr)
+            matrix = qr.matrix("http://kiwi.local/#code=" + code, mask=0)
+            with mock.patch.object(qr, "matrix", return_value=matrix):
+                self.assertIn(qr.text_blocks(""), r.stderr)
+            self.assertEqual(r.stdout, "")
+            codes.append(code)
+        self.assertNotEqual(*codes)
+
+    def page(self, request, state="ask", nonce="12345678901234567890", again=False):
+        d = os.path.join(self.tmp, "page")
+        if not again:
+            shutil.rmtree(d, ignore_errors=True)
+            os.makedirs(d)
+            write(os.path.join(d, "state"), state + "\n")
+            write(os.path.join(d, "message"), "kiwi: one disk <here>\nInstalling Kiwi ERASES this disk\n")
+            if nonce:
+                write(os.path.join(d, "nonce"), nonce + "\n")
+            write(os.path.join(d, "code"), "0ab1ce\n")
+            write(os.path.join(d, "wrong"), "")
         path = os.path.join(self.tmp, "page.sh")
         write(path, starter.page_script())
         r = subprocess.run(["bash", path], input=request.encode(), capture_output=True, timeout=30,
                            env=dict(os.environ, KIWI_PAGE_DIR=d))
         out = r.stdout.decode()
+        self.assertNotIn("0ab1ce", out)
         head, _, body = out.partition("\r\n\r\n")
         self.assertIn("Content-Length: %d\r\n" % len(body.encode()), head)
         return head.split("\r\n")[0], body, os.path.exists(os.path.join(d, "yes")), util.read_text(os.path.join(d, "state")).strip()
@@ -1135,8 +1168,8 @@ print("\n".join(d.get("sigs", [])))
         self.assertIn("<input type=hidden name=n value=12345678901234567890>", body)
         self.assertIn("<button>Erase this disk and install</button>", body)
         self.assertFalse(yes)
-        # the yes: a POST with the number the page carries; then the page says it installs
-        form = "n=12345678901234567890"
+        self.assertIn("name=code", body)
+        form = "n=12345678901234567890&code=0ab1ce"
         post = "POST /erase HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s"
         status, body, yes, state = self.page(post % (len(form), form))
         self.assertEqual((status, yes, state), ("HTTP/1.0 200 OK", True, "installing"))
@@ -1151,7 +1184,7 @@ print("\n".join(d.get("sigs", [])))
             status, body, yes, _ = self.page(request, **kw)
             self.assertFalse(yes, request)
             self.assertNotEqual(status, "HTTP/1.0 200 OK", request)
-        # no TPM: the page's button installs without encryption, with the page's number only
+        # no TPM: a separate confirmation with the same screen code
         status, body, yes, _ = self.page("GET / HTTP/1.1\r\n\r\n", state="plain")
         self.assertIn("<button>Install WITHOUT encryption</button>", body)
         self.assertNotIn("Erase this disk", body)
@@ -1161,6 +1194,41 @@ print("\n".join(d.get("sigs", [])))
         status, body, yes, _ = self.page("GET / HTTP/1.1\r\n\r\n", state="info")
         self.assertNotIn("<button>", body)                              # several disks: nothing to press
         self.assertIn("refresh", self.page("GET / HTTP/1.1\r\n\r\n", state="installing")[1])
+        self.assertIn("refresh", self.page("GET / HTTP/1.1\r\n\r\n", state="checking")[1])
+
+    def test_install_code_attempts(self):
+        def post(code, **kw):
+            body = "n=12345678901234567890" + code
+            return self.page("POST /erase HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body), **kw)
+        for state in ("ask", "plain"):
+            status, body, yes, _ = post("", state=state)
+            self.assertEqual((status, yes), ("HTTP/1.0 403 Forbidden", False))
+            self.assertIn("Enter the code", body)
+            for i in range(5):
+                status, body, yes, _ = post("&code=0ab1cd", again=True)
+                self.assertFalse(yes)
+                self.assertEqual(status, "HTTP/1.0 403 Forbidden" if i < 4 else "HTTP/1.0 423 Locked")
+                self.assertIn("Wrong code" if i < 4 else "Restart", body)
+            self.assertEqual(post("&code=0ab1ce", again=True)[0], "HTTP/1.0 423 Locked")
+            self.assertFalse(post("&code=0ab1ce", again=True)[2])
+            status, body, _, _ = self.page("GET /index.html HTTP/1.1\r\n\r\n", again=True)
+            self.assertEqual(status, "HTTP/1.0 423 Locked")
+            self.assertNotIn("<button>", body)
+
+    def test_install_code_attempts_share_the_limit(self):
+        self.page("GET /index.html HTTP/1.1\r\n\r\n")
+        d = os.path.join(self.tmp, "page")
+        form = "n=12345678901234567890&code=123abc"
+        request = "POST /erase HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s" % (len(form), form)
+        clients = [subprocess.Popen(["bash", os.path.join(self.tmp, "page.sh")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    env=dict(os.environ, KIWI_PAGE_DIR=d)) for _ in range(8)]
+        for p in clients:
+            p.stdin.write(request.encode())
+            p.stdin.flush()
+        replies = [p.communicate(timeout=10)[0].splitlines()[0] for p in clients]
+        self.assertEqual(replies.count(b"HTTP/1.0 403 Forbidden"), 4)
+        self.assertEqual(replies.count(b"HTTP/1.0 423 Locked"), 4)
+        self.assertFalse(os.path.exists(os.path.join(d, "yes")))
 
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_the_first_run_is_https_with_a_certificate_of_its_own(self):
@@ -1199,10 +1267,10 @@ print("\n".join(d.get("sigs", [])))
         write(live, starter.install_script())
         # the install script: the page's choice by number, never by name
         stub = 'describe() { printf "  sda  500.1 GB  Samsung SSD\\n  nvme0n1  256.0 GB  WD Black\\n"; }'
-        p = subprocess.Popen(["bash", "-c", '. "$0"; %s; choose_disk /dev/sda /dev/nvme0n1' % stub, live],
-                             stdout=subprocess.PIPE, text=True, env=dict(os.environ, KIWI_PAGE_DIR=d))
+        p = subprocess.Popen(["bash", "-c", '. "$0"; %s; start_page; choose_disk /dev/sda /dev/nvme0n1' % stub, live],
+                             stdout=subprocess.PIPE, text=True, env=dict(os.environ, KIWI_PAGE_DIR=d, KIWI_CONSOLES="/dev/null"))
         for _ in range(600):                                # the script writes state after choices
-            if os.path.exists(os.path.join(d, "state")):
+            if os.path.isfile(os.path.join(d, "state")) and util.read_text(os.path.join(d, "state")).strip() == "choose":
                 break
             time.sleep(0.05)
         self.assertEqual(util.read_text(os.path.join(d, "state")).strip(), "choose")
@@ -1222,7 +1290,11 @@ print("\n".join(d.get("sigs", [])))
         for bad in ("n=%s&d=3" % nonce, "n=1&d=2", "n=%s" % nonce, "n=%s&d=x" % nonce):
             self.assertIn("403 Forbidden", ask(post % (len(bad), bad)), bad)         # no such disk, not this page's number
         self.assertFalse(os.path.exists(os.path.join(d, "yes")))
-        good = "n=%s&d=2" % nonce
+        code = util.read_text(os.path.join(d, "code")).strip()
+        self.assertNotIn(code, body)
+        old = "n=%s&d=2" % nonce
+        self.assertIn("403 Forbidden", ask(post % (len(old), old)))
+        good = old + "&code=" + code
         self.assertIn("200 OK", ask(post % (len(good), good)))
         out, _ = p.communicate(timeout=20)
         self.assertEqual(out.strip(), "/dev/nvme0n1")
@@ -2727,10 +2799,15 @@ class TestNetboot(Base):
                             fh.write(signed[k])
                         out.append(p)
                     ok.stdout = "\n".join(out) + "\n"
+                elif argv[0] == "curl" and sums:
+                    write(argv[argv.index("-o") + 1], sums if argv[-1].endswith("SHA256SUMS") else "signed")
+                elif argv[0] == "gpgv":
+                    write(argv[argv.index("--output") + 1], "Codename: trixie\nSHA256:\n %s %d main/installer-amd64/current/images/SHA256SUMS\n"
+                          % (hashlib.sha256(sums.encode()).hexdigest(), len(sums)))
                 elif argv[0] == "curl" and "-o" in argv:
                     raise AssertionError("fetched without Fedora's signature: %s" % argv)
                 elif argv[0] == "curl":
-                    ok.stdout = sums if argv[-1].endswith("SHA256SUMS") else json.dumps(stream)
+                    ok.stdout = json.dumps(stream)
                 elif argv[0] == "butane":
                     write(argv[argv.index("-o") + 1], "{}")
                 elif argv[:3] == ["coreos-installer", "pxe", "customize"]:

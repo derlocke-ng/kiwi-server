@@ -7,8 +7,9 @@
 FROM registry.fedoraproject.org/fedora:latest
 
 RUN dnf -y install --setopt=install_weak_deps=False \
-        butane coreos-installer xorriso cpio gzip curl gnupg2 util-linux \
+        gnupg2 butane coreos-installer xorriso cpio gzip curl util-linux \
         xz e2fsprogs nss-tools age bash \
+    && gpgv --version \
     && dnf clean all
 
 WORKDIR /work

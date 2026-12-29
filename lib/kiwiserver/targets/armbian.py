@@ -18,7 +18,7 @@ import shlex
 import tempfile
 
 from .. import adopt as adoptmod
-from .. import util
+from .. import iso as isomod, util
 from ..util import KiwiError
 from . import ROLE_DIR, ROLE_SCRIPT, agent_files, role_unit
 
@@ -62,28 +62,38 @@ def download_url(cfg):
 
 
 def base_image(tc, cfg, cache_dir):
-    """The board's image (.img.xz), downloaded once and checked against Armbian's .sha file."""
+    """Check Armbian's signature on the compressed image, including a copy already here."""
     os.makedirs(cache_dir, exist_ok=True)
-    url = download_url(cfg)
-    r = tc.run(["curl", "-fsSL", "--retry", "3", "-o", "/dev/null", "-w", "%{url_effective}", url],
+    own = download_url(cfg)
+    manual = cfg.get("image_url")
+    if manual:
+        local, sha = isomod.manual_image(cfg, "image")
+        if local:
+            return local
+    r = tc.run(["curl", "-fsSL", "--retry", "3", "-o", "/dev/null", "-w", "%{url_effective}", own],
                mounts=[cache_dir], capture=True)
-    url = (r.stdout or "").strip() or url
+    url = (r.stdout or "").strip() or own
     name = os.path.basename(url)
-    if not name.endswith(".img.xz"):
-        raise KiwiError("%s is not an Armbian .img.xz (is armbian.board right?)" % url)
-    sha = tc.run(["curl", "-fsSL", "--retry", "3", url + ".sha"], mounts=[cache_dir], capture=True).stdout.split()[0]
+    if not manual:
+        if not name.endswith(".img.xz"):
+            raise KiwiError("%s is not an Armbian .img.xz (is armbian.board right?)" % url)
+        sha = tc.run(["curl", "-fsSL", "--retry", "3", url + ".sha"], mounts=[cache_dir], capture=True).stdout.split()[0]
     path = os.path.join(cache_dir, name)
-    if os.path.isfile(path) and util.sha256_file(path) == sha:
-        util.say("using cached %s" % name)
-        return path
-    util.say("downloading %s" % url)
     with tempfile.TemporaryDirectory(dir=cache_dir) as work:
-        part = os.path.join(work, name + ".part")
-        util.write_bytes(part, b"", 0o600)
-        tc.run(["curl", "-fL", "--retry", "3", "-o", part, url], mounts=[cache_dir])
-        if util.sha256_file(part) != sha:
-            raise KiwiError("checksum mismatch for %s — download corrupted?" % name)
-        os.replace(part, path)
+        if os.path.isfile(path) and (not sha or util.sha256_file(path) == sha):
+            util.say("using cached %s" % name)
+            part = path
+        else:
+            util.say("downloading %s" % url)
+            part = os.path.join(work, name + ".part")
+            util.write_bytes(part, b"", 0o600)
+            tc.run(["curl", "-fL", "--retry", "3", "-o", part, url], mounts=[cache_dir])
+            if sha and util.sha256_file(part) != sha:
+                raise KiwiError("checksum mismatch for %s — download corrupted?" % name)
+        if not manual:
+            isomod.verify_signature(tc, work, "armbian", url + ".asc", own + ".asc", part)
+        if part != path:
+            os.replace(part, path)
     return path
 
 

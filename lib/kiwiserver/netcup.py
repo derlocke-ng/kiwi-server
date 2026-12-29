@@ -420,6 +420,7 @@ def boot_live(client, server, iso_path, key, say, check, sha256, previous, check
     if old and old == previous and old != key:
         try:
             client.delete_iso(old)
+            return old
         except KiwiError as e:
             say("the OS image before (%s) stays in netcup's storage: %s" % (old, e))
 

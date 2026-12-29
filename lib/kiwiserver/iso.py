@@ -445,6 +445,72 @@ def coreos_iso(tc, host, ign_path, out_iso, cache_dir):
 
 # ---- Debian --------------------------------------------------------------------------
 
+KEYS = os.path.join(os.path.dirname(__file__), "keys")
+
+
+def verify_signature(tc, work, publisher, url, official, path=None):
+    """Check a detached signature over path, or return only the signed text of an InRelease file.
+    Keep the key beside the download. The host of a Flatpak cannot see the app's /app, nor can a toolchain container."""
+    key = publisher + ".gpg"
+    source = os.path.join(KEYS, key)
+    if not os.path.isfile(source):
+        raise KiwiError("Missing signing key %s. Install kiwi-server again" % key)
+    ring = os.path.join(work, key)
+    shutil.copyfile(source, ring)
+    sig = os.path.join(work, "signature")
+    for address in dict.fromkeys((url, official)):
+        r = tc.run(["curl", "-fsSL", "--retry", "3", "-o", sig, address], mounts=[work], capture=True, check=False)
+        if r.returncode == 0:
+            break
+    else:
+        raise KiwiError("Could not fetch the signature from %s. Try again later" % official)
+    # A bad signature stops the build, even if a different server would give us another one.
+    out = os.path.join(work, "Release")
+    args = [sig, path] if path else ["--output", out, sig]
+    mounts = [work, util.parent(path)] if path else [work]
+    r = tc.run(["gpgv", "--keyring", ring] + args, mounts=mounts, capture=True, check=False)
+    if r.returncode in (126, 127):
+        raise KiwiError("Install gpgv or rebuild the kiwi-server toolchain")
+    if r.returncode:
+        raise KiwiError("The signature from %s did not check out. Fetch the image again" % address)
+    if not path:
+        return util.read_text(out)
+
+
+def debian_sums(tc, base, cache_dir, release=None, arch=None):
+    """The CD team signs the sums directly. The installer team lists their SHA-256 in the archive's signed InRelease."""
+    os.makedirs(cache_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache_dir) as work:
+        sums = os.path.join(work, "SHA256SUMS")
+        tc.run(["curl", "-fsSL", "--retry", "5", "-o", sums, base + "SHA256SUMS"], mounts=[work])
+        if release:
+            rel = "main/installer-%s/current/images/SHA256SUMS" % arch
+            url = base.split("/main/installer-")[0] + "/InRelease"
+            official = "https://deb.debian.org/debian/dists/%s/InRelease" % release
+            lines = verify_signature(tc, work, "debian-archive", url, official).splitlines()
+            if "Suite: " + release not in lines and "Codename: " + release not in lines:
+                raise KiwiError("The signed Debian release does not match %s. Check the mirror" % release)
+            entry = [util.sha256_file(sums), str(os.path.getsize(sums)), rel]
+            if not any(line.split() == entry for line in lines):
+                raise KiwiError("Debian's signed checksum for SHA256SUMS does not match. Try another mirror")
+        else:
+            verify_signature(tc, work, "debian-cd", base + "SHA256SUMS.sign", base + "SHA256SUMS.sign", sums)
+        return util.read_text(sums)
+
+
+def manual_image(cfg, kind):
+    """A person's own file or URL. Only a checksum they supplied can vouch for it."""
+    path = cfg[kind + "_url"]
+    sha = str(cfg.get(kind + "_sha256") or cfg.get("sha256") or "").strip().lower() or None
+    if not sha:
+        util.warn("This image is unchecked because no %s_sha256 was set." % kind)
+    if not os.path.isfile(path):
+        return None, sha
+    if sha and util.sha256_file(path) != sha:
+        raise KiwiError("The checksum for %s does not match. Check the file" % path)
+    return os.path.abspath(path), sha
+
+
 def resolve_netinst(sha256sums_text, arch="amd64"):
     """(filename, sha256) of the netinst for `arch` listed in a SHA256SUMS file."""
     for line in sha256sums_text.splitlines():
@@ -463,21 +529,22 @@ def debian_base_iso(tc, cfg, cache_dir):
     base = DEBIAN_BASE % arch
     url = cfg.get("iso_url")
     if url:
-        name, sha = os.path.basename(url), None
+        local, sha = manual_image(cfg, "iso")
+        if local:
+            return local
+        name = os.path.basename(url)
     elif str(cfg.get("release") or "stable") not in CURRENT_RELEASES:
         raise KiwiError("debian.release is %s but only the current stable (%s) is at %s — "
                         "set debian.iso_url to that release's netinst image"
                         % (cfg.get("release"), "/".join(CURRENT_RELEASES), base))
     else:
-        r = tc.run(["curl", "-fsSL", "--retry", "5", base + "SHA256SUMS"],
-                   mounts=[cache_dir], capture=True)
-        name, sha = resolve_netinst(r.stdout, arch)
+        name, sha = resolve_netinst(debian_sums(tc, base, cache_dir), arch)
         url = base + name
     path = os.path.join(cache_dir, name)
     if os.path.isfile(path) and (sha is None or util.sha256_file(path) == sha):
         util.say("using cached %s" % name)
         return path
-    if through_cache(tc, url, path, cache_dir) and (sha is None or util.sha256_file(path) == sha):
+    if sha and through_cache(tc, url, path, cache_dir) and util.sha256_file(path) == sha:
         return path         # checked against the SHA256SUMS of Debian's own server
     util.say("downloading %s" % url)
     tc.run(["curl", "-fL", "--retry", "5", "-o", path + ".part", url], mounts=[cache_dir])

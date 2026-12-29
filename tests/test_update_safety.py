@@ -17,7 +17,7 @@ from kiwi_test import own_network
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from kiwiserver import control, facts, jobsummary, selfupdate, util  # noqa: E402
+from kiwiserver import cli, control, facts, jobsummary, selfupdate, util  # noqa: E402
 
 
 class Update(unittest.TestCase):
@@ -435,6 +435,26 @@ class Update(unittest.TestCase):
         note = next(p for p in facts.assess(missed)[1] if p["key"] == "update-missed")
         self.assertNotIn("full", note["text"] + note["line"])
         self.assertIn("the pull failed", note["text"])
+
+
+class CheckingImages(unittest.TestCase):
+    """The mark that keeps the earlier images until the update's checks passed: written, cleared, and never a fault of its own."""
+
+    def run_it(self, script, job):
+        script = (script % job).replace("/var/lib/kiwi-server", self.d).replace("/run/kiwi-apply.lock", self.d + "/apply.lock")
+        r = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_only_its_own_update_clears_it_and_a_lost_one_is_no_fault(self):
+        self.d = self.enterContext(tempfile.TemporaryDirectory())
+        mark = Path(self.d, "checking-images")
+        self.run_it(cli.CHECK_IMAGES, "aa")
+        self.run_it(cli.CHECK_IMAGES, "bb")         # a later update
+        self.run_it(cli.IMAGES_CHECKED, "aa")
+        self.assertEqual(mark.read_text(), "bb\n")
+        self.run_it(cli.IMAGES_CHECKED, "bb")
+        self.assertFalse(mark.exists())
+        self.run_it(cli.IMAGES_CHECKED, "bb")       # a master in RAM comes back without it
 
 
 if __name__ == "__main__":

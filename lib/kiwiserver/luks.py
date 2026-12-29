@@ -153,11 +153,14 @@ def aside_keys(host, most=12):
     (unlock.open_data)."""
     if getattr(host, "fleet", None) is None:
         return []
-    d, out = host.fleet.resolve_path("secrets/luks/removed/" + host.name), []
+    top, out = host.fleet.resolve_path("secrets/luks/removed"), []
+    d = os.path.join(top, host.name)
     keys = tuple(".%s.%s" % (host.name, kind) for kind in _KEYS)
-    for f in sorted(os.listdir(d) if os.path.isdir(d) else [], reverse=True):
-        if f.endswith(keys):
-            out += [ln for ln in _read(os.path.join(d, f)).splitlines() if ln and ln not in out]
+    mine = [os.path.join(d, f) for f in sorted(os.listdir(d) if os.path.isdir(d) else [], reverse=True) if f.endswith(keys)]
+    # (set aside before 2.450.0: a folder a day)
+    days = [x for x in sorted(os.listdir(top) if os.path.isdir(top) else [], reverse=True) if re.fullmatch(r"\d{4}-\d\d-\d\d", x)]
+    for f in mine + [os.path.join(top, day, "%s.%s" % (host.name, kind)) for day in days for kind in _KEYS]:
+        out += [ln for ln in _read(f).splitlines() if ln and ln not in out]
     return out[:most]
 
 

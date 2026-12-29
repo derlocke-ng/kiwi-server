@@ -318,7 +318,8 @@ disk_full() {   # AT: the disk of the images at AT % or more: the stack's old im
         (
             if command -v flock >/dev/null 2>&1; then exec 8>>"$lock" && flock -n 8 || exit 75; fi
             # The update let go of the lock. Its services still have to answer the controller.
-            if [ -e "$keep/../checking-images" ]; then
+            # (a job that broke off leaves its mark: after a day it holds nothing back, a full disk would stop more than old images help)
+            if [ -n "$(find "$keep/../checking-images" -mmin -1440 2>/dev/null)" ]; then
                 [ -e "$run/disk.waiting" ] || { say "the disk is at $pct %: waiting for the update checks before removing old images"; touch "$run/disk.waiting"; }
                 exit 75
             fi

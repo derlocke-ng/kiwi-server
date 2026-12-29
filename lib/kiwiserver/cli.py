@@ -1685,24 +1685,22 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
 
 
 def init_store(st, head, key_text, **how):
-    """Show the recovery key before the original folder goes, even when stdout is a pipe to Kiwi Server."""
-    shown = False
-
+    """Store.init, and its recovery key shown whatever fails once the store exists, Ctrl-C too (`st.made`; a failure
+    before that has taken back what it made). Returns the recovery key."""
     def show(recovery, saved):
-        nonlocal shown
         try:
             util.say(head)
             if not saved:
                 util.warn("no keyring took the controller key. Open the secret store with the recovery key below")
         finally:
-            print(key_text % recovery, flush=True)
-            shown = True
+            print(key_text % recovery)
     try:
-        st.init(show=show, **how)
+        st.init(**how)
     except BaseException:
-        if st.made and not shown:
+        if st.made:
             show(*st.made)
         raise
+    show(*st.made)
     return st.made[0]
 
 
@@ -1738,7 +1736,6 @@ def cmd_init(args):
     asking = not (args.answers or args.example or args.domain)
     # a wizard's network lives in ~/kiwi unless a place is named, as the app's does
     dest = args.path or (os.path.join(os.path.expanduser("~/kiwi"), "fleet.yaml") if asking else "fleet.yaml")
-    store.Store.for_fleet(dest).recover_init()
     if os.path.exists(dest):
         raise util.Worded("%s exists — not overwriting it%s" % (dest, "" if args.path else
                           ": name another file, kiwi-server init ~/kiwi-2/fleet.yaml"),
@@ -6146,8 +6143,8 @@ echo %s > "$tmp"
 mv -T "$tmp" "$mark"
 sync -f "$mark"
 """
-IMAGES_CHECKED = IMAGE_CHECK + """[ "$(cat "$mark")" = %s ] || { echo "This update no longer has its mark on the machine" >&2; exit 1; }
-rm "$mark"
+# (a master in RAM lost its mark with its restart, a later job has one of its own: neither is this update's fault)
+IMAGES_CHECKED = IMAGE_CHECK + """if [ -e "$mark" ] && [ "$(cat "$mark")" = %s ]; then rm -f "$mark"; fi
 """
 # how an apply ends that did all it had to and found a container not up, or an image it could not pull (lib.sh's
 # ks_not_up). An update goes on then: a newer image may be what that container needs. Until 15 December 2026 one such

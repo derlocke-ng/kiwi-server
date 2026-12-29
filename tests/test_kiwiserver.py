@@ -13570,6 +13570,9 @@ class TestManage(Base):
             luks.forget_earlier(h)
         self.assertEqual(luks.earlier_keys(h), ["five"])
         self.assertEqual(luks.aside_keys(h), ["four", "three", "two", "one"])
+        # set aside before 2.450.0, a folder a day: still tried, after the newer ones
+        write(os.path.join(removed, "2026-12-20", "sh3.key"), "zero")
+        self.assertEqual(luks.aside_keys(h), ["four", "three", "two", "one", "zero"])
 
     def test_a_machine_leaves_for_good(self):
         self.enterContext(mock.patch.object(wgplain, "push_all", return_value=[]))

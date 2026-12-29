@@ -790,7 +790,6 @@ class Store:
         self.dir = os.path.abspath(fleet_dir)
         self.ram = ram
         self.file = os.path.join(self.dir, FILE)
-        self.initial = self.file + ".init"
         self.recipients = os.path.join(self.dir, RECIPIENTS)
         self.link = os.path.join(self.dir, "secrets")
 
@@ -798,18 +797,7 @@ class Store:
     def for_fleet(cls, fleet_path):
         return cls(os.path.dirname(os.path.abspath(fleet_path)))
 
-    def recover_init(self):
-        if os.path.lexists(self.initial):
-            with util.dir_lock(self.dir, ".push.lock", read=True):
-                if self.dir not in _MOVING and os.path.lexists(self.initial):
-                    _MOVING.add(self.dir)
-                    try:
-                        self._recover_init()
-                    finally:
-                        _MOVING.discard(self.dir)
-
     def exists(self):
-        self.recover_init()
         if os.path.lexists(self.file + ".starting"):
             raise KiwiError("Making the secret store was interrupted. Keep the original secrets folder. Move secrets.age.starting, "
                             "secrets.age and secrets.recipients aside in %s before trying again" % self.dir)
@@ -1685,7 +1673,6 @@ class Store:
     def recover_move(self):
         """A move to combined keys that was cut off (a crash, a power cut): finished when its new files
         were being put in place, else undone. "finished", "undone" or None (nothing to do)."""
-        self.recover_init()
         self.finish_swap()
         path = os.path.join(self.dir, JOURNAL)
         if not os.path.isfile(path):
@@ -1912,7 +1899,7 @@ class Store:
     def locked(self):
         return self.exists() and not self.is_open()
 
-    def _encrypt(self, data, new=None, private=None, initial=None):
+    def _encrypt(self, data, new=None, private=None):
         listed = util.read_bytes(self.recipients)
         blob = encrypt_bytes(self.recipients, data, " the secret store")
         tmp = util.tmp_name(self.file)
@@ -1933,9 +1920,6 @@ class Store:
             if new is None:
                 util.settle(tmp, self.file)
             else:
-                # A cut just after publication must still tell this file from somebody else's.
-                initial["file"] = hashlib.sha256(blob).hexdigest()
-                util.write_text(self.initial, json.dumps(initial), 0o600)
                 util.settle(tmp, self.file, new=new)
         except BaseException:           # on a full disk the half-written file would hold the last room: what comes next must fit
             with contextlib.suppress(OSError):
@@ -2082,7 +2066,7 @@ class Store:
             self._discard(old)
         return home
 
-    def init(self, combined=False, more=None, show=None):
+    def init(self, combined=False, more=None):
         """secrets/ into the store. Returns (recovery key, whether the keyring took the desktop key).
         The plaintext goes only after both keys have been seen to open the file. Its keys are classic
         (X25519); `combined`: classic and post-quantum together (X25519 with ML-KEM-768, age 1.3 or
@@ -2096,38 +2080,30 @@ class Store:
         # A close must not mistake the new folder for an interrupted open. Lock the folder itself if there is
         # no lock file yet, so a failed first run leaves no file behind.
         with self.alone(read=True):
-            _MOVING.add(self.dir)
-            try:
-                return self._init(combined, more, show)
-            finally:
-                _MOVING.discard(self.dir)
+            return self._init(combined, more)
 
-    def _init(self, combined, more, show):
+    def _init(self, combined, more):
         pq = bool(combined)
         desktop, recovery = keygen(pq), keygen(pq)
-        # Until the recovery key goes out, take back only what this call made. A power cut leaves the sums for the next command.
+        # Up to the link to RAM nothing of it counts: any failure (a full disk is an OSError, Ctrl-C no Exception) takes
+        # back what this call made, and only that, so that no secrets.age is left whose recovery key nobody was shown;
+        # `left` says what could not be. From the link on the store exists: `made` has its recovery key, and nothing is
+        # taken back whatever fails.
         self.made, self.left = None, []
         run, begun, aside = util.Made(), {"sums": {}}, self.link + ".replaced"
         text = ("# who can open secrets.age: one public key per way of opening it\n"
                 "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
-        if os.path.lexists(aside):
-            raise KiwiError("%s is already there. Check it before making the secret store" % aside)
-        note = {"list": text, "desktop": _item(desktop[0]), "folder": os.lstat(self.link).st_ino}
-        util.write_text(self.initial, json.dumps(note), 0o600)
         try:
             fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
             run.created(self.recipients)
             with os.fdopen(fd, "w") as f:
                 f.write(text)
-                f.flush()
-                os.fsync(f.fileno())
-            begun["sums"][self.recipients] = _item(text)
-            note["link"] = self._tree()         # a restart can put this controller's RAM folder elsewhere
+            begun["sums"][self.recipients] = hashlib.sha256(text.encode()).hexdigest()
             plain = snapshot(self.link)
             # The key that signs network backups must never be in the original folder, even after a cut.
             data = with_files(plain, {COPY_KEY: (copy_key_from(recovery[0]) + "\n").encode(),
                                       COPY_KEY_FOR: (key_sum(recovery[1]) + "\n").encode(), **(more or {})})
-            written = begun["sums"][self.file] = self._encrypt(data, new=run, initial=note)
+            written = begun["sums"][self.file] = self._encrypt(data, new=run)
             blob = util.read_bytes(self.file)       # both checks on the same bytes, and those we wrote
             if hashlib.sha256(blob).hexdigest() != written or util.read_text(self.recipients) != text:
                 raise KiwiError("the secret store changed while it was being made. Your secrets folder stays as it was")
@@ -2156,107 +2132,15 @@ class Store:
                 raise KiwiError("A file may still be open. The original secrets folder stays in plain text. Check for changes and try again")
             begun["link"] = self._tree()
             os.symlink(begun["link"], self.link)
-            if show:
-                show(recovery[0], saved)
-            note["cleanup"] = hashlib.sha256(plain).hexdigest()
-            util.write_text(self.initial, json.dumps(note), 0o600)
             self.made = (recovery[0], saved)
         except BaseException:
             if not self.made:
                 self.left = self._init_undone(run, begun)
-                os.remove(self.initial)
             raise
-        if _unused(aside, plain):       # writing the recovery key to a pipe may have waited for its reader
-            shutil.rmtree(aside, ignore_errors=True)
+        shutil.rmtree(aside, ignore_errors=True)
         if os.path.lexists(aside):
             util.warn("%s is left in plain text. A file may still be open. Check for changes before deleting the folder" % aside)
-        else:
-            util._sync_parent(self.initial)
-            os.remove(self.initial)
         return self.made
-
-    def _recover_init(self):
-        aside = self.link + ".replaced"
-        changed = KiwiError("Making the secret store was interrupted and the files changed. Check %s before trying again" % self.dir)
-        try:
-            note = json.loads(util.read_text(self.initial))
-            if os.path.islink(self.initial) or not isinstance(note, dict) or not note.get("folder") or not note.get("desktop") or not isinstance(note.get("list"), str):
-                raise changed
-            moved = os.path.lexists(aside)
-            if moved and (os.path.islink(aside) or os.lstat(aside).st_ino != note["folder"]):
-                raise changed
-            if os.path.islink(self.recipients) or os.path.islink(self.file):
-                raise changed
-            listed = util.read_bytes(self.recipients) if os.path.lexists(self.recipients) else None
-            if listed is not None and listed != note["list"].encode():
-                if "file" in note or not note["list"].encode().startswith(listed):
-                    raise changed
-                # The list may have been empty before we started. Keep it either way.
-                folder = tempfile.mkdtemp(prefix="before-save-", dir=self.dir)
-                os.rename(self.recipients, os.path.join(folder, RECIPIENTS))
-                util.warn("The unfinished list of controller keys is kept in %s" % folder)
-            starting = self.file + ".starting"
-            if os.path.isdir(starting) and not os.path.islink(starting) and not moved and "cleanup" not in note:
-                # On a mount without links the exclusive copy can be half written. Keep both files.
-                copy = os.path.join(starting, "copy")
-                if os.path.isfile(copy) and util.sha256_file(copy) == note.get("file"):
-                    folder = tempfile.mkdtemp(prefix="before-save-", dir=self.dir)
-                    if os.path.isfile(self.file):
-                        if not util.read_bytes(copy).startswith(util.read_bytes(self.file)):
-                            raise changed
-                        os.rename(self.file, os.path.join(folder, FILE))
-                    os.rename(starting, os.path.join(folder, os.path.basename(starting)))
-                    util.warn("The interrupted copy of the secret store is kept in %s" % folder)
-                elif not os.listdir(starting):
-                    os.rmdir(starting)
-            if os.path.lexists(self.file) and util.sha256_file(self.file) != note.get("file"):
-                raise changed
-            if note.get("cleanup"):
-                if moved:
-                    if not os.path.isfile(self.file) or not os.path.isfile(self.recipients):
-                        raise changed
-                    # The cut may have left only part of the folder. Keep even a late edit before removing it.
-                    plain = snapshot(aside)
-                    if hashlib.sha256(plain).hexdigest() != note["cleanup"]:
-                        self.keep("secrets", plain)
-                    if not _unused(aside, plain):
-                        raise changed
-                    shutil.rmtree(aside)
-                util.warn("Making the secret store was interrupted. Check that you kept the recovery key")
-            else:
-                run = util.Made()
-                for path in (self.recipients, self.file):
-                    if os.path.isfile(path):
-                        run.created(path)
-                ram = self.runtime() if os.path.isfile(self.recipients) else None
-                if moved:
-                    if os.path.islink(self.link):
-                        if os.readlink(self.link) != note.get("link") or self.changed():
-                            raise changed
-                        os.remove(self.link)
-                    if os.path.lexists(self.link):
-                        raise changed
-                    os.rename(aside, self.link)
-                if os.path.islink(self.link) or os.lstat(self.link).st_ino != note["folder"]:
-                    raise changed
-                if ram:
-                    sid = list_id(note["list"])
-                    if self._owns(ram):
-                        self._discard(ram)
-                if run.undo({self.file: note.get("file"), self.recipients: _item(note["list"])}):
-                    raise changed
-                if ram and _item(keyring_get(sid)) == note["desktop"]:
-                    try:
-                        with keyring_lock():
-                            if _item(keyring_get(sid)) == note["desktop"] and not keyring_clear(sid):
-                                util.warn("Check the controller key %s left in the keyring" % sid)
-                    except (KiwiError, OSError):
-                        util.warn("Check the controller key %s left in the keyring" % sid)
-                util.warn("Making the secret store was interrupted and undone. The original secrets folder is back. Make the secret store again")
-            util._sync_parent(self.initial)
-            os.remove(self.initial)
-        except (OSError, ValueError) as e:
-            raise KiwiError("Making the secret store was interrupted. Check %s and try again (%s)" % (self.dir, e))
 
     def _init_undone(self, run, begun):
         """What a failed init made, taken back, each step on its own. Returns what could not be: [(where, what about it)]."""

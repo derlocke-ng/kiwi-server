@@ -225,7 +225,10 @@ def row(r, ctx):
     buttons = [control(b, ctx) for b in r.get("buttons") or []]
     chevron = go is not None and r["go"].startswith("/") and not any(b["do"] == r["go"] for b in r.get("buttons") or [])
     tail = spark(r["spark"]) if r.get("spark") else ""
-    tail += "".join(pill(t, k) for t, k in r.get("pills") or []) + (pill(r["tag"], "acc") if r.get("tag") else "")
+    pills = "".join(pill(t, k) for t, k in r.get("pills") or [])
+    # (beside buttons in a box of their own: on a phone they get a line under the name where both do not fit)
+    split = bool(pills and buttons and not tail)
+    tail += ("" if split else pills) + (pill(r["tag"], "acc") if r.get("tag") else "")
     if r.get("parts"):                      # (a chip each with the app's name, as Machines has them)
         tail += '<span class="adw-parts">%s</span>' % "".join('<span class="ks-part"%s>%s</span>' % (
             (' title="%s"' % esc(t)) if t else "", esc(n)) for n, t in r["parts"])
@@ -252,6 +255,8 @@ def row(r, ctx):
         tail += icon("adw-external-link-symbolic")
     elif r.get("arrow"):
         tail += theme_icon("pan-end-symbolic", "ico sym adw-exparrow")
+    if split:
+        tail = '<span class="adw-pills">%s</span><span class="adw-acts">%s</span>' % (pills, tail)
     pic = ""
     if r.get("icon"):
         name, level, tip = (list(r["icon"]) + ["", ""])[:3]
@@ -1218,7 +1223,7 @@ textarea{padding:6px 9px}
 .adw-row.activatable{cursor:pointer}.adw-row.activatable:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
 .adw-rt{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;margin:6px 0;overflow-wrap:anywhere}
 .adw-rt .subtitle{font-size:smaller;opacity:.55}
-.adw-rs{display:flex;align-items:center;gap:6px;flex:none}.adw-rs form{display:inline-flex;margin:0}
+.adw-rs{display:flex;align-items:center;gap:6px;flex:none}.adw-pills,.adw-acts{display:flex;align-items:center;gap:6px}.adw-rs form{display:inline-flex;margin:0}
 .adw-value{text-align:right;max-width:60ch}.adw-value.sel{user-select:text}
 .adw-row>.ks-dot{margin:0 6px 0 4px}.adw-gap{display:inline-block;width:34px;flex:none}.adw-row.even{min-height:58px}
 .adw-hs{display:flex;align-items:center;gap:4px}.adw-hbtn .ico{width:16px;height:16px}.adw-hs form{display:inline-flex;margin:0}
@@ -1443,6 +1448,7 @@ min-height:52px;font-size:.78em}.adw-vs a span{max-width:100%;overflow:hidden;te
 .adw-row:has(.subtitle):has(.adw-rs .adw-btn){flex-wrap:wrap;row-gap:4px;padding-top:8px;padding-bottom:8px}
 .adw-row:has(.subtitle):has(.adw-rs .adw-btn)>.adw-rt{flex:1 1 calc(100% - 28px)}
 .adw-row:has(.subtitle):has(.adw-rs .adw-btn)>.adw-rs{margin-left:auto}
+.adw-rs:has(>.adw-pills){flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end}.adw-pills{margin-right:auto}
 .adw-shell>aside.adw-side{display:flex;position:fixed;top:0;bottom:0;left:0;z-index:40;width:min(340px,88vw);height:auto;transform:translateX(-100%);
 visibility:hidden;transition:transform .2s ease,visibility 0s linear .2s;box-shadow:0 0 0 1px rgb(0 0 6/7%),0 4px 24px rgb(0 0 6/24%);overscroll-behavior:contain}
 html.adw-sideopen .adw-shell>aside.adw-side{transform:none;visibility:visible;transition:transform .2s ease}

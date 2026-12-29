@@ -154,10 +154,10 @@ If interrupted, keep both `NAME.once` and `NAME.next` in `secrets/luks/`.
 Kiwi Server saves the new password in `NAME.next` before changing the disk.
 You may already need it at the console even while Kiwi Server shows the old
 password. Once the board is running, repeat `apply` with the same settings.
-It checks which password works and tries `cryptsetup reencrypt` again.
-With the change still recorded in the LUKS2 header, `cryptsetup` can resume.
-A power cut may require recovery. If the disk finished but the reply was
-lost, the change can start over. On success Kiwi Server keeps the new
+The new volume key goes on in the machine when the connection breaks or
+Kiwi Server stops: the next `apply` waits for it and takes its result. After
+a power cut, `cryptsetup` resumes from the LUKS2 header with the next
+`apply`. On success Kiwi Server keeps the new
 password in `NAME.key` and removes `NAME.once`.
 If you changed cards, the previous card's password stays in
 `NAME.before` or with the passwords set aside under `secrets/luks/removed/`.

@@ -502,6 +502,8 @@ class TestOwnLuks(Base):
             self.assertEqual([r["password"] for r in logins.disk(h)], [disk.key])
             for f in self.left(h):
                 os.remove(os.path.join(os.path.dirname(luks.key_file(h)), f))
+        write(luks._path(h.fleet, h.name, "next"), "left over")     # (with none before it, nobody can say which disk has it)
+        self.assertEqual((luks.pending_key(h), logins.disk(h)), ("", []))
 
     def board(self, once="", key="", passphrase=OWN):
         h = self.machine(once=once, key=key)

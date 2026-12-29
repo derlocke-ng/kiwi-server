@@ -483,6 +483,29 @@ class RoutesTest(WebBase):
         self.c.shown("other", "sum2", "VPN configuration shown", device="annas-phone")
         self.assertEqual(sorted(said()), [("other", "VPN configuration shown")] + [("pixel", "VPN configuration shown")] * 2)
 
+    def test_a_password_change_that_was_cut_off_is_shown_with_the_one_before(self):
+        import copy
+        from kiwiserver import logins, luks, unlock
+        fleet = config.Fleet.load(self.c.fleet_path)            # (the page's machine is a stand-in's: into the fleet file's words)
+        h = fleet.hosts[self.machine] = copy.copy(next(iter(fleet.hosts.values())))
+        h.name = self.machine
+        self.enterContext(mock.patch.object(config.Fleet, "load", lambda *a, **kw: fleet))
+        util.make_folder(os.path.dirname(luks.key_file(h)))
+        util.write_text(luks._path(h.fleet, h.name, "renew"), "new-one-of-it", 0o600)
+        with mock.patch.object(unlock, "_way", lambda h: "console"):
+            self.assertEqual(self.c.machine_passwords(self.machine), [])         # (none known before it: nobody can say what it is)
+            util.write_text(luks.key_file(h), "one-before-it", 0o600)
+            self.assertEqual((self.c.machine_password(self.machine), self.c.machine_passwords(self.machine)),
+                             ("one-before-it", ["one-before-it", "new-one-of-it"]))
+            body = self.ask("/hosts/%s?look=shared&show=luks" % self.machine)[1]
+            self.assertLess(body.index("one-before-it"), body.index("new-one-of-it"))
+            self.assertIn(logins.PENDING, body)
+            self.assertNotIn("new-one-of-it", self.ask("/hosts/%s?look=shared" % self.machine)[1])
+            shown = self.call("GET", "/api/hosts/%s/luks-password" % self.machine)[-1]
+            self.assertIn("new-one-of-it", json.dumps(shown))
+            os.remove(luks._path(h.fleet, h.name, "renew"))
+            self.assertEqual(self.c.machine_passwords(self.machine), ["one-before-it"])
+
     def test_a_secret_shown_only_when_asked_for(self):
         shown = lambda: [e["what"] for e in self.c.audit_tail(4) if "shown" in e["what"] or "fetched" in e["what"]]  # noqa: E731
         with mock.patch.object(self.c, "machine_password", lambda name: "luks-of-" + name), \
@@ -1397,6 +1420,66 @@ class WhoHasWhichRoleTest(WebBase):
             self.read(listed)
             status, got = self.get("/api/accounts", token, "POST", {"op": "admins", "name": "anna", "note": "off"})
             self.assertEqual((status, "No admin is left" in got["said"]), (200, left), got)
+        # the page's own form; and a public account of an admin's name is somebody else's
+        import urllib.parse
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+        csrf = self.c.csrf(self.admin.split("=", 1)[1])
+        for what, listed, left in (("admins", people(anna=["admins"]), True), ("public-delete", people(anna=["admins"]), False)):
+            self.read(listed)
+            if what == "public-delete":
+                change = self.c.accounts
+                self.enterContext(mock.patch.object(self.c, "accounts", lambda *a, **kw: (self.c.role_note("anna"), change(*a, **kw))[1]))
+            form = urllib.parse.urlencode({"name": "anna", "note": "off", "csrf": csrf}).encode()
+            with opener.open(urllib.request.Request(self.url + "/accounts/" + what, data=form, headers={"Cookie": self.admin}), timeout=20) as r:
+                body = r.read().decode()
+            self.assertEqual(self.c.admin_accounts(), [])
+            self.assertEqual("No admin is left" in body, left, what)
+
+    def test_a_list_read_before_a_change_is_not_kept_after_it(self):
+        """The directory's look found the admin that the page had just taken away, and took the last one too."""
+        import threading
+        begun, go, change = threading.Event(), threading.Event(), self.c.accounts
+        now = [["anna", "olga"]]
+
+        def accounts(*argv, **kw):
+            if argv != ("groups",):
+                return change(*argv, **kw)
+            got = list(now[0])
+            if not begun.is_set():
+                begun.set()
+                go.wait(10)
+            return got
+        with mock.patch.object(self.c, "accounts", accounts):
+            early = threading.Thread(target=self.c.accounts_read, args=("groups",))
+            early.start()
+            begun.wait(10)
+            now[0] = ["olga"]
+            self.c.accounts("member", "admins", "anna", "off", user="admin")
+            go.set()
+            early.join(10)
+            self.assertEqual(self.c.accounts_read("groups"), ["olga"])
+
+    def test_the_turn_ends_once_the_role_is_noted_and_the_wait_for_it_ends_too(self):
+        import threading
+        free = []
+
+        def look():
+            t = threading.Thread(target=lambda: free.append(self.c.accounts_turn.acquire(blocking=False) and not self.c.accounts_turn.release()))
+            t.start()
+            t.join()
+        note = self.c.role_note
+        with mock.patch.object(self.c, "role_note", lambda *a, **kw: (look(), note(*a, **kw))):
+            self.c.accounts("member", "admins", "anna", "off", user="admin")
+        look()
+        self.assertEqual(free, [False, True])
+        # a request does not wait for ever, and only so many wait at all
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel"), "Content-Type": "application/json"}
+        ask = lambda: self.get("/api/accounts", token, "POST", {"op": "admins", "name": "anna", "note": "off"})     # noqa: E731
+        with mock.patch.object(self.c, "ACCOUNTS_WAIT", 0.2), self.c.accounts_turn:
+            status, got = ask()
+            self.assertEqual((status, "still under way" in got["error"]), (400, True), got)
+            with mock.patch.object(self.c.lock, "WAITERS", 0):
+                self.assertEqual(ask()[0], 503)
 
     def test_the_password_when_the_last_admin_went_at_the_accounts(self):
         """Emergency only: the kept roles can be an hour old, so the accounts are asked before the password is refused."""

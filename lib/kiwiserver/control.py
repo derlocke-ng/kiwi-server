@@ -401,21 +401,23 @@ class Gate:
             return True
 
     @contextlib.contextmanager
-    def turn(self, lock):
+    def turn(self, lock, timeout=None):
         """`lock` (a threading.Lock), waited for in the same line as the gate: a request behind one that waits for a job
-        (Control.join's lock) counts as waiting too."""
-        if not lock.acquire(blocking=False):
+        (Control.join's lock) counts as waiting too. It gives False when it is still taken after `timeout` seconds."""
+        mine = lock.acquire(blocking=False)
+        if not mine:
             with self._c:
                 lined = self._in_line()
             try:
-                lock.acquire()
+                mine = lock.acquire(timeout=-1 if timeout is None else timeout)
             finally:
                 with self._c:
                     self._asks -= lined
         try:
-            yield
+            yield mine
         finally:
-            lock.release()
+            if mine:
+                lock.release()
 
     def release(self):
         with self._c:
@@ -615,7 +617,7 @@ class Control:
         self._password_lock = threading.Lock()        # password.json: a login writes it, and the switch on Controllers
         self._mode_lock = threading.Lock()            # a switch excludes password checks that need not wait for a job
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
-        self.accounts_turn = threading.RLock()  # one change of who is an admin at a time, a directory's look before it too (scim.py)
+        self.accounts_turn = threading.RLock()  # accounts_alone
         self._boots_path = os.path.join(self.dir, "boots.json")
         self._boots, self._boot_seen, self._sent = {}, {}, {}  # boot id, receipt time and signed report time
         self._sent_body = {}                     # the sums of the reports of its last second: the same one again is a repeat
@@ -6296,7 +6298,7 @@ class Control:
         """The roles asked of the accounts and kept. KiwiError when they do not answer; an empty list is no answer
         either (the accounts' script gives one when Kanidm says nothing): what was read last stays. True: read."""
         from . import may, scim
-        self._accounts_kept.pop(("list",), None)
+        self.accounts_anew("list")
         people = self.accounts_read("list") or []
         if not people:
             return False
@@ -7638,7 +7640,7 @@ class Control:
                     except (OSError, ValueError) as e:
                         util.warn("control: what the switchover left to do was not written: %s" % e)
                 if meta["action"] == "erase":
-                    self._accounts_kept = {}        # the Accounts page asks anew
+                    self.accounts_anew()            # (the Accounts page too)
                     with contextlib.suppress(OSError, ValueError, KiwiError):
                         said = self._erase_said(meta)
                         if any(re.split("[:@]", k)[0] == "accounts" for k in said.get("erased") or []):     # (deleted with it)
@@ -8763,25 +8765,43 @@ class Control:
         told = words[:1] and words[0] in ("disable", "enable", "delete", "member", "group", "role", "update")
         if told:                    # (its answer first; then the apps are told, people_soon)
             argv = tuple(argv) + ("--later",)
+        with self.accounts_alone() if told else contextlib.nullcontext():
+            return self._accounts(argv, words, told, user)
+
+    ACCOUNTS_WAIT = 30          # seconds a request waits for another change of the accounts
+
+    @contextlib.contextmanager
+    def accounts_alone(self):
+        """One change of who is an admin at a time, until what is kept here of it is set right; a directory's from its look on (scim.py).
+        The page's requests wait in the same line as for the lock (Gate.WAITERS), and not for ever: the accounts may not answer."""
+        with self.lock.turn(self.accounts_turn, self.ACCOUNTS_WAIT if ASKS.get() else None) as mine:
+            if not mine:
+                raise KiwiError("Another change of the accounts is still under way. Nothing was changed: try again in a moment.")
+            yield
+
+    def _accounts(self, argv, words, told, user):
         try:        # where a person has data: every part on every machine is asked
-            with self.accounts_turn if told else contextlib.nullcontext():
-                r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
-                                   text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
-                                   timeout=900 if words[:1] == ["import"] else 300 if words[:1] == ["where"] else 180)
+            r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
+                               timeout=900 if words[:1] == ["import"] else 300 if words[:1] == ["where"] else 180)
         except subprocess.TimeoutExpired:
+            if told:                            # (it may be done all the same)
+                self.accounts_anew()
             if words[:1] == ["role"]:           # (nobody knows how far it came: the next tick looks)
-                self._roles_looked, self._accounts_kept = 0, {}
+                self._roles_looked = 0
                 self.people_soon()
             raise KiwiError("the machines did not answer in time")
         if r.returncode:
+            if told:
+                self.accounts_anew()
             if words[:1] == ["role"]:           # (three groups one after the other: some of it may be done)
-                self._roles_looked, self._accounts_kept = 0, {}
+                self._roles_looked = 0
                 self.people_soon()
                 with contextlib.suppress(KiwiError, OSError):       # (out of admins, and not into the next group: no admin from now on)
                     self.roles_read()
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("factors", "login", "list", "invites", "requests", "where", "groups", "members"):
-            self._accounts_kept = {}          # something changed: the page asks anew
+            self.accounts_anew()              # something changed: the page asks anew
         if told:
             self.people_soon()
         from . import may
@@ -8853,27 +8873,31 @@ class Control:
         self.audit(user, "accounts: import", name="%d made, %d there already" % (len(made), sum(1 for p in people if p.get("exists"))))
         return people
 
-    def accounts_anew(self):
-        """The next accounts_read asks the accounts themselves: somebody else may have changed them in the last half minute."""
-        self._accounts_kept = {}
+    def accounts_anew(self, *key):
+        """The next accounts_read (of `key`: of that one alone) asks the accounts themselves: they may have changed in the last half
+        minute. Another dict, never the same one emptied: a read that began before keeps its old answer in the one before."""
+        kept = dict(self._accounts_kept) if key else {}
+        kept.pop(key, None)
+        self._accounts_kept = kept
 
     def accounts_read(self, *argv):
         """What the Accounts page shows (list, invites, requests), kept 30 s. An accounts machine
         that is off answers after its time-out: once a look then, not once a list (the public accounts may run on another)."""
         now, key = self.clock(), tuple(str(a) for a in argv)
         away = "down" + (" --public" if "--public" in key else "")
-        down = self._accounts_kept.get(away)
+        all_kept = self._accounts_kept          # (the one of now: accounts_anew)
+        down = all_kept.get(away)
         if down and down[0] > now:
             raise down[1]
-        kept = self._accounts_kept.get(key)
+        kept = all_kept.get(key)
         if kept and kept[0] > now:
             return kept[1]
         try:
             answer = self.accounts(*argv)
         except KiwiError as e:
-            self._accounts_kept[away] = (now + 30, e)
+            all_kept[away] = (now + 30, e)
             raise
-        self._accounts_kept[key] = (now + 30, answer)
+        all_kept[key] = (now + 30, answer)
         return answer
 
     # ---- the fleet's SSH CA: keys let in for a while (kiwi-server sshca) --------------------

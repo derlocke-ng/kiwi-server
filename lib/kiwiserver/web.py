@@ -9588,7 +9588,7 @@ def make_app(control: Control):
         had = control.admin_accounts()
         shown = accounts_act(what, u, name=name, note=note, **kw)
         said = "" if shown else accounts_said(what, name, note)
-        if said and name.strip().lower() in had and not control.admin_accounts():
+        if said and not what.startswith("public-") and name.strip().lower() in had and not control.admin_accounts():
             said += " No admin is left%s." % ("" if control.network_mode() == "accounts" else ": only the network password logs in now")
         return shown, said
 
@@ -12968,7 +12968,7 @@ def make_app(control: Control):
             raise scimmod.ScimError(423, credreset.FROZEN)
 
     scim_api = scimmod.Scim(lambda *argv: control.accounts(*argv, user="scim"), lambda *argv: control.accounts_read(*argv),
-                            before_change=before_scim_change, anew=lambda: control.accounts_anew(), turn=getattr(control, "accounts_turn", None))
+                            before_change=before_scim_change, anew=lambda: control.accounts_anew(), turn=getattr(control, "accounts_alone", None))
 
     def scim_url(request):
         """The tenant URL Entra ID and Okta are given: https://control.<domain>/scim/v2, by the page's name on the network."""

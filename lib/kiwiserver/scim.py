@@ -20,12 +20,14 @@ The minimum Entra ID and Okta send, by their docs:
 
 Each change is `kiwi-server accounts` (control.accounts, in the audit log as `scim`): accounts.sh on the machine with
 the accounts app; what is read is its list (control.accounts_read, kept 30 s, asked anew after each change)."""
+import contextlib
 import datetime
 import json
 import re
 import threading
 import time
 
+from . import util
 from .util import KiwiError
 
 NAME = re.compile(r"[a-z][a-z0-9_-]{1,31}")
@@ -414,19 +416,15 @@ class Scim:
         self.before_change = before_change
         self.anew = anew or (lambda: None)      # what `read` kept is dropped: who is an admin is asked now
         self.gate = threading.Lock()
-        self.turn = turn or threading.RLock()   # (Control.accounts_turn: from the look at who is an admin until the change is made)
+        self.turn = turn or contextlib.nullcontext      # (Control.accounts_alone: from the look at who is an admin until the change is made)
 
     def handle(self, method, path, query=None, body=None, base=""):
         """(status, JSON body or None) of one request; `path`: what follows /scim/v2/ ("Users/anna")."""
         try:
-            with self.gate:
-                self._writing = self._turn = False
-                try:
-                    return self._handle(str(method).upper(), [p for p in str(path or "").split("/") if p], query or {}, body,
-                                        base.rstrip("/"))
-                finally:
-                    if self._turn:
-                        self.turn.release()
+            with self.gate, contextlib.ExitStack() as self._held:
+                self._writing = self._alone = False
+                return self._handle(str(method).upper(), [p for p in str(path or "").split("/") if p], query or {}, body,
+                                    base.rstrip("/"))
         except ScimError as e:
             return e.status, e.body()
 
@@ -457,8 +455,12 @@ class Scim:
         """A directory never takes the network's last admin away: a wrong filter there would leave nobody who manages the
         network with an account. `off`: accounts that go or are switched off, `out`: accounts that leave the group. The control
         page can, asked first."""
-        if not self._turn:
-            self._turn = self.turn.acquire()
+        if not self._alone:
+            try:
+                self._held.enter_context(self.turn())
+            except (KiwiError, util.Busy) as e:
+                raise ScimError(503, str(e))
+            self._alone = True
         self.anew()
         people, now = self.people(), self.clock()
         have = {_short(m) for m in _vals((self.all_groups().get("admins") or {}).get("member"))}

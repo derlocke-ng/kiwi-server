@@ -315,7 +315,8 @@ def shown_key(host):
 def pending_key(host):
     """The new LUKS password of a change that was cut off, or "": the disk has it already, or still the one of shown_key. The next
     apply finds out."""
-    return next((k for k in (_read(_path(host.fleet, host.name, kind)) for kind in ("next", "renew")) if k and k != shown_key(host)), "")
+    shown = shown_key(host)
+    return next((k for k in (_read(_path(host.fleet, host.name, kind)) for kind in ("next", "renew")) if k and k != shown), "") if shown else ""
 
 
 def key_file(host):

@@ -135,11 +135,16 @@ class TestBoardBuild(unittest.TestCase):
         pinned = unlock._known_hosts(h)
         util.make_folder(os.path.dirname(pinned))
         util.write_text(pinned, "192.168.1.2 ssh-ed25519 AAAA\n")
-        sent = mock.Mock(side_effect=[subprocess.CompletedProcess([], 1, b"", b"No key available with this passphrase."),
-                                      subprocess.CompletedProcess([], 0)])
-        with mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(unlock, "_unlock_key", return_value="id"):
-            unlock.type_key(h, runner=sent, ways=[("192.168.1.2", 2222, None)])
-        self.assertEqual([c.kwargs["input"] for c in sent.call_args_list], [b"one-before", b"new-one"])
+        for target in ("armbian", "ucore", "debian"):
+            h.target = target
+            sent = mock.Mock(side_effect=[subprocess.CompletedProcess([], 1, b"", b"No key available with this passphrase."),
+                                          subprocess.CompletedProcess([], 0)])
+            with self.subTest(target=target), mock.patch.object(remote, "_answers", return_value=True), \
+                    mock.patch.object(unlock, "_unlock_key", return_value="id"), mock.patch.object(unlock, "takes_password", return_value=True):
+                unlock.type_key(h, runner=sent, ways=[("192.168.1.2", 2222, None)])
+            self.assertEqual([c.kwargs["input"].strip() for c in sent.call_args_list], [b"one-before", b"new-one"])
+            for c in sent.call_args_list:       # (ssh itself refuses a boot key that is not on record)
+                self.assertEqual(next(x for x in c.args[0] if x.startswith("StrictHostKeyChecking=")), "StrictHostKeyChecking=yes")
 
     def test_a_finished_or_failed_build_changes_nothing_for_the_card_in_the_board(self):
         h, old = self.host, " by hand "

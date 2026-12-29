@@ -3,14 +3,15 @@ writing through UDisks2 on the system bus, polkit asking the person at the compu
 the installed app and in the Flatpak (its permission: org.freedesktop.UDisks2 on the system bus), and no sudo dd.
 
 Only a whole drive on USB (or one the system calls removable) is written, never a partition and never a disk the
-system runs from; its file systems are unmounted first (UDisks2 refuses to open a drive in use for writing). The drive
+system runs from or one in use. Only desktop mounts are unmounted (UDisks2 refuses to open a drive in use for writing). The drive
 written is the one that was asked about: a stick pulled and another one plugged in under its name is refused."""
 import hashlib
+import json
 import os
 import re
 import subprocess
 
-from . import util
+from . import card, util
 from .util import KiwiError
 
 UDISKS = "org.freedesktop.UDisks2"
@@ -130,10 +131,25 @@ def check(objects, device, size):
     if drive.get("ConnectionBus") != "usb" and not drive.get("Removable") and not drive.get("MediaRemovable"):
         raise KiwiError("%s is not a USB stick: only a USB or removable drive is written" % device)
     runs = _runs_the_system(objects, b.get("Drive"))
-    if b.get("HintSystem") or runs:
+    if b.get("HintSystem") or (runs and runs != "swap"):
         raise KiwiError("%s holds this computer's system%s: it is not written" % (device, " (%s)" % runs if runs else ""))
     if int(b.get("Size") or 0) < size:
         raise KiwiError("%s holds %d MB, the file has %d MB" % (device, int(b.get("Size") or 0) // 10 ** 6, size // 10 ** 6))
+    # UDisks knows the current mounts. lsblk sees the holders even when the desktop has no driver for them.
+    dev = _text(b.get("Device"))
+    try:
+        text, _links = card.here() or ("", {})
+        disk = next(d for d in json.loads(text)["blockdevices"] if (d.get("path") or "/dev/" + d["name"]) == dev)
+    except (ValueError, KeyError, TypeError, StopIteration):
+        raise KiwiError("%s: could not check the drive with lsblk. Check the drive and try again" % device)
+    everything = list(card._walk(disk))
+    mounts = [m for x in everything for m in card._mounts(x)]
+    mounts.extend(_text(m) for fs in mounted_on(objects, path) for m in objects[fs][FS]["MountPoints"])
+    if runs == "swap":
+        mounts.append("[SWAP]")
+    _why, todo = card.in_use(everything, mounts, members=False)
+    if todo:
+        raise KiwiError("%s: %s" % (device, todo))
     return path
 
 
@@ -227,7 +243,6 @@ def verify(src, sha256=None):
             raise KiwiError(install.MAKE_AGAIN)
         sha256 = rec["sha256"]
     if image.endswith((".img", ".img.xz")) and os.path.lexists(image + ".sha256"):
-        from . import card
         recorded = card.build_sum(image)
         if sha256 is not None and sha256.lower() != recorded:
             raise KiwiError(install.MAKE_AGAIN)
@@ -263,11 +278,19 @@ def write_open(src, device, bus=None, progress=None, drive=None):
     if which(objects, path) != drive:
         raise changed
     for fs in mounted_on(objects, path):
+        # Another partition may have been mounted by hand while the desktop asked about the first one.
+        objects = bus.objects()
+        if which(objects, path) != drive or fs not in mounted_on(objects, path):
+            raise changed
+        _why, todo = card.in_use([], [_text(m) for m in objects[fs][FS]["MountPoints"]])
+        if todo:
+            raise KiwiError("%s: %s" % (device, todo))
         bus.unmount(fs)
     fd = bus.open_for_writing(path)
     done, step = 0, max(total // 10, CHUNK)
     try:
-        if which(bus.objects(), path) != drive:
+        objects = bus.objects()
+        if which(objects, path) != drive or check(objects, device, total) != path:
             raise changed
         while done < total:
             chunk = src.read(min(CHUNK, total - done))

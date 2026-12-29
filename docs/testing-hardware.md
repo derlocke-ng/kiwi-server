@@ -28,7 +28,7 @@ mkdir ~/kiwi && cd ~/kiwi && kiwi-server init fleet.yaml --domain home
 
 Fill in the master (the VPS: `target: debian`, `role: master`, `wg_host` the
 VPS's public IP address, a WireGuard key from Mullvad or another VPN provider
-for the exit, `pihole_password`) and one node.
+for the exit) and one node. Leave `pihole_password` empty to generate it.
 `kiwi-server validate fleet.yaml` must pass.
 
 ## 2. Apply the master onto the installed VPS
@@ -54,7 +54,7 @@ container image's name is wrong; "not running: km-nginx (failed)" = read
 ## 3. Put a node on the VPN and apply it
 
 ```bash
-kiwi-server enroll fleet.yaml lime            # writes secrets/lime.home.conf
+kiwi-server device add fleet.yaml lime        # writes secrets/lime.home.conf
 kiwi-server apply fleet.yaml lime --ssh core@<node>
 ```
 
@@ -67,17 +67,16 @@ device's own 10.8.x address in the nginx access log, not the machine's.
 
 ## 4. A fresh install from install media
 
-Install media is a machine's own installer: an ISO file that kiwi-server builds
-for it. Only where the hosting provider or the VM can boot a custom ISO file.
+Check the USB drive name before you run `dd`. It overwrites that drive without
+asking. Booting the ISO erases the configured system disk without asking.
 
 ```bash
 kiwi-server build fleet.yaml lime && ls -l output/lime/lime.iso
 sudo dd if=output/lime/lime.iso of=/dev/sdX bs=4M status=progress oflag=sync   # a raw copy, nothing else
 ```
 
-The install media carries the base system only. Once the machine is up, `kiwi-server
-apply fleet.yaml lime --ssh core@<address>` brings the role and its stack;
-`build --offline` puts them on the install media instead.
+By default the ISO installs the base system. `build --self-contained` adds
+the role and its secrets.
 
 Write the ISO file to the USB stick **raw** (`dd`, GNOME's Disk Image Writer,
 Fedora Media Writer). Ventoy, Rufus in ISO mode and similar tools rewrite the
@@ -97,10 +96,14 @@ qemu-system-x86_64 -enable-kvm -m 4096 -smp 2 -machine q35 \
 (an `nvme` device when the machine's `disk:` is `/dev/nvme0n1`, `virtio-blk`
 for `/dev/vda`). A good run installs and powers off within a minute.
 
-Boot it, walk away, come back: the machine has installed and **powered
-off** (`install.on_done: poweroff`, the default). Remove the USB stick or
-detach the ISO file, power it on: `kiwi-role.service` runs (`journalctl -u kiwi-role
--f`), and step 3's checks pass. If the same install media start again, the installer
+Boot the machine from the install media. Once it powers off, remove the
+stick or detach the ISO and start the machine. Delete the ISO and wipe the
+stick afterwards. They can contain the one-time LUKS password.
+Follow `kiwi-role.service` with `journalctl -u kiwi-role -f`. With the default
+ISO, run `kiwi-server apply fleet.yaml lime --ssh core@<address>` before
+repeating the checks in step 3.
+
+If the same install media start again, the installer
 looks for their ID on the boot partition before it erases anything. With a matching ID
 it skips the install. On Fedora CoreOS it tries to boot from disk with UEFI, otherwise
 it powers off. **New install media have a new ID and can erase the disk.**
@@ -109,20 +112,15 @@ The kernel option `kiwi.reinstall` skips this check.
 ## 5. Re-apply, remove, change the runtime
 
 - Change a setting, `apply` again: the container with the changed file
-  restarts, the others do not; `kiwi-stack verify` passes.
+  restarts along with any containers that share its network namespace. `kiwi-stack verify` passes.
 - Remove a module from the machine's block, `apply`: its container is stopped
   and gone from `podman ps`, its ports free.
 - Set `runtime: docker` (or back), `apply`: the old stack stops before the new
   one starts; no port conflict.
 - Change `wg_mtu` on a running master and apply it. When the VPN server is
-  recreated, Pi-hole, Tor and nginx, which live in its network
-  namespace, must follow — a re-apply restarts the whole stack (problem 55),
-  and so does `kiwi-stack restart`; by hand,
-  never `docker compose up --no-deps` them (compose 2.21 gave them the literal
-  network mode `service:kmvpn-server` and docker refused to start them: the
-  v1 master's Pi-hole, the DNS server of every device on the VPN, was down ten
-  minutes); `docker rm` them and `docker compose up -d`. WireGuard configs
-  already issued keep their old `MTU =` until you get them again with `enroll --existing` or
+  recreated, check that Pi-hole, Tor and nginx restart with it. They share
+  its network namespace. Existing WireGuard configs keep their old MTU.
+  Fetch them again with `device add --reuse-peer` or
   edit that line. Apply the nodes too. Their tunnels take `wg_mtu` from their
   own stack, and re-run `kiwi-server openwrt` for a router.
 - Fragmentation check, per network namespace, around a 50 MB download and a

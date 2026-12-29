@@ -21,10 +21,13 @@ iso customize --live-ignition`): local admin user and its SSH keys, hostname, ne
 machine's **SSH host key**, signed by the network's SSH CA when there is one. No role. On netcup the ISO
 stays attached and the machine boots from CD-ROM every time.
 
-The SSH host key is the live image's one secret and the "passthrough key": it lets home know
-it is talking to this master. It is made once per machine in `secrets/ram/<host>/` and pinned
-in the network's `known_hosts`; a new one (delete it, build again) revokes every older live
-image.
+The SSH host key lets home know it is talking to this master. Kiwi makes it once per machine
+in `secrets/ram/<host>/` and pins it in the network's `known_hosts`. Replacing the key revokes
+every older live image.
+
+The image carries the hash of the machine's administrator password.
+Open Logins to find the console password in the secret store.
+The audit records who looked.
 
 ## Every boot: home pushes
 

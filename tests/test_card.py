@@ -68,6 +68,13 @@ class WhatIsOffered(unittest.TestCase):
             def member(devs, fstype=fstype):
                 sda(devs)["children"][1]["fstype"] = fstype
             self.assertEqual(sda(card.drives(*changed("vm-plain", member)))["refused"], why)
+            part = {"name": "sda1", "type": "part", "fstype": fstype}
+            self.assertEqual(card.in_use([{"name": "sda", "type": "disk"}, part], [])[0], why)
+            # a USB stick that was one once: nothing has it open, so there is nothing to stop, and it could never be written
+            self.assertEqual(card.in_use([{"name": "sda", "type": "disk"}, part], [], members=False), ("", ""))
+        for kind, why in (("lvm", "Holds LVM volumes"), ("raid1", "A RAID member"), ("crypt", "A LUKS volume on it is open")):
+            for members in (True, False):   # (open now: refused in both)
+                self.assertEqual(card.in_use([{"name": "sda", "type": "disk"}, {"name": "x", "type": kind}], [], members=members)[0], why)
 
     def test_a_desktops_automount_of_the_card_is_unmounted_not_refused(self):
         d = sda(found("vm-automount"))

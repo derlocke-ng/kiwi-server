@@ -59,7 +59,7 @@ def at_provider(host):
     kiwi-server knows (providers.py), and stands not at home. Whether the login is there: rebootable."""
     from . import providers, remote
     where = host.provider()
-    if (where and where not in providers.PROVIDERS) or (host.role_settings_raw or {}).get("at_home"):
+    if not providers.supports(where or providers.DEFAULT, "servers", "power") or (host.role_settings_raw or {}).get("at_home"):
         return False
     return bool((host.cfg.get("vps") or {}).get("server") or remote.public_address(host))
 
@@ -70,7 +70,7 @@ def rebootable(host):
     from . import providers, remote
     if not at_provider(host):
         return None
-    if not os.path.isfile(host.fleet.resolve_path(providers.get(host.provider() or "netcup").token_file())):
+    if not os.path.isfile(host.fleet.resolve_path(providers.get(host.provider() or providers.DEFAULT).token_file())):
         return None             # nobody signed in to the provider from here
     return (host.cfg.get("vps") or {}).get("server") or remote.public_address(host)
 

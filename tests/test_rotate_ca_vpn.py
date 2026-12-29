@@ -1380,10 +1380,23 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
             rotate.ca(self.f, finish=True, waits=[("pixel", "no new profile yet")], say=lambda *a: None)
         with mock.patch.object(certs, "_rechain", side_effect=OSError("cut")), self.assertRaises(OSError):
             rotate.ca(self.f, finish=True, say=lambda *a: None)
-        with self.assertRaisesRegex(KiwiError, "Run Finish again"):
-            rotate.ca(self.f, undo=True, say=lambda *a: None)
+        for how in ({"undo": True}, {}):
+            with self.assertRaisesRegex(KiwiError, "Run Finish again"):
+                rotate.ca(self.f, say=lambda *a: None, **how)
+        self.assertEqual(self.c.rotation_steps(now=self.now)["ca"], {"waits": [], "finishing": True})      # (the control node goes on by itself)
         rotate.ca(self.f, finish=True, waits=[("pixel", "no new profile yet")], say=lambda *a: None)
         self.assertTrue(certs.finished_rotation(d))
+
+    def test_a_cut_off_finish_goes_on_beside_a_change_of_wireguard_keys(self):
+        """The cross certificate is still there: the list then waited for everybody again, and nothing ended it."""
+        d = rotate.ca_dir(self.f)
+        os.remove(os.path.join(d, certs.OLD_KEY))
+        self.assertTrue(certs.under_way(d) and certs.finish_begun(d))
+        state = rotate.load(self.f)
+        state["wireguard"] = {"gate": {"begun": self.now, "old": "o", "new": "n"}}
+        rotate._save(self.f, state)
+        with mock.patch.object(rotate, "switch_waits", return_value=[]), mock.patch.object(rotate, "finish_waits", return_value=[], create=True):
+            self.assertEqual(self.c.rotation_steps(now=self.now)["ca"], {"waits": [], "finishing": True})
 
     def test_finish_cannot_claim_an_interrupted_undo(self):
         state = rotate.load(self.f)

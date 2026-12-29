@@ -56,7 +56,7 @@ from kiwiserver import shape  # noqa: E402
 from kiwiserver import watchdog as watchdogmod  # noqa: E402
 from kiwiserver import access as accessmod  # noqa: E402
 from kiwiserver import fleettext, onion as onionmod  # noqa: E402
-from kiwiserver import starter  # noqa: E402
+from kiwiserver import qr, starter  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+0000000000000000000 test@kiwi"
@@ -770,6 +770,14 @@ class TestStarter(Base):
                 r = subprocess.run(["shellcheck", "-S", "warning", path], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout)
 
+    def test_the_vm_drill_waits_for_what_the_stick_says(self):
+        # (it waited ten minutes for "take the stick out" after the text had changed)
+        said = re.sub(r"\$\{[^}]*\}|\$\w+", "@", starter.install_script())
+        waits = re.findall(r"wait_log \S+ '(kiwi: [^']+)'", util.read_text(os.path.join(HERE, "drills", "starter-vm.sh")))
+        self.assertGreater(len(waits), 5)
+        for text in waits:
+            self.assertIn(re.sub(r"\bvda\b|\b\d+\b", "@", text), said)
+
     def test_installed_system(self):
         bu = starter.installed_butane()
         self.assertNotIn("passwd", bu)                  # no password, no key but the starter key
@@ -992,10 +1000,14 @@ print("\n".join(d.get("sigs", [])))
         write(os.path.join(self.tmp, "disks.json"), json.dumps(full))
         write(os.path.join(fake, "lsblk"), self.FAKE_LSBLK)
         write(os.path.join(fake, "wipefs"), self.FAKE_WIPEFS)
+        # A tiny disk stands in for every /dev name. The raw disk test uses its own files.
+        write(os.path.join(fake, "blockdev"), '#!/bin/sh\necho 4096\n')
+        write(os.path.join(fake, "dd"), '#!/bin/bash\nfor a; do shift; [[ $a == if=/dev/* ]] && set -- "$@" if=/dev/zero count=1 || set -- "$@" "$a"; done\nexec %s "$@"\n'
+              % shutil.which("dd"))
         write(os.path.join(fake, "findmnt"), '#!/bin/sh\necho "$FAKE_LIVE"\n')
         write(os.path.join(fake, "mount"), '#!/bin/sh\nfor p in $FAKE_MARKED; do [ "$p" = "$3" ] && touch "$4/kiwi-starter.installed"; done\nexit 0\n')
         write(os.path.join(fake, "umount"), '#!/bin/sh\nrm -f "$1"/*\n')
-        for t in ("lsblk", "wipefs", "findmnt", "mount", "umount"):
+        for t in ("lsblk", "wipefs", "findmnt", "mount", "umount", "blockdev", "dd"):
             os.chmod(os.path.join(fake, t), 0o755)
         path = os.path.join(self.tmp, "live.sh")
         write(path, script or starter.install_script())
@@ -1031,8 +1043,8 @@ print("\n".join(d.get("sigs", [])))
                          "several /dev/vda /dev/vdb")
         self.assertEqual(self.decide(dict({"/dev/vda": {"SIZE": 8 * self.G}}, **self.OTHERS)), "small /dev/vda")
         self.assertEqual(self.decide(dict(vda, **{"/dev/vdb": {"SIZE": 15 * self.G}})), "install /dev/vda")
-        # blank: an empty partition table is blank; a partition, a file system or any other signature is not
-        self.assertEqual(self.decide({"/dev/vda": dict(blank, sigs=["gpt", "PMBR"])}), "install /dev/vda")
+        # a partition table counts even when it has no partitions
+        self.assertEqual(self.decide({"/dev/vda": dict(blank, sigs=["gpt", "PMBR"])}), "ask /dev/vda")
         self.assertEqual(self.decide({"/dev/vda": dict(blank, sigs=["ext4"], FSTYPE="ext4")}), "ask /dev/vda")
         self.assertEqual(self.decide({"/dev/vda": dict(blank, sigs=["zfs_member"])}), "ask /dev/vda")
         self.assertEqual(self.decide({"/dev/vda": dict(blank, parts=[{"NAME": "/dev/vda1"}])}), "ask /dev/vda")
@@ -1056,6 +1068,57 @@ print("\n".join(d.get("sigs", [])))
         self.assertIn("sdc  64.0 GB  Card  (removable, left alone)", text)
         self.assertNotIn("zram", text)
         self.assertIn("too small", self.decide({"/dev/vda": {"SIZE": 8 * self.G}}, call="describe"))
+
+    def test_replacement_disk(self):
+        call = """
+            show() { :; }; say() { :; }; other_system_disk() { return 1; }
+            fail() { echo "$*"; }; coreos-installer() { echo WRITING; return 1; }
+            seq=1 serial=A
+            cat() { echo "$seq"; }; lsblk() { echo "$serial"; }
+            live_device() { :; }; disks() { echo '/dev/vda|disk|0|0||20000000000|'; }
+            holds_kiwi() { return 1; }; is_blank() { %s; }
+            choose_encryption() { %s; }
+            main
+        """
+        for look, later in (("seq=2", ":"), (":", "serial=B"), (":", ":")):
+            r = self.live_sh({}, call=call % (look, later))
+            self.assertIn("WRITING" if look == later else "disk changed", r.stdout, r.stderr)
+
+    def test_starter_drill_messages(self):
+        drill = util.read_text(os.path.join(os.path.dirname(__file__), "drills", "starter-vm.sh"))
+        waits = re.findall(r"wait_log serial-\S+ '([^']*stick out)'", drill)
+        self.assertEqual(len(waits), 4)
+        for message in waits:
+            self.assertIn(message, starter.install_script())
+        self.assertIn('--data "n=$n" ', drill)
+
+    def test_raw_disk(self):
+        path = os.path.join(self.tmp, "disk")
+        for data, answer in ((bytes(4096), "install"), (b"x" * 4096, "ask"), (bytes(2048) + b"x" + bytes(2047), "ask"),
+                             (bytes(4095) + b"x", "ask")):
+            util.write_bytes(path, data, 0o600)
+            self.assertEqual(self.decide({path: {"SIZE": 20 * self.G}}), answer + " " + path)
+
+    def test_a_large_disk_is_read_at_both_ends_and_in_between(self):
+        """Every byte of an empty disk of 4 TB would be hours, and nobody would know what the computer waits for."""
+        path, size = os.path.join(self.tmp, "large"), 40 << 30
+        write(os.path.join(self.tmp, "live.sh"), starter.install_script())
+        def zeros(*places):
+            with open(path, "wb") as f:
+                f.truncate(size)
+                for off, n in places:
+                    f.seek(off)
+                    f.write(b"x" * n)
+            began = time.monotonic()
+            r = subprocess.run(["bash", "-c", '. "$0"; zeros "$1" "$2"', os.path.join(self.tmp, "live.sh"), path, str(size)],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.stderr, "")
+            self.assertLess(time.monotonic() - began, 45)
+            return r.returncode == 0
+        self.assertTrue(zeros())
+        self.assertFalse(zeros((0, 1)))
+        self.assertFalse(zeros((size - 1, 1)))
+        self.assertFalse(zeros((size // 2, 32 << 20)))       # what an encrypted disk without a header looks like, a small part of it
 
     def test_what_a_disk_holds(self):
         def holds(d, name="/dev/vda"):
@@ -1111,19 +1174,42 @@ print("\n".join(d.get("sigs", [])))
                                capture_output=True, text=True, env=dict(os.environ, KIWI_PAGE_DIR=os.path.join(self.tmp, "page")))
             self.assertEqual(r.returncode == 0, yes, repr(typed))
 
-    def page(self, request, state="ask", nonce="12345678901234567890"):
+    def test_install_code_on_the_console_only(self):
+        path = os.path.join(self.tmp, "live.sh")
+        write(path, starter.install_script())
         d = os.path.join(self.tmp, "page")
-        shutil.rmtree(d, ignore_errors=True)
-        os.makedirs(d)
-        write(os.path.join(d, "state"), state + "\n")
-        write(os.path.join(d, "message"), "kiwi: one disk <here>\nInstalling Kiwi ERASES this disk\n")
-        if nonce:
-            write(os.path.join(d, "nonce"), nonce + "\n")
+        codes = []
+        for _ in range(2):
+            # Capture only the console, with the journal on stdout as usual.
+            r = subprocess.run(["bash", "-c", '. "$0"; start_page; say() { echo "$*"; echo "$*" >&2; }; code_screen', path],
+                               text=True, capture_output=True, env=dict(os.environ, KIWI_PAGE_DIR=d), check=True)
+            code = util.read_text(os.path.join(d, "code")).strip()
+            self.assertRegex(code, "^[0-9a-f]{6}$")
+            self.assertIn("Install code: " + code, r.stderr)
+            matrix = qr.matrix("http://kiwi.local/#code=" + code, mask=0)
+            with mock.patch.object(qr, "matrix", return_value=matrix):
+                self.assertIn(qr.text_blocks(""), r.stderr)
+            self.assertEqual(r.stdout, "")
+            codes.append(code)
+        self.assertNotEqual(*codes)
+
+    def page(self, request, state="ask", nonce="12345678901234567890", again=False):
+        d = os.path.join(self.tmp, "page")
+        if not again:
+            shutil.rmtree(d, ignore_errors=True)
+            os.makedirs(d)
+            write(os.path.join(d, "state"), state + "\n")
+            write(os.path.join(d, "message"), "kiwi: one disk <here>\nInstalling Kiwi ERASES this disk\n")
+            if nonce:
+                write(os.path.join(d, "nonce"), nonce + "\n")
+            write(os.path.join(d, "code"), "0ab1ce\n")
+            write(os.path.join(d, "wrong"), "")
         path = os.path.join(self.tmp, "page.sh")
         write(path, starter.page_script())
         r = subprocess.run(["bash", path], input=request.encode(), capture_output=True, timeout=30,
                            env=dict(os.environ, KIWI_PAGE_DIR=d))
         out = r.stdout.decode()
+        self.assertNotIn("0ab1ce", out)
         head, _, body = out.partition("\r\n\r\n")
         self.assertIn("Content-Length: %d\r\n" % len(body.encode()), head)
         return head.split("\r\n")[0], body, os.path.exists(os.path.join(d, "yes")), util.read_text(os.path.join(d, "state")).strip()
@@ -1135,32 +1221,90 @@ print("\n".join(d.get("sigs", [])))
         self.assertIn("<input type=hidden name=n value=12345678901234567890>", body)
         self.assertIn("<button>Erase this disk and install</button>", body)
         self.assertFalse(yes)
-        # the yes: a POST with the number the page carries; then the page says it installs
-        form = "n=12345678901234567890"
+        self.assertIn("name=code", body)
+        form = "n=12345678901234567890&code=0ab1ce"
         post = "POST /erase HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s"
         status, body, yes, state = self.page(post % (len(form), form))
         self.assertEqual((status, yes, state), ("HTTP/1.0 200 OK", True, "installing"))
         self.assertIn("Installing. This page changes when the machine has started again.", body)
+        wrong = "n=1&code=0ab1ce"
+        missing = "x=$(reboot)&code=0ab1ce"
         # no yes: a GET of the button's address, another number, no number, a page with nothing to ask
         for request, kw in (("GET /erase HTTP/1.1\r\n\r\n", {}),
-                            (post % (len("n=1"), "n=1"), {}),
-                            (post % (len("x=$(reboot)"), "x=$(reboot)"), {}),
+                            (post % (len(wrong), wrong), {}),
+                            (post % (len(missing), missing), {}),
                             (post % (len(form), form), {"state": "info"}),
                             (post % (len(form), form), {"nonce": None}),
                             ("POST /erase HTTP/1.1\r\n\r\n", {})):
             status, body, yes, _ = self.page(request, **kw)
             self.assertFalse(yes, request)
             self.assertNotEqual(status, "HTTP/1.0 200 OK", request)
-        # no TPM: the page's button installs without encryption, with the page's number only
+        # no TPM: a separate confirmation with the same screen code
         status, body, yes, _ = self.page("GET / HTTP/1.1\r\n\r\n", state="plain")
         self.assertIn("<button>Install WITHOUT encryption</button>", body)
         self.assertNotIn("Erase this disk", body)
         status, body, yes, state = self.page(post % (len(form), form), state="plain")
         self.assertEqual((status, yes, state), ("HTTP/1.0 200 OK", True, "installing"))
-        self.assertFalse(self.page(post % (len("n=1"), "n=1"), state="plain")[2])
+        self.assertFalse(self.page(post % (len(wrong), wrong), state="plain")[2])
         status, body, yes, _ = self.page("GET / HTTP/1.1\r\n\r\n", state="info")
         self.assertNotIn("<button>", body)                              # several disks: nothing to press
         self.assertIn("refresh", self.page("GET / HTTP/1.1\r\n\r\n", state="installing")[1])
+        self.assertIn("refresh", self.page("GET / HTTP/1.1\r\n\r\n", state="checking")[1])
+
+    def test_the_state_for_the_app(self):
+        """The Kiwi app asks the same as the page, as JSON: never the code, and nothing happens on reading."""
+        get = "GET /state HTTP/1.1\r\nHost: kiwi.local\r\n\r\n"
+        self.page(get)
+        d = os.path.join(self.tmp, "page")
+        write(os.path.join(d, "choices"), '1|sda 500 GB "Samsung\\870"\n2|nvme0n1 1 TB\tWD\x1b[0m é\nx|no disk\n')
+        write(os.path.join(d, "details"), "line 1\nline 2\n")
+        write(os.path.join(d, "holds"), "1|Windows and Linux\n2|\n")
+        status, body, yes, state = self.page(get, again=True)
+        self.assertEqual((status, yes, state), ("HTTP/1.0 200 OK", False, "ask"))
+        self.assertEqual(json.loads(body), {
+            "state": "ask", "n": "12345678901234567890", "message": "one disk <here>\nInstalling Kiwi ERASES this disk", "details": "line 1\nline 2",
+            "disks": [{"d": 1, "label": 'sda 500 GB "Samsung\\870"', "holds": "Windows and Linux"}, {"d": 2, "label": "nvme0n1 1 TB WD[0m é", "holds": ""}]})
+        write(os.path.join(d, "wrong"), "xxxxx")
+        self.assertEqual(self.page(get, again=True)[0], "HTTP/1.0 423 Locked")
+        for name in ("choices", "details", "message", "nonce"):
+            os.unlink(os.path.join(d, name))
+        write(os.path.join(d, "state"), "installing\n")
+        status, body, _, _ = self.page(get, again=True)
+        self.assertEqual((status, json.loads(body)), ("HTTP/1.0 200 OK", {"state": "installing", "n": "", "message": "", "details": "", "disks": []}))
+
+    def test_install_code_attempts(self):
+        def post(code, **kw):
+            body = "n=12345678901234567890" + code
+            return self.page("POST /erase HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body), **kw)
+        for state in ("ask", "plain"):
+            status, body, yes, _ = post("", state=state)
+            self.assertEqual((status, yes), ("HTTP/1.0 403 Forbidden", False))
+            self.assertIn("Enter the code", body)
+            for i in range(5):
+                status, body, yes, _ = post("&code=0ab1cd", again=True)
+                self.assertFalse(yes)
+                self.assertEqual(status, "HTTP/1.0 403 Forbidden" if i < 4 else "HTTP/1.0 423 Locked")
+                self.assertIn("Wrong code" if i < 4 else "Restart", body)
+            self.assertEqual(post("&code=0ab1ce", again=True)[0], "HTTP/1.0 423 Locked")
+            self.assertFalse(post("&code=0ab1ce", again=True)[2])
+            status, body, _, _ = self.page("GET /index.html HTTP/1.1\r\n\r\n", again=True)
+            self.assertEqual(status, "HTTP/1.0 423 Locked")
+            self.assertNotIn("<button>", body)
+
+    def test_install_code_attempts_share_the_limit(self):
+        self.page("GET /index.html HTTP/1.1\r\n\r\n")
+        d = os.path.join(self.tmp, "page")
+        form = "n=12345678901234567890&code=123abc"
+        request = "POST /erase HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s" % (len(form), form)
+        clients = [subprocess.Popen(["bash", os.path.join(self.tmp, "page.sh")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    env=dict(os.environ, KIWI_PAGE_DIR=d)) for _ in range(8)]
+        for p in clients:
+            p.stdin.write(request.encode())
+            p.stdin.flush()
+        replies = [p.communicate(timeout=10)[0].splitlines()[0] for p in clients]
+        self.assertEqual(replies.count(b"HTTP/1.0 403 Forbidden"), 4)
+        self.assertEqual(replies.count(b"HTTP/1.0 423 Locked"), 4)
+        self.assertFalse(os.path.exists(os.path.join(d, "yes")))
 
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_the_first_run_is_https_with_a_certificate_of_its_own(self):
@@ -1198,11 +1342,12 @@ print("\n".join(d.get("sigs", [])))
         live = os.path.join(self.tmp, "live.sh")
         write(live, starter.install_script())
         # the install script: the page's choice by number, never by name
-        stub = 'describe() { printf "  sda  500.1 GB  Samsung SSD\\n  nvme0n1  256.0 GB  WD Black\\n"; }'
-        p = subprocess.Popen(["bash", "-c", '. "$0"; %s; choose_disk /dev/sda /dev/nvme0n1' % stub, live],
-                             stdout=subprocess.PIPE, text=True, env=dict(os.environ, KIWI_PAGE_DIR=d))
+        stub = ('describe() { printf "  sda  500.1 GB  Samsung SSD\\n  nvme0n1  256.0 GB  WD Black\\n"; }; '
+                'contents() { if [ "$1" = /dev/sda ]; then echo Windows; else echo data; fi; }; is_blank() { [ "$1" = /dev/nvme0n1 ]; }')
+        p = subprocess.Popen(["bash", "-c", '. "$0"; %s; start_page; choose_disk /dev/sda /dev/nvme0n1' % stub, live],
+                             stdout=subprocess.PIPE, text=True, env=dict(os.environ, KIWI_PAGE_DIR=d, KIWI_CONSOLES="/dev/null"))
         for _ in range(600):                                # the script writes state after choices
-            if os.path.exists(os.path.join(d, "state")):
+            if os.path.isfile(os.path.join(d, "state")) and util.read_text(os.path.join(d, "state")).strip() == "choose":
                 break
             time.sleep(0.05)
         self.assertEqual(util.read_text(os.path.join(d, "state")).strip(), "choose")
@@ -1218,11 +1363,19 @@ print("\n".join(d.get("sigs", [])))
         body = ask("GET / HTTP/1.1\r\n\r\n")
         self.assertIn("<button>Erase nvme0n1 and install</button>", body)
         self.assertIn("<input type=hidden name=d value=2>", body)
+        self.assertEqual(util.read_text(os.path.join(d, "holds")), "1|Windows\n2|\n")
+        self.assertIn("Samsung SSD: Windows</small>", body)
+        self.assertIn("WD Black: empty</small>", body)
         post = "POST /erase HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s"
+        code = util.read_text(os.path.join(d, "code")).strip()
+        self.assertNotIn(code, body)
         for bad in ("n=%s&d=3" % nonce, "n=1&d=2", "n=%s" % nonce, "n=%s&d=x" % nonce):
+            bad += "&code=" + code
             self.assertIn("403 Forbidden", ask(post % (len(bad), bad)), bad)         # no such disk, not this page's number
         self.assertFalse(os.path.exists(os.path.join(d, "yes")))
-        good = "n=%s&d=2" % nonce
+        old = "n=%s&d=2" % nonce
+        self.assertIn("403 Forbidden", ask(post % (len(old), old)))
+        good = old + "&code=" + code
         self.assertIn("200 OK", ask(post % (len(good), good)))
         out, _ = p.communicate(timeout=20)
         self.assertEqual(out.strip(), "/dev/nvme0n1")
@@ -2167,9 +2320,6 @@ class TestAdopt(Base):
         for f in os.listdir(lib):
             if f.endswith(".py"):
                 self.assertNotIn("luks regen", util.read_text(os.path.join(lib, f)), f)
-        # a bind that does not fit beside the old one: the old one first, while the key opens the disk
-        self.assertLess(unlock.BIND_SCRIPT.index("cryptsetup open --test-passphrase"),
-                        unlock.BIND_SCRIPT.index("clevis luks unbind -f -d \"$dev\" -s \"$slot\" || exit 1; done\n    clevis luks bind"))
 
     def test_new_host_key_forgets_the_address(self):
         calls = []
@@ -2238,9 +2388,10 @@ class TestArmbian(Base):
 
         def run(argv, **kw):
             if "-w" in argv:
-                return types.SimpleNamespace(stdout="https://example.org/base.img.xz")
-            if "-o" not in argv:
-                return types.SimpleNamespace(stdout="0" * 64)
+                return types.SimpleNamespace(returncode=0, stdout="https://example.org/base.img.xz")
+            if argv[-1].endswith(".sha"):
+                write(argv[argv.index("-o") + 1], "0" * 64)
+                return types.SimpleNamespace(returncode=0)
             path = argv[argv.index("-o") + 1]
             write(path, "half")
             parts.append((path, os.stat(path).st_mode & 0o777))
@@ -2762,10 +2913,15 @@ class TestNetboot(Base):
                             fh.write(signed[k])
                         out.append(p)
                     ok.stdout = "\n".join(out) + "\n"
+                elif argv[0] == "curl" and sums:
+                    write(argv[argv.index("-o") + 1], sums if argv[-1].endswith("SHA256SUMS") else "signed")
+                elif argv[0] == "gpgv":
+                    write(argv[argv.index("--output") + 1], "Codename: trixie\nSHA256:\n %s %d main/installer-amd64/current/images/SHA256SUMS\n"
+                          % (hashlib.sha256(sums.encode()).hexdigest(), len(sums)))
                 elif argv[0] == "curl" and "-o" in argv:
                     raise AssertionError("fetched without Fedora's signature: %s" % argv)
                 elif argv[0] == "curl":
-                    ok.stdout = sums if argv[-1].endswith("SHA256SUMS") else json.dumps(stream)
+                    ok.stdout = json.dumps(stream)
                 elif argv[0] == "butane":
                     write(argv[argv.index("-o") + 1], "{}")
                 elif argv[:3] == ["coreos-installer", "pxe", "customize"]:
@@ -6773,8 +6929,9 @@ class TestSshCa(Base):
 S=%s
 case "$1 $2" in
 "luks list") cat "$S/listing" 2>/dev/null ;;
-"luks pass") [ -f "$S/dead" ] && exit 1; printf 'k%%s' "${@: -1}" ;;
-"luks bind") [ -f "$S/full" ] && { echo "no free key slot" >&2; exit 1; }
+"luks pass") echo x >> "$S/asked"; [ -f "$S/dead" ] && exit 1; printf 'k%%s' "${@: -1}" ;;
+"luks bind") [ -f "$S/transient" ] && exit 1
+             [ -f "$S/full" ] && { echo "no free key slot" >&2; exit 1; }
              echo "bind $(cat "$5") ${@: -1}" >> "$S/log"; echo "3: sss '${@: -1}'" >> "$S/listing" ;;
 "luks unbind") echo "unbind ${@: -1}" >> "$S/log"; grep -v "^${@: -1}:" "$S/listing" > "$S/l.new"; mv "$S/l.new" "$S/listing" ;;
 esac
@@ -6797,7 +6954,7 @@ esac
             return "1: sss '%s'\n" % json.dumps({"t": t, "pins": {"tang": [{"url": u} for u in urls]}}, separators=(",", ":"))
 
         def go(listing, *marks):
-            for x in ("log", "dead", "full"):
+            for x in ("log", "dead", "full", "transient"):
                 if os.path.exists(os.path.join(st, x)):
                     os.unlink(os.path.join(st, x))
             for x in marks:
@@ -6819,21 +6976,32 @@ esac
         self.assertEqual(go(bound(1, b))[1], [])                                # and now it is bound so
         tree(2, a, b)                                                           # two of them now
         self.assertEqual(go(bound(1, a, b))[1][-1], "unbind 1")
-        self.assertEqual(go(bound(1, a), "dead"),                               # the old ones do not answer: it waits
-                         ("waits none of the Tang servers its disk is bound to answers now", []))
-        said, log = go(bound(1, a), "full")
-        self.assertEqual((said, log), ("waits the new binding did not take: no free key slot", []))   # the old one stays
+        asked, tried = os.path.join(st, "asked"), os.path.join(eng, "rings.tried")
+        for reason, minutes in zip(["transient", "dead"] * 5, (15, 30, 60, 120, 240, 480, 960, 1440, 1440, 1440)):
+            self.assertTrue(go(bound(1, a), reason)[0].startswith("waits "))
+            before = util.read_text(asked)
+            os.utime(tried, (1, time.time() - minutes * 60 + 60))
+            self.assertEqual(go(bound(1, a))[1], [])
+            self.assertEqual(util.read_text(asked), before)
+            os.utime(tried, (1, time.time() - minutes * 60 - 1))
+        self.assertIn("unbind 1", go(bound(1, a))[1])
+        self.assertFalse(os.path.exists(tried))
+        self.assertIn("Apply", go(bound(1, a), "full")[0])
+        os.utime(tried, (1, 1))
+        self.assertEqual(go(bound(1, a))[1], [])
+        go(bound(2, a, b))     # Apply installed the right tree.
+        self.assertFalse(os.path.exists(tried))
+        tree(1, b)
         self.assertEqual(go(bound(1, a) + bound(1, a).replace("1:", "2:", 1))[1][-2:], ["unbind 1", "unbind 2"])
-        self.assertEqual(go("")[0], "waits its disk has no Tang binding to open with yet")
+        self.assertFalse(os.path.exists(tried))
+        self.assertEqual(go("")[0], "waits The disk has no Tang binding yet. Run Apply.")
         os.unlink(os.path.join(folder, "tree.json"))                            # its pieces name none: nothing said
         self.assertEqual(go(bound(1, a)), (None, []))
         # its report says what waits; the page shows it as a problem with Apply
-        f = facts.parse("engine_rings=waits none of the Tang servers its disk is bound to answers now\n")
-        self.assertEqual(f["rings_bind"], "waits none of the Tang servers its disk is bound to answers now")
-        _state, problems, _notes = facts.assess(f)
-        p = next(x for x in problems if x.get("key") == "rings-bind")
-        self.assertEqual(p["text"], "its disk is still bound to other Tang servers than its settings name: none of the Tang "
-                                    "servers its disk is bound to answers now")
+        why = "The disk kept its binding. The agent will try again."
+        f = facts.parse("engine_rings=waits " + why + "\n")
+        self.assertEqual(f["rings_bind"], "waits " + why)
+        self.assertIn(why, [p["text"] for p in facts.assess(f)[1] if p.get("key") == "rings-bind"])
         self.assertEqual(facts.actions("rings-bind"), [{"label": "Apply", "run": "apply"}])
         self.assertFalse(any(x.get("key") == "rings-bind" for x in facts.assess(facts.parse("engine_rings=bound 1765300000\n"))[1]))
 
@@ -8913,7 +9081,8 @@ class TestNoLockout(Base):
         if opens is not None:
             write(os.path.join(d, "clevis-luks-pass"), "#!/bin/sh\nexit 0\n")
             os.chmod(os.path.join(d, "clevis-luks-pass"), 0o755)
-        write(os.path.join(d, "curl"), "#!/bin/sh\nfor a; do u=$a; done\ncase \" %s \" in *\" $u \"*) exit 0 ;; esac\nexit 7\n"
+        # The same server can change its advertisement between calls.
+        write(os.path.join(d, "curl"), '#!/bin/sh\nfor a; do u=$a; done\ncase " %s " in *" $u "*) echo "$u" ;; *) exit 7 ;; esac\n'
               % " ".join(x + "/adv" for x in up))
         for f in ("findmnt", "lsblk", "clevis", "curl"):
             os.chmod(os.path.join(d, f), 0o755)
@@ -8947,6 +9116,17 @@ class TestNoLockout(Base):
         for unit in ("kiwi-staged-reboot", "kiwi-reboot-if-required"):
             self.assertIn(unit, unlock.INSTALL_RINGS_ANSWER)
 
+    def test_two_ways_to_one_server_give_only_one_answer_without_luks_pass(self):
+        a, b, other = "http://gate:7600", "http://gate2:7600", "http://other:7500"
+        pins = [{"url": a, "also": [b], "adv": {}}, {"url": other, "adv": {}}]
+        for now in (None, pins):
+            slot = "1: sss '%s'" % json.dumps(unlock.tree_of(pins, 2, now), separators=(",", ":"))
+            self.assertEqual(self.answer([slot], [a, b])[0], 1)
+            self.assertEqual(self.answer([slot], [b, other])[0], 0)
+        # Some listings show the emergency tree alone. There is no way to tell how many are required.
+        lost = '{"t":1,"pins":{"sss":{"t":1,"pins":{"tang":[{"url":"http://gate:7600"}]}}}}'
+        self.assertEqual(self.answer(["1: sss '%s'" % lost], [a])[0], 1)
+
     def test_the_window_waits_for_tang_servers_that_restart_in_the_same_window(self):
         """Backlog 75 (the owner's yes, 13 Dec 2026): a machine whose Tang servers' machine restarts in the same
         window found them silent and waited a week. With seconds to wait, the check asks again until they answer."""
@@ -8962,7 +9142,7 @@ class TestNoLockout(Base):
         write(os.path.join(d, "lsblk"), "#!/bin/sh\necho '/dev/mapper/root crypt'; echo '/dev/sda2 part'\n")
         write(os.path.join(d, "clevis"), "#!/bin/sh\ncat <<'X'\n1: tang '{\"url\":\"http://192.168.2.30:7500\"}'\nX\n")
         # silent twice (its machine restarts), then it answers
-        write(os.path.join(d, "curl"), "#!/bin/sh\necho x >> %s\n[ $(wc -l < %s) -ge 3 ]\n" % (count, count))
+        write(os.path.join(d, "curl"), "#!/bin/sh\necho x >> %s\n[ $(wc -l < %s) -ge 3 ] && echo adv\n" % (count, count))
         write(os.path.join(d, "sleep"), "#!/bin/sh\nexit 0\n")
         script = os.path.join(self.tmp, "rings-answer-wait")
         write(script, unlock.RINGS_ANSWER)
@@ -9944,6 +10124,37 @@ class TestJoinOverVpn(Base):
         self.assertEqual(ran, [("core@10.9.0.77", joinmod.OFF)])
         self.assertIn("systemd-run", joinmod.OFF)                           # detached: the session may run over it
         self.assertEqual(dropped, ["nashi"])
+
+    def test_the_join_key_goes_before_the_detached_teardown(self):
+        conf = os.path.join(self.tmp, "kiwi-join.conf")
+        write(conf, self.WG)
+        tools = {
+            "systemctl": '[ "$1" != disable ] || { [ -f "$CONF" ] && exit "$DISABLE"; exit 2; }',
+            "systemd-run": '''[ ! -e "$CONF" ] || exit 3
+                while [[ $1 == --* ]]; do shift; done
+                exec "$@"''',
+            "ip": "exit 0",
+            "nft": "exit 0",
+        }
+        for name, body in tools.items():
+            path = os.path.join(self.tmp, "bin", name)
+            write(path, '#!/bin/bash\necho "${0##*/} $*" >> calls\n' + body + '\n')
+            os.chmod(path, 0o755)
+        for code in (1, 0):
+            env = dict(os.environ, PATH=self.tmp + "/bin:" + os.environ["PATH"], CONF=conf, DISABLE=str(code))
+            write(os.path.join(self.tmp, "calls"), "")
+            r = subprocess.run(["bash", "-c", joinmod.OFF.replace(joinmod.CONF, conf)], cwd=self.tmp, env=env, capture_output=True)
+            calls = util.read_text(os.path.join(self.tmp, "calls")).splitlines()
+            self.assertEqual(r.returncode, code, calls)
+            self.assertEqual(calls[0], "systemctl disable wg-quick@kiwi-join.service")
+            if code:
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(util.read_text(conf), self.WG)
+            else:
+                self.assertFalse(os.path.exists(conf))
+                self.assertTrue(calls[1].startswith("systemd-run "))
+                self.assertEqual(calls[2:], ["systemctl stop wg-quick@kiwi-join.service", "ip link del kiwi-join",
+                                             "ip -4 rule del priority 4242 table 4242", "nft flush set inet kiwi_mesh join"])
 
     def test_only_for_installed_systems(self):
         data = {"defaults": self.base_defaults(), "hosts": {
@@ -11745,7 +11956,7 @@ class TestUnlock(Base):
         with a, b:
             self.assertTrue(unlock.bind(f.hosts["lychee"], "core@lychee", self.servers(f)))
         script, data = [(c[1], c[2].decode().splitlines()) for c in calls if c[1] == unlock.BIND_SCRIPT][-1]
-        self.assertEqual(data[3:], ["2", "prove"])          # the new one proven before the old one goes (the review, 3.4)
+        self.assertEqual(data[3:], ["2", "prove", ""])          # the new one proven before the old one goes (the review, 3.4)
         self.assertLess(script.index("luks bind"), script.index("luks unbind"))
 
     def test_the_disk_key_never_lands_on_a_command_line(self):
@@ -12319,7 +12530,15 @@ class TestUnlock(Base):
     def test_whoever_answers_first_gets_the_one_time_key_only(self):
         """A stranger that takes the first connection and drops it is no machine on record at the next try: the passwords the machine
         had before never go there. The key goes on record when the password opened the disk."""
+        for target in ("debian", "armbian"):
+            with self.subTest(target=target):
+                self.strangers_first(target)
+
+    def strangers_first(self, target):
         f, h = self.media_host()
+        h.target = target
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(unlock._known_hosts(h))
         write(luks.once_file(h), "onetimekey\n")
         sent, ends = [], [255, 1]
 
@@ -16477,7 +16696,7 @@ class TestVps(Base):
             self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
         self.assertTrue(cli.fleet_state(f)["server_installs"]["netcup:7"]["pending"])
         self.built(mid="fresh")
-        with mock.patch.object(netcup, "INSTALL_TIMEOUT", 0):
+        with mock.patch("kiwiserver.install.INSTALL_TIMEOUT", 0):
             self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
         self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "fresh"})
 
@@ -16494,7 +16713,7 @@ class TestVps(Base):
             cli.change_state(f, lambda st: st.setdefault("installed_media", {}).__setitem__("x", "fedcba"))
         for what in (mock.patch.object(netcup.Netcup, "upload_iso", side_effect=meanwhile),
                      mock.patch.object(cli.statemod, "_write", side_effect=OSError(28, "No space left on device"))):
-            with what, mock.patch.object(netcup, "INSTALL_TIMEOUT", 0), mock.patch.object(netcup.Netcup, "power") as power, \
+            with what, mock.patch("kiwiserver.install.INSTALL_TIMEOUT", 0), mock.patch.object(netcup.Netcup, "power") as power, \
                     mock.patch.object(netcup.Netcup, "attach_iso") as attach:
                 try:
                     rc = self.run_cli("vps", "install", f.path, "x", "--yes")[0]
@@ -19511,6 +19730,7 @@ class TestControl(StoreBase):
         self.assertEqual(timeline._logged(start)["what"], "Exported a person's data · dora")
 
     def test_jobs(self):
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {"vps": {"provider": "netcup", "server": "7"}}}})
         self.init()
         c = self.control()
         jid = c.start("apply", ["fig"], wait=True)
@@ -19586,8 +19806,8 @@ class TestControl(StoreBase):
         # whole network, 13 Dec 2026)
         self.assertEqual(c.argv("update", ["b"])[-4:], ["--update", "--careful", "--reboot", "b"])
         self.assertEqual(c.argv("update", ["new", "nobody"])[-1:], ["new"])
-        self.assertEqual(c.argv("vps-restart", ["a"])[-4:], ["vps", "restart", c.fleet_path, "a"])     # at its provider
-        self.assertEqual(c.argv("vps-snapshot", ["a"])[-4:], ["vps", "snapshot", c.fleet_path, "a"])
+        for action in ("restart", "snapshot"):
+            self.assertEqual(c.argv("vps-" + action, ["a"])[-5:], ["vps", action, c.fleet_path, "a", "--confirmed=netcup:7"])
         self.assertEqual(c.argv("rotate-luks", ["a"])[-4:], ["rotate", c.fleet_path, "luks", "a"])
         with self.assertRaises(KiwiError):
             c.argv("rotate-luks", [])                   # never every machine by leaving the name out
@@ -19600,9 +19820,8 @@ class TestControl(StoreBase):
         for hosts, at in ((["a"], ""), (["a"], "198.51.33.0/24"), (["a"], "*"), (["a"], "--yes"), ([], "198.51.33.20"), (["a", "b"], "198.51.33.20")):
             with self.assertRaises(KiwiError):
                 c.argv("address-allow", hosts, at=at)
-        self.assertEqual(c.argv("vps-revert", ["a"], at="kiwi-20261213-1400")[-7:],
-                         ["vps", "revert", c.fleet_path, "a", "--name", "kiwi-20261213-1400", "--yes"])
-        self.assertEqual(c.argv("vps-rescue", ["a"], at="on")[-7:], ["vps", "rescue", c.fleet_path, "a", "--name", "on", "--yes"])
+        for action, at in (("revert", "kiwi-20261213-1400"), ("rescue", "on")):
+            self.assertEqual(c.argv("vps-" + action, ["a"], at=at)[-8:], ["vps", action, c.fleet_path, "a", "--confirmed=netcup:7", "--name", at, "--yes"])
         for bad in (("vps-rescue", "maybe"), ("vps-revert", "x; rm -rf /"), ("vps-revert", "")):
             with self.assertRaises(KiwiError):
                 c.argv(bad[0], ["a"], at=bad[1])
@@ -25968,10 +26187,45 @@ class TestRotate(Base):
         run(self.rotate._ADD, new)
         run(self.rotate._ADD, new)                 # a retry before the old key went
         self.assertEqual(self.keys_on("a").count(self.new()), 1)
-        run(self.rotate._DROP)
+        run(self.rotate._DROP, new)
         self.assertNotIn(self.old, self.keys_on("a"))
         self.assertEqual(util.read_text(unrelated), KEY + "\n")
         self.assertEqual(os.stat(unrelated).st_mtime, 100)
+
+    def test_the_old_login_stays_if_the_new_key_disappears_after_the_probe(self):
+        self.rotate.begin(self.f)
+        f = os.path.join(self.home("a"), ".ssh", "authorized_keys")
+        os.rename(f + ".d/ignition", f)
+        os.chmod(f, 0o600)
+        before = util.read_text(f)
+        new = util.read_text(self.key + ".pub").strip()
+        env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], FAKE_HOME=self.home("a"))
+
+        def run(body, replacement=new):
+            script = self.rotate._script(body, self.user, self.old, replacement)
+            return subprocess.run(["bash", "-c", script], env=env, capture_output=True)
+
+        self.assertEqual(run(self.rotate._ADD).returncode, 0)
+        both = before + "\n" + new + "\n"
+        self.assertEqual(util.read_text(f), both)
+        self.assertNotEqual(run(self.rotate._DROP, "").returncode, 0)
+        self.assertEqual(util.read_text(f), both)
+        write(f, before)
+        self.assertNotEqual(run(self.rotate._DROP).returncode, 0)
+        self.assertEqual(util.read_text(f), before)
+        write(f, both)
+        # A partial filter result can contain the new key. The final write can fail too.
+        for fault in ({"grep": 'if [ "$1" = -vF ]; then tail -1 "${!#}"; exit 2; fi\nexec /bin/grep "$@"'},
+                      {"cat": "exit 1", "mv": "exit 1"}):
+            for name, body in fault.items():
+                util.write_text(os.path.join(self.bin, name), "#!/bin/bash\n" + body + "\n", 0o755)
+            self.assertNotEqual(run(self.rotate._DROP).returncode, 0)
+            self.assertEqual(util.read_text(f), both)
+            for name in fault:
+                os.remove(os.path.join(self.bin, name))
+        self.assertEqual(run(self.rotate._DROP).returncode, 0)
+        self.assertEqual(util.read_text(f), KEY + "\n" + new + "\n")
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
 
     def test_a_missing_ssh_directory_is_made_private(self):
         path = os.path.join(self.home("a"), ".ssh")
@@ -29304,6 +29558,16 @@ class TestFirstRunPage(StoreBase):
             with urllib.request.urlopen(urllib.request.Request(self.url + "/api/report", data=body, method="POST", headers=head)) as r:
                 return r.read().decode()
         self.assertIn('"ok"', post(False))
+        self.assertEqual(post(True), "")     # A repeated report cannot take an order.
+        # Another one of an earlier second (a board's clock before NTP answered): never as if it were taken. The agent drops its
+        # goodbye, its logins and the results of its jobs when the control node says 200
+        body, when = b"facts\nkiwi-goodbye b0 reboot\n", when - 60
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            post(True)
+        self.assertEqual(e.exception.code, 403)
+        self.assertIn("a report with a later time is here already", e.exception.read().decode())
+        # One of the same second with something new in it is taken: an order that ran at once brings its result with it
+        body, when = b"facts\nkiwi-more 1\n", when + 60
         got = post(True)
         self.assertTrue(got.startswith("order %s start kn-vault " % o["id"]), got)
 
@@ -29331,12 +29595,11 @@ class TestFirstRunPage(StoreBase):
         netboot.enqueue(self.c.netboot_dir, mac, data, self.c.netboot_book)
 
         def report(name, luks, swap="ok"):
-            when, body = int(time.time()), ("now=%d\nluks=%s\nswap=%s\n" % (time.time(), luks, swap)).encode()
+            when, body = self.c._sent.get(name, int(time.time())) + 1, ("now=%d\nluks=%s\nswap=%s\n" % (time.time(), luks, swap)).encode()
             head = {"X-Kiwi-Host": name, "X-Kiwi-Time": str(when), "X-Kiwi-Boot": "b1", "Content-Type": "text/plain",
                     "X-Kiwi-Sign": agentmod.signature(keys[name], name, when, "b1", body)}
             with urllib.request.urlopen(urllib.request.Request(self.url + "/api/report", data=body, method="POST", headers=head)) as r:
                 r.read()
-            self.c._reported_at.pop(name, None)
 
         def get(name, m=mac, key=None):
             when = int(time.time())
@@ -29522,10 +29785,11 @@ class TestFirstRunPage(StoreBase):
         os.chmod(rolebash, 0o755)
 
         def tick():
+            if self.c._sent.get(name) == int(time.time()):
+                time.sleep(1)
             env = dict(os.environ, KIWI_AGENT_DIR=d, KIWI_AGENT_STATE=st, KIWI_ENGINE_DIR=eng, KIWI_STACK_BIN=stack, KIWI_AGENT_RUN=run,
                        KIWI_PENDING_FILE=pending, KIWI_ROLE_BASH=rolebash)
             subprocess.run(["bash", agent], env=env, check=True, capture_output=True)
-            self.c._reported_at.pop(name, None)                 # (the page keeps one report in ten seconds, or one that says other pieces)
 
         def applied():
             try:
@@ -29768,7 +30032,7 @@ class TestFirstRunPage(StoreBase):
         # the network's zone (zone.py, docs/design/names.md): a master answers for names, so its answer names the zone
         # too, signed with its key
         def answer(who):
-            when, body = int(time.time()), b"facts\n"
+            when, body = self.c._sent.get(who, int(time.time())) + 1, b"facts\n"
             k = agentmod.key(fleet, fleet.hosts[who])
             head = {"X-Kiwi-Host": who, "X-Kiwi-Time": str(when), "X-Kiwi-Boot": "b1", "Content-Type": "text/plain",
                     "X-Kiwi-Sign": agentmod.signature(k, who, when, "b1", body), "X-Kiwi-Orders": "1", "X-Kiwi-Engine": "1"}
@@ -30110,6 +30374,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn(luks, mine)                                           # on Show only, and then in the audit log
         self.assertIn('href="/desktops/pentest-1?show=luks"', mine)
         self.assertIn(luks, self.ask("/desktops/pentest-1?show=luks", cookie=cookie)[1])
+        self.assertIn('/desktops/pentest-1?show=luks', self.ask("/desktops/pentest-1?look=shared&tab=settings", cookie=cookie)[1])    # (in its ⋮)
         status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf}, cookie=cookie)
         self.assertEqual(status, 303)
         self.assertTrue(where.startswith("/jobs/"), where)
@@ -30142,7 +30407,7 @@ class TestFirstRunPage(StoreBase):
         self.c.look = lambda: None
 
         def post(name, sign, when=None, raw=body):
-            when = when or int(time.time())
+            when = when or self.c._sent.get(name, int(time.time())) + 1
             req = urllib.request.Request(self.url + "/api/report", data=raw, method="POST", headers={
                 "X-Kiwi-Host": name, "X-Kiwi-Time": str(when), "X-Kiwi-Boot": "boot1", "X-Kiwi-Sign": sign(when),
                 "Content-Type": "text/plain"})
@@ -31453,7 +31718,7 @@ class TestFirstRunPage(StoreBase):
         # a master at a hoster Kiwi Server installs at: the one button, after a confirmation
         data = self.data()
         master = next(n for n, h in data["hosts"].items() if h["role"] == "master")
-        data["hosts"][master]["vps"] = {"provider": "netcup"}
+        data["hosts"][master]["vps"] = {"provider": "netcup", "server": "7"}
         util.write_text(os.path.realpath(fleet), yaml.safe_dump(data, sort_keys=False))
         cli.record_applied(config.Fleet.load(fleet), master)
         self.c.kiwi = [sys.executable, "-c", "import sys; sys.path.insert(0, %r); from kiwiserver import cli; "
@@ -32309,7 +32574,7 @@ class TestRecovery(Base):
         backlog 458; the fleet file refuses it, nothing is carried over.)"""
         host = types.SimpleNamespace(name="desk", cfg={"unlock": {"rings": ["infra", "home"], "threshold": 1}})
         fake = {r: {"url": "http://10.0.0.%d:7500" % i, "thp": "t", "adv": "{}"} for i, r in enumerate(["infra", "home"], 1)}
-        with mock.patch.object(unlock, "pins", lambda h, s, rings=None, key=None: [fake[r] for r in (rings or h.cfg["unlock"]["rings"])]), \
+        with mock.patch.object(unlock, "pins", lambda h, s, rings=None, **kw: [fake[r] for r in (rings or h.cfg["unlock"]["rings"])]), \
                 mock.patch.object(unlock, "emergency", lambda h: False):
             tree = unlock.tree(host, {})
         self.assertEqual(tree["t"], 1)

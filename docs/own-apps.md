@@ -11,11 +11,11 @@ and the backup.
 
 Modules from others come from a *module source*, a Git repository.
 
-1. Open **Module sources** on the control page, or in Kiwi Server under **More**.
+1. Under **Administration**, open **Module sources** on the control page or in Kiwi Server.
 2. Enter the repository's link, for example `https://github.com/derlocke-ng/kiwi-modules-community`, and press **Add source**.
 3. Choose the new app for a machine, like any other app, and apply.
 
-Your network keeps the version it has. A newer one comes only when you press **Update** there.
+Your network keeps the version it has. After **Update**, apply each machine that uses the app.
 
 **A module runs with full rights on your machine.** Add only sources you trust.
 
@@ -95,7 +95,7 @@ nginx:                           # its name, and where the reverse proxy finds i
   server_name: "intranet.{{ hostname }}"
   proxy_pass: "http://intranet"
 
-settings:                        # what people can change on the app's page
+settings:                        # what people can change in the machine's Settings
   - key: image
     group: Advanced
     default: docker.io/library/nginx:1-alpine
@@ -106,8 +106,7 @@ from [a module we ship](https://github.com/derlocke-ng/kiwi-modules/tree/main/mo
 
 ### 4. Check it
 
-The check builds the app for a made-up machine and says what is wrong. It needs a copy of Kiwi's own modules beside your
-folder:
+The check builds the app for a made-up machine and says what is wrong. It needs Git for the clone, Jinja2, PyYAML and a copy of Kiwi's own modules beside your folder:
 
 ```bash
 git clone https://github.com/derlocke-ng/kiwi-modules
@@ -120,7 +119,7 @@ python3 tools/check-modules.py
 With a control node, or to share it, push the folder to a Git repository and add its link under **Module sources**, as
 above. The repository must be readable without a login, so put no password or other secret in it.
 
-Without a control node you can use the folder as it is, from the computer you manage the network with:
+From the terminal on this controller you can use a local folder:
 
 ```bash
 kiwi-server sources ~/kiwi/fleet.yaml add --path ~/my-modules --name mine
@@ -131,5 +130,5 @@ Then choose the app for a machine, apply, and put your pages into `kn-intranet/p
 
 ### 6. Change it later
 
-Raise the `version:` in `module.yaml` and the number in the file `VERSION`, and push. On GitHub the new number becomes a
-tag automatically. Your network takes it when you press **Update** under **Module sources**.
+Increase `version:` in `module.yaml` and the number in `VERSION`. Push to `main` for GitHub to create the tag.
+Press **Update** under **Module sources**, then apply the machines that use the app.

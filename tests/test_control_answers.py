@@ -437,12 +437,12 @@ class TestAnswersWhileAJobRuns(QueueBase):
         log, first = [], threading.Event()
         real = self.c.report
 
-        def report(name, when, boot, sign, body):
+        def report(name, when, boot, sign, body, stale=None):
             n = len([x for x in log if x[0] == "in"]) + 1
             log.append(("in", name, n))
             if n == 1:
                 first.wait(20)
-            why = real(name, when, boot, sign, body)
+            why = real(name, when, boot, sign, body, stale)
             log.append(("out", name, n))
             return why
         self.enterContext(mock.patch.object(self.c, "report", report))

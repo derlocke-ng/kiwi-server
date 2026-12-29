@@ -306,8 +306,8 @@ class TestTheAgentsBinding(keys.TestTheAgent):
         s["dead"] = [a]                                                         # (the machine cannot ask its old ones: another way round)
         s["disks"][self.dev("system")]["clevis"]["2"] = dict(bound(b, 3)["clevis"]["1"], key="clevis-key-1")
         write(self.state, json.dumps(s))
-        self.assertTrue(self.rings([b]).startswith("bound "))
-        self.assertEqual(self.urls("system"), [b])
+        self.assertTrue(self.rings([b]).startswith("waits "))
+        self.assertEqual((self.urls("system"), self.urls("data")), ([b], [a]))
 
 
 class TestTheLook(unittest.TestCase):
@@ -542,7 +542,12 @@ class TestPasswordsThatADiskMayNeed(test_kiwiserver.Base):
         """Its keys before must not go: the data disk would wait for its LUKS password after the next restart."""
         ran, why = self.rotation("data /mnt/data waits its new Tang servers do not give its key from this machine now\n")
         self.assertEqual(list(why), ["x"])
-        self.assertIn("its data disk at /mnt/data is still bound to the old Tang keys", why["x"])
+        self.assertIn("its data disk at /mnt/data is still bound to the old Tang keys: waits its new Tang servers", why["x"])
+
+    def test_new_keys_do_not_wait_for_a_disk_that_is_not_there(self):
+        """The second backup disk lies in a drawer: its LUKS password opens it once it is back, and it is bound again then."""
+        ran, why = self.rotation("data /mnt/data missing\n")
+        self.assertEqual(why, {})
 
 
 class TestNewTangKeys(Machine):

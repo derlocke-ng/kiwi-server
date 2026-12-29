@@ -4,14 +4,15 @@ What protects your network, what you have to do yourself, and where the limits a
 
 ## What you keep safe
 
-- **The recovery key**, on paper. With a network backup it opens everything. A new one, made on a controller, opens none of the older network backups.
+- **The recovery key**, on paper. The recovery key and each controller key in use when a network backup was made
+  can decrypt it. A new recovery key cannot open older backups.
 - **The network password.** Make it long: at least 12 characters.
 - **Install media.** A machine's USB stick or ISO file holds that machine's passwords, and starting from it erases a disk. Label it, and
   delete it when the machine is installed.
 
 ## Built-in protection
 
-- **One exposed machine.** The Internet reaches only the master, and there only the VPN and SSH with keys. No site's router needs an open port.
+- **One exposed machine.** The Internet reaches only the master, on its VPN and SSH ports and any ports you publish. No site's router needs an open port.
 - **Encrypted disks.** A machine whose disk is not encrypted gets no passwords or keys, unless you accept that for this machine.
 - **Encrypted backups.** They are encrypted before they leave a machine, and a machine cannot delete its old ones.
 - **Encrypted keys.** The network's passwords and keys are one encrypted file, the *secret store*. It opens into memory only.
@@ -24,8 +25,7 @@ encrypt their secret store that way too.
 ## How an encrypted disk unlocks
 
 A machine that restarts at night needs its disk unlocked, and nobody is there to type. So machines do it for each other: at boot a machine asks
-a small *Tang server* on another machine of yours. If that one answers, the disk unlocks. A stolen machine finds no Tang server and stays locked.
-This is network unlock, known as NBDE (Network-bound disk encryption).
+a small *Tang server* on another machine of yours. If that one answers, the disk unlocks. This is network-bound disk encryption (NBDE).
 
 Open **Disk unlock** on the control page. It shows which machine unlocks which, and has:
 
@@ -33,11 +33,12 @@ Open **Disk unlock** on the control page. It shows which machine unlocks which, 
 - *Pause automatic unlock* for the whole network, and a switch for each Tang server
 - in each machine's row its Tang servers, *Required responses*, *Boot SSH* and *Reboot on Tang loss*
 
-If no Tang server answers, the machine shows *Waiting for unlock*, and you press **Unlock disk** on its page.
+If Tang does not answer, the control node can send the LUKS password over **Boot SSH**. If the machine shows
+*Waiting for unlock*, press **Unlock disk** on its page.
 
-For a reboot while nobody is there, a machine with a TPM 2.0 can unlock its own disk once: *Self-unlock*. You turn it on before that reboot,
-for some hours at most, or for its updates (its *Settings*, *Disk unlock*, **Self-unlock for updates**). Whoever gets the machine while it is on
-can read its disk and keep its key, so it is off by default. The [security reference](security-reference.md#self-unlock) has the details.
+On a machine with a TPM 2.0, choose **⋮ → Reboot with self-unlock…** for one reboot. For updates, use
+**Settings → Disk unlock → Self-unlock for updates**. Anyone who has the machine while [Self-unlock](security-reference.md#self-unlock)
+is on can read its disk and keep the key.
 
 After a power cut at a site all its machines are off at once. The page says which one then needs its password from you.
 
@@ -47,6 +48,8 @@ Each admin logs in to the control page with their own account (the accounts' gro
 audit log names them. Controllers lists them with their last login; **Add admin…** makes one. The network password
 stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed,
 the accounts are down or no admin has logged in with an account yet.
+
+If you lose both the network password and the recovery key, an admin controller can request a [credential reset](control-reference.md#the-password-and-the-recovery-key-are-both-lost).
 
 An emergency login belongs to a person, too. After the password the page asks **Who are you?**, and everything done in that
 login stands in the audit log as *emergency (mira)*. Any name is taken, so nobody is locked out; one that is no known admin is marked *unknown
@@ -74,17 +77,20 @@ An account's group at the accounts gives its role. Set it under **Accounts**, th
 | Manage controllers, the network password, the secret store; rotate keys | | | yes |
 | See or download a secret: passwords, logins, install media, the network's data | | | yes |
 
-Roles count for phones and computers from the first person you set there. Before that, every phone needs Kiwi v0.1.407 or newer.
+Operators can stop or retry only jobs they may start. Applying to a different address and rebooting with Self-unlock need an admin.
+
+Update phones to Kiwi v0.1.407 or later before assigning anyone under **Controllers**. With the Accounts app, the first
+assignment turns on **Controller roles** by default. Controllers without a person then lose access.
 
 The control page shows people only what their role may do. Each time a secret is shown or downloaded, the audit log names
 the person. A phone or computer that manages the network has the role of the person set for it under **Controllers**.
 
 What a role does not do:
 
-- **It takes back nothing already read.** Whoever was an admin knows what they saw. If you do not trust them any more, rotate the keys:
-  **Controllers**, the ⋮ at their phone or computer, **Lost or stolen…**.
-- **A change needs a moment.** A role changed in the accounts app itself counts within ten minutes, or within an hour when that person
-  was away. Changed on the control page it counts at once.
+- **Removing access cannot take back secrets.** If an admin leaves, use [**Offboard…**](control-reference.md#offboard-a-person)
+  to revoke access and rotate keys.
+- **Role changes** on the control page take effect at once. The control node checks for group changes in Kanidm every
+  ten minutes while the page is in use, otherwise once an hour.
 - **While the accounts are down,** viewers and operators keep their role for twelve hours, admins for seven
   days. After that, log in with the network password or the recovery key.
 - **A log can hold a secret.** An app that writes a password into its log shows it to operators too.
@@ -97,8 +103,8 @@ computer: lock that too when you leave it.
 
 ## Keys that may be known
 
-If a phone, a computer or a machine is lost or stolen, rotate the keys it knew and remove it: **Controllers**, the ⋮ at the lost one,
-**Lost or stolen…** (*Rotate keys*), then **Remove…**. [Recovery](recovery.md) has every case.
+For a [lost controller](controllers.md#a-controller-is-lost-or-stolen), choose **Controllers → ⋮ → Remove…** first.
+Then open **Recovery plan** and choose **Rotate…**. For a lost machine, see [Recovery](recovery.md).
 
 If you told somebody a machine's or a desktop's LUKS password, so that they could type it at the machine, give it a new one afterwards:
 its ⋮ menu, **New LUKS password…**. It goes on running.
@@ -117,7 +123,7 @@ How long the network keeps logs with people's names in them is a setting under *
 ## The limits
 
 - Nobody independent has audited Kiwi yet. One developer makes it, with the help of AI.
-- Whoever has your unlocked phone and can open Kiwi on it can manage the network.
+- A phone with admin access can download an unlock kit. It contains the stored LUKS passwords for machines with **Boot SSH**.
 - While the control node runs, its memory holds the network's keys. That is why it belongs at your own site and never on a rented server.
 - Your hosting provider can see the rented server. It holds the VPN's keys but none of your files.
 

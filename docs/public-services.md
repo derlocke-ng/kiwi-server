@@ -10,18 +10,19 @@ Think first whether a [device on the VPN](add-devices.md) would do. What is open
 You need a domain, such as `example.org`.
 
 1. At your domain's provider, let a name, for example `cloud.example.org`, point at your rented server's address.
-2. On the [control page](control.md), open the machine, then **Settings**. At the app, under *Exposure*, enter that name.
-3. Save. Apply the rented server first, then the machine.
+2. On the [control page](control.md), open the machine, then **Settings**. On a node, enter the name under the app's *Exposure*.
+   On a master, set the app's public name and turn on *Public* for the reverse proxy.
+3. Save and apply the master. If the app runs on a node, apply that node next.
 
-A certificate for the name is fetched automatically. Nothing is opened at your sites: visitors reach the rented server, and it passes them on,
-still encrypted, so it cannot read along.
+TCP ports 80 and 443 must reach the master for the certificate and the service.
+The master forwards encrypted connections to the node over the VPN. You need no port forwarding on the node's router.
 
 Admin pages, such as Pi-hole's, cannot be opened this way.
 
 ## Over Tor, without a domain
 
-Turn on the switch for Tor under *Exposure* instead. The service then has an address ending in `.onion` that anyone opens with Tor Browser. Nobody
-learns where it runs. You can also limit it to people who have a key from you.
+On a node, turn on the service's Tor switch under *Exposure*. You can also set up onion services under **Access rules → Onion services**.
+After you apply the machine, its page shows the `.onion` address. Anyone with the address can open it in Tor Browser unless you set up client authorization under **Onion services**.
 
 Not every service works that way: [which ones do](network-reference.md#which-services).
 

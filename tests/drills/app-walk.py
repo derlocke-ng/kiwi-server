@@ -1332,9 +1332,15 @@ def script(win):
         at("Machines: a desktop's ⋮")             # the control page's desktop page has the same entries
         more = next((x for x in walk(win.desk_bin.get_child()) if getattr(x, "ks_for", "") == "desktop-page"), None)
         entries = more.get_popover().fill() if more else []
-        if [e[1] for e in entries if e] != ["Enrolment code…", "Make install media…", "Install settings", "New LUKS password…", "Remove…"] \
+        if [e[1] for e in entries if e] != ["Enrolment code…", "Make install media…", "Install settings", "Show LUKS password…", "New LUKS password…", "Remove…"] \
                 or entries[-2] is not None:         # (Remove… last, after a line)
             raise RuntimeError("a desktop's ⋮ offers %s" % [e and e[1] for e in entries])
+        entries[3][3]()                         # (from the network's secrets here, as a machine's)
+        yield 200
+        d = win.get_visible_dialog()
+        if d is None or "LUKS password" not in (d.get_heading() or ""):
+            raise RuntimeError("Show LUKS password… opens %r" % (d.get_heading() if d else None))
+        close_dialogs(win)
         entries[2][3]()
         yield from desktop_tab(win, first, "settings")
         win.render_current()                    # a look just afterwards must leave Settings on show too

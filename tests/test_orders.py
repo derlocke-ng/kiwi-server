@@ -72,6 +72,7 @@ class TestAgentOrders(unittest.TestCase):
         for name, body in stubs.items():
             w("bin/" + name, "#!/bin/bash\n" + (REPLY if name == "curl" else "") + body % {"t": self.t}, 0o755)
         self.script = (agent.SCRIPT.replace("/etc/kiwi-server/agent", self.t + "/agent")
+                       .replace("/run/kiwi-server/going-down", self.t + "/run/going-down")     # (not what another test left there)
                        .replace("/var/lib/kiwi-server/agent", self.t + "/state")
                        .replace("/etc/kiwi-server/stack.env", self.t + "/etc/stack.env")
                        .replace("/run/kiwi-agent", self.t + "/run/kiwi-agent"))

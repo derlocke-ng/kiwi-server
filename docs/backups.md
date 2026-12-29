@@ -55,14 +55,15 @@ Its older version in Nextcloud and the backups of earlier days still have it who
 
 ## Know that it works
 
-A backup that nobody has ever restored is a hope. Once a week a machine can restore one of its apps into an empty folder, check it, and delete
-it again. Your data is not touched. The setting is **Restore test**; new networks have it on.
+**Restore test** restores one app a week to an empty folder, checks it and deletes the copy.
+First-run setup and **Back up to** turn it on for new backup clients. If you add **Backup client (restic)** by hand, it starts off.
 
 Overview tells you when a backup is late or a test failed.
 
 ## How long backups are kept
 
-Seven days, four weeks and six months, unless you change it at the backup server. The control node removes older ones once a week.
+Seven days, four weeks and six months, unless you change it at the backup server. The control node removes older backups weekly by default.
+Without a control node, run `kiwi-server prune FLEET --every week` on your controller to schedule this.
 
 ## More
 

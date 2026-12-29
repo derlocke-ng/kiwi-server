@@ -1560,7 +1560,7 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
                 if was_open:
                     in_ram[dest] = (name, content)
                 dest, content = dest + ".age", got[name + ".age"]
-            os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+            util.make_folder(os.path.dirname(dest))
             files[os.path.realpath(dest) if os.path.islink(dest) else dest] = (content, 0o644 if name == "secrets.recipients" else 0o600)
         salt = os.path.join(fleet_dir, "control/salt")
         if accounts and os.path.exists(salt):
@@ -1892,7 +1892,7 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         merge.put_tree(fleet_dir, fleet_name, plain, merged, st=st)
         dest = os.path.join(fleet_dir, "control/salt")
         if "control/salt" in merged:
-            os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+            util.make_folder(os.path.dirname(dest))
             util.write_bytes(dest, merged["control/salt"], 0o600)
         elif accounts and os.path.lexists(dest):
             os.remove(dest)

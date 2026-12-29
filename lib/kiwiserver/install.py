@@ -5,9 +5,14 @@ import hashlib
 import json
 import os
 import shlex
+import time
 
 from . import config, fleetstate, join, providers, remote, thin, util
 from .targets import ram
+from .util import KiwiError
+
+POLL_SECONDS = 15
+INSTALL_TIMEOUT = 3600
 
 MAKE_AGAIN = "These install media do not match the machine's settings or cannot be checked. Make them again."
 REPLACEMENT = "First set vps.server to the replacement server's number. Check the number and address before you confirm."
@@ -117,21 +122,18 @@ def saved_media(path, name, iso, sha=False):
     return {}
 
 
-def reference(h, override=None):
-    return str(override or (h.cfg.get("vps") or {}).get("server") or remote.public_address(h) or h.name)
-
-
-def record(state, name, sid):
+def record(state, name, sid, provider=providers.DEFAULT):
     return {"installed": state.get("installed_media", {}).get(name), "applied": state.get("applied", {}).get(name),
-            "server": state.get("server_installs", {}).get("netcup:%s" % sid)}
+            "server": state.get("server_installs", {}).get(providers.server_key(provider, sid))}
 
 
-def number(state, name, ref):
-    # Pages, the app and the queue use only what this network knows. A name can have had several servers.
-    if ref.isdecimal():
-        return int(ref)
-    known = [int(server.split(":")[1]) for server, rec in state.get("server_installs", {}).items() if rec["name"] == name]
-    return known[0] if len(known) == 1 else None
+def number(state, name, ref, provider=providers.DEFAULT):
+    who = providers.PROVIDERS.get(provider or providers.DEFAULT)
+    if who and ref and who.is_id(ref):
+        return who.number(ref)
+    known = providers.recorded(state, name, provider)
+    if who and len(known) == 1:
+        return who.number(known[0])
 
 
 def used(before, image):
@@ -140,14 +142,19 @@ def used(before, image):
         before["installed"], server.get("media"), (server.get("finished") or {}).get("media"), *(server.get("tried") or []))
 
 
-def plan(h, folder, sid=None, override=None):
+def plan(h, folder, sid=None, override=None, resolve=False):
     """An existing image by id and sum, or a new build for exactly these disks. Keep the old image in the
     comparison even when rebuilding: an image that came in while a job waited belongs to somebody else."""
-    ref = reference(h, override)
+    ref = providers.reference(h, override)
     state = fleetstate.read(h.fleet.dir, strict=True)
     if sid is None:
-        sid = number(state, h.name, ref)
-    before = record(state, h.name, sid)
+        if resolve:
+            _where, sid = providers.identity(h, providers.for_host(h), ref)
+        else:
+            sid = number(state, h.name, ref, h.provider())
+    if str(sid).isdecimal():
+        sid = providers.get(h.provider() or providers.DEFAULT).number(sid)
+    before = record(state, h.name, sid, h.provider())
     iso = os.path.join(folder, h.name, h.name + ".iso")
     path = thin.find(iso)
     image = built(iso) if path else {}
@@ -161,16 +168,6 @@ def plan(h, folder, sid=None, override=None):
                 build=not matches(h, image) or bool(used(before, image)), join=join.wanted(h) and not os.path.isfile(join.path(h.fleet, h)))
 
 
-def resolved(h, folder, p, sid):
-    """The job can fill in a missing number. It cannot change a number or add an install to the question."""
-    if p["sid"] == sid:
-        return p
-    actual = plan(h, folder, sid, p["ref"])
-    if p["sid"] is not None or actual["before"]["server"]:
-        raise util.NamedError("install-changed", "Check vps.server and ask again. " + question(actual))
-    return dict(p, sid=sid)
-
-
 def ram_image(old, key):
     # The last update may have replaced the image of the last install. A failed install may have left either in place.
     for image in (old, old.get("updated"), old.get("fallback")):
@@ -179,24 +176,30 @@ def ram_image(old, key):
     return None
 
 
-def check_ram(fleet, image, sid=None):
+def check_ram(fleet, image, sid=None, provider=providers.DEFAULT, restore=False):
     # (`sid`, the server it is about: an install with --server NUMBER noted the number, not the name in the settings)
     h = config.Fleet.load(fleet.path).hosts.get(image["name"])
-    if image["target"] != "coreos-ram" or not h or not matches(h, image) or image.get("ref") not in (reference(h), str(sid)):
+    # On rollback we know which drive we took it out of. Today's settings can still rule out its disks.
+    if (image["target"] != "coreos-ram" or not h or not matches(h, image) or not restore and
+            ((h.provider() or providers.DEFAULT) != provider or
+             providers.plain(provider, image.get("ref")) not in (providers.reference(h), providers.plain(provider, sid)))):
         raise util.KiwiError("The OS image %s no longer matches the machine or its disks. Check the settings before restarting." % image["key"])
 
 
 def attached(fleet, client, sid, restart=False):
     """Under the server lock, before replacing its record or starting it. A RAM image is the system
     itself, so a restart is safe only while its disk settings still match."""
-    old = fleetstate.read(fleet.dir, strict=True).get("server_installs", {}).get("netcup:%s" % sid)
+    client = providers.using(client)
+    old = fleetstate.read(fleet.dir, strict=True).get("server_installs", {}).get(providers.server_key(client.id, sid))
     if not old or not old["pending"] and not (restart and (old["target"] == "coreos-ram" or old.get("updated"))):
         return None
-    key = client.attached_iso(sid)
+    if "media" not in client.can:
+        raise KiwiError("Check the install media at %s before starting server %s." % (client.name, sid))
+    key = client.attached(str(sid))
     image = ram_image(old, key) if restart else None
     if image:
         try:
-            check_ram(fleet, image, sid)
+            check_ram(fleet, image, sid, client.id)
         except util.KiwiError:
             if image is old and old["pending"]:
                 return key       # keep the instructions for detaching an interrupted install
@@ -208,8 +211,8 @@ def attached(fleet, client, sid, restart=False):
 def check_attached(fleet, client, sid, restart=False):
     key = attached(fleet, client, sid, restart)
     if key:
-        raise util.KiwiError("The install media %s are still attached to netcup server %s. Wait for the install to finish. "
-                             "If it stopped, detach the ISO from that server at netcup." % (key, sid) +
+        raise util.KiwiError("The install media %s are still attached to %s server %s. Wait for the install to finish. "
+                             "If it stopped, detach the ISO from that server at %s." % (key, client.name, sid, client.name) +
                              util.do("", " Or run kiwi-server vps detach %s %s --name %s" % (util.typed_path(fleet.path), sid, shlex.quote(key))))
 
 
@@ -225,18 +228,24 @@ def confirmed(p):
 
 
 def check(p, answer):
-    if answer != confirmed(p):
-        raise util.NamedError("install-changed", "The server, its disks or its install media changed. Check the install again. " + question(p))
+    if answer == confirmed(p):
+        return
+    # A local question can lack a number. It cannot cover a previous install it did not show.
+    if not p["before"]["server"] and not providers.get(p["provider"] or providers.DEFAULT).is_id(p["ref"]):
+        if answer == confirmed(dict(p, sid=None)):
+            return
+    raise util.NamedError("install-changed", "The server, its disks or its install media changed. Check the install again. " + question(p))
 
 
 def previous(p):
     old = p["before"]["server"]
     if not old:
         return ""
+    at = p["provider"] or providers.DEFAULT
     if old["pending"]:
-        return ("An install of %s on netcup server %s started. Kiwi Server did not see it finish. "
-                "Check whether %s is still attached at netcup. Let the install finish before restarting." % (old["name"], p["sid"], old["key"]))
-    return "An install of %s on netcup server %s finished." % (old["name"], p["sid"])
+        return ("An install of %s on %s server %s started. Kiwi Server did not see it finish. "
+                "Check whether %s is still attached at %s. Let the install finish before restarting." % (old["name"], at, p["sid"], old["key"], at))
+    return "An install of %s on %s server %s finished." % (old["name"], at, p["sid"])
 
 
 def ask(question, name):
@@ -246,8 +255,10 @@ def ask(question, name):
 
 def question(p, loud=False):
     media = "new install media" if p["build"] else "install media %s" % p["image"]["id"]
-    name = p["address"] if p["ref"].isdecimal() else p["ref"]
-    server = "%s (%s)" % (p["sid"], name) if p["sid"] and name else p["ref"]
+    name = p["address"] if p["ref"] == str(p["sid"]) or p["ref"].isdecimal() else p["ref"]
+    server = str(p["sid"]) if p["sid"] is not None else p["ref"]
+    if name and name != server:
+        server += " (%s)" % name
     media_settings = p if p["build"] else p["image"]
     target = media_settings["target"]
     warning = "Everything on that server is erased."
@@ -260,4 +271,98 @@ def question(p, loud=False):
     if media_settings["data"]:
         disk += " Data disks: %s." % ", ".join(media_settings["data"])
     return (previous(p) + " %s %s on %s server %s with %s (%s)? %s" % (
-        "Restart" if target == "coreos-ram" else "Install", p["name"], providers.installs(p["provider"]) or "netcup", server, media, target, disk)).strip()
+        "Restart" if target == "coreos-ram" else "Install", p["name"], p["provider"] or providers.DEFAULT, server, media, target, disk)).strip()
+
+
+def _check_attached(client, sid, key):
+    if client.attached(sid) != key:
+        if key is None:
+            raise KiwiError("An ISO is still attached to server %s. Check it at %s before starting it." % (sid, client.name))
+        raise KiwiError("Server %s no longer has %s attached. Check its install media at %s before starting it." % (sid, key, client.name))
+
+
+def _boot(client, server, iso_path, key, say, check, sha256, check_provider, live=False, previous=None):
+    providers.protect(server)
+    sid = server["id"]
+    order = server.get("bootorder") or ["HDD", "CDROM", "NETWORK"]
+    say("uploading %s (%d MB)" % (thin.name_of(iso_path), thin.size(iso_path) >> 20))
+    client.upload(key, iso_path, sha256=sha256)
+    old = client.attached(sid)
+    state = client.state(sid)
+    check_provider()
+    check()
+    providers.protect(server)
+    if state != "off":
+        say("powering off")
+        client.power(sid, False)
+    try:
+        client.attach(sid, key)
+        if not live:
+            say("booting the installer")
+        check_provider()
+        _check_attached(client, sid, key)
+        check()         # a sync can arrive even while the provider answers the last question
+    except (KiwiError, OSError, KeyboardInterrupt):
+        # A later power-on must not start an image we just rejected. Leave anybody else's ISO alone.
+        try:
+            providers.protect(server)
+            attached = client.attached(sid)
+            if attached == key:
+                client.detach(sid)
+                attached = client.attached(sid)
+            if old == key or old not in (None, previous) or attached not in (None, old):
+                raise KiwiError("Check the previous ISO at %s." % client.name)
+            if old and not attached:
+                client.attach(sid, old)
+            client.boot_order(sid, order)
+            if state == "on" and old:
+                check_provider(old)         # (its settings; asks the provider nothing: a lookup that fails now keeps no server off)
+            _check_attached(client, sid, old)
+            if state == "on":
+                client.power_back(sid)
+        except providers.Protected:
+            say(providers.off(sid))
+        except (KiwiError, OSError) as e:
+            say("The server is off. Check the attached ISO before starting the server. %s may still be attached (%s)." % (key, e))
+        raise
+    # A lost power-on reply can mean the installer or the RAM master is running. Both still need their ISO.
+    client.power(sid, True)
+    return order, old
+
+
+def boot_live(client, server, iso_path, key, say, check, sha256, previous, check_provider=lambda restore=None: None):
+    """A RAM master: its image stays attached and is what it boots, every time. A new image
+    replaces the one attached before. Remove only an image we put there. It could be a person's own rescue ISO."""
+    _order, old = _boot(client, server, iso_path, key, say, check, sha256, check_provider, live=True, previous=previous)
+    say("booting the OS image from RAM")
+    if old and old == previous and old != key:
+        try:
+            client.delete_media(old)
+        except KiwiError as e:
+            say("the OS image before (%s) stays in %s's storage: %s" % (old, client.name, e))
+
+
+def install(client, server, iso_path, key, say, check=lambda: None, sha256=None, check_provider=lambda restore=None: None):
+    """Upload, attach, boot from it, wait for the installer's power-off, detach,
+    the disk first in the boot order again, the ISO out of the provider's store, power on.
+    The caller has recorded the install already: even a lost answer to attach can leave a bootable installer."""
+    sid = server["id"]
+    order, _old = _boot(client, server, iso_path, key, say, check, sha256, check_provider)
+    started, ran = time.time(), False
+    while time.time() - started < INSTALL_TIMEOUT:
+        time.sleep(POLL_SECONDS)
+        state = client.state(sid)
+        ran = ran or state == "on"
+        if ran and state == "off":
+            break
+    else:
+        raise KiwiError("the installer did not power off within %d minutes; the ISO is still attached, as %s in %s's storage"
+                        % (INSTALL_TIMEOUT / 60, key, client.name))
+    say("installed in %d minutes: detaching the ISO, booting from the disk" % ((time.time() - started) / 60))
+    _check_attached(client, sid, key)
+    client.detach(sid)
+    client.boot_order(sid, ["HDD"] + [b for b in order if b != "HDD"])
+    client.delete_media(key)
+    # The installer has finished. Its local file and settings can be gone. Only the disk should boot now.
+    _check_attached(client, sid, None)
+    client.power(sid, True)

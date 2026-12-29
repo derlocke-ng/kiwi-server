@@ -76,8 +76,8 @@ class TestTheInstallersFiles(Base):
         for name, (text, _mode) in files.items():
             write(os.path.join(folder, name), text)
         sums = "".join("aaa  ./netboot/debian-installer/amd64/%s\n" % x for x in ("linux", "initrd.gz", "bootnetx64.efi", "grubx64.efi"))
-        tc = mock.Mock(run=lambda argv, **kw: subprocess.CompletedProcess(argv, 0, sums, ""))
-        with mock.patch.object(netboot, "ca_hash", lambda pem: "0a0b0c0d"):
+        tc = mock.Mock()
+        with mock.patch.object(netboot.isomod, "debian_sums", return_value=sums), mock.patch.object(netboot, "ca_hash", lambda pem: "0a0b0c0d"):
             piece = netboot.debian_piece(tc, h, ps, folder, self.t, "52:54:00:81:00:22", "https://192.0.2.30:8443", b"CA")
         own, served = piece["secret"]["preseed.cfg"].decode(), piece["secret"]["kiwi-server.tar"]
         for what, data, goes_on in (("all there", served, True), ("not there", None, False), ("cut off", served[:700], False), ("a page", b"<html>", False)):

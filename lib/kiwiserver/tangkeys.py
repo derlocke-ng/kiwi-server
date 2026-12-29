@@ -390,14 +390,14 @@ def _known(fleet):
     return unlock_json(fleet, ADVS)
 
 
-def advs(fleet, server, ring, names):
+def advs(fleet, server, ring, names, fresh=False):
     """{name: its advertisement} from that Tang server, which makes the keys that are not there yet. Heard before and the Tang
-    server away now: as heard. An advertisement is public."""
+    server away now: as heard. A rotation needs a fresh answer for every key."""
     where, now, out = "%s/%s" % (server.name, ring), time.monotonic(), {}
     with _LOCK:
         for n in names:
             at, adv = _HEARD.get((where, n)) or (None, "")
-            if at is not None and now - at < _TTL:
+            if not fresh and at is not None and now - at < _TTL:
                 out[n] = adv
     left = [n for n in names if n not in out]
     if not left:
@@ -410,6 +410,8 @@ def advs(fleet, server, ring, names):
     try:
         said = ask(server, ring, "keys", left)
     except KiwiError:
+        if fresh:
+            raise
         kept = _known(fleet).get(where) or {}
         if all(kept.get(n) for n in left):
             return dict(out, **{n: kept[n] for n in left})

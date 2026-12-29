@@ -18,11 +18,12 @@ On an accounts network, **Use recovery key** gives you one emergency login. Give
 The page locks after 5 minutes without a click or a key, in every tab. Unlock with the same account or shared password to keep
 what you typed. After an emergency login on an accounts network, **Unlock with account** starts a new session.
 **Switch user** logs you out and shows the login page. **Lock now** is in the ☰ menu. 12 hours after the login
-you are logged out. Another time, or never: **Settings**, *Security*, **Lock after**.
+you are logged out. Another time, or never: **Network settings**, *Security*, **Lock after**.
 
-If you lost the shared network password, choose **Forgot the password?** on the login page, or in
-Kiwi Server **Controllers**, *Network password*, **New…**. Both ask for your recovery key and let you choose a new one.
-If the recovery key is lost too, a controller can ask for both anew: Kiwi Server, **Controllers**, *Credential reset*. It takes 24 hours
+If you lost the shared network password, choose **Forgot the password?** on the login page or
+**Controllers → This controller → Network password → New…** in Kiwi Server. Use the recovery key to set a new password.
+If you lost both, use an admin controller. In Kiwi Server choose **Controllers → This controller → Credential reset → Ask…**.
+The wait is 24 hours unless a second admin controller confirms the request
 ([how it works](control-reference.md#the-password-and-the-recovery-key-are-both-lost)).
 
 The Android app [Kiwi](https://kiwi-network.eu/docs/server/kiwi/) and the Linux app [Kiwi Server](gui.md) do the same work with the same
@@ -72,6 +73,7 @@ something on your machines, Overview offers **Update network**. It updates the c
 After a restart the secret store opens automatically on an encrypted disk or when a Tang server answers.
 If it stays closed, open it in **Kiwi** on your phone or **Kiwi Server** on your computer, or choose **Use recovery key**.
 The page continues when the store opens. On a password network, log in with the network password to open it.
+Closing the secret store with **Close** stops automatic jobs until it opens again.
 
 ## You have no control node yet
 

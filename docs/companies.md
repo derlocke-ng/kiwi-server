@@ -23,7 +23,7 @@ twelve technical ones:
 |---|---|---|
 | 8 | only those who need it get at the data | yes: groups and access rules |
 | 9 | everyone has their own password | with the app [Accounts](accounts.md) |
-| 10 | a second factor | switch on *second factor* in Accounts |
+| 10 | a second factor | switch on *Require 2FA* in Accounts |
 | 11 | backups at least every week | every night, once you have chosen where they go |
 | 12 | nobody else can read the backups | yes: encrypted before they leave the machine |
 | 13 | it is written down how backups are made | the network writes a draft, a person checks it |
@@ -56,8 +56,12 @@ reports to the authorities ask for.
 
 - Kiwi is made by one developer and was not audited independently.
 - The network keeps logs with people's names only as long as you say: [How long logs are kept](security-reference.md#how-long-logs-are-kept).
-- When someone leaves, [their data can be erased](accounts.md#when-someone-leaves) in Nextcloud, Immich, Paperless, Forgejo and XMPP in one
-  step. In the other services, Vaultwarden for one, a person does it. The page lists them.
+- In Nextcloud, **For a company (GoBD)** sets ten years for file versions, but Nextcloud deletes the oldest
+  when versions exceed half the free quota. Only the previous log is kept, so set **Rotate logs at (MB)**
+  high enough to avoid two rotations between backups.
+- When someone leaves, check [what will be erased](accounts.md#when-someone-leaves). Paperless, XMPP and Nextcloud
+  with company settings are unticked by default. Immich deletes the files at its next nightly cleanup.
+  Other services, such as Vaultwarden, need separate action.
 - Backups keep what was erased until they are pruned. The page says how long that is with your settings.
-- A [copy of a person's data](control-reference.md#download-a-persons-data) says in its README what is not in it: passwords in Vaultwarden, chat
-  history, and comments in other people's repositories.
+- A [copy of a person's data](control-reference.md#download-a-persons-data) says in its README what is not in it: account passwords and
+  passkeys, Vaultwarden data, chat history and issues and comments in other people's Forgejo repositories.

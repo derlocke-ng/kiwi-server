@@ -714,8 +714,8 @@ class ControlTest(WebBase):
             return self.c.report(machine, str(int(time.time())), "boot-1", "sign", body)
 
     def test_5_a_report_that_comes_too_soon_still_brings_its_logins(self):
-        """The second review, 5: a report within ten seconds of the one before is not kept, and is answered as taken,
-        so the agent goes on after the logins it told: they were in no log. They are written before that is decided;
+        """The second review, 5: a report within ten seconds of the one before was not kept, and was answered as taken,
+        so the agent went on after the logins it told: they were in no log. Every report counts now, two of one second too;
         what quick reports can write is bounded by the machine's entries an hour (the review, 2: ten reports in 0.3 s
         wrote 2000 entries)."""
         x = login(ident="kiwi:carlas-pc/carla")
@@ -723,7 +723,7 @@ class ControlTest(WebBase):
         self.assertIsNone(self.reports("a", dict(x, address="192.168.2.77")))      # seconds later (the agent, after an order ran)
         self.assertEqual([(e["user"], e["what"], e["hosts"], e["address"]) for e in self.said()], [("carlas-pc", "ssh login", ["a"], "192.168.2.77")])
         with open(os.path.join(self.c.reports_dir, "a.txt")) as fh:
-            self.assertEqual(fh.read(), "kiwi-engine agent 8\n")                   # (the report itself is not kept, as before)
+            self.assertIn("192.168.2.77", fh.read())                               # (the newest report is the one kept)
         for n in range(1, 100):
             self.assertIsNone(self.reports("a", dict(x, address="10.8.1.%d" % n)))
         said = self.said()

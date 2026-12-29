@@ -57,7 +57,7 @@ module:
   name: vault                    # must equal the directory name
   title: Vaultwarden             # shown in the GUI
   description: One line.
-  category: security             # core | network | productivity | security | storage | system
+  category: security             # core | network | productivity | security | storage | gaming | system
   node_types: [node]             # where it may run (default: both)
 
 dependencies:
@@ -146,14 +146,13 @@ onlyoffice", error: "..." }` — that fail the render with that message. A
 `secret` setting with `generate: true` is derived from the network's
 `secrets/seed` when the fleet file leaves it empty, the same at every render.
 
-Under `runtime: podman` the compose fragment is translated to quadlets: the
-keys `image`, `container_name`, `environment`, `volumes`, `networks` with
-`ipv4_address`, `network_mode` (`host`, `service:<name>`), `ports`, `cap_add`,
-`cap_drop`, `sysctls`, `devices`, `restart`, `security_opt` (`label:disable`),
-`init`, `read_only`, `tmpfs`, `user`, `shm_size`, `stop_grace_period`,
-`hostname`, `command`, `depends_on` and `healthcheck`. Anything else is a
-render error, so a module stays runnable on both runtimes. Container images must be
-fully qualified (`docker.io/...`): podman never guesses a registry.
+With `runtime: podman` the renderer translates the Compose fragment to Quadlet units.
+The accepted service keys are `image`, `container_name`, `environment`, `volumes`, `networks`, `network_mode`,
+`ports`, `expose`, `cap_add`, `cap_drop`, `sysctls`, `devices`, `restart`, `logging`, `security_opt`, `init`,
+`read_only`, `tmpfs`, `user`, `shm_size`, `stop_grace_period`, `hostname`, `command`, `depends_on`, `healthcheck`,
+`profiles`, `labels`, `extra_hosts`, `dns`, `entrypoint`, `ipc`, `ulimits`, `oom_score_adj`, `x-kiwi-health-on-failure`,
+`x-kiwi-host-dirs`, `x-kiwi-after` and `x-kiwi-check`. An unknown key stops the render.
+Use a full container image name with its registry, such as `docker.io/library/nginx:1-alpine`.
 
 **A container says whether it works.** Give every container a `healthcheck` in its compose
 fragment: a command inside the container that ends with 0 while the app does its job (its
@@ -193,8 +192,7 @@ settings:
     generate: true               # secret settings: derived from secrets/seed when empty (see above)
 ```
 
-An `object` setting takes a YAML mapping as it is (`vpn-server.groups`): the
-template gets the dict and checks its shape itself.
+An `object` setting takes a YAML mapping or list. The template checks its structure.
 
 `file` settings are paths relative to the fleet file; their content is
 embedded into the role script and written to `outputs.<key>`. `secret`
@@ -205,8 +203,9 @@ In the fleet file a machine sets them under the role, then the module:
 ```yaml
 hosts:
   papaya:
-    role: node-cloud
-    node-cloud:
+    role: node
+    node:
+      preset: cloud
       vpn_ip: 10.8.0.25                 # a role (stack) setting
       vault: { vault_domain: https://pw.papaya.home }   # a module setting
       modules: [mesh, reverse-proxy, vault]    # replaces the preset's list
@@ -346,16 +345,16 @@ every file's parent), the ports to open on the machine, the sysctls, kernel
 modules and the machine's systemd units. `docker compose config` validates the
 result when the plugin is installed.
 
-`output/<host>/<host>.stack/` holds the bundle for review; the role script
-carries the same files and, on first boot, `ks_stack_apply` from
+By default, `output/<host>/<host>.stack/` is in the open secret store's runtime directory in RAM, or on disk without a store.
+The role script carries the same files and, on first boot, `ks_stack_apply` from
 `roles/common/lib.sh`:
 
-1. creates the service user, installs or enables docker, loads kernel
+1. creates the service user, sets up Podman by default or Docker with `runtime: docker`, loads kernel
    modules, applies sysctls, turns off systemd-resolved's stub listener when
    the dns module is present;
 2. unpacks the bundle into the stack directory (owned by the service user,
    compose file 0600), installs the machine's systemd units;
-3. installs `/usr/local/bin/kiwi-stack` (`start|stop|restart|update|status|logs|vpn-restart`)
+3. installs `/usr/local/bin/kiwi-stack`
    and `/etc/kiwi-server/stack.env`;
 4. opens the ports in firewalld or ufw;
 5. enables `kiwi-stack.service` (compose up at boot), the daily VPN restart
@@ -369,6 +368,7 @@ The renderer is its own package, `lib/kiwimodules` (kiwi-server imports it;
 a bundle from a one-machine file, with no fleet file, no CA, no install media:
 
 ```sh
+export PYTHONPATH=lib            # from the repository root
 python3 -m kiwimodules render papaya.yaml -o papaya.bundle   # files, host-units/, quadlets/, stack.sh
 python3 -m kiwimodules modules -v                      # the modules and their settings
 python3 -m kiwimodules profiles                        # master, node and its presets
@@ -450,10 +450,7 @@ copies pinned in `VENDORED`: `tools/vendor.sh` brings a release in,
   `start.sh`, and the VPN client's post-rules where `mss_clamp` is on (a
   master, and by default a node with the gateway module, where connections
   from the LAN advertise MSS 1460), set every forwarded SYN to `wg_mtu - 40` with
-  `--set-mss`, which never raises a smaller MSS. `--clamp-mss-to-pmtu` reads
-  only the interface a SYN leaves by: on the v1 master the way back (wg0,
-  1352) was wider than the exit tunnel (1344), and every connection's first
-  full-size upload segment bounced.
+  `--set-mss`, which never raises a smaller MSS. This also limits the size of TCP segments on the return path when the two tunnels have different MTUs.
 - **Port ranges** are accepted as `A-B/proto` in `extra_dnat_rules`,
   `open_ports` and `ports:` (the machine's firewall, DNAT and the collision check
   understand them; gluetun's own input port list takes single ports only).
@@ -472,7 +469,7 @@ be labelled: under podman the quadlet converter emits
 
 [An app of your own](own-apps.md) shows the whole way. A module that should come with kiwi-server goes into the
 [kiwi-modules](https://github.com/derlocke-ng/kiwi-modules) repository: a folder in `modules/`, and a test that renders it.
-`kiwi-server render` writes what a machine gets to `output/<host>/<host>.stack/`, to read it before anything is applied.
+Review `<host>/<host>.stack/` in the render output before applying the machine.
 `KIWI_SERVER_MODULES=/path/to/modules` points kiwi-server at another folder of modules.
 
 ## Modules from elsewhere

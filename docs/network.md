@@ -16,7 +16,8 @@ A device can send its whole traffic through the VPN. Its Internet then comes out
 | **Riseup** | a second VPN behind the master: websites see Riseup's address. Free and without an account. Run by volunteers, so it is slower |
 | **A VPN provider** | Mullvad, Proton VPN, NordVPN, Surfshark, AirVPN, Windscribe, IVPN, FastestVPN or another one with WireGuard. You need an account there |
 
-To change it, open the master's *Settings*, then the VPN client. If a device should only reach your network and keep its own Internet, give it a
+To change it, open the master's *Settings*, change the VPN client and press **Save and apply**.
+While the VPN client restarts, Internet access through it stops. To keep the device's own Internet connection, use a
 *split tunnel*: [Change a device](add-devices.md#change-or-remove-a-device).
 
 ## Names
@@ -26,21 +27,22 @@ itself and blocks advertising and tracking on the way. The connection is encrypt
 
 ## Access control
 
-A device belongs to a *group*; one in no group reaches everything. A new network has five:
+A device outside all groups reaches everything by default. A new network has five *groups*:
 
 | Group | For | May open |
 |---|---|---|
 | `devices` | your own devices | everything |
-| `family` | everyone who uses the apps: staff, or a family | every app, but not what controls the network |
-| `guests` | visitors | the machines at your sites, but no other devices and no controls |
-| `routers` | a router that brings a whole site | everything except the controls |
-| `pentest` | someone who tests the network | nothing |
+| `family` | everyone who uses the apps: staff, or a family | every app except admin services |
+| `guests` | visitors | every node except its admin services, no other devices |
+| `routers` | a router that brings a whole site | everything except admin services |
+| `pentest` | someone who tests the network | Internet, DNS, ping and the master's Tor SOCKS proxy if enabled. No nodes or devices |
 
 **Access rules** on the [control page](control.md) shows each group's current access. Open a group, tick machines or single services,
-and press *Save*. The machines that need the change then offer **Apply**.
+and press *Save*. The machines fetch the change within a minute or the page offers **Update network**.
 
-The *controls* are the control page, Pi-hole, Portainer and the backup server. A group opens them only with its own
-switch, *Admin services*, or one of them named for it at its machine.
+*Admin services* include the control page, Pi-hole, Portainer, the backup server and the cache.
+Turn on *Admin services* for the group or select individual admin services on nodes.
+On the master, use the switch for the admin pages.
 
 ## A machine at another site
 
@@ -51,9 +53,11 @@ whatever router it is behind. Machines at two sites can keep each other's backup
 
 Two Kiwi networks, yours and a partner's, can open single services to each other. Each keeps its own master, keys and administrators.
 
-1. Under **Linked networks**, download your link file and send it to the other network's administrator. Nothing in it is secret.
-2. They do the same. Each of you adds the other's file and presses **Link network**.
-3. Each ticks what the other may open. Nothing is open before that.
+1. Under **Linked networks → Link a network**, press **Save…** beside *Link file*. Exchange files with the other admin.
+2. Each of you opens the other's file under *Their link file* and presses **Link network**. If *Return to* appears,
+   download that file now and send it back for the other admin to import the same way.
+3. Enter the services to share under **Shared here** or select them under **Access rules**. Save and apply the changes
+   on the machines listed on each side. If the other network offers a [CA certificate](network-reference.md#a-linked-networks-certificates-on-your-devices), import it on your devices.
 
 Your phone then opens a service of the other network by its name. You can even use the other network's way to the Internet.
 
@@ -66,8 +70,8 @@ Your phone then opens a service of the other network by its name. You can even u
 
 ## When something is slow or hangs
 
-If pages open but uploads hang, the connection probably carries smaller packets than usual. New devices are set up for that. For a machine, its
-page has **Measure the MTU** behind the ⋮.
+If pages open but uploads hang, the connection probably carries smaller packets than usual. New devices are set up for that. On a node's page,
+choose **Measure the MTU** in the ⋮ menu.
 
 ## More
 

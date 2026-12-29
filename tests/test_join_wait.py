@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -54,7 +55,7 @@ class TestJoinWaits(StoreBase):
         self.assertIsNone(self.c.join_state(name))
         self.assertIsNotNone(self.c.challenge(name))
         self.assertEqual(self.c.joining(), [])
-        self.assertIn("A new controller joined the network", [x["text"] for x in self.c.odd("nobody")])
+        self.assertIn("A new controller joined the network", [x["text"] for x in self.c.odd("nobody", time.time())])
         whats = [e["what"] for e in self.c.audit_tail(5)]
         self.assertIn("allowed pixel to manage the network", whats)
 
@@ -67,7 +68,7 @@ class TestJoinWaits(StoreBase):
         self.now[0] += 901                                                       # the invite's fifteen minutes are over
         self.assertEqual(self.c.joining(), [])
         self.assertIsNone(self.c.join_state(other))                              # unknown, as a name that never was: nobody said no
-        self.assertIn("Nobody answered tab's request to manage the network", [x["text"] for x in self.c.odd("x")])
+        self.assertIn("Nobody answered tab's request to manage the network", [x["text"] for x in self.c.odd("x", time.time())])
         with self.assertRaisesRegex(Exception, "nobody asks"):
             self.c.answer_join(other, True)
 
@@ -102,7 +103,7 @@ class TestJoinWaits(StoreBase):
         theirs = self.c.join(code, "", self.key(), "10.9.7.7", "kiwi-app")
         self.assertEqual((mine, theirs), ("pixel", "pixel-2"))
         self.assertEqual([j["again"] for j in self.c.joining()], [True, True])
-        self.assertIn("A controller invite was used a second time (pixel-2)", [x["text"] for x in self.c.odd("x")])
+        self.assertIn("A controller invite was used a second time (pixel-2)", [x["text"] for x in self.c.odd("x", time.time())])
         self.c.answer_join(mine, True, "laptop")
         self.assertEqual(self.c.join_state(theirs), ("refused", None))
         self.assertNotIn(theirs, dict(self.c.controllers()))

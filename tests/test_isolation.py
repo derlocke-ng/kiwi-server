@@ -227,7 +227,7 @@ class TestIsolation(unittest.TestCase):
 
 class TestServerLocks(unittest.TestCase):
     HOLD = ("import sys\nsys.path[:0] = sys.argv[2:]\nimport kiwi_test\nkiwi_test.own_server_locks(sys.argv[1])\nfrom kiwiserver import cli\n"
-            "with cli._local_install({'id': 7}, 'gate'):\n    print('held', flush=True)\n    sys.stdin.read()\n")
+            "with cli._local_install({'id': 7}, 'gate', 'netcup'):\n    print('held', flush=True)\n    sys.stdin.read()\n")
 
     def hold(self, shard):
         here = os.path.dirname(os.path.abspath(__file__))

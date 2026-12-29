@@ -4,17 +4,18 @@ It is the stock Fedora CoreOS live ISO with two Ignition configs (docs/design/st
 
 - the live system's (the stick): a script that picks the machine's one disk, installs there
   and starts the installed system with kexec. It never installs over a Kiwi system, and with
-  no disk or several it installs nothing and says so on the consoles.
+  several it waits for the person at the machine to choose one on the page.
 - the installed system's: hostname `kiwi`, answering to kiwi.local (mDNS), the control
   container's first-run page on port 8740 and port 80, its setup code and a QR code of the
   address on the screen, and a key pair made at the first boot for the control container.
 """
+import functools
 import json
 import os
 import shutil
 import tempfile
 
-from . import iso as isomod, util
+from . import iso as isomod, qr, util
 from .targets import coreos as coreos_t
 
 CONTROL_IMAGE = "ghcr.io/derlocke-ng/kiwi-server-control:2"
@@ -62,7 +63,7 @@ INSTALL_SH = r"""#!/bin/bash
 #   - exactly one candidate and it is blank: install there, mark it, start the installed system (kexec)
 #   - exactly one candidate that holds something: say what, and install only after a yes: ERASE
 #     typed at a console, or the button on the page this system serves on port 80
-#   - none or several: install nothing, say so on every console and the page, keep saying it
+#   - several: ask on the page. Every answer on the page needs the code from the console
 #   - any failure: stop and say what failed; nothing restarts
 set -u
 MIN_BYTES=${KIWI_MIN_BYTES:-@MIN_BYTES@}
@@ -111,13 +112,32 @@ parts() {   # NAME|TYPE|FSTYPE|PARTTYPE of the disk and its partitions
     lsblk -nrpo NAME,TYPE,FSTYPE,PARTTYPE "$1" 2>/dev/null | awk 'BEGIN { FS = "[ ]"; OFS = "|" } { $1 = $1; print }'
 }
 
-is_blank() {    # no partition, no file system or other signature; a partition table alone is blank
-    local n sigs
+zeros() {   # DISK SIZE: a small disk all of it; else both ends and 4096 places spread over it, 1 GB in all (a whole one takes hours)
+    local disk=$1 size=$2 end=$((64 << 20)) one=$((256 << 10)) step off found
+    found=$({
+        if [ "$size" -le $((2 << 30)) ]; then
+            dd if="$disk" bs=1M status=none || printf x
+        else
+            dd if="$disk" bs=1M count=64 status=none || printf x
+            dd if="$disk" bs=1M iflag=skip_bytes skip=$((size - end)) status=none || printf x
+            step=$((size / 4097 / one * one)); [ "$step" -ge "$one" ] || step=$one
+            for ((off=step; off < size - end; off+=step)); do       # (dd ends as soon as something was found, or cannot be read)
+                dd if="$disk" bs="$one" skip=$((off / one)) count=1 status=none || { printf x; break; }
+            done
+        fi
+    } 2>/dev/null | tr -d '\0' | head -c 1 | wc -c)
+    [ "$found" -eq 0 ]
+}
+
+is_blank() {    # A raw encrypted disk has no signature. Even its ends may have been cleared.
+    local n sigs size
     n=$(parts "$1" | wc -l)
     [ "$n" -eq 1 ] || return 1
     [ -z "$(parts "$1" | cut -d'|' -f3)" ] || return 1
     sigs=$(wipefs --no-act --noheadings --output TYPE "$1" 2>/dev/null) || return 1
-    ! printf '%s\n' "$sigs" | grep -qvxE 'gpt|PMBR|dos|'
+    [ -z "$sigs" ] || return 1
+    size=$(blockdev --getsize64 "$1") && [ "$size" -gt 0 ] || return 1
+    zeros "$1" "$size"
 }
 
 contents() {    # what is on the disk, in a person's words, as far as it can be told cheaply
@@ -146,6 +166,11 @@ contents() {    # what is on the disk, in a person's words, as far as it can be 
     echo "$out"
 }
 
+held() {    # the same for the page and the Kiwi app: nothing for an empty disk
+    local what; what=$(contents "$1")
+    [ "$what" = data ] && is_blank "$1" || echo "$what"
+}
+
 console_yes() { [ "${1%$'\r'}" = "${2:-ERASE}" ]; }     # the word in full, in capitals; anything else is no
 
 address() {
@@ -169,6 +194,12 @@ describe() {    # every disk, for a message: name, size, model, and why it is le
     done < <(disks)
 }
 
+declare -A inspected
+disk_id() {
+    cat "/sys/class/block/${1##*/}/diskseq" 2>/dev/null || return 1
+    lsblk -dnro SERIAL "$1"
+}
+
 decide() {  # one line: install DISK | ask DISK | installed DISK | none | small DISK... | several DISK...
     local live name _type rm ro tran size model cands=() small=() d
     live=$(live_device)
@@ -177,6 +208,7 @@ decide() {  # one line: install DISK | ask DISK | installed DISK | none | small 
         [[ $name == */zram* || $name == */loop* ]] && continue
         [ "$rm" = 1 ] || [ "$tran" = usb ] || [ "$ro" = 1 ] && continue
         if [ "$size" -lt "$MIN_BYTES" ]; then small+=("$name"); continue; fi
+        inspected[$name]=$(disk_id "$name") || inspected[$name]=''
         cands+=("$name")
     done < <(disks)
     for d in "${cands[@]}"; do
@@ -190,13 +222,59 @@ decide() {  # one line: install DISK | ask DISK | installed DISK | none | small 
     fi
 }
 
+start_page() {    # /run goes away on reboot. One code and five tries for all the questions together.
+    local code
+    mkdir -p "$PAGE_DIR" || return 1
+    echo checking > "$PAGE_DIR/state"
+    code=$(od -An -N3 -tx1 /dev/urandom | tr -d '[:space:]')
+    [[ $code =~ ^[0-9a-f]{6}$ ]] || return 1
+    (umask 077; printf '%s\n' "$code" > "$PAGE_DIR/code" && : > "$PAGE_DIR/wrong")
+}
+
+code_screen() {
+    local code
+    read -r code < "$PAGE_DIR/code" || return
+    # Never through show (the page), or stdout (the journal, also shown if the install stops).
+    say "$(install_qr "$code")" "Open http://kiwi.local on your phone. Install code: $code" >/dev/null
+}
+
+install_qr() {    # qr.py's symbol for http://kiwi.local/#code= followed by this start's six characters
+    local i bit byte r c line code=$1
+    local rows=(@QR_ROWS@) flips=(@QR_FLIPS@) blocks=('█' '▀' '▄' ' ')
+    for ((i=0; i<6; i++)); do
+        printf -v byte '%d' "'${code:i:1}"
+        for ((bit=0; bit<7; bit++)); do
+            (( byte & (1 << bit) )) || continue
+            for ((r=0; r<25; r++)); do
+                (( rows[r] ^= flips[(i*7+bit)*25+r] ))
+            done
+        done
+    done
+    # Two white modules around it, two rows per line, as in qr.text_blocks.
+    rows=(0 0 "${rows[@]}" 0 0 0)
+    for ((r=0; r<29; r+=2)); do
+        line=
+        for ((c=0; c<29; c++)); do
+            line+=${blocks[ ((rows[r] >> c & 1) << 1) | (rows[r+1] >> c & 1) ]}
+        done
+        printf '\033[40;97m%s\033[0m\n' "$line"
+    done
+}
+
 ask_console() {     # TTY [WORD]: read lines until one is the word (ERASE)
     local t=$1 word=${2:-ERASE} fd ans
     [ -c "$t" ] || return 0
     stty -F "$t" sane clocal 2>/dev/null
     exec {fd}<"$t" || return 0
     while IFS= read -r -u "$fd" ans; do
-        if console_yes "$ans" "$word"; then : > "$PAGE_DIR/yes"; return 0; fi
+        if console_yes "$ans" "$word"; then
+            # A simultaneous answer on the page must not spill over to the next question (PLAIN).
+            exec 9< "$PAGE_DIR" && flock 9 || return 1
+            if [ "$word" = ERASE ]; then grep -qx ask "$PAGE_DIR/state" || return 1
+            else grep -qx plain "$PAGE_DIR/state" || return 1; fi
+            : > "$PAGE_DIR/yes"
+            return 0
+        fi
         if [ -n "${ans//[[:space:]]/}" ]; then
             if [ "$word" = ERASE ]; then
                 say "kiwi: that was not ERASE, nothing was erased. To erase this disk and install, type ERASE and press Enter."
@@ -234,11 +312,12 @@ choose_encryption() {   # the disk is encrypted, or the person typed PLAIN (or p
         > "$PAGE_DIR/message"
     echo plain > "$PAGE_DIR/state"
     systemctl stop getty@tty1.service serial-getty@ttyS0.service 2>/dev/null
+    code_screen
     for t in $CONSOLES; do ask_console "$t" PLAIN & pids+=($!); done
     until [ -e "$PAGE_DIR/yes" ]; do
         sleep 1
         i=$((i + 1))
-        [ $((i % 30)) = 0 ] && say "${lines[@]}"
+        if [ $((i % 30)) = 0 ]; then say "${lines[@]}"; code_screen; fi
     done
     kill "${pids[@]}" 2>/dev/null
     rm -f "$PAGE_DIR/nonce"
@@ -268,17 +347,20 @@ wait_for_yes() {    # DISK: say what is on it, then wait for ERASE at a console 
     show "${lines[@]}"
     printf '%s\n' "${lines[@]:0:3}" "To erase this disk and install, press the button. At the machine, typing ERASE does the same." \
         > "$PAGE_DIR/message"
+    printf '1|%s\n' "$what" > "$PAGE_DIR/holds"
+    printf '1|%s\n' "$one" > "$PAGE_DIR/choices"
     echo ask > "$PAGE_DIR/state"
     # the consoles are ours now: no login is possible on the stick anyway
     systemctl stop getty@tty1.service serial-getty@ttyS0.service 2>/dev/null
+    code_screen
     for t in $CONSOLES; do ask_console "$t" & pids+=($!); done
     until [ -e "$PAGE_DIR/yes" ]; do
         sleep 1
         i=$((i + 1))
-        if [ $((i % 30)) = 0 ]; then mapfile -t lines < <(ask_lines); say "${lines[@]}"; fi
+        if [ $((i % 30)) = 0 ]; then mapfile -t lines < <(ask_lines); say "${lines[@]}"; code_screen; fi
     done
     kill "${pids[@]}" 2>/dev/null
-    rm -f "$PAGE_DIR/nonce"
+    rm -f "$PAGE_DIR/nonce" "$PAGE_DIR/choices" "$PAGE_DIR/holds"
     echo installing > "$PAGE_DIR/state"
     show "kiwi: yes given: erasing ${disk#/dev/} and installing." "Installing. This page changes when the machine has started again."
 }
@@ -289,19 +371,26 @@ choose_disk() {     # DISKS…: several disks; the page offers one button each. 
     rm -f "$PAGE_DIR/yes"
     n=$(od -An -N8 -tu8 /dev/urandom | tr -dc 0-9)
     printf '%s\n' "$n" > "$PAGE_DIR/nonce"
-    : > "$PAGE_DIR/choices.tmp"
+    : > "$PAGE_DIR/choices.tmp"; : > "$PAGE_DIR/holds"
     for d in "$@"; do
         i=$((i + 1))
         line=$(describe | grep -m1 "^  ${d#/dev/} ")
         printf '%s|%s\n' "$i" "${line#  }" >> "$PAGE_DIR/choices.tmp"
+        printf '%s|%s\n' "$i" "$(held "$d")" >> "$PAGE_DIR/holds"
     done
     mv -f "$PAGE_DIR/choices.tmp" "$PAGE_DIR/choices"
     printf '%s\n' "kiwi: $# disks here. Choose the one to install Kiwi on: it is ERASED, with everything on it." \
         "The others stay as they are." > "$PAGE_DIR/message"
     echo choose > "$PAGE_DIR/state"
-    until [ -s "$PAGE_DIR/yes" ]; do sleep 1; done
+    code_screen
+    i=0
+    until [ -s "$PAGE_DIR/yes" ]; do
+        sleep 1
+        i=$((i + 1))
+        if [ $((i % 30)) = 0 ]; then code_screen; fi
+    done
     pick=$(tr -dc 0-9 < "$PAGE_DIR/yes")
-    rm -f "$PAGE_DIR/nonce" "$PAGE_DIR/choices"
+    rm -f "$PAGE_DIR/nonce" "$PAGE_DIR/choices" "$PAGE_DIR/holds"
     [[ $pick =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le $# ] || return 1
     echo "${!pick}"
 }
@@ -313,7 +402,6 @@ keep_saying() {     # the message stays on the screen; nothing restarts
 fail() {
     [ -n "${PAGE_DIR:-}" ] && mkdir -p "$PAGE_DIR" && echo info > "$PAGE_DIR/state"
     # what the installer said, for the page: a phone has no console to read the journal on
-    # (the stick holds no secret: the lines are safe to show)
     [ -n "${PAGE_DIR:-}" ] && journalctl -u kiwi-starter-install -n 30 --no-pager -o cat > "$PAGE_DIR/details.tmp" 2>/dev/null \
         && mv -f "$PAGE_DIR/details.tmp" "$PAGE_DIR/details"
     show "kiwi: the install stopped: $*" "Nothing was restarted. Look at the machine's disks, then start it again from the starter stick."
@@ -323,13 +411,17 @@ fail() {
 @OTHER_DISKS_SH@
 
 install_to() {
-    local disk=$1 part m other
+    local disk=$1 part m other current
     if other=$(other_system_disk "$disk" "$(live_device)"); then
         fail "${other#/dev/} has a boot or root partition of another Linux system, and CoreOS could take it for its own and erase it. Take that disk out, or erase it if it is not needed"
         return 1
     fi
     choose_encryption
     say "kiwi: installing on ${disk#/dev/}: everything on it is erased$([ "$IGNITION" = "$IGNITION_PLAIN" ] && echo ", NOT encrypted" || echo ", encrypted")"
+    if ! current=$(disk_id "$disk") || [ -z "$current" ] || [ "${inspected[$disk]}" != "$current" ]; then
+        fail "The disk changed or Kiwi could not identify it. Nothing was erased."
+        return 1
+    fi
     coreos-installer install "$disk" --offline -i "$IGNITION" --console tty0 --console ttyS0,115200n8 \
         "${INSTALL_ARGS[@]}" || { fail "coreos-installer install $disk failed (journalctl -u kiwi-starter-install says why)"; return 1; }
     udevadm settle
@@ -371,8 +463,11 @@ start_installed() {     # kexec into the installed system: the firmware's boot o
 main() {
     local what disks n lines
     udevadm settle 2>/dev/null
-    read -r what disks < <(decide)
-    mkdir -p "$PAGE_DIR"; echo info > "$PAGE_DIR/state"
+    start_page || { fail "could not make the install code"; return 1; }
+    show "Kiwi is checking the disks. Wait for the check to finish."
+    decide > "$PAGE_DIR/decision"     # run in this shell to keep the disk identities
+    read -r what disks < "$PAGE_DIR/decision"
+    echo info > "$PAGE_DIR/state"
     case $what in
         ask)
             wait_for_yes "$disks"
@@ -432,8 +527,7 @@ main() {
 PAGE_SH = r"""#!/bin/bash
 # Kiwi Server starter, the live system: the small page on port 80, one connection per run
 # (a systemd socket with Accept=yes). It shows what the stick's install script says and, while
-# that script waits for a yes, a button that posts back the number this page carries. Nothing
-# from the request reaches a shell or a file: the method, the path and the number are compared.
+# that script waits for a yes, asks for the screen code. The form number changes with each question.
 set -u
 export LC_ALL=C
 D=${KIWI_PAGE_DIR:-@PAGE_DIR@}
@@ -452,6 +546,18 @@ reply() {   # CODE REASON BODY [HEAD]
     body+="<body><h1>Kiwi Server</h1>$3</body></html>"
     printf 'HTTP/1.0 %s %s\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n%s' \
         "$1" "$2" "${#body}" "$body"
+}
+
+holds() {       # NUMBER of a disk: what is on it, nothing for an empty one
+    local i what
+    while IFS='|' read -r i what; do [ "$i" = "$1" ] && printf '%s' "$what" && return; done < <(cat "$D/holds" 2>/dev/null)
+}
+
+quoted() {      # TEXT as one JSON string
+    local s=$1
+    s=${s//[$'\001'-$'\010'$'\013'-$'\037']/}
+    s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/ }; s=${s//$'\n'/\\n}
+    printf '"%s"' "$s"
 }
 
 message() {
@@ -480,50 +586,89 @@ while IFS= read -r -t 10 h; do
         content-length:*) v=${h#*:}; v=${v//[[:space:]]/}; [[ $v =~ ^[0-9]{1,4}$ ]] && len=$((10#$v)) ;;
     esac
 done
+locked() { reply 423 Locked "<p>Restart the computer from the stick to try again.</p>"; exit; }
+
 state=$(cat "$D/state" 2>/dev/null)
 nonce=$(cat "$D/nonce" 2>/dev/null)
 refresh=
-[ "$state" = installing ] && refresh="<meta http-equiv=refresh content=15>"
+[[ $state = installing || $state = checking ]] && refresh="<meta http-equiv=refresh content=15>"
 case "$method $path" in
     "GET /" | "GET /index.html")
+        if [[ $state = ask || $state = plain || $state = choose ]]; then
+            wrong=$(cat "$D/wrong" 2>/dev/null) || locked
+            [ "${#wrong}" -lt 5 ] || locked
+        fi
         body=$(message)
+        field="<p><label>Enter the code on the computer's screen. <input name=code required maxlength=6 autocomplete=off></label></p>"
         if [ "$state" = ask ] && [[ $nonce =~ ^[0-9]+$ ]]; then
-            body+="<form method=post action=/erase><input type=hidden name=n value=$nonce>"
+            body+="<form method=post action=/erase><input type=hidden name=n value=$nonce>$field"
             body+="<button>Erase this disk and install</button></form>"
         fi
         if [ "$state" = plain ] && [[ $nonce =~ ^[0-9]+$ ]]; then
-            body+="<form method=post action=/erase><input type=hidden name=n value=$nonce>"
+            body+="<form method=post action=/erase><input type=hidden name=n value=$nonce>$field"
             body+="<button>Install WITHOUT encryption</button></form>"
         fi
         if [ "$state" = choose ] && [[ $nonce =~ ^[0-9]+$ ]] && [ -f "$D/choices" ]; then
             while IFS='|' read -r i label; do       # one button a disk: its number, never its name, comes back
                 [[ $i =~ ^[0-9]{1,2}$ ]] || continue
-                body+="<form method=post action=/erase><input type=hidden name=n value=$nonce><input type=hidden name=d value=$i>"
-                body+="<p><button>Erase $(esc "${label%% *}") and install</button> <small>$(esc "$label")</small></p></form>"
+                what=$(holds "$i")
+                body+="<form method=post action=/erase><input type=hidden name=n value=$nonce><input type=hidden name=d value=$i>$field"
+                body+="<p><button>Erase $(esc "${label%% *}") and install</button> <small>$(esc "$label"): $(esc "${what:-empty}")</small></p></form>"
             done < "$D/choices"
         fi
         reply 200 OK "$body" "$refresh"
         ;;
+    "GET /state")       # what the page shows, for the Kiwi app
+        code="200 OK" disks=
+        if [[ $state = ask || $state = plain || $state = choose ]]; then
+            wrong=$(cat "$D/wrong" 2>/dev/null) && [ "${#wrong}" -lt 5 ] || code="423 Locked"
+        fi
+        while IFS='|' read -r i label; do
+            [[ $i =~ ^[0-9]{1,2}$ ]] && disks+="${disks:+,}{\"d\":$((10#$i)),\"label\":$(quoted "$label"),\"holds\":$(quoted "$(holds "$i")")}"
+        done < <(cat "$D/choices" 2>/dev/null)
+        [[ $nonce =~ ^[0-9]{1,24}$ ]] || nonce=
+        body="{\"state\":$(quoted "$state"),\"n\":\"$nonce\",\"message\":$(quoted "$(sed 's/^kiwi: //' "$D/message" 2>/dev/null)")"
+        body+=",\"details\":$(quoted "$(cat "$D/details" 2>/dev/null)"),\"disks\":[$disks]}"
+        printf 'HTTP/1.0 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n%s' \
+            "$code" "${#body}" "$body"
+        ;;
     "POST /erase")
-        given='' pick=''
+        given='' pick='' code=''
         if [ "$len" -gt 0 ] && [ "$len" -le 256 ] && IFS= read -r -N "$len" -t 10 form; then
             [[ $form =~ (^|&)n=([0-9]{1,24})(&|$) ]] && given=${BASH_REMATCH[2]}
             [[ $form =~ (^|&)d=([0-9]{1,2})(&|$) ]] && pick=${BASH_REMATCH[2]}
+            [[ $form =~ (^|&)code=([^&]+) ]] && code=${BASH_REMATCH[2],,}
         fi
-        count=$(grep -c . "$D/choices" 2>/dev/null)
-        if [ "$state" = choose ] && [[ $nonce =~ ^[0-9]+$ ]] && [ "$given" = "$nonce" ] && [ -n "$pick" ] \
-                && [ "$((10#$pick))" -ge 1 ] && [ "$((10#$pick))" -le "${count:-0}" ]; then
-            printf '%s\n' "$((10#$pick))" > "$D/yes"
-            echo installing > "$D/state"
-            reply 200 OK "<p>Installing. This page changes when the machine has started again.</p>" \
-                "<meta http-equiv=refresh content=15>"
-        elif { [ "$state" = ask ] || [ "$state" = plain ]; } && [[ $nonce =~ ^[0-9]+$ ]] && [ "$given" = "$nonce" ]; then
-            : > "$D/yes"
-            echo installing > "$D/state"
-            reply 200 OK "<p>Installing. This page changes when the machine has started again.</p>" \
-                "<meta http-equiv=refresh content=15>"
-        else
+        # A connection has its own process. Take turns after reading the body, then check this is still the same question.
+        exec 9< "$D" && flock 9 || exit 1
+        state=$(cat "$D/state" 2>/dev/null)
+        nonce=$(cat "$D/nonce" 2>/dev/null)
+        current() {
+            [[ $nonce =~ ^[0-9]+$ && $given = "$nonce" && ! -e $D/yes ]] || return 1
+            case $state in
+                ask|plain) return 0 ;;
+                choose) [ -n "$pick" ] && grep -q "^$((10#$pick))|" "$D/choices" ;;
+                *) return 1 ;;
+            esac
+        }
+        if ! current; then
             reply 403 Forbidden "<p>Nothing was erased: that button is not from this page as it is now. <a href=/>Open the page again</a>.</p>"
+            exit
+        fi
+        expected=$(cat "$D/code" 2>/dev/null)
+        wrong=$(cat "$D/wrong" 2>/dev/null) || locked
+        [[ $expected =~ ^[0-9a-f]{6}$ ]] && [ "${#wrong}" -lt 5 ] || locked
+        if [ -z "$code" ]; then
+            reply 403 Forbidden "<p>Enter the code on the computer's screen. <a href=/>Try again</a>.</p>"
+        # Only fixed-width hex reaches arithmetic. One XOR compares all six characters, with no early exit.
+        elif ! [[ $code =~ ^[0-9a-f]{6}$ ]] || (( (16#1$code ^ 16#1$expected) != 0 )); then
+            printf x >> "$D/wrong" && [ "${#wrong}" -lt 4 ] || locked
+            reply 403 Forbidden "<p>Wrong code. <a href=/>Try again</a>.</p>"
+        else
+            echo installing > "$D/state"
+            if [ "$state" = choose ]; then printf '%s\n' "$((10#$pick))" > "$D/yes"; else : > "$D/yes"; fi
+            reply 200 OK "<p>Installing. This page changes when the machine has started again.</p>" \
+                "<meta http-equiv=refresh content=15>"
         fi
         ;;
     *)
@@ -729,10 +874,29 @@ def _fill(text, **kw):
     return text
 
 
+@functools.lru_cache(maxsize=1)
+def _install_qr():
+    """The live ISO has neither Python nor the control container. With the address, length and mask fixed,
+    each bit of the code flips a fixed set of modules (the check bytes too). Have qr.py work those out here."""
+    def rows(code):
+        grid = qr.matrix(b"http://kiwi.local/#code=" + code, mask=0)
+        return [sum(v << (i + 2) for i, v in enumerate(row)) for row in grid]
+
+    empty = rows(bytes(6))
+    flips = []
+    for i in range(6):
+        for bit in range(7):
+            code = bytearray(6)
+            code[i] = 1 << bit
+            flips.extend(a ^ b for a, b in zip(empty, rows(code)))
+    return " ".join(map(str, empty)), " ".join(map(str, flips))
+
+
 def install_script(debug_shell=False):
+    rows, flips = _install_qr()
     args = ["--append-karg", DEBUG_KARG] if debug_shell else []
     return _fill(INSTALL_SH, MIN_BYTES=str(MIN_DISK_BYTES), MARKER=MARKER, ISSUE=ISSUE, PAGE_DIR=PAGE_DIR,
-                 INSTALL_ARGS=" ".join(args), SAY_SH=SAY_SH.strip("\n"), OTHER_DISKS_SH=isomod.OTHER_DISKS_SH.strip("\n"))
+                 QR_ROWS=rows, QR_FLIPS=flips, INSTALL_ARGS=" ".join(args), SAY_SH=SAY_SH.strip("\n"), OTHER_DISKS_SH=isomod.OTHER_DISKS_SH.strip("\n"))
 
 
 def page_script():

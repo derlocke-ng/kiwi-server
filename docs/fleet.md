@@ -14,7 +14,7 @@ defaults:                        # for every machine that says nothing else
   target: ucore                  # the operating system: ucore, coreos, debian or armbian
   domain: home                   # papaya becomes papaya.home
   timezone: Europe/Berlin
-  disk: /dev/nvme0n1             # the installation erases it
+  disk: /dev/nvme0n1             # booting the install media erases this disk without asking
   admin:
     user: core                   # the administrator on every machine
     ssh_keys: [~/.ssh/id_ed25519.pub]

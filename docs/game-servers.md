@@ -1,11 +1,11 @@
 # Game servers
 
-Run a server for you and your friends on a machine at home. It can sleep while nobody plays, and friends need no account anywhere.
+Run a server for you and your friends on a machine at home. It can sleep while nobody plays, and friends can join over your VPN.
 
 ## Set one up
 
 1. On the [control page](control.md), open the machine, then **Settings**, and tick **Game servers**.
-2. Add a server under *Servers*: a name, and the game.
+2. Under *Servers*, enter one YAML entry per server, such as `survival: {game: minecraft}`. Use 1 to 31 lowercase letters, digits or hyphens. Start with a letter or digit.
 3. For Minecraft, tick *Accept EULA*. That is Minecraft's own licence.
 4. Save, and press **Apply**. The first start downloads the game, which can take a while.
 
@@ -16,29 +16,28 @@ Run a server for you and your friends on a machine at home. It can sleep while n
 | Enshrouded | about 16 GB |
 | Valheim, Satisfactory | see the game's own requirements |
 
-Minecraft and Zandronum have been tried on a real machine. The others are set up as their makers describe it.
-
 ## Where your friends connect
 
 - **At home**: the machine's name and the game's port, for example `medlar.home:25565`.
-- **From elsewhere, the safe way**: [give the friend a device on your VPN](add-devices.md) in a group that may reach only this game, under
-  **Access rules**.
-- **From anywhere, without the VPN**: set the server to *public*. Friends connect to your rented server's address, and your own address at home
-  stays hidden. Anyone on the Internet can then knock there, so use a password.
+- **Over the VPN**: [add your friend's device](add-devices.md). Under **Access rules**, give its group access to the game's TCP port for Minecraft Java or Terraria.
+  For games that use UDP, the group needs access to the whole machine.
+- **Over the Internet**: set `public: true` in the server's entry. Apply the master and the node.
+  Anyone can then connect to the game's ports on the master. Use a password if the game supports one.
+  For Abiotic Factor, the game page shows the generated password if you left it empty.
 
 ## Let it sleep
 
-A server can stop after some minutes without players, and free its memory. The first player who tries to join wakes it and gets in a minute or
-two later. Turn this on only after the first start, when the download is done.
+Set `sleep` to at least 5 minutes after the first download finishes. The server stops after that many minutes without players.
+A connection from the LAN or VPN wakes a server on a node. On the master only a VPN connection wakes it.
+For players on the Internet, start the server on the game page.
 
 ## Let the players start it
 
-The *game page* shows every server with **Start**, **Stop**, **Restart** and **Log**. People log in with their [account](accounts.md) and
-need no other rights: [Set up the game page](control-reference.md#the-game-page).
+The *game page* shows every server with **Start**, **Stop**, **Restart** and **Log**. [Set up the game page](control-reference.md#the-game-page), then turn on **Game page** for each player under **Accounts**.
 
 ## Your worlds
 
-Worlds are in the machine's nightly backup. The downloaded game files are not, because they can be fetched again.
+The nightly backup keeps worlds and skips downloads stored separately under `files`. For Palworld it keeps the whole `/palworld` directory.
 
 ## More
 

@@ -4,6 +4,7 @@ UDisks2. Stand-ins: a flatpak-spawn that runs what it is given here, the compute
 down how they were called, and a UDisks2 bus of made-up drives."""
 import contextlib
 import io
+import json
 import os
 import shutil
 import stat
@@ -16,7 +17,7 @@ from kiwi_test import own_network
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kiwiserver import backup, cli, connect, setup, stick, store, toolchain, unlock, util  # noqa: E402
+from kiwiserver import backup, card, cli, connect, setup, stick, store, toolchain, unlock, util  # noqa: E402
 from kiwiserver.targets import ram  # noqa: E402
 from test_app_changes import window_part  # noqa: E402
 from test_first_use import answers  # noqa: E402
@@ -404,6 +405,8 @@ class WriteAStick(unittest.TestCase):
         with open(self.image, "wb") as f:
             f.write(os.urandom(9 * 2 ** 20 + 7))
         self.target = os.path.join(self.tmp, "stick")
+        self.disk = {"name": "sdb", "type": "disk", "children": [{"name": "sdb1", "type": "part"}]}
+        self.enterContext(mock.patch.object(card, "here", lambda: (json.dumps({"blockdevices": [self.disk]}), {})))
         open(self.target, "wb").close()
 
     def test_the_image_is_written_whole_after_its_partitions_are_unmounted(self):
@@ -525,6 +528,42 @@ class WriteAStick(unittest.TestCase):
         with self.assertRaises(util.KiwiError):
             stick.write(self.image, "/dev/sdb", bus=bus)
         self.assertEqual(bus.opened, [])
+
+    def test_close_volumes_and_unmount_manual_mounts_first(self):
+        for kind, why in (("crypt", "Close the LUKS"), ("lvm", "Deactivate the LVM"), ("raid1", "Stop the RAID"),
+                          ("swap", "Turn off swap"), ("mount", "Unmount /mnt/backup"), ("fstab", "Unmount /media/backup")):
+            bus = Drives(self.target)
+            part = self.disk["children"][0]
+            part["children"] = []
+            if kind == "swap":
+                bus.tree[Drives.B + "sdb1"][stick.SWAP] = {"Active": True}
+            elif kind in ("mount", "fstab"):
+                bus.tree[Drives.B + "sdb1"][stick.FS]["MountPoints"].append(b"/mnt/backup" if kind == "mount" else b"/media/backup")
+            else:
+                part["children"] = [{"name": "volume", "type": kind}]
+            with self.subTest(kind=kind), self.assertRaisesRegex(util.KiwiError, why):
+                stick.write(self.image, "/dev/sdb", bus=bus)
+            self.assertEqual((bus.unmounted, bus.opened), ([], []))
+
+    def test_a_volume_opened_at_the_dialog_stops_the_write(self):
+        bus = Drives(self.target)
+        bus.at_the_dialog = lambda: self.disk.update(children=[{"name": "private", "type": "crypt"}])
+        with self.assertRaisesRegex(util.KiwiError, "Close the LUKS"):
+            stick.write(self.image, "/dev/sdb", bus=bus)
+        self.assertEqual(os.path.getsize(self.target), 0)
+
+    def test_a_new_mount_before_unmounting_is_left_alone(self):
+        bus = Drives(self.target)
+        first = bus.objects
+        def remounted():
+            bus.tree[Drives.B + "sdb1"][stick.FS]["MountPoints"] = [b"/mnt/backup"]
+            return first()
+        # Change the mount only on the second look.
+        calls = iter((first, remounted))
+        bus.objects = lambda: next(calls)()
+        with self.assertRaisesRegex(util.KiwiError, "Unmount /mnt/backup"):
+            stick.write(self.image, "/dev/sdb", bus=bus)
+        self.assertEqual((bus.unmounted, bus.opened), ([], []))
 
     def test_an_empty_or_shrunk_file_is_no_written_stick(self):
         empty = os.path.join(self.tmp, "empty.iso")

@@ -101,21 +101,21 @@ class TestTheBindingOnRecordAfterItsDataDisks(us.Controls):
     """unlock.bind noted the system disk's new binding before its data disks had it: the Tang servers before stopped answering
     for the machine, and a data disk still bound to them stayed locked at its next start."""
 
-    def bind(self, f, data, rows=(("/srv", "tang"),)):
+    def bind(self, f, data, rows=(("/srv", "tang"),), force=False):
         g = config.Fleet.load(f.path)
 
         def disks(*_a, **_k):
             if isinstance(data, Exception):
                 raise data
             return data
-        with mock.patch.object(unlock, "tree", lambda host, servers: {"pin": "tang"}), \
+        with mock.patch.object(unlock, "tree", return_value={"pin": "tang"}), \
                 mock.patch.object(unlock.luks, "current_key", lambda host: "k"), \
                 mock.patch.object(unlock.remote, "run", lambda *a, **k: b""), \
                 mock.patch.object(unlock, "_rebind", lambda *a, **k: True), \
                 mock.patch.object(unlock, "leash_script", lambda *a: ""), \
                 mock.patch.object(unlock, "data_disks", disks), mock.patch.object(unlock, "data_rows", lambda h: list(rows)), \
                 mock.patch.object(unlock, "_initramfs_ssh", lambda *a: None), mock.patch.object(util, "warn", lambda *a: None):
-            unlock.bind(g.hosts["lychee"], object(), {})
+            unlock.bind(g.hosts["lychee"], object(), {}, force=force)
         return tangkeys.applied(g).get("lychee")
 
     def test_the_tang_servers_before_answer_until_every_disk_has_the_new_binding(self):
@@ -124,7 +124,19 @@ class TestTheBindingOnRecordAfterItsDataDisks(us.Controls):
         before = {"rings": ["infra"], "threshold": 1}
         self.assertEqual(self.bind(f, {"/srv": "bound to keys its Tang servers no longer have"}), before)
         self.assertEqual(self.bind(f, util.KiwiError("lychee: its data disks did not answer")), before)
-        self.assertEqual(self.bind(f, {"/srv": "missing"}), {"rings": ["home"], "threshold": 1})      # (bound anew when it is back)
+        for state in ("missing", "absent"):
+            self.assertEqual(self.bind(f, {"/srv": state}), before)
+        self.assertEqual(self.bind(f, {"/srv": "bound"}), {"rings": ["home"], "threshold": 1})
+
+    def test_new_tang_keys_wait_for_no_data_disk_without_a_binding(self):
+        """`rotate ring` ended with "still bound to the old Tang keys: plain" at a disk that came with a filesystem of its own, or one the
+        role has not set up yet. One that its LUKS password alone opens still counts: it has the old binding, or none."""
+        f = us.network(self)
+        for state in ("bound", "plain", "absent", "missing"):
+            self.bind(f, {"/srv": state}, force=True)
+        for state in ("password", "locked", "waits its Tang servers were not asked"):
+            with self.subTest(state), self.assertRaisesRegex(util.KiwiError, "still bound to the old Tang keys"):
+                self.bind(f, {"/srv": state}, force=True)
 
     def test_without_data_disks_at_once(self):
         f = us.network(self)
@@ -1018,6 +1030,22 @@ class TestEachBootSystemIsAsSaid(Machine, unittest.TestCase):
         os.remove(m.path("state", "unread-6.1"))
         self.assertEqual(self.on(m), [])
 
+    def test_no_rebuild_without_room_to_save_the_boards_boot_image(self):
+        m = self.board()
+        util.write_text(m.path("boot", "uInitrd-6.1"), "working image")
+        os.symlink("uInitrd-6.1", m.path("boot", "uInitrd"))
+        cp = m.path("bin", "cp")
+        util.write_text(cp, '''#!/bin/bash
+case ${!#} in */.kiwi-uInitrd-6.1.new) echo partial > "${!#}"; exit 1 ;; esac
+exec /bin/cp "$@"
+''', 0o755)
+        said = m.run(unlock.BOOT_IMAGES + "\nboot_images || :")
+        self.assertRegex(said, rb"image 6\.1 failed \d+ - full\n")
+        self.assertEqual(self.built(m), ["-u -k 6.12"])
+        self.assertFalse(m.exists("boot", ".kiwi-uInitrd-6.1.new"))
+        self.assertEqual(os.readlink(m.path("boot", "uInitrd")), "uInitrd-6.1")
+        self.assertEqual(util.read_text(m.path("boot", "uInitrd")), "working image")
+
     def test_a_board_starts_the_image_of_its_kernel(self):
         """Armbian's 99-uboot links /boot/uInitrd to the image made last: every kernel's made, the newest last, and a board that
         starts the older one (its /boot/Image) started it with the newer one's boot system. Now its own is made last and the link
@@ -1206,6 +1234,29 @@ class TestEachBootSystemIsAsSaid(Machine, unittest.TestCase):
         self.assertIn("image 6.12 failed", out)
         for p in unlock.DEBIAN_PACKAGES.split():
             self.assertEqual(open(m.path("pkgs", p)).read().strip(), "installed", p)
+
+    def test_images_stay_private_until_the_last_dropbear_is_gone(self):
+        m = self.debian()
+        self.on(m)
+        h = self.host("debian")
+        full = m.path("state", "full-6.1")
+        util.write_text(full, "full")
+        # On the retry a local hook puts the server back into an otherwise current image.
+        hook = m.path("etc", "initramfs", "post-update.d", "local")
+        for reason in ("full", "left"):
+            if reason == "left":
+                os.remove(full)
+                util.write_text(hook, '#!/bin/sh\n[ "$1" != 6.1 ] || echo usr/sbin/dropbear >> "$2"\n', 0o755)
+            self.assertFalse(self.off(m, h, [])[0])
+            self.assertEqual(unlock.images_left(h)[0], ["6.1"])
+            self.assertIn("usr/sbin/dropbear", image(m, "6.1"))
+            self.assertTrue(m.exists("var/lib/kiwi-server/boot-ssh-off.due"))
+            self.assertEqual(m.run('for f in /etc/initramfs-tools/conf.d/*; do . "$f"; done; echo "$UMASK"'), b"0077\n")
+        os.remove(hook)
+        self.assertTrue(self.off(m, h)[0])
+        self.assertNotIn("usr/sbin/dropbear", image(m, "6.1"))
+        self.assertFalse(m.exists("var/lib/kiwi-server/boot-ssh-off.due"))
+        self.assertFalse(m.exists("etc/initramfs-tools/conf.d/kiwi-relay"))
 
     def test_off_takes_the_copies_of_an_image_before_with_it(self):
         """update-initramfs keeps the image before as IMAGE.bak with backup_initramfs=yes: turned off, the one of each kernel held

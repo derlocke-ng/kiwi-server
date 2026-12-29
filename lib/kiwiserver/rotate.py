@@ -25,7 +25,7 @@ import shlex
 import subprocess
 import time
 
-from . import certs, config, remote, seedline, sshca, timeline, util
+from . import certs, config, providers, remote, seedline, sshca, timeline, util
 from .util import KiwiError
 
 STATE = "secrets/rotation.json"
@@ -245,12 +245,16 @@ _DROP = r'''
 set -eu
 U=$1; old=$2
 H=$(getent passwd "$U" | cut -d: -f6)
+blob=$(printf '%s' "$3" | cut -d' ' -f2)
+[ -n "$H" ] && [ -n "$blob" ] || exit 1
 for f in "$H/.ssh/authorized_keys" "$H"/.ssh/authorized_keys.d/*; do
     [ -f "$f" ] || continue
     grep -qF -- "$old" "$f" || continue
-    grep -vF -- "$old" "$f" > "$f.kiwi" || true
-    cat "$f.kiwi" > "$f"
-    rm -f "$f.kiwi"
+    # The login probe was a separate connection. Check what will remain before replacing the file.
+    f=$(readlink -f -- "$f")            # (a link stays one)
+    t=$(mktemp "${f%/*}/.kiwi.XXXXXX")
+    grep -vF -- "$old" "$f" > "$t" && grep -qF -- "$blob" "$t" &&
+        cp --attributes-only --preserve=mode,ownership "$f" "$t" && mv -fT "$t" "$f" || { rm -f "$t"; exit 1; }
 done
 '''
 
@@ -277,7 +281,7 @@ def host(fleet, h, tgt, state, runner=subprocess.run):
         remote.run(tgt, _script(_ADD, user, old, new), runner=runner)
         if not _opens(tgt, priv, runner):
             raise KiwiError("%s: the new SSH key does not open it: the old one stays" % h.name)
-        remote.run(tgt, _script(_DROP, user, old), runner=runner)
+        remote.run(tgt, _script(_DROP, user, old, new), runner=runner)
     if state["ssh"].get("ca") and sshca.exists(fleet):
         sshca.install(fleet, h, tgt)
 
@@ -1069,10 +1073,13 @@ def ca_skip(fleet, names, say=util.say):
 
 
 def ca_finishing(fleet, state):
-    """Finish removed the cross certificate and only the record still needs to be saved."""
-    ca = state.get("ca") or {}
-    return bool(isinstance(ca, dict) and isinstance(ca.get("begun"), str) and ca["begun"] and not ca.get("undo")
-                and certs.finished_rotation(ca_dir(fleet)))
+    """Finish was cut off: the old CA is gone, or only the record still needs to be saved."""
+    ca, d = state.get("ca") or {}, ca_dir(fleet)
+    try:
+        return bool(isinstance(ca, dict) and isinstance(ca.get("begun"), str) and ca["begun"] and not ca.get("undo")
+                    and (certs.finished_rotation(d) or certs.finish_begun(d)))
+    except (KiwiError, OSError, ValueError):        # (a file of the CA is missing or does not read: the finish says it)
+        return False
 
 
 def ca_undoes(fleet, state):
@@ -1100,9 +1107,7 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
     d = ca_dir(fleet)
     state = load(fleet)
     # A Finish that was cut off has let the old CA go: whoever waits now cannot be spared by leaving it half done.
-    half = (finish or undo) and certs.under_way(d) and not certs.undo_begun(d) and (
-        not all(os.path.isfile(os.path.join(d, x)) for x in (certs.OLD_PEM, certs.OLD_KEY))
-        or len(certs.certificates(util.read_text(os.path.join(d, "kiwiCA.pem")))) < 2)
+    half = certs.finish_begun(d)
     if finish and waits and certs.under_way(d) and not half:
         raise KiwiError("not finished: it waits for %s. Finishing now would cut them off" % waits_words(waits))
     if undo:
@@ -1122,7 +1127,7 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
     if finish:
         if (state.get("ca") or {}).get("undo"):
             raise KiwiError("Undo was interrupted. Run Undo again.")
-        if not ca_finishing(fleet, state):
+        if half or not ca_finishing(fleet, state):
             certs.finish_rotation(d)
         _finished(state, "ca", (state.get("ca") or {}).get("begun"))
         state["ca"] = None
@@ -1130,6 +1135,8 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
         say("the old CA is gone: only the new one is trusted from the next pieces, profiles and syncs on. A phone or a "
             "computer where kiwiCA.pem was imported by hand needs the new one")
         return []
+    if half:
+        raise KiwiError("Finish was interrupted. Run Finish again.")
     if certs.under_way(d):
         say("a rotation of the CA is under way since %s: both CAs are trusted. Finish it (--finish) once every machine, "
             "desktop and linked network has the new one; --undo goes back" % timeline.said_at((state.get("ca") or {}).get("begun") or "?"))
@@ -2015,8 +2022,7 @@ def plan(fleet, control_ways=(), ms=None, unknown=()):
                  "under way since %s: both trusted" % timeline.said_at(c["begun"] or "?") if c["under_way"] else
                  "rotated %s" % timeline.said_at(c["last"], "%Y-%m-%d") if c["last"] else "never rotated",
                  "rotate ca --finish" if c["under_way"] else "rotate ca"))
-    outside = [(n, w) for n, w in (("secrets/netcup.token", "the hosting provider's API token"),)
-               if os.path.isfile(fleet.resolve_path(n))]
-    for _n, what in outside:
-        rows.append((what[0].upper() + what[1:], "kept outside", "by hand, at the hosting provider"))
+    for p in providers.PROVIDERS.values():
+        if os.path.isfile(fleet.resolve_path(p.token_file())):
+            rows.append(("The hosting provider's API token", "kept outside", "by hand, at the hosting provider"))
     return rows

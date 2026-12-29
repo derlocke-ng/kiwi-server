@@ -1651,6 +1651,65 @@ class TestRemoveAndErase(Base):
         h.standby_of, h.standby_endpoint = "crumble", "203.0.113.8"             # (it carries its master's name)
         self.assertEqual([a for a in wipe._written(h) if a], ["192.168.2.9/24", "203.0.113.8"])
 
+    def test_protection_ends_the_whole_erase_even_over_ssh(self):
+        f, api = self.rented()
+        slots = self.m.slots()
+        for protected in ("7", "203.0.113.9"):
+            with self.subTest(protected=protected), mock.patch.dict(os.environ, KIWI_NEVER=protected):
+                self.assertIn("KIWI_NEVER", self.question(f)["can"])
+                rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+                self.assertEqual(rc, 1, said)
+                self.assertIn("KIWI_NEVER", said)
+                self.assertEqual((self.m.slots(), api.state, api.formatted), (slots, "RUNNING", 0))
+                self.assertTrue(self.there(f))
+
+    def test_a_moved_nickname_stops_both_ways_of_erasing(self):
+        f, api = self.rented(server="west")
+        self.started_from(f, ref="west")
+        slots = self.m.slots()
+        with mock.patch.object(netcup.Netcup, "find", return_value={"id": 8, "name": "west", "ipv4Addresses": [{"ip": "203.0.113.9"}]}):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 1, said)
+        self.assertIn("server 7", said)
+        self.assertIn("server 8", said)
+        self.assertEqual((self.m.slots(), api.state, api.formatted), (slots, "RUNNING", 0))
+
+    def test_a_nickname_without_a_login_still_allows_ssh_erase(self):
+        f, api = self.rented(server="west")
+        os.remove(f.resolve_path("secrets/netcup.token"))
+        with mock.patch.dict(os.environ, KIWI_NEVER="7"):
+            self.assertIn("KIWI_NEVER", self.question(f)["can"])
+        with mock.patch.dict(os.environ, KIWI_NEVER=""), mock.patch.object(netcup.Netcup, "find", side_effect=AssertionError):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertEqual((self.m.slots()[SYS], api.state, api.formatted), (0, "RUNNING", 0))
+
+    def test_an_answer_for_another_server_also_rules_out_erasing_over_ssh(self):
+        f, api = self.rented()
+        slots = self.m.slots()
+        with mock.patch.object(netcup.Netcup, "api", return_value={"id": 8}):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 1, said)
+        self.assertIn("server 8 for 7", said)
+        self.assertEqual((self.m.slots(), api.state, api.formatted), (slots, "RUNNING", 0))
+        self.assertTrue(self.there(f))
+
+    def test_the_server_is_checked_again_after_the_ssh_login(self):
+        f, api = self.rented()
+        original, slots = util.read_text(f.path), self.m.slots()
+        for change in ("settings", "protection"):
+            def reached(*a):
+                if change == "settings":
+                    self.change(f, "server: 7", "server: 8")
+                else:
+                    os.environ["KIWI_NEVER"] = "203.0.113.9"
+            with self.subTest(change=change), mock.patch.dict(os.environ, KIWI_NEVER=""), mock.patch.object(wipe, "reached", reached):
+                util.write_text(f.path, original)
+                rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+                self.assertEqual(rc, 1, said)
+                self.assertIn("KIWI_NEVER" if change == "protection" else "8", said)
+                self.assertEqual((self.m.slots(), api.state, api.formatted), (slots, "RUNNING", 0))
+
     def test_a_server_protected_by_address_is_refused_before_formatting(self):
         f, api = self.rented()
         with mock.patch.dict(os.environ, {"KIWI_NEVER": "203.0.113.9"}):
@@ -1830,6 +1889,7 @@ class TestRemoveAndErase(Base):
             self.assertEqual(q["provider"], [{"what": "disk", "name": "sda", "size": "40 GB"}, {"what": "disk", "name": "sdb", "size": "40 GB"},
                                              {"what": "snapshot", "name": "before", "at": "2026-12-01"}])
             rows = ui.disk_rows(q)
+            self.assertIn(("Server", "netcup:7"), rows)
             self.assertIn(("Disk sdb, 40 GB", "At its hosting provider: formatted"), rows)
             self.assertIn(("Server snapshot before", "At its hosting provider: deleted, of 2026-12-01"), rows)
 
@@ -1850,11 +1910,12 @@ class TestRemoveAndErase(Base):
 
     def test_a_disk_changed_while_the_snapshots_go_is_not_formatted(self):
         """Deleting a snapshot and formatting a disk take minutes at the provider: each disk is looked at again right before it goes."""
-        f = self.net()
+        f = self.net(vps={"server": 7})
         one, two = ({"name": n, "capacityInMiB": 1024, "id": i, "uuid": n} for i, n in enumerate(("disk1", "disk2")))
         for before, gone in ((2, []), (3, ["disk1"])):
             with self.subTest(gone=gone):
                 client = mock.Mock()
+                client.find.return_value = {"id": 7}
                 client.state.return_value, client.snapshots.return_value = "SHUTOFF", [{"name": "before"}]
                 client.disks.side_effect = [[one, two]] * before + [[dict(one, id=8), dict(two, id=9)]]
                 shown = wipe.at_provider_now(client, {"id": 7})
@@ -1866,6 +1927,7 @@ class TestRemoveAndErase(Base):
         for before, gone in ((2, []), (3, ["disk1"]), (4, ["disk1", "disk2"])):
             with self.subTest(came_after=gone):
                 client = mock.Mock()
+                client.find.return_value = {"id": 7}
                 client.state.return_value, client.snapshots.return_value = "SHUTOFF", [{"name": "before"}]
                 client.disks.side_effect = [[one, two]] * before + [[one, two, dict(one, name="disk3", id=5)]]
                 shown = wipe.at_provider_now(client, {"id": 7})

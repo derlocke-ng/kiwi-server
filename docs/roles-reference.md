@@ -20,8 +20,8 @@ can run on the master if you want it there; none does by default.
 | role | what the machine becomes | modules |
 |---|---|---|
 | `bare` | the base system: admin user, SSH, updates | — |
-| `master` | the master: the VPN server (WireGuard), whose default route is the VPN client (gluetun to Mullvad or any VPN provider: multihop, two hops to the Internet), Pi-hole and Tor in the VPN server's network namespace, a subnet of isolated devices on the VPN; nginx for the admin services and for TLS passthrough of public names to the nodes. By default it keeps no data of yours | vpn-client, vpn-server, dns, tor |
-| `node` | a node: any set of apps on the VPN. `preset: gateway` makes a gateway node (Pi-hole with DHCP, policy routing through the VPN, nginx, Portainer; downloads and SFTP are the apps `downloader` and `sftp`, added where wanted); `preset: cloud` is Nextcloud and Vaultwarden behind nginx; `preset: minimal` is the `mesh` app (WireGuard) and nginx to build on | per preset; `modules:` replaces the list |
+| `master` | WireGuard VPN server, Pi-hole, Tor and nginx for admin services and TLS passthrough. First-run setup with a direct Internet connection omits the VPN client and fail2ban. | vpn-client, vpn-server, dns, tor, reverse-proxy, fail2ban |
+| `node` | a node: any set of apps on the VPN. `preset: gateway` makes a gateway node (Pi-hole with DHCP, policy routing through the VPN, nginx, Portainer; downloads and SFTP are the apps `downloader` and `sftp`, added where wanted); `preset: cloud` is Nextcloud and Vaultwarden behind nginx; `preset: cloud-gateway` combines both. `preset: minimal` is the `mesh` app (WireGuard) and nginx to build on | per preset; `modules:` replaces the list |
 | `node-gw`, `node-cloud` | the gateway and cloud presets as roles of their own, for fleet files that use them | as above |
 
 ## Modules
@@ -29,13 +29,13 @@ can run on the master if you want it there; none does by default.
 A module is the package an app is made from. [Apps](apps.md) lists all of them.
 
 They are rendered on your control node or controller. The machine gets a Compose file and configuration files, and the command
-`kiwi-stack` (`start|stop|restart|update|status|logs|vpn-restart`) with the timers for updates.
+`kiwi-stack` ([common commands](fleet-reference.md#on-the-machine)) with the timers for updates.
 
 What spans machines comes from the network data:
 
 - every Pi-hole answers for every machine and app of the network, with its VPN address
 - every machine trusts the network's CA, and each reverse proxy gets its certificate from it (`kiwi-server ca fleet.yaml` shows it)
-- `kiwi-server enroll fleet.yaml <host>` writes a machine's WireGuard config to
+- `kiwi-server device add fleet.yaml <host>` writes a machine's WireGuard config to
   `secrets/<hostname>.conf`, or point `mesh.config_a` at another file
 
 [Modules](modules.md) is the module reference: the context a template sees,
@@ -61,8 +61,9 @@ hosts:
 
 The master passes the names on to the node by TLS passthrough, as below; the node holds
 their Let's Encrypt certificates. Every other service keeps answering on the VPN only.
-Anyone may read the Nostr relay; everything on the VPN may post, and from the Internet only
-the public keys in `write_pubkeys`. On a master the same two apps work too, with
+Anyone can read the Nostr relay. Devices on the VPN, admins in `write_pubkeys` and authenticated members can post.
+By default an admin approves members. Other people can request accounts and send sealed messages to members.
+On a master the same two apps work too, with
 `reverse-proxy: { public: true, acme_email: … }` on the master: then the hub's
 data is on the rented server.
 
@@ -93,12 +94,10 @@ VPN by its name, still encrypted (TLS passthrough): the node fetches and holds t
 Encrypt certificate, and the master cannot read what passes. The node learns each
 visitor's address from the master, so its limits count the visitor, not the master. Apply
 the master first, then the node: the node asks for its certificate when it is
-applied, and the request has to find its way through the master. On the VPN the name leads
-straight to the node, for the devices that may reach that machine
-([Access rules](network-reference.md#access-rules)).
+applied, and the request has to find its way through the master. The public name points to the master even on the VPN.
 
-A service is public when its web address is outside the network's domain; every other
-service of the node stays on the VPN.
+With `public: true`, the master accepts connections on TCP ports 80 and 443 for all public web names on this node.
+Services with names inside the network's domain stay private.
 
 **Exposure**, in Kiwi Server and on the control page, at each app of a node: per service a
 switch for Tor (an onion service of the machine's onion app, which comes along)
@@ -270,11 +269,8 @@ separate servers: the public one from the Internet and through Tor, the internal
 through Tor and its page. Not tried: an XMPP app, rooms, files, another server
 writing in.
 
-On a node XMPP answers at the machine's VPN address: a phone or computer at home reaches
-it through the VPN or the home's gateway node. A public name is the Internet's
-everywhere, the VPN and the home included: it leads to the master's public IP
-address, so the public service answers it, and the internal one only its name on
-the VPN.
+At home, connect to the node's VPN address through the VPN or the gateway node.
+The public name points to the master even at home and on the VPN.
 
 
 **How people get an address** is chosen per network, any mix of three, all on `/join`:
@@ -310,7 +306,8 @@ settings. The pastes are in the machine's backup.
 
 Add `accounts` to a machine's apps: one account for the network's services,
 kept by [Kanidm](https://kanidm.github.io/kanidm/stable/) at `https://id.<machine>`
-on the VPN. For strangers who should sign up from the Internet, add the app `accounts-public` with a public name
+on the VPN. Keep `accounts_hostname` unchanged once people register passkeys. The passkeys belong to that name.
+For strangers who should sign up from the Internet, add the app `accounts-public` with a public name
 (`accounts-public: { accounts_hostname: id.example.org }`): [public accounts](accounts.md#public-accounts).
 
 - **The sign-up page** is `https://<name>/join`. A person gets an account in one
@@ -340,22 +337,20 @@ on the VPN. For strangers who should sign up from the Internet, add the app `acc
   settings, and Immich's own app logs in the same way.
 - **The network's admins**: *Admin* at an account on the control page (Kiwi Server:
   the *Admin* switch under Accounts; a terminal: `kiwi-server accounts <fleet>
-  member admins NAME on`). From the person's next login, Forgejo and Nextcloud make
-  them an admin and Immich too. When the right is revoked, all three follow at the next
-  login; an open session keeps it until then. Paperless and Vaultwarden
+  member admins NAME on`). This grants full control of the network and `sudo` on managed desktops.
+  From the person's next login, Forgejo and Nextcloud make
+  them an admin and Immich too. Revoking the right removes it in all three apps,
+  including open sessions, as soon as the apps receive the change. Paperless and Vaultwarden
   keep their own admins. Kanidm's own `admin` and `idm_admin` are not for logging in:
   kiwi-server takes control of them afresh for each change and keeps no password of theirs.
-- **Over Tor** a person sets a password at the accounts' page; a passkey belongs to
-  the usual name and does not work at the onion address. A service opened as an
-  onion service sends "Sign in with accounts" to the accounts' usual name: that
-  works over Tor only when the accounts have a public name.
+- **Over Tor**, a service that uses network accounts still redirects the browser to the accounts page on the VPN.
 - **On the control page, Accounts** shows the sign-up requests to accept or deny, makes
   invite codes, and makes accounts and reset links; `kiwi-server accounts
   <fleet> …` does the same from a terminal.
 - **Delete takes the account only**: the person's data in Nextcloud, Paperless, Immich
   and Forgejo stays. *Erase everywhere* takes that too
   ([control.md](control-reference.md#erase-a-person-everywhere)).
-- On the machine, `sudo sh ~/docker/kiwi/accounts.sh` makes accounts and their
+- With the default stack directory, `sudo sh /home/user/docker/kiwi/accounts.sh` makes accounts and their
   reset links (`create`, `reset`, `list`, `delete`, `forget`, `jabber NAME on|off`). The sign-up
   page does it with a token of its own, which may make people and nothing else.
 - The terms on the sign-up page are `accounts: { terms: "…" }`, a paragraph a
@@ -544,7 +539,7 @@ results in `ai-bench/<machine>.jsonl` beside the fleet file, to compare models a
 over time.
 
 `on_demand: true` makes a machine that is off a normal state: no notification, no backup
-overdue; Wake starts it.
+overdue. **Power on** requires Wake-on-LAN.
 
 ### On a machine without a big graphics card
 

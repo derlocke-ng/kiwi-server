@@ -2,11 +2,9 @@
 
 Everything, with the commands and settings. The short page for everyday use: [Backups](backups.md).
 
-In Kiwi Server: the **Backups** area, with **Back up now**,
-**Backup to file** and **Restore network…** (this one also in the
-menu). On the control page: **Backups**, with **Back up now** per machine and
-**Backup to file** for the network itself. The commands below do the
-same.
+In Kiwi Server and on the control page, open **Backups**. Choose **Back up now** at *Network backup*
+to save a copy on the machines, or **Back up…** at *Backup to file* to save it yourself.
+In Kiwi Server, choose **Restore…** at *Restore network* or **☰ → Restore network…** to bring it back.
 
 Two things need a backup: the network data on your controller (the computer
 you manage the network from), and each machine's own data. What to do when
@@ -38,19 +36,16 @@ sends a network backup to those machines:
 backup: { hosts: [sorbet, papaya] }
 ```
 
-On the control page, **Backup to file** on Backups downloads the
-file, and **Back up now** puts one on every machine that is set
-up, or on `backup.hosts` when the fleet file names them.
+**Back up now** saves the file on every machine that is set up, or only on the machines in `backup.hosts` if you set it.
 
 **The newest one is on the boot partition too.** A machine's own disk is
 encrypted, and the network backups on it open only once the disk does. So each
 machine that gets a network backup, a rented master too, also keeps the newest
 one in `/boot/kiwi-network-backup/` (`20261226T030000Z.age`), where the boot
 partition is not encrypted. It is the same file an offsite host gets: whole,
-encrypted with `age` for the secret store's keys. The recovery key or a
-controller's key opens it, and two parts of the emergency recovery once there
-are parts; nothing on the boot partition does. One is kept, of at most 4 MB: the
-newest, and a new one is written before the one before it goes. None where
+encrypted with `age` for the secret store's keys. The recovery key and the controller keys in use at the time can each decrypt it.
+If the secret store included an emergency key, two of its three parts can recover that key.
+The boot partition holds none of these keys. It keeps only the newest backup, up to 4 MB. A new copy is written before the old one is removed. None where
 `/boot` is no partition of its own, and none where the system would have too
 little room left for its next update: 64 MB beside its largest file there on
 Debian, 16 MB on Fedora CoreOS, whose updates make room by dropping the older
@@ -152,7 +147,13 @@ Or from a machine that keeps network backups, over plain SSH, before there is
 any VPN:
 
 ```bash
-kiwi-server restore --from core@192.168.1.5 --into ~/kiwi
+kiwi-server restore --ssh core@192.168.1.5 --into ~/kiwi
+```
+
+Without an SSH key, use the recovery key and network password to fetch the newest copy from a machine that keeps one.
+
+```bash
+kiwi-server restore --fetch 192.168.1.5 --into ~/kiwi
 ```
 
 Or from a backup server's offsite copy, when every machine is gone: its
@@ -180,7 +181,7 @@ the machine (or the offsite host) keeps, and `--name` picks one.
 - Afterwards the directory holds the secret store as it was and the fleet file
   as a plain file. The secret store is open.
 - The controller gets a controller key of its own for the secret store, in its
-  keyring, so the next `secrets unlock` needs no recovery key. Where no keyring
+  keyring, so the next `secrets open` needs no recovery key. Where no keyring
   takes a key the command says so, and opening the secret store asks for the
   recovery key.
 
@@ -200,8 +201,9 @@ The restore says the network backup's date and names them all;
 `kiwi-server secrets status` names them again, and `kiwi-server secrets remove`
 takes one out.
 
-A new control node takes a network backup on its first page:
-[Restore a network from a network backup](control-reference.md#restore-a-network-from-a-network-backup).
+After [restoring on a new control node](control-reference.md#restore-a-network-from-a-network-backup), check the machines and controllers
+and press **Publish network** before sending changes to the machines. If **Controller roles** is on and the backup had no assignments,
+use the control page to assign people under **Controllers** before those controllers can connect.
 
 For a network with a secret store, Kiwi Server's dialogs ask for no backup passphrase
 when a network backup is saved, and the field takes the recovery key when a network
@@ -212,7 +214,7 @@ backup is restored.
 A network whose `secrets/` is a plain directory gets a network backup of the
 older kind, `fleet-<name>-<time>.tar.enc`: openssl AES-256 with a key derived
 from a backup passphrase. The backup passphrase comes from `backup.passphrase_file`, from the
-variable `KIWI_BACKUP_PASS`, from `--passphrase-file` or from a prompt.
+variable `KIWI_BACKUP_PASS`, from `--backup-passphrase-file` or from a prompt.
 Without one of the first two, a render or build warns and sends nothing.
 
 `kiwi-server restore` opens both kinds and tells them apart automatically. So does
@@ -251,7 +253,7 @@ is started again once that server answers.
 
 A rebuilt machine finds itself in the backups at its first apply and restores
 every app automatically before it backs up again (restore after rebuild).
-`backup.restore: hold` makes it wait for `kiwi-stack restore` instead.
+Set **Restore after rebuild** to **hold** (`backup.restore: hold`) to make it wait for `kiwi-stack restore` instead.
 
 ### How some apps are backed up
 
@@ -351,17 +353,14 @@ An offsite host that answers "full" on the way (WebDAV's 507) stops it too. The 
 says *Offsite host: 41.0 of 50.0 GiB used*; at 90 % it turns to a warning and
 sends one notification, and a copy that stopped for it is *Offsite host full: copy
 stopped* and sends one. More space there, or a larger `offsite_size`, and the next
-night goes on. A full night deletes there only what is past its 30 days in `.gone`:
-what was pruned here stays there until a night that brought all three steps, for
-the backups there need their old indexes and packs while the new ones have no room.
-What is pruned here frees space there only 30 days after such a night.
+night goes on. When the offsite storage is full, a local prune frees no space there immediately.
+Only after a complete upload do pruned files move to `.gone`, where they stay for 30 days.
 
 **The network backups go there too.** Each network backup (`kiwi-server backup`,
 the control node's daily one) also goes to every backup server with an offsite
 copy, whatever `backup.hosts` says, into `/var/lib/kiwi-server/backups/offsite`.
-One made only into a folder (`--local DIR`, no machines) and **Backup to file** on the
-control page do not.
-There it is encrypted once more, whole, with `age` for the recovery key and the
+One made only into a folder (`--local DIR`, no machines) and one saved with **Back up…** at *Backup to file* stay local.
+The offsite copy is encrypted once more, whole, with `age` for the recovery key and the
 controllers' keys, and named by its time only (`20261225T030000Z.age`): its list
 of files names the network, its controllers and its version, and the offsite host
 sees none of it. The backup server needs no secret for that. Each night the newest
@@ -443,10 +442,8 @@ repositories, then the other machines.
 The repository passwords derive from the seed, so with the seed the backups
 can be restored.
 
-A backup can be older than the last rotation of the service secrets. After the restore the machine
-sets the database and admin passwords in force in the app, before it counts as restored. It knows the
-earlier ones from the last apply. What the backup says of them is a keyed sum that shows which one an app has; the app's
-own files hold them too (its database's password in its settings, say), in the backup as on the machine.
+A backup made before a rotation can restore old database and admin passwords. The machine uses the secrets from
+the last apply to identify those passwords and tries to set the current ones.
 
 - **An app that does not take them yet** runs with its data. Its machine's row says *older secrets*, and
   the next backup or start of the stack tries again.
@@ -456,13 +453,13 @@ own files hold them too (its database's password in its settings, say), in the b
   to 15 minutes for an app that starts slowly.
 
 From your controller, `kiwi-server backups <fleet> <host>` lists what the
-backup servers keep of a machine; `--now` backs it up, `--restore MODULE... [--at
-TIME]` restores apps, and `--new` backs up a rebuilt machine without
-restoring. Kiwi Server has the same on each machine's page; the control page
-has it under Backups (*Restore*, *Back up without restoring*).
+backup servers keep for a machine. Use `--now` to back it up, `APP... --restore [--time TIME]` to restore apps,
+or `--new` to back up a rebuilt machine without restoring.
 
-`--restore` without a module (*Restore all* in Kiwi Server) restores every app
-the machine runs. It leaves out the backups of an app that moved to another
+In Kiwi Server and on the control page, **Backups** and the machine's *Backups* tab have **Back up now** and **Restore…**.
+For a rebuilt machine that is waiting, choose **Restore all** or **Back up without restoring**.
+
+`--restore` without an app name restores every app the machine runs. It leaves out the backups of an app that moved to another
 machine, and those of `vpn-server`, which is not restored from a backup, and
 it names them.
 
@@ -474,9 +471,8 @@ newest from before you asked, not one made since. On the command line that is
 ### Restore tests
 
 A backup helps only if it can be restored. A machine can run an automated restore test
-once a week. A network made by the first-run setup has it on (`weekly`); in an
-older one, turn it on in the machine's backup settings. On the control page and in
-Kiwi Server the setting is **Restore test**; where nobody set it, it is `off`:
+once a week. First-run setup and **Back up to** set **Restore test** to `weekly` for new backup clients.
+If you add **Backup client (restic)** by hand, the default is `off`.
 
 ```yaml
     papaya: { node: { modules: [mesh, cloud, backup],
@@ -622,7 +618,7 @@ by hand when the app runs well in its new place.
 If the move stops half way, it says how to go on by hand; the step that restores the data is
 
 ```bash
-kiwi-server backups ~/kiwi/fleet.yaml lychee git --restore --from medlar
+kiwi-server backups ~/kiwi/fleet.yaml lychee git --restore --from-machine medlar
 ```
 
 ### From a lost machine
@@ -667,7 +663,7 @@ port or timer of their own. `kiwi-stack ready list` on medlar shows them. Its da
 replica, waits where the app looks for it.
 
 ```bash
-kiwi-server standby ~/kiwi/fleet.yaml               # which part is kept ready where, and how old each copy is
+kiwi-server warm-standby ~/kiwi/fleet.yaml               # which part is kept ready where, and how old each copy is
 kiwi-server switchover ~/kiwi/fleet.yaml vault          # the plan
 kiwi-server switchover ~/kiwi/fleet.yaml vault --yes    # medlar takes the app over
 kiwi-server switchover ~/kiwi/fleet.yaml vault --gone   # quince does not answer: what starting it on medlar would lose
@@ -802,8 +798,8 @@ controls one cannot destroy them.
 - `kiwi-server prune <fleet>` does the same from your controller, where the
   secret store is. Without a control node, `kiwi-server prune <fleet> --every
   week` sets up a timer on that controller that does it.
-- "Prune now" does the same for one backup server: on its machine page in Kiwi
-  Server, and under Backups on the control page.
+- In Kiwi Server and on the control page, choose **Prune now** under **Backups → Backup servers**
+  or on the backup server's *Backups* tab.
 - `kiwi-server status` says on each backup server when it was last pruned and
   how long its free space lasts.
 

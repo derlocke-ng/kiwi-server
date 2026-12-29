@@ -15,6 +15,8 @@ Open **Recovery plan** on the control page. It tells you whether you could bring
 For one file, look in the app first: Nextcloud, Immich and others have a trash and older versions.
 
 For the whole app, open **Backups**, press **Restore…** at the machine, and choose the app and the day. What the app has now is replaced.
+If the restore stops partway through, press **Restore again**. **Start anyway** can cause phones and computers
+that sync with the app to delete their files.
 
 ## A machine is lost or was replaced
 
@@ -42,14 +44,15 @@ A second server can take over within minutes: [A standby master](recovery-refere
 
 ## A device was lost or stolen
 
-Open **Devices** and press **Remove…** at once. From then on the phone or laptop cannot come in any more. If it could also manage the network,
+Open **Devices** and choose **Remove…** in the device's ⋮ menu. From then on the phone or laptop cannot come in any more. If it could also manage the network,
 go on with [the case after the next](#a-controller-was-lost-or-stolen).
 
 ## A machine was stolen
 
-Its disk stays locked away from your network. Do this all the same:
+An encrypted disk normally stays locked away from its Tang servers. If *Self-unlock* is armed, the TPM can
+unlock it at the next restart. Anyone with the machine can read unencrypted disks.
 
-1. Remove the machine (its page, **Remove**): its Tang keys go from every Tang server, and its disk no longer opens by them.
+1. Choose **Remove…** in the machine's ⋮ menu, then **Remove** to revoke its Tang keys.
 2. Open **Recovery plan**, *Machine stolen*, **Rotate…**, and rotate the *Tang keys*, the SSH keys and the service secrets.
 3. Install a new machine under its name. It brings the data back from the backups.
 
@@ -70,12 +73,17 @@ Open `https://control-spare.<domain>` on the VPN, enter the network password and
 
 The machines keep running and keep backing up. Only changes have to wait.
 
+If you lost both the network password and the recovery key, an admin controller can request new ones in
+Kiwi Server under **Controllers → This controller → Credential reset → Ask…**.
+[The reset](control-reference.md#the-password-and-the-recovery-key-are-both-lost) takes 24 hours unless another admin controller confirms it sooner.
+
 1. Start a new machine from the [starter stick](getting-started.md#without-a-linux-computer-the-starter-stick) and choose **Restore network…**
    on its page. For each way back you need the setup code on its screen and the recovery key that goes with the backup.
 2. Choose where the network backup comes from.
 
-   - **Another machine.** Enter its address. If it refuses the recovery key alone, the page asks for the last
-     network password and keeps it. A network managed from Linux alone may lack the login for fetching backups.
+   - **Address of one of its machines**. Enter the address. If the machine refuses the recovery key alone, the page asks for the
+     last network password and keeps it. The new machine can fetch the backup only if the other one got a login for that when it
+     received the backup. A network managed from Linux alone may lack it.
    - **From a file…** Choose the network backup you kept.
    - **From offsite copy…** Give the Offsite URL, user name and password. If asked, compare the SFTP host
      fingerprint with the provider's before sending again.

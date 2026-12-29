@@ -49,13 +49,11 @@ LAN_CACHE = None
 
 
 def through_cache(tc, url, path, cache_dir):
-    """`url` fetched to `path` from the LAN's cache, when there is one and it answers: True. Each
-    image is checked where it is used (a signature, a checksum from its own server), so the copy
-    needs no trust of its own. False: nothing there, the caller fetches it from its server."""
-    c = LAN_CACHE
-    if not c:
+    """`url` fetched to `path` from the LAN's cache, when there is one and it answers: True. The caller checks
+    the signature or checksum. False: nothing there, the caller fetches it from its server."""
+    c, u = LAN_CACHE, urlparse(url)
+    if not c or u.query:        # (the cache keeps a file under its path alone: another query could get the wrong one)
         return False
-    u = urlparse(url)
     via = "https://%s/files/%s%s" % (c["name"], u.netloc, u.path)
     r = tc.run(["curl", "-fL", "--retry", "2", "--connect-timeout", "3", "--resolve", "%s:443:%s" % (c["name"], c["address"]),
                 "--cacert", c["ca"], "-o", path + ".part", via], mounts=[cache_dir], capture=True, check=False)
@@ -64,7 +62,7 @@ def through_cache(tc, url, path, cache_dir):
             os.unlink(path + ".part")
         return False
     os.replace(path + ".part", path)
-    util.say("%s from the LAN's cache (%s)" % (os.path.basename(path), c["name"]))
+    util.say("%s from the LAN's cache (%s)" % (os.path.basename(u.path), c["name"]))
     return True
 
 
@@ -445,6 +443,95 @@ def coreos_iso(tc, host, ign_path, out_iso, cache_dir):
 
 # ---- Debian --------------------------------------------------------------------------
 
+KEYS = os.path.join(os.path.dirname(__file__), "keys")
+
+
+def cache_name(url):
+    return hashlib.sha256(url.encode()).hexdigest()
+
+
+def fetch(tc, path, *urls, saved=None):
+    """Use a saved copy only if no server answered. Always verify the result."""
+    for url in dict.fromkeys(urls):
+        if not tc.run(["curl", "-fsSL", "--retry", "3", "-o", path, url], mounts=[util.parent(path)], capture=True, check=False).returncode:
+            return True
+    if saved and os.path.isfile(saved):
+        shutil.copyfile(saved, path)
+        return True
+    return False
+
+
+def verify_signature(tc, work, publisher, sig, path=None):
+    """The host and the toolchain container need a visible copy of the bundled key."""
+    ring = os.path.join(work, publisher + ".gpg")
+    source = os.path.join(KEYS, publisher + ".gpg")
+    if not os.path.isfile(source):
+        raise KiwiError("The signing key for %s is missing. Install kiwi-server again." % publisher)
+    shutil.copyfile(source, ring)
+    out = os.path.join(work, "verified")
+    args = [sig, path] if path else ["--output", out, sig]
+    mounts = [work, util.parent(path)] if path else [work]
+    r = tc.run(["gpgv", "--keyring", ring] + args, mounts=mounts, capture=True, check=False)
+    if r.returncode in (126, 127):
+        raise KiwiError("Kiwi needs gpgv to check the signature.")
+    if r.returncode:
+        raise KiwiError("The signature of %s did not check out. Fetch the image again" % publisher)
+    if not path:
+        return util.read_text(out)
+
+
+def debian_sums(tc, base, cache_dir, release=None, arch=None):
+    os.makedirs(cache_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache_dir) as work:
+        sums, sig = os.path.join(work, "SHA256SUMS"), os.path.join(work, "signature")
+        saved = os.path.join(cache_dir, cache_name(base) + ".SHA256SUMS")
+        if not fetch(tc, sums, base + "SHA256SUMS", saved=None if release else saved):
+            raise KiwiError("Could not fetch %sSHA256SUMS. Try again later" % base)
+        if release:
+            for root in dict.fromkeys((base.split("/main/installer-")[0], "https://deb.debian.org/debian/dists/%s" % release)):
+                if fetch(tc, sig, root + "/InRelease"):
+                    text = verify_signature(tc, work, "debian-archive", sig)
+                    break
+                path = os.path.join(work, "Release")
+                if fetch(tc, path, root + "/Release") and fetch(tc, sig, root + "/Release.gpg"):
+                    verify_signature(tc, work, "debian-archive", sig, path)
+                    text = util.read_text(path)
+                    break
+            else:
+                raise KiwiError("Could not fetch Debian's release signature (InRelease, Release.gpg) for %s. Try again later" % release)
+            fields = dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
+            if release.isdecimal():
+                matches = release == fields.get("Version", "").split(".")[0]
+            else:
+                matches = release in (fields.get("Codename"), fields.get("Suite"))
+            if not matches:
+                raise KiwiError("The mirror's signed release is not Debian %s. Check debian.mirror" % release)
+            entry = [util.sha256_file(sums), str(os.path.getsize(sums)), "main/installer-%s/current/images/SHA256SUMS" % arch]
+            if not any(line.split() == entry for line in text.splitlines()):
+                raise KiwiError("Debian's signed checksum for SHA256SUMS does not match. Try another mirror.")
+            return util.read_text(sums)
+        if not fetch(tc, sig, base + "SHA256SUMS.sign", saved=saved + ".sign"):
+            raise KiwiError("Could not fetch %sSHA256SUMS.sign. Try again later" % base)
+        verify_signature(tc, work, "debian-cd", sig, sums)
+        text = util.read_text(sums)
+        os.replace(sig, saved + ".sign")
+        os.replace(sums, saved)
+        return text
+
+
+def manual_image(cfg, kind):
+    """A person's own file or URL. Only a checksum they supplied can vouch for it."""
+    path = cfg[kind + "_url"]
+    sha = str(cfg.get(kind + "_sha256") or cfg.get("sha256") or "").strip().lower() or None
+    if not sha:
+        util.warn("This image is unchecked because no %s_sha256 was set." % kind)
+    if not os.path.isfile(path):
+        return None, sha
+    if sha and util.sha256_file(path) != sha:
+        raise KiwiError("The checksum for %s does not match. Check the file" % path)
+    return os.path.abspath(path), sha
+
+
 def resolve_netinst(sha256sums_text, arch="amd64"):
     """(filename, sha256) of the netinst for `arch` listed in a SHA256SUMS file."""
     for line in sha256sums_text.splitlines():
@@ -463,29 +550,38 @@ def debian_base_iso(tc, cfg, cache_dir):
     base = DEBIAN_BASE % arch
     url = cfg.get("iso_url")
     if url:
-        name, sha = os.path.basename(url), None
+        local, sha = manual_image(cfg, "iso")
+        if local:
+            return local
+        name = cache_name(url) + ".iso"
     elif str(cfg.get("release") or "stable") not in CURRENT_RELEASES:
         raise KiwiError("debian.release is %s but only the current stable (%s) is at %s — "
                         "set debian.iso_url to that release's netinst image"
                         % (cfg.get("release"), "/".join(CURRENT_RELEASES), base))
     else:
-        r = tc.run(["curl", "-fsSL", "--retry", "5", base + "SHA256SUMS"],
-                   mounts=[cache_dir], capture=True)
-        name, sha = resolve_netinst(r.stdout, arch)
+        name, sha = resolve_netinst(debian_sums(tc, base, cache_dir), arch)
         url = base + name
     path = os.path.join(cache_dir, name)
-    if os.path.isfile(path) and (sha is None or util.sha256_file(path) == sha):
-        util.say("using cached %s" % name)
-        return path
-    if through_cache(tc, url, path, cache_dir) and (sha is None or util.sha256_file(path) == sha):
-        return path         # checked against the SHA256SUMS of Debian's own server
-    util.say("downloading %s" % url)
-    tc.run(["curl", "-fL", "--retry", "5", "-o", path + ".part", url], mounts=[cache_dir])
-    if sha and util.sha256_file(path + ".part") != sha:
-        os.unlink(path + ".part")
-        raise KiwiError("checksum mismatch for %s — download corrupted?" % name)
-    os.replace(path + ".part", path)
+    with tempfile.TemporaryDirectory(dir=cache_dir) as work:
+        image = download_image(tc, work, url, path, sha)
+        os.replace(image, path)
     return path
+
+
+def download_image(tc, work, url, path, sha):
+    """Keep new bytes separate until the caller has checked any signature."""
+    if os.path.isfile(path) and (not sha or util.sha256_file(path) == sha):
+        util.say("using cached %s" % os.path.basename(urlparse(url).path))
+        return path
+    part = os.path.join(work, "image.part")
+    if through_cache(tc, url, part, util.parent(path)) and (not sha or util.sha256_file(part) == sha):
+        return part
+    util.say("downloading %s" % url)
+    util.write_bytes(part, b"", 0o600)
+    tc.run(["curl", "-fL", "--retry", "5", "-o", part, url], mounts=[work])
+    if sha and util.sha256_file(part) != sha:
+        raise KiwiError("checksum mismatch for %s — download corrupted?" % url)
+    return part
 
 
 def _extract(tc, iso, iso_path, dest, required=True):

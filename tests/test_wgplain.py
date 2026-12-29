@@ -225,6 +225,38 @@ class MasterTest(unittest.TestCase):
         with open(path) as fh:
             self.assertEqual(fh.read(), text)
 
+    def test_expiry_keeps_its_timer_until_the_running_server_drops_the_peer(self):
+        pub = wgconf.public_key(wgplain.new_key()[0])
+        backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)
+        install = self.ran[-1][0].replace("/etc/", self.tmp + "/etc/").replace("/home/core/docker", self.tmp)
+        units = self.tmp + "/etc/systemd/system/"
+        os.makedirs(units)
+        tools = {"systemctl": "exit 0", "docker": "exit 1", "sleep": "exit 0",
+                 "podman": '''case "$1" in
+    ps) echo km-vpn-server ;;
+    exec) echo "$*" >> attempts; [ -e ready ] ;;
+    *) exit 2 ;;
+esac'''}
+        for name, body in tools.items():
+            util.write_text(self.tmp + "/bin/" + name, "#!/bin/bash\n" + body + "\n", 0o755)
+        env = dict(os.environ, PATH=self.tmp + "/bin:" + os.environ["PATH"])
+        conf = self.tmp + "/km-vpn-server/wg0.conf"
+        util.write_text(conf, "[Interface]\nPrivateKey = x\n\n# pixel-join (22-bb)\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.8.0.9/32\n" % pub)
+        subprocess.run(["bash", "-c", install], cwd=self.tmp, env=env, check=True, capture_output=True)
+        unit = units + backup.end_unit("pixel-join")
+        command = next(line for line in util.read_text(unit + ".service").splitlines() if line.startswith("ExecStart="))
+        script = command.split()[-1]
+        for ready in (False, True):
+            if ready:
+                util.write_text(self.tmp + "/ready", "yes")
+            r = subprocess.run(["bash", script], cwd=self.tmp, env=env, capture_output=True, timeout=10)
+            self.assertEqual(r.returncode, 0 if ready else 1, r.stderr)
+            self.assertNotIn(pub, util.read_text(conf))
+            for path in (unit + ".timer", unit + ".service", script):
+                self.assertEqual(os.path.isfile(path), not ready, path)
+            attempts = util.read_text(self.tmp + "/attempts").splitlines()
+            self.assertEqual(attempts, ["exec -i km-vpn-server wg set wg0 peer %s remove" % pub] * (61 if ready else 60))
+
     def test_a_one_time_place_ends_on_the_master(self):
         pub = wgconf.public_key(wgplain.new_key()[0])
         backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)

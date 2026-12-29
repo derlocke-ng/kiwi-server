@@ -148,8 +148,14 @@ whole_file() {
         { bad = 1 }
         END { for (net in want) if (!want[net] || !(net in sum)) bad = 1; exit bad || !end }'
 }
-check_groups() {        # Only the source with a missing or damaged rule is closed.
-    printf '%s\n' "$1" | awk '/^# sum / { print $3, $4 }' | while read -r net expected; do
+# Only the source with a missing or damaged rule is closed. A whole entry can still be from before a block or a device's own groups:
+# this script knows the checksums of those. Not for a live file: it is newer than the script
+check_groups() {        # TEXT live|minimum|''
+    printf '%s\n' "$1" | awk -v kind="$2" '/^# sum / { sum[$3] = $4 }
+        END {
+            if (kind != "live") sum["10.8.239.0/24"] = kind == "minimum" ? "b340285c40e2046d17d1cbc9e977b837a5e625b3b7dd75cafc1afc8d77148f21" : "4caa2a8cc040737c267596bd0047135d5de54873ec3c21e374acd2c6fb0c214d"
+            for (net in sum) print net, sum[net]
+        }' | while read -r net expected; do
         lines=$(printf '%s\n' "$1" | awk -v net="$net" '$1 == "-A" && ($3 == "-s" ? $4 : "answers") == net') || return 1
         sum=$(printf '%s\n' "$lines" | sha256sum) || return 1
         if [ "${sum%% *}" != "$expected" ]; then echo "$net"
@@ -176,39 +182,51 @@ from_spare() {          # Keep the primary order and checksums, including the tr
         }
         copy == 2'
 }
+keep() { [ "$1" = live ] && [ -n "$allowed" ] && rights=$allowed; }
 read_groups() {
     groups=$(cat "$rules_file" 2>/dev/null) || groups=''
     shut='' rights='' have=''
     if printf '%s\n' "$groups" | whole_file; then
-        bad=$(check_groups "$groups") || return 1
+        bad=$(check_groups "$groups" "$1") || return 1
         if [ -z "$bad" ]; then have=$(printf '%s\n' "$groups" | sha256sum) || return 1; fi
-    else shut=all; bad=all; groups=''; fi
+    else
+        shut=all; bad=all; groups=''
+        # The spare can be older than the last successful live update.
+        if keep "$1"; then return 0; fi
+    fi
     if [ -n "$bad" ]; then
         backup=$(cat "$spare" 2>/dev/null) || backup=''
         if printf '%s\n' "$backup" | whole_file; then
             if [ "$shut" = all ]; then groups=$backup               # (its names: every group stays closed until a good file is there)
             else
+                # Only a damaged entry: a whole one that this script does not know can be newer than the spare's.
+                bad=$(check_groups "$groups" live) || return 1
                 repaired=$(from_spare) || return 1
                 if printf '%s\n' "$repaired" | whole_file; then groups=$repaired; fi
             fi
-            bad=$(check_groups "$groups") || return 1
+            bad=$(check_groups "$groups" "$1") || return 1
         fi
     fi
     for net in $bad; do
-        case $net in all|answers) shut=all ;; *) leave "group:$net" ;; esac
+        case $net in all|answers) shut=all; continue ;; esac
+        leave "group:$net"
+        # A file from before a device's own groups: closed ahead of the range it is in.
+        case $groups in *" -s $net "*) ;; *) groups="# group $net ($net)
+-A KIWI_GROUPS_FWD -s $net -j DROP
+$groups" ;; esac
     done
     if [ -n "$bad" ]; then
         source=$(cat /etc/wireguard/groups.minimum 2>/dev/null) || source=''
         # A previous minimum can give back a right the new file took away.
         if [ -n "$groups" ] && [ "$(printf '%s\n' "$groups" | grep '^# minimum ')" != "$(printf '%s\n' "$source" | grep '^# minimum ')" ]; then source=''; fi
-        if ! printf '%s\n' "$source" | whole_file || ! missing=$(check_groups "$source") || [ -n "$missing" ]; then
-            leave group:rights
+        if ! printf '%s\n' "$source" | whole_file || ! missing=$(check_groups "$source" "${1:-minimum}") || [ -n "$missing" ]; then
+            keep "$1" || leave group:rights
             return 0
         fi
     else source=$groups; fi
     rights=$(printf '%s\n' "$source" | awk '
         $2 == "KIWI_GROUPS_FWD" && $3 == "-s" && !/ -o | icmp / {
-            $2 = "KIWI_SHUT_MAY"; print "filter " $0
+            $2 = "KIWI_SHUT_MAY"; sub(/^RETURN$/, "ACCEPT", $NF); print "filter " $0
         } END { print "filter -A KIWI_SHUT_MAY -j ACCEPT" }')
 }
 cut_off() {
@@ -217,6 +235,19 @@ cut_off() {
     for address in $addresses; do echo "filter -A KIWI_CUT -s $address -j DROP" || return 1; done
 }
 
+# The rights below, each source by itself. One with a rule that the kernel refuses has less: a blocked port closes the whole address, and
+# no single port is given. When that is refused too, it has nothing
+by_source() {
+    awk 'BEGIN { print "filter -A KIWI_SHUT_NO -j DROP" }
+        $4 != "-s" { print; next }
+        { net = $5; less = $0; sub(/_MAY /, "_LESS ", less); print "part group:rights:" net; print }
+        !said[net]++ {
+            print "else"; print "filter -A KIWI_SHUT_MAY -s " net " -j KIWI_SHUT_LESS"
+            print "part group:less:" net; print "else"; print "filter -A KIWI_SHUT_LESS -s " net " -j KIWI_SHUT_NO"
+        }
+        / -[pm] / { if (/ACCEPT$/) less = ""; else sub(/ -[pm] .*/, " -j DROP", less) }
+        { print "part group:less:" net; print less; print "part" }'
+}
 # What works while it is closed, and for a group whose rules are refused: the names; for the control node and the admin groups the way to the
 # control node and SSH, as far as the groups' own rules (read_groups: $rights) give it. So closed never gives what open refuses
 minimum() {
@@ -241,16 +272,13 @@ filter -A KIWI_SHUT_VPN -j DROP
 filter -A KIWI_SHUT_WHO -s 10.8.3.0/24 -j KIWI_SHUT_MAY
 filter -A KIWI_SHUT_WHO -s 10.8.0.0/24 -j KIWI_SHUT_MAY
 filter -A KIWI_SHUT_WHO -j DROP
-part group:rights
 RULES
-    printf '%s\n' "$rights" || return 1
-    cat <<'RULES'
-else
-# with no good file at all: only those whom, as this script knows, no group's rules refuse any of it
-filter -A KIWI_SHUT_MAY -s 10.8.0.0/24 -j ACCEPT
+    if ! is_left group:rights; then printf '%s\n' "$rights" | by_source; return; fi
+    by_source <<'RULES'
+# No usable file. Decide each device before its range, including the plain VPN subnet.
 filter -A KIWI_SHUT_MAY -s 10.8.3.0/24 -d 10.8.0.0/16 -j ACCEPT
+filter -A KIWI_SHUT_MAY -s 10.8.0.0/24 -j ACCEPT
 filter -A KIWI_SHUT_MAY -j DROP
-part
 RULES
 }
 guards() {
@@ -376,10 +404,10 @@ exit_way() {    # the double hop: everything else leaves through the VPN client,
 
 # ---- the start ----------------------------------------------------------------------------------------------------------------
 filter_chains="KIWI_INPUT KIWI_FORWARD KIWI_CUT"
-shut_down() { closed | load filter $filter_chains || { leave group:rights; closed | load filter $filter_chains; }; }
+shut_down() { rules=$(closed) && { put filter $filter_chains || { sift; put filter $filter_chains; }; }; }
 features && read_groups && gone=$(cut_off) || exit 1
 tidy
-if [ "$again" = closed ]; then shut_down; exit; fi
+if [ "$again" = closed ]; then : > /run/kiwi-start && shut_down; exit; fi
 start="$$ $(cat /proc/uptime)"
 echo "$start" > /run/kiwi-start || exit 1
 if ! shut_down; then
@@ -441,7 +469,8 @@ group_load() { put filter KIWI_GROUPS_IN KIWI_GROUPS_FWD KIWI_CUT; }
 load_groups() {
     old=$left previous=$groups was=$shut allowed=$rights
     left=$(but 'group:*')
-    if read_groups && rules=$(minimum && group_rules && echo whole) && { group_load || { sift; group_load; }; }; then
+    if [ -n "$have" ]; then live=live; fi
+    if read_groups "$live" && rules=$(minimum && group_rules && echo whole) && { group_load || { sift; group_load; }; }; then
         case "$left" in *group:*) have='' ;; esac
     else
         left=$old groups=$previous shut=$was rights=$allowed have=''
@@ -474,7 +503,7 @@ try_again() {       # Only add missing parts. The working rules, links and defau
     is_left internet || retry_route=''
 }
 watch() {
-    n=0
+    n=0 live=''
     case "$left" in *group:*) have='' ;; esac
     while sleep 5 && current; do
         n=$((n + 1))

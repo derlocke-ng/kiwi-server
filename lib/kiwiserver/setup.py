@@ -487,6 +487,10 @@ def onto_the_vpn(path, said=None):
                             "its WireGuard key may go back to the VPN provider" % (name, own["vpn_provider"]))
                 util.warn(said[-1])
         edits.append((["hosts", name, "node", "vpn"], True))
+        control = node.get("control") if isinstance(node.get("control"), dict) else {}
+        at = str((h.get("network") or {}).get("address") or "")
+        if "control" in (node.get("modules") or []) and "/" in at and not control.get("controller_lans"):     # as in make(): from now on the page is on the VPN
+            edits.append((["hosts", name, "node", "control"], dict(control, controller_lans=[str(ipaddress.ip_network(at, strict=False))])))
         if "vpn-client" in node:            # (left in, the machine would have that client in place of the mesh app)
             edits.append((["hosts", name, "node", "vpn-client"], None))
         if isinstance(node.get("modules"), list) and "mesh" not in node["modules"]:
@@ -1384,8 +1388,9 @@ def make(answers, fleet_dir, run=None):
         if h["role"] == "node" and h["node"].get("modules"):
             h["node"]["modules"] = list(dict.fromkeys(h["node"]["modules"]))
         # the control node at home: Kiwi and Kiwi Server reach it from the home network by their token while the VPN is
-        # away (never the page's login; backlog 116, the owner's yes 18 Dec 2026)
-        if h["role"] == "node" and "control" in (h["node"].get("modules") or []) and a.get("lan_subnet") \
+        # away (never the page's login; backlog 116, the owner's yes 18 Dec 2026). Without a master the home network stands in for
+        # the VPN: the page's own way in, so nothing of it is left to controllers alone (onto_the_vpn writes it when a master comes)
+        if not alone and h["role"] == "node" and "control" in (h["node"].get("modules") or []) and a.get("lan_subnet") \
                 and not (h["node"].get("control") or {}).get("controller_lans"):
             h["node"].setdefault("control", {})["controller_lans"] = [str(ipaddress.ip_network(str(a["lan_subnet"]), strict=False))]
     return {"defaults": defaults, "hosts": hosts}, made

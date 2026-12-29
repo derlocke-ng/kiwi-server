@@ -13561,7 +13561,7 @@ def make_app(control: Control):
         except (ValueError, KiwiError) as e:
             if util.error_name(e) == "push-closed":
                 return JSONResponse({"error": str(e), "closed": True, "why": "store-closed"}, status_code=423)
-            return JSONResponse({"error": str(e)}, status_code=400)
+            return JSONResponse({"error": str(e), "why": util.error_name(e) or ""}, status_code=400)
         if new is None:
             return JSONResponse({"error": "the fleet here is another than the one you built on"}, status_code=409)
         # (`spare`: a rotation on that controller goes on once the spare control node has this too)

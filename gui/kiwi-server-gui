@@ -3349,6 +3349,10 @@ class DiffDialog(Adw.Dialog):
                                       child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
 
         def done(rc, out, err):
+            if rc != 0 and told(err, err, controlsync.OTHER_KEYS):
+                self.close()
+                self.win.other_keys(path, keep)
+                return
             if rc != 0:
                 self.win.toast("Out of sync: %s" % ((err or out).replace("error: ", "").strip().splitlines() or ["?"])[-1][:160])
                 self.load()
@@ -9270,6 +9274,8 @@ class Window(Adw.ApplicationWindow):
                 return False
             if rc != 0 and told(text, text, "changed-both-sides", "changed on both sides"):
                 self.both_changed(path, text)
+            elif rc != 0 and told(text, text, controlsync.OTHER_KEYS):
+                self.other_keys(path)
             elif rc != 0 and (told(text, text, ("folder-not-signed", "removed-here")) or say and told(text, text, "folder-not-complete")):
                 self.this_ones(path, text)
             elif rc != 0 and told(text, text, "join-not-accepted"):
@@ -9325,7 +9331,36 @@ class Window(Adw.ApplicationWindow):
         else:
             self.toast(words, "ok")
 
-    def both_changed(self, path, text):
+    def other_keys(self, path, keep=None):
+        """The control node refused the network data: it has another network password, recovery key or emergency key here, and only the
+        control node changes those. This controller takes its keys. `keep`: the answer to "Which side counts?" before that."""
+        dlg = Adw.AlertDialog(heading="Keys differ", body="The control node keeps its own keys of the secret store and took nothing. "
+                                                          "Take its keys here? Your other changes stay and are sent.")
+        dlg.add_response("later", "Decide later")
+        dlg.add_response("take", "Take its keys")
+        dlg.set_default_response("later")
+        dlg.connect("response", lambda _d, r: self.push_with(path, keep, True) if r == "take" else None)
+        dlg.present(self)
+
+    def push_with(self, path, keep=None, take_keys=False):
+        """A sync with a person's answers; a question that is still open is asked."""
+        self.toast("Merging…")
+
+        def done(rc, out, err):
+            text = split_names((err or out).strip().replace("error: ", ""), getattr(err, "names", ()))
+            if rc != 0 and told(text, text, "changed-both-sides", "changed on both sides"):
+                self.both_changed(path, text, take_keys)
+            elif rc != 0 and told(text, text, controlsync.OTHER_KEYS):
+                self.other_keys(path, keep)
+            elif rc != 0:
+                self.toast("Out of sync: %s" % (text.splitlines() or ["?"])[-1][:160])
+            else:
+                self.open_path(path, sync=False)
+                self.merged(err, "In sync: merged")
+        run_cli_then(self.cli, ["control", "push", path] + (["--keep", keep] if keep else []) + (["--take-keys"] if take_keys else []),
+                     done, timeout=180)
+
+    def both_changed(self, path, text, take_keys=False):
         """This computer and another changed the same thing: a person says which counts."""
         what = re.split(r"since the last sync: |another value on each side: ", text, maxsplit=1)[-1].split(". Which", 1)[0].strip()
         what = what.replace("fleet.yaml", "the settings").replace("secrets/", "")
@@ -9342,17 +9377,8 @@ class Window(Adw.ApplicationWindow):
             if r == "show":
                 DiffDialog(self, both=True).present(self)
                 return
-            if r not in ("mine", "theirs"):
-                return
-            self.toast("Merging…")
-
-            def done(rc, out, err):
-                if rc != 0:
-                    self.toast("Out of sync: %s" % ((err or out).replace("error: ", "").strip().splitlines() or ["?"])[-1][:160])
-                else:
-                    self.open_path(path, sync=False)
-                    self.merged(err, "In sync: merged")
-            run_cli_then(self.cli, ["control", "push", path, "--keep", "here" if r == "mine" else "there"], done, timeout=180)
+            if r in ("mine", "theirs"):
+                self.push_with(path, "here" if r == "mine" else "there", take_keys)
         dlg.connect("response", answer)
         dlg.present(self)
 

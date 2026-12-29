@@ -293,6 +293,28 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(controlsync, "_store_and_key", return_value=(mock.Mock(), None)), \
                 mock.patch.object(controlsync, "_revision", return_value=("abc", False)), mock.patch.object(controlsync, "_blobs", return_value={}):
             self.assertEqual(self.raised(controlsync._push_api, self.tmp, "fleet.yaml", True, None, None, api=api), "push-closed")
+
+    def other_key(self, own):
+        """A push whose list of keys has another one for `own`, refused by the control node, as the controller says it."""
+        c = mock.MagicMock()
+        c.store.ways.return_value = [("control", "age1a"), ("recovery", "age1b"), (store.EMERGENCY, "age1c")]
+        c.store.ways_checked.return_value = [(n, k + "x" * (n == own)) for n, k in c.store.ways.return_value]
+        with self.assertRaises(KiwiError) as refused:
+            controlmod.Control._push_checked(c, b"")
+        api = mock.Mock()
+        api.call.side_effect = [(200, {"revision": "old"}), (400, {"error": str(refused.exception), "why": refused.exception.name})]
+        with mock.patch.object(controlsync, "_store_and_key", return_value=(mock.Mock(), "KEY")), \
+                mock.patch.object(controlsync, "_blobs", return_value={}):
+            return self.raised(controlsync._push_api, self.tmp, "fleet.yaml", True, None, None, api=api)
+
+    def test_push_control_key(self):
+        self.assertEqual(self.other_key("control"), "push-control-key")
+
+    def test_push_recovery_key(self):
+        self.assertEqual(self.other_key("recovery"), "push-recovery-key")
+
+    def test_push_emergency_key(self):
+        self.assertEqual(self.other_key(store.EMERGENCY), "push-emergency-key")
         self.assertEqual(controlsync._stamp(self.tmp), ("", ""))
 
     def test_reset_closed(self):

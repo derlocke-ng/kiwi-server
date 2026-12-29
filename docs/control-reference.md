@@ -95,7 +95,7 @@ hosts:
 
 ```bash
 kiwi-server secrets init ~/kiwi/fleet.yaml            # once: the secrets become the encrypted store
-kiwi-server serve ~/kiwi/fleet.yaml --set-password    # the password that opens it on the node
+kiwi-server serve ~/kiwi/fleet.yaml --set-password    # once: the password that opens it on the node
 kiwi-server apply ~/kiwi/fleet.yaml papaya            # the module
 kiwi-server control push ~/kiwi/fleet.yaml            # the fleet, encrypted, to the node
 ```
@@ -1191,6 +1191,9 @@ names them. When both sides gave one name another key (two
 new network passwords, say), or a setting two values, they name the file and stop; then
 `push --keep here` takes this controller's value, `--keep there` the other's, and every other
 change of both sides is kept either way (in Kiwi Server under **Controllers → Network data → Sync → ⋮ → Compare…**).
+The control node refuses network data with another network password, recovery key or emergency key than its own.
+`push --take-keys` puts the control node's keys in place of this controller's, sends its other changes, and still asks what
+both sides changed (in Kiwi Server **Take its keys** after a refused sync).
 A file that is no list of settings, and a network file with comments between its lines, is taken
 whole from the side that counts; what that leaves out of the network file is named. `push --force`
 can overwrite unmerged changes on the other side. `pull --force` can overwrite this controller's changes.

@@ -8298,6 +8298,8 @@ def cmd_control(args):
         key = store.key_in_file(args.identity, st_here.pq() if st_here.exists() else None)
     me = args.name or controlsync.own_name()
     folder = args.dir or (None if args.ssh else controlsync.folder_of(fleet_dir))
+    if args.take_keys and (args.action != "push" or args.dir or args.ssh or args.by_ssh or not controlsync.remote_of(fleet_dir)):
+        raise KiwiError("--take-keys is for control push at a controller that joined a control node")
     if args.action == "join" and args.dir:      # through a synced folder: ask, then (once accepted) fetch
         if controlsync.folder_of(fleet_dir):
             if args.identity and os.path.isfile(args.identity):
@@ -8743,7 +8745,8 @@ def cmd_control(args):
     if controlsync.remote_of(fleet_dir) and not args.ssh and not getattr(args, "by_ssh", False):    # joined: its API
         if args.action == "push":
             try:
-                n = controlsync.push_api(fleet_dir, fleet_name, args.force, key, keep=getattr(args, "keep", None))
+                n = controlsync.push_api(fleet_dir, fleet_name, args.force, key, keep=getattr(args, "keep", None),
+                                         take_keys=args.take_keys)
             except KiwiError as e:
                 if util.named(e, "unknown-controller", "does not know a controller"):
                     # a node whose copy is damaged (or was installed anew) knows no computer any more
@@ -8873,6 +8876,7 @@ def cmd_serve(args):
         import getpass
         if c.network_mode() != "password":
             raise KiwiError(controlsync.ON_PAGE["password"])
+        controlsync.no_second_password(c.fleet_dir)
         pw = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
         c.set_password(pw)
         util.say("the network password opens the secret store now; kiwi-server control push %s takes it to the control node" % typed_path(args.fleet))
@@ -17526,6 +17530,8 @@ def build_parser():
     s.add_argument("--force", action="store_true", help="overwrite a side that changed since the last sync")
     s.add_argument("--keep", choices=["here", "there"], help="push, pull: of a file both sides changed, keep this controller's "
                                                              "(here) or the other's (there); everything else is merged")
+    s.add_argument("--take-keys", action="store_true", help="push: the control node's network password, recovery key and emergency key "
+                                                            "count, where this controller has others; its other changes stay")
     s.add_argument("--identity", metavar="FILE",
                    help="a file with this controller's controller key (an age secret key), instead of the keyring (join writes it)")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the control node")

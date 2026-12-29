@@ -93,7 +93,7 @@ ACTIONS = {
     },
     "control": {
         "push": ("", "the network data to the control node (encrypted)",
-                 "--force --keep --dir --to --ssh --by-ssh --identity"),
+                 "--force --keep --take-keys --dir --to --ssh --by-ssh --identity"),
         "pull": ("", "the control node's network data to this controller",
                  "--force --keep --dir --to --ssh --by-ssh --identity"),
         "diff": ("", "the network data here against the control node's", "--to --ssh --identity --porcelain --unsent"),

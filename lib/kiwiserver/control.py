@@ -2052,9 +2052,29 @@ class Control:
         it opened. Not after a person pressed Lock (until a login or a restart of the control node)."""
         with self.lock.anyway():
             self.store.recover_move()
-            return self._try_auto()
+            done = self._by_its_disk()
+        if done is not None:
+            return done
+        try:            # (without the lock: a Tang server that is off takes 45 s, and a person's login does not wait for it)
+            c = subprocess.run(["clevis", "decrypt"], input=util.read_bytes(self.auto_file), capture_output=True, timeout=45)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        identity = c.stdout.decode(errors="replace").strip()
+        if c.returncode != 0 or not identity.startswith("AGE-SECRET-KEY-"):
+            return False
+        with self.lock.anyway():
+            try:
+                if not self.locked() or self._held_closed or self.network_mode() == "accounts" and not self._current(identity):
+                    return False
+                self._open(identity)
+                self._note_copy_login()
+            except KiwiError:
+                return False                     # an older password's key: the next login makes a new one
+        self.audit("control", "secret store opened by the Tang server %s" % ((self.auto_state() or {}).get("ring") or "?"))
+        return True
 
-    def _try_auto(self):
+    def _by_its_disk(self):
+        """try_auto's first way, its key on its own encrypted disk: opened or not. None: a Tang server is to be asked."""
         if not self.locked() or not self.ready() or self._held_closed:
             return False
         if os.path.isfile(self.disk_key_file):
@@ -2072,24 +2092,7 @@ class Control:
                     return True
                 except KiwiError:
                     pass                        # an older password's key: the ring, or the next login
-        if not os.path.isfile(self.auto_file):
-            return False
-        try:
-            c = subprocess.run(["clevis", "decrypt"], input=util.read_bytes(self.auto_file), capture_output=True, timeout=45)
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-        identity = c.stdout.decode(errors="replace").strip()
-        if c.returncode != 0 or not identity.startswith("AGE-SECRET-KEY-"):
-            return False
-        try:
-            if self.network_mode() == "accounts" and not self._current(identity):
-                return False
-            self._open(identity)
-            self._note_copy_login()
-        except KiwiError:
-            return False                         # an older password's key: the next login makes a new one
-        self.audit("control", "secret store opened by the Tang server %s" % ((self.auto_state() or {}).get("ring") or "?"))
-        return True
+        return None if os.path.isfile(self.auto_file) else False
 
     def _for_the_keys_now(self):
         """The store's keys changed: the fleet files are encrypted again, for those keys (the

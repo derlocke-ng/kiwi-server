@@ -766,6 +766,28 @@ class Accounts(tk.StoreBase):
         self.assertTrue(after.try_auto())
         self.assertEqual(after._key(), key)
 
+    def test_nobody_waits_for_a_silent_tang_server(self):
+        """45 seconds until clevis gives up: the lock is free meanwhile, and what a person did in that time counts."""
+        c = self.c
+        self.tang()
+        c.switch_to_accounts()
+        c.lock_store()
+        after = self.node(self.tmp)
+        asked = subprocess.run
+        free = []
+
+        def slow(cmd, **kw):
+            if cmd[:2] == ["clevis", "decrypt"]:
+                other = threading.Thread(target=lambda: free.append(after.lock.acquire(timeout=5)) or free[-1] and after.lock.release())
+                other.start()
+                other.join()
+                after._held_closed = True           # a person pressed Lock meanwhile
+            return asked(cmd, **kw)
+        with mock.patch.object(subprocess, "run", slow):
+            self.assertFalse(after.try_auto())
+        self.assertEqual(free, [True])
+        self.assertTrue(after.locked())
+
     def test_tang_down_at_removal_and_recovery(self):
         c = self.c
         c.switch_to_accounts()

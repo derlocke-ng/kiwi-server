@@ -2090,6 +2090,7 @@ def shared_column(stack, widgets):
         stack.remove(old)
     stack.add_named(col.widget, "shared")
     stack.set_visible_child_name("shared")
+    return col
 
 
 class RotateDialog(Area):
@@ -2217,7 +2218,10 @@ class UnlockDialog(Area):
         waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
         pending = {m["name"] for m in listed if m.get("pending")}       # (a change waits for Apply: its row says so)
         place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting, pending)
-        shared_column(self.stack, self.win.ui_draw(place["parts"]))
+
+        def drawn():
+            col.show(self.win.ui_long(self, place, "/unlock", drawn))
+        col = shared_column(self.stack, self.win.ui_long(self, place, "/unlock", drawn))
         return False
 
     def reported(self, name):

@@ -10503,7 +10503,7 @@ def make_app(control: Control):
             waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
             # (and the one just saved from its row: a setting of Disk unlock waits for Apply, unlock_set)
             pending = {m["name"] for m in listed if m.get("pending") or m["name"] == request.query_params.get("saved")}
-            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending))
+            return shared_place(request, "/unlock", lists(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending)))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
     @app.post("/unlock/pause")

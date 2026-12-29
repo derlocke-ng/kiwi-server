@@ -882,7 +882,11 @@ def form_of(p, ctx, inside, cls, here=False):
     the bar at the foot, Save; the bar's buttons say which they are by then= (Save and apply: "apply")."""
     save = ctx.act(p["buttons"][0]["do"], p["buttons"][0]["label"])
     if save is None and refused(ctx, p["buttons"][0]["do"]):     # (it is read, and nothing of it is changed)
-        return '<fieldset class="%s adw-readonly" disabled>%s</fieldset>' % (cls, inside())
+        body = inside()
+        if 'type="search"' in body:         # (a long list in it is searched all the same: each of the others is off by itself)
+            body = re.sub(r'<(input|select|textarea|button)(?= )(?![^>]*(?:type="search"|name="[qn]-))', r"<\1 disabled", body)
+            return '<div class="%s adw-readonly">%s</div>' % (cls, body)
+        return '<fieldset class="%s adw-readonly" disabled>%s</fieldset>' % (cls, body)
     if save is None or "post" not in save:
         return ""
     ctx.outside, ctx.here = [], here

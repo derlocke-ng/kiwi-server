@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests")]
@@ -114,6 +115,16 @@ class FormTest(unittest.TestCase):
         self.assertRegex(html, r'<input type="search" name="q-who-family"[^>]* form="xf\d+">')       # (no form in a form)
         form = html[html.index("<form class=\"adw-sheet"):html.index("</form>")]
         self.assertEqual(form.count("<form"), 1)
+
+    def test_who_may_only_read_the_rules_searches_them_too(self):
+        class Reads(Ctx):
+            def __init__(self):
+                self.act = mock.Mock(side_effect=lambda do, _label="": {"href": do} if do.startswith("/") else None, refused={"access-save": "manage"})
+        long, short = (str(uihtml.draw(ui.long_lists(ui.access(self.rules(n)), "/access")["parts"], Reads())) for n in (120, 5))
+        self.assertIn("<fieldset", short)
+        self.assertNotIn("<fieldset", long)
+        for tag in re.findall(r"<(?:input|select|textarea|button) [^>]*>", long):
+            self.assertEqual("disabled" in tag, 'type="search"' not in tag and not re.search('name="[qn]-', tag), tag)
 
     def test_a_machine_is_found_by_its_service(self):
         g = next(p for p in ui.long_lists(ui.access(self.rules()), "/access", {"q-who-family": "dns"})["parts"][0]["parts"] if p.get("key") == "who:family")

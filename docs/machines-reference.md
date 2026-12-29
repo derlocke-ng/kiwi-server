@@ -1093,10 +1093,9 @@ itself.
 put there: its VPN connections, the network's policy for kiwi-killswitch
 (`/etc/kiwi-killswitch/network.json`), the network's CA certificate, its disk's Clevis binding to
 the Tang servers, the mask on Tailscale's service, and the machine agent itself. On a managed desktop
-the locks go too: who may install software, the roles, the locked GNOME settings. The logins with
-the network's accounts and its admins' `sudo` stay: without a local password they are the only way
-into the desktop. The kill switch
-and kiwi-updater stay installed, and the kill switch stays on or off as it was. If it was on, it
+the locks go too: the limits on installing software, the roles, the locked GNOME settings. The logins
+with the network's accounts and its admins' `sudo` stay: without a local password they are the only way
+into the desktop. The kill switch and kiwi-updater stay installed, and the kill switch stays on or off as it was. If it was on, it
 blocks everything until you pick a connection in it or turn it off.
 
 **Kiwi Agent on the desktop:** Kiwi Agent ([kiwi-agent](https://github.com/derlocke-ng/kiwi-agent),

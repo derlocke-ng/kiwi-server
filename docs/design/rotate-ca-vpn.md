@@ -76,13 +76,6 @@ Names outside the domain are refused in both forms at a cross certificate
 (`tests/drills/ca-constraint.py`). Java does not check the constraint of a CA it trusts directly.
 Not tried: Android before 16, browsers, Java 8 and 11.
 
-**IP addresses** (29 December 2026). A constraint for domains alone says nothing of addresses: the key could sign for any. A new CA
-with a constraint, and its cross certificate, may sign for the addresses of LANs and VPNs only (10/8, 172.16/12, 192.168/16, 100.64/10,
-169.254/16, fc00::/7, fe80::/10): the netboot app's certificate names its machine's LAN address. A LAN with public addresses
-keeps working: a rotation takes over the ones the certificates name then, and an address in `tls.name_constraints` is permitted by
-the next new CA. A CA made before stays as it is until its next rotation. OpenSSL 4.0 and GnuTLS 3.8 hold to it; Go, Java and Android are not
-tried yet: the drill has the cases (`lan`, `public`).
-
 ### The CA's kind of key
 
 `tls.ca_key` in the fleet file says which kind of key a new CA gets: at the first render of a

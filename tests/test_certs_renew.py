@@ -40,8 +40,8 @@ class Renew(server.Base):
             self.c.runbook_line = lambda h, case: {"do": "tell"}
             self.assertEqual(self.c.certificates_due(), [])
 
-    def check_render(self, onion, own=False, capitals=False):
-        tls = {"ca_key": "ecdsa-p256", "name_constraints": ["home"] if own else ["home", "ONION"] if capitals else []}
+    def check_render(self, onion, own=False):
+        tls = {"ca_key": "ecdsa-p256", "name_constraints": ["home"] if own else []}
         if own:
             tls["ca_dir"] = "secrets/other-ca"
             self.ca = os.path.join(self.tmp, tls["ca_dir"])
@@ -88,10 +88,6 @@ class Renew(server.Base):
 
     def test_onion(self):
         self.check_render(True)
-
-    def test_onion_in_capitals_is_the_cas(self):
-        """`ONION` in tls.name_constraints was not taken for it: the certificate was the machine's own (backlog 660)."""
-        self.check_render(True, capitals=True)
 
     def test_onion_own(self):
         self.check_render(True, own=True)

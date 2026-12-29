@@ -15,7 +15,6 @@ every machine; every machine's certificate is issued again by the new one; the o
 everything trusts the new one (finish). kiwiCA.pem is then the new CA's certificate followed by the
 old one's: what is trusted. The first certificate in it is the one that signs.
 """
-import ipaddress
 import os
 import re
 import ssl
@@ -125,54 +124,12 @@ def constraint_domains(names):
     return domains
 
 
-# The addresses a CA with a constraint may sign for (the netboot app's certificate names its machine's LAN address): those of a LAN
-# or a VPN. Without them in the constraint a stolen key signed for every address there is (backlog 660)
-PRIVATE = tuple(ipaddress.ip_network(n) for n in (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10"))
-
-
-def _address(name):
-    """The IP address a name is, or None."""
-    try:
-        return ipaddress.ip_address(name)
-    except ValueError:
-        return None
-
-
-def may_sign_address(pem, address):
-    """May the CA certificates of a PEM text sign for this IP address? One without a constraint for addresses signs for any."""
-    at = ipaddress.ip_address(address)
-    for one in certificates(pem):
-        out = _openssl(["x509", "-noout", "-ext", "nameConstraints"], input=one).stdout
-        nets = [ipaddress.ip_network((net, bin(int(ipaddress.ip_address(mask))).count("1"))) for net, mask in re.findall(r"IP:([^/\s]+)/(\S+)", out)]
-        if nets and not any(at in n for n in nets):
-            return False
-    return True
-
-
-def may_sign_onion(names):
-    """Does tls.name_constraints leave a CA the .onion names? As openssl compares names: capitals are the same letters."""
-    domains = constraint_domains(names)
-    return not domains or any(d.lower() == "onion" for d in domains)
-
-
-def _public_addresses(ca_dir):
-    """The addresses of no LAN that the machines' certificates name now: a new CA goes on signing for them."""
-    folder = os.path.join(ca_dir, "hosts")
-    crts = [os.path.join(folder, d, "cert.pem") for d in sorted(os.listdir(folder))] if os.path.isdir(folder) else []
-    found = {a for c in crts if os.path.isfile(c) for a in map(_address, cert_names(c)) if a}
-    return sorted((a for a in found if not any(a in n for n in PRIVATE)), key=str)
-
-
 def _permitted(domains):
-    """The value of a name constraint that permits these domains and every name below them, and the addresses of LANs (PRIVATE);
-    an IP address among the names, or an address object (_public_addresses), permits that one too. Domains as RFC 5280 (4.2.1.10) writes a
+    """The value of a name constraint that permits these domains and every name below them, as RFC 5280 (4.2.1.10) writes a
     dNSName: without a leading dot. With one, a client that trusts only the old CA is locked out by the cross certificate from the
     start of a rotation: Android 16 and Java 21.0.1 and 17.0.9 find no name inside it (OpenSSL, Go and Java 21.0.13 do; measured
     27 Dec 2026: docs/design/rotate-ca-vpn.md)."""
-    nets = PRIVATE + tuple(ipaddress.ip_network(a) for a in map(_address, domains) if a)
-    return ",".join(["permitted;DNS:" + d for d in domains if isinstance(d, str)] +
-                    ["permitted;IP:%s/%s" % (n.network_address.exploded, n.netmask.exploded) for n in nets])
+    return ",".join("permitted;DNS:" + d for d in domains)
 
 
 def _ca_argv(key, subject, days, domains, digest):
@@ -248,6 +205,7 @@ def cert_names(pem_path):
 
 def _san(name):
     """A subjectAltName entry: an IP address as one (the netboot app's LAN address), else a DNS name."""
+    import ipaddress
     try:
         return "IP:%s" % ipaddress.ip_address(name)
     except ValueError:
@@ -589,7 +547,6 @@ def begin_rotation(ca_dir, key_type=None, days=DAYS, name_constraints=()):
         if under_way(ca_dir):
             raise KiwiError("a rotation of the CA is under way already: finish it, or undo it")
         kind, domains = ca_key_kind(key_type), constraint_domains(name_constraints)
-        domains += _public_addresses(ca_dir) if domains else []
         old_only, nxt_key, cross = (os.path.join(ca_dir, n) for n in (OLD_PEM, "kiwiCA.next.key", CROSS))
         before = util.read_text(pem)
         trusted = certificates(before)

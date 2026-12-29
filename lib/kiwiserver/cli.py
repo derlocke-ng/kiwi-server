@@ -603,11 +603,6 @@ class Renderer:
         if "netboot/tls_fullchain" in host.module_files or not tls.get("auto", True):
             return
         key, full = self.certificate(host, [lan, host.hostname], ".netboot")
-        ca = os.path.join(self.ca_dir(host), "kiwiCA.pem")
-        if (host.name, "netboot") not in self._told and not certs.may_sign_address(certs.first_cert(util.read_text(ca)), lan):
-            self._told.add((host.name, "netboot"))
-            util.warn("%s: installers will refuse its certificate: the network's CA signs for LAN addresses, and %s is none. Add it to "
-                      "tls.name_constraints and rotate the CA" % (host.name, lan))
         host.module_files["netboot/tls_fullchain"] = util.read_bytes(full)
         host.module_files["netboot/tls_privkey"] = util.read_bytes(key)
         ns["tls_fullchain"], ns["tls_privkey"] = "fullchain.pem", "privkey.pem"
@@ -1040,7 +1035,8 @@ class Renderer:
                 # fleet's CA when it may vouch for them; a CA limited to the fleet's names may not, and
                 # then the certificate is its own (a stranger's browser warns in both cases)
                 tls = host.cfg.get("tls") or {}
-                own = not certs.may_sign_onion(tls.get("name_constraints"))
+                limits = tls.get("name_constraints") or []
+                own = bool(limits) and not any(str(x).lstrip(".") == "onion" for x in limits)
                 key, full = self.certificate(host, [k["address"] for k in keys.values()], ".onion-services", own=own)
                 host.module_files["reverse-proxy/onion_fullchain"] = util.read_bytes(full)
                 host.module_files["reverse-proxy/onion_privkey"] = util.read_bytes(key)

@@ -278,6 +278,8 @@ def persons(win):
         yield from settled(700)
         if not labels(view.column.widget):
             raise RuntimeError("%s is empty" % path)
+        if path == "/machines" and [x for x in walk(view.column.widget) if isinstance(x, Gtk.CheckButton) and x.get_mapped()]:
+            raise RuntimeError("somebody's Machines has boxes to tick, and nothing that takes the ticked ones")
     view.go_back()
     yield from settled()
     view.do({"post": "/run", "fields": {"action": "check"}, "type": "job"}, {"at": "x"})

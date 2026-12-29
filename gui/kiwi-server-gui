@@ -8526,7 +8526,8 @@ class NodeView:
                     b.connect("clicked", lambda _b, then=then, fields=fields: then({k: get() for k, get in fields.items()}))
                     out.append(b)
                 self.typing = True
-            elif p["kind"] == "table" and not p.get("widths"):          # Machines: its rows, without the ticks of the window's own
+            elif p["kind"] == "table" and not p.get("widths"):          # Machines: its rows, without the ticks (nothing here takes several)
+                p = dict(p, without=("tick",))
                 cols = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for k, _h, _t in p["cols"] if k != "name"}
                 for g in p["groups"]:
                     out.append(self.win.ui_site(dict(g, machines=[], desktops=[], rows=[dict(r, tick=False) for r in g["rows"]]), p, cols))
@@ -11029,7 +11030,7 @@ class Window(Adw.ApplicationWindow):
         return fold
 
     def ui_cells(self, t, cells, cols):
-        hide = t["hide"]["narrow" if self.compact else "medium"] if self.compact or self.medium else ()
+        hide = [*(t["hide"]["narrow" if self.compact else "medium"] if self.compact or self.medium else ()), *t.get("without", ())]
         box = Gtk.Box(spacing=14, margin_top=7, margin_bottom=7, margin_start=12, margin_end=12)
         for key, w in cells:
             if key in cols:

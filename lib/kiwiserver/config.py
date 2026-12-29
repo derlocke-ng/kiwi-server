@@ -1404,8 +1404,8 @@ class Fleet:
         return [x for x in dict.fromkeys(out) if x and x != now]
 
     def name_mark(self, kind, name):
-        """What the report key of a machine ("machine", its host name) or the LUKS password of a desktop ("desktop", its name) is
-        derived with besides its name: () for the first one of that name, (MARK,) for one added after another was removed. A machine's key opens
+        """What the report key of a machine ("machine", its host name), its hidden services ("onion", its name) or the LUKS password of a
+        desktop ("desktop", its name) is derived with besides its name: () for the first one of that name, (MARK,) for one added after another was removed. A machine's key opens
         the pieces made for it, its secrets among them: by the name alone, a removed one held its successor's."""
         mark = self.pins().get(".again/%s/%s" % (kind, name))
         return (mark,) if mark else ()

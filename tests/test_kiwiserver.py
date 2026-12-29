@@ -104,7 +104,7 @@ def vpn_rules(files):
 
 def seeded(seed):
     """A fleet that is only its seed, nothing of it kept from one before (kiwiserver.onion)."""
-    return types.SimpleNamespace(seed=lambda: seed, pins=lambda: {})
+    return types.SimpleNamespace(seed=lambda: seed, pins=lambda: {}, name_mark=lambda kind, name: ())
 
 
 class Base(unittest.TestCase):

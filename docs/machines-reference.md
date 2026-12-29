@@ -1058,7 +1058,7 @@ agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on ano
 `desktop invite fleet.yaml NAME` prints the one-time enrolment command. With `--code`, it prints the
 enrolment code for Kiwi Agent. `desktop list` shows the desktops with their last report.
 `desktop remove` takes a desktop out
-of the fleet file and off the VPN.
+of the fleet file and off the VPN. With `--ssh USER@ADDRESS`, it first runs `kiwi-client-agent leave` there (see below).
 
 `desktop set` changes what the desktop's *Settings* tab changes, with the same checks:
 

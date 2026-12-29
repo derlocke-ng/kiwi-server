@@ -426,6 +426,24 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
         self.assertIn("is unenrolled", r.stdout)
 
+    def test_remove_over_ssh_lets_the_agent_leave(self):
+        """It took the agent's files alone: a managed desktop's locked kill switch then blocked everything, and its VPN was gone."""
+        agent, etc = os.path.join(self.t, "bin", "kiwi-client-agent"), os.path.join(self.t, "etc-left")
+        self.w("bin/systemd-run", 'echo "$*" >> %s/said\n' % self.t, 0o755)
+        self.w("bin/systemctl", 'echo "systemctl $*" >> %s/said\n' % self.t, 0o755)
+        script = clientagent.REMOVE.replace(clientagent.SCRIPT_PATH, agent)
+        for d in ("/etc/", "/var/"):
+            script = script.replace(" " + d, " %s%s" % (etc, d))
+        for there, words in ((True, "--unit=%s %s leave" % (clientagent.LEAVE_UNIT, agent)), (False, "systemctl disable --now")):
+            self.w("said", "")
+            self.w("bin/kiwi-client-agent", "exit 0\n", 0o755)
+            if not there:
+                os.remove(agent)
+            r = subprocess.run(["sh", "-c", script], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]),
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, r.stdout), (0, "leaves\n" if there else ""), r.stderr)
+            self.assertIn(words, self.read("said"))
+
     def test_leave_takes_what_only_restricts_and_keeps_every_way_in(self):
         """Backlog 649: a managed computer kept its locks after it left the network. Its logins and sudo stay, and it says so: whoever
         has no local password would be locked out without them."""

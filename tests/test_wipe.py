@@ -886,6 +886,26 @@ class TestRemoveAndErase(Base):
         self.assertEqual(self.m.slots()[SYS], 2)
         self.assertIn("still has what it had", said)
 
+    def test_the_next_machine_of_its_name_has_another_onion_address(self):
+        """The one removed can still run with the address and its people's keys: both came from the seed and the name alone."""
+        from kiwiserver import onion
+        def of(fleet, name):
+            return onion.service_key(fleet, name, "cloud")[1], onion.client_key(fleet, name, "cloud", "anna")[0]
+        f = self.net()
+        was, other = of(f, "quince"), of(f, "a")
+        sso = f.resolve_path("secrets/accounts/quince-git.json")
+        util.make_folder(os.path.dirname(sso))
+        util.write_text(sso, json.dumps({"client": "git-quince", "secret": "s3cret-of-it"}), 0o600)
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertIn("still have the sign-on client git-quince of quince", said)     # (accounts.sh has nothing to delete it with)
+        self.assertNotIn("s3cret", said)
+        self.assertFalse(os.path.exists(sso))
+        f = config.Fleet.load(f.path)
+        now = of(f, "quince")
+        self.assertFalse(set(was) & set(now))
+        self.assertEqual((of(f, "quince"), of(f, "a")), (now, other))
+
     def test_a_silent_machine_stays_and_what_is_on_its_disk_is_said(self):
         f, self.up = self.net(), False
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)

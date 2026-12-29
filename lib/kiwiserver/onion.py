@@ -50,8 +50,13 @@ def _derive(fleet, what):
     return bytes.fromhex(kept) if kept else hmac.new(fleet.seed(), what.encode(), hashlib.sha256).digest()
 
 
-def _what(host, service, round=1):
-    return "onion/%s/%s" % (host, service) if int(round) <= 1 else "onion/%s/%s/round%d" % (host, service, int(round))
+def _what(fleet, host, service, round=1):
+    return _of("onion/%s/%s" % (host, service) if int(round) <= 1 else "onion/%s/%s/round%d" % (host, service, int(round)), fleet, host)
+
+
+def _of(what, fleet, host):
+    """A machine added after another of its name was removed has addresses and keys of its own: the one removed can still run with its own."""
+    return ".".join((what,) + tuple(fleet.name_mark("onion", host)))
 
 
 _KEYS = {}      # what it derives from: the key, worked out once per process (70 ms each in Python)
@@ -61,7 +66,7 @@ def service_key(fleet, host, service, round=1):
     """(expanded secret key, public key) of a hidden service: 64 and 32 bytes, as Tor keeps them.
     Each round (`kiwi-server onion … --new-address`) is another key, so another address; the
     first is the one every service had before rounds."""
-    k = _derive(fleet, _what(host, service, round))
+    k = _derive(fleet, _what(fleet, host, service, round))
     if k not in _KEYS:
         _KEYS[k] = _service_key(k)
     return _KEYS[k]
@@ -85,7 +90,7 @@ def address(public):
 def client_key(fleet, host, service, client):
     """(private, public) of a named person for one service, in base32 without padding, as
     Tor Browser and `authorized_clients` take them."""
-    raw = bytearray(_derive(fleet, "onion/%s/%s/%s" % (host, service, client)))
+    raw = bytearray(_derive(fleet, _of("onion/%s/%s/%s" % (host, service, client), fleet, host)))
     raw[0] &= 248
     raw[31] &= 127
     raw[31] |= 64
@@ -129,7 +134,8 @@ def kept(fleet, host):
     addresses and keys. The next address of a service (its next round) derives from the new seed."""
     out = {}
     for name, x in services_raw(host).items():
-        for what in [_what(host.name, name, x.get("round") or 1)] + ["onion/%s/%s/%s" % (host.name, name, c) for c in x.get("clients") or []]:
+        for what in [_what(fleet, host.name, name, x.get("round") or 1)] + [_of("onion/%s/%s/%s" % (host.name, name, c), fleet, host.name)
+                                                                            for c in x.get("clients") or []]:
             out[what] = _derive(fleet, what).hex()
     return out
 

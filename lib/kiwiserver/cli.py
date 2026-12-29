@@ -2294,6 +2294,10 @@ def cmd_remove(args):
     # what this computer keeps of it. The files go by its name: a new machine of that name would take the keys of this one, which
     # may still run. (The passwords for its console and its rescue system stay while its disk does: the only ways into it then.)
     own = [accounts_file(fleet, name, m, public) for m in list(ms.modules) + list(SSO_MODULE) for public in (False, True)]
+    clients = []                # (its sign-ins with the network's accounts: accounts.sh makes a client and has nothing to delete one with)
+    for p in own:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            clients.append(str(json.loads(util.read_text(p))["client"]))
     own += [p % name for p in OF_A_MACHINE] + ([p % name for p in ("secrets/admin.%s.password", "secrets/rescue/%s.password")]
                                              if erase is not None else [])      # (an erase of another day: it may have been installed anew since)
     for rel in ["secrets/ram/%s" % name] + own + (vpn_confs(fleet, h) if not h.standby_of else []):
@@ -2302,6 +2306,8 @@ def cmd_remove(args):
             shutil.rmtree(p)
         elif os.path.isfile(p):
             os.remove(p)
+    for c in sorted(set(clients)):
+        util.warn("the accounts (Kanidm) still have the sign-on client %s of %s: its secret counts until the client is deleted there" % (c, name))
     known = fleet.resolve_path("secrets/known_hosts")
     if os.path.isfile(known):
         port, stay = remote.ssh_port(h), {a for x in others for a in remote.addresses(x)}
@@ -2330,6 +2336,7 @@ def cmd_remove(args):
     # its report key with it: the machine removed may still run, and a new one of its name gets another (17 Dec 2026)
     if not h.standby_of:
         fleet.name_is_free("machine", h.hostname)
+    fleet.name_is_free("onion", name)
     forget_tang_keys(fleet, roles, ms, name)
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
@@ -10616,8 +10623,11 @@ def cmd_client(args):
         return drop_desk_join(fleet, roles, ms, name)
     if args.action == "remove":
         if args.ssh:
-            remote.run(args.ssh, clientagent.REMOVE)
-            util.say("%s's kiwi-client-agent is gone from %s" % (name, args.ssh))
+            if remote.run(args.ssh, clientagent.REMOVE).strip() == b"leaves":
+                util.say("%s: kiwi-client-agent leave runs on %s and takes away what the network put there. What it did: "
+                         "journalctl -u %s there" % (name, args.ssh, clientagent.LEAVE_UNIT))
+            else:
+                util.say("%s's kiwi-client-agent is gone from %s" % (name, args.ssh))
         # a network with a control node: it takes the desktop out (its data, not this copy), and the copy follows
         if to_control_node(fleet.dir):
             def told(out):

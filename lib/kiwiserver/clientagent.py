@@ -2917,7 +2917,11 @@ systemctl try-restart %(watch_unit)s.service
 systemctl start --no-block %(unit)s.service
 '''
 # its VPN connection and the CA it put in the system's trust stay: the person decides about those
-REMOVE = ("systemctl disable --now -q %s.timer 2>/dev/null || true; systemctl disable --now -q %s.service 2>/dev/null || true; "
+LEAVE_UNIT = "kiwi-client-leave"
+# Its own `leave` first: only that takes away the VPN connection, the locked kill switch policy and the locks of a managed desktop. In a
+# unit of its own: the SSH connection may come over the VPN that goes with it.
+REMOVE = ("if [ -x %s ]; then systemd-run --quiet --collect --unit=%s %s leave || exit; echo leaves; exit 0; fi; "
+          % (SCRIPT_PATH, LEAVE_UNIT, SCRIPT_PATH) + "systemctl disable --now -q %s.timer 2>/dev/null || true; systemctl disable --now -q %s.service 2>/dev/null || true; "
           "rm -rf %s %s /var/lib/kiwi-client "
           "/etc/systemd/system/%s.service /etc/systemd/system/%s.timer /etc/systemd/system/%s.service; systemctl daemon-reload"
           % (UNIT, WATCH_UNIT, DIR, SCRIPT_PATH, UNIT, UNIT, WATCH_UNIT))

@@ -68,6 +68,20 @@ def script(win):
             now = [w for w in gui.below(page) if isinstance(w, Gtk.SearchEntry)]
             said(do + " search " + word, 0 < len(rows(page)) < before and finds[-1] in now, "%d rows" % len(rows(page)))
             yield from shot(name + "-search", win)
+    win.ui_action("/access")()              # (a switch turned and not saved stays while its list is searched)
+    yield from settled(2000)
+    area = next(w for w in gui.below(win.pages) if isinstance(w, gui.AccessDialog) and w.get_mapped())
+    sent = lambda: {n: g() for n, g in area.fields.items() if g()}      # noqa: E731
+    was = sent()
+    for w in gui.below(area):
+        if isinstance(w, Adw.SwitchRow) and getattr(w, "ks_field", "") in ("s.guests.papaya.cloud", "m.guests.stut03"):
+            w.set_active(not w.get_active())
+    want = sent()
+    for word in ("zuri", ""):
+        area.ks_finds["q-who-guests"].set_text(word)
+        yield 1500
+        said("/access, two changes, search %r" % word, sent() == want and len(set(was.items()) ^ set(want.items())) == 2,
+             "%d settings, %d changes" % (len(want), len(set(was.items()) ^ set(sent().items()))))
     win.ui_action("/")()
     yield from settled(2000)
     pics = [w for w in gui.below(win.pages.get_visible_child()) if isinstance(w, gui.NetworkPicture)]

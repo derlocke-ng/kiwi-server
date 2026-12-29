@@ -13,6 +13,8 @@
                   "coreos-ram": "the control node makes the new image and restarts the machine from it in the window"} %}
 {#- What each app's processing is, by module. Its name is its module's title (module.yaml), as the
     activity carries it (named below); only the VPN, which is no single app, has a name here. -#}
+{# the control page where admins have accounts #}
+{% set OWN_ACCOUNTS = "an account of each admin's own; each controller has a controller key of its own" %}
 {% set DATA = {
   "accounts": {"purpose": "one login for the network's services",
                "who": "People with an account on the network; people who ask for one",

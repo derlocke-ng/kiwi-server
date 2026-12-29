@@ -1987,7 +1987,8 @@ def plan(fleet, control_ways=(), ms=None, unknown=()):
     for k in other_keys(fleet):
         rows.append(("SSH key %s" % (k if not config.is_ssh_key(k) else " ".join(k.split()[2:]) or k.split()[1][-12:]),
                      "an SSH key of yours", "by hand: change admin.ssh_keys, then apply"))
-    if "control" in control_ways:
+    from . import controlsync
+    if "control" in control_ways and not controlsync.by_accounts(os.path.dirname(os.path.abspath(fleet.path))):
         rows.append(("The network password", "", "on the page: Controllers, Change password"))
     if ms is not None and fleet.has_seed():
         gen = generated(fleet, ms)

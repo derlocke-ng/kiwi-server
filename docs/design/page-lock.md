@@ -19,7 +19,7 @@ the page has to lock soon, "like 5 minutes". Kiwi on the phone and Kiwi Server l
 - **12 hours after the login** it ends for good, as today. A locked page can be unlocked until then.
 - **Every tab of the same browser** locks and unlocks together.
 - **Jobs go on.** An update or a backup that runs is the control node's work, not the page's.
-- **Lock now** is in the menu, beside *Log out*.
+- **Lock now** is in the menu under one's name at the foot of the sidebar, beside *Log out* (since 29 December 2026, as in Kiwi Server).
 
 ## Who decides
 

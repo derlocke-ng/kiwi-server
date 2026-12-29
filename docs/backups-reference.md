@@ -76,7 +76,7 @@ network backup is a plain tar of these files:
 | `secrets.recipients` | the public keys the secret store is encrypted for |
 | `fleet.yaml.age` | the fleet file |
 | `federation.yaml.age` | the linked networks, when there are any |
-| `<path>.age` | each file that `backup.extra` names. One that does not exist is reported when the backup is made and under **Recovery plan**, and listed as `without` in the manifest. So is what is not a file: a link that leads nowhere or to a folder, a socket |
+| `<path>.age` | each file that `backup.extra` names. One that does not exist is reported when the backup is made and under **Recovery plan**, and listed as `without` in the manifest. So is what is not a file: a link that leads nowhere or to a folder, a socket. The control node's own keys to its secret store (`control/open.json`, `control/auto.key`) never go along either |
 
 Every `.age` file is encrypted with `age` for the secret store's keys. So the
 recovery key opens a network backup, as it opens the secret store. No backup
@@ -150,7 +150,7 @@ any VPN:
 kiwi-server restore --ssh core@192.168.1.5 --into ~/kiwi
 ```
 
-Without an SSH key, use the recovery key and network password to fetch the newest copy from a machine that keeps one.
+Without an SSH key, use the recovery key, together with the network password where the network has one, to fetch the newest copy from a machine that keeps one.
 
 ```bash
 kiwi-server restore --fetch 192.168.1.5 --into ~/kiwi

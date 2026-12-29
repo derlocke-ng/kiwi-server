@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from . import auditwords, util
 
 # what the control node's actions are called, as the page and the app say them (done, not doing)
-VERBS = {"peer-remove": "Removed a VPN peer from", "disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
+VERBS = {"admin-login": "Admin login changed", "peer-remove": "Removed a VPN peer from", "disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
          "boot key differs": "Boot system with another SSH key: nothing sent", "restarted unasked": "Restarted, not planned", "login": "Login", "login failed": "Login failed", "opened the secret store": "Store opened", "status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
          "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
          "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "address-allow": "Allowed a new address for the unlock of", "boot-key-accept": "Accepted a new boot key of", "router": "Set up the router",
@@ -42,7 +42,7 @@ VERBS = {"peer-remove": "Removed a VPN peer from", "disk unlocked": "Unlocked th
          "ssh logins left out": "SSH logins left out"}
 # what failed, as one word for the thing (kiwi2, 13 Dec 2026: a failed update read "Updated", and the owner read it as
 # nothing happened); others keep their word and the mark that says it did not work
-FAILED = {"peer-remove": "VPN peer removal failed", "update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
+FAILED = {"admin-login": "Admin login unchanged", "peer-remove": "VPN peer removal failed", "update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
           "restore": "Restore failed", "setup": "Setup failed", "move": "Move failed", "move-gone": "Move failed",
           "switch": "Switchover failed", "switch-gone": "Start on the standby failed", "old-data": "Old data not removed", "rotate": "SSH key rotation failed", "rotate-seed": "Secret rotation failed",
           "rotate-ring": "Tang key rotation failed", "rotate-luks": "New LUKS password failed", "rotate-machine-key": "WireGuard key rotation not finished", "unlock": "Unlock failed", "address-allow": "Address not allowed", "boot-key-accept": "Boot key not accepted", "router": "Router setup failed",
@@ -52,7 +52,7 @@ FAILED = {"peer-remove": "VPN peer removal failed", "update": "Update failed", "
           "remove-erase": "Erase not finished", "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
           "firmware-now": "Firmware update failed", "netboot": "Reinstall failed", "card": "SD card not written"}
 # while it runs or waits (the control page's words since 2.200)
-DOING = {"peer-remove": "Removing a VPN peer from", "status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
+DOING = {"admin-login": "Changing admin login", "peer-remove": "Removing a VPN peer from", "status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
         "update": "Updating the network", "self-update": "Updating the control node first",
         "vps-restart": "Restarting at its hosting provider:", "vps-snapshot": "Taking a server snapshot of",

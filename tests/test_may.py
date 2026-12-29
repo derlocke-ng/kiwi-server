@@ -698,7 +698,8 @@ class WhoHasWhichRoleTest(WebBase):
         if cookie:
             headers["Cookie"] = cookie
         status, got = self.get("/api/me", headers)      # (without what an app's login screen needs: test_emergency_login)
-        return status, {k: v for k, v in got.items() if k not in ("login", "account_login", "password", "lock_after")}
+        self.assertEqual("csrf" in got, status == 200 and not who)      # (what the page's forms send: for the page's own login, never a controller)
+        return status, {k: v for k, v in got.items() if k not in ("login", "account_login", "password", "lock_after", "csrf")}
 
     def get(self, path, headers, method="GET", body=None):
         req = urllib.request.Request(self.url + path, headers=dict(headers, **({"Content-Type": "application/json"} if body is not None else {})),
@@ -777,8 +778,11 @@ class WhoHasWhichRoleTest(WebBase):
             for path in ("/api/status", "/api/machines", "/api/jobs", "/api/timeline", "/api/devices", "/api/access"):
                 self.assertNotIn(self.get(path, way)[0], (401, 403), path)
             for path, needs in (("/api/jobs/%s/log" % JOB, "operator"), ("/api/settings", "admin"), ("/api/accounts", "admin"),
-                                ("/api/controllers", "admin"), ("/api/hosts/papaya/logins", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
+                                ("/api/hosts/papaya/logins", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
                 self.assertEqual(self.get(path, way), (403, {"error": "role", "needs": needs}), path)
+        self.assertEqual(self.get("/api/controllers", {"Cookie": vik}), (403, {"error": "role", "needs": "admin"}))
+        status, got = self.get("/api/controllers", token)                   # (their own device: test_join_login.TestOwnDevice)
+        self.assertEqual((status, got["own"], [r["name"] for r in got["controllers"]]), (200, True, ["pixel"]))
         started = []
         with mock.patch.object(self.c, "start", lambda *a, **kw: started.append(a) or JOB):
             for action, needs in (("status", "operator"), ("apply", "operator"), ("update", "operator"), ("rotate", "admin")):

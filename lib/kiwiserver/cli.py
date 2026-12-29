@@ -11,9 +11,11 @@ import socket
 import datetime
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
+import signal
 import contextlib
 import subprocess
 import sys
@@ -5738,11 +5740,11 @@ def keys_plan(path, st, key=None, ask_node=False):
     fleet_dir = os.path.dirname(os.path.abspath(path))
     names = [n for n, _k in st.ways()]
     joined = bool(controlsync.remote_of(fleet_dir))
-    this = this_way(st, fleet_dir, key)
+    this, accounts = this_way(st, fleet_dir, key), controlsync.by_accounts(fleet_dir)
     plan = {"keys": "combined" if st.pq() else "classic", "can": True, "why": "",
             "through": "control node" if joined else "here", "this": this,
             "join_again": [n for n in names if n not in store.OWN_WAYS + (this,)],
-            "control_password": "control" in names or joined,
+            "control_password": ("control" in names or joined) and not accounts,
             "key_password": store.is_wrapped(store.keyring_get(st.store_id())),
             "sync": None if joined else "folder" if controlsync.folder_of(fleet_dir) else
             "control node" if "control" in names and os.path.isfile(os.path.join(fleet_dir, controlsync.STAMP)) else None,
@@ -5751,6 +5753,8 @@ def keys_plan(path, st, key=None, ask_node=False):
         plan.update(can=False, why="a rekey asked of the control node waits for its answer")
     elif st.pq():
         plan.update(can=False, why="this secret store's keys are hybrid already")
+    elif accounts:
+        plan.update(can=False, why=controlsync.ON_PAGE["move"])
     elif not store.pq_possible():
         plan.update(can=False, why=store.too_old_to_move())
     if ask_node and joined and not plan["pending"]:
@@ -6093,6 +6097,7 @@ def secrets_store(args):
     elif args.action == "recovery":
         # a new recovery key, when the old one is lost. It replaces the old one only once it is
         # kept: typed back here, or written to a file of the person's (never printed then)
+        controlsync.not_on_page(st.dir, "recovery")
         if args.make:                   # a new key on stdout for the app to show; nothing changes yet
             print(store.keygen(st.pq())[0])          # of the store's kind
             return
@@ -6198,6 +6203,8 @@ def secrets_store(args):
         if args.host == store.EMERGENCY:
             raise util.Worded("the emergency key is not removed here: new parts replace it (kiwi-server secrets emergency %s)"
                               % typed_path(args.fleet), "the emergency key is not removed here: new parts replace it")
+        if args.host == "control" and controlsync.by_accounts(st.dir):
+            raise KiwiError("that is the control node's own key. It changes on its own when an admin or an admin's device goes")
         if args.host == "control" and has_control_node(args.fleet):
             raise util.Worded("that is the network password's key, which opens the control node: a new password replaces it "
                               "(control page, Controllers; forgotten: kiwi-server control new-password %s)" % typed_path(args.fleet),
@@ -7809,7 +7816,7 @@ def offboard_lines(got):
         out.append("%-28s %-10s %s" % ("controllers", "none", uimod.OFFBOARD_NONE))
     out += ["%-28s %-10s %s" % ("controller:" + c, "stays", "without a person") for c in got.get("unset") or []]
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "stays", uimod.offboard_named(c)) for c in got.get("named") or []]
-    if got.get("last_admin"):
+    if got.get("last_admin") and got.get("mode") != "accounts":
         out.insert(0, "%-28s %-10s %s" % ("account", "last admin", uimod.OFFBOARD_LAST if got.get("emergency_only") else uimod.LAST_ADMIN))
     out += ["%-28s %-10s %s" % (s["key"], "rotate" if s["on"] else "stays", s["why"]) for s in got.get("steps") or []]
     out += ["%-28s %-10s %s: %s" % (h["key"], "by hand", h["title"], h["why"]) for h in got.get("hand") or []]
@@ -7836,8 +7843,9 @@ def control_spare(args, fleet_dir, key):
                 got = {"machine": h.name, "url": url, "choices": [], "level": "warn", "words": "", "holds": str(e)}
             elif want is None and h is not None and util.named(e, "control-node-silent", "does not answer"):
                 # the control node is silent: its spare says how old its copy is, and can take over
-                at = controlsync.spare_says(controlsync.spare_way(fleet_dir, url, agentmod.places(h))).get("copy_at")
-                got = {"machine": h.name, "url": url, "silent": True, "ready": bool(at), "choices": [], "level": "warn",
+                says = controlsync.spare_says(controlsync.spare_way(fleet_dir, url, agentmod.places(h)))
+                at = says.get("copy_at")
+                got = {"machine": h.name, "url": url, "silent": True, "ready": bool(at), "choices": [], "level": "warn", "accounts": says.get("accounts") is True,
                        "words": "the control node does not answer. This spare %s" % (
                            "last heard from it %s" % sparemod.heard(at) if at else "has no usable copy of the network data")}
             else:
@@ -7925,17 +7933,24 @@ def control_publish(args, fleet_dir, key):
 
 
 def control_take_over(args, fleet_dir, key):
-    """control take-over NETWORK [--force]: asks the spare control node, with the network password. Works while the
-    control node does not answer: the spare's address comes from the network data here."""
+    """control take-over NETWORK [--force]: asks the spare control node, with the network password, or where admins have accounts with this
+    controller's key, else the recovery key (Kiwi Server: a line on stdin, empty for its own key). Works while the control node does not
+    answer: the spare's address comes from the network data here."""
     from . import controlsync
     fleet, _roles, ms = load(args)
     h = sparemod.machine(fleet)
     if h is None:
         raise util.Worded("this network has no spare control node: kiwi-server control spare %s MACHINE" % typed_path(args.fleet),
                           "this network has no spare control node: choose one under Controllers")
-    password = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+    asks = sys.stdin.isatty()
+    typed = "" if asks else sys.stdin.readline().rstrip("\n")
     api = controlsync.spare_way(fleet_dir, sparemod.url(fleet, ms), agentmod.places(h))
-    controlsync.take_over(api, password, args.force)
+    if controlsync.spare_says(api).get("accounts") is not True:
+        controlsync.take_over(api, getpass.getpass("network password: ") if asks else typed, args.force)
+    elif typed or not controlsync.take_over_here(fleet_dir, api, key, args.force):
+        if not (typed or asks):
+            raise KiwiError("This controller is no admin's own device. Enter the recovery key.")
+        controlsync.take_over(api, anyway=args.force, recovery=typed or getpass.getpass("recovery key: "))
     was = None
     while True:
         got = controlsync.spare_says(api)
@@ -7968,6 +7983,7 @@ def control_new_password(fleet_dir, key):
     a line each on stdin (Kiwi Server): the control node checks the one and takes the other (POST /api/recover), with its
     secret store open or closed. A push does not change that password (Control._push_checked)."""
     from . import controlsync
+    controlsync.not_on_page(fleet_dir, "password")
     if sys.stdin.isatty():
         recovery, new, again = [getpass.getpass(q) for q in ("recovery key: ", "new network password (12 or more): ", "the same again: ")]
     else:
@@ -7977,6 +7993,7 @@ def control_new_password(fleet_dir, key):
         raise KiwiError("the two new passwords are not the same")
     api, _key = controlsync.api_for(fleet_dir, key, timeout=120)
     status, out = api.call("POST", "/api/recover", {"recovery": recovery, "new": new})
+    controlsync._page_only(status, out, "password")
     if status != 200:
         raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
     util.say("the new network password is set: log in on the control page with it")
@@ -8123,6 +8140,47 @@ def accepted_key(found, name, fingerprint=None):
     return r["fingerprint"]
 
 
+def control_join_login(args, fleet_dir, me):
+    """`control join --login ADDRESS`: the page a person logs in at is said, then how it goes. With --porcelain (Kiwi Server) a JSON line
+    each, and a line on stdin is a recovery key typed there as the yes; the end of stdin, or a signal, ends the request."""
+    from . import controlsync
+    lines, ended = queue.Queue(), threading.Event()
+    if args.porcelain:
+        def read():
+            for line in sys.stdin:
+                lines.put(line.strip())
+            ended.set()
+        threading.Thread(target=read, daemon=True).start()
+
+    def typed():
+        try:
+            return lines.get_nowait()
+        except queue.Empty:
+            return ""
+
+    def said(what):
+        if args.porcelain:
+            print(json.dumps(what), flush=True)
+        elif what["state"] == "asked":
+            util.say("log in with your account at %s" % what["page"])
+            util.say("this computer: %s, fingerprint %s" % (what["name"], what["fingerprint"]))
+        elif what["state"] == "yes":
+            util.say("logged in. Another device of yours, or an admin, says yes on the control page: Controllers")
+        elif what["state"] == "closed":
+            util.say("the control node's secret store is closed: an admin's own phone or computer opens it")
+
+    def end(*_a):
+        raise KeyboardInterrupt
+    before = signal.signal(signal.SIGTERM, end)         # (the app ends it so: the request is taken back, as for Ctrl+C)
+    try:
+        name = controlsync.join_by_login(fleet_dir, args.login, me, args.address, args.identity, said, typed, ended.is_set, force=args.force)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    said({"state": "in", "name": name})
+    if not args.porcelain:
+        util.say("joined as controller %s: the network data is in %s" % (name, fleet_dir))
+
+
 def cmd_control(args):
     """The fleet to the control node or back; or this computer asks to become a controller."""
     from . import controlsync
@@ -8134,7 +8192,7 @@ def cmd_control(args):
     if args.identity and args.action != "join":
         st_here = store.Store.for_fleet(fleet_path)
         key = store.key_in_file(args.identity, st_here.pq() if st_here.exists() else None)
-    me = args.name or socket.gethostname().split(".")[0].lower()
+    me = args.name or controlsync.own_name()
     folder = args.dir or (None if args.ssh else controlsync.folder_of(fleet_dir))
     if args.action == "join" and args.dir:      # through a synced folder: ask, then (once accepted) fetch
         if controlsync.folder_of(fleet_dir):
@@ -8163,6 +8221,23 @@ def cmd_control(args):
         util.say("%s asks to join as controller %s. On a controller of the network, accept it when it shows the fingerprint %s too (Kiwi Server "
                  "shows the request, or: kiwi-server control accept <network> %s). Then run this command again here."
                  % (socket.gethostname(), me, store.fingerprint(public), me))
+        return
+    if args.action == "join" and args.login:        # its person logs in at the control page, and that login is the yes
+        control_join_login(args, fleet_dir, me)
+        return
+    if args.action == "me":         # whose this computer is, and whether its key opens the control node's store now
+        out = controlsync.me_api(fleet_dir, key)
+        if args.porcelain:
+            print(json.dumps(out))
+            return
+        util.say("%s%s" % (out["person"] or ("admin" if out["kind"] == "password" else "nobody"), ", " + out["role"] if out["role"] else ""))
+        util.say({"open": "the control node's secret store is open", "away": "the control node does not answer",
+                  "closed": "the control node's secret store is closed%s" % (": kiwi-server control open-store %s" % typed_path(args.fleet) if out["opens"] else ""),
+                  "none": "this network has no control node"}[out["node"]])
+        return
+    if args.action == "open-store":
+        controlsync.open_there(fleet_dir, key)
+        util.say("the control node's secret store is open")
         return
     if args.action == "settings":   # Kiwi Server's Save: what a person changed, as the page's Settings sends it
         control_settings(args, fleet_dir, fleet_name, key)
@@ -8268,6 +8343,23 @@ def cmd_control(args):
         if not got:
             util.say("no emergency login waits to be confirmed")
         return
+    if args.action == "joins":          # the devices that ask to join by a login
+        what, more = args.link or "", getattr(args, "more", None) or []
+        if what not in ("", "allow", "refuse", "not-me", "again") or bool(what) != bool(more) or len(more) > 2:
+            raise KiwiError("allow, refuse or not-me and the device, or again and the account, as `control joins` lists them")
+        got = controlsync.joins_api(fleet_dir, what, *(more + ["", ""])[:2], key=key)
+        if args.porcelain:
+            print(json.dumps(got))
+            return
+        for r in got["waiting"]:
+            print("%s  waits for a yes  %s  from %s  %s" % (r["name"], r["fingerprint"], r["from"], "nobody logged in yet" if r.get("elsewhere") else r.get("person") or ""))
+        for r in got["joined"]:
+            print("%s  joined %s  from %s  %s" % (r["name"], util.at(r["at"]), r["from"], r["person"]))
+        for r in got["stopped"]:
+            print("%s  joins by login stopped since %s" % (r["name"], util.at(r["at"])))
+        if not any(got.values()):
+            util.say("no device waits, and none joined by a login lately")
+        return
     if args.action == "credential-reset":       # both lost: a controller asks for new ones
         control_credential_reset(args, fleet_dir, key)
         return
@@ -8307,7 +8399,8 @@ def cmd_control(args):
             return
         for p in got.get("people") or []:
             print("%-20s %s" % (p["name"], ("last login " + p["last"]) if p.get("last") else "no login yet"))
-        print("network password: %s" % ("emergency only" if got.get("emergency_only") else "daily login"))
+        print("network password: %s" % ("none, admins log in with accounts" if got.get("mode") == "accounts" else
+                                        "emergency only" if got.get("emergency_only") else "daily login"))
         print("controller roles: %s" % ("on" if got.get("roles") else "off (every controller is an admin)"))
         return
     if args.action == "offboard":       # a person who managed the network leaves (offboard.py, on the control node)
@@ -8657,7 +8750,7 @@ def cmd_serve_public(args):
 
 def cmd_serve(args):
     """The control node's pages and API (needs fastapi, uvicorn; the control image has them)."""
-    from . import charge as chargemod, control as controlmod
+    from . import charge as chargemod, control as controlmod, controlsync, storeopen
     if not args.set_password:
         from . import takeover
         folder = os.path.dirname(os.path.abspath(args.fleet))
@@ -8674,22 +8767,31 @@ def cmd_serve(args):
                            status_minutes=args.status_minutes)
     if args.set_password:
         import getpass
+        if c.network_mode() != "password":
+            raise KiwiError(controlsync.ON_PAGE["password"])
         pw = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
         c.set_password(pw)
         util.say("the network password opens the secret store now; kiwi-server control push %s takes it to the control node" % typed_path(args.fleet))
         return
+
+    def ready():
+        try:
+            return c.ready()
+        except storeopen.Damaged:
+            return True                     # start the page so it can name the damaged file
+
     if c.fresh() and args.wait:
         # nothing here yet: the page asks the questions of `init`. The code proves that the
         # person at the page is the one who started this
         util.say("no network here yet: the page sets one up. Its setup code: %s" % c.setup_code())
-    elif not c.ready():
+    elif not ready():
         if not args.wait:
             raise util.Worded("nothing to serve yet: the network needs its secret store (kiwi-server secrets init) and "
                               "a network password (kiwi-server serve %s --set-password)" % typed_path(args.fleet),
                               "nothing to serve yet: the network needs its secret store and a network password")
         util.say("waiting for the network data: kiwi-server control push <network>, from a controller")
         sys.stdout.flush()
-        while not c.ready():
+        while not ready():
             time.sleep(10)
     if not c.fresh() and c.locked():
         util.say("the secret store is closed: the first login on the page opens it")
@@ -8710,7 +8812,7 @@ def cmd_serve(args):
 
 
 ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
-ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members", "role",
+ACCOUNT_OPS = ("factors", "login", "create", "link", "list", "delete", "jabber", "desktop", "member", "members", "role",
                # (the SCIM API's, scim.py: accounts module 1.4.1)
                "update", "disable", "enable", "groups", "group")
 ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access")
@@ -8718,7 +8820,7 @@ ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "i
 ACCOUNT_ACCESS = ("disable", "enable", "delete", "member", "group", "role", "update")
 # the ones that only read: with --dry-run they run as they are (erase: its own look), every other one only says what
 # it would do; a word that is none of them is refused as without --dry-run
-ACCOUNT_READS = ("list", "invites", "requests", "groups", "members", "where")
+ACCOUNT_READS = ("factors", "login", "list", "invites", "requests", "groups", "members", "where")
 # the services that can sign people in with the network's accounts, and where Forgejo & co. come back to
 CONNECTABLE = {"git": ("Forgejo", lambda s, h: s.get("git_hostname") or "git." + h.hostname, "/user/oauth2/accounts/callback"),
                "cloud": ("Nextcloud", lambda s, h: s.get("nc_hostname") or "cloud." + h.hostname, "/apps/user_oidc/code"),
@@ -11037,15 +11139,14 @@ def boot_copy_of(state, name):
 
 
 def copy_login(fleet, h, tgt):
-    """A machine that just got a network backup lets a new machine fetch it, with the recovery key and the control page's
-    password (copylogin.py). Every time, not only once: a machine installed anew or in RAM has forgotten it."""
+    """Install both logins again with every backup. A machine installed anew or in RAM has forgotten them."""
     from . import copylogin
-    public = copylogin.read(fleet.resolve_path("secrets")).get("key")
-    if not public:
-        return                      # (nobody has logged in to the control page since 2.370.0, or there is none)
+    mine = copylogin.read(fleet.resolve_path("secrets"))
+    if not mine:
+        return
     try:
-        copylogin.install(h, tgt, public)
-        change_state(fleet, lambda state: copylogin.stored(state, h.name, public))
+        copylogin.install(h, tgt, mine.get("key"), recovery=mine.get("recovery"))
+        change_state(fleet, lambda state: copylogin.stored(state, h.name, mine.get("recovery") or mine["key"]))
     except KiwiError as e:
         util.warn("%s: a new machine cannot fetch the network backup from it yet: %s" % (h.name, str(e).splitlines()[-1][:160]))
 
@@ -15342,7 +15443,9 @@ def _check_restored(st, identity, fleet_path):
     for n in st.one_key_each(recovery=store.public_of(identity)):
         util.warn("this network backup had two keys for %s: one is left" % n)
     if backupmod.roles_restored(fleet_path, st) == "again":
-        util.say("this network backup knows no controller's person: on the control page, log in with the network password and set "
+        util.say("this network backup knows no controller's person: on the control page, log in with an admin's account or the recovery "
+                 "key and set them under Controllers" if recoverymod.by_accounts(st) else
+                 "this network backup knows no controller's person: on the control page, log in with the network password and set "
                  "them under Controllers. Until then only the network password and the recovery key are an admin's")
 
 
@@ -15394,16 +15497,15 @@ def restore_copy(args, name, data, into):
 
 
 def fetch_secrets(recovery_file):
-    """(recovery key, the network password) for `restore --fetch`: typed; or both on stdin, a line each (an app)."""
+    """The recovery key, with a second line on stdin for a retry on an older machine."""
     if sys.stdin.isatty():
-        import getpass
-        return backupmod.recovery_key(recovery_file, None), getpass.getpass("network password (as it was last): ")
+        return backupmod.recovery_key(recovery_file, None), None
     lines = sys.stdin.read().splitlines() + ["", ""]
     if recovery_file or os.environ.get("KIWI_RECOVERY_KEY"):
         lines.insert(0, backupmod.recovery_key(recovery_file, None))
-    if not lines[0].strip() or not lines[1].strip():
-        raise KiwiError("restore --fetch needs the recovery key and the network password: typed, or a line each on stdin")
-    return "".join(lines[0].split()).upper(), lines[1]
+    if not lines[0].strip():
+        raise KiwiError("Give the recovery key on the first line.")
+    return "".join(lines[0].split()).upper(), lines[1] or None
 
 
 def offsite_host_key(url, said=None, runner=subprocess.run):
@@ -15484,7 +15586,14 @@ def cmd_restore(args):
     if args.fetch:
         from . import copylogin
         args.identity, pw = fetch_secrets(args.recovery_file)
-        data = copylogin.fetch(args.fetch, args.identity, pw)
+        try:
+            data = copylogin.fetch(args.fetch, args.identity, pw)
+        except KiwiError as e:
+            if not sys.stdin.isatty() or not util.named(e, "copy-login-refused"):
+                raise
+            import getpass
+            util.say(str(e))
+            data = copylogin.fetch(args.fetch, args.identity, getpass.getpass("Last network password: "))
         name = "the network backup of %s" % args.fetch
         util.say("fetched the newest network backup from %s" % args.fetch)
     elif args.archive:
@@ -16739,33 +16848,36 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "device", "invites", "controllers", "admins", "settings",
-                                      "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "emergency-logins", "offboard"],
+                                       "me", "open-store", "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "emergency-logins", "joins", "offboard"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; device: its tunnel; invites: the controller invites that are out; controllers: the "
-                        "controllers the control node knows; settings: changed settings (JSON on stdin) saved there; "
+                        "controllers the control node knows; me: whose this controller is; open-store: the control node's secret store, "
+                        "with this controller's key; settings: changed settings (JSON on stdin) saved there; "
                         "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node; "
                         "former: the control page's names from before that desktops still use; "
                         "publish: a network restored from a network backup reaches the machines (without --yes: only shown); "
-                        "take-over: that machine becomes the control node now (asks for the network password); "
-                        "new-password: a new network password, with the recovery key; "
+                        "take-over: that machine becomes the control node now (asks for the network password, or takes this controller's key or the recovery key); "
+                        "new-password: a new network password, with the recovery key (where the network has a password); "
                         "credential-reset: that password and the recovery key both lost: a controller asks for new ones; "
-                        "emergency-logins: the network password's emergency logins that nobody confirmed; "
+                        "emergency-logins: emergency logins that nobody confirmed; "
+                        "joins: the devices that ask to join by a login, and those that did lately; "
                         "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
                                            "order, orders: the machine; add: phone, vpn (a device), desktop or managed; device: its name; "
                                            "scim: new (shown once) or withdraw; spare: the machine, or off; "
-                                           "credential-reset: ask, confirm, stop or finish; emergency-logins: the answer")
-    s.add_argument("more", nargs="*", help="credential-reset confirm, stop: the request (NAME@TIME); emergency-logins: its ID; run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
+                                           "credential-reset: ask, confirm, stop or finish; emergency-logins: the answer; "
+                                           "joins: the answer")
+    s.add_argument("more", nargs="*", help="credential-reset confirm, stop: the request (NAME@TIME); emergency-logins: its ID; joins: the device and its fingerprint, or the account; run: the machines; order: restart|start|stop CONTAINER, or update (a desktop: update, profile, restart, enforce); add: the name")
     s.add_argument("--group", help="add: the VPN group of the device or desktop")
     s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")
     s.add_argument("--traffic", choices=["everything", "network"],
                    help="add, device: everything (full tunnel) or network (split tunnel); add without it: full for a phone or device, split for a desktop")
     s.add_argument("--tunnel-choice", choices=["on", "off"], help="add, device: the person of a managed desktop, or of a phone that is a controller, may change its tunnel (off unless given)")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
-    s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
+    s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password, where there is one, for emergencies only (on), or the daily login (off)")
     s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
     s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (not the one asking); "
                                                     "publish: remove these first (NAME,NAME)")
@@ -16786,6 +16898,7 @@ def build_parser():
     s.add_argument("--number", type=int, help=argparse.SUPPRESS)       # (charge, spare-send: the control node's own)
     s.add_argument("--dir", metavar="FOLDER", help="a synced folder (Nextcloud, …) instead of a control node: push, pull, join")
     s.add_argument("--name", help="join: what this controller is called there (default: its hostname)")
+    s.add_argument("--login", metavar="ADDRESS", help="join: without an invite: you log in at the control page with this address")
     s.add_argument("--fingerprint", metavar="FP", help="accept: the fingerprint of the key that this controller may have, as it shows it "
                                                        "(without: asked at the terminal)")
     s.add_argument("--address", help="join: where to connect when the control node's name does not resolve here")
@@ -17202,7 +17315,7 @@ def build_parser():
     s.add_argument("--ssh", "--from", dest="ssh", metavar="USER@ADDR",
                    help="fetch the network backup from this node (its LAN address works before any VPN); --from is its old name")
     s.add_argument("--fetch", metavar="ADDRESS",
-                   help="fetch the newest network backup from this machine, with the recovery key and the network password (203.0.113.40 or 203.0.113.40:2222)")
+                   help="fetch the newest network backup from this machine with the recovery key (203.0.113.40 or 203.0.113.40:2222)")
     s.add_argument("--offsite", metavar="URL",
                    help="fetch the newest network backup from a backup server's offsite host (its Offsite URL), with its login and the recovery key")
     s.add_argument("--offsite-user", metavar="USER", help="with --offsite: the account's user name there (its password: typed, KIWI_OFFSITE_PASSWORD, or stdin)")

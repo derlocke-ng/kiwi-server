@@ -15,6 +15,8 @@ KIWI_PREVIEW_SELF=on|update|stuck: quince's Self-unlock is on, on for its update
 KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every backup is of last night.
 KIWI_PREVIEW_WAIT=NAME: that machine waits for unlock at boot (Disk unlock, its page, Overview, Machines).
 KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on.
+KIWI_PREVIEW_ME=mira: a network where admins have accounts, on mira's computer (else: one password, "admin").
+KIWI_PREVIEW_STORE=closed: with it, the control node's secret store is closed.
 KIWI_PREVIEW_ROWS=1: rows that state a setting (514 step 2): lime's warning that its disk is not encrypted is muted, kumquat's
 disk opens with its LUKS password only, guava is suspended by its window until 07:00 (no Wake-on-LAN).
 KIWI_PREVIEW_MANY=1: a company's size, 72 machines more at five sites and 350 devices. KIWI_PREVIEW_MANY=300: the large network of the long
@@ -25,6 +27,50 @@ import json
 import sys
 
 GB = 1048576
+
+
+class Login:
+    """Somebody's login at the control node, for the window that draws its places (NodeView): what kiwiserver.ui makes of this network."""
+    name = person = "jonas"
+    role = "operator"
+
+    def __init__(self, gui, win):
+        import types
+        import urllib.parse
+        self.gui, self.net, self.ended, self.posted = gui, win.ui_net(), 0, []
+        self.api = types.SimpleNamespace(u=urllib.parse.urlsplit("https://control.example"), timeout=60)
+
+    def get(self, path):
+        if path == "/api/areas":
+            return {"nav": [{"to": to, "title": t, "icon": i, "group": g} for to, t, i, g in self.gui.areasmod.NAV if to != "/controllers"]}
+        if path.startswith("/api/jobs/"):
+            return {"text": "one line\n"} if path.endswith("/log") else {"action": "check", "state": "ok", "hosts": ["papaya"]}
+        raise RuntimeError("nothing asks for %s" % path)
+
+    def place(self, path, by_itself=False):
+        ui = self.gui.uimod
+        place = {"/": lambda: ui.home(self.net), "/machines": lambda: ui.machines(self.net), "/services": lambda: ui.services(self.net, time.time()),
+                 "/hosts/papaya": lambda: ui.machine_place(self.net, "papaya")}.get(path.partition("?")[0])
+        if place is None:
+            return None
+        return {"place": place(), "said": "", "here": path, "acts": {"/machines": {"href": "/machines", "type": "page"},
+                                                                    "run:check:": {"post": "/run", "fields": {"action": "check"}, "type": "job"}}}
+
+    def post(self, path, fields=None):
+        self.posted.append((path, fields))
+        return "/jobs/7"
+
+    def used(self):
+        return True
+
+    def locked(self):
+        return False
+
+    def lock(self):
+        pass
+
+    def end(self):
+        self.ended += 1
 
 
 GIB = 1 << 30
@@ -1120,6 +1166,12 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         if "--withdraw" in sys.argv:
             out = [i for i in out if i["id"] != sys.argv[sys.argv.index("--withdraw") + 1]]
         print(json.dumps({"invites": out}))
+        sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["me"]:       # control me FLEET --porcelain
+        mira = os.environ.get("KIWI_PREVIEW_ME") == "mira"
+        closed = mira and os.environ.get("KIWI_PREVIEW_STORE") == "closed"
+        print(json.dumps({"kind": "accounts" if mira else "password", "person": "mira" if mira else "", "role": "admin" if mira else "",
+                          "node": "closed" if closed else "open", "opens": closed, "locks": True}))
         sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["controllers"]:     # control controllers FLEET [--remove NAME] --porcelain
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))

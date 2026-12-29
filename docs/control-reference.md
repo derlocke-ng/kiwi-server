@@ -158,7 +158,7 @@ after it, and while another network's control node adopts the machine, they give
 | `GET /api/setup` | the questions as the page asks them: `steps` (each question with `id`, `label`, `help`, `type`, `options`, `default`, `when`, `advanced`, and `fields` for the machines), `found` (what this machine found: its LAN, its default gateway, the time zone …), `free` (`addresses` that look free, `names` for machines), `starter`, `this_machine` (`{address, name}` on a machine started from the starter stick, else `null`) and `code_state`: `"waiting"`, or `{"locked_until": T}` (seconds since 1970) after five wrong setup codes. Nothing secret is in it |
 | `POST /api/setup` | `{code, answers, password, controller: {name, key}, hoster}` gives `{recovery_key, token, network: {domain, control_url, ca}, error}`. `answers` holds `{question id: answer}` and `nodes: [{preset, address, name, target, disk}]`; without `nodes`, the machines the page starts with. `controller.key` is the phone's age public key. If you omit `answers.store_keys`, the secret store uses `classic` or `combined` to match `controller.key`. A different key type is refused. `recovery_key` is shown this once (`Cache-Control: no-store`, never logged); `token` is a bearer token for that controller, like the one `POST /api/controller/hello` gives, good for ten minutes; `ca` is the network's CA certificate. Once the network is made, the answer is always 200 with `recovery_key`: if the token or the network's details could not be made, that one is `null` and `error` says what to do (log in on the control page with the password); else `error` is empty |
 | `POST /api/setup/restore` | the network back from a network backup, on a machine with nothing on it. The form of the page's *Restore network* (`multipart/form-data`): `code`, `copy` (the file), `recovery` (the recovery key, or an older network backup's backup passphrase), `password`, `again` and `unsigned` (`1`: open one without a signature), and `controller_name` and `controller_key` of the phone, which becomes a controller. With `controller_key_pq`, its key of the other kind, the one that fits the network's keys is taken. Gives `{recovery_key, token, network, controller, controller_key, role, controllers, error}`, the rest as `POST /api/setup` does. `controllers` are the other controllers in the network backup: one that was removed after it was made is among them. `recovery_key` is `null` unless this machine made a new one. `controller` is the name the phone has: a phone whose key the network knows keeps its old one. `role` is `""` where roles count and nobody is set as the phone's person: an admin sets that with the network password. Refused: `{error, reason}`, and nothing is brought back. `reason` is `code`, `copy`, `password`, `not-a-recovery-key`, `unsigned-copy`, `copy-key-wrong`, `passphrase-wrong`, `copy-needs-passphrase`, `controller-name` (taken), `controller-key` (of the other kind than the network's keys), `controller-refused` (its name or key is not one), `large`, `slow`, `broken` or `busy`, else `""` |
-| `POST /api/setup/fetch` | the network back from the network backup one of its machines keeps: the page's *Restore network* without a file. JSON: `{code, machine, recovery, password, controller_name, controller_key, controller_key_pq}`, each a text, the last one optional. `machine` is the address of one of its machines (`203.0.113.40`, or `203.0.113.40:2222` where its SSH has another port), `recovery` the recovery key, `password` the network password as it was last: it stays the same. Gives what `POST /api/setup/restore` gives, with `recovery_key` always `null`. The answer comes once the network is back: fetching takes 2 minutes at most. After a lost connection, `GET /api/setup` answers 409 when the network is back, and the phone logs in with its controller key. Refused: `{error, reason}`, and nothing is brought back. `reason` is `code` (429 with `locked_until` after five wrong tries), `broken` (no JSON object), `password` (shorter than 12 characters), `not-a-recovery-key`, `copy-address`, `copy-unreachable`, `copy-none` (that machine keeps no network backup), `copy-login-refused` (that machine does not let this recovery key and password in together; it counts as a wrong try), `copy` (what it sent is no network backup), `copy-key-wrong`, `copy-needs-passphrase`, `unsigned-copy`, `controller-name`, `controller-key`, `controller-refused` or `setup-busy` (three such requests wait already), else `""` |
+| `POST /api/setup/fetch` | the network back from the network backup one of its machines keeps: the page's *Restore network* without a file. JSON: `{code, machine, recovery, password, controller_name, controller_key, controller_key_pq}`, each a text, the last one optional. `machine` is the address of one of its machines (`203.0.113.40`, or `203.0.113.40:2222` where its SSH has another port), `recovery` the recovery key. Send `new_password` in place of `password` to set the restored page's password. If the machine refuses the recovery key alone, retry with `password`, the last network password, which the page then keeps. Gives what `POST /api/setup/restore` gives, with `recovery_key` always `null`. The answer comes once the network is back: fetching takes 2 minutes at most. After a lost connection, `GET /api/setup` answers 409 when the network is back, and the phone logs in with its controller key. Refused: `{error, reason}`, and nothing is brought back. `reason` is `code` (429 with `locked_until` after five wrong tries), `broken` (no JSON object), `password` (shorter than 12 characters), `not-a-recovery-key`, `copy-address`, `copy-unreachable`, `copy-none` (that machine keeps no network backup), `copy-login-refused` (the machine refused the recovery key alone or with the password, which counts as a wrong try), `copy` (what it sent is no network backup), `copy-key-wrong`, `copy-needs-passphrase`, `unsigned-copy`, `controller-name`, `controller-key`, `controller-refused` or `setup-busy` (three such requests wait already), else `""` |
 | `POST /api/setup/offsite` | the network back from the newest network backup at a backup server's offsite host: the page's *From offsite copy*. JSON: `{code, url, user, offsite_password, recovery, password, again, fingerprint, controller_name, controller_key, controller_key_pq}`, each a text, the last one optional. `url` is the offsite URL (`https://…` or `sftp://…`), `password` and `again` the new network password. An `sftp://` address without `fingerprint` is refused with the reason `offsite-confirm` and `fingerprints`, the server's host keys (`SHA256:… (ED25519)`): `code` and `url` are enough for that request, and no password goes to the server. Once a person has compared it with the one the provider shows, send that one as `fingerprint` with all the fields. Answers as `POST /api/setup/fetch` does; an SFTP server may take several minutes. `reason` is `code`, `broken`, `password` (shorter than 12 characters, or the two differ), `not-a-recovery-key`, `offsite-address`, `offsite-confirm`, `offsite-host-key` (the server's host key is not the one confirmed: nothing was sent there), `offsite-user`, `offsite-login`, `offsite-none` (no network backup there), `offsite-unreachable`, `offsite-answer` (not what a WebDAV server answers), `copy`, `copy-key-wrong`, `unsigned-copy`, `controller-name`, `controller-key`, `controller-refused` or `setup-busy` (three such requests wait already), else `""` |
 | `POST /api/setup/hoster` | `{code, hoster}` (`netcup`) gives `{handle, url, user_code, state, error}`: the page's *Log in, pick*. Kiwi opens `url` in a browser |
 | `GET /api/setup/hoster/{handle}` | how the login at the hosting provider goes: `state` (starting, signing-in, listed, failed), `url`, `user_code`, `error` and `servers: [{id, name, address}]` once listed; 404 for a handle it does not know. To use one, send `answers.provider_server` (its `id`), `answers.master_address` (its address) and `hoster` (the handle) with `POST /api/setup` |
@@ -433,10 +433,23 @@ kiwi-server script ~/kiwi/fleet.yaml papaya --masked
 kiwi-server script ~/kiwi/fleet.yaml papaya --masked --compose
 ```
 
+### Log in with an account
+
+On an accounts network each admin signs in with their own account and second factor. **Lock** locks the page.
+**Close store** closes the store for everyone. If it stays closed, use **Open secret store** on an admin's own phone or computer,
+or **Use recovery key**. The waiting tab returns to its page.
+
+**Can't log in?** lists the ways back in, also on a password network that offers account login. Another admin or your own
+device can make a reset link. On an accounts network, `/login/recovery` asks for the key and then your name. Activity records
+the name, address and reason. The other admins are notified. This emergency login can make a reset link in **Accounts**.
+After five wrong keys from one address in ten minutes, wait until the oldest try expires.
+
 ### The password is forgotten
 
-*Forgot the password?* on the login page takes the recovery key and a new password. So does Kiwi Server: *Controllers*, *This
-controller*, *Network password*, **New…**. In a terminal, on a controller:
+On a password network, *Forgot the password?* takes the recovery key and a new password.
+When admins use accounts, open **Can't log in?** and choose **Recovery key** for one emergency login.
+In Kiwi Server you can set a new password under *Controllers*, *This controller*, *Network password*, **New…**.
+On a controller you can also run this command.
 
 ```bash
 kiwi-server control new-password ~/kiwi/fleet.yaml      # asks for the recovery key and the new password
@@ -480,12 +493,12 @@ from one of the network's other machines, and asks for four things:
 |---|---|
 | Address of one of its machines | the rented server's, for example; `203.0.113.40:2222` where its SSH has another port than 22 |
 | Recovery key | the one the network had when that backup was made; it starts with `AGE-SECRET-KEY-` |
-| Network password | as it was last; it stays the password |
+| New network password | Choose at least 12 characters for the restored page and enter it twice. |
 | Setup code | from `podman logs kn-control`, as for a new network |
 
-How a machine knows that it may hand it over: [The controller or control node is
-gone](recovery.md). Without that password, or when no machine can be reached, **From a file…**
-takes a network backup you have, and a new password:
+If the machine refuses the recovery key alone, the page asks for the last network password and
+keeps it. See [Recovery](recovery.md). If no machine answers or you lack that password, choose
+**From a file…** and enter a new password.
 
 | Field | What to give |
 |---|---|
@@ -543,9 +556,8 @@ reloads do not count. `security.lock_after` under `defaults` in the network file
 
 - A locked login gets `423` for protected requests and for `POST /page-used`.
   After unlocking, all tabs share the new cookie. The old cookie no longer works.
-- The network password unlocks the login *admin*. An account's login takes the
-  account: its password and second factor, asked for anew also when the browser
-  is still signed in at the accounts.
+- The network password unlocks the login *admin*. **Unlock with account** asks for the account and second factor again.
+  On an accounts network, unlocking after an emergency starts a new account session.
 - Wrong tries count as wrong logins do: five from one address, then ten minutes.
 - What is on the page underneath is kept in the browser's memory, not shown. Against
   somebody with the browser's developer tools only the computer's own screen lock helps.
@@ -587,7 +599,8 @@ says what a network backup holds.
 ## Secrets
 
 Nothing rests on the node in the clear. Its disk holds `secrets.age` and
-`fleet.yaml.age`, encrypted for the secret store's age keys, and a salt.
+`fleet.yaml.age`, encrypted for the secret store's age keys. A password network also stores a salt.
+The following password details apply to those networks.
 
 | | |
 |---|---|
@@ -599,8 +612,11 @@ Nothing rests on the node in the clear. Its disk holds `secrets.age` and
 A secret store with classic keys can be rekeyed to hybrid keys (classical and
 post-quantum combined) on **Controllers**, **Rekey to hybrid…**. The page
 shows a new recovery key first and rekeys the secret store only after you have typed its
-last 8 characters back together with the network password. The password stays the
-same. The other controllers join again with a controller invite. The secret store as it was
+last 8 characters back. A password network asks for the current network password.
+On an accounts network, rekeying or replacing the recovery key requires a fresh login for that action.
+Kiwi Server opens the control page for both. `kiwi-server secrets recovery` and `secrets rekey` name the page and make no key there.
+The page keeps the entry on the server for up to five minutes and uses it once. The login must be at most a minute old.
+After rekeying, the other controllers join again with a controller invite. The secret store as it was
 stays beside the new one until you press **Delete…** at *Pre-rekey store* on Controllers (or, in Kiwi Server,
 *Controllers*, *Secret store*, **Delete old store…**). While a job
 runs on the node, a rekey waits 15 seconds at most, then it is refused and nothing
@@ -744,6 +760,18 @@ The audit log, jobs and planned restarts then name the person, and the controlle
 behind the ⓘ. Entries from before keep the controller's name. On the command line:
 `kiwi-server control controllers <fleet> --person NAME=ACCOUNT` (or `shared`, `nobody`).
 
+**Waiting devices.** A device can also join by the login of its person, without a code
+([how it goes](design/controllers.md#joining-is-logging-in-29-december-2026-the-control-nodes-half-is-built-kiwis-is-not)).
+With *Require 2FA* and a second factor on the account it is in after the login. Without, it waits up to 15 minutes
+under **Waiting devices** on *Controllers* and the Overview: compare the fingerprint, then **Allow** or
+**Refuse**, on a device of that person or as another admin. After *Log in on another device* in Kiwi it stands
+on *Controllers* before anybody logged in to it, for every admin: **Allow** makes it your device, with your role. If you
+allow it on the control page with a password alone, it then waits for a second yes. A device whose name is taken gets
+the next free one, `pixel-2`, and the other one stays, unless its person chose to replace it. **New devices** lists
+what joined by a login in the last seven days. **Not me…** puts one out and stops joins by that login until the
+password is changed or another admin allows them. On the command line: `kiwi-server control joins <fleet>` lists them, then
+`allow NAME`, `refuse NAME`, `not-me NAME` or `again ACCOUNT` after it.
+
 **SSH logins.** The audit log also records who logged in to a machine by SSH and which
 programs they ran there with `sudo` (*Logged in by SSH*, *Ran with sudo*), named the same
 way: see [SSH logins in the audit log](security-reference.md#ssh-logins-in-the-audit-log).
@@ -754,6 +782,13 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 to `hello` also has `page`, the control page's address by the network's settings: a controller
 that knows another one goes there once `GET /api/charge` answers there as `acting`, with a
 certificate of the network's CA.
+
+A controller that can open the store sends `{"name":"pixel","can":["store-open"]}`
+to `POST /api/controller/hello`. The optional list holds up to eight distinct words
+matching `[a-z][a-z0-9-]{0,31}`. Other values are ignored. The first request with the returned
+token proves possession of the controller key. Only then does the node record the challenge
+time and capabilities. Reusing the token does not refresh them. An older client sends no list
+and its next proved login clears any earlier capabilities.
 
 | Route | What it gives |
 |---|---|
@@ -784,15 +819,25 @@ certificate of the network's CA.
 | `PUT /api/desktops/{name}/settings` | `{managed, tunnel, tunnel_choice, rings, apps, auto_connect}` saves them as its Settings do, with the same checks, written in the audit log under the controller asking; gives the same as `GET`. A key left out stays as it is. Only a managed desktop takes a tunnel and apps. 400 gives `{error, wrong: {key: why}}`. Kiwi Server's *Save* and `kiwi-server desktop set` send it |
 | `GET /api/clients` | the desktops with their last report: `name`, `kind`, `state` (on, away, never: *Reporting*, *Away*, *Not enrolled*), `seen`, `facts`, `box_of` (its VM host), and `where`, the site the Machines area lists it under, or `elsewhere` when it reports from a place where no machine of the network stands |
 | `DELETE /api/desktops/{name}` | removes a desktop as *Remove…* in its ⋮ does: its reports are refused from now on and it goes off the VPN; written in the audit log under the controller asking. Gives `{removed, desktops}`, `desktops` as `GET /api/clients` lists them, and `still`, a sentence, when a master did not answer and has it on the VPN still. 404: no desktop of that name; 400: what the page says when it cannot |
-| `GET /api/emergency-logins` | the logins with the network password in an emergency that nobody confirmed yet, newest first: `{logins: [{id, name, known, why, text, at, address, controller, state, can}]}`. `name`: whose it is said to be, `known` records whether the page offers that name at login; `why`: `store-closed`, `accounts-down`, `no-admin` or `recovery-key`, `text`: the same in words; `at`: seconds since 1970; `state`: `open` or `not-me`; `can`: what who asks may answer. An admin gets all of them, anybody else the ones in their name |
+| `POST /api/join` with `{name, key, client, "login": true}` | a device joins by its person's login: `{name, waits: true, fingerprint, login}`. `login` is the page to open, `/join/ID`. 429: three requests from that address wait already. With `"session": true` it is a shared computer: a login for five minutes' asking, no controller. With `"replace": true` the person's device of that name, one that joined by a login, goes out once the new one was used. How it goes: [Joining is logging in](design/controllers.md) |
+| `POST /api/join/{ID}/recovery` with `{recovery}` | the recovery key as the yes to this request: `{good: true}`. 400: a wrong key, or five wrong ones in ten minutes. 404: no such request |
+| `POST /api/join/{ID}/elsewhere` | its person logs in on another device: `{state: "elsewhere"}`, and the request stands under *Controllers* there. `/join/ID` goes on working, and the first of the two counts. 404: no such request, or a shared computer's |
+| `POST /api/join/{ID}/cancel` | the device takes its request back. 404: no such request |
+| `GET /api/controllers/waiting` | `{waiting, joined, stopped}`: the devices that wait for a yes (`[{name, fingerprint, person, kind, from, since, can, elsewhere}]`; with `elsewhere` nobody logged in to it yet, and *Allow* makes it a device of who allows it), those that joined by a login in the last seven days, and the accounts whose logins add no device after *Not me*. An admin sees all, anybody else their own |
+| `POST /api/controllers/waiting/{name}` with `{allow, fingerprint}` | the yes or no: `{name, allowed}`. `allowed` false after a yes to one with `elsewhere` by a login with a password alone: it waits for another yes. 403: this login may only refuse |
+| `POST /api/controllers/joined/{name}` with `{"mine": false}` | *Not me*: the device goes out, and that account's logins add no other one until its password changed or another admin allows it |
+| `POST /api/controllers/stopped/{account}` with `{"allow": true}` | another admin allows them again |
+| `GET /api/emergency-logins` | the logins with the network password in an emergency that nobody confirmed yet, newest first: `{logins: [{id, name, known, why, text, at, address, controller, state, can}]}`. `name`: whose it is said to be, `known` records whether the page offers that name at login; `why`: `store-closed`, `accounts-down`, `no-admin`, `recovery-key` or `new-device` (it let a device in), `text`: the same in words; `at`: seconds since 1970; `state`: `open` or `not-me`; `can`: what who asks may answer. An admin gets all of them, anybody else the ones in their name |
 | `POST /api/emergency-logins/{id}/{answer}` | The named person can answer `not-mine` with their own account or controller. Only a named admin can answer `mine`. `dismiss`: another admin, once it was denied or when no admin has that name. Answers with the list (`GET`). 409 `{error, reason}`: `login-confirmed` (it is gone already), `not-yours` |
-| `GET /api/me` | the role of who asks: `{role, may, name, person, login, account_login, password, lock_after}`. `role`: `admin`, `operator`, `viewer`, or null while a controller waits for its person; `may`: the words of the table in [Controllers](design/controllers.md) that role has, empty with null; `why`: `store-closed` when null means that the secret store is closed and nothing else says whose the controllers are (`POST /api/store/open` first). The other four are for an app's own login and lock screens, see [For an app](#for-an-apps-login-and-lock-screens). 200 for whoever is logged in, whatever the role; any other call the role does not allow gives 403 `{"error": "role", "needs": "operator"}` or `"admin"` |
-| `GET /api/controllers` | the controllers, as the Controllers area lists them: `name`, `words` (what it is: Kiwi Server, Kiwi app, network password, recovery key), `kind` (`computer`, `phone`, or empty for a controller that joined before it was noted), `me` (the controller asking), `removable`, `person` (whose it is, as `POST /api/controllers/{name}/person` sets it), `admin_here` (a shared one only); and `rotation`, the rotation of the SSH keys, the service secrets and the Tang keys as the page shows it: `pending`, `last`, `seed_pending`, `seed_last`, `seed_desktops` (the desktops that still have a LUKS password from before), `seed_left` (what kept its value at the last rotation: `fig immich`, or `fig (not applied)`; `POST /api/jobs` `{action: rotate-seed, at: again}` tries it again), `seed_off` (what no rotation reaches now: an app that is switched off, a desktop whose person keeps the LUKS password), `rings` (the Tang servers, each with `name`, `pending`, `under_way`, `last`); and `admins`: `state` (`on`, `off`: account login not set up, `none`: no accounts app, `locked`, `down`), `people` (`name`, `display`, `last` login), `all` (every account), `emergency_only`, `control_host`. No key is in it |
+| `GET /api/me` | the role of who asks: `{role, may, name, person, login, account_login, password, lock_after}`, and `csrf` for a login of the page. `role`: `admin`, `operator`, `viewer`, or null while a controller waits for its person; `may`: the words of the table in [Controllers](design/controllers.md) that role has, empty with null; `why`: `store-closed` when null means that the secret store is closed and nothing else says whose the controllers are (`POST /api/store/open` first). The other four are for an app's own login and lock screens, see [For an app](#for-an-apps-login-and-lock-screens). 200 for whoever is logged in, whatever the role; any other call the role does not allow gives 403 `{"error": "role", "needs": "operator"}` or `"admin"` |
+| `GET /api/controllers` | the controllers, as the Controllers area lists them: `name`, `words` (what it is: Kiwi Server, Kiwi app, network password, recovery key), `kind` (`computer`, `phone`, or empty for a controller that joined before it was noted), `me` (the controller asking), `removable`, `person` (whose it is, as `POST /api/controllers/{name}/person` sets it), `admin_here` (a shared one only), `at` (last proved hello in Unix seconds) and `can` (capabilities, both omitted before the first login); and `rotation`, the rotation of the SSH keys, the service secrets and the Tang keys as the page shows it: `pending`, `last`, `seed_pending`, `seed_last`, `seed_desktops` (the desktops that still have a LUKS password from before), `seed_left` (what kept its value at the last rotation: `fig immich`, or `fig (not applied)`; `POST /api/jobs` `{action: rotate-seed, at: again}` tries it again), `seed_off` (what no rotation reaches now: an app that is switched off, a desktop whose person keeps the LUKS password), `rings` (the Tang servers, each with `name`, `pending`, `under_way`, `last`); and `admins`: `mode` (`password` or `accounts`, defaults to `password`), `state` (`on`, `off`: account login not set up, `none`: no accounts app, `locked`, `down`), `people` (`name`, `display`, `last` login), `all` (every account), `emergency_only`, `control_host`. No key is in it. Anybody who is no admin gets `{controllers, own: true}` for a controller of their own: the one that asks and their devices that joined by a login, no `admins` and no `rotation`. A shared one gets 403 |
+| `GET /api/controllers/accounts` | Read [the admin login checks](#admin-login-checks). |
+| `POST /api/controllers/accounts` | Check the recovery key or choose how admins log in. See [Admin login checks](#admin-login-checks). |
 | `POST /api/controllers/password` | `{emergency_only: true\|false}`: switches between daily login and emergencies. An emergency means the store is closed, the accounts are down or no previous admin can log in by account. Audited |
 | `POST /api/controllers/{name}/person` | `{person}`: whose a controller is: an account's name, `*` (shared: the account logged in there, which it sends with each request as `X-Kiwi-Person`), `-` (nobody) or empty (not set). Answers the controllers as `GET /api/controllers` does. Audited |
 | `POST /api/controllers/{name}/admin-here` | `{on: true\|false}`: *Admin here* of a shared controller. On: the account it names has its own role in full; off, as it starts: operator at most. Answers the controllers; a shared one has `admin_here`. Refused: the controller it is for (409), a controller that is not shared (400), a name that is none (404). Audited |
 | `POST /api/controllers/roles` | `{on: true\|false}`: do roles count for the controllers (*Controller roles* under Admins)? Off: every controller is an admin. Gives `{on}`. 400: the network has no accounts app; 409: the controller asking would be no admin after it. Audited |
-| `DELETE /api/controllers/{name}` | removes a controller as the page's *Remove* does, written in the audit log under the controller asking. With the secret store closed: only one that asked for a credential reset or stopped one; it is refused from then on, and its key leaves the store when that opens. Refused: the controller asking (409), this machine's own controller key and the recovery key (400), a name that is none (404). `warning` names the machines that are away and whose boot system still has its SSH key |
+| `DELETE /api/controllers/{name}` | removes a controller as the page's *Remove* does, written in the audit log under the controller asking. With the secret store closed: only one that asked for a credential reset or stopped one; it is refused from then on, and its key leaves the store when that opens. Refused: the controller asking (409), this machine's own controller key and the recovery key (400), a name that is none (404). An admin removes any; anybody else only another device of their own that joined by a login, and `controllers` then lists theirs only. Else 403 |
 | `GET /api/store` | the secret store's keys as *Controller keys* shows them: `keys` (classic or combined), `old` (the files from before a rekey that this machine still keeps), and what *Rekey to hybrid* would do: `can`, `why` (when it cannot), `join_again` (the controllers that join again after it; the controller asking is not among them, it keeps its access with its new key through `POST /api/store/move`) |
 | `POST /api/store/recovery` | `{password, recovery, copy_key}`: a new recovery key in place of the old one, made and kept at the controller: the control node gets its public half (`recovery`), the key that signs the network backups (`copy_key`) and the network password, never the recovery key. `{changed: true}`; 400 for a wrong password. The only way for a controller: `PUT /api/fleet` refuses a list of keys (`secrets.recipients`) with another recovery key or another key of the control node, or with a name twice |
 | `GET /api/credential-reset` | the credential reset as who asks sees it: `{state: none, waiting or ready, can: [ask, confirm, stop, finish], closed, hours, last}`, under way also `by`, `person`, `at`, `left` (seconds), `confirmed`, `mine`, `begun` (both are new, and the disk failed in the last step). For every controller and login; `GET /api/status` has it as `reset` |
@@ -820,7 +865,8 @@ certificate of the network's CA.
 | `GET /api/devices` | the devices on the VPN by name (`devices`), the groups, the group a new one goes into, and `rows`: what the Devices area shows of each device (`name`, `address`, `group`, `master`, the master's `site`, `split`, `places`, `internet`, `own_key`, `tunnel_choice`: may the person of a phone that is a controller change its tunnel, null for every other device). `rows` never holds a key or a config |
 | `POST /api/devices` | a new device, as the Devices area adds one: `{name, group, split}` gives `{name, config, qr, dns_search}`. If a master could not be told, `said` names it and says why. The device is added and the master gets the change with its next update. `config` holds the device's private key and is shown this once; `dns_search` is the NetworkManager line's domains for a split tunnel |
 | `POST /api/devices` with `public_key` | a new device with the WireGuard key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that public key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. Without `group` it goes into one that opens the admin pages (`devices`). The masters take the public key on their running VPN servers, with no restart (docs/design/phone-vpn.md). The answer has `split` and `may_split` too, and `masters`: `[{name, ready}]` in the config's order. It comes once every master that answers has the key on its running VPN server (`ready` true); a master that is off or did not load it within five seconds says false and gets it later (within ten seconds, or with its next update when it was not reached), so the phone keeps its one-time place until each master it uses is ready; null: not known (asked again after the control node started anew). A phone whose person is no admin makes the one place its QR code named this way, within an hour of being let in; again with the same key it gets the same answer |
-| `POST /api/store/open` | `{password, person?}`: a controller opens the closed secret store with the network password (after the control node restarted), with the login's checks: five wrong ones from one address in ten minutes wait. `{open: true}`, with **Network password · Emergency only** also `emergency` ([For an app](#for-an-apps-login-and-lock-screens)); 403 for a wrong password or while it waits. The audit log names the controller. `/api/status` and `/api/home` say `locked`. A controller needs no role for it: the network password is an admin's login |
+| `GET /api/store/open`, `POST /api/store/open` | On an accounts network an admin's own device gets its sealed opening key and sends `{gen, key}` to open the store. Password requests are unavailable. |
+| `POST /api/store/open` | On a password network a controller sends `{password, person?}` to open the closed secret store with the network password (after the control node restarted), with the login's checks: five wrong ones from one address in ten minutes wait. `{open: true}`, with **Network password · Emergency only** also `emergency` ([For an app](#for-an-apps-login-and-lock-screens)); 403 for a wrong password or while it waits. The audit log names the controller. `/api/status` and `/api/home` say `locked`. A controller needs no role for it: the network password is an admin's login |
 | `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Overview's banner's **Publish network**): `{remove: [names]}` gives `{published}`, false when nothing waited. `remove`: controllers of that network backup that were removed since; they go first. `GET /api/machines` carries `restored` (`{at, made, controllers}`, or null) while it waits: when it was restored, when the network backup was made, and the controllers that can open the secret store again |
 | `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next, address, vpn_subnet, masters, vpn_dns, may_split}`. `may_split`: whoever asks may change its tunnel. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `address`: the device's one VPN address, the same on every master; `vpn_subnet`: the network's. `masters`: the config's peers in its order (the first carries the Internet when the device sends everything), each `{name, public_key, endpoint, address, dns, range, translated}`: the master's own VPN address, where the device asks it for names, and what the config sends to it. `range` is the VPN subnet for the first master; for a second one its own range, which it translates to the VPN subnet (`translated`). Every master takes the device at its one address, so an app may give the VPN subnet and the Internet to the peer that answers ([design](design/one-address.md)). `vpn_dns`: an address in the VPN subnet at which every master answers names itself (10.8.254.53), so an app that moves between the masters keeps its name server; null when a master has no DNS server on its VPN, or the VPN subnet is smaller than a /19. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (where the config reaches that master, as its `dns` in `masters`, and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
@@ -835,7 +881,7 @@ certificate of the network's CA.
 | `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of *Network settings*: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set. A setting of the kind `object` (*Tagged VLANs*, a proxy's sites …) also has `text` and `inherited_text`: its `value` and `inherited` as the YAML the page's form shows, which `POST /api/settings` takes as that field's value. A field with buttons of its own on the page has `buttons`, each `{label, do, style, ask, icon, act}` with `act` as a place's `acts` gives it (`{href, type}`, `{post, fields, type}` …): *mounts* has *Disks it has…*, its machine's Disks. A button the page has no way for is not in it; one the role may not use has a null `act` |
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job, error, said}` (`said`: the sentence the page shows after Save, such as *The machines take it within a minute*, or `null`): the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `POST /api/watch` | a watch token for the controller asking (`{token}`, shown once): it reads `GET /api/watch` and nothing else, so an app can keep it outside its lock. One per controller; it ends when the controller is removed or its key changes, and with `DELETE /api/watch` |
-| `GET /api/watch` | with a watch token: `{waiting: [{name, since}], down, restarted, emergencies, odd, joining}`, the machines that wait for their unlock now and since when, those back from a restart nobody planned and unlocked without a person (`restarted`: `{host, at, how}` each, `at` when it started, `how` who opened its disk or `""`; for a day after the message that told it), and those down on purpose (`down`: `{name, why, by, at, control, unlock}` each; `why` is `reboot`, `poweroff` or `update`; also in `GET /api/status` and as the event `down` of `GET /api/v1/events`, sent before the control node itself restarts from its page or an app, there with `say`: `{title, line, back, quiet}`, what an open page shows while it is away, else `null`; `back`: it comes back without a person; `quiet`: a job that ends with its restart runs, so it is shown only once the node is away); 401 once the token is no longer valid. `?device=NAME` adds that device's `vpn_next` (a master's next WireGuard key: addresses and public keys), so a phone follows a key rotation while its app is closed. From the VPN and from a controller LAN |
+| `GET /api/watch` | with a watch token: `{waiting: [{name, since}], down, restarted, emergencies, odd, joining}`, the machines that wait for their unlock now and since when, those back from a restart nobody planned and unlocked without a person (`restarted`: `{host, at, how}` each, `at` when it started, `how` who opened its disk or `""`; for a day after the message that told it), and those down on purpose (`down`: `{name, why, by, at, control, unlock}` each; `why` is `reboot`, `poweroff` or `update`; also in `GET /api/status` and as the event `down` of `GET /api/v1/events`, sent before the control node itself restarts from its page or an app, there with `say`: `{title, line, back, quiet}`, what an open page shows while it is away, else `null`; `back`: it comes back without a person; `quiet`: a job that ends with its restart runs, so it is shown only once the node is away); `odd`: what a person should know of, `{key, text, at}` each, for a day. A removed controller is told to the other devices of its person, to the admins' when there is none, never to the one that did it; 401 once the token is no longer valid. `?device=NAME` adds that device's `vpn_next` (a master's next WireGuard key: addresses and public keys), so a phone follows a key rotation while its app is closed. From the VPN and from a controller LAN |
 | `GET /api/access` | the access rules, as the Access rules area shows them: `master`, `who` (each group and linked network with `kind`, `reach`, `peers`, `internet`, `admin`), `machines` |
 | `POST /api/access` | `{who: {name: {reach, peers, internet, admin, exit, subnet}}, new, new_as, new_lan}` gives `{saved}`. What a name leaves out stays as it is; `reach` lists machines, services like `cloud.papaya`, ports like `papaya:22`, `apps` or `all`; `subnet` is a LAN group's subnet at home. `new` makes a group that starts with `new_as` (nothing, apps, all); when `who` names the new group too, it starts with what is given there instead, as `kiwi-server access … --new` makes it. With `new_lan` (a subnet at home) the new group is a LAN group. A switch that is not `true` or `false`, or a `subnet` for a VPN group, gives 400 with `wrong` (`{"kids.admin": why}`) |
 | `POST /api/onion` | `{what, client, remove, anyway, new_address}` gives `{saved, address, clients, old}`: one onion service (`what` is `<service>.<machine>`) changed as `kiwi-server onion` changes it, from what the network has: made, or one more authorized `client`; `remove` takes it away, with `client` that client only; `new_address` gives it its next address (`old` stops answering with the next apply); `anyway` makes it although its pages were not seen to work through Tor. Its other clients stay as they are. 400 says why not |
@@ -852,8 +898,8 @@ certificate of the network's CA.
 | `POST /api/accounts` with `{op: erase, name, parts}` | *Erase everywhere*'s button: the apps by their `key` (`cloud@papaya`), then the account; gives `{done, job}` |
 | `GET /api/scim/token` | the SCIM API's tenant URL and its token's state: `{url, made}`, `made` being `{made, by}` or `null`. Never the token |
 | `POST /api/scim/token` | a new SCIM token: `{token, url}`, shown once; only its hash is kept. It replaces the token before; it opens `/scim/v2` and nothing else. In the audit log. `DELETE /api/scim/token` withdraws it (`{dropped}`). [SCIM](accounts.md#from-entra-id-or-okta-scim) |
-| `GET /api/spare` | on the control node: `{spare: false, machine, url, sent, words, level, why, behind, choices}`, `behind` naming both releases while the spare runs an older one, `sent` being when the spare last had the newest data and `choices` the machines that can be the spare. On the spare, without a login: `{spare: true, name, copy_at}` and no more: its machine, and when its copy of the network data is from (seconds since 1970; `null`: it has none that it could take over with) |
-| `POST /api/spare/take` | on the spare only, at `control-spare.<domain>`: `{password, anyway}` as `application/json`, the network password. 202 `{taking: true, url, ticket}` and it takes over: `url` is where to go on, and `GET /api/spare` there with the ticket (`Authorization: Bearer …`) also says `taking`, `step`, `error` and `busy`. 403 wrong password, 429 too many tries, 409 it cannot now. `anyway`: without the newest changes |
+| `GET /api/spare` | on the control node: `{spare: false, machine, url, sent, words, level, why, behind, choices}`, `behind` naming both releases while the spare runs an older one, `sent` being when the spare last had the newest data and `choices` the machines that can be the spare. On the spare, without a login: `{spare: true, name, copy_at}` and no more: its machine, and when its copy of the network data is from (seconds since 1970; `null`: it has none that it could take over with); `accounts: true` where no password takes over |
+| `POST /api/spare/take` | on the spare only, at `control-spare.<domain>`: `{password, anyway}` as `application/json`, the network password. Where admins have accounts `{recovery, anyway}`, or an admin's own device: `POST /api/spare/hello` `{name}` gives a challenge as `POST /api/controller/hello` does, `GET /api/spare/take` with its token what that device opens the store with, and `{gen, key, anyway}` takes over. 202 `{taking: true, url, ticket}` and it takes over: `url` is where to go on, and `GET /api/spare` there with the ticket (`Authorization: Bearer …`) also says `taking`, `step`, `error` and `busy`. 403 wrong password, 429 too many tries, 409 it cannot now. `anyway`: without the newest changes |
 | `GET /api/charge` | no login: `{role, number, name, acts, unsent, url, version}`: `acting` or `spare`, whether automatic jobs run there, and its kiwi-server release. The spare also says `taking`: whether a takeover runs there. `url`: where the control node's page answers now. After a takeover that is the spare's address first, then `https://control.<domain>`, once every master that answers leads that name to the new control node. A control node that was replaced and whose last jobs still end answers as the spare already, with the new control node's `number` and `name`; `ending` `{role, number, name}` is what it still is, for the machine that took over: its automatic jobs wait until this one stopped |
 | `POST /api/charge/again` | the other control node is off: automatic jobs start on this one. `{again: true}`, or `false` when they run already |
 | `POST /api/spare` | `{machine}`: the spare control node from now on, `""` for none. Gives the state and `job`, the apply it takes |
@@ -908,6 +954,7 @@ gives, without a login, what the status page shows, as data for a program to rea
 | `games` | each game server with `name`, `title`, `address`, `state` |
 | `linked` | each linked network and what it shares with this one: `network` (its name here), `domain`, `services` with the fields above (`ok` and `uptime` are `null` where this network does not check them), and `ca`: its CA's certificate when your devices may import it (it signs only its own names), else `null`. Empty without linked networks and with `?machine=` |
 | `join`, `play`, `status` | the sign-up page, the game page, the status page |
+| `control` | the control page's address (`https://control.home/`), empty while it is not known. Only inside the network: `/api/registry/public` and the website do not have the field |
 | `ca`, `ca_mark` | the network's CA (`/api/ca`), from which the `.home` names' certificates come, and its fingerprint: the first 32 hex digits of its SHA-256, as a controller invite ends with (8 from an older control node); the status page shows it too |
 | `machine` | with `?machine=NAME`: that machine and whether it is reachable |
 
@@ -916,6 +963,40 @@ and from its IP address on the LAN (`https://192.168.2.61/.well-known/kiwi`): a 
 the network from a name typed in, or by asking the addresses of the LAN. Under the
 public name (`public_status_hostname`) the service directory holds only what is open to the
 Internet. Kiwi's user side reads it.
+
+### Admin login checks
+
+An admin can read `GET /api/controllers/accounts`. It returns `mode` (the current
+`password` or `accounts`), `checks` in display order, and `missing` (titles still needed).
+Each check has `key`, `title`, `state` and `line`. For example,
+
+```json
+{"key":"factor","title":"Second factor","state":"ok","line":"Required for admins"}
+```
+
+On a password network the keys are `app`, `account`, `factor`, `store`, `recovery`, `backup`
+and `devices`. Refresh while a check is `checking` or `missing`. Either state disables
+**Use accounts**. Both `ok` and `warn` allow it. The factor row can include `reset`
+(account names for **Reset link**), and the devices row can include `devices`
+(names for **Set person…**). Only an admin's own device with a proved `store-open`
+login less than ten minutes old counts. An accounts network checks the account for
+the return to a password. A closed store gives one missing store row.
+
+Send JSON to `POST /api/controllers/accounts` from the admin's own account session.
+Include the session cookie and the `X-Kiwi-CSRF` header with the `csrf` value from GET.
+A controller key or a name in `X-Kiwi-Person` alone cannot establish that session.
+Responses include the checks and never echo a key or password.
+
+- `{"mode":"check","recovery":"…"}` checks the typed key. It grants no later approval.
+- `{"mode":"accounts","recovery":"…"}` requests account login. Send the key again.
+- `{"mode":"password","password":"…","again":"…"}` requests password login.
+  The two entries must match and have at least twelve characters.
+
+A queued change returns 202 with `job`. Read `GET /api/jobs/{job}` for its `state`
+and `stage` (`check`, `save`, `tell`, `done`). The job repeats the checks under the
+store lock. A second submission for the same change returns the same job.
+Invalid input gives 400, an absent login 401, and insufficient rights or a missing
+session check 403.
 
 ## For an app's login and lock screens
 
@@ -926,10 +1007,12 @@ an app locks itself.
 
 | Field | What it says |
 |---|---|
-| `login` | `{by, name, emergency}`. `by`: `controller`, `account` or `password` (the network password on the page); `name`: the account behind it, else the controller or the page's login; `emergency`: this login is an emergency login |
+| `login` | `{by, name, emergency}`. `by`: `controller`, `account`, `recovery` (an accounts network emergency login) or `password` (a password network login); `name`: the account behind it, else the controller or the page's login; `emergency`: this login is an emergency login |
 | `account_login` | `true` when logging in with an account exists |
 | `password` | `{taken, why}`: whether the network password would log in now. `why`: `daily`, `store-closed`, `accounts-down`, `no-admin`, or empty when it would not. With **Emergency only** an answer counts for up to half a minute |
 | `lock_after` | minutes without use after which the page locks (`security.lock_after`); 0: never |
+| `opens` | only for a controller while the secret store is closed: whether its own key opens it there (`POST /api/store/open`) |
+| `csrf` | what this login's forms send along (`csrf`, or the header `X-Kiwi-Csrf`). Only for a login of the page, never for a controller |
 
 With **Emergency only** on, opening the closed store or resetting the password with the recovery key records an
 emergency login immediately. Overview and the notification do not wait for a name. `POST /api/recover` records the
@@ -981,7 +1064,7 @@ rotation is under way.
    ([each secret and what happens to it](design/rotate-seed.md)). Desktop enrolment
    codes that are out stop working. Afterwards make
    a network backup, and make install media you have not used yet again.
-3. **The network password.** Give the current password and a new one. The old
+3. **The network password** on password networks. Give the current password and a new one. The old
    one opens nothing any more.
 
 4. **The CA certificate** (to try out). A new CA beside the old one: every
@@ -1283,15 +1366,16 @@ Then the app *Spare control node* (`control-spare`) runs there. A network has on
 
 ### Take over
 
-When the control node is off or broken, open `https://control-spare.<domain>` on the VPN, enter the network password and
-press **Take over**. Kiwi Server offers the same under *Controllers* while the control node does not answer. On the command line:
+When the control node is off or broken, open `https://control-spare.<domain>` on the VPN, enter the network password (the
+recovery key where admins have accounts) and press **Take over**. Kiwi Server offers the same under *Controllers* while the control node does not answer. On the command line:
 
 ```bash
-kiwi-server control take-over ~/kiwi/fleet.yaml            # asks for the network password
+kiwi-server control take-over ~/kiwi/fleet.yaml            # asks for the network password or the recovery key
 kiwi-server control take-over ~/kiwi/fleet.yaml --force    # without the newest changes, when it does not hand over
 ```
 
-It takes the network password also where that is set to emergencies only, not a login with an account.
+It takes the network password also where that is set to emergencies only, not a login with an account. Where admins have accounts,
+the command and Kiwi Server take over with the key of an admin's own computer. Only another computer needs the recovery key.
 
 1. If the control node still answers, it hands over its newest data and becomes the spare. This is also the way to change the
    control node on purpose. While a job runs there it does not hand over: wait, or go on without its newest changes.

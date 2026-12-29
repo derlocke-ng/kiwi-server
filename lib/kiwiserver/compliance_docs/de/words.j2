@@ -12,6 +12,8 @@
                   "debian": "unattended-upgrades", "armbian": "unattended-upgrades",
                   "coreos-ram": "der Control Node erstellt das neue Image und startet die Maschine im Wartungsfenster damit neu"} %}
 {% set DAYS = {"Mon": "Mo", "Tue": "Di", "Wed": "Mi", "Thu": "Do", "Fri": "Fr", "Sat": "Sa", "Sun": "So"} %}
+{# the control page where admins have accounts #}
+{% set OWN_ACCOUNTS = "ein eigenes Konto je Admin; jeder Computer, der das Netzwerk verwaltet, hat einen eigenen Schlüssel" %}
 {% set DATA = {
   "accounts": {"name": "Konten (Kanidm)", "purpose": "ein Login für die Dienste des Netzwerks",
                "who": "Personen mit einem Konto im Netzwerk; Personen, die eines beantragen",

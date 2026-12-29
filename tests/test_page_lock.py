@@ -80,7 +80,7 @@ class LockBase(WebBase):
             return {"access_token": "a", "id_token": id_token(**dict({"iss": CLIENT["issuer"], "aud": CLIENT["client"], "iat": now, "exp": now + 900,
                                                                      "auth_time": asked}, **self.at["claims"]))}
         self.enterContext(mock.patch.object(play, "_get", get))
-        self.c.admin_client = lambda: CLIENT
+        self.c.admin_client = lambda: None if self.c.locked() else CLIENT          # (it is in the store)
         self.c.admin_back = lambda: "https://control.damson.example/login/back"
         self.c.play_conf = lambda issuer: CONF
 
@@ -477,6 +477,34 @@ class PageLockTest(LockBase):
         self.assertNotIn(self.token, body)
 
 
+class CornerTest(LockBase):
+    """Who is logged in, at the foot of the page's sidebar (ui.logged_in, Kiwi Server's too): name, role and menu, under the store's line."""
+    def corner(self):
+        with mock.patch.dict(os.environ, KIWI_UI="shared"):
+            body = self.get("/controllers")[1]
+        self.assertLess(body.index('class="adw-store"'), body.index('start adw-me"'))
+        self.assertEqual(body.count('action="/lock-page"'), 1)
+        part = re.search(r'<details class="pm start adw-me".*?</details>', body, re.S).group()
+        return [re.search(r"<%s>([^<]*)</%s>" % (t, t), part).group(1) for t in ("b", "small")], \
+            re.findall(r'action="([^"]+)".*?<b>([^<]*)</b>', part, re.S), re.search(r'adw-face"[^>]*>([^<]*)<', part).group(1)
+
+    def test_with_one_password(self):
+        self.assertEqual(self.corner(), (["admin", ""], [("/lock-page", "Lock now"), ("/logout", "Log out")], "A"))
+        self.accounts()                         # (admins with accounts of their own: somebody else can log in here)
+        self.assertEqual([e[1] for e in self.corner()[1]], ["Lock now", "Switch user", "Log out"])
+
+    def test_an_account_and_its_role(self):
+        self.accounts()
+        for person, group, role in (("mira", "admins", "Admin"), ("kai", "viewers", "Viewer")):
+            self.cookie = "kiwi_session=" + self.c.login_person(person, "?", [group])
+            self.assertEqual(self.corner(), ([person, role], [("/lock-page", "Lock now"), ("/logout", "Switch user"), ("/logout", "Log out")],
+                                             person[0].upper()))
+
+    def test_an_emergency_login(self):
+        with mock.patch.object(self.c, "session", lambda t: "emergency (omar)"):
+            self.assertEqual(self.corner()[0], ["omar", "Emergency login"])
+
+
 class AccountLockTest(LockBase):
     def setUp(self):
         super().setUp()
@@ -517,6 +545,25 @@ class AccountLockTest(LockBase):
             with self.subTest(path):
                 self.assertEqual((self.by_account(path)[0], self.new), (200, False))
                 self.assertEqual(self.send("/", cookie=locked)[0], 423)
+
+    def test_help_before_and_after_the_page_locks(self):
+        self.c._roles_put({"mira": ["admins"], "jonas": ["admins"]})
+        self.c.store.add("phone", store.keygen(self.c.store.pq())[1])
+        self.c.set_person("phone", "mira")
+        for status in (200, 423):
+            code, body = self.get("/")
+            self.assertEqual(code, status)
+            self.assertEqual(body.count('href="/login/help">Can\'t log in?'), 1)
+            self.later(6)
+        for cookie in ("", self.cookie):
+            code, body, headers = self.send("/login/help", cookie=cookie)
+            self.assertEqual(code, 200)
+            self.assertNotIn("set-cookie", headers)
+            self.assertNotIn("mira", body)
+            for words in ("Another admin", "Your phone or computer", 'href="/recover">Recovery key', "Sets a new network password"):
+                self.assertIn(words, body)
+            self.assertGreaterEqual(body.count('class="pm adw-help"'), 2)
+        self.assertEqual(self.c.page_state(self.token)[0], "locked")
 
     def test_the_same_login_goes_on(self):
         csrf, locked = self.c.csrf(self.token), self.cookie
@@ -594,7 +641,21 @@ class AccountLockTest(LockBase):
 class LoginPageTest(LockBase):
     def shown(self):
         body = self.send("/login")[1]
-        return "Log in with account" in body, 'name="password"' in body, "Trouble logging in?" in body
+        account, password = "Log in with account" in body, 'name="password"' in body
+        for words in ('href="/recover"', "Credential reset"):           # (one password: as before accounts came)
+            self.assertEqual(body.count(words), 1)
+        if account:
+            self.assertEqual(body.count('href="/login/help">Can\'t log in?'), 1)
+            self.assertEqual('name="password"' in self.send("/login/help")[1], password)
+        self.assertEqual("Forgot the password?" in body, password)
+        return account, password, "Trouble logging in?" in body
+
+    def test_a_wrong_password_beside_the_accounts_can_be_typed_again(self):
+        self.accounts()
+        body = self.send("/login", form={"password": "not this one at all"})[1]         # (from "Can't log in?" too)
+        self.assertIn("Wrong password.", body)
+        self.assertRegex(body, r'<details open><summary>Network password</summary>\s*<form method="post" action="/login"')
+        self.assertIn('name="password"', body)
 
     def test_the_network_password_is_there_while_it_would_be_taken(self):
         self.assertEqual(self.shown(), (False, True, False))            # (no accounts)
@@ -616,7 +677,7 @@ class LoginPageTest(LockBase):
             self.assertTrue(self.c.login(self.PW))
             self.answers = True
             self.c.lock_store()
-            self.assertEqual(self.shown()[1:], (True, False))           # (a closed store opens with it only)
+            self.assertEqual(self.shown(), (False, True, False))        # (a closed store opens with it only)
 
     def test_login_caches(self):
         self.c._why_kept = (self.c.clock() + 30, "")

@@ -167,7 +167,7 @@ class TestWhatIsSaid(Node):
         self.c.set_unlock_key("pixel", KEYS[0])
         self.has(*self.HOSTS, keys=KEYS[:1])
         self.states = {"lime": "down"}
-        self.c.store = mock.Mock(ways=lambda: [("pixel", "k")])
+        self.c.store = mock.Mock(ways=lambda: [("pixel", "k")], dir=os.path.dirname(self.f.path))     # (a network with one password)
         self.c._for_the_keys_now = self.c._whose_put = lambda *a: None
         self.c.controller_kinds, self.c._whose = dict, lambda: None
 

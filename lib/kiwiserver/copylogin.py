@@ -1,15 +1,7 @@
-"""A new machine fetches the network backup from a machine of the network by itself (backlog 73, the owner's word of 16
-December 2026; docs/design/restore-from-a-machine.md).
+"""Fetch the newest encrypted network backup from a machine that keeps it (docs/design/restore-from-a-machine.md).
 
-The first machine is lost. Its network backup lies on the others, encrypted for the recovery key; they let in an SSH key
-only, and that key is in the backup. So there is one more key, for this alone: derived from the recovery key and the
-network password together. A machine that keeps network backups lets it in for one command, which hands over the
-newest one, still encrypted. Whoever restores types both, and an address; nothing else has to be kept anywhere.
-
-Derived, so nobody stores it: the recovery key gives the key that signs the network backups (store.copy_key_from, in the
-open store), that one is the salt, and the password goes through scrypt. The control node knows the password only at a
-login and when it is set: it notes the public half then, in the secret store, and every network backup it stores puts that
-into place."""
+The control node can derive one SSH key whenever the store is open and the older one when it knows the network
+password too. Only their public lines are kept. Each lets a new machine run just kiwi-last-copy."""
 import base64
 import hashlib
 import hmac
@@ -28,14 +20,17 @@ from .util import KiwiError
 MARK = "kiwi-copy"                          # its line's comment in root's authorized_keys
 SEND_PATH = "/usr/local/sbin/kiwi-last-copy"
 SSHD = "/etc/ssh/sshd_config.d/00-kiwi-copy.conf"
-FILE = "copy-login.json"                    # in secrets/: {"key": its public line, "at": since when}
+FILE = "copy-login.json"                    # in secrets/: {"key": password line, "recovery": recovery line, "at": since when}
 STATE = "copy_login"                        # in the network's state: {machine: the print of the key it lets in}
 COPY_MAX = 64 << 20                         # bytes of a network backup taken over SSH
 WAIT = 120                                  # seconds for all of it
 
 
 def _seed(copy_key, password):
-    salt = hmac.new(str(copy_key).strip().encode(), b"kiwi-server fetches a network backup 1", hashlib.sha256).digest()
+    key = str(copy_key).strip().encode()
+    if password is None:
+        return hmac.new(key, b"kiwi-server fetches a network backup 2", hashlib.sha256).digest()
+    salt = hmac.new(key, b"kiwi-server fetches a network backup 1", hashlib.sha256).digest()
     return hashlib.scrypt(str(password).strip().encode(), salt=salt, n=1 << 15, r=8, p=1, maxmem=64 << 20, dklen=32)
 
 
@@ -52,8 +47,8 @@ def _field(b):
     return struct.pack(">I", len(b)) + b
 
 
-def pair(copy_key, password):
-    """(the private key as OpenSSH reads it, its public line) for a copy key and the network password."""
+def pair(copy_key, password=None):
+    """(the private key as OpenSSH reads it, its public line) for the copy key, with the password on older machines."""
     seed = _seed(copy_key, password)
     pub = _public(seed)
     blob = _field(b"ssh-ed25519") + _field(pub)
@@ -96,42 +91,56 @@ def authorized_line(public):
     return 'command="%s",restrict %s %s' % (SEND_PATH, public, MARK)
 
 
-def install(host, tgt, public, runner=None):
-    """`public` may fetch the newest network backup from this machine, and nothing else; the one before it may not."""
+def install(host, tgt, public, runner=None, recovery=None):
+    """Replace all the copy logins, each restricted to the same command."""
     from . import backup
+    lines = "".join(authorized_line(line) + "\n" for line in (recovery, public) if line)
     (runner or remote.run)(tgt, INSTALL % {"send": SEND_PATH, "script": SEND % {"dir": backup.REMOTE_DIR}, "mark": MARK, "sshd": SSHD},
-                           (authorized_line(public) + "\n").encode())
+                           lines.encode())
 
 
 def read(secrets):
-    """{"key": the public line the machines should let in, "at": since when} from the open store (`secrets`: its folder),
-    or {}."""
+    """The public lines in the open store and when they changed. Older stores have only `key`."""
     try:
         got = json.loads(util.read_text(os.path.join(secrets, FILE)))
-        return got if isinstance(got, dict) and got.get("key") else {}
+        return got if isinstance(got, dict) and (got.get("key") or got.get("recovery")) else {}
     except (OSError, ValueError):
         return {}
 
 
-def note(secrets, public, now=None):
-    """A password was typed that is right: its key is the one from now on. True when it is another than before."""
-    if read(secrets).get("key") == public:
+def note(secrets, public=None, now=None, recovery=None, alone=True):
+    """`recovery`: the line of the recovery key alone, `alone`: whether it lets anybody in (only where admins have accounts: a network
+    with one password asks for that too, the owner, 16 Dec 2026). A new recovery key ends the password's line of the old one."""
+    was = read(secrets)
+    before = dict(was)
+    if recovery and was.get("recovery") not in (None, recovery):
+        was.pop("key", None)
+    if not alone:
+        recovery = None
+        was.pop("recovery", None)
+    if public:
+        was["key"] = public
+    if recovery:
+        was["recovery"] = recovery
+    if was == before:
         return False
-    util.write_text(os.path.join(secrets, FILE), json.dumps({"key": public, "at": int(time.time() if now is None else now)}) + "\n", 0o600)
+    was["at"] = int(time.time() if now is None else now)
+    util.write_text(os.path.join(secrets, FILE), json.dumps(was) + "\n", 0o600)
     return True
 
 
 def ready(mine, state, names):
     """Those of `names` from which a new machine can fetch the network backup now. `mine`: read(); `state`: the network's."""
     on = (state or {}).get(STATE) or {}
-    return [n for n in names if mine.get("key") and on.get(n) == key_print(mine["key"])]
+    prints = [key_print(mine[k]) for k in ("recovery", "key") if mine.get(k)]
+    return [n for n in names if on.get(n) in prints]
 
 
 def waits(mine, state):
     """Was no network backup stored since the key is another one? (One is made then; a machine that was off meanwhile
     gets the key with a later one.)"""
     kept = [t for t in (((state or {}).get("copy") or {}).get("hosts") or {}).values() if isinstance(t, (int, float))]
-    return bool(mine.get("key")) and bool(kept) and max(kept) < (mine.get("at") or 0)
+    return bool(mine.get("recovery") or mine.get("key")) and bool(kept) and max(kept) <= (mine.get("at") or 0)      # (the same second: not known)
 
 
 def stored(state, name, public):
@@ -151,7 +160,7 @@ def address_of(text):
     return m.group("six") or m.group("host") or m.group("bare"), port
 
 
-def fetch(address, recovery, password, runner=subprocess.run):
+def fetch(address, recovery, password=None, runner=subprocess.run):
     """The newest network backup a machine keeps (bytes). Who answers there needs no proof: what comes is checked against
     the recovery key before anything of it is used, and a key like this one tells a wrong machine nothing."""
     from . import store
@@ -184,7 +193,9 @@ def fetch(address, recovery, password, runner=subprocess.run):
     said = (r.stderr or b"").decode(errors="replace").strip().splitlines()[-1:] or ["nothing"]
     if r.returncode == 4:
         raise util.NamedError("copy-none", "%s keeps no network backup: try another machine of the network" % where)
-    if "Permission denied" in said[0]:
+    if r.returncode == 255 and re.search(r"^(?:root@.+: )?Permission denied(?: \([^)]+\))?\.?$", said[0]):
+        if password is None:
+            raise util.NamedError("copy-login-refused", "This machine refused the recovery key alone.")
         raise util.NamedError("copy-login-refused", "%s does not let this recovery key and this password in together. The password is the control "
                               "page's, as it was last. If both are right, that machine keeps no network backup, or only one from before 2.370.0: "
                               "try another machine of the network, or restore from a file" % where)

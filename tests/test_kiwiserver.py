@@ -8833,7 +8833,7 @@ class TestMounts(Base):
         self.assertIn("$etc/crypttab", tail)
         self.assertIn("etc=${KS_ETC:-/etc}", tail)
         self.assertIn('[[ $enc == 1 ]]', tail)                            # only a new, empty disk is encrypted
-        self.assertLess(tail.index("    ks_mounts\n"), tail.index("    ks_role_apply_role\n"))
+        self.assertLess(tail.index("    ks_data_mounts\n"), tail.index("    ks_role_apply_role\n"))
         self.assertIn("nofail", tail)                                    # a disk that is gone does not keep the machine from booting
         self.assertLess(tail.index("install -m 0644 /dev/null $etc/fstab"), tail.index("sed '/^# kiwi-server"))    # uCore has no fstab
         self.assertIn("[[ -n $fmt ]] || ks_die", tail)                   # no filesystem and none asked for: stop, never format
@@ -8845,7 +8845,7 @@ class TestMounts(Base):
         self.assertNotIn("KS_MOUNTS", plain)                             # a machine with one disk: nothing to mount
         self.assertIn("mounts): none", plain)
         self.assertNotIn("cryptsetup luksFormat", plain)
-        self.assertLess(plain.index("    ks_mounts\n"), plain.index("    ks_role_apply_role\n"))         # only to take away what was
+        self.assertLess(plain.index("    ks_data_mounts\n"), plain.index("    ks_role_apply_role\n"))         # only to take away what was
         del h
 
     def test_the_last_disk_leaves_the_boot_configuration_too(self):
@@ -8861,7 +8861,7 @@ class TestMounts(Base):
         # (its own folder for units: a kiwi-data-disks.service in the test computer's /etc made it disable that, CI 26 Dec 2026)
         env = dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KS_ETC=os.path.join(t, "etc"),
                    KS_SYSTEMD_DIR=os.path.join(t, "units"))
-        script = "ks_say() { :; }\n" + "\n".join(rolesmod.mount_lines([])) + "\nks_mounts\n"
+        script = "ks_say() { :; }\n" + "\n".join(rolesmod.mount_lines([])) + "\nks_data_mounts\n"
         for _ in range(2):                                               # the second time there is nothing left to do
             r = subprocess.run(["bash", "-euc", script], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -8888,7 +8888,7 @@ class TestMounts(Base):
         write(os.path.join(t, "etc", "fstab"), before)
         write(os.path.join(t, "etc", "crypttab"), "")
         rows = [("LABEL=a", os.path.join(t, "mnt", "a"), None, False), ("LABEL=b", os.path.join(t, "mnt", "b"), None, False)]
-        script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + "\n".join(rolesmod.mount_lines(rows, {})) + "\nks_mounts\n")
+        script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + "\n".join(rolesmod.mount_lines(rows, {})) + "\nks_data_mounts\n")
         env = dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KS_ETC=os.path.join(t, "etc"),
                    KS_SBIN=os.path.join(t, "sbin"), KS_SYSTEMD_DIR=os.path.join(t, "units"), KIWI_DATA_RUN=os.path.join(t, "run"))
         r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
@@ -8933,7 +8933,7 @@ class TestMounts(Base):
                 if text is not None:
                     write(p, text)
             rows = [("LABEL=a", at, None, True)]
-            script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + also + "\n".join(rolesmod.mount_lines(rows, {at: "file"})) + "\nks_mounts\n")
+            script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + also + "\n".join(rolesmod.mount_lines(rows, {at: "file"})) + "\nks_data_mounts\n")
             r = subprocess.run(["bash", "-c", script], env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"],
                                                                  KS_BUNDLE_DIR=os.path.join(t, "pieces"), KS_SBIN=t, KS_SYSTEMD_DIR=t, KS_PLACE_DIR=os.path.join(t, "place"),
                                                                  KS_ETC=os.path.join(t, "etc")), capture_output=True, text=True)
@@ -10184,7 +10184,7 @@ class TestAsleep(Base):
 ks_say() { :; }
 ks_warn() { echo "$*" >&2; }
 ks_main() {
-    for f in ks_whose ks_watchdog ks_journal_days ks_motd ks_wol ks_mounts; do eval "$f() { :; }"; done
+    for f in ks_whose ks_watchdog ks_journal_days ks_motd ks_wol ks_data_mounts; do eval "$f() { :; }"; done
     ks_role_apply_role() { echo applied; }
     ks_role_apply
     exit 0

@@ -54,7 +54,7 @@ class Machine(keys.OnTheMachine):
 
     def none(self):
         """An apply after the last data disk was taken out of the settings."""
-        script = "set -euo pipefail\n" + "\n".join(rolesmod.no_mount_lines()).replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")) + "\nks_mounts\n"
+        script = "set -euo pipefail\n" + "\n".join(rolesmod.no_mount_lines()).replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")) + "\nks_data_mounts\n"
         r = subprocess.run(["bash", "-c", script], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 

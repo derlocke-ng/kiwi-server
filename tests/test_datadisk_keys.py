@@ -71,8 +71,20 @@ class TestTheWay(test_kiwiserver.Base):
             self.assertIn("/dev/disk/by-id/ata-A /mnt/data xfs %s\nKS_MOUNTS" % row, script)
             for text in (key, util.b64(key)):
                 self.assertNotIn(text, script, row)
-            part = script[script.index("\nks_mounts() {"):script.rindex("\nKS_MOUNTS")]      # (elsewhere a tool decodes what it is given)
+            part = script[script.index("\nks_data_mounts() {"):script.rindex("\nKS_MOUNTS")]      # (elsewhere a tool decodes what it is given)
             self.assertNotIn("base64 -d", part, row)
+
+    def test_the_role_takes_no_name_of_kiwi_stacks_library(self):
+        """Both run in one shell and the later definition wins: the role's step for data disks had the name of the library's list of the
+        containers' folders (kiwi-stack 0.12.0), so a change of the container runtime would have copied nothing (29 Dec 2026)."""
+        lib = util.read_text(os.path.join(HERE, "..", "roles", "common", "lib.sh"))
+        names = lambda text: set(re.findall(r"^\s*(\w+)\(\) *[{(]", text, re.M))      # noqa: E731
+        for more in ({"target": "debian", "debian": {"encrypt": True}}, {"target": "ucore"}):
+            script = self.render(self.host(**more).fleet, "x")
+            self.assertIn(lib.rstrip("\n"), script)
+            own = names(script.replace(lib.rstrip("\n"), ""))
+            self.assertIn("ks_data_mounts", own)
+            self.assertEqual(own & names(lib), set())
 
     def test_the_key_file_travels_in_the_secrets_bundle(self):
         """A machine that keeps key files gets them with its pieces: a file only root may read, so in the secrets bundle
@@ -106,7 +118,7 @@ class TestTheWay(test_kiwiserver.Base):
         one = text[text.index("    def one(h, prefix, after_boot=False):"):]
         self.assertLess(one.index("atrestmod.check(h, tgt)"), one.index("unlock.put_data_keys(h, tgt)"))     # never onto a plain disk
         self.assertLess(one.index("unlock.put_data_keys(h, tgt)"), one.index('remote.put(tgt, script.encode(), "/var/lib/kiwi-server/role.sh"'))
-        self.assertLess(one.index("rc, tgt = remote.run_apart(tgt, times + run_role("), one.rindex("data_disk_keys(h, tgt)"))
+        self.assertLess(one.index("rc, tgt = remote.run_apart(tgt, times + told + run_role("), one.rindex("data_disk_keys(h, tgt)"))
         bind = util.read_text(unlock.__file__)
         bind = bind[bind.index("def bind(host, tgt, servers, force=False):"):bind.index("def data_way(host):")]
         self.assertIn("data_disks(host, tgt, wanted_tree, servers=servers, anew=force, singles=singles)", bind)     # both trees of its system disk
@@ -189,7 +201,7 @@ class OnTheMachine(unittest.TestCase):
         return ("set -Eeuo pipefail\ntrap 'echo \"the role stopped: $BASH_COMMAND\" >> %s' ERR\n" % os.path.join(self.t, "stopped") + "ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { echo \":: $*\"; }\n"
                   + lines.replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")).replace("/dev/mapper/", os.path.join(self.t, "mapper") + "/")
                   .replace("== /dev/disk/by-id/*", "== %s*" % self.dev(""))
-                  + "\nks_mounts\n")
+                  + "\nks_data_mounts\n")
 
     def run_role(self, rows, ways, bundle=None):
         script = self.role_script(rows, ways)
@@ -829,7 +841,7 @@ class TestTheRole(OnTheMachine):
         self.assertEqual(self.run_role([(self.dev("a"), at, "", False)], {}).returncode, 0)
         self.assertIn("kiwi-server mounts: begin", self.etc("fstab"))
         script = ("set -euo pipefail\n" + "\n".join(rolesmod.no_mount_lines()).replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys"))
-                  + "\nks_mounts\n")
+                  + "\nks_data_mounts\n")
         r = subprocess.run(["bash", "-c", script], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("kiwi-server", self.etc("fstab") + self.etc("crypttab"))

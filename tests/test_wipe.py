@@ -1432,7 +1432,7 @@ class TestRemoveAndErase(Base):
         script = wipe.rolesmod.render_script(h, roles[h.role], "3.0.0", wipe.rolesmod.common_lib())
         self.assertIn(f.machine_mark(h), script)
         steps = script[script.index("\nks_role_apply() {"):]
-        self.assertLess(steps.index("ks_whose"), steps.index("ks_mounts"))
+        self.assertLess(steps.index("ks_whose"), steps.index("ks_data_mounts"))
         self.assertTrue(wipe.rolesmod.WHOSE.startswith("/var/lib/kiwi-server/") and "\nKS_STATE_DIR=/var/lib/kiwi-server\n" in script)
 
     def test_its_silence_is_asked_for_from_before_the_erase(self):

@@ -292,7 +292,7 @@ def mount_lines(mounts, ways=None):
     if not mounts:
         return no_mount_lines()
     out = ["# ---- data disks (fleet.yaml mounts) --------------------------------------",
-           "ks_mounts() {",
+           "ks_data_mounts() {",
            "    local f dev at fmt enc way real state fs name kf mk made half src uuid opts piece port now was disks etc=${KS_ETC:-/etc} sbin=${KS_SBIN:-/usr/local/sbin}",
            "    disks=$etc/kiwi-server/disks",
            "    ks_mkfs() {     # FORMAT DEVICE [again]: the tool comes along where a small system has none (Debian: xfsprogs)",
@@ -559,7 +559,7 @@ def mount_lines(mounts, ways=None):
 
 
 def _opener_lines():
-    """What puts DATA_OPENER_SH and its unit on the machine, as lines of ks_mounts."""
+    """What puts DATA_OPENER_SH and its unit on the machine, as lines of ks_data_mounts."""
     from . import luks
     return (["    install -d \"$sbin\" \"${KS_SYSTEMD_DIR:-/etc/systemd/system}\"",
              "    cat > \"$sbin/kiwi-data-disks.new\" <<'KS_DATA_OPENER'"] + DATA_OPENER_SH.rstrip("\n").split("\n") + ["KS_DATA_OPENER",
@@ -574,7 +574,7 @@ def no_mount_lines():
     the rest for the next apply. The key files stay: a disk taken out of the fleet file by mistake opens again with its
     line back."""
     return ["# ---- data disks (fleet.yaml mounts): none, and none left from before -----",
-            "ks_mounts() {"] + PLACE_LINES + [
+            "ks_data_mounts() {"] + PLACE_LINES + [
             "    local f etc=${KS_ETC:-/etc} unit=${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-data-disks.service left=",
             "    # (the way back after pieces that did not apply: this role can be older than a data disk of the network's settings)",
             "    if [[ ${KS_WAY_BACK:-0} == 1 ]]; then",
@@ -1294,7 +1294,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     master = bundle is not None and role.node_type == "master"
     if master:
         lines += goodbye_lines(folder)
-    lines += ["ks_role_apply() {"] + (["    ks_goodbye"] if master else []) + ["    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_wol", "    ks_asleep", "    ks_mounts",
+    lines += ["ks_role_apply() {"] + (["    ks_goodbye"] if master else []) + ["    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_wol", "    ks_asleep", "    ks_data_mounts",
               "    ks_role_apply_role", "}", ""]
     lines += [
               "# ---- post script (fleet.yaml post_script) -----------------------------",

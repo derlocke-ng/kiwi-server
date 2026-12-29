@@ -122,6 +122,10 @@ else changes there until its admin ends the link too. The word counts only over 
 **Silence is never read as an end:** a network that was off meanwhile sees a link without an answer. When the network says anything else
 again, or its link file is taken again, `ended` goes.
 
+What one linked network says (this, a new CA, its machines' requests) changes the network's data at most six times an hour, since each
+change encrypts it anew. What it says beyond that is kept, and its last word is taken once there is room. Its link file taken again
+counts at once.
+
 `tests/test_link_end.py` cuts it at every write.
 
 ## Names and certificates

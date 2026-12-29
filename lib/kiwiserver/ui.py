@@ -4553,15 +4553,16 @@ def desktop_overview(v, said, now):
     name, rep, row_ = v["name"], v.get("report"), v.get("row") or {}
     f = (rep or {}).get("facts") or {}
     parts = []
-    if v.get("media"):
-        old = v.get("media_old")
-        parts.append(group("Install media", [
-            row("Its install media, %d MB" % round(v["media"] / 1048576), "Outdated: made before its keys were rotated" if old else
-                "For a USB stick to start %s from" % name, lines=0, icon=["dialog-warning-symbolic", "warn", "Make it again"] if old else None,
-                info="It installs its OS on an encrypted disk and is enrolled at its first start, within 14 days.",
-                buttons=[button("Download", "/desktops/%s/media" % name, "suggested"),
-                         button("Delete", "desk-media-drop:" + name, ask=["Delete its install media here?", "Make install media… makes "
-                                                                                "them again.", "Delete"])])], where="page"))
+    # the control node's (the page: a download), and the ones this controller made itself (Kiwi Server: `media_here`)
+    for size, old, where, first in ((v.get("media"), v.get("media_old"), "page", button("Download", "/desktops/%s/media" % name, "suggested")),
+                                    (v.get("media_here"), v.get("media_here_old"), "app", button("Write stick…", "desk-stick:" + name, "suggested"))):
+        if size:
+            parts.append(group("Install media", [
+                row("Its install media, %d MB" % round(size / 1048576), "Outdated: made before its keys were rotated" if old else
+                    "For a USB stick to start %s from" % name, lines=0, icon=["dialog-warning-symbolic", "warn", "Make it again"] if old else None,
+                    info="It installs its OS on an encrypted disk and is enrolled at its first start, within 14 days.",
+                    buttons=[first, button("Delete", "desk-media-drop:" + name, ask=["Delete its install media here?", "Make install media… makes "
+                                                                                     "them again.", "Delete"])])], where=where))
     if said["takes"]:
         acts = [row("Update OS", "Its OS update, now: rpm-ostree or apt", go="desk-order:update:" + name, act=True),
                 row("Apply profile", "Reapply CA and VPN", go="desk-order:profile:" + name, act=True)]

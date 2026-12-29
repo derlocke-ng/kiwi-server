@@ -11,7 +11,7 @@ import urllib.parse
 from unittest import mock
 
 import test_ui as t
-from kiwiserver import areas, card, cli, controlsync, machtable, qr, ui, util
+from kiwiserver import addone, areas, card, cli, controlsync, install, machtable, qr, rotate, ui, util
 
 
 APP = os.path.join(t.ROOT, "gui", "kiwi-server-gui")
@@ -163,6 +163,48 @@ class AppPlaces(unittest.TestCase):
                     self.assertTrue(callable(then))
                     if verb in ("add", "ticked"):        # a second lookup used to raise only when clicked
                         then()
+
+    def test_a_desktops_install_media_have_their_buttons(self):
+        """The control page has Download and Delete for the ones it made; the app made its own and said nothing of them (backlog 578)."""
+        w = types.SimpleNamespace(doc=self.w.doc, busy=False, toast=mock.Mock(), write_stick=mock.Mock(), render_current=mock.Mock(),
+                                  clients_of=lambda: {"annas-laptop": {}})
+        env = dict(self.env, util=util, rotatemod=rotate, installmod=install)
+        bind(w, env, "Window", "desk_media_file", "desk_media_old", "desk_stick", "desk_media_drop", "has_record")
+        out = os.path.join(w.doc.dir, "output")
+        self.assertIsNone(w.desk_media_file("annas-laptop"))
+        for n, name in enumerate(("annas-laptop-silverblue.iso", "annas-laptop-bluefin.iso", "annas-laptop-2-bluefin.iso")):
+            util.write_text(os.path.join(out, name), "x")
+            os.utime(os.path.join(out, name), (1766500000 + n, 1766500000 + n))
+        newest = os.path.join(out, "annas-laptop-bluefin.iso")
+        self.assertEqual(w.desk_media_file("annas-laptop"), newest)
+        self.assertFalse(w.desk_media_old("annas-laptop", newest))
+        util.write_text(os.path.join(w.doc.dir, "secrets", "rotation.json"), json.dumps({"last": {"seed": "2025-12-24T12:00:00+00:00"}}))
+        self.assertTrue(w.desk_media_old("annas-laptop", newest))
+        self.assertEqual((w.has_record("annas-laptop", newest), w.has_record("fig", "fig.iso"), w.has_record("board", "board.img")), (False, True, False))
+        w.busy = True                                       # (a job may be writing them)
+        self.assertIsNone(w.desk_media_file("annas-laptop"))
+        w.busy = False
+        self.w.desk_stick, self.w.desk_media_drop = w.desk_stick, w.desk_media_drop
+        place = ui.desktop_place(t.made_up_desktop(media_here=1400 << 20))
+        row, = [r for p in ui.for_side(place["parts"], "app") if p.get("title") == "Install media" for r in p["rows"]]
+        self.assertEqual([b["label"] for b in row["buttons"]], ["Write stick…", "Delete"])
+        write, drop = (self.w.ui_action(b["do"]) for b in row["buttons"])
+        write()
+        w.write_stick.assert_called_once_with("annas-laptop", newest)
+        drop()
+        self.assertEqual(os.listdir(out), ["annas-laptop-2-bluefin.iso"])
+        self.assertEqual([p["where"] for p in place["parts"] if p.get("title") == "Install media"], ["app"])     # (the page's: its own)
+
+    def test_a_desktop_is_added_without_a_master(self):
+        """Its form asks nothing about a VPN there (backlog 728): what is not asked is no fault."""
+        for kind, values, full in (("desktop", {}, False), ("managed", {}, True), ("desktop", {"vpn": True, "traffic": "everything"}, True)):
+            said = []
+            d = types.SimpleNamespace(clean=lambda: "desk", go=mock.Mock(**{"get_label.return_value": "Add desktop"}), note=mock.Mock(), form_kind=kind,
+                                      form=mock.Mock(**{"values.return_value": dict(values, name="desk")}),
+                                      add_computer=lambda *a, said=said, **kw: said.append((a[:4], kw)))
+            bind(d, self.env, "DeviceDialog", "add_agent")
+            d.add_agent()
+            self.assertEqual(said, [(("desk", bool(values.get("vpn")), full, None), {"managed": kind == "managed"})])
 
     def test_the_persons_menu(self):
         """Whose window it is (backlog 670): in a network with one password "admin", and no word of accounts."""

@@ -327,6 +327,8 @@ def places():
     for tab in ("overview", "settings", "history"):
         yield ui.desktop_place(made_up_desktop(), tab), ("app", "page")
         yield ui.desktop_place(made_up_desktop("office-pc"), tab), ("app", "page")
+    yield ui.desktop_place(made_up_desktop(media=1400 << 20)), ("page",)
+    yield ui.desktop_place(made_up_desktop(media_here=1400 << 20, media_here_old=True)), ("app",)
     # a desktop with its place on the VPN in a group, and a device's VPN group page
     yield ui.desktop_place(made_up_desktop(vpn={"address": "10.9.3.9", "group": "family", "split": True},
                                            groups=made_up_choices()), "settings"), ("app", "page")

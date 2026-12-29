@@ -10546,6 +10546,10 @@ class Window(Adw.ApplicationWindow):
         b.connect("clicked", lambda *_: self.write_stick(h, media))
         return b
 
+    def has_record(self, h, media):
+        """A machine's .iso has its build's record beside it; a board's image and a desktop's .iso are read for their sum."""
+        return media.endswith(".iso") and h not in self.clients_of()
+
     def write_stick(self, h, media):
         """The sticks are asked of the computer beside the window (lsblk, UDisks2), then the question."""
         from kiwiserver import stick as stickmod
@@ -10556,7 +10560,7 @@ class Window(Adw.ApplicationWindow):
             # and the size and model of a drive the system does not call removable (a USB disk)
             about = stickmod.about([d for d, _ in sticks]) if sticks else {}
             try:
-                sha = installmod.digest(media) if sticks and not media.endswith(".iso") else None
+                sha = installmod.digest(media) if sticks and not self.has_record(h, media) else None
             except OSError:
                 GLib.idle_add(lambda: (self.toast(installmod.MAKE_AGAIN, "warning"), False)[1])
                 return
@@ -10570,7 +10574,7 @@ class Window(Adw.ApplicationWindow):
         if not sticks:
             self.toast("No USB stick is plugged in", "warning")
             return
-        if media.endswith(".iso"):
+        if self.has_record(h, media):
             sha = installmod.saved_media(self.doc.path, h, media).get("sha256")
         body = "%s's install media onto the stick. Everything on it is erased." % h
         dlg = Adw.AlertDialog(heading="Write USB stick?", body=body)
@@ -10605,7 +10609,7 @@ class Window(Adw.ApplicationWindow):
 
         def resp(_d, r):
             if r == "go":
-                if not sha or media.endswith(".iso") and installmod.saved_media(self.doc.path, h, media, sha=True).get("sha256") != sha:
+                if not sha or self.has_record(h, media) and installmod.saved_media(self.doc.path, h, media, sha=True).get("sha256") != sha:
                     self.toast(installmod.MAKE_AGAIN, "warning")
                     return
                 dev = sticks[pick.get_selected()][0]
@@ -11456,6 +11460,9 @@ class Window(Adw.ApplicationWindow):
              "locked": self.locked(), "orders": None, "why": "Loading…" if not self.locked() and self.doc.path
              else "The secret store is closed: open it to ask the control node."}
         v["luks_kept"] = not self.locked() and clientagent.disk_by_network(block)
+        media = self.desk_media_file(name)
+        if media:
+            v.update(media_here=os.path.getsize(media), media_here_old=self.desk_media_old(name, media))
         if v["on_vpn"] and not self.locked():       # its VPN groups, and the ones there are (vpn_group_form)
             v.update(vpn=self.vpn_row(name),
                      groups=self.vpn_choices(), exits=(self.fleet_info or {}).get("group_exits"))
@@ -11632,6 +11639,37 @@ class Window(Adw.ApplicationWindow):
         if stack is not None:
             stack.set_visible_child_name(tab)
 
+    def desk_media_file(self, name):
+        """The newest install media this controller made for a desktop (desk_media), or None; none while a job runs, which may be
+        writing them."""
+        from kiwiserver import clientiso
+        made = [os.path.join(self.doc.dir, "output", "%s-%s.iso" % (name, k)) for k, _label in clientiso.LABELS]
+        made = [f for f in made if os.path.isfile(f)]
+        return max(made, key=os.path.getmtime) if made and not self.busy else None
+
+    def desk_media_old(self, name, media):
+        """Made before a key they carry was rotated (as the control node says it of its own: control.media_outdated)."""
+        try:
+            with open(os.path.join(self.doc.dir, "secrets", "rotation.json"), encoding="utf-8") as fh:
+                state = json.load(fh)
+            return rotatemod.media_outdated(state or {}, name, os.path.getmtime(media))
+        except (OSError, ValueError):       # (never rotated, or the secret store is closed)
+            return False
+
+    def desk_stick(self, name):
+        media = self.desk_media_file(name)
+        self.write_stick(name, media) if media else self.toast(installmod.MAKE_AGAIN, "warning")
+
+    def desk_media_drop(self, name):
+        """Every one of them goes, also those of another system: the row shows the newest."""
+        try:
+            while self.desk_media_file(name):
+                os.unlink(self.desk_media_file(name))
+        except OSError as e:
+            return self.toast("The install media were not deleted: %s" % (e.strerror or e), "warning")
+        self.toast("Install media deleted")
+        self.render_current()
+
     def desk_media(self, *_a):
         """Install media for this desktop: Fedora's installer (fetched once) with what its settings say (its
         system, disk, network, keys) and a one-time join code, made by `kiwi-server client iso` into the
@@ -11660,6 +11698,7 @@ class Window(Adw.ApplicationWindow):
             if r != "make":
                 return
             out = os.path.join(self.doc.dir, "output", "%s-%s.iso" % (name, inst["system"]))
+            self._after_spawn = self.render_current         # (its page has them then: Write stick…)
             self.spawn(["client", "iso", self.doc.path, name, "--output", out],
                        "Making the install media of %s (%s)…" % (name, inst["system"]))
         dlg.connect("response", resp)
@@ -12995,7 +13034,8 @@ class Window(Adw.ApplicationWindow):
             (lambda: self.area_do("devices", lambda a: a.join_command(host))),
             "desk-remove": (lambda: self.desk_remove()) if self.desk_now() == host else
             (lambda: self.area_do("devices", lambda a: a.ask_remove_computer(host))),
-            "desk-media": lambda: self.desk_now() == host and self.desk_media(), "desk-save": lambda: self.desk_save(host),
+            "desk-media": lambda: self.desk_now() == host and self.desk_media(),
+            "desk-stick": lambda: self.desk_stick(host), "desk-media-drop": lambda: self.desk_media_drop(host), "desk-save": lambda: self.desk_save(host),
             "add-admin": lambda: self.select_scope(":accounts"),
             "account-group": lambda: self.area_do("accounts", lambda a: a.right(rest)),
             "account-role": lambda: self.area_do("accounts", lambda a: a.role(rest)),

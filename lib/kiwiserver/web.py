@@ -5149,8 +5149,9 @@ def make_app(control: Control):
         """Who logged in with this browser before, its own word alone: nothing here says which names there are (outside review, 29 Dec 2026)."""
         return [n for n in (request.cookies.get(BEEN) or "").split(".") if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", n)][:5]
 
-    def login_view(request, error=None, account=None, out=False, damage=None):
-        """After logout, end the accounts' sign-in too. Its cookie goes only to the same site."""
+    def login_view(request, error=None, account=None, out=False, damage=None, typed=False):
+        """After logout, end the accounts' sign-in too. Its cookie goes only to the same site. A network with one password shows it beside
+        the accounts' login while Control.login would take it. `typed`: one was, and it was wrong."""
         accounts = not damage and control.network_mode() == "accounts"
         names = names_here(request) if accounts and not control.locked() else []
         if account is None:
@@ -5158,6 +5159,8 @@ def make_app(control: Control):
         here, there = (request.url.hostname or "").split("."), accounts_out()
         r = page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=damage or control.damaged(), account_login=account,
                     error=error, out=out, accounts_out=there, keys_wait=control.OPENING_DUE if control._opening_due() else "", names=names,
+                    accounts=accounts, password=not account or not accounts and control.password_shown(),
+                    emergency=account and not accounts and control.password_emergency(), typed=typed,
                     help=not account and not damage and bool(control.admin_accounts()),
                     same_site=len(here) > 2 and here[1:] == (urllib.parse.urlsplit(there).hostname or "").split(".")[1:],
                     domain=(control.fleet_info() or {}).get("domain") or "")
@@ -5192,7 +5195,7 @@ def make_app(control: Control):
         token = control.login(password, address(request), look=True)    # needs the password itself: nothing to forge
         if not token:
             time.sleep(1)
-            return login_view(request, control.login_why or "Wrong password. After five tries, wait ten minutes.")
+            return login_view(request, control.login_why or "Wrong password. After five tries, wait ten minutes.", typed=True)
         if token.startswith(emergencylogin.PENDING):
             return who_view(token)
         r = RedirectResponse("/", status_code=303)

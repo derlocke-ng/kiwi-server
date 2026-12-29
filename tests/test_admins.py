@@ -226,9 +226,12 @@ class AdminsPageTest(WebBase):
         self.c.password_emergency = lambda: True
         with mock.patch.object(self.c, "locked", lambda: False):
             body = self.ask("/login")[1]
-        self.assertLess(body.index("Log in with account"), body.index("Can't log in?"))
-        self.assertNotIn("Network password", body)
-        self.assertIn('name="password"', self.ask("/login/help")[1])
+        self.assertLess(body.index("Log in with account"), body.index("Network password"))
+        self.assertIn("<details", body[body.index("Log in with account"):])
+        self.assertIn("Emergency only: while the accounts are down", body)
+        self.assertLess(body.index("Network password"), body.index("Can't log in?"))
+        for page in (body, self.ask("/login/help")[1]):
+            self.assertIn('name="password"', page)
         body = self.ask("/login")[1]                                  # the store is closed (as after a restart)
         self.assertIn("Open and log in", body)
         self.assertIn('name="password"', body)

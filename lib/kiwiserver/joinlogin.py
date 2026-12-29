@@ -521,7 +521,7 @@ class JoinLogins:
 # ---- the page of a request ----
 JOIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="lk-h">""" + pagelock.PERSON_ICON + """<h1>{{ title }}</h1>
 {% if name %}<p class="muted"><b>{{ name }}</b></p>{% endif %}</div>
-{% if refresh %}<meta http-equiv="refresh" content="5">{% endif %}
+{% if refresh %}<meta http-equiv="refresh" content="5;url=/join/{{ id }}">{% endif %}
 <div class="card">{% for line in lines %}<p>{{ line }}</p>{% endfor %}
 {% if fingerprint %}<p class="muted">Fingerprint<br><code>{{ fingerprint }}</code></p>{% endif %}
 {% if error %}<p class="bad" role="alert">{{ error }}</p>{% endif %}
@@ -534,8 +534,7 @@ JOIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="l
 TEMPLATES = {"join.html": JOIN}
 
 OVER = {"title": "Request over", "lines": ["This page is for the device that asked, for 15 minutes. Start again there."]}
-REFUSED = {"no-role": "%s has no role in this network. Ask an admin.", "not-allowed": "Somebody refused this device.",
-           "account-blocked": "No device joins by the login of %s now. Change the password, or ask an admin."}
+NO_ROLE, BLOCKED = "%s has no role in this network. Ask an admin.", "No device joins by the login of %s now. Change the password, or ask an admin."
 
 
 def page_of(joins, a, error=""):
@@ -548,8 +547,8 @@ def page_of(joins, a, error=""):
     if state == "over":
         return dict(OVER)
     if state == "refused":
-        words = REFUSED.get(a.reason) or REFUSED["not-allowed"]
-        return dict(about, title="Not added", lines=[words % a.person if "%s" in words else words])
+        words = NO_ROLE % a.person if a.reason == "no-role" else BLOCKED % a.person if a.reason == "account-blocked" else "Somebody refused this device."
+        return dict(about, title="Not added", lines=[words])
     if state == "in":
         return dict(about, title="Logged in" if a.session else "Added", lines=["Go back to %s." % app])
     if state == "closed":

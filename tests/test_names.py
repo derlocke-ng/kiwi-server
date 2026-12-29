@@ -162,6 +162,37 @@ class TestNames(unittest.TestCase):
             fn(*args, **kw)
         return util.error_name(c.exception)
 
+    def joins(self):
+        """The requests to join by a login, of a control node with nobody in it yet."""
+        from kiwiserver import joinlogin
+        c = mock.MagicMock(dir=self.tmp, _waiting={})
+        c.clock.return_value, c.controllers.return_value = 0.0, []
+        return joinlogin.JoinLogins(c)
+
+    def test_too_many(self):
+        """A fourth request to join by a login from one address."""
+        ones = self.joins()
+        with mock.patch.object(store, "is_public", return_value=True), mock.patch.object(store, "kind_error", return_value=""):
+            for n in range(3):
+                self.assertTrue(ones.begin("pixel", "key%d" % n, "10.9.1.5"))
+            self.assertEqual(self.raised(ones.begin, "pixel", "key4", "10.9.1.5"), "too-many")
+
+    def test_not_allowed(self):
+        """The computer's own password dialog closed while a stick is written. (A refused join says its reason with the same word.)"""
+        from kiwiserver import stick
+
+        class Refused(Exception):
+            message = "no"
+        disks = stick.Bus.__new__(stick.Bus)
+        disks.Gio, disks.GLib, disks.conn = mock.MagicMock(), mock.MagicMock(Error=Refused), mock.MagicMock()
+        disks.Gio.DBusError.get_remote_error.return_value = "org.freedesktop.UDisks2.Error.NotAuthorized"
+        disks.conn.call_sync.side_effect = Refused()
+        self.assertEqual(self.raised(disks.objects), "not-allowed")
+
+    def test_not_yours(self):
+        """Not me for a device that did not join by that person's login."""
+        self.assertEqual(self.raised(self.joins().not_me, "pixel", "laptop", True, "mira", False), "not-yours")
+
     # ---- the protocol --------------------------------------------------------------------------
 
     def test_every_name_used_is_made_to_happen(self):

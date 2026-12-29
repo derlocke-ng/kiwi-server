@@ -610,7 +610,7 @@ class TestSession(Joins):
         cookie = "kiwi_session=" + token
         for how in ({"Authorization": "Bearer " + token}, {"cookie": cookie}):              # the network's data and a push are for a controller
             self.assertEqual(self.send("/api/fleet", **how)[0], 401)
-            self.assertIn(self.send("/api/fleet", body={}, **how)[0], (401, 403))
+            self.assertIn(self.send("/api/fleet", body=b"x", method="PUT", **how)[0], (401, 403))
         self.assertEqual(self.send("/api/me", cookie=cookie)[1]["login"], {"by": "account", "name": "mira", "emergency": False})
         self.assertEqual(self.send("/logout", form={"csrf": self.c.csrf(token)}, cookie=cookie)[0], 303)
         self.assertIsNone(self.c.session(token))

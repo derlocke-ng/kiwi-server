@@ -77,6 +77,49 @@ esac
                 self.assertEqual(adminlogin.factors(json.loads(answer)),
                                  (admins != "any" or all_people != "any", {"mira", "jonas", "kim"}, enrolled))
 
+    def test_what_a_login_proves(self):
+        """accounts.sh login: a second factor only where the rule asks for one and the account has one. As Kanidm 1.12.4 answered on
+        29 Dec 2026: it goes on letting in an account with a password alone after the rule was switched on."""
+        source = Path(__file__).resolve().parents[1] / "modules/accounts/accounts.sh.j2"
+        password = "---\nuuid: 9cd012d8-6118-4a97-b2da-681b51a39137\npassword: set\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            rt = path / "rt"
+            rt.write_text(r"""#!/bin/sh
+case "$*" in
+    *recover-account*) echo "new_password: test," ;;
+    *"kanidm login") ;;
+    *"group get idm_all_persons") [ "$ALL" != down ] || exit 1; printf 'name: idm_all_persons\ncredential_type_minimum: %s\n' "$ALL" ;;
+    *"group get admins") printf 'name: admins\ncredential_type_minimum: %s\n' "$ADMINS" ;;
+    *"group get operators") printf 'name: operators\n' ;;
+    *"person get mira") printf '%s\n' "$WHO" ;;
+    *"credential status mira") [ "$STATUS" != down ] || exit 1; printf '%s' "$STATUS" ;;
+    *) exit 1 ;;
+esac
+""")
+            rt.chmod(0o700)
+            script = jinja2.Template(source.read_text()).render(internal=True, runtime=rt, docker_dir=tmp, container_prefix="kn", part="accounts")
+            mark = path / "kn-accounts/data/.kiwi-policy"
+            mark.parent.mkdir(parents=True)
+            mark.write_text(re.search('^policy="(.*)"', script, re.M)[1])
+            admin, operator = "name: mira\nmemberof: admins@id", "name: mira\nmemberof: operators@id"
+            totp = password + "totp:\n    phone\n"
+            for who, everyone, admins, status, second in (
+                    (admin, "mfa", "any", totp, True), (admin, "any", "mfa", totp, True), (operator, "any", "mfa", totp, False),
+                    (admin, "any", "any", totp, False), (admin, "mfa", "any", password, False), (admin, "mfa", "any", password + "totp: disabled\n", False),
+                    (admin, "passkey", "any", password + "security keys:\n", True), (admin + "\npasskeys: laptop", "mfa", "any", "", True),
+                    (admin + "\npasskeys: laptop", "mfa", "any", password, False), (admin, "mfa", "any", "", False),
+                    (admin, "down", "mfa", totp, None), (admin, "mfa", "mfa", "down", None), ("name: miranda", "mfa", "mfa", totp, None)):
+                env = dict(os.environ, KIWI_ACCOUNTS_LOCK="1", WHO=who, ALL=everyone, ADMINS=admins, STATUS=status)
+                r = subprocess.run(["sh", "-s", "login", "mira"], text=True, input=script, env=env, capture_output=True)
+                with self.subTest(who=who, everyone=everyone, admins=admins, status=status):
+                    if second is None:
+                        self.assertNotEqual(r.returncode, 0)
+                        self.assertEqual(r.stdout, "")
+                    else:
+                        self.assertEqual(json.loads(r.stdout), {"name": "mira", "second_factor": second,
+                                                                "credential": "9cd012d8-6118-4a97-b2da-681b51a39137" if status else ""})
+
 
 class SwitchBase(tk.WebBase):
     def init(self):

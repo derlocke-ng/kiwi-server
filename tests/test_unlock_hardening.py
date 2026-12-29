@@ -80,6 +80,7 @@ class TestSelfUnlockOnlyInItsWindow(unittest.TestCase):
         c.clock = lambda: now
         c.start = lambda action, hosts, user="", at="": c.started.append((action, hosts[0], at)) or "j1"
         c.audit = lambda *a, **k: None
+        c.skips = types.SimpleNamespace(current=lambda now: {})
         return c
 
     def test_asked_outside_its_window_nothing_is_turned_on(self):

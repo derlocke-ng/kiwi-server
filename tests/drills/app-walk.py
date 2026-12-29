@@ -244,7 +244,16 @@ def persons(win):
     if win.get_visible_dialog() is not None or len(win.held) != 1:
         raise RuntimeError("a dialog of the network came over the lock")
     win.held.clear()
+    at("a window closed while it was locked")
+    kept = gui.gui_conf().get("window_locked")
+    win.uncover()                       # (as a new window starts: nothing covers it yet)
+    win.open_path(FLEET, sync=False)
+    yield from settled(900)
+    if kept != [os.path.abspath(FLEET)] or win.covered != "lock" or "Locked" not in labels(win.get_content()):
+        raise RuntimeError("opened again, the locked network is %r (kept: %s)" % (win.covered, kept))
     win.own_again(None)
+    if gui.gui_conf().get("window_locked"):
+        raise RuntimeError("unlocked, and the next window would open locked")
     yield from settled()
     if win.get_content().get_child() is not before or not win.lookup_action("open").get_enabled():
         raise RuntimeError("the window did not come back as it was")
@@ -297,6 +306,45 @@ def persons(win):
     yield from settled()
     if any("papaya" in w for w in labels(win.get_content())):
         raise RuntimeError("something of the login before is on the screen")
+    at("the app closes with a login open, and one locked")
+    open_one, locked_one = madeup.Login(gui, win), madeup.Login(gui, win)
+    win.logged_in(locked_one)
+    win.lock_window()
+    locked_view = win.locked_view
+    win.logged_in(open_one)
+    win.locked_view = locked_view
+    win.end_login()
+    if (open_one.ended, locked_one.ended) != (1, 1):
+        raise RuntimeError("closing the app ends the open login %d times, the locked one %d" % (open_one.ended, locked_one.ended))
+    at("Shared computer in Join as controller")
+    gui.nodeview.forget(gui.SHARED_DIR)
+    asked, had_set_up, had_recent = [], gui.nodeview.set_up, gui.load_recent
+    gui.nodeview.set_up = lambda folder, where: (asked.append(where), gui.nodeview._keep(folder, {"url": "https://control.example", "address": None, "people": []}))
+    try:
+        for recent in ([], [FLEET]):                    # (with a copy of a network here it is said first)
+            asked.clear()
+            gui.load_recent = lambda recent=recent: recent
+            win.uncover()
+            dlg = gui.JoinDialog(win)
+            dlg.present(win)
+            yield from settled()
+            dlg.where.set_text("control.example")
+            dlg.everybody.set_active(True)
+            dlg.join()
+            yield from settled()
+            if recent:
+                if asked or not isinstance(win.get_visible_dialog(), Adw.AlertDialog):
+                    raise RuntimeError("a copy of a network stays here, and nothing says so")
+                win.get_visible_dialog().close()        # (Cancel)
+                yield from settled()
+                if asked:
+                    raise RuntimeError("Cancel set the shared computer up")
+                close_dialogs(win)
+            elif asked != ["control.example"] or win.covered != "start" or gui.gui_conf().get("shared") is not True:
+                raise RuntimeError("set up as shared: %s, the window shows %r" % (asked, win.covered))
+    finally:
+        gui.nodeview.set_up, gui.load_recent = had_set_up, had_recent
+        gui.gui_conf_set(shared=False)
     gui.nodeview.forget(gui.SHARED_DIR)
     win.me = had
     win.own_again(None)

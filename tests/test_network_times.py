@@ -30,6 +30,7 @@ STAMPS = (("ai.py", "", "the benchmark's own file"),
           ("machinekey.py", "%z", "a rotation's record, with its zone"),
           ("rotate.py", "%z", "a rotation's record, with its zone"),
           ("store.py", "hybrid key", "a comment in the key's file"),
+          ("store.py", "secrets.left-", "a folder's name"),
           ("util.py", "zone())", "the helper"),
           ("kiwi-server-gui", "audit-documents", "a file name"),
           ("kiwi-server-gui", 'sn["time"][:16]', "one backup's snapshots on several servers, by their minute"))

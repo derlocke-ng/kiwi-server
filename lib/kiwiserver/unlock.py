@@ -770,7 +770,7 @@ class OperatorRing:
         if self.port:
             return self.port
         db = self._db()
-        os.makedirs(db, mode=0o700, exist_ok=True)
+        util.make_folder(db)
         # root in a rootless container is this user: the keys stay readable for the store
         base = util.on_host(["podman"]) + ["run", "--rm", "--security-opt", "label=disable", "-v", "%s:/db" % db]
         if not [f for f in os.listdir(db) if not f.startswith(".")]:

@@ -592,7 +592,7 @@ def _encrypt_aside(st, aside):
             if _unused(aside, data):
                 shutil.rmtree(aside)
                 return path, True
-    except (KiwiError, OSError) as e:       # (a full disk: the store opens all the same)
+    except Exception as e:                  # (a full disk, a socket in it: the store opens all the same)
         util.warn("%s is not encrypted: %s" % (aside, e))
     return aside, False                     # (a half-written file, a link, somebody still writes: it stays, and is named)
 

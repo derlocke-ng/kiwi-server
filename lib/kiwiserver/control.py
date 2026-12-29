@@ -1555,7 +1555,8 @@ class Control:
             with self.store.alone():
                 got = storemod.put_aside(self.store)
             for path, encrypted, again in got:
-                if encrypted or not again:      # (one that still cannot be encrypted was named the first time)
+                # (one that still cannot be encrypted is named once, also when the power went before that)
+                if encrypted or not again or not any(path in str(e.get("what")) for e in self.audit_tail(1000)):
                     self.audit("control", ("files stood where the closed secret store belongs: they are kept encrypted in %s" if encrypted else
                                            "files stood where the closed secret store belongs: they are kept, not encrypted, in %s") % path)
         except (KiwiError, OSError) as e:       # (unlock says it then, or opens)
@@ -9141,7 +9142,7 @@ class Control:
                     text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
                 util.write_text(path, text, 0o600)
                 keep = os.path.join(self.fleet_dir, providers.get(provider).token_file())
-                os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
+                util.make_folder(os.path.dirname(keep))
                 util.write_bytes(keep, util.read_bytes(login), 0o600)
                 self._sync_store()           # sealed with the network's other secrets
                 self._hoster = {}

@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import test_push_keys  # noqa: E402
 import test_takeover  # noqa: E402
 from test_kiwiserver import StoreBase, WebBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import cli, config, control as controlmod, store as storemod, util  # noqa: E402
+from kiwiserver import cli, config, control as controlmod, merge, store as storemod, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 # a command of kiwi-server's that adds a device, as `enroll` does: its config into the open store, and a mark that it ran
@@ -88,6 +88,21 @@ class PlaceOfTheLink(WebBase):
                         make()
                     self.assertTrue(calls and self.c.locked())
                     self.assertFalse(os.path.lexists(self.link))
+                # closed right after the first look, before any folder is asked for
+                with self.subTest(what, at="look"):
+                    self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+                    shutil.rmtree(os.path.join(self.link, "luks"), ignore_errors=True)
+                    look, looked = util.guard_store_dir, []
+
+                    def guard(d):
+                        look(d)
+                        if not looked:
+                            looked.append(d)
+                            self.c.lock_store()
+                    with mock.patch.object(util, "guard_store_dir", guard), self.assertRaisesRegex(KiwiError, "closed"):
+                        make()
+                    self.assertTrue(looked and self.c.locked())
+                    self.assertFalse(os.path.lexists(self.link))
         # the seed's own look at the store comes earlier still
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         fleet = config.Fleet.load(self.c.fleet_path)
@@ -139,13 +154,21 @@ class PlaceOfTheLink(WebBase):
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         self.assertEqual((self.left(), len(self.kept())), ([], 1))
         self.assertIn("kept encrypted in ", " ".join(e["what"] for e in self.c.audit_tail(9)))
+        # a sync takes a plain folder beside the store for no open store, and writes nothing into it
+        self.stray(seed=b"mine" * 8)
+        with self.assertRaisesRegex(KiwiError, "closed"):
+            merge.local_tree(self.c.fleet_dir, "fleet.yaml", [])
+        with self.assertRaisesRegex(KiwiError, "closed"):
+            merge.put_tree(self.c.fleet_dir, "fleet.yaml", [], {"secrets/seed": b"theirs"})
+        self.assertEqual(util.read_bytes(os.path.join(self.link, "seed")), b"mine" * 8)
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         # links are in no copy: it stays, and is named once
         self.stray()
         os.symlink("/etc", os.path.join(self.link, "ca", "elsewhere"))
         for _ in range(2):
             self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
             self.c.lock_store()
-        self.assertEqual((len(self.left()), len(self.kept())), (1, 1))
+        self.assertEqual((len(self.left()), len(self.kept())), (1, 2))
         self.assertTrue(os.path.islink(os.path.join(self.c.fleet_dir, self.left()[0], "ca", "elsewhere")))
         self.assertEqual(sum("kept, not encrypted, in" in e["what"] for e in self.c.audit_tail(20)), 1)
 

@@ -1533,7 +1533,7 @@ def machine_overview(m, first="", titles=None):
     details = [x for x in [opened_row(m) if m["ok"] else None] if x] + [note_row(n, name) for n in ([] if m["state"] in machtable.RESTS else m["details"])] \
         + [silenced_row(s) for s in (f or {}).get("silenced") or [] if s.get("name")]
     if m.get("updates_skipped"):        # (only while it is so: Not this time itself stands with its maintenance window, under System)
-        details.insert(0, row("Update skipped", "It resumes on %s." % day_clock(m["updates_reported"], m.get("timezone")),
+        details.insert(0, row("Update skipped", "Next one: %s" % day_clock(m["updates_reported"], m.get("timezone")),
                               info=skip_info(m) if m.get("updates_pending") else "",
                               buttons=[button("Undo", "updates-skip:off:%s" % name, "flat")]
                               if m.get("updates_until") and m.get("updates_allowed", True) else []))
@@ -1630,9 +1630,9 @@ def skip_info(m):
 
 
 def day_clock(at, zone=None):
-    """Sunday 3 January at 03:30, on the machine's clock."""
+    """Sunday 3 January, 03:30, on the machine's clock (the owner's yes of 29 Dec 2026 to that form)."""
     t = util.local(at, util.zone_named(zone))
-    return "%s %d %s" % (t.strftime("%A"), t.day, t.strftime("%B at %H:%M"))
+    return "%s %d %s" % (t.strftime("%A"), t.day, t.strftime("%B, %H:%M"))
 
 
 def window_rows(m):
@@ -1674,7 +1674,7 @@ def window_rows(m):
         buttons = [] if m.get("updates_skip_full") else [button("Not this time", "updates-skip:on:%s" % name)]
         if m.get("updates_until") and not m.get("updates_skipped"):
             buttons.append(button("Undo", "updates-skip:off:%s" % name, "flat"))
-        rows.insert(1, row("Next update", "It starts on %s." % day_clock(m["updates_next"], m.get("timezone")),
+        rows.insert(1, row("Next update", day_clock(m["updates_next"], m.get("timezone")),
                            mark=("set", "updates-next"), info=skip_info(m), buttons=buttons if m.get("updates_allowed", True) else []))
     over = m.get("updates_overlap")
     if isinstance(over, dict) and over.get("title"):        # (its window stays where another one it needs restarts: windows.overlap_words)

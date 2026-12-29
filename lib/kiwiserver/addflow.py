@@ -239,7 +239,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
     if form == "debian":
         return [_f("address", "IP address", required=True, placeholder="192.168.1.40", help="It keeps it as its static IP address."),
                 _f("login", "User name", required=True, default="root"),
-                _f("password", "Password", "password", "Leave blank if SSH takes the key and sudo needs no password. Used once and never kept.")] + picker() + [name,
+                _f("password", "Password", "password", "Leave blank with an SSH key and passwordless sudo. Used once and never kept.")] + picker() + [name,
                 _f("gateway", "Default gateway", default=router if router and router != "?" else "", placeholder="192.168.1.1",
                    help="The router of the LAN it is in now, filled in with your network's."),
                 _f("plain", "Accept unencrypted disk", "check", default=False, info=PLAIN_DISK), at_boot_field()]

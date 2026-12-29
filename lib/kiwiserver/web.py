@@ -3315,7 +3315,7 @@ def make_app(control: Control):
                 return
             if not allowed(request, rule):
                 # an admin's own device whose role is over, since the accounts are silent: the route checks its key (Control.stand_in)
-                if bearer(request) and await run_in_threadpool(control.opens_it, bearer(request)):
+                if bearer(request) and await run_in_threadpool(control.may_try_open, bearer(request)):
                     return
                 control._failed(address(request))
         if rule == maymod.WATCH:            # its watch token is no login: the controller it belongs to may read

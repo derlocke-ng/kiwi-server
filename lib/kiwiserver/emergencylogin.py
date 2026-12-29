@@ -294,8 +294,9 @@ class EmergencyLogins:
     # ---- afterwards ----
     def seen_by(self, person="", admin=False, controller=""):
         """The ones nobody confirmed, newest first, as who looks sees them: `person`, an account ("": none), `admin`: with that role by an
-        account or a controller, never by the network password. `can`: not-mine for the named person, mine if also an admin; dismiss for another
-        admin once it was denied, or when nobody of that name can answer; name for the `controller` that opened the store without one."""
+        account or a controller, never by the network password. `can`: not-mine for the named person, mine if also an admin, but never by a
+        device that is an admin's by this very login; dismiss for another admin once it was denied, or when nobody of that name can answer;
+        name for the `controller` that opened the store without one."""
         try:
             rows = [r for r in self.rows() if r["state"] in ("open", "not-me")]
         except OSError as e:
@@ -303,14 +304,16 @@ class EmergencyLogins:
             return []
         if not rows:
             return []
-        known = self.control.admin_accounts() if admin else []
+        # (the accounts silent for days name no admin any more: then whoever has a controller can still answer)
+        known = (self.control.admin_accounts() or [p.lower() for p in self.control.controller_persons().values()]) if admin else []
+        stands = bool(controller) and self.control.stands_in(controller)
         out = []
         for r in reversed(rows):
             mine = bool(person) and r["name"].lower() == person.lower() and r["state"] == "open"        # (typed before there was an account, too)
             own = bool(controller) and r.get("controller") == controller
             can = []
             if mine:
-                can = ["mine", "not-mine"] if admin else ["not-mine"]
+                can = ["mine", "not-mine"] if admin and not (own and stands and r["why"] == "own-device") else ["not-mine"]
             elif own and not r["name"]:
                 can = ["name"]
             elif admin and not own and (r["state"] == "not-me" or r["name"].lower() not in known):

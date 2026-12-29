@@ -2930,7 +2930,11 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None,
             raise KiwiError("the control node refused (%s)" % _said(status, out))
         got = _api_files(out)
         there = out["revision"]
-        if there != then or _own_keys(got["secrets.recipients"].decode()) != _own_keys(util.read_text(st.recipients)):
+        listed = got.get("secrets.recipients", b"").decode("utf-8", "replace")
+        if take_keys and {storemod.is_pq(k) for _n, k in storemod.list_ways(listed)} != {storemod.is_pq(k) for _n, k in st.ways()}:
+            raise KiwiError("the control node's secret store has another kind of keys (classic or hybrid) than this controller's, so its keys alone "
+                            "are not enough. Take its whole copy, without what only this controller changed: kiwi-server control pull %s --force" % fleet_name)
+        if there != then or _own_keys(listed) != _own_keys(util.read_text(st.recipients)):
             _reconcile(fleet_dir, fleet_name, st, got, _key, "the control node's network data", keep, back=back, its_keys=take_keys)
     here = here_digest(fleet_dir, fleet_name)       # (as in push)
     blobs = _blobs(fleet_dir, fleet_name, st)

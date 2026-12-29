@@ -1611,6 +1611,16 @@ class TestListOfKeys(TestMoveThroughTheNode):
         self.assertEqual(util.read_text(os.path.join(self.c.store.link, "both")), "from here")
         self.assertEqual(self.opens_with(PW, "the controller's password"), [PW])
 
+    def test_keys_of_another_kind_are_not_taken_one_by_one(self):
+        """Classic here and hybrid there (or the other way round): it said nothing, and the push was refused for the same again and again."""
+        self.control(self.pc_fleet).set_password("the controller's password")
+        here = dict(self.pc_store.ways())["control"]
+        with mock.patch.object(controlsync.storemod, "is_pq", lambda k: k == here):
+            rc, _out, err = self.cli_in("", "control", "push", self.pc_fleet, "--take-keys")
+        self.assertEqual(rc, 1)
+        self.assertIn("kiwi-server control pull fleet.yaml --force", err)
+        self.assertEqual(dict(self.pc_store.ways())["control"], here)
+
     def test_the_keys_only_with_a_key_on_the_list(self):
         """Who was taken out gets no list from there."""
         self.control(self.pc_fleet).set_password("the controller's password")

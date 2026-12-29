@@ -276,6 +276,36 @@ class Accounts(tk.StoreBase):
     def test_a_removed_key(self):
         self.never(lambda c: c.remove("pixel"))
 
+    def test_the_device_itself_confirms_nothing(self):
+        """Whoever has a stolen device would have confirmed its own login, and its person had never seen it. Nor does another admin's device
+        that came in the same way dismiss it before its person has answered."""
+        c = self.c
+        self.silent()
+        row = self.opened()
+        self.assertTrue(self.opened("laptop"))
+        can = lambda device: {r["name"]: r["can"] for r in c.emergency_logins.seen_by({"pixel": "mira", "laptop": "anna"}[device], True, device)}    # noqa: E731
+        self.assertEqual(can("pixel"), {"mira": ["not-mine"], "anna": []})
+        self.assertEqual(can("laptop"), {"mira": [], "anna": ["not-mine"]})
+        with self.assertRaises(util.KiwiError):
+            c.emergency_logins.answer(row["id"], "mine", "pixel", person="mira", admin=True, controller="pixel")
+        self.assertEqual([r["state"] for r in c.emergency_logins.rows()], ["open", "open"])
+        with mock.patch.object(c, "accounts_read", return_value=[{"name": [n], "memberof": ["admins@x"]} for n in ("mira", "anna")]):
+            self.assertTrue(c.roles_read())
+        self.assertEqual(can("pixel"), {"mira": ["mine", "not-mine"], "anna": []})          # (an admin by the accounts again)
+
+    def test_who_may_go_on_to_the_opening(self):
+        """The closed store: an admin's own device, but none of a person who was stopped or said Not me to it."""
+        c = self.c
+        self.silent()
+        self.assertTrue(c.may_try_open("pixel"))
+        c.lock_store()
+        self.assertTrue(c.may_try_open("pixel"))
+        self.assertFalse(c.may_try_open("nobody"))
+        with mock.patch.object(c.emergency_logins, "refused", return_value=True):
+            self.assertFalse(c.may_try_open("pixel"))
+        with mock.patch.object(c.join_logins, "stops", return_value=True):
+            self.assertFalse(c.may_try_open("pixel"))
+
     def test_not_me_ends_it(self):
         c = self.c
         self.silent()

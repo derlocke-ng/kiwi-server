@@ -11711,8 +11711,10 @@ class Window(Adw.ApplicationWindow):
         if self.busy:           # (desk_media_file names none then)
             return self.toast("A job is running: delete them when it is done", "warning")
         try:
-            while self.desk_media_file(name):
-                os.unlink(self.desk_media_file(name))
+            media = self.desk_media_file(name)
+            while media:
+                os.unlink(media)
+                media = self.desk_media_file(name)
         except OSError as e:
             return self.toast("The install media were not deleted: %s" % (e.strerror or e), "warning")
         self.toast("Install media deleted")
@@ -17209,7 +17211,7 @@ class Window(Adw.ApplicationWindow):
 
         def look():         # (which server that is only its provider can say, where the settings have its address or name)
             try:
-                key = providersmod.known(path, name) or providersmod.confirmed(path, name)
+                key = providersmod.confirmed(path, name)
                 GLib.idle_add(self.vps_restart_question, path, name, providersmod.server_called(path, name, key), key)
             except (OSError, KiwiError) as e:
                 GLib.idle_add(self.toast, str(e), "bad")

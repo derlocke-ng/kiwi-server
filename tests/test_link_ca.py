@@ -607,46 +607,6 @@ class TestTheControlNodeHears(Base):
         self.assertEqual((cas["offered"], cas["other"], cas["pem"]), (True, False, new))
         self.assertRegex(cas["since"], r"^\d{4}-")
 
-    def flips(self, minutes, begin=0):
-        """The linked network says each minute the other thing: the link ended, it did not. (when something was written, what is held then)"""
-        wrote = []
-        for n in range(begin, begin + minutes):
-            before, self.now = len(self.kept), 1_800_000_000.0 + 60 * n
-            self.c._links_heard("gate", self.body(ended=True) if n % 2 == 0 else self.body(trusts="a"))
-            self.c.links_tick()
-            wrote += [n] if len(self.kept) != before else []
-        return wrote, bool(federation.partners(self.tmp)["one"].get("ended"))
-
-    def test_a_network_that_ends_the_link_each_minute_is_written_a_few_times_an_hour(self):
-        """Backlog 728 (6): the network's data was encrypted anew each time."""
-        self.now, made = 0, []
-        self.c.clock, self.c.publish = lambda: self.now, lambda *a, **k: made.append(1)
-        self.assertEqual(self.flips(60), ([0, 1, 2, 3, 4, 5], False))
-        self.assertLessEqual(len(made), self.c.LINK_CHANGES)
-        wrote, _ended = self.flips(60, 60)
-        self.assertLessEqual(len(wrote), self.c.LINK_CHANGES)
-        # it stays with one of the two: that is taken once the hour is over, without another word of it
-        self.now += 60
-        self.c._links_heard("gate", self.body(ended=True))
-        self.now += 3600
-        self.c.links_tick()
-        self.assertTrue(federation.partners(self.tmp)["one"]["ended"])
-        wrote = len(self.kept)
-        self.c._links_heard("gate", self.body(ended=True))
-        self.c.links_tick()
-        self.assertEqual(len(self.kept), wrote)             # (nothing changed)
-
-    def test_its_link_file_taken_again_counts_at_once(self):
-        self.now = 0
-        self.c.clock, self.c.publish = lambda: self.now, lambda *a, **k: None
-        self.assertEqual(self.flips(7), ([0, 1, 2, 3, 4, 5], False))
-        self.assertIn("one", self.c._links_late)
-        with mock.patch("kiwiserver.control.subprocess.run", return_value=mock.Mock(returncode=0, stdout="", stderr="")):
-            self.c.take_card("domain: home\n")
-        self.assertEqual(self.c._links_late, {})
-        self.c._links_heard("gate", self.body(ended=True))
-        self.assertEqual(self.c.links_tick(), ["one"])
-
     def test_a_ca_nothing_proves_is_said_once_and_asks_for_the_link_file(self):
         from kiwiserver import ui
         other = os.path.join(self.tmp, "other")

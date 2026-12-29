@@ -146,7 +146,7 @@ class EmergencyLoginTest(EmergencyBase):
             status, body, headers = self.send("/login/who", form={"mark": mark, "person": "mira"})
             self.assertEqual(status, 200, mark)
             self.assertIn("That took too long. Log in again.", body)
-            self.assertIn('name="password"', body)
+            self.assertIn("Can't log in?", body)
             self.assertFalse(self.took(headers), mark)
             self.assertNotIn('value="mira"', body)
 
@@ -222,6 +222,66 @@ class EmergencyLoginTest(EmergencyBase):
             self.assertEqual(self.ones.seen_by(admin=True), [])
             roles.assert_not_called()
             self.assertEqual(self.ones.known(), [])
+
+    def recovery_key(self):
+        key, public = store.keygen(self.c.store.pq())
+        with self.c.lock:
+            self.c.store.take_recovery(public, store.copy_key_from(key))
+        return key
+
+    def test_with_one_password_the_recovery_key_sets_a_new_one(self):
+        """As before accounts came, also when admins have logged in with theirs, whatever the login page shows first."""
+        self.assertEqual(self.c.network_mode(), "password")
+        self.assertEqual(self.c.accounts_been(), {"mira", "omar"})
+        self.c.set_password_emergency(False)
+        key, new, ways = self.recovery_key(), "a new network password", {n for n, _k in self.c.store.ways()}
+        for closed in (False, True):
+            if closed:
+                self.c.lock_store()
+                body = self.send("/login")[1]
+                self.assertIn('name="password"', body)                      # nobody looks for the password behind "Can't log in?"
+                self.assertIn('href="/recover"', body)
+            body = self.send("/recover")[1]
+            self.assertEqual((body.count('name="password"'), body.count('name="again"')), (1, 1))
+            for typed, why in (({}, "12 characters at least"), ({"password": new, "again": new + "x"}, "not the same")):
+                status, body, headers = self.send("/recover", form=dict(typed, recovery=key))
+                self.assertIn(why, body)
+                self.assertFalse(self.took(headers))
+            self.assertEqual(self.c.locked(), closed)
+        self.assertIn("not this network&#39;s recovery key", self.send("/recover", form={"recovery": "wrong", "password": new, "again": new})[1])
+        self.assertTrue(self.c.locked())
+        status, _body, headers = self.send("/recover", form={"recovery": key.lower(), "password": new, "again": new})
+        self.assertEqual((status, self.took(headers), self.me()), (303, True, "admin"))
+        self.assertFalse(self.c.locked() or self.c._held_closed)
+        self.assertEqual({n for n, _k in self.c.store.ways()}, ways)
+        self.assertEqual((self.ones.rows(), self.told), ([], []))
+        self.assertIsNone(self.c.login(self.PW))
+        self.assertTrue(self.c.login(new))
+
+    def test_with_accounts_the_recovery_key_logs_in_once(self):
+        key = self.recovery_key()
+        self.c.has_accounts = lambda: True
+        self.c._disk_encrypted = lambda: False
+        self.c._roles_put({"mira": ["admins"], "omar": ["admins"]})
+        self.c.store.add("phone", store.keygen(self.c.store.pq())[1])
+        self.c.set_person("phone", "mira")
+        self.assertTrue(self.c.try_recovery(key))
+        self.c.switch_to_accounts()
+        ways = {n: k for n, k in self.c.store.ways() if n != "control"}
+        self.c.lock_store()
+        self.assertNotIn('name="password"', self.send("/recover")[1])
+        self.assertEqual(self.send("/recover", form={"recovery": key, "password": self.PW, "again": self.PW})[0], 404)
+        self.assertTrue(self.c.locked())
+        status, _body, headers = self.send("/login/recovery", form={"recovery": key})
+        self.assertEqual((status, headers["location"], self.c.locked()), (303, "/login/recovery", False))
+        body = self.send("/login/recovery", cookie=headers["set-cookie"].split(";")[0])[1]
+        self.assertIn("Who are you?", body)
+        mark = re.search(r'name="mark" value="([^"]+)"', body).group(1)
+        self.assertTrue(self.took(self.send("/login/who", form={"mark": mark, "person": "mira"})[2]))
+        self.settled()
+        self.assertEqual((self.me(), self.told), ("emergency (mira)", ["Emergency login with the recovery key"]))
+        self.assertIsNone(self.ones.enter(mark, "mira", "?"))
+        self.assertEqual((self.c.network_mode(), {n: k for n, k in self.c.store.ways() if n != "control"}), ("accounts", ways))
 
     def test_the_recovery_keys_login_is_somebodys_too(self):
         self.c.look = mock.Mock()

@@ -201,7 +201,8 @@ class TestTheBootRange(OneAddress):
     def test_a_new_group_is_given_no_range_there(self):
         self.assertEqual(access.next_range({"a": {"subnet": "10.8.1.0/24"}}, "10.8.0.0/16"), "10.8.2.0/24")
         full = {"g%d" % i: {"subnet": "10.8.%d.0/24" % i} for i in range(1, 240)}
-        self.assertEqual(access.next_range({k: v for k, v in full.items() if k != "g239"}, "10.8.0.0/16"), "10.8.239.0/24")
+        # (the last free one stays for the devices in no group: access.closed_range)
+        self.assertEqual(access.next_range({k: v for k, v in full.items() if k not in ("g238", "g239")}, "10.8.0.0/16"), "10.8.238.0/24")
         with self.assertRaisesRegex(KiwiError, "no free VPN subnet"):       # (10.8.240.0/24 and on are free, and not given)
             access.next_range(full, "10.8.0.0/16")
 

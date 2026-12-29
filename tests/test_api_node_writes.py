@@ -113,6 +113,29 @@ class TestAccessApi(NodeApi):
         self.assertEqual(st, 400)
         self.assertIn("no group or linked network called nobody", out["error"])
 
+    def test_access_with_devices_rolls_back_a_late_refusal(self):
+        self.c.kiwi[-1] = KIWI.replace("['access'],", "['access'], ['device'],")
+        groups = self.c.fleet_info()["groups"]
+        folder = os.path.join(self.dir, "secrets", "devices")
+        for name, group in (("anna", "family"), ("bert", "devices")):
+            address = groups[group].rsplit(".", 1)[0] + ".42"
+            util.write_text(os.path.join(folder, name + ".conf"), "[Interface]\nAddress = %s/32\n" % address)
+        before, audit = self.fleet_file(), self.audit()
+        body = {"who": {"family": {"block": ["internet", "admin"]}}, "devices": {"anna": ["guests"], "bert": []}}
+        code, result = self.call("POST", "/api/access", body)
+        self.assertEqual(code, 400, result)
+        self.assertIn("last device", result["error"])
+        self.assertEqual((self.fleet_file(), self.audit()), (before, audit))
+        self.assertFalse(os.path.exists(os.path.join(folder, "groups-wait.json")))
+        del body["devices"]["bert"]
+        code, result = self.call("POST", "/api/access", body)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["saved"], ["family", "anna"])
+        self.assertEqual(result["blocks"], {"family": ["internet", "admin"]})
+        self.assertEqual(result["groups_wait"]["anna"]["less"], ["family"])
+        self.assertEqual(self.rules()["family"]["block"], ["internet", "admin"])
+        self.assertEqual(self.audit(2), [("phone", "anna: VPN groups guests"), ("phone", "access rules changed")])
+
     def test_a_group_name_is_text_in_the_request(self):
         before = self.rules()
         for value in (123, True, 0, False, [], {}):

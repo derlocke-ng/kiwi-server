@@ -69,7 +69,8 @@ LIMIT = 64 * 1024
 # 62: the watch stays awake when the bus goes just as a round ends
 # 64: each answer signed for its request, and the result of an update once it ends
 # 65: read the answer's headers in any case and keep whole letters in the result of an update
-VERSION = 66        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 67: leave takes the locks of a managed computer away too; its logins and sudo stay
+VERSION = 67        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -396,6 +397,19 @@ if [ "${1:-}" = leave ]; then
     done
     ks_gui_off
     if [ -f /etc/dconf/db/local.d/40-kiwi-killswitch ]; then rm -f /etc/dconf/db/local.d/40-kiwi-killswitch; dconf update 2>/dev/null; fi
+    # what only restricts a managed computer's people goes (software, roles, desktop). The network's logins and sudo stay: on one
+    # without a local password they are the only way in
+    rm -f /etc/polkit-1/rules.d/49-kiwi-managed.rules /etc/polkit-1/rules.d/49-kiwi-kvm.rules
+    if [ -f /etc/fapolicyd/rules.d/05-kiwi-roles.rules ]; then     # (stopped first, where the agent started it: without them it denies more)
+        [ -e "$st/fapolicyd.on" ] && systemctl disable --now -q fapolicyd 2>/dev/null
+        rm -f /etc/fapolicyd/rules.d/05-kiwi-roles.rules; fagenrules --load >/dev/null 2>&1
+        echo "its people's programs are as the system has them again (no roles)"
+    fi
+    if [ -f /etc/dconf/db/local.d/50-kiwi ] || [ -f /etc/dconf/db/local.d/locks/50-kiwi ]; then
+        rm -f /etc/dconf/db/local.d/50-kiwi /etc/dconf/db/local.d/locks/50-kiwi; dconf update 2>/dev/null
+        echo "its desktop settings are its people's again"
+    fi
+    [ ! -f /etc/sudoers.d/kiwi-network ] || echo "logins with the network's accounts and its admins' sudo stay on this computer (kanidm-unixd, /etc/sudoers.d/kiwi-network)"
     if [ -e "$st/tailscale.off" ] && systemctl unmask -q tailscaled.service 2>/dev/null; then echo "Tailscale is no longer masked (not started)"; fi
     rm -f /etc/default/grub.d/kiwi-clevis.cfg
     rm -rf "$d" "$st" /etc/systemd/system/kiwi-client-agent.service /etc/systemd/system/kiwi-client-agent.timer \
@@ -3804,7 +3818,7 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, agent=None, page=
         # its first connection goes to the master its Internet goes through: its group's exit (vpn-server.groups.NAME
         # .exit), else the network's first master; the agent moves the Internet to the other when that one is gone
         from . import access as accessmod
-        order = fleet.exit_order(accessmod.device_address(util.read_text(conf), fleet.mesh_of(every[0])))
+        order = fleet.exit_order(accessmod.device_address(util.read_text(conf), fleet.mesh_of(every[0])), name)
         if not os.path.isfile(at(order[0])):
             order = every           # no place on its exit yet: as before
     first = at(order[0]) if order else conf

@@ -12,6 +12,8 @@ kiwi-server answers `list`, `status`, `access`, `recovery`, `unlock` and `backup
 The pages in the page's own look (KIWI_UI=shared, as a control node serves them); -e KIWI_UI=classic for its
 former templates (the tests' default, which drew a machine's problems without their buttons: #761, 14 Dec 2026).
 -e KIWI_SHOTS_NET=first_run (or media_made): the pages of a network just made, nothing installed (tests/networks.py).
+-e KIWI_SHOTS_UNFOLD=ID: the folded group with that id, open (who-family on /access).
+-e KIWI_PREVIEW_GROUPS=1: devices in several VPN groups and in none, a group that blocks, a change that waits for its Apply.
 -e KIWI_SHOTS_DOWN=papaya: that machine restarts, as anna asked, and does not answer.
 -e KIWI_SHOTS_JOB=running|failed: an apply of every machine runs (6 of 9 through, kumquat failed), or ended so (the bar, 521 A).
 -e KIWI_PREVIEW_AWAY=1: guava, medlar and quince are off, and quince cannot be woken; -e KIWI_SHOTS_JOB=woken: Power on for the
@@ -24,6 +26,7 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_PREVIEW_CARDS=1: papaya reports an SD card in its card reader, a USB stick and a mounted backup disk (Write card…, backlog 542),
    and KIWI_PREVIEW_BOARD, when it is a file there (an .img.xz), is loquat's image;
 -e KIWI_SHOTS_CARD=done|failed: loquat's image written onto it, ended so (its job page).
+-e KIWI_SHOTS_TIME=N: each page asked N times after a first one, and its line says the middle time in ms, the least, the most, and its size.
 post:/api/machines/papaya/backups/open and post:/api/machines/papaya/backups/ls?q={"app":"cloud"}: Open… of its backups, and a folder
    (or ls?in=anna/files/Photos: that folder of the newest one, madeup.in_backup).
 post:/refresh?back=/machines: the form sent as the page's button sends it, and the page it leads to, with its answer on top.
@@ -93,6 +96,10 @@ def write(out, n, path, code, body):
     if files:                   # (ticked in a backup's folder)
         body = body.replace("</body>", "<script>%s.forEach(function(n){var b=[].filter.call(document.querySelectorAll('input[name=pick]'),function(x){"
                             "return x.value==JSON.stringify(n)})[0];if(b)b.click()})</script></body>" % json.dumps(files.split(",")))
+    fold = os.environ.get("KIWI_SHOTS_UNFOLD")
+    if fold:                    # (as a person's clicks on their titles would: ID,ID, and what each is in)
+        body = body.replace("</body>", "<script>%s.forEach(function(i){for(var e=document.getElementById(i);e;e=e.parentElement)if(e.tagName=='DETAILS')e.open=true})"
+                                       "</script></body>" % json.dumps(fold.split(",")))
     with open(os.path.join(out, name), "w") as fh:
         fh.write(body)
     print("wrote %s (%d)" % (name, code), flush=True)
@@ -211,6 +218,15 @@ def main():
             code, body = case.ask(where) if where.startswith("/") else (0, where)
         else:
             code, body = case.ask(path)
+            if os.environ.get("KIWI_SHOTS_TIME"):
+                took = []
+                for _ in range(int(os.environ["KIWI_SHOTS_TIME"])):
+                    start = time.perf_counter()
+                    case.ask(path)
+                    took.append((time.perf_counter() - start) * 1000)
+                took.sort()
+                print("%s: %d ms (%d to %d, %d runs), %d kB" % (path, took[len(took) // 2], took[0], took[-1], len(took),
+                                                                len(body.encode()) // 1000), flush=True)
         if re.fullmatch(r"/jobs/[\w.-]+", path):           # (a job's page reads its log from here: what it answers, kept in the file)
             log = case.ask("/api/jobs/%s/log?offset=0" % path.rsplit("/", 1)[1])[1]
             body = body.replace("<head>", "<head><script>window.fetch=function(u){return String(u).indexOf('/api/jobs/')==0&&String(u)"

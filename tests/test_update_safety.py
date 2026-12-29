@@ -32,7 +32,7 @@ class Update(unittest.TestCase):
         c.store.is_open.return_value = True
         return c
 
-    def test_a_waiting_apply_gets_the_update_and_keeps_its_try_count(self):
+    def test_a_waiting_apply_gets_the_update_and_all_its_tries_when_a_person_asks(self):
         c = self.node()
         c.fleet_info = lambda: {"hosts": [{"name": "lime"}]}
         c.start = mock.Mock(return_value="next")
@@ -44,11 +44,12 @@ class Update(unittest.TestCase):
             c._note_applied({"id": "job", "hosts": ["lime"], "action": action, "user": user})
         ended("apply", "anna")
         ended("apply", "control")
-        ended("update", "anna", "warning: lime is unreachable: skipped, nothing changed there\n")
-        self.assertEqual(c.waiting()["lime"]["action"], "update")
-        ended("apply", "anna", ":: lime: applied\n")     # a plain apply cannot bring its newer images
         self.assertEqual(c.waiting()["lime"]["tries"], 1)
-        for _ in range(c.RETRIES - 1):
+        ended("update", "anna", "warning: lime is unreachable: skipped, nothing changed there\n")
+        self.assertEqual((c.waiting()["lime"]["action"], c.waiting()["lime"]["tries"]), ("update", 0))
+        ended("apply", "anna", ":: lime: applied\n")     # a plain apply cannot bring its newer images
+        self.assertEqual(c.waiting()["lime"]["action"], "update")
+        for _ in range(c.RETRIES):
             self.assertEqual(c._apply_who_is_back(rows), "next")
             c.start.assert_called_with("update", ["lime"], user="control", self_first=False)
             ended("update", "control")

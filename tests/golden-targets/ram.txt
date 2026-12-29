@@ -1,0 +1,401 @@
+======== file .build-coreos 0600
+======== file .build-coreos-plain 0600
+======== file .build-coreos-tang 0600
+======== file .build-debian 0600
+======== file .build-debian-crypt 0600
+======== file .build-debian-parts 0600
+======== file .build-ram 0600
+======== file .build-ucore 0600
+======== file .build-ucore-tang 0600
+======== file coreos-plain/README.txt 0644
+(the same as coreos-plain: file coreos-plain/README.txt 0644)
+======== file coreos-plain/coreos-plain.bu 0600
+(the same as coreos-plain: file coreos-plain/coreos-plain.bu 0600)
+======== file coreos-plain/coreos-plain.ign 0600
+ignition of coreos-plain.bu
+======== file coreos-plain/coreos-plain.iso 0600
+golden iso
+======== file coreos-plain/coreos-plain.iso.id 0644
+golden-media-id
+======== file coreos-plain/coreos-plain.iso.install 0600
+{"name": "coreos-plain", "target": "coreos", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file coreos-plain/coreos-plain.role.sh 0600
+THE ROLE SCRIPT
+======== file coreos-tang/README.txt 0644
+(the same as coreos-tang: file coreos-tang/README.txt 0644)
+======== file coreos-tang/coreos-tang.bu 0600
+(the same as coreos-tang: file coreos-tang/coreos-tang.bu 0600)
+======== file coreos-tang/coreos-tang.ign 0600
+ignition of coreos-tang.bu
+======== file coreos-tang/coreos-tang.iso 0600
+golden iso
+======== file coreos-tang/coreos-tang.iso.id 0644
+golden-media-id
+======== file coreos-tang/coreos-tang.iso.install 0600
+{"name": "coreos-tang", "target": "coreos", "disk": "auto", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file coreos-tang/coreos-tang.role.sh 0600
+THE ROLE SCRIPT
+======== file coreos/README.txt 0644
+(the same as coreos: file coreos/README.txt 0644)
+======== file coreos/coreos.bu 0600
+(the same as coreos: file coreos/coreos.bu 0600)
+======== file coreos/coreos.ign 0600
+ignition of coreos.bu
+======== file coreos/coreos.iso 0600
+golden iso
+======== file coreos/coreos.iso.id 0644
+golden-media-id
+======== file coreos/coreos.iso.install 0600
+{"name": "coreos", "target": "coreos", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file coreos/coreos.role.sh 0600
+THE ROLE SCRIPT
+======== file debian-crypt/README.txt 0644
+(the same as debian-crypt: file debian-crypt/README.txt 0644)
+======== file debian-crypt/debian-crypt.iso 0600
+golden iso
+======== file debian-crypt/debian-crypt.iso.id 0644
+golden-media-id
+======== file debian-crypt/debian-crypt.iso.install 0600
+{"name": "debian-crypt", "target": "debian", "disk": "auto", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file debian-crypt/debian-crypt.kiwi-server/20auto-upgrades 0644
+(the same as debian: file debian/debian.kiwi-server/20auto-upgrades 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/52kiwi-updates 0644
+(the same as debian: file debian/debian.kiwi-server/52kiwi-updates 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/agent-install.key 0600
+golden-agent-key
+(no line break at its end)
+======== file debian-crypt/debian-crypt.kiwi-server/agent-install.sh 0600
+THE AGENT
+======== file debian-crypt/debian-crypt.kiwi-server/authorized_keys 0600
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+======== file debian-crypt/debian-crypt.kiwi-server/dropbear-authorized_keys 0600
+no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+======== file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/guard.sh 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/guard.sh 0755)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-loopback 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/kiwi-loopback 0755)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-reboot-if-required.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-reboot-if-required.timer 0644
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-role.service 0644
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/kiwi-role.service 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-unlock-ip 0644
+IP=192.0.2.10::192.0.2.1:255.255.255.0::IFACE:off
+======== file debian-crypt/debian-crypt.kiwi-server/late.sh 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/late.sh 0755)
+======== file debian-crypt/debian-crypt.kiwi-server/media-id 0644
+golden-media-id
+======== file debian-crypt/debian-crypt.kiwi-server/motd 0644
+golden
+======== file debian-crypt/debian-crypt.kiwi-server/role.sh 0600
+THE ROLE SCRIPT
+======== file debian-crypt/debian-crypt.kiwi-server/sshd-kiwi.conf 0644
+(the same as debian: file debian/debian.kiwi-server/sshd-kiwi.conf 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/sudoers-kiwi 0644
+core ALL=(ALL) NOPASSWD: ALL
+======== file debian-crypt/debian-crypt.kiwi-server/window-restart.sh 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/window-restart.sh 0755)
+======== file debian-crypt/debian-crypt.preseed.cfg 0600
+(the same as debian-crypt: file debian-crypt/debian-crypt.preseed.cfg 0600)
+======== file debian-crypt/debian-crypt.role.sh 0600
+THE ROLE SCRIPT
+======== file debian-parts/README.txt 0644
+(the same as debian-parts: file debian-parts/README.txt 0644)
+======== file debian-parts/debian-parts.iso 0600
+golden iso
+======== file debian-parts/debian-parts.iso.id 0644
+golden-media-id
+======== file debian-parts/debian-parts.iso.install 0600
+{"name": "debian-parts", "target": "debian", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file debian-parts/debian-parts.kiwi-server/20auto-upgrades 0644
+(the same as debian: file debian/debian.kiwi-server/20auto-upgrades 0644)
+======== file debian-parts/debian-parts.kiwi-server/52kiwi-updates 0644
+(the same as debian: file debian/debian.kiwi-server/52kiwi-updates 0644)
+======== file debian-parts/debian-parts.kiwi-server/agent-install.key 0600
+golden-agent-key
+(no line break at its end)
+======== file debian-parts/debian-parts.kiwi-server/agent-install.sh 0600
+THE AGENT
+======== file debian-parts/debian-parts.kiwi-server/authorized_keys 0600
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+======== file debian-parts/debian-parts.kiwi-server/dropbear-authorized_keys 0600
+no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+======== file debian-parts/debian-parts.kiwi-server/dropbear.conf 0644
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644)
+======== file debian-parts/debian-parts.kiwi-server/guard.sh 0755
+(the same as debian-parts: file debian-parts/debian-parts.kiwi-server/guard.sh 0755)
+======== file debian-parts/debian-parts.kiwi-server/kiwi-loopback 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/kiwi-loopback 0755)
+======== file debian-parts/debian-parts.kiwi-server/kiwi-reboot-if-required.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== file debian-parts/debian-parts.kiwi-server/kiwi-reboot-if-required.timer 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== file debian-parts/debian-parts.kiwi-server/kiwi-role.service 0644
+(the same as debian-parts: file debian-parts/debian-parts.kiwi-server/kiwi-role.service 0644)
+======== file debian-parts/debian-parts.kiwi-server/kiwi-unlock-ip 0644
+IP=:::::IFACE:dhcp
+======== file debian-parts/debian-parts.kiwi-server/late.sh 0755
+(the same as debian-parts: file debian-parts/debian-parts.kiwi-server/late.sh 0755)
+======== file debian-parts/debian-parts.kiwi-server/media-id 0644
+golden-media-id
+======== file debian-parts/debian-parts.kiwi-server/motd 0644
+======== file debian-parts/debian-parts.kiwi-server/role.sh 0600
+THE ROLE SCRIPT
+======== file debian-parts/debian-parts.kiwi-server/sshd-kiwi.conf 0644
+(the same as debian-parts: file debian-parts/debian-parts.kiwi-server/sshd-kiwi.conf 0644)
+======== file debian-parts/debian-parts.kiwi-server/sudoers-kiwi 0644
+kiwi ALL=(ALL) NOPASSWD: ALL
+======== file debian-parts/debian-parts.kiwi-server/window-restart.sh 0755
+(the same as debian: file debian/debian.kiwi-server/window-restart.sh 0755)
+======== file debian-parts/debian-parts.preseed.cfg 0600
+(the same as debian-parts: file debian-parts/debian-parts.preseed.cfg 0600)
+======== file debian-parts/debian-parts.role.sh 0600
+THE ROLE SCRIPT
+======== file debian/README.txt 0644
+(the same as debian: file debian/README.txt 0644)
+======== file debian/debian.iso 0600
+golden iso
+======== file debian/debian.iso.id 0644
+golden-media-id
+======== file debian/debian.iso.install 0600
+{"name": "debian", "target": "debian", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file debian/debian.kiwi-server/20auto-upgrades 0644
+(the same as debian: file debian/debian.kiwi-server/20auto-upgrades 0644)
+======== file debian/debian.kiwi-server/52kiwi-updates 0644
+(the same as debian: file debian/debian.kiwi-server/52kiwi-updates 0644)
+======== file debian/debian.kiwi-server/agent-install.key 0600
+golden-agent-key
+(no line break at its end)
+======== file debian/debian.kiwi-server/agent-install.sh 0600
+THE AGENT
+======== file debian/debian.kiwi-server/authorized_keys 0600
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+======== file debian/debian.kiwi-server/guard.sh 0755
+(the same as debian: file debian/debian.kiwi-server/guard.sh 0755)
+======== file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== file debian/debian.kiwi-server/kiwi-reboot-if-required.timer 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== file debian/debian.kiwi-server/kiwi-role.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-role.service 0644)
+======== file debian/debian.kiwi-server/late.sh 0755
+(the same as debian: file debian/debian.kiwi-server/late.sh 0755)
+======== file debian/debian.kiwi-server/media-id 0644
+golden-media-id
+======== file debian/debian.kiwi-server/motd 0644
+======== file debian/debian.kiwi-server/role.sh 0600
+THE ROLE SCRIPT
+======== file debian/debian.kiwi-server/sshd-kiwi.conf 0644
+(the same as debian: file debian/debian.kiwi-server/sshd-kiwi.conf 0644)
+======== file debian/debian.kiwi-server/sudoers-kiwi 0644
+core ALL=(ALL) NOPASSWD: ALL
+======== file debian/debian.kiwi-server/window-restart.sh 0755
+(the same as debian: file debian/debian.kiwi-server/window-restart.sh 0755)
+======== file debian/debian.preseed.cfg 0600
+(the same as debian: file debian/debian.preseed.cfg 0600)
+======== file debian/debian.role.sh 0600
+THE ROLE SCRIPT
+======== file ram/README.txt 0644
+ram — ram.home
+OS: coreos-ram    role: bare    in RAM
+
+ram.role.sh
+    The first-boot script: runs once as root on the installed machine
+    (kiwi-role.service). Also usable on an existing CoreOS/uCore system:
+        scp ram.role.sh MACHINE:  &&  ssh MACHINE sudo bash ram.role.sh
+    It contains this machine's secrets — keep it private.
+
+ram.bu / ram.ign
+    Butane and Ignition of the live system. It starts from its OS image in RAM and its disk stays as it is.
+    It carries the SSH host key and the administrator password hash. Find the password in Logins.
+
+ram.iso
+    The whole system: boot from it every time (a hosting provider's CD-ROM, a USB stick).
+    After every boot it waits; kiwi-server ram-watch (or apply) applies its role.
+    A new OS image is the OS update: kiwi-server update makes it and starts the master from it.
+======== file ram/ram.bu 0600
+variant: fcos
+version: 1.6.0
+passwd:
+  users:
+  - name: core
+    ssh_authorized_keys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+    password_hash: $6$golden$notarealpasswordhash
+storage:
+  directories:
+  - path: /var/lib/kiwi-server
+    mode: 448
+  files:
+  - path: /etc/hostname
+    mode: 420
+    overwrite: true
+    contents:
+      inline: |
+        ram.home
+  - path: /etc/sysctl.d/60-kiwi-baseline.conf
+    mode: 420
+    overwrite: true
+    contents:
+      inline: |
+        # kiwi-server: the sysctl baseline of a Debian or Armbian machine (docs/design/debian-baseline.md).
+        # Its role writes this at every apply. A file of your own later in /etc/sysctl.d (90-…) overrides a value.
+        # net.ipv4.ip_forward is not here: podman, docker and the gateway set it as they need it.
+
+        # Reverse path filter, loose: drops what comes from an address no route leads back to (strict breaks the VPN's and the gateway's paths).
+        net.ipv4.conf.all.rp_filter = 2
+        net.ipv4.conf.default.rp_filter = 2
+        # SYN cookies: a flood of half-open connections does not fill the queue.
+        net.ipv4.tcp_syncookies = 1
+        # No answers to broadcast pings: one request cannot make the whole LAN send replies.
+        net.ipv4.icmp_echo_ignore_broadcasts = 1
+        # No ICMP redirects taken: nobody on the LAN changes this machine's routes.
+        net.ipv4.conf.*.accept_redirects = 0
+        net.ipv6.conf.*.accept_redirects = 0
+        # No need to check redirects against the list of known gateways: all redirects are refused above.
+        net.ipv4.conf.*.secure_redirects = 0
+        # No ICMP redirects sent: a gateway never tells its LAN clients a way around itself, and so around the VPN.
+        net.ipv4.conf.*.send_redirects = 0
+        # No source-routed packets: the sender does not choose the way through this machine.
+        net.ipv4.conf.*.accept_source_route = 0
+        net.ipv6.conf.*.accept_source_route = 0
+        # Kernel addresses hidden from users: an exploit has a harder time finding its target.
+        kernel.kptr_restrict = 1
+        # The kernel's log for root only.
+        kernel.dmesg_restrict = 1
+        # Links, pipes and files in shared folders like /tmp: nobody tricks a program into another user's.
+        fs.protected_hardlinks = 1
+        fs.protected_symlinks = 1
+        fs.protected_fifos = 1
+        fs.protected_regular = 2
+  - path: /etc/ssh/ssh_host_ed25519_key
+    mode: 384
+    overwrite: true
+    contents:
+      inline: |
+        golden host key
+  - path: /etc/ssh/ssh_host_ed25519_key.pub
+    mode: 420
+    overwrite: true
+    contents:
+      inline: |
+        ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+  - path: /etc/ssh/sshd_config.d/30-kiwi-ram.conf
+    mode: 420
+    overwrite: true
+    contents:
+      inline: |
+        HostKey /etc/ssh/ssh_host_ed25519_key
+  - path: /etc/systemd/journald.conf.d/50-kiwi-ram.conf
+    mode: 420
+    overwrite: true
+    contents:
+      inline: |
+        [Journal]
+        Storage=volatile
+        RuntimeMaxUse=64M
+  - path: /etc/issue.d/50-kiwi-ram.issue
+    mode: 420
+    overwrite: true
+    contents:
+      inline: |+
+        This master lives in RAM. After every boot it waits for its role:
+        kiwi-server watch (or apply) at home sends it.
+
+  links:
+  - path: /etc/localtime
+    target: ../usr/share/zoneinfo/Europe/Berlin
+    overwrite: true
+systemd:
+  units: []
+======== file ram/ram.ign 0600
+ignition of ram.bu
+======== file ram/ram.iso 0600
+golden iso
+======== file ram/ram.iso.bare 0644
+This ISO carries no role. It has the SSH host key and the administrator password hash.
+======== file ram/ram.iso.id 0644
+0707070707070707
+======== file ram/ram.iso.install 0600
+{"name": "ram", "target": "coreos-ram", "disk": "", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "0707070707070707", "bare": true, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file ram/ram.role.sh 0600
+THE ROLE SCRIPT
+======== file ucore-tang/README.txt 0644
+(the same as ucore-tang: file ucore-tang/README.txt 0644)
+======== file ucore-tang/ucore-tang.bu 0600
+(the same as ucore-tang: file ucore-tang/ucore-tang.bu 0600)
+======== file ucore-tang/ucore-tang.ign 0600
+ignition of ucore-tang.bu
+======== file ucore-tang/ucore-tang.iso 0600
+golden iso
+======== file ucore-tang/ucore-tang.iso.id 0644
+golden-media-id
+======== file ucore-tang/ucore-tang.iso.install 0600
+{"name": "ucore-tang", "target": "ucore", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file ucore-tang/ucore-tang.role.sh 0600
+THE ROLE SCRIPT
+======== file ucore/README.txt 0644
+(the same as ucore: file ucore/README.txt 0644)
+======== file ucore/ucore.bu 0600
+(the same as ucore: file ucore/ucore.bu 0600)
+======== file ucore/ucore.ign 0600
+ignition of ucore.bu
+======== file ucore/ucore.iso 0600
+golden iso
+======== file ucore/ucore.iso.id 0644
+golden-media-id
+======== file ucore/ucore.iso.install 0600
+{"name": "ucore", "target": "ucore", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file ucore/ucore.role.sh 0600
+THE ROLE SCRIPT
+======== commands
+$ butane --strict --pretty -o TMP/out/ram/ram.ign TMP/out/ram/ram.bu
+$ coreos-installer iso customize --live-ignition TMP/out/ram/ram.ign -o TMP/out/ram/ram.iso TMP/cache/fcos-stable.iso
+
+said:
+======== OS updates: none
+======== skipped update units
+/etc/systemd/system/kiwi-stack-update.service
+======== Self-unlock
+Debian's boot system is made ready: False
+======== adopted as it runs
+ram: a machine that runs CoreOS is adopted as target: coreos (its target is coreos-ram)
+======== answers
+atrest.written: true
+config._disk_encrypted: false
+unlock.ssh: false
+unlock._way: "in RAM"
+unlock.plain_system: false
+unlock.debian_like: false
+unlock.ssh_port: 22
+unlock.takes_password: false
+unlock.ssh_only: false
+unlock._ssh_nets: []
+luks.uses_one_time_key: false
+luks.on_media: ["", ""]
+luks.supplied_key: ""
+luks.current_key: ""
+luks.at_first_boot: false
+luks.unasked: false
+luks.shown_key: ""
+luks.wants_reencrypt: false
+netboot.KINDS: false
+netboot.takes_noswap: true
+netboot.holder_refusal: null
+baseline.sysctl: true
+baseline.nftables: true
+baseline lines: ["KS_BASELINE_FIREWALL=1"]
+firmware.restart: ["It does not reboot automatically for them: they are finished at its next reboot.", false]
+wake.is_board: null
+careful._not_waited: "it starts empty, and the control node sets it up again"
+compliance._disk: "ram"
+install.disks: {"data": [], "disk": "", "erase": [], "mirror": [], "name": "ram", "scratch": "", "target": "coreos-ram"}
+machtable.as_it_runs: false
+ui.boot_ssh_can: false
+cli.built_image_end: ".img"
+status: {"config": true, "ignition": true, "iso": true, "iso_size": 11, "script": true, "stack": false}
+roles: ["bare", "master"]
+validate: [[], []]

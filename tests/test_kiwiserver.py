@@ -45,7 +45,9 @@ import yaml  # noqa: E402
 
 from kiwiserver import VERSION, backup, certs, cli, config, federation as fedmod, iso, modules as modmod, remote, roles as rolesmod, router, wgconf, wgplain  # noqa: E402
 from kiwiserver import address as addressmod, adopt as adoptmod, atrest, control as controlmod, controlsync, facts, form as formmod, luks, mtu, plan as planmod, recovery, setup as setupmod, sshca, sshport, store, unlock  # noqa: E402
-from kiwiserver.targets import armbian as armbian_t, coreos as coreos_t, debian as debian_t  # noqa: E402
+from kiwiserver.targets.armbian import image as armbian_t  # noqa: E402
+from kiwiserver.targets.coreos import install as coreos_t  # noqa: E402
+from kiwiserver.targets.debian import install as debian_t  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver import util  # noqa: E402
 from kiwiserver import tangkeys, wake as wakemod  # noqa: E402
@@ -2406,10 +2408,10 @@ class TestArmbian(Base):
         self.assertEqual((parts[0][1], os.path.exists(parts[0][0])), (0o600, False))
 
     def test_an_encrypted_image_built_on_a_builder(self):
-        """armbian.builder (targets/armbian_build.py): Armbian's framework on a machine with Docker,
+        """armbian.builder (targets/armbian/build.py): Armbian's framework on a machine with Docker,
         the board's one-time key on a tmpfs there, public keys and the fixed address only; the
         first apply replaces the key."""
-        from kiwiserver.targets import armbian_build
+        from kiwiserver.targets.armbian import build as armbian_build
         h = self.host(armbian={"board": "rockpi-e", "encrypt": True, "builder": "sh3"},
                       network={"dhcp": False, "address": "192.168.2.5/16", "gateway": "192.168.2.1"},
                       unlock={"ssh": True})
@@ -7293,7 +7295,7 @@ class TestLocalCache(Base):
         self.assertEqual(got["gate"], (copy, ""))                                         # a master: the copy only
         self.assertEqual(got["friend"], (copy, ""))                                       # another site, the same numbers
         # its installer too (install media, netboot): the same cache, used only when it answers then (backlog 43)
-        from kiwiserver.targets import debian as debian_t
+        from kiwiserver.targets.debian import install as debian_t
         self.assertEqual({n: f.hosts[n].install_cache for n in got},
                          {"gate": None, "store": None, "near": "http://192.168.7.30:3142", "far": None, "friend": None})
         seed = debian_t.preseed(f.hosts["near"], "test")
@@ -9780,7 +9782,8 @@ class TestJoinOverVpn(Base):
         puts it in place, and its key), which the first role's unit runs once, after a role that worked, and removes:
         the machine reports from its first start and keeps itself current, no first push over SSH."""
         from kiwiserver import targets
-        from kiwiserver.targets import armbian as armbian_t, debian as debian_t
+        from kiwiserver.targets.armbian import image as armbian_t
+        from kiwiserver.targets.debian import install as debian_t
         unit = targets.role_unit(types.SimpleNamespace(role="node", hostname="nashi.home"))
         self.assertIn("ExecStartPost=-/usr/bin/bash -c '[ -f %s ] || exit 0; /usr/bin/bash %s < %s && rm -f %s %s'"
                       % ((targets.AGENT_INSTALL, targets.AGENT_INSTALL, targets.AGENT_INSTALL_KEY) + (targets.AGENT_INSTALL,
@@ -13360,7 +13363,7 @@ class TestManage(Base):
         self.assertRegex(on_b["kids"]["subnet"], r"^10\.8\.\d+\.0/24$")
 
     def test_a_place_on_the_vpn_moves_to_another_group_with_its_key(self):
-        """`enroll NAME --existing --group G` (a device's or a desktop's VPN group changed, control.set_device_group, the
+        """`enroll NAME --existing --group G` (a device's or a desktop's VPN group changed, the
         owner 18 Dec 2026): the master gives the place it has an address in G's range and keeps its key, split or full
         tunnel as asked. The address and key are the same on each master."""
         self.enterContext(mock.patch.object(wgplain, "push_all", return_value=[]))
@@ -13720,7 +13723,7 @@ class TestManage(Base):
         self.assertNotIn("10.9.", " ".join(got))            # the second master's range for phones is nothing a LAN is sent to
         self.assertEqual(got[-1], "192.168.40.0/24 drop")
         gw = b.files["kiwi/gw.sh"][0]
-        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.8.0.25 -p tcp --dport 443 -j RETURN", gw)
+        self.assertIn("\n-A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.8.0.25 -p tcp --dport 443 -j RETURN", gw)
         self.assertIn('declare -A MASTER=([a]="10.8.0.1" [b]="10.8.0.2")', gw)
         # the same gateway with vpn-client: the first master's addresses alone
         f = self.two_masters_gateway(["vpn-client", "gateway"], lan)
@@ -17327,6 +17330,21 @@ peers=4 3
                          ["failed units: kiwi-backup.service, kn-cloud.service"])
         self.assertEqual(facts.parse("now=1000\nfailed=libpod-%s.scope\n" % cid)["failed_units"], ["libpod-%s.scope" % cid])   # the container itself
 
+    def test_a_login_that_ended_at_once_is_not_a_failed_unit(self):
+        """Backlog 712: 206 failed session-N.scope of short SSH logins (systemd: "No PIDs left to attach to the scope's control group")
+        hid the units that had failed. One service among 200 of them is seen, also from an agent's script from before."""
+        listed = ["session-%d.scope" % n for n in range(200)] + ["session-c7.scope", "kiwi-backup.service", "session-mine.service"]
+        bin_dir = os.path.join(self.tmp, "bin")
+        write(os.path.join(bin_dir, "systemctl"), "#!/bin/sh\ncat <<'EOF'\n%sEOF\n" % "".join(
+            "%s loaded failed failed %s\n" % (n, "Session of User kiwi-relay" if n.endswith(".scope") else n) for n in listed))
+        os.chmod(os.path.join(bin_dir, "systemctl"), 0o755)
+        line = next(x for x in facts.SCRIPT.splitlines() if x.startswith("kv failed "))
+        r = subprocess.run(["bash", "-c", "kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n" + line], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"]))
+        self.assertEqual(r.stdout, "failed=kiwi-backup.service session-mine.service \n", r.stderr)
+        f = facts.parse("now=1000\nfailed=%s\n" % " ".join(listed), local_now=1000)
+        self.assertEqual(f["failed_units"], ["kiwi-backup.service", "session-mine.service"])
+
     def test_kiwis_own_units_are_listed_and_can_be_run_again(self):
         """The owner, 23 Nov 2026: the update unit failed, and nothing showed it as a service to
         restart or its log."""
@@ -19840,6 +19858,30 @@ class TestControl(StoreBase):
         self.assertIsNone(c.job("../../etc/passwd"))
         self.assertFalse(c.has_ram_masters())
 
+    def test_an_open_store_upgrades_without_a_password(self):
+        from kiwiserver import copylogin
+        key = store.copy_key_from(self.init())
+        c = self.control()
+        c.set_password(self.PW)
+        old = copylogin.pair(key, self.PW)[1]
+        write(os.path.join(c.store.link, copylogin.FILE), json.dumps({"key": old, "at": 1}))
+        write(c.disk_key_file, c._password_key(self.PW))
+        c.lock_store()
+        c = self.control()
+        with mock.patch.object(c, "_disk_encrypted", return_value=True), mock.patch("hashlib.scrypt", side_effect=AssertionError):
+            self.assertTrue(c.try_auto())
+        # (the machines go on asking for that password too; the key alone counts once admins have accounts: tests/test_store_accounts.py)
+        self.assertEqual(copylogin.read(c.store.link), {"key": old, "at": 1})
+        state = {"copy_login": {"a": copylogin.key_print(old)}, "copy": {"hosts": {"a": 2}}}
+        with mock.patch.object(remote, "run") as run, mock.patch.object(cli, "change_state", lambda f, change: change(state)):
+            cli.copy_login(self.f, self.f.hosts["a"], "t")
+        self.assertEqual(run.call_args.args[2].decode().splitlines(), [copylogin.authorized_line(old)])
+        secret, pub = store.keygen(c.store.pq())
+        c.recovery_take(self.PW, pub, store.copy_key_from(secret))
+        mine = copylogin.read(c.store.link)
+        self.assertEqual((mine["key"], mine.get("recovery")), (copylogin.pair(store.copy_key_from(secret), self.PW)[1], None))
+        self.assertEqual(copylogin.ready(mine, state, ["a"]), [])
+
     def test_on_an_encrypted_disk_it_opens_by_itself_after_a_restart(self):
         """The owner, 12 Dec 2026: "if it is encrypted, it unlocks itself, since it is already encrypted". With its own
         disk encrypted, its key stays on that disk and the store opens by itself after a restart; never on a plain disk.
@@ -21643,9 +21685,9 @@ class TestWeb(WebBase):
         out = said["/api/devices"][1]
         self.assertEqual((out["devices"], out["groups"], out["default_group"]), (["annas-phone", "laptop"], ["devices", "guests"], "devices"))
         self.assertEqual(out["rows"], [
-            {"name": "annas-phone", "address": "10.8.3.2", "group": "devices", "master": "sorbet", "site": "hoster", "split": True,
+            {"name": "annas-phone", "address": "10.8.3.2", "group": "devices", "groups": ["devices"], "reaches": "", "exit_from": "", "waits": None, "master": "sorbet", "site": "hoster", "split": True,
              "places": [], "internet": "", "own_key": True, "tunnel_choice": None},
-            {"name": "laptop", "address": "10.8.4.7", "group": "guests", "master": "sorbet", "site": "hoster", "split": False,
+            {"name": "laptop", "address": "10.8.4.7", "group": "guests", "groups": ["guests"], "reaches": "", "exit_from": "", "waits": None, "master": "sorbet", "site": "hoster", "split": False,
              "places": [], "internet": "", "own_key": False, "tunnel_choice": None}])
         # the Machines table, as the page shows it: the masters, each site's machines with its desktops under them
         out = said["/api/machine-table"][1]
@@ -22203,6 +22245,16 @@ class TestWeb(WebBase):
         self.assertEqual(looked, [1])
         self.c.looking = False
 
+    def test_the_service_directory_names_the_control_page(self):
+        """Kiwi offers *Log in* on a phone that only uses the network so far: inside the network, without a login."""
+        with mock.patch.object(self.c, "pages", return_value=("https://control.papaya.home", "")):
+            for path in ("/api/registry", "/api/registry?machine=papaya"):
+                self.assertEqual(json.loads(self.ask(path)[1])["control"], "https://control.papaya.home/", path)
+
+    def test_the_service_directory_without_a_known_control_page(self):
+        with mock.patch.object(self.c, "pages", return_value=("", "")):
+            self.assertEqual(json.loads(self.ask("/api/registry")[1])["control"], "")
+
     def test_an_incident_report_from_the_audit_log(self):
         """NIS2 §32, DSGVO Art. 33: Compliance, ⋮, Incident report: a period, a language, a Markdown file."""
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
@@ -22222,7 +22274,7 @@ class TestWeb(WebBase):
         client = {"client": "control-page-a", "secret": "s", "issuer": "https://id.a.kiwi/oauth2/openid/control-page-a"}
         got = {}
 
-        def signed_in(conf, cl, secret, code, verifier, back, ca, since=None):
+        def signed_in(conf, cl, secret, code, verifier, back, ca, since=None, max_age=None):
             got.update(code=code, back=back)
             return "anna", {"admins", "games"}
         with mock.patch.object(self.c, "admin_client", lambda: client), \
@@ -22869,7 +22921,7 @@ class TestWeb(WebBase):
         self.assertEqual(ask("DELETE", "/api/controllers/laptop")[0], 401)
         with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
                 mock.patch.object(self.c, "controllers", lambda: list(ways)), \
-                mock.patch.object(self.c, "remove", lambda name, user="admin": removed.append((name, user)) or ways.remove(
+                mock.patch.object(self.c, "remove", lambda name, user="admin", own=False: removed.append((name, user)) or ways.remove(
                     next(w for w in ways if w[0] == name))):
             rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "machine_pending": [], "machine_last": None, "seed_desktops": [],
                    "seed_left": ["fig immich"], "seed_off": ["fig paperless (switched off)"],
@@ -23603,101 +23655,90 @@ if args[0] == "enroll":
 
     # enroll as it moves a place on the VPN (TestManage proves the real one): the address in the group's range, the
     # traffic as asked; a master that does not answer
-    MOVE_KIWI = r'''import os, sys
+    GROUPS_KIWI = r'''import json, os, sys
 args = sys.argv[1:]
-top = os.path.dirname(args[1])
+top = os.path.dirname(args[2] if args[0] == "device" else args[1])
 open(os.path.join(top, "kiwi-calls.log"), "a").write(" ".join(args) + "\n")
-if args[0] == "enroll":
-    if os.path.exists(os.path.join(top, "master-down")):
-        sys.exit("error: sorbet did not answer")
-    name, a = args[2], args[3:]
-    conf = os.path.join(top, "secrets", "devices", name + ".conf")
-    address = ({"family": "10.8.1", "admins": "10.8.2", "exits": "10.8.3", "guests": "10.8.4"}[a[a.index("--group") + 1]] + ".9"
-               if "--group" in a else open(conf).read().split("Address = ")[1].split("/")[0])
-    open(conf, "w").write("[Interface]\nPrivateKey = sEcReT\nAddress = %s/32\n[Peer]\nPublicKey = mAsTeR\n"
-                          "Endpoint = 203.0.113.10:51820\nAllowedIPs = %s\n" % (address, "10.8.0.0/16" if "--split" in a else "0.0.0.0/0, ::/0"))
+if args[:2] == ["device", "groups"]:
+    if os.path.exists(os.path.join(top, "broken")):
+        sys.exit("error: the network file was not written")
+    groups = [a for a in args[4:] if a not in ("--porcelain", "none")]
+    print(json.dumps({"name": args[3], "groups": groups, "reaches": "" if groups else "nothing", "address": "10.8.1.5", "exit": "", "exit_from": "",
+                      "changed": True, "machines": ["sorbet"]}))
 '''
 
-    def test_a_devices_and_a_desktops_vpn_group_is_changed(self):
-        """The owner, 18 Dec 2026: a device's or a desktop's VPN group changed (control.set_device_group): `enroll --existing
-        --group`, split or full tunnel as it was, nothing when it is in that group already. A device's VPN group page (its ⋮:
-        VPN group…) and a desktop's Settings move it, and so does PUT /api/devices/NAME {group}."""
+    def test_a_devices_and_a_desktops_vpn_groups_are_changed(self):
+        """The owner, 18 and 29 Dec 2026: a device's or a desktop's VPN groups (control.set_device_groups): `device groups`. Its address
+        and its config stay. A device's page (its ⋮: VPN groups…) and a desktop's Settings change them, and so does
+        PUT /api/devices/NAME {groups}."""
         from kiwiserver import fleettext
         tok, info, now = self.add_one_setup()
-        util.write_text(os.path.join(self.tmp, "fake-kiwi.py"), self.MOVE_KIWI)
+        util.write_text(os.path.join(self.tmp, "fake-kiwi.py"), self.GROUPS_KIWI)
         ddir = os.path.join(self.c.fleet_dir, "secrets", "devices")
         os.makedirs(ddir, exist_ok=True)
         calls = os.path.join(self.c.fleet_dir, "kiwi-calls.log")
 
-        def enrolled():
-            return [x for x in util.read_text(calls).splitlines() if x.startswith("enroll ")] if os.path.exists(calls) else []
-        util.write_text(os.path.join(ddir, "annas-phone.conf"), "[Interface]\nPrivateKey = sEcReT\nAddress = 10.8.1.5/32\n"
-                        "[Peer]\nAllowedIPs = 10.8.0.0/16\n", 0o600)
+        def changed():
+            return [x for x in util.read_text(calls).splitlines() if x.startswith("device groups ")] if os.path.exists(calls) else []
+        conf = "[Interface]\nPrivateKey = sEcReT\nAddress = 10.8.1.5/32\n[Peer]\nAllowedIPs = 10.8.0.0/16\n"
+        util.write_text(os.path.join(ddir, "annas-phone.conf"), conf, 0o600)
         self.c._gen += 1
-        # the control node's part: its group by name, its traffic as it was, in the audit log
-        config = self.c.set_device_group("annas-phone", "guests", "admin")
-        self.assertEqual(enrolled(), ["enroll %s annas-phone --existing --group guests --split" % self.c.fleet_path])
-        self.assertIn("Address = 10.8.4.9/32", config)
-        self.assertIn("annas-phone: VPN group guests", [e["what"] for e in self.c.audit_tail(5)])
-        self.c._gen += 1
-        self.assertIn("10.8.4.9", self.c.set_device_group("annas-phone", "guests", "admin"))      # there already: nothing
-        self.assertEqual(len(enrolled()), 1)
-        # a controller's own phone never goes into a group without the admin services (as Add refuses it)
+        got = self.c.set_device_groups("annas-phone", ["family", "guests"], "admin")
+        self.assertEqual((got["groups"], got["machines"]), (["family", "guests"], ["sorbet"]))
+        self.assertEqual(changed(), ["device groups %s annas-phone family guests --porcelain" % self.c.fleet_path])
+        self.assertIn("annas-phone: VPN groups family, guests", [e["what"] for e in self.c.audit_tail(5)])
+        self.c.set_device_groups("annas-phone", [], "admin")
+        self.assertEqual(changed()[-1], "device groups %s annas-phone none --porcelain" % self.c.fleet_path)
+        self.assertIn("annas-phone: VPN groups none", [e["what"] for e in self.c.audit_tail(5)])
+        # a controller's own phone never goes into groups without the admin services (as Add refuses it)
         with mock.patch.object(self.c, "controllers", lambda: [("annas-phone", "KEY")]), \
                 mock.patch.object(self.c, "group_choices", lambda: [{"name": "family", "admin": False}, {"name": "guests", "admin": True}]):
-            with self.assertRaises(util.NamedError) as e:
-                self.c.set_device_group("annas-phone", "family", "admin")
-            self.assertEqual(e.exception.name, "group-no-admin")
-        self.assertEqual(len(enrolled()), 1)
-        for name, group, said in (("annas-phone", "nowhere", "no VPN group called nowhere"), ("annas-phone", "", "no VPN group called"),
-                                  ("annas-phone", "kiwi-join", "no VPN group called kiwi-join"),
-                                  ("nobody", "family", "no device called nobody")):
+            for groups in (["family"], []):
+                with self.assertRaises(util.NamedError) as e:
+                    self.c.set_device_groups("annas-phone", groups, "admin")
+                self.assertEqual(e.exception.name, "group-no-admin")
+            self.c.set_device_groups("annas-phone", ["family", "guests"], "admin")
+        self.assertEqual(len(changed()), 3)
+        for name, groups, said in (("annas-phone", ["nowhere"], "no VPN group called nowhere"), ("annas-phone", [""], "no VPN group called"),
+                                   ("annas-phone", ["kiwi-join"], "no VPN group called kiwi-join"), ("nobody", ["family"], "no device called nobody")):
             with self.assertRaisesRegex(KiwiError, said):
-                self.c.set_device_group(name, group, "admin")
-        util.write_text(os.path.join(self.c.fleet_dir, "master-down"), "")
-        with self.assertRaisesRegex(KiwiError, "sorbet did not answer"):
-            self.c.set_device_group("annas-phone", "family", "admin")
-        os.remove(os.path.join(self.c.fleet_dir, "master-down"))
+                self.c.set_device_groups(name, groups, "admin")
+        util.write_text(os.path.join(self.c.fleet_dir, "broken"), "")
+        with self.assertRaisesRegex(KiwiError, "the network file was not written"):
+            self.c.set_device_groups("annas-phone", ["family"], "admin")
+        os.remove(os.path.join(self.c.fleet_dir, "broken"))
         self.c._gen += 1
-        # the page: the device's ⋮ leads to its VPN group page; Move there gives its new QR code
+        # the page: the device's ⋮ leads to its VPN groups; Save there says what is still to do
         self.assertIn('href="/devices/annas-phone/group"', self.ask("/devices?look=shared")[1])
         page = self.ask("/devices/annas-phone/group")[1]
-        self.assertIn("10.8.4.9 · guests", page)
-        self.assertIn('<option value="guests" selected>', page)
-        self.assertIn('action="/devices/group"', page)
+        self.assertIn("10.8.1.5 · family", page)
+        self.assertRegex(page, r'name="in:family"[^>]* checked')
+        self.assertIn('action="/devices/annas-phone/group"', page)
         self.assertEqual(self.ask("/devices/nobody/group")[0], 303)
-        code, body = self.ask("/devices/group", {"name": "annas-phone", "group": "admins", "csrf": tok})
-        self.assertEqual(code, 200)
-        self.assertIn("annas-phone is in the VPN group admins now", body)
-        self.assertIn("the one it has no longer connects", body)
-        self.assertIn("<svg", body)                                                     # its new QR code
-        self.assertEqual(enrolled()[-1], "enroll %s annas-phone --existing --group admins --split" % self.c.fleet_path)
-        self.assertIn("no VPN group called nowhere", self.ask("/devices/group", {"name": "annas-phone", "group": "nowhere", "csrf": tok})[1])
+        code, where = self.ask("/devices/annas-phone/group", {"in:family": "1", "in:admins": "1", "csrf": tok})
+        self.assertEqual((code, where.split("?answer=")[0]), (303, "/devices/annas-phone/group"))
+        self.assertIn("annas-phone — Waits for Apply. It still has the access of family.", self.ask(where)[1])
+        self.assertEqual(changed()[-1], "device groups %s annas-phone family admins --porcelain" % self.c.fleet_path)
+        self.assertEqual(util.read_text(os.path.join(ddir, "annas-phone.conf")), conf)
+        code, where = self.ask("/devices/annas-phone/group", {"csrf": tok})
+        self.assertIn("annas-phone — Waits for Apply. It still has the access of family.", self.ask(where)[1])
         # a desktop: on its Settings, back there with what happened
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"desk": {}}), 0o600)
-        util.write_text(os.path.join(ddir, "desk.conf"), "[Interface]\nPrivateKey = sEcReT\nAddress = 10.8.1.7/32\n"
-                        "[Peer]\nAllowedIPs = 0.0.0.0/0, ::/0\n", 0o600)
+        util.write_text(os.path.join(ddir, "desk.conf"), conf.replace("10.8.1.5", "10.8.1.7"), 0o600)
         self.c._gen += 1
         settings = self.ask("/desktops/desk?tab=settings&look=shared")[1]
         self.assertIn('action="/desktops/desk/group?tab=settings"', settings)
-        self.assertIn('<option value="family" selected>', settings)
-        code, where = self.ask("/desktops/desk/group?tab=settings", {"group": "exits", "csrf": tok})
+        code, where = self.ask("/desktops/desk/group?tab=settings", {"in:exits": "1", "csrf": tok})
         self.assertEqual((code, where.split("&answer=")[0]), (303, "/desktops/desk?tab=settings"))
-        self.assertEqual(enrolled()[-1], "enroll %s desk --existing --group exits" % self.c.fleet_path)     # full, as it was
-        self.c._gen += 1
-        settings = self.ask(where + "&look=shared")[1]
-        self.assertIn("desk is in the VPN group exits now", settings)
-        self.assertIn("10.8.3.9 · exits", settings)
-        # (its row in Devices' table has VPN group… too: back to its Settings, not to a QR code of a desktop's config)
-        where = self.ask("/devices/group", {"name": "desk", "group": "family", "csrf": tok})[1]
-        self.assertEqual(where.split("&answer=")[0], "/desktops/desk?tab=settings")
-        # the API: {group}, {split} or both; what it was asked wrong
+        self.assertEqual(changed()[-1], "device groups %s desk exits --porcelain" % self.c.fleet_path)
+        self.assertIn("desk — Waits for Apply. It still has the access of family.", self.ask(where + "&look=shared")[1])
+        # the API: {groups}, {split} or both; what it was asked wrong
         import urllib.request
         import urllib.error
 
-        def api(body, token="tok"):
-            req = urllib.request.Request(self.url + "/api/devices/annas-phone", data=json.dumps(body).encode(), method="PUT",
+        def api(body, token="tok", name="annas-phone"):
+            req = urllib.request.Request(self.url + "/api/devices/" + name, data=json.dumps(body).encode(), method="PUT",
                                          headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req) as r:
@@ -23706,27 +23747,14 @@ if args[0] == "enroll":
                 with e:
                     return e.code, json.loads(e.read() or b"{}")
         with mock.patch.object(self.c, "controller", lambda t: "annas-pixel" if t == "tok" else None):
-            self.assertEqual(api({"group": "family"}, "nope")[0], 401)
-            for wrong in ({}, {"group": ""}, {"group": 5}, {"split": "no"}, {"group": "family", "split": 1}):
+            self.assertEqual(api({"groups": ["family"]}, "nope")[0], 401)
+            for wrong in ({}, {"groups": ""}, {"groups": [5]}, {"split": "no"}, {"groups": ["family"], "split": 1}):
                 self.assertEqual(api(wrong)[0], 400, wrong)
-            self.c._gen += 1
-            code, out = api({"group": "family"})
-            self.assertEqual((code, out["name"], out["split"]), (200, "annas-phone", True))
-            self.assertIn("Address = 10.8.1.9/32", out["config"])
-            self.assertEqual(enrolled()[-1], "enroll %s annas-phone --existing --group family --split" % self.c.fleet_path)
-            self.assertIn("annas-phone: VPN group family", [e["what"] for e in self.c.audit_tail(5)])
-            self.c._gen += 1
-            code, out = api({"group": "guests", "split": False})                    # both: the group first, then the traffic
-            self.assertEqual(code, 200)
-            self.assertEqual(enrolled()[-1:], ["enroll %s annas-phone --existing" % self.c.fleet_path])
-            self.assertEqual(enrolled()[-2], "enroll %s annas-phone --existing --group guests --split" % self.c.fleet_path)
-            self.assertEqual(api({"group": "nowhere"})[0], 400)
-            req = urllib.request.Request(self.url + "/api/devices/nobody", data=b'{"group": "family"}', method="PUT",
-                                         headers={"Authorization": "Bearer tok", "Content-Type": "application/json"})
-            with self.assertRaises(urllib.error.HTTPError) as gone:
-                urllib.request.urlopen(req)
-            self.assertEqual(gone.exception.code, 404)
-            gone.exception.close()
+            code, out = api({"groups": ["family", "guests"]})
+            self.assertEqual((code, out["name"]), (200, "annas-phone"))
+            self.assertEqual(changed()[-1], "device groups %s annas-phone family guests --porcelain" % self.c.fleet_path)
+            self.assertEqual(api({"groups": ["nowhere"]})[0], 400)
+            self.assertEqual(api({"groups": ["family"]}, name="nobody")[0], 404)
 
     def test_add_a_phone_or_computer_is_one_flow(self):
         """Add a phone or computer (addone.py, the owner 8 Dec 2026): what it is first, then only what that kind needs.
@@ -28639,13 +28667,22 @@ class TestFirstRunPage(StoreBase):
             text = r.read().decode()
             return r.status, json.loads(text) if text[:1] == "{" else {}, text, (r.headers.get("set-cookie") or "").split(";")[0]
 
-    def lost(self):
+    def lost(self, accounts=False):
         """A network made here with a phone named pixel, and lost: (its recovery key, its network backup, its machines, another
-        phone's controller key of the same kind)."""
+        phone's controller key of the same kind). `accounts`: its admins had accounts. self.lets_in: what its machines let fetch the backup."""
+        from kiwiserver import copylogin
         body = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))[1]
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
         pq = self.c.store.pq()
         self.c.store.add("pixel", store.keygen(pq)[1])
+        if accounts:
+            c = self.c
+            c.accounts_answer = c.has_accounts = lambda: True
+            c._roles_put({"mira": ["admins"]})
+            c.set_person("pixel", "mira")
+            self.assertTrue(c.login_person("mira", groups=["admins"]) and c.try_recovery(recovery))
+            c.switch_to_accounts()
+        self.lets_in = {v for k, v in copylogin.read(self.c.store.link).items() if k != "at"}
         data, machines = self.c.network_copy()[1], sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
         self.c.lock_store()
         return recovery, data, machines, store.keygen(pq)[1]
@@ -29073,6 +29110,45 @@ class TestFirstRunPage(StoreBase):
             status, body, _got = self.ask("/setup/offsite", dict(sftp, fingerprint="SHA256:wrong"))
             self.assertIn("not the one confirmed", body)
         self.assertTrue(c3.fresh())
+
+    @needs_setup_keys
+    def test_fetch_with_the_recovery_key_alone(self):
+        from kiwiserver import copylogin
+        recovery, data, machines, _key = self.lost(accounts=True)
+        c, _folder, self.url = self.another_machine()
+        new = "a new password for this page"
+        form = dict(code=c.setup_code(), machine="papaya", recovery=recovery, new_password=new, again=new)
+        self.assertNotIn('id="f-pw"', self.ask("/setup")[1])
+        real = copylogin.fetch
+
+        def machine(argv, **kw):
+            mine = argv[argv.index("-i") + 1]
+            self.assertEqual({subprocess.check_output(["ssh-keygen", "-y", "-f", mine], text=True).strip()}, self.lets_in)
+            return subprocess.CompletedProcess(argv, 0, data, b"")
+        with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)):
+            self.assertEqual(self.ask("/setup/fetch", form)[:2], (303, "/login"))          # (a new password logs nobody in there)
+        self.assertEqual(sorted(config.Fleet.load(c.fleet_path).hosts), machines)
+        self.assertEqual(c.network_mode(), "accounts")
+        c.lock_store()
+        self.assertIsNone(c.login(new))
+        self.assertTrue(c.open_with_recovery(recovery))
+        c.lock_store()
+
+    @needs_setup_keys
+    def test_the_first_page_asks_for_the_last_password_only_on_refusal(self):
+        from kiwiserver import copylogin
+        form = dict(machine="papaya", recovery="AGE-SECRET-KEY-1X", code=self.c.setup_code())
+        real = copylogin.fetch
+        for error, asks in ((b"Connection refused", False), (b"ssh: connect to host papaya port 22: Permission denied", False),
+                            (b"root@papaya: Permission denied (publickey).", True)):
+            def machine(argv, **kw):
+                return subprocess.CompletedProcess(argv, 255, b"", error)
+            with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)):
+                body = self.ask("/setup/fetch", form)[1]
+            self.assertEqual('id="f-pw"' in body, asks)
+            self.assertEqual("This machine refused the recovery key alone." in body, asks)
+            self.assertNotIn(form["recovery"], body)
+        self.assertEqual(len(self.c.failures["127.0.0.1"]), 1)
 
     @needs_setup_keys
     def test_a_new_machine_fetches_the_network_backup_itself(self):
@@ -31708,6 +31784,16 @@ class TestRecovery(Base):
         rep = recovery.report(f, self.roles, self.ms, status, "fleet.yaml", now=now, new=cli.not_installed(f, status))
         return rep, {c["id"]: c for c in rep["checks"]}
 
+    def test_what_fetches_a_backup_is_what_the_plan_says(self):
+        """A network with one password needs that too, and the plan left it out (outside review, 29 Dec 2026)."""
+        quince = self.network().raw["hosts"]["quince"]
+        f = self.network(quince=dict(quince, node=dict(quince["node"], modules=["vpn-client", "reverse-proxy", "control"])))
+        for fetch, accounts, says in ((("sorbet", "203.0.113.7"), False, True), (("sorbet", "203.0.113.7"), True, False), (None, False, False)):
+            with mock.patch.object(recovery, "fetch_from", return_value=fetch), mock.patch.object(recovery, "by_accounts", return_value=accounts):
+                cases = {c["id"]: c for c in self.report(f)[0]["cases"]}
+            for case in ("control", "network"):
+                self.assertEqual("recovery key and the network password. " in cases[case]["you"], says, (case, fetch, accounts))
+
     def test_with_two_masters_the_control_node_has_a_place_on_each(self):
         """docs/design/two-masters.md: a control node on one master only loses the control page with that master; a
         gap that names both and says what to do. The mesh part: ready. One master: no line."""
@@ -32930,7 +33016,7 @@ class TestRecovery(Base):
         self.assertIs(checks["master-watch:sorbet"]["ok"], False)
         self.assertIn("A control node does it automatically", checks["master-watch:sorbet"]["fix"])
         self.assertIn("by hand", checks["master-install:sorbet"]["text"])
-        from kiwiserver.targets import ram as ram_t
+        from kiwiserver.targets.coreos_ram import live as ram_t
         write(os.path.join(self.units, ram_t._unit(f.path) + ".timer"), "[Timer]\n")
         _r, checks = self.report(f)
         self.assertIs(checks["master-watch:sorbet"]["ok"], True)
@@ -33400,6 +33486,8 @@ class TestRecovery(Base):
         def access():
             return [w["id"] for w in recovery.ways_in(f, self.roles, {})]
         self.assertEqual(access(), ["logins"])
+        os.makedirs(os.path.join(f.dir, "control"), exist_ok=True)
+        util.write_text(os.path.join(f.dir, "control", "salt"), "made with the password\n")        # (without one the admins have accounts)
         ways = [("control", "a"), ("recovery", "b"), (store.EMERGENCY, "c")]
         with mock.patch.object(store.Store, "exists", return_value=True), mock.patch.object(store.Store, "ways", return_value=ways):
             self.assertEqual(access(), ["recovery", "password", "logins"])
@@ -33458,6 +33546,8 @@ class TestRecovery(Base):
 
     def test_the_plan_names_the_controller_and_the_way_to_replace_a_lost_key(self):
         f = self.network()
+        os.makedirs(os.path.join(f.dir, "control"), exist_ok=True)
+        util.write_text(os.path.join(f.dir, "control", "salt"), "made with the password\n")        # (without one the admins have accounts)
         ways = [("office", "a"), ("recovery", "b")]
         with mock.patch.object(store.Store, "exists", return_value=True), mock.patch.object(store.Store, "ways", return_value=ways):
             def info():

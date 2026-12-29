@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from kiwiserver import careful, cli, connect, control as controlmod, facts, iso, jobsummary, osimage, remote, renew, thin, ui, util  # noqa: E402
-from kiwiserver.targets import ram  # noqa: E402
+from kiwiserver.targets.coreos_ram import live as ram  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
 

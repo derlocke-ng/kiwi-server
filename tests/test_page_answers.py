@@ -18,11 +18,12 @@ from kiwiserver.util import KiwiError                                           
 from test_kiwiserver import _have_web, have  # noqa: E402
 
 # the forms whose way on is their answer: a login, the page's lock (its script reads the status), a first run's next page, the game page (its own log and its own words)
-OWN = {"/login", "/login/who", "/logout", "/page-used", "/lock-page", "/unlock-page", "/lock", "/setup", "/setup/fetch", "/setup/offsite", "/setup/restore", "/setup/hoster", "/recover", "/recovery/try", "/machines/hoster", "/play/do", "/play/out"}
+OWN = {"/login", "/login/who", "/logout", "/page-used", "/lock-page", "/unlock-page", "/lock", "/setup", "/setup/fetch", "/setup/offsite", "/setup/restore", "/setup/hoster", "/recover", "/recovery/try", "/machines/hoster", "/play/do", "/play/out",
+       "/join/{ident}/add", "/join/{ident}/password"}
 # what a page is given that it shows as the answer: words, or something shown once
 SHOWN = {"say", "said", "error", "card_error", "join", "own", "config", "key", "made", "shown", "ca_made", "cert", "changed", "done", "invite", "rows"}
-# pages that are an answer themselves
-PAGES = {"login_page", "went", "added", "back_to_add", "order_and_back", "settings_post", "account_imported_place"}
+# pages that are an answer themselves (change_key: test_change_key_answers reads its ends)
+PAGES = {"login_page", "went", "added", "back_to_add", "order_and_back", "settings_post", "account_imported_place", "change_key"}
 
 
 def posts():
@@ -35,6 +36,11 @@ def posts():
                 if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr == "post" and d.args \
                         and isinstance(d.args[0], ast.Constant) and not d.args[0].value.startswith(("/api", "/scim")):
                     yield d.args[0].value, f
+
+
+def helper(name):
+    with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8") as fh:
+        return next(f for f in ast.walk(ast.parse(fh.read())) if isinstance(f, ast.FunctionDef) and f.name == name)
 
 
 def names_of(node):
@@ -90,6 +96,10 @@ class TestEveryFormAnswers(unittest.TestCase):
         self.assertGreater(len(found), 45)          # (the walk finds them)
         mutes = {"%s, line %d" % (route, line): what for route, f in found if route not in OWN for line, what in mute(f)}
         self.assertEqual(mutes, {})
+
+    def test_change_key_answers(self):
+        """A new recovery key and the move to combined keys, by the password or by a fresh login: done, why not, or the accounts' login."""
+        self.assertEqual([what for _line, what in mute(helper("change_key"))], ["fresh_login(request, what, typed)"])
 
     def test_the_walk_sees_a_mute_one(self):
         f = ast.parse("def x():\n    try:\n        a()\n    except KiwiError:\n        pass\n    return RedirectResponse('/', status_code=303)\n").body[0]

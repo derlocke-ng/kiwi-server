@@ -1092,8 +1092,10 @@ itself.
 **Unenrol a desktop:** `sudo kiwi-client-agent leave` on it takes away what the machine agent
 put there: its VPN connections, the network's policy for kiwi-killswitch
 (`/etc/kiwi-killswitch/network.json`), the network's CA certificate, its disk's Clevis binding to
-the Tang servers, the mask on Tailscale's service, and the machine agent itself. The kill switch
-and kiwi-updater stay installed, and the kill switch stays on or off as it was. If it was on, it
+the Tang servers, the mask on Tailscale's service, and the machine agent itself. On a managed desktop
+the locks go too: the limits on installing software, the roles, the locked GNOME settings. The logins
+with the network's accounts and its admins' `sudo` stay: without a local password they are the only way
+into the desktop. The kill switch and kiwi-updater stay installed, and the kill switch stays on or off as it was. If it was on, it
 blocks everything until you pick a connection in it or turn it off.
 
 **Kiwi Agent on the desktop:** Kiwi Agent ([kiwi-agent](https://github.com/derlocke-ng/kiwi-agent),
@@ -1350,7 +1352,7 @@ machine agent 44 this service did not run with Auto-connect off.
   down. Without kiwi-killswitch, the desktop stays
   as it was added: everything through the VPN, or only the network.
 - **The exit.** The exit is the master that the desktop's Internet traffic leaves through: the
-  one its VPN group names, else the network's first master. With two masters, the agent sends an
+  one its VPN groups name (the first of them that names one), else the network's first master. With two masters, the agent sends an
   ICMP echo to that master's own VPN address, through its VPN connection, every 2 seconds. After
   three echoes in a row without an answer, the other master gets the default route if it answers
   one. The first one gets it back when it answers again; the agent asks it every 30 seconds. Only

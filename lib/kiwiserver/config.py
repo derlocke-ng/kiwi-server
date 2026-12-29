@@ -21,17 +21,12 @@ import time
 
 import yaml
 
+from . import targets as systems
 from . import util
 from .util import KiwiError
 from kiwimodules.util import deep_merge as _deep_merge
 
-TARGETS = {
-    "coreos": "Fedora CoreOS, stable stream — Zincati applies updates in your maintenance window",
-    "ucore":  "uCore — Fedora CoreOS that rebases itself onto a ghcr.io/ublue-os/ucore image",
-    "debian": "Debian stable (trixie) netinst with a preseed — unattended-upgrades",
-    "armbian": "Armbian on a board (Odroid, Banana Pi): the board's own disk image with the first boot written in",
-    "coreos-ram": "Fedora CoreOS live, in RAM: every boot starts from the OS image, nothing stays on a disk (masters)",
-}
+TARGETS = {s.NAME: s.ABOUT for s in systems.every()}
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
@@ -549,7 +544,7 @@ class Host:
         if isinstance(c.get("unlock"), dict) and c["unlock"].get("ssh") is None:
             # Boot SSH on for every encrypted machine that can have it, unless it is turned off (unlock.ssh: false). A copy:
             # the merged block may be the defaults' own
-            c["unlock"] = dict(c["unlock"], ssh=self.target in ("debian", "armbian", "coreos", "ucore") and self._disk_encrypted())
+            c["unlock"] = dict(c["unlock"], ssh=bool(systems.get(self.target).BOOT) and self._disk_encrypted())
         for where, block in (("defaults.%s" % self.role, fleet.defaults.get(self.role)),
                              ("hosts.%s.%s" % (name, self.role), overrides.get(self.role))):
             if self.role and block is not None and not isinstance(block, dict):      # (`node: cloud`: a Python error)
@@ -569,10 +564,9 @@ class Host:
 
     def _disk_encrypted(self):
         """Its disk is encrypted, by the fleet file (unlock._way says the rest, with the LUKS password on record)."""
-        c = self.cfg
-        d, a = c.get("debian") or {}, c.get("armbian") or {}
-        return bool((c.get("unlock") or {}).get("rings")) or (self.target == "debian" and bool(d.get("encrypt") or d.get("partitioning") == "crypto")) \
-            or (self.target == "armbian" and isinstance(a, dict) and bool(a.get("encrypt"))) or self.target in ("coreos", "ucore")
+        c, s = self.cfg, systems.get(self.target)
+        # (CoreOS and uCore: whatever `encryption` says, unlike atrest.written)
+        return bool((c.get("unlock") or {}).get("rings")) or s.BOOT == "dracut" or bool(s.BOOT) and s.encrypted(c)
 
     # ---- derived values -------------------------------------------------
     @property
@@ -688,7 +682,7 @@ class Host:
             keys = []
         if not keys and not (a.get("password") or a.get("password_hash")):
             errs.append("admin: no ssh_keys and no password — nobody could log in")
-        if self.target in ("debian", "armbian") and a.get("user") == "root":
+        if systems.get(self.target).UPDATES == "apt" and a.get("user") == "root":
             errs.append("admin.user must not be root on debian (root login is disabled by the preseed)")
         n = c["network"]
         if not n.get("dhcp", True):
@@ -726,7 +720,7 @@ class Host:
         ov = (c.get("install") or {}).get("over_vpn", False)
         if not isinstance(ov, bool):
             errs.append("install.over_vpn must be true or false")
-        elif ov and self.target not in ("debian", "coreos", "ucore"):
+        elif ov and not systems.get(self.target).INSTALLS:
             errs.append("install.over_vpn is for Debian, CoreOS and uCore machines")
         from . import asleep as asleepmod, pagelock, privacy as privacymod
         errs += asleepmod.problems(c)
@@ -757,9 +751,9 @@ class Host:
         if self.cfg.get("disk") and str(self.cfg["disk"]) != "auto" and not str(self.cfg["disk"]).startswith("/dev/"):
             errs.append("disk must be auto (the machine's one disk) or a device path like /dev/sda or /dev/nvme0n1")
         ab = c["armbian"]
-        if self.target == "armbian" and not isinstance(ab, dict):
+        if systems.get(self.target).MEDIA == "board" and not isinstance(ab, dict):
             errs.append("armbian must be a mapping with the board's settings")
-        elif self.target == "armbian":
+        elif systems.get(self.target).MEDIA == "board":
             why = armbian_builder_problem(ab.get("builder_dir"))
             if why:
                 self.warnings.append(why)
@@ -792,10 +786,10 @@ class Host:
                 else:
                     self.warnings.append("armbian.passphrase puts the LUKS password in plain text in the fleet file")
         elif not self.cfg.get("disk"):
-            if self.target != "coreos-ram":     # it touches no disk
+            if not systems.get(self.target).IN_RAM:     # it touches no disk
                 self.warnings.append("no disk: set — configs render, but no install media can be built")
-        if self.target == "coreos-ram":
-            from .targets import ram
+        if systems.get(self.target).IN_RAM:
+            from .targets.coreos_ram import live as ram
             errs += ram.problems(self)
         d = c["debian"]
         if d.get("partitioning") not in ("regular", "lvm", "crypto"):
@@ -805,12 +799,13 @@ class Host:
         if (d.get("encrypt") or d.get("partitioning") == "crypto") and d.get("passphrase"):
             self.warnings.append("debian.passphrase is a LUKS password in the fleet file and on all install media, and nothing replaces it: "
                                  "without it kiwi-server makes a one-time LUKS password and replaces it at the first apply")
-        for target, block in (("debian", d), ("armbian", ab)):
+        for s in (s for s in systems.every() if s.PASSPHRASE):
+            block = c[s.BLOCK]
             value = block.get("reencrypt") if isinstance(block, dict) else None
             if value is not None and not isinstance(value, bool):
                 # 0 and 1 already work as switches. An unused Armbian block never stopped another system either.
-                warn = value in (0, 1) or (target == "armbian" and self.target != target)
-                (self.warnings if warn else errs).append("%s.reencrypt must be true or false" % target)
+                warn = value in (0, 1) or (s.MEDIA == "board" and self.target != s.NAME)
+                (self.warnings if warn else errs).append("%s.reencrypt must be true or false" % s.BLOCK)
         u = c["unlock"]
         if not isinstance(u.get("rings"), list):
             errs.append("unlock.rings must be a list of Tang server names")
@@ -828,19 +823,19 @@ class Host:
         if u["rings"]:
             if not isinstance(u.get("threshold"), int) or not 1 <= u["threshold"] <= len(u["rings"]):
                 errs.append("unlock.threshold must be between 1 and the number of Tang servers")
-            if self.target == "debian" and not (d.get("encrypt") or d.get("partitioning") == "crypto"):
+            if systems.get(self.target).MEDIA == "preseed" and not systems.get(self.target).encrypted(c):
                 errs.append("unlock.rings is set but debian.encrypt is off: there is no disk to bind")
             # its own Tang server, refused here as Disk unlock's row refuses it (unlockset.typed), not first at an apply
             from .machtable import ring_holders
             held = ring_holders(getattr(self.fleet, "raw", None) or {})
             if any(held.get(str(r)) == self.name for r in u["rings"]):
                 errs.append("unlock.rings: %s runs this Tang server: it cannot unlock itself" % self.name)
-        if u.get("ssh_from") and self.target in ("debian", "armbian"):
+        if u.get("ssh_from") and systems.get(self.target).BOOT == "initramfs-tools":
             errs.append("unlock.ssh_from works on CoreOS only: Dropbear has no from= and ignores a key that names it")
         leash = u.get("leash")
         if not (leash is None or isinstance(leash, bool)) and (not isinstance(leash, int) or not (leash == 0 or 5 <= leash <= 60)):
             errs.append("unlock.leash is 0 (off) or 5 to 60 minutes")
-        if self.target == "ucore" and "/" not in str(c["ucore"].get("image") or ""):
+        if systems.get(self.target).SWITCHES and "/" not in str(c["ucore"].get("image") or ""):
             errs.append("ucore.image must be a full image reference like ghcr.io/ublue-os/ucore:stable")
         for key in ("files", "directories", "units"):
             if not isinstance(c["coreos"].get(key) or [], list):
@@ -981,7 +976,8 @@ class Fleet:
             adv = domain_advice(d)
             if adv:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
-        self.errors += self._masters_problems() + self._exits_problems() + self._boot_range_problems() + self._address_problems()
+        self.errors += self._masters_problems() + self._exits_problems() + self._boot_range_problems() + self._address_problems() \
+            + self._member_problems()
         self.warnings += self._groups_on_one()
         if data.get("clients"):         # (desktops: what the network has more of than their kill switch takes in its file)
             from . import clientagent
@@ -1092,6 +1088,11 @@ class Fleet:
     def mesh_default(self):
         return str(((self.defaults.get("master") or {}).get("mesh_subnet")) or "10.8.0.0/16")
 
+    def vpn_subnet(self):
+        """The network's one VPN subnet: its first master's."""
+        every = self.masters()
+        return self.mesh_of(every[0]) if every else self.mesh_default()
+
     def mesh_of(self, master):
         """A master's mesh range: its own `master.mesh_subnet`, else the network's."""
         return str(((getattr(master, "role_settings_raw", None) or {}).get("mesh_subnet")) or self.mesh_default())
@@ -1155,6 +1156,58 @@ class Fleet:
         groups = ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("groups") if every else None
         return groups if isinstance(groups, dict) else {}
 
+    def member_of(self):
+        """The groups of single devices (vpn-server.member_of), as the file gives them to the network's first master."""
+        every = self.masters()
+        got = ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("member_of") if every else None
+        return got if isinstance(got, dict) else {}
+
+    def device_ips(self, names):
+        """{device: its VPN address} for those of `names` that are on the VPN: from their WireGuard configs (secrets/devices), else
+        as the first master's VPN server has them."""
+        from . import access, wgplain
+        out, clients = {}, None
+        for name in names:
+            access.check_device(name)
+            if name in self.hosts:
+                raise access.DeviceError("%s is a machine and cannot have device groups." % name)
+            path = self.resolve_path("secrets/devices/%s.conf" % name)
+            try:
+                try:
+                    address = access.device_address(util.read_text(path), self.vpn_subnet())
+                except FileNotFoundError:
+                    if clients is None:
+                        state = wgplain.state_path(self, self.masters()[0].name)
+                        clients = {c["name"]: c["address"] for c in json.loads(util.read_text(state))["clients"].values()}
+                    address = clients[name]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+                raise access.DeviceError("The VPN address of %s could not be read." % name) from e
+            out[name] = access.checked_address(name, address)
+        return out
+
+    def fill_members(self, vs):
+        """What a master's vpn-server settings need for the devices with groups of their own, and for those in none: the devices'
+        addresses, and the range that is closed (access.closed_range). A device whose address says the same as its entry is left out:
+        in the closed range and in no group, or in the one group its range is of. Its rules are there already."""
+        from . import access
+        vs["no_group_subnet"] = access.closed_of(vs, self.vpn_subnet())
+        named = vs.get("member_of") if isinstance(vs.get("member_of"), dict) else {}
+        problems = access.member_problems(vs.get("member_of"), vs.get("groups"))
+        if problems:
+            raise access.DeviceError(problems[0])
+        ips = self.device_ips(named)
+        vs["device_ips"] = {n: a for n, a in ips.items() if access.its_groups(vs.get("groups"), {}, n, a, vs["no_group_subnet"])
+                            != access.its_groups(vs.get("groups"), named, n, a)}
+
+    def _member_problems(self):
+        from . import access
+        out = []
+        for m in self.masters():
+            vs = (m.role_settings_raw or {}).get("vpn-server") or {}
+            groups = vs.get("groups")
+            out += [x for x in access.member_problems(vs.get("member_of"), groups if isinstance(groups, dict) else None) if x not in out]
+        return out
+
     def ranges_in_use(self):
         """Every address range the network uses besides its sites' LANs, each with what it is in the words a sentence
         says it with: [(what, ip_network)], the most particular first. A LAN group keeps out of all of them
@@ -1216,10 +1269,18 @@ class Fleet:
         add("podman's default network", "10.88.0.0/16")
         return out
 
-    def exit_of(self, address):
+    def exit_of(self, address, name=""):
         """The master a peer's Internet goes through (docs/design/two-masters.md): the one its group names
-        (vpn-server.groups.NAME.exit), by the peer's address on the network's first master; else the first master."""
+        (vpn-server.groups.NAME.exit), by the peer's address on the network's first master; else the first master.
+        A device (`name`) in several groups: the first of them that names one."""
         every = self.masters()
+        named = self.member_of().get(name) if name else None
+        if len(every) > 1 and isinstance(named, list):
+            from . import access
+            groups = self.vpn_groups()
+            g = access.exit_group(groups, named, ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("federation"))
+            to = str((groups.get(g) or {}).get("exit") or "")
+            return next((m for m in every if m.name == to), every[0])
         if len(every) < 2 or not address:
             return every[0] if every else None
         try:
@@ -1237,10 +1298,10 @@ class Fleet:
                 return next((m for m in every if m.name == str(g["exit"])), every[0])
         return every[0]
 
-    def exit_order(self, address):
+    def exit_order(self, address, name=""):
         """The masters in use, the one a peer's Internet goes through first (exit_of), then the others."""
         every = self.masters()
-        first = self.exit_of(address)
+        first = self.exit_of(address, name)
         return [m for m in every if m is first] + [m for m in every if m is not first]
 
     def _groups_on_one(self):
@@ -1249,10 +1310,14 @@ class Fleet:
         every = self.masters()
         if len(every) < 2:
             return []
+        members = [((m.role_settings_raw or {}).get("vpn-server") or {}).get("member_of") or {} for m in every]
+        warnings = []
+        if any(m != members[0] for m in members):
+            warnings.append("The masters have different device groups. Put member_of in defaults.master.vpn-server.")
         own = [m for m in every if "groups" in (((m.overrides.get(m.role) or {}).get("vpn-server") or {}))]
         if not own or len(own) == len(every):
-            return []
-        return ["%s has VPN groups of its own, %s has not: put them in the defaults (defaults.master.vpn-server.groups), "
+            return warnings
+        return warnings + ["%s has VPN groups of its own, %s has not: put them in the defaults (defaults.master.vpn-server.groups), "
                 "so both masters keep them; kiwi-server access moves them there with its next change"
                 % (", ".join(m.name for m in own), ", ".join(m.name for m in every if m not in own))]
 

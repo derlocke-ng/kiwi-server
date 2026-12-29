@@ -446,7 +446,7 @@ exec /bin/mv "$@"
         ns = dict(shlex=shlex, cli_env=dict, agent_ask=mock.Mock(), split_names=mock.Mock(), CLASSIC_UI=False,
                   GLib=SimpleNamespace(timeout_add_seconds=mock.Mock(), idle_add=lambda fn, *args: fn(*args)),
                   threading=SimpleNamespace(Thread=lambda target, daemon: SimpleNamespace(start=target)), subprocess=subprocess)
-        w = mock.Mock(busy=False, cli="kiwi-server", via_control_node=mock.Mock(return_value=None), ui_local={})
+        w = mock.Mock(busy=False, cli="kiwi-server", via_control_node=mock.Mock(return_value=None), ui_local={}, when_back=lambda what: False)
         w.doc.path = self.path
         window_part("ui_action", ns)(w, "peer-remove:%s:crumble" % A)()
         cmd, message = w.spawn.call_args.args
@@ -546,7 +546,7 @@ exec /bin/mv "$@"
                 old = util.read_bytes(self.peers.path)
                 if command[0] == "page":
                     page = mock.Mock(locked=lambda: False, devices=lambda: ["phone"], lock=contextlib.nullcontext(),
-                                     kiwi=["kiwi-server"], fleet_path=self.path)
+                                     kiwi=["kiwi-server"], fleet_path=self.path, _boot_key_still=lambda fleet, who: [])
                     def put(name, **changes):
                         self.assertEqual(name, "phone")
                         for p in (saved, copy):

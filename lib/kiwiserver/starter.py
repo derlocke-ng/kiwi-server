@@ -16,7 +16,7 @@ import shutil
 import tempfile
 
 from . import iso as isomod, qr, util
-from .targets import coreos as coreos_t
+from .targets.coreos import install as coreos_t
 
 CONTROL_IMAGE = "ghcr.io/derlocke-ng/kiwi-server-control:2"
 HOSTNAME = "kiwi"

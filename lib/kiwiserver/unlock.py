@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.parse
 
+from . import targets as systems
 from . import atrest, bootopen, bootrelay, luks, remote, selfunlock, unitsh, util
 from .util import KiwiError
 
@@ -690,7 +691,6 @@ fi
 '''
 
 _CONNECTED = "kiwi-unlock-connected"
-SSH_PORT = {"debian": 2222, "armbian": 2222}      # else 22: CoreOS's initramfs sshd takes the normal port
 
 
 # why boot_images did not make a kernel's boot system, as a person reads it
@@ -759,11 +759,11 @@ def _boot_run(host, tgt, script, data=None):
 def debian_like(host):
     """Debian's way of unlocking at boot (initramfs-tools, dropbear, clevis-initramfs): Debian, and
     an Armbian board whose image was built encrypted (armbian.encrypt)."""
-    return host.target in ("debian", "armbian")
+    return systems.get(host.target).BOOT == "initramfs-tools"
 
 
 def ssh_port(host):
-    return SSH_PORT.get(host.target, 22)
+    return systems.get(host.target).BOOT_SSH_PORT
 
 
 OPERATOR = "operator"
@@ -845,7 +845,7 @@ def wanted(host):
 def ssh_only(host):
     """Encrypted, no ring, its LUKS password over SSH at boot: its boot system's key goes on record at
     every apply, as for a machine with rings (kiwi2, 13 Dec 2026: crumble-b's was from before its reinstall)."""
-    return (bool(host.cfg["unlock"].get("ssh")) and not wanted(host) and host.target in ("debian", "armbian", "coreos", "ucore")
+    return (bool(host.cfg["unlock"].get("ssh")) and not wanted(host) and bool(systems.get(host.target).BOOT)
             and _way(host) != "not encrypted")
 
 
@@ -1460,6 +1460,10 @@ def authorized_line(host):
 # in the boot systems, and a kit: where each machine waits, the key its boot system shows, its LUKS password.
 CONTROLLER_KEYS = "secrets/unlock_controllers.json"                 # {controller: "ssh-ed25519 AAAA…"}, in the secret store
 CONTROLLER_KEYS_IN = "secrets/unlock_controllers.installed.json"    # {machine: [key prints its boot system has]}
+# {key print: {name, device, still}}: the controllers' keys that went, whose they were, while a boot system still has one of them.
+# `still`: the machines that were away then, as the audit log named them
+CONTROLLER_KEYS_GONE = "secrets/unlock_controllers.gone.json"
+RECORDS = "secrets/unlock_records.d"        # one writer at a time of these, of BOOT_DROPBEAR and of the boot systems' known_hosts (_recording)
 BOOT_DROPBEAR = "secrets/boot_dropbear.json"                          # {machine: dropbear's version in its boot system}
 # Kiwi's SSH takes hybrid post-quantum key exchange only (the owner, 13 Dec 2026: "post quantum+asymmetric algos
 # combined"): sntrup761x25519-sha512 since dropbear 2022.83 (Debian 12), mlkem768x25519-sha256 since 2025.88
@@ -1481,27 +1485,102 @@ def _json_at(fleet, rel):
         return {}
 
 
+def _recording(fleet):
+    """One writer at a time of what is on record of the boot systems: each file has every machine in it, and jobs of several machines run
+    side by side. Only these files are read and written inside, never a machine asked. The lock is the kernel's: it ends with its process."""
+    return util.dir_lock(fleet.resolve_path(RECORDS), timeout=30, busy="another job writes down what the boot systems have: try again")
+
+
 def controller_keys(fleet):
     """{controller: its SSH public key for the boot systems}."""
     return {str(k): str(v) for k, v in _json_at(fleet, CONTROLLER_KEYS).items() if _SSH_PUBLIC.match(str(v))}
 
 
-def set_controller_key(fleet, name, public):
+def _keep_json(fleet, rel, got):
+    util.write_text(fleet.resolve_path(rel), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
+
+
+def boot_keys_left(fleet, names):
+    """{machine: {"go": [who], "come": [who]}} of `names`: the boot systems that do not have the controllers' SSH keys of now, by the
+    record of what each has (_initramfs_ssh writes it with every set-up of a boot system, so a machine installed anew or restored is
+    judged by its new one). go: a key that went is still in it, by the controllers and devices it was of ("?": not known)."""
+    now = {key_print(k): n for n, k in controller_keys(fleet).items()}
+    has, gone, out = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), {}
+    for m in names:
+        there = set(has.get(m) or [])
+        if there != set(now):
+            whose = [gone.get(p) or {"name": "?"} for p in there - set(now)]
+            out[m] = {"go": sorted({w[k] for w in whose for k in ("name", "device") if w.get(k)}), "come": sorted(now[p] for p in set(now) - there)}
+    return out
+
+
+def boot_keys_out(fleet):
+    """The keys that went, looked through again: [(whose, machine)] of those that are out of a boot system that was named with them
+    (`still`). A key that no machine of the network has any more is forgotten."""
+    with _recording(fleet):
+        has, gone, out = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), []
+        keep = {}
+        for p, e in gone.items():
+            there = [m for m in fleet.hosts if p in (has.get(m) or [])]
+            out += [(e.get("name") or "", m) for m in e.get("still") or [] if m in fleet.hosts and m not in there]
+            if there:
+                keep[p] = dict(e, still=[m for m in e.get("still") or [] if m in there])
+        if keep != gone:
+            _keep_json(fleet, CONTROLLER_KEYS_GONE, keep)
+    return sorted(set(out))
+
+
+def boot_keys_named(fleet, machines, who=None):
+    """Which of `machines` still have a key that went (`who`: that controller's or device's), noted: the audit log names them, and says it
+    when the key is out (boot_keys_out). [(whose, machine)] of those not noted before. A controller that only has another key now is none."""
+    with _recording(fleet):
+        has, gone, now, new = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), controller_keys(fleet), []
+        for p, e in gone.items():
+            noted = e.get("still") or []
+            there = [m for m in machines if p in (has.get(m) or []) and m not in noted]
+            if there and e.get("name") not in now and (who is None or who in (e.get("name"), e.get("device"))):
+                e["still"] = sorted(noted + there)
+                new += [(e.get("name") or "", m) for m in there]
+        if new:
+            _keep_json(fleet, CONTROLLER_KEYS_GONE, gone)
+    return sorted(set(new))
+
+
+def still_in(machines):
+    """"Its key is still in node1's boot system", or "" for none."""
+    from . import facts
+    if not machines:
+        return ""
+    return "Its key is still in %s's boot system" % machines[0] if len(machines) == 1 else \
+        "Its key is still in the boot systems of %s" % facts.listed(machines, 60)
+
+
+def set_controller_key(fleet, name, public, device=""):
     """A controller's SSH key for the boot systems (None: it goes). True when something changed. Only an Ed25519
-    public key, as OpenSSH writes it: the line goes into authorized_keys files."""
-    keys = controller_keys(fleet)
+    public key, as OpenSSH writes it: the line goes into authorized_keys files. `device`: the controller's own device, for what is
+    said of a key that went (CONTROLLER_KEYS_GONE)."""
     if public is not None:
         one = str(public).strip()
         public = " ".join(one.split()[:2])              # (its comment is not kept)
         if "\n" in one or "\r" in one or not _SSH_PUBLIC.match(public):
             raise KiwiError("not an Ed25519 SSH public key (ssh-ed25519 AAAA…)")
-    if keys.get(name) == public or (public is None and name not in keys):
-        return False
-    if public is None:
-        del keys[name]
-    else:
-        keys[name] = public
-    util.write_text(fleet.resolve_path(CONTROLLER_KEYS), json.dumps(keys, indent=1, sort_keys=True) + "\n", 0o600)
+    with _recording(fleet):
+        keys = controller_keys(fleet)
+        if keys.get(name) == public or (public is None and name not in keys):
+            return False
+        was, gone = keys.get(name), _json_at(fleet, CONTROLLER_KEYS_GONE)
+        before = dict(gone)
+        if was and any(key_print(was) in (x or []) for x in _json_at(fleet, CONTROLLER_KEYS_IN).values()):
+            gone[key_print(was)] = {"name": name, "device": device or "", "still": []}
+        if public is not None:
+            gone.pop(key_print(public), None)           # (it is back)
+        if gone != before:      # (before the keys: a cut between the two names a key that is still one of the network's, which nobody asks about)
+            _keep_json(fleet, CONTROLLER_KEYS_GONE, gone)
+        if public is None:
+            del keys[name]
+        else:
+            keys[name] = public
+        _keep_json(fleet, CONTROLLER_KEYS, keys)
     return True
 
 
@@ -1537,7 +1616,7 @@ def minutes_until(state, name):
 
 def takes_password(host):
     """Its boot system has SSH, and the command that takes the password: every system with a disk of its own."""
-    return bool(host.cfg["unlock"].get("ssh")) and host.target in ("debian", "armbian", "coreos", "ucore")
+    return bool(host.cfg["unlock"].get("ssh")) and bool(systems.get(host.target).BOOT)
 
 
 def _boot_key_of(host):
@@ -1618,7 +1697,9 @@ def _initramfs_ssh(host, tgt, servers=None, images=None):
     else:
         part, say = bootrelay.coreos_part(host, relay)
         script = PREPARE_DRACUT_SSHD.replace("# KIWI_RELAY_PART", part).replace("# KIWI_RELAY_SAY", say)
-    keys = ("\n".join(authorized_lines(host, servers)) + "\n").encode()
+    mine = controller_keys(host.fleet)              # (read once: one that goes meanwhile is in its boot system, and on record so)
+    now = sorted(key_print(k) for k in mine.values())
+    keys = ("\n".join(authorized_lines(host, servers, mine)) + "\n").encode()
     if not debian_like(host):       # CoreOS: the script leaves early when it set the machine up with exactly this before
         script = "MARK=%s\n" % hashlib.sha256(script.encode() + b"\0" + keys).hexdigest()[:32] + script
     raw = _boot_run(host, tgt, script, keys) if debian_like(host) else remote.run(tgt, script, keys)
@@ -1628,26 +1709,24 @@ def _initramfs_ssh(host, tgt, servers=None, images=None):
     if not key:
         raise KiwiError("%s: the initramfs has no SSH host key" % host.name)
     said = next((ln.split(None, 1)[1].strip() for ln in out if ln.startswith("dropbear ") and len(ln.split()) > 1), "")
-    if said:                    # which key exchanges its boot system offers (the unlock kit's `pq`)
-        got = _json_at(host.fleet, BOOT_DROPBEAR)
-        if got.get(host.name) != said:
-            got[host.name] = said
-            util.write_text(host.fleet.resolve_path(BOOT_DROPBEAR), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
-    path = _known_hosts(host)
-    lines = util.read_bytes(path).decode().splitlines() if os.path.isfile(path) else []
-    for address in remote.addresses(host):
-        name = "[%s]:%d" % (address, ssh_port(host))
-        lines = [ln for ln in lines if not ln.startswith(name + " ")] + ["%s %s" % (name, key)]
-    lines = bootrelay.named(host, lines, key)       # and under its boot name (docs/design/one-address.md)
-    util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
-    # which controllers' keys its boot system has now: the kit says `ready` by it (a kernel's that was not made has the ones of
-    # before, and may still let a controller in that is gone)
-    if takes_password(host) and not left:
-        got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
-        now = sorted(key_print(k) for k in controller_keys(host.fleet).values())
-        if got.get(host.name) != now:
-            got[host.name] = now
-            util.write_text(host.fleet.resolve_path(CONTROLLER_KEYS_IN), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
+    with _recording(host.fleet):
+        if said:                # which key exchanges its boot system offers (the unlock kit's `pq`)
+            got = _json_at(host.fleet, BOOT_DROPBEAR)
+            if got.get(host.name) != said:
+                _keep_json(host.fleet, BOOT_DROPBEAR, dict(got, **{host.name: said}))
+        path = _known_hosts(host)
+        lines = util.read_bytes(path).decode().splitlines() if os.path.isfile(path) else []
+        for address in remote.addresses(host):
+            name = "[%s]:%d" % (address, ssh_port(host))
+            lines = [ln for ln in lines if not ln.startswith(name + " ")] + ["%s %s" % (name, key)]
+        lines = bootrelay.named(host, lines, key)   # and under its boot name (docs/design/one-address.md)
+        util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
+        # which controllers' keys its boot system has now: the kit says `ready` by it (a kernel's that was not made has the ones of
+        # before, and may still let a controller in that is gone)
+        if takes_password(host) and not left:
+            got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
+            if got.get(host.name) != now:
+                _keep_json(host.fleet, CONTROLLER_KEYS_IN, dict(got, **{host.name: now}))
     # its tunnel key on record, and on the masters it dials (backlog 209)
     bootrelay.took(host, out, relay)
     return left
@@ -1817,7 +1896,7 @@ fi
 def boot_network_kargs(host):
     """The kargs that bring up the network in a CoreOS machine's initramfs, as its install would have them (the same
     static address its settings give it, or DHCP)."""
-    from .targets import coreos as coreos_t
+    from .targets.coreos import install as coreos_t
     return coreos_t._unlock_kargs(host, [True])
 
 
@@ -1927,7 +2006,7 @@ def boot_ssh_off(host, tgt, images=None):
     said, and the next apply tries again: a kernel's boot system that was not made by its kernel (images_said, `images` as
     there)."""
     from . import bootrelay
-    if host.cfg["unlock"].get("ssh") or host.target not in ("debian", "armbian", "coreos", "ucore") or _way(host) == "not encrypted":
+    if host.cfg["unlock"].get("ssh") or not systems.get(host.target).BOOT or _way(host) == "not encrypted":
         return False            # (a disk that is not encrypted never had it)
     script = (REMOVE_DROPBEAR if debian_like(host) else REMOVE_DRACUT_SSHD).replace("@ON_MACHINE@", bootrelay.ON_MACHINE) \
         .replace("@LOOPBACK@", LOOPBACK_PATH).replace("@POST_UPDATE@", bootrelay.POST_UPDATE_PATH)
@@ -1947,10 +2026,11 @@ def boot_ssh_off(host, tgt, images=None):
     bootrelay.no_boot_ssh(host)
     if debian_like(host) and images_left(host)[0]:
         return False          # a failed purge or an old boot image can still let those controllers in
-    got = _json_at(host.fleet, CONTROLLER_KEYS_IN)          # (no controller's key is in its boot system any more)
-    if host.name in got:
-        del got[host.name]
-        util.write_text(host.fleet.resolve_path(CONTROLLER_KEYS_IN), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
+    with _recording(host.fleet):
+        got = _json_at(host.fleet, CONTROLLER_KEYS_IN)      # (no controller's key is in its boot system any more)
+        if host.name in got:
+            del got[host.name]
+            _keep_json(host.fleet, CONTROLLER_KEYS_IN, got)
     if went:
         util.say("%s: Boot SSH is out of its boot system%s" % (host.name, "" if debian_like(host) else " from its next boot on" + (
             "; its previous deployment, kept for a rollback, has it until the next OS update" if b"kept for a rollback" in out else "")))
@@ -1992,7 +2072,7 @@ def bind(host, tgt, servers, force=False):
     # had Tang servers; the first-use walk, 16 December 2026)
     if b"removed" in remote.run(tgt, REMOVE_KEY_ONLY):
         util.say("%s: its disk unlocks automatically again: it reboots for updates in its maintenance window again" % host.name)
-    if host.target == "armbian":        # the encrypted volume to the size of its disk, once
+    if systems.get(host.target).MEDIA == "board":        # the encrypted volume to the size of its disk, once
         grow(host, tgt, key)
     if forwarded(host) and not opened_unasked(host) and not selfunlock.updates(host):
         # it waits at boot for someone to forward the ring: it must not reboot unasked
@@ -2871,12 +2951,12 @@ def record_boot_key(host, entries):
     entries = [" ".join(e.split()) for e in entries if len(e.split()) >= 3]       # (an Apply that changed the disk's password never ends at an empty line)
     if not entries:
         return
-    path = _known_hosts(host)
-    lines = util.read_text(path).splitlines() if os.path.isfile(path) else []
-    names = {e.split(" ", 1)[0] for e in entries}
-    lines = [ln for ln in lines if ln.split(" ", 1)[0] not in names] + entries
-    lines = bootrelay.named(host, lines, entries[0].split(" ", 1)[1])
-    util.write_text(path, "\n".join(lines) + "\n", 0o600)
+    path, names = _known_hosts(host), {e.split(" ", 1)[0] for e in entries}
+    with _recording(host.fleet):
+        lines = util.read_text(path).splitlines() if os.path.isfile(path) else []
+        lines = [ln for ln in lines if ln.split(" ", 1)[0] not in names] + entries
+        lines = bootrelay.named(host, lines, entries[0].split(" ", 1)[1])
+        util.write_text(path, "\n".join(lines) + "\n", 0o600)
 
 
 def _key_not_on_record(r):
@@ -3095,7 +3175,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             # (the first of an option counts: remote.ssh_opts brings accept-new again, for the running system)
             strict = next((i for i, x in enumerate(argv) if x.startswith("StrictHostKeyChecking=")), 0)
             pinned = _known_hosts(host)
-            if (host.target == "debian" and os.path.isfile(pinned)
+            if (systems.get(host.target).PASSWORD_ON_MEDIA and os.path.isfile(pinned)
                     and (luks.supplied_key(host) or luks.current_key(host) or luks.earlier_keys(host))):
                 argv[strict] = "StrictHostKeyChecking=yes"
             on_record, first_meeting = (argv[strict] == "StrictHostKeyChecking=" + x for x in ("yes", "accept-new"))
@@ -3113,7 +3193,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             else:
                 r = _send_password(host, runner, argv, sent)
             # Never give another password to a boot key that SSH just accepted for the first time.
-            if host.target == "debian" and on_record and r.returncode not in (0, 255):
+            if systems.get(host.target).PASSWORD_ON_MEDIA and on_record and r.returncode not in (0, 255):
                 others = [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)]
                 for other in dict.fromkeys(others + luks.earlier_keys(host)[::-1]):
                     if r.returncode in (0, 255) or "Timeout reached" in _last_words(r, sent):
@@ -3232,16 +3312,13 @@ def _way(host):
     """How a machine's disk opens at boot, from the fleet: by itself (rings), by a person (a key
     and no ring), in RAM (nothing on a disk), or not at all (not encrypted)."""
     cfg = host.cfg.get("unlock") or {}
-    if host.target == "coreos-ram":
+    if systems.get(host.target).IN_RAM:
         return "in RAM"
     if cfg.get("rings"):
         return "by itself"
-    d = host.cfg.get("debian") or {}
-    if host.target == "debian" and (d.get("encrypt") or d.get("partitioning") == "crypto"):
+    if debian_like(host) and atrest.written(host):
         return "by a person"            # encrypted, no ring: its key at the screen or over SSH
-    if host.target == "armbian" and (host.cfg.get("armbian") or {}).get("encrypt"):
-        return "by a person"
-    if host.target in ("coreos", "ucore") and _password_on_record(host):
+    if systems.get(host.target).BOOT == "dracut" and _password_on_record(host):
         # a disk the starter stick encrypted, whose TPM gave way to its LUKS password (drop_standin): typed at its
         # screen. The fleet file does not say it; the password on record does (the research of 13 Dec 2026: such a
         # machine was called "not encrypted" here, and an update would have rebooted it into its prompt)
@@ -3253,7 +3330,7 @@ def plain_system(host):
     """The machine's system disk is not encrypted: nothing secret may lie on it, a data disk's key among it. A CoreOS or uCore
     machine that was never applied has no LUKS password on record yet and is encrypted all the same, as its settings say: its
     first role made its data disk without encryption, for good. (One whose plain disk a person accepted is not.)"""
-    if host.target in ("coreos", "ucore") and _way(host) == "not encrypted":
+    if systems.get(host.target).BOOT == "dracut" and _way(host) == "not encrypted":
         return not atrest.written(host) or atrest.accepted(host)
     return _way(host) == "not encrypted"
 
@@ -3269,7 +3346,7 @@ def _password_on_record(host):
 def _ssh_nets(fleet, host):
     """The networks Boot SSH may be limited to from Disk unlock, each with its word: the VPN and the machine's LAN. CoreOS and
     uCore only (Dropbear on Debian has no such limit: form.py's Allowed networks)."""
-    if host.target not in ("coreos", "ucore"):
+    if systems.get(host.target).BOOT != "dracut":
         return []
     out = [[fleet.mesh_default(), "VPN"]]
     lan = _lan(host)
@@ -3584,12 +3661,13 @@ def opener_line(host, opener, via_port):
     return "%s %s" % (",".join(options), public)
 
 
-def authorized_lines(host, servers=None):
-    """Every line of the boot system's authorized_keys: the fleet's unlock key, and one per opener."""
+def authorized_lines(host, servers=None, controllers=None):
+    """Every line of the boot system's authorized_keys: the fleet's unlock key, one per opener, and one per controller (`controllers`: their
+    keys as the caller read them, controller_keys)."""
     lines = [authorized_line(host)]
     for opener, _ring, via, _port in (openers(host, servers) if servers else []):
         lines.append(opener_line(host, opener, via))
     # each controller phone's own key: the command `unlock` only (the unlock kit)
     lines += [controller_line(k, coreos=not debian_like(host), allowed=host.cfg["unlock"].get("ssh_from") or [])
-              for _n, k in sorted(controller_keys(host.fleet).items())]
+              for _n, k in sorted((controller_keys(host.fleet) if controllers is None else controllers).items())]
     return lines

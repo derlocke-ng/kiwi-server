@@ -1,5 +1,5 @@
 # the kiwi-modules, kiwi-stack, kiwi-template and kiwi-providers releases this tree carries — tools/vendor.sh
-kiwi-modules=v0.245.0
+kiwi-modules=v0.246.0
 kiwi-stack=v0.11.5
 kiwi-template=v0.1.6
 kiwi-providers=eb7d432f583b02811767e7522e2b3e407724a859

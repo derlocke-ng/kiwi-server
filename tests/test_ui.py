@@ -303,6 +303,15 @@ def places():
     yield ui.home(dict(net, reset=dict(reset, left=0, confirmed="phone", can=["finish", "stop"]))), ("app", "page")
     yield ui.controllers(dict(net, side="app", reset={"state": "none", "can": ["ask"]})), ("app",)
     yield ui.controllers(dict(net, side="page", reset={"state": "none", "can": []})), ("page",)
+    # devices that join by a login: one that waits, one that is in, an account whose joins are stopped
+    phone = {"name": "pixel", "person": "anna", "kind": "phone", "from": "10.9.1.5"}
+    joining = {"waiting": [dict(phone, fingerprint="Z57F-NARR-GFIG-QW7R", since=1766500000, again=False, can=["allow", "refuse"]),
+                           dict(phone, name="tab", person="", kind="", fingerprint="Z57F-NARR-GFIG-QW7R", since=1766500000, again=True, can=[])],
+               "joined": [dict(phone, at=1766500000, mine=True), dict(phone, name="desk", person="omar", kind="computer", at=1766500000, mine=False)],
+               "stopped": [{"name": "omar", "at": 1766500000, "can": ["again"]}, {"name": "anna", "at": 1766500000, "can": []}]}
+    yield ui.home(dict(net, joining=joining)), ("app", "page")
+    for side in ("app", "page"):
+        yield ui.controllers(dict(net, side=side, joining=joining)), (side,)
     for tab in ("overview", "settings", "history"):
         yield ui.desktop_place(made_up_desktop(), tab), ("app", "page")
         yield ui.desktop_place(made_up_desktop("office-pc"), tab), ("app", "page")
@@ -388,7 +397,7 @@ def places():
     yield ui.delete_progress(net, {"quince": "left", "lime": "done"}, ["fig"], "stopped", "", "Not erased: quince"), ("app",)
     yield ui.delete_progress(net, {"quince": "done", "lime": "done"}, ["fig"], "done", "~/Documents/fleet.tar"), ("app",)
     yield ui.delete_progress(net, {"quince": "done", "lime": "done"}, ["fig"], "done", "~/Documents/fleet.tar",
-                             copies={"quince": "stays", "lime": "unknown"}), ("app",)
+                             copies={"quince": "stays", "lime": "unknown"}, isos={"lime": ["kiwi-lime-1766000000-0123456789abcdef.iso"]}), ("app",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},
@@ -1178,10 +1187,10 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(sorted(rows), ["annas-phone", "laptop", "tablet"])
         self.assertEqual(rows["laptop"]["cells"]["traffic"]["text"], "Split tunnel")
         self.assertEqual(rows["annas-phone"]["cells"]["group"]["text"], "family")
-        self.assertEqual([e["label"] for e in rows["laptop"]["menu"]], ["Show QR code", "Full tunnel…", "VPN group…", "Remove…"])
-        self.assertEqual(next(e["do"] for e in rows["laptop"]["menu"] if e["label"] == "VPN group…"), "device-group:laptop")
+        self.assertEqual([e["label"] for e in rows["laptop"]["menu"]], ["Show QR code", "Full tunnel…", "VPN groups…", "Remove…"])
+        self.assertEqual(next(e["do"] for e in rows["laptop"]["menu"] if e["label"] == "VPN groups…"), "device-group:laptop")
         bare = ui.devices(dict(net, info=dict(net["info"], groups={})))           # (a network without VPN groups: none to move to)
-        self.assertNotIn("VPN group…", [e["label"] for t in bare["parts"] if t["kind"] == "table" for g in t["groups"]
+        self.assertNotIn("VPN groups…", [e["label"] for t in bare["parts"] if t["kind"] == "table" for g in t["groups"]
                                         for r in g["rows"] for e in r["menu"]])
         self.assertEqual([c["label"] for c in devs["counts"]], ["3 devices", "2 family", "1 guests"])     # a count per group
         self.assertIsNone(devs["filter"])                       # (three devices: no filter)
@@ -1353,7 +1362,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(machine["sub"], "its services, with Every app")
         self.assertIn("Onion services", [p["title"] for p in sheet["parts"]])
         self.assertEqual(sheet["parts"][-1]["title"], "New group")
-        self.assertEqual(place["parts"][-1]["text"], "Devices in no group reach everything on the VPN: lone-phone.")
+        self.assertEqual(place["parts"][-1]["text"], "Devices in no group that reach everything on the VPN: lone-phone.")
         page = str(uihtml.draw(place["parts"], SheetCtx()))
         self.assertEqual(page.count('<form class="adw-sheet'), 1)
         self.assertNotIn("<form", page.split('<form class="adw-sheet')[1].split("</form>")[0])      # (no form in the form)
@@ -1680,40 +1689,63 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([(p["title"], [r["title"] for r in p["rows"]]) for p in cloud[:3]],
                          [("Files (Nextcloud)", ["Host name"]), ("Offsite copy", ["Offsite URL"]), ("", ["More"])])
 
-    def test_a_vpn_group_is_changed_with_a_step_of_its_own(self):
-        """The owner, 18 Dec 2026: a device's and a desktop's VPN group changed, as their traffic is. A device's on a page of
-        its own (its ⋮: VPN group…), a desktop's above its Settings: the groups to choose, and Move, asked first; never the
-        phones' one-time group. The page sends the group chosen by its name, Kiwi Server hands it to the same `do`."""
+    def test_the_vpn_groups_are_ticked_on_a_page_of_their_own(self):
+        """The owner, 18 and 29 Dec 2026: a device's and a desktop's VPN groups, a tick for each. A device's on a page of its own (its
+        ⋮: VPN groups…), a desktop's above its Settings; never the phones' one-time group. What waits for an Apply is said there."""
         choices = made_up_choices() + [{"name": "kiwi-join", "says": "", "admin": False, "default": False}]
-        phone = {"address": "10.9.3.2", "group": "family", "split": False}
+        phone = {"address": "10.9.3.2", "group": "family", "groups": ["family"], "reaches": "", "split": False}
         place = ui.vpn_group_place("annas-phone", phone, choices)
-        self.assertEqual((place["title"], place["sub"], place["back"]["to"]), ("annas-phone", "VPN group", "/devices"))
+        self.assertEqual((place["title"], place["sub"], place["back"]["to"]), ("annas-phone", "VPN groups", "/devices"))
         self.assertEqual(place["parts"][0]["rows"][0]["sub"], "10.9.3.2 · family")
         form = place["parts"][1]
-        self.assertEqual((form["kind"], form["do"], form["submit"]["label"], form["submit"]["ask"][2]),
-                         ("form", "vpn-group:annas-phone", "Move", "Move"))
-        field = form["fields"][0]
-        self.assertEqual((field["name"], field["kind"], field["value"]), ("group", "choice", "family"))
-        self.assertEqual([v for v, _l in field["options"]], ["admins", "family", "guests", "staff"])     # (no kiwi-join)
-        self.assertIn("stops working", form["submit"]["ask"][1])
-        # drawn by the page: a select with its group chosen, the question on the form, the group sent by its name
+        self.assertEqual((form["kind"], form["do"], form["submit"]["label"]), ("form", "vpn-group:annas-phone", "Save"))
+        self.assertEqual([(f["name"], f["kind"], f["value"]) for f in form["fields"]],
+                         [("in:admins", "check", ""), ("in:family", "check", "1"), ("in:guests", "check", ""), ("in:staff", "check", "")])   # (no kiwi-join)
         page = str(uihtml.draw(place["parts"], SheetCtx()))
-        self.assertIn('<option value="family" selected>', page)
-        self.assertIn("data-ask=", page.split("<form", 1)[1].split(">", 1)[0])
-        self.assertEqual(sent_by(page.split("<form", 1)[1])["group"], ["family"])
-        # in no group yet: "none" first; no group to choose: nothing to move to
-        self.assertEqual(ui.vpn_group_form("tablet", {"address": "10.9.0.7", "group": ""}, choices)["fields"][0]["options"][0], ("", "none"))
+        self.assertEqual(sent_by(page.split("<form", 1)[1]).get("in:family"), ["1"])
+        self.assertNotIn("in:staff", sent_by(page.split("<form", 1)[1]))
+        # read back: the groups it has keep their place, new ones come after them, the one whose exit was chosen first
+        two = dict(phone, groups=["staff", "family"])
+        self.assertEqual(ui.vpn_groups_typed({"in:family": "1", "in:admins": "1", "in:staff": ""}, two), ["family", "admins"])
+        self.assertEqual(ui.vpn_groups_typed({"in:family": "1", "in:staff": "1", "exit": "family"}, two), ["family", "staff"])
+        self.assertEqual(ui.vpn_groups_typed({}, two), [])
+        # two groups that name different exits: which one counts, and a choice of it
+        there = ui.vpn_group_place("tablet", dict(two, exit_from="staff"), choices, {"staff": "gate-b", "family": "gate"})
+        self.assertEqual(there["parts"][0]["rows"][1]["sub"], "gate-b, by the group staff")
+        way = there["parts"][1]["fields"][-1]
+        self.assertEqual((way["name"], way["value"], way["options"]), ("exit", "staff", [("staff", "gate-b (staff)"), ("family", "gate (family)")]))
+        # changed, and not applied yet: said here, in Devices and on Overview, with the group that was taken away
+        waits = {"machines": ["crumble", "papaya"], "less": ["admins"]}
+        said = ui.vpn_group_place("tablet", dict(two, waits=waits), choices)["parts"][1]["rows"][0]
+        self.assertEqual((said["title"], said["sub"]), ("Waits for Apply", "It still has the access of admins. Apply on crumble, papaya."))
+        self.assertEqual([b["do"] for b in said["buttons"]], ["apply:crumble", "apply:papaya"])
+        self.assertEqual(ui.device_row(dict(two, name="tablet", waits=waits))["sub"], "Waits for Apply")
+        # in none: what that means, for a new one and for one from before
+        self.assertEqual([ui.device_row({"name": "x", "groups": [], "reaches": r})["cells"]["group"]["text"] for r in ("nothing", "everything")],
+                         ["No group: nothing", "No group: everything"])
+        # one from before that reaches everything: asked first, whatever is ticked
+        self.assertIn("It reaches everything now", ui.vpn_group_form("x", {"groups": [], "reaches": "everything"}, choices)["submit"]["ask"][1])
+        self.assertIsNone(ui.vpn_group_form("x", phone, choices)["submit"]["ask"])
         self.assertIsNone(ui.vpn_group_form("tablet", phone, []))
         self.assertEqual(ui.vpn_group_place("tablet", phone, [])["parts"][1]["kind"], "status")
-        # a desktop: above its Settings, its machine agent takes the new address with its next profile
-        v = made_up_desktop(vpn={"address": "10.9.3.9", "group": "family", "split": True}, groups=choices)
+        # a desktop: above its Settings
+        v = made_up_desktop(vpn={"address": "10.9.3.9", "group": "family", "groups": ["family"], "split": True}, groups=choices)
         parts = ui.desktop_place(v, "settings")["parts"]
         self.assertEqual([p["kind"] for p in parts], ["slot", "form", "sheet"])
         self.assertEqual(parts[1]["do"], "vpn-group:annas-laptop")
-        self.assertIn("machine agent", parts[1]["submit"]["ask"][1])
         self.assertEqual(parts[2]["parts"][0]["rows"][1]["sub"], "10.9.3.9 · family")
         self.assertEqual([p["kind"] for p in ui.desktop_place(made_up_desktop(), "settings")["parts"]], ["slot", "sheet"])
         self.assertEqual([p["kind"] for p in ui.desktop_place(dict(v, on_vpn=False), "settings")["parts"]], ["slot", "sheet"])
+
+    def test_overview_names_a_device_whose_groups_wait(self):
+        net = made_up_net()
+        rows = lambda **info: {p["key"]: [(r["title"], r["sub"], r["go"]) for r in p["rows"]]          # noqa: E731
+                               for p in ui.home(dict(net, info=dict(net["info"], **info)))["parts"] if p.get("key") in ("waiting", "groups-wait")}
+        machine = ("papaya", "Changed since its last apply", "/hosts/papaya")
+        self.assertEqual(rows(), {"waiting": [machine]})
+        phone = lambda go: ("annas-phone", "Waits for Apply. It still has the access of admins.", go)          # noqa: E731
+        got = rows(groups_wait={"annas-phone": {"machines": ["papaya"], "less": ["admins"]}})
+        self.assertEqual(got, {"waiting": [phone("/devices/annas-phone/group"), machine], "groups-wait": [phone("device-group:annas-phone")]})         # (Kiwi Server: its foot bar has the machines)
 
     def test_a_desktop_as_kiwi_server(self):
         """A desktop's page from one definition (the page's /desktops/NAME and Kiwi Server's): its hero, its ⋮ with
@@ -2070,8 +2102,21 @@ class PlacesTest(unittest.TestCase):
             self.assertIsNotNone(menu[0])
             self.assertIsNotNone(menu[-1])
             self.assertFalse(any(a is None and b is None for a, b in zip(menu, menu[1:])), side)
-        self.assertIn("Log out", [e[0] for e in ui.main_menu("page") if e])
-        self.assertNotIn("Log out", [e[0] for e in ui.main_menu("app") if e])
+            self.assertFalse({"Lock now", "Log out"} & {e[0] for e in menu if e}, side)       # (they are the person's: logged_in)
+
+    def test_who_is_logged_in_at_the_foot_of_the_sidebar(self):
+        """One place for the page, a computer's own copy and a shared computer (backlog 670)."""
+        net = made_up_net()
+        self.assertIsNone(ui.sidebar(net)["person"])
+        for side in ("page", "app", "shared"):
+            mira = ui.sidebar(net, {"name": "mira", "role": "admin", "by": "account"}, side)["person"]
+            self.assertEqual((mira["name"], mira["role"], [e[0] for e in mira["menu"]]), ("mira", "Admin", ["Lock now", "Switch user", "Log out"]))
+            self.assertIn("mira logs in again", mira["menu"][0][1])
+            admin = ui.logged_in({"name": "admin", "role": "", "by": "password"}, side)
+            self.assertEqual((admin["role"], [e[2] for e in admin["menu"]]), ("", ["lock-page", "logout"]))
+            self.assertNotRegex(str(admin), "(?i)account|user")
+            self.assertEqual(ui.logged_in({"name": "No person", "by": ""}, side)["menu"], [])
+            self.assertTrue(all(len(e[1]) <= 50 for e in mira["menu"] + admin["menu"]))
 
     def test_the_page_draws_the_model_in_libadwaitas_classes(self):
         class Ctx:

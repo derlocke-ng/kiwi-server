@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import time
 
-from . import remote, thin, util
+from . import remote, targets as systems, thin, util
 from .util import KiwiError
 
 PROOF = "/run/kiwi-proof"
@@ -284,10 +284,10 @@ def _copy(opts, tgt, iso_path, tries=3):
 
 def refuse(host, client):
     """What cannot be installed this way, before anything is asked or erased."""
-    if host.target == "coreos-ram":
+    if systems.get(host.target).IN_RAM:
         raise KiwiError("%s: a master in RAM needs its OS image at every boot, and %s has no drive for it. Choose CoreOS or uCore."
                         % (host.name, client.name))
-    if host.target not in ("coreos", "ucore"):
+    if systems.get(host.target).MEDIA != "ignition":
         raise KiwiError("%s: Kiwi installs CoreOS and uCore at %s, not yet Debian. Set its operating system to CoreOS or uCore."
                         % (host.name, client.name))
 

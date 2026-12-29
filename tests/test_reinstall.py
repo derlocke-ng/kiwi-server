@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from kiwiserver import config, install, iso, luks, providers, reinstall, remote, util
-from kiwiserver.targets import coreos
+from kiwiserver.targets.coreos import install as coreos
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample"
 OTHER = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsomebody"

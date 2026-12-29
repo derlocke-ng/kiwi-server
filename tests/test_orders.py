@@ -98,7 +98,17 @@ class TestAgentOrders(unittest.TestCase):
         with open(p) as f:
             out = f.read().splitlines()
         os.remove(p)
-        return out
+        return [x for x in out if x != self.CLEARS]
+
+    CLEARS = "systemctl reset-failed session-*.scope"       # (each run: test_logins_that_ended_at_once_are_cleared)
+
+    def test_logins_that_ended_at_once_are_cleared(self):
+        """Backlog 712: they pile up as failed units. Only the sessions' scopes, never what a person has to see, and whatever it says."""
+        self.w("bin/systemctl", 'echo "systemctl $*" >> %s/said\nexit 1\n' % self.t, 0o755)
+        self.run_agent()
+        with open(os.path.join(self.t, "said")) as f:
+            self.assertEqual([x for x in f.read().splitlines() if "reset-failed" in x], [self.CLEARS])
+        self.assertIn(b"facts of quince", self.sent(0))
 
     def sent(self, n):
         with open(os.path.join(self.t, "run", "sent.%d" % n), "rb") as f:

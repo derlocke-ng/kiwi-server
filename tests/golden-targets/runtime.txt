@@ -1,0 +1,88 @@
+ks_detect_os() { # debian | ostree | other
+    if [[ -f /run/ostree-booted ]]; then echo ostree
+    elif [[ -f /etc/debian_version ]]; then echo debian
+    else echo other; fi
+}
+ks_is_debian() { [[ $KS_OS == debian ]]; }
+ks_is_ostree() { [[ $KS_OS == ostree ]]; }
+ks_apt() { # package...
+    ks_is_debian || { ks_warn "not Debian — cannot install: $*"; return 0; }
+    local p missing=0
+    for p in "$@"; do
+        dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep "ok installed" >/dev/null || missing=1
+    done
+    (( missing )) || return 0       # all there: no lists fetched on every apply (newer ones: the OS's own updates)
+    ks_apt_update
+    # the lock timeout matters: unattended-upgrades may be running on first boot
+    apt-get -o DPkg::Lock::Timeout=600 -q -y --no-install-recommends install "$@"
+}
+ks_ensure_docker() { # [ce|distro]
+    local source=${1:-ce}
+    if ! command -v docker >/dev/null 2>&1; then
+        case $KS_OS in
+            debian)
+                if [[ $source == distro ]]; then
+                    ks_apt docker.io docker-compose-v2 || ks_apt docker.io
+                else
+                    ks_docker_ce
+                fi ;;
+            ostree) ks_die "this image has no docker — use a uCore image (ucore-minimal and up ship docker)" ;;
+            *)      ks_die "docker is not installed and this is not Debian — install it first" ;;
+        esac
+    fi
+    # uCore ships docker but leaves the socket disabled
+    systemctl enable --now docker.socket 2>/dev/null || true
+    systemctl enable --now docker.service
+    docker compose version >/dev/null 2>&1 || ks_compose_plugin
+}
+ks_ensure_podman() {
+    if ! command -v podman >/dev/null 2>&1; then
+        case $KS_OS in
+            debian) ks_apt podman netavark aardvark-dns catatonit nftables curl ;;
+            ostree) ks_die "this image has no podman — every Fedora CoreOS and uCore image ships it; is this one stripped?" ;;
+            *)      ks_die "podman is not installed and this is not Debian — install it first" ;;
+        esac
+    fi
+    # the modules' `init: true` needs catatonit (a Recommends on Debian, not a Depends)
+    if [[ $KS_OS == debian ]] && ! ls /usr/libexec/podman/catatonit /usr/bin/catatonit >/dev/null 2>&1; then
+        ks_apt catatonit
+    fi
+    # the containers' DNS (a Recommends on Debian, not a Depends): a machine that had podman from before may lack it, and
+    # without it no container finds a name: a fresh Pi-hole loads no list and restarts for ever (two boards, 27 Dec 2026)
+    if ! ks_container_dns; then
+        if [[ $KS_OS == debian ]]; then (ks_apt aardvark-dns) || true; fi
+        ks_container_dns || ks_warn "containers have no DNS on this machine: podman's aardvark-dns is missing. Install the package aardvark-dns, then apply again"
+    fi
+    # netavark sets up the networks with nft; a minimal Debian (a cloud image, Armbian minimal) lacks it
+    if [[ $KS_OS == debian ]] && ! command -v nft >/dev/null 2>&1; then
+        ks_apt nftables
+    fi
+    # the modules' host scripts (the gateway's routing, the VPN client's rules) speak iptables;
+    # Armbian's image has nft only, and the gateway then routed nothing ("iptables: command not found")
+    if [[ $KS_OS == debian ]] && ! command -v iptables >/dev/null 2>&1; then
+        ks_apt iptables
+    fi
+    local pv
+    pv=$(podman --version 2>/dev/null | awk '{print $NF}')
+    if [[ -n $pv ]] && [[ $(printf '%s\n4.4\n' "$pv" | sort -V | head -1) != 4.4 ]]; then
+        ks_die "podman $pv is too old for quadlets (4.4 or newer) — Debian trixie, or runtime: docker in the role block"
+    fi
+    ks_podman_storage
+    # the API socket: what Portainer (and anything else that speaks docker) talks to
+    ks_enable --now podman.socket 2>/dev/null || true
+    install -d -m 0755 /etc/containers/systemd
+}
+ks_docker_ce() {
+    ks_say "installing Docker CE from download.docker.com"
+    ks_apt ca-certificates curl gnupg
+    install -m 0755 -d /etc/apt/keyrings
+    local codename distro
+    distro=$(. /etc/os-release && { [[ $ID == ubuntu || ${ID_LIKE:-} == *ubuntu* ]] && echo ubuntu || echo debian; })  # Armbian comes as either
+    curl -fsSL "https://download.docker.com/linux/$distro/gpg" -o /etc/apt/keyrings/docker.asc
+    chmod a+r /etc/apt/keyrings/docker.asc
+    codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$distro $codename stable" \
+        > /etc/apt/sources.list.d/docker.list
+    KS_APT_UPDATED=0
+    ks_apt docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+}

@@ -289,7 +289,7 @@ Stack and first boot:
     installer leaves it on the installed system's `/boot`, and its guard looks
     for it before anything is erased (a `--pre-install` script, the preseed's
     early command). Install media built again do install.* (iso.py,
-    targets/debian.py)
+    targets/debian/install.py)
 15. The role script with every secret stays at /var/lib/kiwi-server/role.sh
     for the machine's lifetime; the Debian LUKS password also survives in
     d-i's saved debconf database. Shred after a successful run, clean
@@ -382,7 +382,7 @@ UX and ecosystem:
     cannot do it at all. A per-machine list of {device, mount, fs, options},
     rendered into the preseed's late command, the Butane filesystems and
     the role script (mkfs only when the disk has no filesystem).
-    (targets/debian.py, targets/coreos.py, roles/common/lib.sh)
+    (targets/debian/install.py, targets/coreos/install.py, roles/common/lib.sh)
 38. *Found on hardware, fixed in 2.7.0.* A first boot on Debian ran apt
     before the resolver was ready: `network-online.target` was satisfied,
     `apt-get update` failed with "Temporary failure resolving" and the bare
@@ -438,7 +438,7 @@ UX and ecosystem:
     `disk: auto` that lets the live ISO pick the only (or the largest
     non-removable) disk through a `--pre-install` script writing the
     installer config, and the preseed's `partman-auto/disk` from an early
-    command the same way. (iso.py, targets/debian.py)
+    command the same way. (iso.py, targets/debian/install.py)
 47. *Fixed in 2.7.0.* When the live ISO's install failed, its emergency
     shell was useless: the live system's root is locked and no user exists.
     The live environment now gets its own Ignition (`--live-ignition`): root

@@ -23,7 +23,8 @@ NO_NAME = "no name"
 TRIES = 300                     # of a notification, one a minute: a channel that is dead for good is not asked for ever
 # why the password was taken: (in the audit log, on the page)
 WHY = {"store-closed": ("the store was closed", "Store closed"), "accounts-down": ("the accounts were down", "Accounts down"),
-       "no-admin": ("no admin with an account", "No admin account"), "recovery-key": ("with the recovery key", "Recovery key")}
+       "no-admin": ("no admin with an account", "No admin account"), "recovery-key": ("with the recovery key", "Recovery key"),
+       "new-device": ("to let a device in", "New device")}
 SAID = "emergency login: "      # the audit log's sentence, then the reason
 TOLD = "Emergency login with the network password"
 DENIED = "denied an emergency login: "
@@ -163,8 +164,12 @@ class EmergencyLogins:
             self._save(rows)
 
     def _tell(self, row, key, event):
-        args = ("Emergency login denied", "The person it names says: not me. Change the network password.") if key == "denied" else (
-            TOLD, "%s. Who it was: Overview." % WHY[row["why"]][1])
+        if row.get("by_key"):
+            args = ("Emergency login denied", "The person it names says: not me. Change the recovery key.") if key == "denied" else (
+                "Emergency login with the recovery key", "See Overview for the name and address.")
+        else:
+            args = ("Emergency login denied", "The person it names says: not me. Change the network password.") if key == "denied" else (
+                TOLD, "%s. Who it was: Overview." % WHY[row["why"]][1])
         return self.control.tell_all(*args, **({"only": event["ways"]} if event.get("ways") else {}))
 
     def _audit(self, row, key, event):
@@ -174,6 +179,8 @@ class EmergencyLogins:
             mark = ", no name" if not name else "" if row["known"] else ", unknown name"
             said = WHY[row["why"]][0] + mark + (", on " + row["controller"] if row["controller"] else "")
             self.control.audit(user(name), "emergency login: %s" % said, **details)
+        elif key == "named" and row.get("by_key"):
+            self.control.audit(user(row["name"]), "named the emergency login with the recovery key", **details)
         elif key == "named":
             self.control.audit(user(row["name"]), "named the emergency login on %s" % (row["controller"] or event["address"]), **details)
         else:
@@ -183,15 +190,17 @@ class EmergencyLogins:
                                "dismissed an emergency login: %s" % which, **details)
 
     def known(self):
-        """The admins this node knows: who the accounts said has that role, however long ago, and logged in here once."""
+        """Known admins. A password network prefers those who previously logged in on this page."""
         from . import may
         c = self.control
         admins = {n for n, groups in c.role_groups().items() if may.role_of_groups(groups) == "admin"}
+        if admins and c.network_mode() == "accounts":
+            return sorted(admins - c.barred()[1])
         return sorted(admins & c.accounts_been() or admins) if admins else []
 
     # ---- the page: first the password, then the name ----
-    def begin(self, why, address):
-        """The network password was right: what the page sends along with the name."""
+    def begin(self, why, address, key_only=False):
+        """The password or recovery key was right. The page sends this along with the name."""
         c, now = self.control, self.control.clock()
         with self._lock:
             self._pending = {k: p for k, p in self._pending.items() if p["until"] > now}
@@ -199,7 +208,8 @@ class EmergencyLogins:
             self._pending[mark] = {"until": now + PENDING_SECONDS, "why": why, "ends": c._login_ends("admin")}
             if why in ("store-closed", "recovery-key"):
                 self._pending[mark]["id"] = self.add(why, "", address)["id"]
-        c.audit("admin", "the network password was right: asked for a name", address=address)
+        c.audit("admin", "the recovery key was right: asked for a name" if key_only else
+                "the network password was right: asked for a name", address=address)
         return PENDING + mark
 
     def waits(self, token):
@@ -212,7 +222,8 @@ class EmergencyLogins:
 
     def enter(self, token, typed, address):
         """The login of who says to be `typed`: its token, or None when it took too long."""
-        name = clean(typed)
+        # Someone pasting the key again at the name prompt must never put it in Activity.
+        name = "" if "AGE-SECRET-KEY-" in "".join(str(typed or "").split()).upper() else clean(typed)
         with self._lock:
             if not self.waits(token):
                 return None
@@ -236,6 +247,8 @@ class EmergencyLogins:
         name = name.lower() if name.lower() in known else name
         row = {"id": secrets.token_hex(8), "name": name, "known": name in known, "why": why, "at": int(self.control.clock()),
                "address": address, "controller": controller, "state": "open", "audited": False, "told": False}
+        if why == "recovery-key" and self.control.network_mode() == "accounts":
+            row["by_key"] = True
         with self._lock:
             try:
                 self._save(self.rows() + [row])

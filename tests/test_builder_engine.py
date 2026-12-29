@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-from kiwiserver.targets import armbian_build      # noqa: E402
+from kiwiserver.targets.armbian import build as armbian_build      # noqa: E402
 
 
 class TestTheRuntimeThatRuns(unittest.TestCase):

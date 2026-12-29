@@ -138,14 +138,17 @@ class CredentialReset:
         """`key`: the controller's own secret key, for a closed store only (finish): the notification settings are in it, and
         who closed it first and asked then would be told of nowhere."""
         self.look()
-        c, mine = self.control, self._admin(name)
-        if c.locked():
-            self._its_key(mine, key)
-            try:
-                self._read = self._channels(key)
-            except (OSError, ValueError, tarfile.TarError) as e:        # (the controllers are told all the same)
-                util.warn("control: the notification settings could not be read: %s" % e)
-        r = self.wait.ask(name, mine)
+        with self.control._password_check():
+            c, mine = self.control, self._admin(name)
+            if c.network_mode() != "password":
+                raise KiwiError("This network has no password to reset.")
+            if c.locked():
+                self._its_key(mine, key)
+                try:
+                    self._read = self._channels(key)
+                except (OSError, ValueError, tarfile.TarError) as e:        # (the controllers are told all the same)
+                    util.warn("control: the notification settings could not be read: %s" % e)
+            r = self.wait.ask(name, mine)
         self.audit(name, "asked for a credential reset", address=address)
         self._tell(self._asked(r))
 
@@ -204,10 +207,10 @@ class CredentialReset:
         if r and r["name"] != name:
             raise util.NamedError("reset-waits", FROZEN)
 
-    def remove(self, name, by):
+    def remove(self, name, by, own=False):
         """A controller removed (Control.remove). With the store closed its key cannot leave it, so one that asked for a reset, or
         ended the last one, is refused everywhere from now on (Control.barred) and removed once the store is open: else it asks
-        again after every stop, and stops every request of the others."""
+        again after every stop, and stops every request of the others. `own`: Control.remove's."""
         from .control import OWN_USERS
         c, w = self.control, self.wait
         if name == by and by not in OWN_USERS:
@@ -216,12 +219,15 @@ class CredentialReset:
         key, last = dict(c.controllers()).get(name), w.last or {}
         asked = {(w.request or {}).get("name"), last.get("name"), last.get("by")} - set(storemod.OWN_WAYS)
         if not c.locked() or key is None or name not in asked:
-            c.remove(name, by)
+            said = c.remove(name, by, own=own)
         else:
+            hear = c.told_of_removal(name, by)
             w.put_out(name, key, by)
             c.withdraw_invites_of(name)
-            self.audit(by, "removed controller %s: refused from now on, its key leaves the secret store when it opens" % name)
+            self.audit(by, "removed controller %s: refused from now on, its key leaves the secret store when it opens" % name, **hear)
+            said = ""
         self.look()
+        return said
 
     def _take_out(self):
         """The store is open again: the controllers removed meanwhile leave it."""
@@ -229,7 +235,7 @@ class CredentialReset:
         try:
             for name, (key, by) in list(self.wait.out.items()):
                 if dict(c.controllers()).get(name) == key:
-                    c.remove(name, by)
+                    c.remove(name, by, told=True)
                 self.wait.back(name)
         except Exception as e:      # noqa: BLE001 -- said; it stays refused, and the next look tries again
             util.warn("control: a removed controller is still in the secret store: %s" % e)
@@ -308,6 +314,8 @@ class CredentialReset:
         # (a stop comes before this, or finds nothing to stop; a desktop's report waits: with the store open and its signing
         # pair not, a new pair would be made, answers.ready)
         with self._alone(), c.answers.steady(), self.wait.lock:
+            if c.network_mode() != "password":
+                raise KiwiError("This network has no password to reset.")
             if st.swap_begun():         # (no other password on top of it: these two count)
                 raise util.NamedError("swap-begun", "both are new already, and the disk failed in the last step")
             mine, r = self._admin(name), self.wait.request
@@ -319,9 +327,9 @@ class CredentialReset:
             if self.wait.left():
                 raise KiwiError("the credential reset still waits: nothing changed")
             opened = self._open(mine, key)
-            if c._pushed():
-                raise KiwiError("the network data was just pushed: try again")
             try:
+                if c._pushed():
+                    raise KiwiError("the network data was just pushed: try again")
                 self._replace(name, password, recovery, copy_key)
             except BaseException as e:
                 if util.error_name(e) == "swap-begun":

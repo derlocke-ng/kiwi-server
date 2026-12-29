@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import controlsync, store as storemod, timeline, ui, util  # noqa: E402
+from kiwiserver import controlsync, remote, store as storemod, timeline, ui, util  # noqa: E402
 
 PEOPLE = [{"name": ["anna"], "displayname": ["Anna Berg"], "memberof": ["admins@id.papaya.example"]},
           {"name": ["bert"], "displayname": ["bert"], "memberof": ["operators@id.papaya.example"]}]
@@ -110,6 +110,31 @@ class PersonTest(WebBase):
 
     def last(self, n=1):
         return [(e["user"], e.get("person"), e["what"]) for e in self.c.audit_tail(n + 12) if "the secret store" not in e["what"]][:n]
+
+    def test_an_admin_can_make_their_own_reset_link_without_a_page_login(self):
+        for device in ("lime", "pixel"):
+            self.c.set_person(device, "anna")
+        self.c.logout(self.cookie.partition("=")[2])
+        self.assertFalse(self.c.locked())
+        link = {"name": "anna", "link": "https://id.example/reset/once"}
+        self.c.kiwi = [sys.executable, "-c", "import sys; assert sys.argv[3:] == ['link', 'anna']; print(%r)" % json.dumps(link)]
+        for device in ("lime", "pixel"):
+            status, out = self.call(device, "POST", "/api/v1/accounts", {"op": "link", "name": "anna"})
+            self.assertEqual(status, 200, out)
+            self.assertEqual(out["shown"]["value"], link["link"])
+            self.assertEqual(self.last(), [(device, "anna", "accounts: link")])
+        self.assertNotIn(link["link"], str(self.c.audit_tail(10)))
+
+        # Kiwi Server runs the command itself, with this computer's open copy of the network.
+        self.fleet({"defaults": self.base_defaults(), "hosts": {"mango": {"role": "node",
+                    "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"},
+                    "node": {"modules": ["reverse-proxy", "accounts"], "vpn": False}}}})
+        with unittest.mock.patch.object(remote, "reach", return_value="mango"), \
+                unittest.mock.patch.object(remote, "run", return_value=json.dumps(link).encode()) as run:
+            rc, out, err = self.run_cli("accounts", self.f.path, "link", "anna")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(out), link)
+        self.assertTrue(run.call_args.args[1].endswith("reset anna"))
 
     def test_a_phone_is_annas(self):
         self.c.audit("pixel", "before")

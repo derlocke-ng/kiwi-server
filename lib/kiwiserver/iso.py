@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 
 from . import datadisk, thin, util
 from .util import KiwiError
-from .targets import debian as debian_target
+from .targets.debian import install as debian_target
 
 DEBIAN_BASE = "https://cdimage.debian.org/debian-cd/current/%s/iso-cd/"
 INSTALL_DIR = {"amd64": "/install.amd", "arm64": "/install.a64"}   # where each netinst keeps its installer
@@ -354,7 +354,7 @@ def live_butane(host):
     console password and keys, so a stopped install has a shell, and the
     machine's disks printed on the console before the installer looks for
     `disk:` (the live ISO's own root is locked and no user exists otherwise)."""
-    from .targets import coreos as coreos_t
+    from .targets.coreos import install as coreos_t
     users = []
     ph = host.password_hash()
     keys = host.ssh_keys()
@@ -391,7 +391,7 @@ def customize_args(tc, host, ign_path, work, poweroff=True):
     """The options of `coreos-installer iso customize` and `pxe customize` that make a machine's own
     installer: its disk, its Ignition, the guard and the mark, its console, the live system's login.
     The same for install media and netboot (netboot.py): (options, this installer's id)."""
-    from .targets import coreos as coreos_t
+    from .targets.coreos import install as coreos_t
     disk = host.cfg.get("disk")
     argv = ["--dest-ignition", ign_path]
     mid = media_id()

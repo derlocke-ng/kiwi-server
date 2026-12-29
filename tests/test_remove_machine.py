@@ -289,6 +289,24 @@ class TestCheckedFirst(RemoveBase):
         self.assertEqual([p for p in theirs if not os.path.exists(f.resolve_path(p))], [])
         self.assertEqual([p for p in console if not os.path.exists(f.resolve_path(p))], [])     # (its disk was not erased: they still log in there)
 
+    def test_the_first_of_two_masters_goes_with_a_warning(self):
+        """Backlog 649: the devices' WireGuard configs name it and nothing moves them to the second one. Said before the question and at the
+        end, where "apply the other machines" would take their VPN away. Never refused; the second one goes as before."""
+        f = self.network()
+        said_first = "crumble is the first of the masters: the WireGuard configs of the machines, desktops and phones name it"
+        rc, said = self.cli("remove", self.path, "crumble", "--dry-run")
+        self.assertEqual(rc, 0, said)
+        self.assertIn(said_first, said)
+        self.assertIn("crumble-b does not take them over", said)
+        rc, said = self.cli("remove", self.path, "crumble-b", "--dry-run")
+        self.assertNotIn("first of the masters", said)
+        rc, said = self.remove("crumble")
+        self.assertEqual((rc, sorted(self.load().hosts)), (0, ["crumble-b", "papaya"]), said)
+        self.assertIn(said_first, said)
+        self.assertNotIn("Now apply the other machines", said)
+        self.assertIn("Do not apply the other machines before each has a new WireGuard config from crumble-b", said)
+        self.assertTrue(os.path.isfile(f.resolve_path("secrets/wg-easy/crumble.json")))       # (what the configs need to go on stays)
+
     def test_its_name_in_unlock_openers_goes_with_it(self):
         """Backlog 646, 2.12: it stayed there, and no apply of the other machine passed the check any more."""
         for opens, left in (("[papaya, crumble-b]", ["crumble-b"]), ("[papaya]", [])):          # (none left: nobody opens the way, never everybody)

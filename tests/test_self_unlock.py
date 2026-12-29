@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from kiwiserver import areas, atrest, bootopen, careful, cli, config, control as controlmod, facts, form, machineagent as agent, may, power, selfunlock, targets, timeline, turns, ui, unlock, util
-from kiwiserver.targets import coreos
+from kiwiserver.targets.coreos import install as coreos
 from kiwiserver.util import KiwiError
 import fake_luks
 from test_kiwiserver import Base, StoreBase, WebBase, _have_web, have

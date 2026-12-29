@@ -892,7 +892,7 @@ def valid_key(key):
 
 
 def ram_boot(scratch):
-    """A RAM master starts from its image. A scratch disk (targets/ram.py) is the one disk it does erase."""
+    """A RAM master starts from its image. A scratch disk (targets/coreos_ram/live.py) is the one disk it does erase."""
     if scratch:
         return "It starts from its OS image in RAM. The scratch disk %s is erased at every boot." % scratch
     return "It starts from its OS image in RAM and its disk stays as it is."

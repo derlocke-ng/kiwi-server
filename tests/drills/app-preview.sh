@@ -87,6 +87,9 @@ if [ -n "${KIWI_PREVIEW_ICONS:-}" ] && [ -d "$KIWI_PREVIEW_ICONS" ]; then
 fi
 # two devices on its VPN, by name only (Devices lists the files; these are empty)
 mkdir -p "$r/home/kiwi/secrets/devices" && : > "$r/home/kiwi/secrets/devices/annas-phone.conf" && : > "$r/home/kiwi/secrets/devices/laptop.conf"
+# (the large network: all of its devices, with their VPN addresses)
+[ -z "${KIWI_PREVIEW_MANY:-}" ] || python3 -c "import sys; sys.path.insert(0, '$here'); import madeup
+for n, text in madeup.devices(): open('$r/home/kiwi/secrets/devices/%s.conf' % n, 'w').write(text)"
 fi
 if [ -n "$fresh" ]; then    # the fresh network: this checkout's kiwi-server for everything
 cat > "$r/bin/kiwi-server" <<STAND
@@ -111,7 +114,7 @@ cat > "$r/bin/kiwi-server" <<STAND
 #!/bin/bash
 case "\${1:-}" in
     list|status|secrets|onion|history|accounts|access|client|unlock) exec python3 "$here/madeup.py" "\$@" ;;
-    control) case "\${2:-}" in activity|orders|add|invite|invites|controllers) exec python3 "$here/madeup.py" "\$@" ;; *) exec $nonet "$root/bin/kiwi-server" "\$@" ;; esac ;;
+    control) case "\${2:-}" in activity|orders|add|invite|invites|controllers|me) exec python3 "$here/madeup.py" "\$@" ;; *) exec $nonet "$root/bin/kiwi-server" "\$@" ;; esac ;;
     netboot|power) case " \$* " in *" --porcelain "*) exec python3 "$here/madeup.py" "\$@" ;; *) exec $nonet "$root/bin/kiwi-server" "\$@" ;; esac ;;
     agent) exit 1 ;;     # no resident one: every read goes to the made-up answers above
     *) exec $nonet "$root/bin/kiwi-server" "\$@" ;;

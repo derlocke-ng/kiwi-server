@@ -172,12 +172,12 @@ class DevicesLeadThere(unittest.TestCase):
     def test_each_device_in_no_group_leads_to_its_vpn_group(self):
         from test_ui import made_up_access
         note = ui.access(*made_up_access(), loose=["lone-phone", "old-tablet"])["parts"][-1]
-        self.assertEqual(note["text"], "Devices in no group reach everything on the VPN: lone-phone, old-tablet.")
+        self.assertEqual(note["text"], "Devices in no group that reach everything on the VPN: lone-phone, old-tablet.")
         self.assertEqual(ui.said_links(note["said"]), [{"words": "lone-phone", "go": "device-group:lone-phone"},
                                                        {"words": "old-tablet", "go": "device-group:old-tablet"}])
         html = str(uihtml.draw([note], Ctx()))
         self.assertIn('<a class="said" href="/devices/lone-phone/group">lone-phone</a>', html)
-        self.assertEqual(ui.access(*made_up_access(), loose=[])["parts"][-1]["text"], "Devices in no group reach everything on the VPN.")
+        self.assertEqual(ui.access(*made_up_access(), loose=[])["parts"][-1]["text"], "Devices in no group reach nothing.")
 
 
 class DesktopLeadsThere(unittest.TestCase):

@@ -60,6 +60,7 @@ class FirstAdminTest(unittest.TestCase):
         c.admin_client = lambda: None
         c.audit_lines, c.ran = [], []
         c._ended, c._password_lock = {}, threading.Lock()
+        c._signed_in, c._parts = {}, lambda token: ("", 0, 0, "its login")
         c.last_logins = lambda n: {}
         c.audit = lambda user, what, **kw: c.audit_lines.append((user, what, kw))
         def accounts(*argv, user="admin"):

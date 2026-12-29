@@ -15,14 +15,62 @@ KIWI_PREVIEW_SELF=on|update|stuck: quince's Self-unlock is on, on for its update
 KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every backup is of last night.
 KIWI_PREVIEW_WAIT=NAME: that machine waits for unlock at boot (Disk unlock, its page, Overview, Machines).
 KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on.
+KIWI_PREVIEW_ME=mira: a network where admins have accounts, on mira's computer (else: one password, "admin").
+KIWI_PREVIEW_STORE=closed: with it, the control node's secret store is closed.
 KIWI_PREVIEW_ROWS=1: rows that state a setting (514 step 2): lime's warning that its disk is not encrypted is muted, kumquat's
-disk opens with its LUKS password only, guava is suspended by its window until 07:00 (no Wake-on-LAN)."""
+disk opens with its LUKS password only, guava is suspended by its window until 07:00 (no Wake-on-LAN).
+KIWI_PREVIEW_MANY=1: a company's size, 72 machines more at five sites and 350 devices. KIWI_PREVIEW_MANY=300: the large network of the long
+lists (backlog 396): 20 masters, 300 machines at forty sites, 2000 people, 600 devices."""
 import os
 import time
 import json
 import sys
 
 GB = 1048576
+
+
+class Login:
+    """Somebody's login at the control node, for the window that draws its places (NodeView): what kiwiserver.ui makes of this network."""
+    name = person = "jonas"
+    role = "operator"
+
+    def __init__(self, gui, win):
+        import types
+        import urllib.parse
+        self.gui, self.net, self.ended, self.posted = gui, win.ui_net(), 0, []
+        self.api = types.SimpleNamespace(u=urllib.parse.urlsplit("https://control.example"), timeout=60)
+
+    def get(self, path):
+        if path == "/api/areas":
+            return {"nav": [{"to": to, "title": t, "icon": i, "group": g} for to, t, i, g in self.gui.areasmod.NAV if to != "/controllers"]}
+        if path.startswith("/api/jobs/"):
+            return {"text": "one line\n"} if path.endswith("/log") else {"action": "check", "state": "ok", "hosts": ["papaya"]}
+        raise RuntimeError("nothing asks for %s" % path)
+
+    def place(self, path, by_itself=False):
+        ui = self.gui.uimod
+        place = {"/": lambda: ui.home(self.net), "/machines": lambda: ui.machines(self.net), "/services": lambda: ui.services(self.net, time.time()),
+                 "/hosts/papaya": lambda: ui.machine_place(self.net, "papaya")}.get(path.partition("?")[0])
+        if place is None:
+            return None
+        return {"place": place(), "said": "", "here": path, "acts": {"/machines": {"href": "/machines", "type": "page"},
+                                                                    "run:check:": {"post": "/run", "fields": {"action": "check"}, "type": "job"}}}
+
+    def post(self, path, fields=None):
+        self.posted.append((path, fields))
+        return "/jobs/7"
+
+    def used(self):
+        return True
+
+    def locked(self):
+        return False
+
+    def lock(self):
+        pass
+
+    def end(self):
+        self.ended += 1
 
 
 GIB = 1 << 30
@@ -136,7 +184,7 @@ def planned():
 
 
 # a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites, and 350 devices. A number above 1:
-# that many machines at forty sites, with 2000 people and 4000 devices (300, for the design of long lists)
+# that many machines at forty sites, 20 masters, 2000 people and 600 devices (300, for the design of long lists)
 SITES = (("Main building", 30), ("IT department", 10), ("Building 2", 10), ("Building 3", 2), ("China HQ", 20))
 LARGE = int(os.environ["KIWI_PREVIEW_MANY"]) if os.environ.get("KIWI_PREVIEW_MANY", "").isdigit() and int(os.environ["KIWI_PREVIEW_MANY"]) > 1 else 0
 CITIES = ("Berlin Hamburg Munich Cologne Frankfurt Stuttgart Dortmund Leipzig Dresden Nuremberg Vienna Graz Linz Zurich Basel Geneva Paris Lyon "
@@ -144,6 +192,7 @@ CITIES = ("Berlin Hamburg Munich Cologne Frankfurt Stuttgart Dortmund Leipzig Dr
           "Helsinki Tampere Dublin Rotterdam").split()
 if LARGE:
     SITES = tuple((c, LARGE // 40 + (1 if i < LARGE % 40 else 0)) for i, c in enumerate(CITIES))
+MASTERS = tuple(("%s-master" % c.lower()[:4], c) for c in CITIES[:19]) if LARGE else ()        # (sorbet is the twentieth)
 ODD = {3: ("warn", [{"level": "warn", "key": "reboot-waits", "text": "an update has waited 16 days for a reboot", "line": "An update has waited 16 days"}], {}),
        11: ("down", [], {"locked": True}), 17: ("down", [], {}), 23: ("asleep", [], {}),
        34: ("down", [], {"stage": "installing", "story": "Its install media were made 12 minutes ago and it has not answered since."}),
@@ -162,6 +211,12 @@ PLACES = {"sorbet": (HOSTER, "e5" * 8), "papaya": (HOME, "b6" * 8), "lime": (HOM
 
 
 def many(hosts, said):
+    for i, (name, site) in enumerate(MASTERS):
+        hosts.append({"name": name, "hostname": name + ".example", "role": "master", "modules": ["vpn-client", "vpn-server", "dns", "reverse-proxy"], "phase": "applied",
+                      "site": site, "sites": [], "site_labels": {}, "vpn_ip": "10.%d.0.1" % (100 + i), "next": "", "errors": [], "target": "ucore",
+                      "provider": "", "address": "198.51.100.%d" % (10 + i), "logins": [], "wg_host": name + ".example"})
+        said.append({"host": name, "target": "core@%s.example" % name, "ok": i != 7, "state": "down" if i == 7 else "ok", "problems": [], "notes": [],
+                     "facts": {} if i == 7 else facts(0.2 + i / 20, 4, (8, 2 + i % 4), [("/var", 120, 30 + i)], 5), "output": ""})
     n = 0
     for site, count in SITES:
         for i in range(count):
@@ -209,6 +264,14 @@ def well(hosts, said):
 GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.32.0/19" if LARGE else "10.9.8.0/22"))
 
 
+# KIWI_PREVIEW_GROUPS=1: a fifth group that blocks something, devices in several groups and in none, a change that waits for its Apply,
+# and with a second master two groups with an exit each (docs/design/vpn-groups.md)
+SEVERAL = bool(os.environ.get("KIWI_PREVIEW_GROUPS"))
+MEMBER_OF = {"annas-phone": ["family", "staff"], "tablet": ["guests", "contractors"], "new-phone": []} if SEVERAL else {}
+if SEVERAL:
+    GROUPS += (("contractors", "10.9.5.0/24"),)
+
+
 def devices():
     """[(name, its file's text)]: three at home; with KIWI_PREVIEW_MANY 350 more, most of them staff.
     The keys are words, not keys."""
@@ -221,8 +284,10 @@ def devices():
         return ("[Interface]\nPrivateKey = made-up\nAddress = %s/32\nDNS = 10.9.0.1\n\n[Peer]\nPublicKey = made-up\n"
                 "AllowedIPs = %s\nEndpoint = sorbet.example:51820\n" % (addr, "10.9.0.0/16" if split else "0.0.0.0/0, ::/0"))
     out = [("annas-phone", conf("10.9.3.2")), ("laptop", conf("10.9.3.3", True)), ("tablet", conf("10.9.4.2"))]
+    if SEVERAL:
+        out += [("new-phone", conf("10.9.239.2")), ("old-laptop", conf("10.9.0.44"))]
     if os.environ.get("KIWI_PREVIEW_MANY"):
-        for i in range(4000 if LARGE else 350):
+        for i in range(600 if LARGE else 350):
             kind = ("laptop", "phone", "desk", "tablet")[i % 4]
             out.append(("%s-%03d" % (kind, i + 1), conf("10.9.%d.%d" % ((32 if LARGE else 8) + i // 250, 2 + i % 250), kind == "desk")))
     return out
@@ -362,7 +427,7 @@ def _facts():
     """This checkout's kiwiserver.facts: the made-up machines' problems in the real look's words."""
     lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
     if lib not in [os.path.normpath(p) for p in sys.path]:
-        sys.path.append(lib)
+        sys.path.insert(0, lib)          # (before an installed kiwi-server, which may be older)
     from kiwiserver import facts
     return facts
 
@@ -556,6 +621,8 @@ def answers():
     if os.environ.get("KIWI_PREVIEW_MANY"):
         many(hosts, said)
     masters = [{"name": "sorbet", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "dns": "10.9.0.1", "wg_host": "sorbet.example"}]
+    masters += [{"name": n, "mesh": "10.%d.0.0/16" % (100 + i), "address": "10.%d.0.1" % (100 + i), "dns": "10.%d.0.1" % (100 + i),
+                 "wg_host": n + ".example"} for i, (n, _site) in enumerate(MASTERS)]
     if TWO:             # a second master in use: every machine has a place on both
         name, mesh, addr, asked = SECOND
         sorbet = next(h for h in hosts if h["name"] == "sorbet")
@@ -583,7 +650,10 @@ def answers():
                       "errors": [], "target": "armbian", "builder": "papaya", "provider": "", "address": "192.168.1.67/24",
                       "logins": [], "updates": dict(UPDATES), "at_boot": "automatic", "disk": None, "on_done": "",
                       "iso": image, "dir": os.path.dirname(image), "status": {"iso": True, "script": True}})
-    return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": {}, "default_group": "family",
+    exits = {"family": masters[0]["name"], "staff": masters[1]["name"]} if SEVERAL and masters[1:] else {}
+    return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": exits, "default_group": "family",
+             "group_exits": exits, "member_of": dict(MEMBER_OF), "no_group": "10.9.239.0/24", "admin_groups": ["admins"], "admin_blocked": [],
+             "groups_wait": {"annas-phone": {"machines": ["sorbet", "papaya"], "less": ["admins"]}} if SEVERAL else {},
              # (KIWI_SHOTS_PUBLIC=1: with the accounts for people from outside too)
              "accounts_at": dict({"accounts": "id.papaya.example"}, **({"accounts-public": "id.example.org"} if os.environ.get("KIWI_SHOTS_PUBLIC") else {})),
              "hosts": hosts, "module_sources": sources,
@@ -693,7 +763,7 @@ def recovery(status_file):
             for_fleet = classmethod(lambda cls, _path: cls())
             exists = lambda self: True          # noqa: E731
             ways = lambda self: [("control", "age1a"), ("desktop", "age1b"), ("office-laptop", "age1c"), ("recovery", "age1r")]  # noqa: E731
-        with mock.patch.object(recoverymod, "storemod", types.SimpleNamespace(Store=Kept)), \
+        with mock.patch.object(recoverymod, "storemod", types.SimpleNamespace(**dict(vars(recoverymod.storemod), Store=Kept))), \
                 mock.patch.object(luks, "shown_key", lambda h: "on record"), contextlib.redirect_stdout(out):
             cli.main(["recovery", path, "--porcelain", "--status", status_file])
         return json.loads(out.getvalue())
@@ -837,7 +907,10 @@ def fleet_yaml():
     if os.environ.get("KIWI_PREVIEW_MANY"):     # the large network: the same machines many() answers for
         more = []
         many(more, [])
-        for h in more:
+        for h in [h for h in more if h["role"] == "master"]:
+            lines += ["  %s:" % h["name"], "    role: master", "    target: ucore",
+                      "    master: {mesh_subnet: %s, modules: [%s]}" % (h["vpn_ip"][:-3] + "0.0/16", ", ".join(h["modules"]))]
+        for h in [h for h in more if h["role"] == "node"]:
             lines += ["  %s:" % h["name"], "    role: node", "    target: ucore", "    node: {modules: [%s]}" % ", ".join(h["modules"]),
                       "    network: {dhcp: true, site: %s}" % json.dumps(h["site"])]
     if os.environ.get("KIWI_PREVIEW_BOARD"):    # the board of answers(): its encrypted image built on papaya
@@ -961,13 +1034,17 @@ def access(listed):
               "guests": {"subnet": ranges["guests"], "reach": ["cloud.papaya", "photos.papaya"], "peers": False},
               "staff": {"subnet": ranges["staff"], "reach": ["all"]},
               "admins": {"subnet": ranges["admins"], "reach": ["all"], "admin": True}}
+    if SEVERAL:
+        groups["contractors"] = {"subnet": ranges["contractors"], "reach": ["cloud.papaya"], "peers": False, "internet": False, "block": ["photos.papaya", "internet"]}
     partners = {x["name"]: {"share": list(x["reach"]), "mesh": x["mesh"]} for x in listed.get("linked") or []}
     addresses = {}
     for name, text in devices():
         addresses[name] = next(line.split("=")[1].strip().split("/")[0] for line in text.splitlines() if line.startswith("Address"))
     master = next(m["name"] for m in found if m["master"])
     return {"master": master, "masters": [m["name"] for m in found if m["master"]],
-            "who": accessmod.view(groups, partners, found, listed["domain"], addresses), "machines": found}
+            "who": accessmod.view(groups, partners, found, listed["domain"], addresses, MEMBER_OF), "machines": found, "no_group": "10.9.239.0/24",
+            "devices": {n: dict(zip(("groups", "reaches"), accessmod.its_groups(groups, MEMBER_OF, n, a, "10.9.239.0/24")), address=a)
+                        for n, a in addresses.items()}}
 
 
 def staff():
@@ -1106,6 +1183,12 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         if "--withdraw" in sys.argv:
             out = [i for i in out if i["id"] != sys.argv[sys.argv.index("--withdraw") + 1]]
         print(json.dumps({"invites": out}))
+        sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["me"]:       # control me FLEET --porcelain
+        mira = os.environ.get("KIWI_PREVIEW_ME") == "mira"
+        closed = mira and os.environ.get("KIWI_PREVIEW_STORE") == "closed"
+        print(json.dumps({"kind": "accounts" if mira else "password", "person": "mira" if mira else "", "role": "admin" if mira else "",
+                          "node": "closed" if closed else "open", "opens": closed, "locks": True}))
         sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["controllers"]:     # control controllers FLEET [--remove NAME] --porcelain
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))

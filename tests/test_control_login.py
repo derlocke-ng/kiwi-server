@@ -83,6 +83,55 @@ class LoginTest(WebBase):
             raw = r.read()
             return r.status, json.loads(raw) if raw[:1] == b"{" else raw.decode(), r.headers
 
+    def test_login_help_has_the_same_reach_as_recover(self):
+        for headers in ({}, {"X-Real-IP": "192.168.2.42"}, {"X-Real-IP": "192.168.2.42", "Authorization": "Bearer invalid"}):
+            self.assertEqual(self.send("/login/help", **headers)[0], self.send("/recover", **headers)[0])
+        self.assertEqual(self.send("/login/help", form={})[0], 405)
+        with mock.patch.object(self.c, "fresh", return_value=True):
+            self.assertEqual(self.send("/login/help")[2]["location"], "/setup")
+
+    def test_damage_reaches_the_login_page_and_api(self):
+        from kiwiserver import cli, storeopen, web
+        c = self.c
+        util.write_text(c._whose_file(), "{")
+        util.write_text(c.open_file, "{")
+        for path in ("/unlock-page", "/recovery/try"):
+            with self.subTest(path=path):
+                status, page, _ = self.send(path, form={"password": self.PW, "csrf": self.csrf}, cookie=self.cookie)
+                self.assertIn(status, (200, 503))
+                self.assertIn("secrets/controllers.json", page)
+        c.lock_store()
+        # A readable copy can hide damage in the encrypted record until the password opens it.
+        util.write_text(c._persons_file(), '{"controllers":{}}')
+        _, page, _ = self.send("/login", form={"password": self.PW})
+        self.assertIn("secrets/controllers.json", page)
+        self.assertTrue(c.locked())
+        util.write_text(c._persons_file(), "{")
+        self.assertTrue(self.send("/healthz")[1]["damaged"])
+        for path, form in (("/login", None), ("/login", {"password": self.PW}), ("/login/help", None),
+                           ("/recover", {"password": self.PW, "again": self.PW})):
+            with self.subTest(path=path, posted=bool(form)):
+                status, page, _ = self.send(path, form=form)
+                self.assertIn(status, (200, 503))
+                self.assertIn("network data is damaged", page)
+                self.assertIn(storeopen.COPY, page)
+                self.assertNotIn(self.tmp, page)
+        for path, options in (("/api/me", {"who": "phone"}), ("/api/store/open", {"who": "phone"}),
+                              ("/api/store/open", {"who": "control"}),
+                              ("/api/store/open", {"body": {}, "who": "phone"}),
+                              ("/api/v1/store/open", {"body": {}, "Authorization": "Bearer bad", "X-Real-IP": "192.168.2.42"}),
+                              ("/api/recovery/try", {"body": {"recovery": "x"}, "who": "control"})):
+            with self.subTest(path=path, options=options):
+                status, body, _ = self.send(path, **options)
+                self.assertEqual(status, 503)
+                self.assertIn(storeopen.COPY, body["error"])
+                self.assertNotIn(self.tmp, str(body))
+        self.assertTrue(c.locked())
+        with mock.patch.object(control, "Control", return_value=c), mock.patch.object(web, "serve") as serve:
+            cli.cmd_serve(types.SimpleNamespace(fleet=c.fleet_path, set_password=False, status_minutes=10, wait=True,
+                                                https=False, listen="127.0.0.1:0"))
+            serve.assert_called_once()
+
     def test_controller_lan(self):
         lan = {"X-Real-IP": "192.168.2.42"}
         self.assertEqual(self.send("/login", **lan)[0], 403)
@@ -873,6 +922,18 @@ class LoginTest(WebBase):
             first.join(10)
         self.assertIn("Wrong password", other)
         self.assertIn("log in with your account", answers[0])
+
+    def test_store_open_needs_a_controller_login(self):
+        expired = self.c._controller_token("phone", "phone|1|old")
+        for path in ("/api/store/open", "/api/v1/store/open"):
+            for headers in ({}, {"Authorization": "Bearer " + expired}):
+                with self.subTest(path=path, headers=headers):
+                    self.assertEqual(self.send(path, {"password": self.PW}, **headers)[:2], (401, {"error": "who?"}))
+            for mode in ("password", "accounts"):
+                with mock.patch.object(self.c, "network_mode", return_value=mode):
+                    self.assertEqual(self.send(path, {"password": self.PW}, **{"X-Real-IP": "192.168.2.42"})[:2],
+                                     (403, {"error": "from this network, a controller's token only"}))
+        self.assertFalse(self.c.failures.get("127.0.0.1"))
 
     def test_store_open_looks_once(self):
         self.c.lock_store()

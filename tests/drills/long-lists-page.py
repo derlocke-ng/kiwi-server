@@ -7,8 +7,9 @@ Two containers, the browser in the first one's network (no other network):
     podman run -d --name ll --network none -v "$PWD":/src:ro,z -w /src --entrypoint python3 -e PYTHONPATH=/src/lib -e KIWI_UI=shared \\
         -e KIWI_PREVIEW_MANY=300 ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/long-lists-page.py
     podman run --rm --network container:ll mcr.microsoft.com/playwright/python:v1.55.0-noble bash -c 'for p in access accounts machines devices; do \\
-        /ms-playwright/chromium_headless_shell-*/chrome-linux/headless_shell --no-sandbox --disable-gpu --virtual-time-budget=60000 \\
-        --dump-dom http://127.0.0.1:8742/$p | grep -o "long-lists: [^<]*"; done'
+        timeout 20 /ms-playwright/chromium_headless_shell-*/chrome-linux/headless_shell --no-sandbox --disable-gpu \\
+        --remote-debugging-port=9222 http://127.0.0.1:8742/$p; done'
+    podman logs ll | grep long-lists; podman rm -f ll
 
 This file is the first one's part: the page as page-preview.py starts it, and before it, on port 8742, the same page logged in and with
 the walk's script in it, which writes a line `long-lists: PAGE: OK` or what was not as it should be.
@@ -28,7 +29,7 @@ WALK = r"""<script>(async function(){var P=location.pathname.slice(1),bad=[],sai
 function ok(what,is,more){said.push(what+(more!==undefined?' '+more:''));if(!is)bad.push(what+(more!==undefined?' ('+more+')':''))}
 var nap=function(n){return new Promise(function(r){setTimeout(r,n)})},q=function(s,e){return (e||document).querySelector(s)},qa=function(s,e){return [].slice.call((e||document).querySelectorAll(s))};
 async function until(f){for(var i=0;i<100;i++){if(f())return true;await nap(100)}return false}
-function sent(){var f=q('form.adw-sheet');return f?[].slice.call(new FormData(f).entries()).filter(function(x){return x[0]!='csrf'}).map(function(x){return x.join('=')}).sort():[]}
+function sent(){var f=q('form.adw-sheet');return f?Array.from(new FormData(f).entries()).filter(function(x){return x[0]!='csrf'}).map(function(x){return x.join('=')}).sort():[]}
 function type(i,t){i.focus();i.value=t;i.dispatchEvent(new Event('input',{bubbles:true}))}
 function diff(a,b){return a.filter(function(x){return b.indexOf(x)<0}).concat(b.filter(function(x){return a.indexOf(x)<0}))}
 try{
@@ -37,25 +38,25 @@ ok('settings sent',was.length>5,was.length);
 var on=q(L+' input[type=checkbox]:checked[name^="s.guests."]'),off=qa(L+' input[type=checkbox][name^="m.guests."]:not(:checked)').slice(-1)[0];on.click();off.click();
 var one=on.name,two=off.name,want=sent();ok('two changes',diff(was,want).length==2,diff(was,want).join(' '));
 type(i,'zuri');ok('searched',await until(function(){return !document.getElementsByName(two).length||document.getElementsByName(two)[0].type=='hidden'}));await nap(600);
-ok('found',qa(L+' details').length>0&&qa(L+' details').every(function(d){return d.textContent.indexOf('zuri')>=0}),qa(L+' details').length);
+ok('found',qa(L+' details.adw-exp').length>0&&qa(L+' details.adw-exp').every(function(d){return d.textContent.indexOf('zuri')>=0}),qa(L+' details.adw-exp').length);
 ok('the form while searched',!diff(want,sent()).length,diff(want,sent()).join(' '));ok('focus',document.activeElement===i);
 ok('foot',/^2 changes/.test(q('[data-note]').textContent),q('[data-note]').textContent);
-type(i,'');ok('all again',await until(function(){return qa(L+' details').length>=50}));await nap(600);ok('the form after it',!diff(want,sent()).length,diff(want,sent()).join(' '));
+type(i,'');ok('all again',await until(function(){return qa(L+' details.adw-exp').length>=50}));await nap(600);ok('the form after it',!diff(want,sent()).length,diff(want,sent()).join(' '));
 ok('switches',!document.getElementsByName(one)[0].checked&&document.getElementsByName(two)[0].checked);
-q(L+' a[data-more]').click();ok('more',await until(function(){return qa(L+' details').length>=100}),qa(L+' details').length);ok('the form after more',!diff(want,sent()).length,diff(want,sent()).join(' '));
-var k=q('[data-list="tor"] a[data-more]');k.click();await until(function(){return qa('[data-list="tor"] details').length>=100});
+q(L+' a[data-more]').click();ok('more',await until(function(){return qa(L+' details.adw-exp').length>=100}),qa(L+' details.adw-exp').length);ok('the form after more',!diff(want,sent()).length,diff(want,sent()).join(' '));
+var k=q('[data-list="tor"] a[data-more]');k.click();await until(function(){return qa('[data-list="tor"] details.adw-exp').length>=100});
 ok('buttons have their forms',qa('form.adw-sheet button[form]').every(function(b){return b.form&&b.form.id==b.getAttribute('form')}),qa('form.adw-sheet button[form]').length);
 var b=qa('[data-list="tor"] button[form]')[0];ok('and the right one',!!b&&/onion|access/.test(b.form.getAttribute('action')),b&&b.form.getAttribute('action'));
-}else if(P=='accounts'){var A='[data-list="accounts"]',s=q('input[name="q-accounts"]');ok('first',qa(A+' details').length==50,qa(A+' details').length);
-q(A+' a[data-more]').click();ok('more',await until(function(){return qa(A+' details').length==100}),qa(A+' details').length);ok('address',/n-accounts=100/.test(location.search),location.search);
-type(s,'zoe thiel');ok('searched',await until(function(){return qa(A+' details').length<20}),qa(A+' details').length);ok('found',/zoe\.thiel/.test(q(A).textContent));ok('address',/q-accounts=zoe/.test(location.search)&&!/n-accounts/.test(location.search),location.search);
+}else if(P=='accounts'){var A='[data-list="accounts"]',s=q('input[name="q-accounts"]');ok('first',qa(A+' details.adw-exp').length==50,qa(A+' details.adw-exp').length);
+q(A+' a[data-more]').click();ok('more',await until(function(){return qa(A+' details.adw-exp').length==100}),qa(A+' details.adw-exp').length);ok('address',/n-accounts=100/.test(location.search),location.search);
+type(s,'zoe thiel');ok('searched',await until(function(){return qa(A+' details.adw-exp').length<20}),qa(A+' details.adw-exp').length);ok('found',/zoe\.thiel/.test(q(A).textContent));ok('address',/q-accounts=zoe/.test(location.search)&&!/n-accounts/.test(location.search),location.search);
 type(s,'nobody at all');ok('nothing',await until(function(){return /No match/.test(q(A).textContent)}));
 }else if(P=='machines'){var t=q('#mt input[name=host]'),n=t.value,c=function(){return qa('#mt input[name=host]').length+qa('#mt input[name=desk]').length};ok('first',c()==50,c());t.click();
 q('a[data-more]').click();ok('more',await until(function(){return c()==100}),c());ok('tick kept',q('#mt input[name=host][value="'+n+'"]').checked&&!q('.adw-mbar').hidden);
 }else{var D='[data-list="devices"]';ok('first',qa(D+' .adw-tr:not(.adw-thead)').length==50,qa(D+' .adw-tr:not(.adw-thead)').length);q(D+' a[data-more]').click();
 ok('more',await until(function(){return qa(D+' .adw-tr:not(.adw-thead)').length==100}));}
 }catch(e){bad.push(String(e))}
-document.body.innerHTML='<pre>long-lists: '+P+': '+(bad.length?'WRONG: '+bad.join('; '):'OK')+' | '+said.join(', ').replace(/</g,'')+'</pre>'})()</script>"""
+fetch('/walked',{method:'POST',body:'long-lists: '+P+': '+(bad.length?'WRONG: '+bad.join('; '):'OK')+' | '+said.join(', ')})})()</script>"""
 
 
 class Stay(urllib.request.HTTPRedirectHandler):
@@ -79,6 +80,11 @@ def main():
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_POST(self):                  # (what the walk says at its end)
+            print(self.rfile.read(int(self.headers["Content-Length"])).decode(), flush=True)
+            self.send_response(204)
+            self.end_headers()
 
         def log_message(self, *_a):
             pass

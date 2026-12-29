@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, remote, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_careful import host  # noqa: E402
+from test_orders import REPLY  # noqa: E402
 from test_kiwiserver import Base, StoreBase, eventually, have  # noqa: E402
 
 A, B = "k" * 43 + "=", "p" * 42 + "/="            # two peers' public keys
@@ -615,7 +616,7 @@ class TestUpdateTakesThemInTurn(Base):
             t = os.path.join(self.tmp, "at-" + name)
             for d in ("agent", "bin", "run"):
                 os.makedirs(os.path.join(t, d), exist_ok=True)
-            curl = ("#!/bin/bash\nfor a in \"$@\"; do case $a in https://%s/api/report) date > %s/%s.txt; printf 200; exit 0 ;; esac; done\n"
+            curl = "#!/bin/bash\n" + REPLY + ("for a in \"$@\"; do case $a in https://%s/api/report) date > %s/%s.txt; printf 200; exit 0 ;; esac; done\n"
                     "printf 000; exit 60\n" % (served["name"], reports, name))
             for path, text in (("agent/key", "k"), ("agent/ca.pem", ""), ("agent/facts.sh", ""), ("bin/curl", curl), ("bin/logger", "#!/bin/sh\n"), ("bin/flock", "#!/bin/sh\n"),
                                ("agent/conf", "URL=%s\nNAME=%s\nAT=\n" % (url(), name)), ("bin/kiwi-agent", machineagent.SCRIPT)):

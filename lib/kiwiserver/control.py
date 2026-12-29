@@ -8658,7 +8658,7 @@ class Control:
         """The facts of a desktop's last report ({} without one)."""
         from . import clientagent
         try:
-            return clientagent.parse(util.read_text(clientagent.report_path(self.reports_dir, name)))
+            return clientagent.parse(clientagent.read_report(clientagent.report_path(self.reports_dir, name)))
         except OSError:
             return {}
 
@@ -10347,8 +10347,8 @@ class Control:
         if name in leaves:
             return None, "this desktop is being removed"
         stamp, text = self.__dict__.get("_near_desk_told", {}).get(name, (None, ""))
-        if stamp != (self._gen, self._rev(), leaves):
-            text = self._client_near(name)
+        if stamp != (self._gen, self._rev(), leaves) and text != self._client_near(name):
+            return None, "the list changed. Ask again with the next report."
         if not text:
             return None, "no node at its site"
         return self._signed_for(key, "near", name, text.encode())
@@ -10935,7 +10935,7 @@ class Control:
         if self.clock() - self._reported_at.get("client:" + name, 0) < 10:
             from . import machineagent
             try:
-                last = util.read_text(clientagent.report_path(self.reports_dir, name))
+                last = clientagent.read_report(clientagent.report_path(self.reports_dir, name))
             except OSError:
                 last = ""
             had = clientagent.parse(last)
@@ -11083,9 +11083,13 @@ class Control:
             lines = []
         try:
             known = held in ((self._client_keys().get(name) or {}).get("answers") or [])
-            lines += self._orders_out(name, body, client=True, key=held) if known else []
+            if known:
+                lines += self._orders_out(name, body, client=True, key=held)
+            elif b"kiwi-done " in body:
+                return None
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the jobs for %s: %s" % (name, e))
+            return None             # the desktop drops its results when we answer
         if not self.locked():
             from . import near
             try:                        # (kept until it fetched it, as a machine's: near_line)
@@ -11568,11 +11572,17 @@ class Control:
     def orders_path(self):
         return os.path.join(self.run, "orders.json")
 
-    def _orders(self):
+    def _orders(self, strict=False):
         try:
             got = json.loads(util.read_text(self.orders_path))
-            return got if isinstance(got, list) else []
+            if not isinstance(got, list):
+                raise ValueError("the list of jobs is unreadable")
+            return got
+        except FileNotFoundError:
+            return []
         except (OSError, ValueError):
+            if strict:
+                raise
             return []
 
     def _keep_orders(self, orders):
@@ -11640,9 +11650,9 @@ class Control:
             return []
         try:
             out = self._orders_out(name, body)
-        except (KiwiError, OSError, ValueError) as e:       # the report stays taken; the orders wait
+        except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the jobs for %s: %s" % (name, e))
-            out = []
+            return None             # the machine drops its results when we answer
         try:
             out += self.standby_answer(name, body)
         except (KiwiError, OSError, ValueError) as e:
@@ -11662,7 +11672,7 @@ class Control:
         now = int(self.clock())
         lines, told = [], []
         with self._orders_lock:
-            orders = self._orders()
+            orders = self._orders(strict=bool(done))
             for o in orders:
                 if o.get("host") != name or bool(o.get("client")) != client:
                     continue
@@ -11827,7 +11837,7 @@ class Control:
         own = self._agent_keys().get(name)
         if not own:
             return None, "not signed with its install media's key"
-        return agent.key_line(mkey, name, int(now), own, boot), None
+        return agent.key_line(mkey, name, int(now), own, boot, sign), None
 
     def _reported_lately(self, name):
         """Did the machine report with its own key in the last MEDIA_RUNNING seconds, and not say it goes down since?"""

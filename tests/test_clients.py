@@ -146,6 +146,17 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()
         self.assertEqual(self.read("state/near"), "new\n")
 
+    def test_reply_headers_ignore_case_and_spaces_or_tabs_around_the_signature(self):
+        import hashlib
+        curl = self.read("bin/curl")
+        self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
+        for field in ("X-KIWI-REPLY: %s", "X-Kiwi-Reply:\t%s \t"):
+            with self.subTest(field=field):
+                self.w("bin/curl", curl.replace("X-Kiwi-Reply: %s", field).replace("X-Kiwi-Sign: %s", "X-KIWI-SIGN:\t%s "), 0o755)
+                self.run_agent()
+                self.assertEqual(self.read("state/profile.sum").strip(), hashlib.sha256(self.profile).hexdigest())
+                os.remove(self.t + "/state/profile.sum")
+
     def test_the_profile_must_be_the_one_named_and_signed_for_this_request(self):
         import hashlib
         self.answer("profile " + "0" * 64)
@@ -929,7 +940,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
             return "order %s %s - %d %s" % (oid, what, when, desktop_keys.by_control(clientagent.order_text("desk", oid, what, "-", when), key))
         self.w("bin/systemd-run", '#!/bin/bash\necho "systemd-run $*" >> %s/said\nwhile [[ $1 == --* ]]; do shift; done\n'
                'printf "%%s\\0" "$@" > %s/queued\n' % (self.t, self.t), 0o755)
-        self.w("bin/rpm-ostree", "#!/bin/sh\necho upgrade failed >&2\nexit 7\n", 0o755)
+        message = "upgrade failed".ljust(89, ".") + "é"
+        self.w("bin/rpm-ostree", "#!/bin/sh\necho %sxxx >&2\nexit 7\n" % message, 0o755)
         self.answer(order("a1", "update"), order("a2", "reboot"), order("a3", "update", key="other"),
                     order("a4", "update", when=at - 3600), "order a5 update - %d" % at,
                     # a sum made with the public half, as a machine's orders are signed with its key: no signature here
@@ -947,8 +959,9 @@ class TestClientProfileAndOrders(unittest.TestCase):
             self.assertIn("order %s is not signed by the control node" % oid, self.read("logged"))
         # systemd expands a doubled dollar in the arguments before running the unit
         cmd = [s.replace("$$", "$") for s in self.read("queued").split("\0")[:-1]]
-        r = subprocess.run(cmd, cwd=self.t, env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]), capture_output=True)
+        r = subprocess.run(cmd, cwd=self.t, env=dict(os.environ, LC_ALL="C", PATH=self.t + "/bin:" + os.environ["PATH"]), capture_output=True)
         self.assertEqual(r.returncode, 7)
+        self.assertIn(message + " (journalctl", self.read("state/update-a1.done"))
         self.w("replay.report", "")
         self.run_agent()
         self.assertIn("kiwi-done a1 7 upgrade failed", self.read("run/sent.2"))

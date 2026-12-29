@@ -1648,7 +1648,7 @@ def agent_reports(fleet, reports_dir, seen=()):
 
     def read(path):
         try:
-            return util.read_text(path)
+            return clientagent.read_report(path)
         except OSError:
             return None
     try:

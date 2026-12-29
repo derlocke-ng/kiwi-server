@@ -9,6 +9,7 @@ import time
 import unittest
 
 from kiwiserver import config, control as controlmod, machineagent as agent, pieces
+from test_orders import REPLY  # noqa: E402
 from test_kiwiserver import StoreBase, _have_web, have, serve_app
 
 AGE = have("age") and have("age-keygen")
@@ -162,7 +163,7 @@ class TestAgentFirstKey(unittest.TestCase):
         self.w("bin/date", "#!/bin/sh\necho 1800000000\n", 0o755)
         self.w("agent/facts.sh", "echo facts of quince\n")
         # curl: the first contact gets `first`, a report `answer`; each request is kept with its headers
-        self.w("bin/curl", "#!/bin/bash\no=; b=; u=; hs=\nwhile [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; "
+        self.w("bin/curl", "#!/bin/bash\n" + REPLY + "o=; b=; u=; hs=\nwhile [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; "
                "--data-binary) b=${2#@}; shift ;; -H) hs=\"$hs$2;\"; shift ;; https://*) u=$1 ;; esac; shift; done\n"
                "n=$(ls %(t)s/run | grep -c sent); echo \"$u $hs\" > %(t)s/run/sent.$n\n"
                "case $u in */first-key) cp %(t)s/first \"$o\" 2>/dev/null || : > \"$o\" ;; *) : > \"$o\" ;; esac\nprintf 200\n"
@@ -195,16 +196,27 @@ class TestAgentFirstKey(unittest.TestCase):
                     out.append(f.read())
         return out
 
+    def line(self, at, own, boot=BOOT, key="the-media-key"):
+        nonce = agent.first_key_signature(key, "quince", 1800000000, boot, "0123456789abcdef")
+        return agent.key_line(key, "quince", at, own, boot, nonce)
+
+    def test_an_answer_to_an_earlier_request_in_this_boot_is_left(self):
+        self.w("first", self.line(1800000000, "wrong") + "\n")
+        self.w("bin/date", "#!/bin/sh\necho 1800000060\n", 0o755)
+        self.run_agent()
+        self.assertFalse(os.path.exists(self.t + "/agent/key"))
+        self.assertTrue(os.path.exists(self.t + "/agent/media-key"))
+
     def test_only_this_boot_and_a_recent_answer_count(self):
         for at, boot in ((1800000000, "11111111-4e5f-6071-8293-a4b5c6d7e8f9"), (1799999000, BOOT), (1800001000, BOOT)):
             with self.subTest(at=at):
-                self.w("first", agent.key_line("the-media-key", "quince", at, "wrong", boot) + "\n")
+                self.w("first", self.line(at, "wrong", boot) + "\n")
                 self.run_agent()
                 self.assertFalse(os.path.exists(self.t + "/agent/key"))
                 self.assertTrue(os.path.exists(self.t + "/agent/media-key"))
 
     def test_it_takes_its_own_key_once_and_reports_with_it(self):
-        self.w("first", agent.key_line("the-media-key", "quince", 1800000240, "the-machines-own-key", BOOT) + "\n")
+        self.w("first", self.line(1800000240, "the-machines-own-key") + "\n")
         self.run_agent()
         with open(os.path.join(self.t, "agent", "key")) as f:
             self.assertEqual(f.read(), "the-machines-own-key")
@@ -222,7 +234,7 @@ class TestAgentFirstKey(unittest.TestCase):
         """As a report does (machineagent.addresses): a control node whose name gives no connection yet is asked at its LAN address."""
         with open(os.path.join(self.t, "agent", "conf"), "a") as f:
             f.write("AT=192.168.2.71\n")
-        self.w("first", agent.key_line("the-media-key", "quince", 1800000240, "the-machines-own-key", BOOT) + "\n")
+        self.w("first", self.line(1800000240, "the-machines-own-key") + "\n")
         with open(os.path.join(self.t, "bin", "curl")) as f:
             curl = f.read()
         self.w("bin/curl", curl.replace("#!/bin/bash\n", "#!/bin/bash\ncase \" $* \" in *\" --resolve \"*) ;; *) printf 000; exit 7 ;; esac\n", 1), 0o755)
@@ -233,7 +245,7 @@ class TestAgentFirstKey(unittest.TestCase):
             self.assertEqual(f.read(), "192.168.2.71\n")
 
     def test_an_answer_not_signed_with_the_media_key_is_not_taken(self):
-        self.w("first", agent.key_line("another-key", "quince", 1800000000, "somebody-elses-key", BOOT) + "\n")
+        self.w("first", self.line(1800000000, "somebody-elses-key", key="another-key") + "\n")
         self.run_agent()
         self.assertFalse(os.path.exists(os.path.join(self.t, "agent", "key")))
         self.assertTrue(os.path.exists(os.path.join(self.t, "agent", "media-key")))

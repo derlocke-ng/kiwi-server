@@ -7506,10 +7506,12 @@ def make_app(control: Control):
             control.reported_to(h.get("x-kiwi-host") or "", h.get("host"))
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
-        if control.charge.holds():              # another machine may be the control node: it is taken, and nothing is told to do
-            return PlainTextResponse("")
+        if control.charge.holds():
+            return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         if h.get("x-kiwi-orders") == "1":       # an agent that takes orders: its orders, one line each
-            lines = list(await run_in_threadpool(control.answer, h.get("x-kiwi-host") or "", body))
+            lines = await run_in_threadpool(control.answer, h.get("x-kiwi-host") or "", body)
+            if lines is None:
+                return JSONResponse({"error": "could not record the jobs. Try again."}, status_code=503)
             if h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
                 # an agent that keeps its machine current: the pieces it should run (docs/design/engine.md)
                 try:
@@ -7544,7 +7546,13 @@ def make_app(control: Control):
                     lines += await run_in_threadpool(control.tang_lines, h.get("x-kiwi-host") or "")
                 except (KiwiError, OSError, ValueError, KeyError):
                     pass
-            return PlainTextResponse("".join(line + "\n" for line in lines))
+            name = h.get("x-kiwi-host")
+            answer = "".join(line + "\n" for line in lines).encode()
+            keys = await run_in_threadpool(control._agent_keys)
+            if name not in keys:
+                return JSONResponse({"error": "no such machine"}, status_code=403)
+            reply = machineagent.reply_signature(keys[name], name, h.get("x-kiwi-sign"), answer)
+            return PlainTextResponse(answer, headers={"X-Kiwi-Reply": reply, "Cache-Control": "no-store"})
         return JSONResponse({"ok": True})
 
     @app.post("/api/agent/first-key")
@@ -7639,6 +7647,8 @@ def make_app(control: Control):
             return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         if h.get("x-kiwi-orders") == "1":
             lines = await run_in_threadpool(control.client_answer, name, held, body)
+            if lines is None:
+                return JSONResponse({"error": "could not record the jobs. Try again."}, status_code=503)
             return await run_in_threadpool(desktop_reply, h, "report", "".join(line + "\n" for line in lines).encode())
         return JSONResponse({"ok": True})
 

@@ -926,6 +926,20 @@ class TestSavedThere(SaveOnNodeBase):
 
 
 class TestRunCli(unittest.TestCase):
+    def test_the_app_asks_the_cli_when_an_older_helper_refuses(self):
+        import subprocess
+        args = ["secrets", "status", "fleet.yaml", "--porcelain"]
+        helper = mock.Mock(return_value={"rc": 2, "out": "", "err": "the helper answers only commands that read"})
+        run = gui_part("AGENT_READS", "agent_reads", "run_cli", ns={
+            "subprocess": subprocess, "agent_ask": helper, "cli_env": lambda: {},
+            "split_names": lambda text: text, "app_words": lambda text: text})["run_cli"]
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "open", "")) as cli:
+            self.assertEqual(run("kiwi-server", args), (0, "open", ""))
+            self.assertEqual(cli.call_args.args[0], ["kiwi-server"] + args)
+            helper.return_value["err"] = "no such network"
+            self.assertEqual(run("kiwi-server", args), (2, "", "no such network"))
+            cli.assert_called_once()
+
     def test_only_reads_go_to_the_helper(self):
         reads = gui_part("AGENT_READS", "agent_reads")["agent_reads"]
         for words in ("secrets status fleet.yaml --porcelain", "sources fleet.yaml list --check"):

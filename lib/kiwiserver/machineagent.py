@@ -59,6 +59,9 @@ by() {          # SEND: a function that asks $URL with "${lan_opt[@]}" and print
     done
     way "$was"; out=$first
 }
+kiwi_header() {      # FIELD HEADERS: HTTP field names ignore case, and spaces and tabs around the value do not count
+    LC_ALL=C awk -v field="x-kiwi-$1:" 'index(tolower($0), field) == 1 { sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t]*\r?$/, ""); print }' "$2"
+}
 '''
 
 SCRIPT = r'''#!/bin/bash
@@ -93,7 +96,7 @@ first_key() {
     if ! [[ $at =~ ^[0-9]{1,12}$ ]] || (( now - 10#$at > 300 || 10#$at - now > 300 )); then
         logger -t kiwi-agent "its own key: the answer has no time or is too far from this machine's clock"; return 1
     fi
-    if [ -z "$sealed" ] || [ -z "$rest" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s\n%s' "$NAME" "$at" "$boot" "$sealed" | kiwi_hmac "$d/media-key" 2>/dev/null)" != "$rest" ] \
+    if [ -z "$sealed" ] || [ -z "$rest" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s\n%s\n%s' "$NAME" "$at" "$boot" "$sign" "$sealed" | kiwi_hmac "$d/media-key" 2>/dev/null)" != "$rest" ] \
             || [ "$(printf 'kiwi-key\n%s\n%s\n%s' "$NAME" "$at" "$sealed" | kiwi_hmac "$d/media-key" 2>/dev/null)" != "$s" ]; then
         logger -t kiwi-agent "its own key: the answer is not signed by the control node"; return 1
     fi
@@ -840,18 +843,21 @@ else
     exec 9>"${KIWI_AGENT_RUN:-/run}/kiwi-agent.lock"; flock -n 9 || exit 0
     (wg_next) || true               # (in a subshell: the stack's settings it reads stay there)
     timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
-    # what the orders came to, since the last report the control node took
+    # Keep the results until the control node takes them. An update that ends meanwhile goes with the next report.
+    updates=()
     for f in "$st"/update-*.done; do
-        [ -s "$f" ] && cat "$f" >> "$st/told" && rm -f "$f"
+        [ -s "$f" ] || continue
+        cat "$f" >> "$body" || exit 1
+        updates+=("$f")
     done
-    [ -s "$st/told" ] && cat "$st/told" >> "$body"
+    if [ -s "$st/told" ]; then cat "$st/told" >> "$body" || exit 1; fi
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
     # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 6: it says
     # where the machines at its site reach it, and takes its neighbours; agent 8: it says who logged in by SSH;
     # agent 9: it reports to the control page's address before while a new one does not take its reports;
-    # agent 10: the WireGuard keys its tunnels run with)
-    echo "kiwi-engine agent 11" >> "$body"
+    # agent 10 and 11: the WireGuard keys its tunnels and its VPN server run with; agent 12: it checks the answer to this report)
+    echo "kiwi-engine agent 12" >> "$body"
     (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
@@ -881,9 +887,17 @@ now=$(date +%s); asked=$(cut -d. -f1 /proc/uptime); boot=$(cat /proc/sys/kernel/
 sum=$(sha256sum "$body" | cut -d' ' -f1)
 sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | sig)
 send() {
-    curl -sS "${lan_opt[@]}" --max-time "$wait" --cacert "$d/ca.pem" -o "$resp" -D "$head" -w '%{http_code}' -X POST \
+    local code got
+    code=$(curl -sS "${lan_opt[@]}" --max-time "$wait" --cacert "$d/ca.pem" -o "$resp" -D "$head" -w '%{http_code}' -X POST \
         -H "Content-Type: text/plain" -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" \
-        -H "X-Kiwi-Sign: $sign" -H "X-Kiwi-Orders: 1" -H "X-Kiwi-Engine: 1" --data-binary @"$body" "$URL/api/report" 2>&1 | tail -1
+        -H "X-Kiwi-Sign: $sign" -H "X-Kiwi-Orders: 1" -H "X-Kiwi-Engine: 1" --data-binary @"$body" "$URL/api/report" 2>&1 | tail -1)
+    if [ "$code" = 200 ]; then
+        got=$(kiwi_header reply "$head")
+        if [ -z "$got" ] || [ "$got" != "$(printf 'report-is\n%s\n%s\n%s' "$NAME" "$sign" "$(sha256sum < "$resp" | cut -d' ' -f1)" | sig)" ]; then
+            logger -t kiwi-agent "the answer is not signed for this report"; code=000
+        fi
+    fi
+    echo "$code"
 }
 # The control page's name changed (control_hostname): the control node may be applied last, and its web server does not serve
 # the new name until then. The address that took the last report is kept ($st/url), and while the new one does not take a
@@ -905,6 +919,7 @@ if [ "$out" = 200 ] && [ "$URL" != "$before" ]; then printf '%s\n' "$URL" > "$st
 [ "${1:-}" = last ] && { logger -t kiwi-agent "last report to $URL ($(cut -d' ' -f2- "$body")): $out"; exit 0; }
 if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
+    [ "${#updates[@]}" = 0 ] || rm -f "${updates[@]}"
     logins_taken
     near_take "$resp"   # the machines and PCs at its site, for the mesh app's direct connections. First: one that lost its
     #                     rights is out now, not after an order or an apply that takes minutes
@@ -1112,14 +1127,20 @@ def check_first_key(key_text, name, when, boot, media, sign, now=None):
     return None
 
 
-def key_line(media_key_text, name, at, own_key, boot):
+def key_line(media_key_text, name, at, own_key, boot, nonce):
     """The answer to a first contact: the machine's own key, sealed with the media's key and signed with it."""
     from . import pieces
     sealed = base64.b64encode(pieces.seal(media_key_text, own_key.encode())).decode()
     sign = hmac.new(media_key_text.encode(), ("kiwi-key\n%s\n%d\n%s" % (name, at, sealed)).encode(), hashlib.sha256).hexdigest()
     # The first four words also reach install media made before the answer named the boot.
-    bound = hmac.new(media_key_text.encode(), ("kiwi-key\n%s\n%d\n%s\n%s" % (name, at, boot, sealed)).encode(), hashlib.sha256).hexdigest()
+    bound = hmac.new(media_key_text.encode(), ("kiwi-key\n%s\n%d\n%s\n%s\n%s" % (name, at, boot, nonce, sealed)).encode(), hashlib.sha256).hexdigest()
     return "kiwi-key %d %s %s %s" % (at, sign, sealed, bound)
+
+
+def reply_signature(key_text, name, nonce, body):
+    """The report's signature ties the whole answer, even an empty one, to this report."""
+    text = "report-is\n%s\n%s\n%s" % (name, nonce, hashlib.sha256(body).hexdigest())
+    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
 
 
 def signature(key_text, name, when, boot, body):

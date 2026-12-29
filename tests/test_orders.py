@@ -11,10 +11,34 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import machineagent as agent  # noqa: E402
+from kiwiserver import machineagent as agent, unitsh  # noqa: E402
 from test_run_apart import AS_SYSTEMD  # noqa: E402
 
 KEY = "a-machine-key-of-the-test"
+
+
+# The curl stand-ins sign the whole answer to a report once they have written it.
+REPLY = unitsh.HMAC + r"""
+report_headers() {
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -D) headers=$2; shift ;;
+            -o) answer=$2; shift ;;
+            "X-Kiwi-Sign: "*) nonce=${1#*: } ;;
+            "X-Kiwi-Host: "*) host=${1#*: } ;;
+        esac
+        shift
+    done
+}
+sign_reply() {
+    local t=${0%/bin/curl}
+    [ ! -e "$t/replay" ] || nonce=earlier
+    sum=$(sha256sum < "$answer" | cut -d' ' -f1)
+    reply=$(printf 'report-is\n%s\n%s\n%s' "$host" "$nonce" "$sum" | kiwi_hmac "$t/agent/key")
+    printf 'X-KIWI-REPLY:\t%s \r\n' "$reply" > "$headers"
+}
+case ${!#} in */api/report) report_headers "$@"; trap sign_reply EXIT ;; esac
+"""
 
 
 class TestAgentOrders(unittest.TestCase):
@@ -26,6 +50,7 @@ class TestAgentOrders(unittest.TestCase):
             with open(os.path.join(self.t, p), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(self.t, p), mode)
+        self.w = w
         w("agent/conf", "URL=https://control.test\nNAME=quince\n")
         w("agent/key", KEY, 0o600)
         w("agent/ca.pem", "")
@@ -35,7 +60,8 @@ class TestAgentOrders(unittest.TestCase):
         stubs = {
             # curl: keeps what was sent, answers what the test put into `answer`, says 200
             "curl": 'o=; b=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; --data-binary) b=${2#@}; shift ;; esac; shift; done\n'
-                    'n=$(ls %(t)s/run | grep -c sent); cp "$b" %(t)s/run/sent.$n; cp %(t)s/answer "$o" 2>/dev/null || : > "$o"; printf 200\n',
+                    'n=$(ls %(t)s/run | grep -c sent); cp "$b" %(t)s/run/sent.$n; cp %(t)s/answer "$o" 2>/dev/null || : > "$o"; '
+                    'if [ -f %(t)s/hold ]; then printf 503; else printf 200; fi\n',
             "systemctl": 'echo "systemctl $*" >> %(t)s/said\n',
             "systemd-run": 'echo "systemd-run $*" >> %(t)s/said\nwhile [[ $1 == -* ]]; do shift; done\n'
                            # (what systemd does with the command first: test_run_apart.AS_SYSTEMD)
@@ -44,7 +70,7 @@ class TestAgentOrders(unittest.TestCase):
             "flock": 'exit 0\n',
         }
         for name, body in stubs.items():
-            w("bin/" + name, "#!/bin/bash\n" + body % {"t": self.t}, 0o755)
+            w("bin/" + name, "#!/bin/bash\n" + (REPLY if name == "curl" else "") + body % {"t": self.t}, 0o755)
         self.script = (agent.SCRIPT.replace("/etc/kiwi-server/agent", self.t + "/agent")
                        .replace("/var/lib/kiwi-server/agent", self.t + "/state")
                        .replace("/etc/kiwi-server/stack.env", self.t + "/etc/stack.env")
@@ -76,6 +102,32 @@ class TestAgentOrders(unittest.TestCase):
     def sent(self, n):
         with open(os.path.join(self.t, "run", "sent.%d" % n), "rb") as f:
             return f.read()
+
+    def test_the_answer_to_another_report_cannot_take_results_or_give_orders(self):
+        self.w("answer", self.order("new", "restart", "kn-vault"))
+        self.w("state/told", "kiwi-done old 0 ok\n")
+        self.w("state/update-u.done", "kiwi-done u 1 failed\n")
+        self.w("replay", "")
+        self.run_agent()
+        self.assertEqual(self.said(), [])
+        self.assertTrue(os.path.exists(self.t + "/state/update-u.done"))
+        os.remove(self.t + "/replay")
+        self.run_agent()
+        self.assertEqual(agent.done_lines(self.sent(1)), agent.done_lines(self.sent(0)))
+        self.assertIn("systemctl restart kn-vault.service", self.said())
+        self.assertFalse(os.path.exists(self.t + "/state/update-u.done"))
+
+    def test_a_hold_keeps_both_kinds_of_result_until_the_next_report(self):
+        self.w("state/told", "kiwi-done old 0 ok\n")
+        self.w("state/update-u.done", "kiwi-done u 1 failed\n")
+        self.w("hold", "")
+        self.run_agent()
+        self.assertTrue(os.path.exists(self.t + "/state/update-u.done"))
+        os.remove(self.t + "/hold")
+        self.run_agent()
+        self.assertEqual(sorted(agent.done_lines(self.sent(1))), [("old", 0, "ok"), ("u", 1, "failed")])
+        self.run_agent()
+        self.assertEqual(agent.done_lines(self.sent(2)), [])
 
     def test_the_agent_runs_only_what_the_control_node_signed_and_says_what_came_of_it(self):
         with open(os.path.join(self.t, "answer"), "w") as f:

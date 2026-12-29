@@ -221,7 +221,8 @@ def run_cli(cli, args, timeout=120, input=None):
     said until then."""
     if input is None and agent_reads(list(args)):
         got = agent_ask({"argv": [str(a) for a in args], "names": True}, timeout)
-        if got and "rc" in got:
+        # A helper still running after an upgrade may not know this command yet.
+        if got and "rc" in got and got.get("err") != "the helper answers only commands that read":
             return got["rc"], got.get("out", ""), split_names(got.get("err", ""))
     else:
         agent_ask({"forget": True}, 2)          # a command that may change what the agent keeps

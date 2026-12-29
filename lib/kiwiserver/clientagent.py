@@ -68,7 +68,8 @@ LIMIT = 64 * 1024
 # 61: the keys' HMACs by kiwi_hmac (unitsh.HMAC), never on a command line (hardening)
 # 62: the watch stays awake when the bus goes just as a round ends
 # 64: each answer signed for its request, and the result of an update once it ends
-VERSION = 64        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 65: read the answer's headers in any case and keep whole letters in the result of an update
+VERSION = 65        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -428,10 +429,10 @@ asks() {        # WHAT [SUM OF THE BODY]: a request's headers (hdr), signed with
 }
 answered() {    # WHAT HEADERS SUM: the answer to this request, including every line that came with a report
     local got
-    got=$(sed -n 's/^[Xx]-[Kk]iwi-[Rr]eply: *//p' "$2" | tr -d '\r\n')
+    got=$(kiwi_header reply "$2")
     [ -n "$nonce" ] && [ -n "$got" ] && printf 'client-%%s-is\n%%s\n%%s\n%%s' "$1" "$NAME" "$nonce" "$3" | by_control "$got" || return 1
     [ "$1" != report ] || return 0
-    got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$2" | tr -d '\r\n')
+    got=$(kiwi_header sign "$2")
     printf 'client-%%s-is\n%%s\n%%s' "$1" "$NAME" "$3" | by_control "$got"
 }
 say() { logger -t kiwi-client-agent "$*"; }
@@ -2455,8 +2456,9 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
                         f=$$1/update-$$2; id=$$2; shift 2
                         "$$@" 2>&1 | tee "$$f.log"
                         rc=$${PIPESTATUS[0]}
-                        last=$$(tail -n 1 "$$f.log" | cut -c1-90)
-                        echo "kiwi-done $$id $$rc $$last (journalctl -u kiwi-order-$$id). A new OS image takes effect at the next start." > "$$f.new" && mv "$$f.new" "$$f.done"
+                        LC_ALL=C.UTF-8          # cut can split a letter in two
+                        last=$$(tail -n 1 "$$f.log")
+                        echo "kiwi-done $$id $$rc $${last:0:90} (journalctl -u kiwi-order-$$id). A new OS image takes effect at the next start." > "$$f.new" && mv "$$f.new" "$$f.done"
                         rm -f "$$f.log"
                         exit "$$rc"
                     ' bash "$st" "$id" "${upgrade[@]}" 2>&1); rc=$?
@@ -3207,6 +3209,11 @@ def report_path(folder, name):
     return os.path.join(folder, "clients", name + ".txt")
 
 
+def read_report(path):
+    """An update can say something outside UTF-8. Keep the rest of the report readable."""
+    return util.read_bytes(path).decode(errors="replace")
+
+
 def keep(folder, name, body):
     """The report, kept as the client's state: the last one only."""
     path = report_path(folder, name)
@@ -3236,7 +3243,7 @@ def rows(folder, clients, boxes=None, now=None):
         path = report_path(folder, name)
         try:
             came = os.path.getmtime(path)
-            facts = parse(util.read_text(path))
+            facts = parse(read_report(path))
         except OSError:
             out.append({"name": name, "state": "never", "seen": None, "facts": {}, "box_of": None, "kind": kind(name),
                         **refused(name)})

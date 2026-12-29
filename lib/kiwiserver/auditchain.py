@@ -3,7 +3,8 @@ proposal 2). Each entry names the SHA-256 of the line before it (`prev`), and wh
 signed with a key derived from the network's seed (`mac`, HMAC-SHA256 over the entry without its mac, keys sorted).
 Changing or removing a line in the middle breaks the chain at the next one; a changed signed line no longer matches
 its mac. Lines dropped from the front by privacy.audit_days are allowed: the first kept line's `prev` is taken as
-given. Lines before this existed have no `prev` and are counted, not checked.
+given. Lines before this existed have no `prev` and are counted, not checked. A power cut can leave the end of the log
+half written or as zero bytes: it stays as it is, and the next entry says so (`torn`, its bytes), signed like the rest.
 """
 import hashlib
 import hmac
@@ -83,31 +84,59 @@ def entry(fields, prev, key=None):
 
 
 def append(path, fields, key):
-    """One line under the writer's lock, also for Kiwi Server on a network without a control node."""
-    text = entry(fields, last_hash(path), key)
+    """One line under the writer's lock, also for Kiwi Server on a network without a control node. It is on the disk before
+    this returns: a power cut of the control node took the newest entries with it (lab, 29 Dec 2026)."""
+    torn = _torn(path)
+    text = entry(dict(fields, torn=torn) if torn else fields, last_hash(path), key)
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as fh:
-        fh.write(text + "\n")
+        fh.write(("\n" if torn else "") + text + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _torn(path):
+    """The bytes after the log's last newline: a line that a power cut left unfinished. 0: it ends as it should."""
+    try:
+        with open(path, "rb") as fh:
+            size = at = fh.seek(0, os.SEEK_END)
+            while at:
+                begin = max(0, at - 65536)
+                fh.seek(begin)
+                found = fh.read(at - begin).rfind(b"\n")
+                if found >= 0:
+                    return size - (begin + found + 1)
+                at = begin
+            return size
+    except OSError:
+        return 0
 
 
 def verify(path, keys=()):
-    """{lines, chained, signed, since, broken: [(line number, why)]}: what of the log can be shown unchanged. `keys`: the
-    signing keys, oldest first. After a line signed with one, none before it counts any more: a removed controller knows it."""
-    out = {"lines": 0, "chained": 0, "signed": 0, "since": "", "broken": []}
+    """{lines, chained, signed, since, broken: [(line number, why)], torn: [line numbers]}: what of the log can be shown
+    unchanged. `keys`: the signing keys, oldest first. After a line signed with one, none before it counts any more: a removed
+    controller knows it. `torn`: the ends that a power cut left unfinished, as the entry after each says."""
+    out = {"lines": 0, "chained": 0, "signed": 0, "since": "", "broken": [], "torn": []}
     try:
         with open(path, "rb") as fh:
-            raw = [x for x in fh.read().split(b"\n") if x.strip()]
+            data = fh.read()
     except OSError:
         return out
-    before, at = None, 0
+    raw = [x for x in data.split(b"\n") if x.strip()]
+    before, at, odd = None, 0, 0            # (odd: the line before, when it is no entry)
     for n, x in enumerate(raw, 1):
         out["lines"] += 1
         try:
             e = json.loads(x)
         except ValueError:
             e = None
+        if odd:
+            if isinstance(e, dict) and e.get("torn") == len(before) and e.get("prev") == line_hash(before):
+                out["torn"].append(odd)
+            else:
+                out["broken"].append((odd, "not an entry"))
+            odd = 0
         if not isinstance(e, dict):
-            out["broken"].append((n, "not an entry"))
-            before = x
+            before, odd = x, n
             continue
         if "prev" in e:
             if out["chained"] and before is not None and e["prev"] != line_hash(before):
@@ -125,4 +154,8 @@ def verify(path, keys=()):
         elif out["chained"]:
             out["broken"].append((n, "an entry without its chain"))
         before = x
+    if odd and not data.endswith(b"\n"):        # (nothing was written since the power cut)
+        out["torn"].append(odd)
+    elif odd:
+        out["broken"].append((odd, "not an entry"))
     return out

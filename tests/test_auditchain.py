@@ -84,6 +84,41 @@ class AuditChainTest(unittest.TestCase):
         got = auditchain.verify(self.log, [self.key])
         self.assertEqual((got["chained"], got["signed"], got["broken"]), (3, 2, []))
 
+    def test_a_power_cut_is_no_change(self):
+        """The lab, 29 Dec 2026: the control node's VM was cut off, its log ended in zero bytes, the next entry went into that line, and
+        Compliance called the log changed for good."""
+        for end in (b"\0" * 608, b'{"time": "2026-12-12T10:0', b"\0" * 70000):
+            for key in (self.key, None):
+                with self.subTest(end=end[:9], signed=bool(key)):
+                    self.put([])
+                    os.truncate(self.log, 0)
+                    self.write(3)
+                    with open(self.log, "ab") as fh:
+                        fh.write(end)
+                    got = auditchain.verify(self.log, [self.key])
+                    self.assertEqual((got["torn"], got["broken"]), ([4], []))
+                    for what in ("after it", "and on"):
+                        auditchain.append(self.log, {"user": "admin", "what": what}, key)
+                    got = auditchain.verify(self.log, [self.key])
+                    self.assertEqual((got["torn"], got["broken"], got["chained"]), ([4], [], 5))
+                    with open(self.log, "rb") as fh:
+                        rows = fh.read().split(b"\n")
+                    self.assertEqual((rows[3], json.loads(rows[4])["torn"], "torn" in json.loads(rows[5])), (end, len(end), False))
+                    # somebody else's line in its place, or one of its bytes gone, shows as before
+                    for other in (b"x" * len(end), end[1:]):
+                        with open(self.log, "wb") as fh:
+                            fh.write(b"\n".join(rows[:3] + [other] + rows[4:]))
+                        self.assertIn((4, "not an entry"), auditchain.verify(self.log, [self.key])["broken"])
+
+    def test_a_line_that_is_no_entry_is_no_power_cut(self):
+        self.write(2)
+        with open(self.log, "a") as fh:
+            fh.write("something\n")
+        self.assertEqual(auditchain.verify(self.log, [self.key])["broken"], [(3, "not an entry")])
+        auditchain.append(self.log, {"user": "admin", "what": "after it"}, self.key)
+        got = auditchain.verify(self.log, [self.key])
+        self.assertEqual((got["broken"], got["torn"]), ([(3, "not an entry")], []))
+
 
 if __name__ == "__main__":
     unittest.main()

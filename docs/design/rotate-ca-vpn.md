@@ -143,8 +143,9 @@ itself. *Switch now* or *Use old key* makes the change again; *Cancel* and *Fini
 until one of them ended.
 
 A switch that was cut off after the master took the new key is ended by the control node, whoever
-is away, once the master's report says that it runs with it: at once when it was to switch in its
-window, a quarter of an hour later when only a person was to switch it (after *Use old key*).
+is away, once the master's report says that it runs with it: half an hour after its own last try,
+or at once when a person's *Switch now* was cut off; a quarter of an hour after that when only a
+person was to switch it (after *Use old key*).
 
 Until the change ended, the network's data name the key from before, and so would the master's
 pieces. The control node offers this master no pieces until then, or until the master says that

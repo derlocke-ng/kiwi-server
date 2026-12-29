@@ -774,6 +774,46 @@ class TestPieces(unittest.TestCase):
         self.assertFalse(out.errors.is_alive() or out.writes.is_alive())
 
 
+class TestPruneGoesFirst(unittest.TestCase):
+    """The prune's side of the two locks (backup.readers_out); the reader's: kiwi-modules' tests/test_backup_open.py."""
+
+    def test_the_line_before_each_thing_that_deletes(self):
+        ran = []
+
+        def runner(argv, **kw):
+            ran.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, b"[]", b"")
+        backup.prune_repository("core@pear", "podman", "/srv/store/lime.home", "restic", "pw", runner=runner)
+        want = [x for x in ran if "kiwi-backup-want-lime.home.lock" in x]
+        self.assertEqual([("forget" in x, " prune" in x) for x in want], [(True, False), (False, True)])
+        ran.clear()
+        backup.prune_repository("core@pear", "podman", "/srv/store/lime.home", "restic", "pw", dry_run=True, runner=runner)
+        self.assertNotIn("kiwi-backup-want", "".join(ran))
+
+    @unittest.skipUnless(shutil.which("flock"), "no flock here")
+    def test_it_waits_for_the_reader_and_nothing_else(self):
+        import fcntl
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        line = backup.readers_out("/srv/store/lime.home").replace("/run", tmp)
+        with open(tmp + "/kiwi-backup-read-lime.home.lock", "w") as read, open(tmp + "/kiwi-backup-want-lime.home.lock", "w") as want:
+            fcntl.flock(read, fcntl.LOCK_SH)
+            p = subprocess.Popen(["sh", "-c", line + "echo alone"], stdout=subprocess.PIPE)
+            self.addCleanup(lambda: (p.kill(), p.communicate()))
+            for _ in range(100):
+                try:
+                    fcntl.flock(want, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    fcntl.flock(want, fcntl.LOCK_UN)
+                except OSError:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("it never asked")
+            self.assertIsNone(p.poll())
+            fcntl.flock(read, fcntl.LOCK_UN)
+            self.assertEqual(p.communicate(timeout=20)[0], b"alone\n")
+
+
 class TestEnds(unittest.TestCase):
     """How the page's process ends a look or a download: with everything it started, also what does not end at the first word."""
 

@@ -920,6 +920,9 @@ class TestRemoveAndErase(Base):
         from kiwiserver import machineagent, onion
         f = self.net()
         keys = lambda f: (onion.service_key(f, "quince", "cloud")[1], machineagent.key(f, f.hosts["quince"]))     # noqa: E731
+        # (after a new seed its onion keys are pins: they were set aside before the file was written)
+        f.change_pins(lambda pins: pins.update(onion.kept(f, types.SimpleNamespace(name="quince", role_settings_raw={"onion": {"services": {"cloud": {}}}}))))
+        self.assertTrue([k for k in f.pins() if k.startswith("onion/quince/")])
         was, write = keys(f), util.write_text
 
         def full(path, *args, **kw):
@@ -931,7 +934,9 @@ class TestRemoveAndErase(Base):
         f = cli.config.Fleet.load(f.path)
         self.assertIn("quince", f.hosts)
         self.assertEqual(keys(f), was)
+        self.assertTrue([k for k in f.pins() if k.startswith("onion/quince/")])
         rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual([k for k in f.pins() if k.startswith("onion/quince/")], [])
         self.assertEqual(rc, 0, said)
         self.assertTrue(f.name_mark("onion", "quince") and f.name_mark("machine", f.hosts["quince"].hostname))
 

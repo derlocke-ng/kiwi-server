@@ -2332,10 +2332,7 @@ def cmd_remove(args):
     # may still run with them (it is not wiped here), so they stay in the store under removed/
     from . import rotate
     day = time.strftime("%Y-%m-%d")
-    mine = rotate.set_aside(fleet, ms, h) if not h.standby_of else 0
-    if mine:
-        util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
-                 "later under its name does not get them" % (mine, name, day))
+    aside = rotate.aside_of(fleet, ms, h) if not h.standby_of else lambda: 0        # (worked out here, done once it is out of the file)
     # and its disk's keys, the same way (until 2.328.1 they stayed, and a new machine of that name took them)
     # (a data disk that the erase did not reach still opens with them)
     moved = luks.drop(fleet, name) if erased and not wipe.luks_stays(rest) else luks.set_aside(fleet, name)
@@ -2347,8 +2344,12 @@ def cmd_remove(args):
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
     util.write_text(fleet.path, file_without(fleet, name, unlocks, roles), 0o600)      # (as the file is now: another change since stays in it)
-    # Its report key and its onion services' keys: the machine removed may still run, and a new one of its name gets others (17 Dec 2026).
-    # Only now: still in the file after a cut, it would get another onion address itself and could not report any more.
+    # Its kept secrets, its report key and its onion services' keys: the machine removed may still run, and a new one of its name gets
+    # others (17 Dec 2026). Only now: still in the file after a cut, it would get another onion address itself and could not report any more.
+    mine = aside()
+    if mine:
+        util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
+                 "later under its name does not get them" % (mine, name, day))
     if not h.standby_of:
         fleet.name_is_free("machine", h.hostname)
     fleet.name_is_free("onion", name)
@@ -10812,10 +10813,15 @@ def cmd_client(args):
         return drop_desk_join(fleet, roles, ms, name)
     if args.action == "remove":
         if args.ssh:
-            said = remote.run(args.ssh, clientagent.leave_there(name)).decode(errors="replace").strip()
+            ca = ""
+            with contextlib.suppress(OSError, ValueError):
+                ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
+            said = remote.run(args.ssh, clientagent.leave_there(name, agentmod.url(fleet, ms) or "", ca)).decode(errors="replace").strip()
             if said != "leaves":
                 why = ("%s has no /etc/kiwi-client/conf: it is not known to be %s" % (args.ssh, name) if not said else
                        "kiwi-client-agent on %s is missing or too old to leave the network" % args.ssh if said == "old" else
+                       "%s is a desktop %s that knows neither this network's control page nor its CA (it reports to %s)" % (
+                           args.ssh, name, said.partition(" ")[2][:80]) if said.startswith("other ") else
                        "%s is the desktop %s, not %s" % (args.ssh, said.partition(" ")[2][:80], name))
                 raise KiwiError(why + ". Nothing was removed. Without --ssh, the network alone forgets the desktop.")
             util.say("%s: kiwi-client-agent leave runs on %s and takes away what the network put there. What it did: "
@@ -10840,10 +10846,11 @@ def cmd_client(args):
         text = fleettext.put(before, ["clients"], rest) if rest else fleettext.drop(before, ["clients"])
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
-        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own
         forget_tang_keys(fleet, roles, ms, name)
         store.Store.for_fleet(fleet.path).sync()
         util.write_text(path, text, 0o600)
+        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own (only now: as cmd_remove)
+        store.Store.for_fleet(fleet.path).sync()
         d = fleet.resolve_path("secrets/devices")
         if any(re.fullmatch(re.escape(name) + r"(@[a-z0-9-]+)?\.conf", f) for f in (os.listdir(d) if os.path.isdir(d) else [])):     # its places on the VPN too
             rc = main(["enroll", args.fleet, name, "--remove"])

@@ -13979,8 +13979,18 @@ class TestManage(Base):
                 rc, out, err = self.run_cli("client", "remove", f.path, "pentest-1", "--ssh", "me@192.0.2.7")
             self.assertEqual((rc, why in err, "Nothing was removed" in err), (1, True, True), err)
             self.assertIn("pentest-1", util.read_text(f.path))
+        write = util.write_text
+
+        def full(path, *args, **kw):
+            if path == f.path:
+                raise OSError(28, "No space left on device")
+            return write(path, *args, **kw)
+        with mock.patch.object(util, "write_text", full), contextlib.suppress(OSError):       # (still enrolled: its keys count)
+            self.run_cli("client", "remove", f.path, "pentest-1")
+        self.assertFalse(config.Fleet.load(f.path).name_mark("desktop", "pentest-1"))
         rc, out, err = self.run_cli("client", "remove", f.path, "pentest-1")
         self.assertEqual(rc, 0, err)
+        self.assertTrue(config.Fleet.load(f.path).name_mark("desktop", "pentest-1"))
         self.assertEqual(config.Fleet.load(f.path).raw["clients"], {"desk": {}})
         self.assertIn("no desktop called pentest-1", self.run_cli("client", "remove", f.path, "pentest-1")[2])
         before = util.read_text(f.path)
@@ -26353,7 +26363,7 @@ class TestRotate(Base):
         h.role_settings_raw["vip"] = {"address": "192.168.10.1/24"}
         key = "192.168.10.1/vip/password"
         self.assertIn(key, self.rotate._kept_of(f, self.ms, [h]))
-        self.rotate.set_aside(f, self.ms, h)
+        self.rotate.aside_of(f, self.ms, h)()
         self.assertTrue(any(k.startswith("removed/") for k in f.pins()))
         self.assertFalse(any(k.endswith("/" + key) for k in f.pins()))
 

@@ -1,12 +1,12 @@
 name: contabo
 title: Contabo
-version: 0.1.0
+version: 0.2.0
 kind: hosting
 status: untested
 sign_in: keys
-fields: [{"key": "client_id", "title": "Client ID", "secret": false, "help": "OAuth2 client ID from the Customer Control Panel."}, {"key": "client_secret", "title": "Client secret", "secret": true, "help": "OAuth2 client secret for this client ID."}, {"key": "username", "title": "API username", "secret": false, "help": "Use the API user from the Customer Control Panel."}, {"key": "password", "title": "API password", "secret": true, "help": "Use the password for that API user."}]
+fields: [{"key": "client_id", "title": "Client ID", "secret": false, "help": "In Contabo's Customer Control Panel under API."}, {"key": "client_secret", "title": "Client secret", "secret": true, "help": "Beside the client ID."}, {"key": "username", "title": "API username", "secret": false, "help": "The API user on the same page."}, {"key": "password", "title": "API password", "secret": true, "help": "The API password that you set there."}]
 ids: "[1-9][0-9]*"
 # https://api.contabo.com/ (createCustomImage) and https://help.contabo.com/en/support/solutions/articles/103000274217, read 2026-12-29
 iso: {"way": "ISO from a web address", "how": "Contabo loads the ISO from a web address you give it. Then take the file off that address.", "cost": "That needs its add-on Custom Image Storage, which costs extra every month."}
-can: [servers, power, snapshots, rescue, create]
+can: [servers, power, snapshots, rescue, create, reinstall]
 api: ["https://api.contabo.com", "https://auth.contabo.com"]

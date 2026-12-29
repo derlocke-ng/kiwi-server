@@ -243,8 +243,8 @@ def previous(p):
     old = p["before"]["server"]
     if not old:
         return ""
-    at = p["provider"] or providers.DEFAULT
-    if old["pending"] and providers.reinstalls(at):
+    at = providers.called(p["provider"])
+    if old["pending"] and providers.reinstalls(p["provider"]):
         return ("An install of %s on %s server %s started. Kiwi Server did not see it finish. The server may run a temporary system, "
                 "and it costs money until you delete it there." % (old["name"], at, p["sid"]))
     if old["pending"]:
@@ -276,7 +276,7 @@ def question(p, loud=False):
     if media_settings["data"]:
         disk += " Data disks: %s." % ", ".join(media_settings["data"])
     return (previous(p) + " %s %s on %s server %s with %s (%s)? %s" % (
-        "Restart" if target == "coreos-ram" else "Install", p["name"], p["provider"] or providers.DEFAULT, server, media, target, disk)).strip()
+        "Restart" if target == "coreos-ram" else "Install", p["name"], providers.called(p["provider"]), server, media, target, disk)).strip()
 
 
 def _check_attached(client, sid, key):

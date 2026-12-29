@@ -219,10 +219,10 @@ class Contabo:
             result.update(id=str(records[0]["customerId"]), tenant=records[0]["tenantId"])
         return result
 
-    def _list(self, path):
+    def _list(self, path, **filters):
         page, count = 1, 0
         while True:
-            result = self._api("GET", path, page=page)
+            result = self._api("GET", path, page=page, **filters)
             rows, info = result["data"], result["_pagination"]
             if not isinstance(rows, list) or info["page"] != page:
                 raise Error("away", "Invalid page in the API response.")
@@ -432,6 +432,36 @@ class Contabo:
 
     def delete_snapshot(self, id, name):
         self._api("DELETE", self._snapshot_path(id, self._snapshot(id, name)))
+
+    def _system(self):
+        """The ID of its newest Debian image. The list also has images with an application on them."""
+        found = {}
+        for image in self._list("/compute/images", standardImage="true"):
+            match = re.fullmatch(r"debian[- ]?([0-9]+)", str(image.get("name")).strip().lower())
+            if match and image.get("standardImage") is True:
+                found.setdefault(int(match[1]), image["imageId"])
+        if not found:
+            raise Error("not-found", "Contabo lists no Debian image, so nothing was erased.")
+        return found[max(found)]
+
+    def reinstall(self, id, start):
+        # https://api.contabo.com/, reinstallInstance (imageId, userData, defaultUser), read 2026-12-29
+        script = start["cloud-init"]
+        if not script:
+            raise Error("refused", "The start configuration is empty.")
+        before = self._get(id)
+        if before.get("cancelDate"):
+            raise Error("refused", "The instance is cancelled, so nothing was erased.")
+        if self._state(before) not in ("on", "off"):
+            raise Error("busy", "The instance is busy.")
+        image = self._system()
+        send(say="reinstalling the instance with Debian")
+        reply = unique(self._api("PUT", COLLECTION + "/" + id, {"imageId": image, "userData": script, "defaultUser": "root"})["data"])
+        if number(reply["instanceId"]) != id:
+            raise Error("away", "Contabo did not confirm the reinstall of this instance.")
+        # The status can still be the one from before for a moment. Kiwi checks the new system itself at its first login.
+        self._pause(POLL_SECONDS)
+        self._await_ready(id)
 
     def offers(self):
         result = {pid: {"id": pid, "title": title, "price": None, "memory_mb": None, "disk_gb": disk, "arch": None,

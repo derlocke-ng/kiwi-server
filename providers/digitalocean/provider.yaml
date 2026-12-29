@@ -4,7 +4,7 @@ version: 0.1.0
 kind: hosting
 status: untested
 sign_in: keys
-fields: [{"key": "token", "title": "Access token", "secret": true, "help": "Use a token from Apps & API with Droplet read access and the scopes needed for the actions you use."}]
+fields: [{"key": "token", "title": "Access token", "secret": true, "help": "In DigitalOcean under API. It must be allowed to read and change Droplets."}]
 ids: "[1-9][0-9]*"
 # https://docs.digitalocean.com/products/custom-images/details/limits/, read 2026-12-29
 iso: {"way": "", "how": "DigitalOcean takes no ISO, only disk images.", "cost": ""}

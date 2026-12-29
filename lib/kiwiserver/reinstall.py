@@ -8,6 +8,7 @@ only that host key counts. The installed system does the same with a number of i
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -71,8 +72,9 @@ def start_config(public, number):
     ignition = {"ignition": {"version": "3.4.0"},
                 "storage": {"files": [{"path": "/etc/kiwi-start", "mode": 0o700, "contents": {
                     "source": "data:;base64," + base64.b64encode(script.encode()).decode()}}]},
-                "systemd": {"units": [{"name": "kiwi-start.service", "enabled": True, "contents": unit}]}}
-    return {"cloud-init": script, "ignition": json.dumps(ignition)}
+                # (its own update restarted it in the middle of an install: the lab, 29 Dec 2026)
+                "systemd": {"units": [{"name": "kiwi-start.service", "enabled": True, "contents": unit}, {"name": "zincati.service", "mask": True}]}}
+    return {"cloud-init": script, "ignition": json.dumps(ignition), "public": public}
 
 
 def number():
@@ -118,6 +120,10 @@ class NotYet(KiwiError):
     """No answer so far."""
 
 
+class NoAddress(KiwiError):
+    """The provider names no public address (yet)."""
+
+
 class WrongKey(KiwiError):
     """Something answered that is not this server."""
 
@@ -149,12 +155,14 @@ def proven(address, user, num, login, work, name="the server"):
 
 
 def wait_proven(address, user, num, login, work, seconds, name, sleep=time.sleep, clock=time.monotonic):
-    """A server that is being installed can answer with the system before: a wrong key counts only when it stays."""
+    """(the address, its line for known_hosts). A server that is being installed can answer with the system before: a wrong key counts
+    only when it stays. `address()`: the provider can give it another one with another system."""
     until, last = clock() + seconds, None
     while True:
         try:
-            return proven(address, user, num, login, work, name)
-        except (NotYet, WrongKey) as e:
+            at = address()
+            return at, proven(at, user, num, login, work, name)
+        except (NotYet, WrongKey, NoAddress) as e:
             last = e
         if clock() > until:
             raise last
@@ -271,19 +279,18 @@ def refuse(host, client):
                         % (host.name, client.name))
 
 
-def reachable(server):
-    """The public address to log in at: IPv4 first, a private one never."""
-    import ipaddress
+def reachable(server, client):
+    """The public address to log in at: IPv4 first, a private one never (a stand-in of the API has a lab's own)."""
     out = []
     for a in server.get("addresses") or []:
         try:
             ip = ipaddress.ip_address(a)
         except ValueError:
             continue
-        if ip.is_global or os.environ.get("KIWI_SSH_JUMP"):         # (behind a jump host: a lab's own addresses)
+        if ip.is_global or getattr(client, "base", None):
             out.append((ip.version, a))
     if not out:
-        raise KiwiError("Server %s has no public IP address to log in at." % server.get("id"))
+        raise NoAddress("Server %s has no public IP address to log in at." % server.get("id"))
     return sorted(out, key=lambda x: x[0])[0][1]
 
 
@@ -301,12 +308,10 @@ def start(client, host, server, iso_path, sha256, say, check, check_provider, at
         at["erased"] = False
         client.reinstall(sid, start_config(public, num))
         at["erased"] = True
-        current = client.server(sid)
-        address = reachable(current)
         login = list(remote.SSH_OPTS) + remote.jump_opts() + ["-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
-        say("waiting for its first login at %s" % address)
+        say("waiting until it answers over SSH")
         try:
-            proof = wait_proven(address, "root", num, login, work, START_WAIT, "server %s" % sid)
+            address, proof = wait_proven(lambda: reachable(client.server(sid), client), "root", num, login, work, START_WAIT, "server %s" % sid)
         except NotYet as e:
             raise KiwiError("%s Is port 22 open for it in the firewall at %s?" % (e, client.name)) from e
         known = os.path.join(work, "known_hosts")
@@ -322,11 +327,11 @@ def start(client, host, server, iso_path, sha256, say, check, check_provider, at
         say("its SSH host key is proven: copying the install media (%d MB)" % mib)
         _copy(opts, tgt, iso_path)
         check()
+        say("starting the installer from RAM")
         r = _ssh(opts, tgt, "bash -s -- " + sha256, stdin=_text(RUN_SH, work), timeout=600)
         if r.returncode != 0 or b"started" not in r.stdout:
             raise KiwiError("The installer did not start on server %s: %s" % (sid, (r.stderr.decode(errors="replace").strip().splitlines()
                                                                                    or ["no reason given"])[-1][:200]))
-    return current
 
 
 def _text(text, work):
@@ -348,7 +353,6 @@ def install(client, host, server, iso_path, sha256, say, check=lambda: None, che
     sid, at = server["id"], {}
     try:
         start(client, host, server, iso_path, sha256, say, check, check_provider, at)
-        say("the installer runs from RAM and writes the disk")
         until = clock() + RAM_WAIT
         while client.state(sid) != "off":
             if clock() > until:
@@ -357,9 +361,6 @@ def install(client, host, server, iso_path, sha256, say, check=lambda: None, che
             sleep(15)
         say("installed: starting it from its disk")
         client.power(sid, True)
-        now = client.server(sid)
-        reachable(now)
-        return now
     except (KiwiError, OSError, KeyboardInterrupt, subprocess.SubprocessError):
         if at:
             util.warn("%s: %s" % (host.name, left(client, sid, at.get("erased"))))
@@ -367,13 +368,14 @@ def install(client, host, server, iso_path, sha256, say, check=lambda: None, che
 
 
 def first_login(host, address, seconds=0, sleep=time.sleep, clock=time.monotonic):
-    """The installed system's host key onto record before anything of the network goes there. "" when this machine has no number."""
+    """The installed system's host key onto record before anything of the network goes there. Its address (`address()` asks for it);
+    "" when this machine has no number."""
     num = number_of(host)
     if not num or not remote.KNOWN_HOSTS:
         return ""
     ssh = list(remote.ssh_opts())
     with tempfile.TemporaryDirectory(prefix="kiwi-install-", dir=util.ram_dir()) as work:
-        key = wait_proven(address, host.admin["user"], num, ssh, work, seconds, host.name, sleep, clock)
-    pin(remote.KNOWN_HOSTS, address, key, remote.ssh_port(host))
+        at, key = wait_proven(address, host.admin["user"], num, ssh, work, seconds, host.name, sleep, clock)
+    pin(remote.KNOWN_HOSTS, at, key, remote.ssh_port(host))
     os.remove(number_path(host))
-    return key
+    return at

@@ -25,6 +25,7 @@ BUSY = THROTTLED + ("IncorrectInstanceState", "IncorrectState", "VolumeInUse", "
                     "ConcurrentSnapshotLimitExceeded", "SnapshotCreationPerVolumeRateExceeded")
 ENDED = ("shutting-down", "terminated")
 INSTANCE = re.compile(r"i-(?:[0-9a-f]{8}|[0-9a-f]{17})")
+STREAM = "https://builds.coreos.fedoraproject.org/streams/stable.json"
 AMI = re.compile(r"ami-(?:[0-9a-f]{8}|[0-9a-f]{17})")
 VOLUME = re.compile(r"vol-(?:[0-9a-f]{8}|[0-9a-f]{17})")
 # The intersection of the regional EC2 and STS endpoint lists in provider.yaml.
@@ -541,6 +542,69 @@ class EC2:
         if name and self._matches(item, name, self._client_token(name)):
             self.numbers = {**self.numbers, name: self.numbers.get(name, 0) + 1}
             self._forget(name)
+
+    def _system(self, architecture):
+        """Fedora's own CoreOS image for this region, as its list of the current release names it."""
+        u = urllib.parse.urlsplit(self.api or STREAM)
+        seconds = max(1, min(30, self.deadline - time.monotonic()))
+        if u.scheme == "https":
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.load_default_certs()
+            conn = http.client.HTTPSConnection(u.hostname, u.port, timeout=seconds, context=context)
+        else:
+            conn = http.client.HTTPConnection(u.hostname, u.port, timeout=seconds)
+        with contextlib.closing(conn):
+            conn.request("GET", urllib.parse.urlsplit(STREAM).path)
+            with conn.getresponse() as r:
+                if r.status != 200:
+                    raise Error("away", "Fedora's list of images did not answer (HTTP %d), so nothing was erased." % r.status)
+                stream = json.loads(r.read(4 << 20))
+        regions = stream["architectures"][architecture]["images"]["aws"]["regions"]
+        image = (regions.get(self.region) or {}).get("image")
+        if not image or not AMI.fullmatch(image):
+            raise Error("not-found", "Fedora has no CoreOS image in the region %s, so nothing was erased." % self.region)
+        return image
+
+    def _replace_root(self, id, image):
+        response = self._query("CreateReplaceRootVolumeTask", InstanceId=id, ImageId=image, DeleteReplacedRootVolume="true")
+        task = required(response, "replaceRootVolumeTask/replaceRootVolumeTaskId")
+        while True:
+            rows = self._shown(lambda: self._list("DescribeReplaceRootVolumeTasks", "replaceRootVolumeTaskSet",
+                                                  **{"ReplaceRootVolumeTaskId.1": task}))
+            if len(rows) != 1 or rows[0].findtext("replaceRootVolumeTaskId") != task:
+                raise Error("away", "EC2 did not return the root volume task.")
+            state = required(rows[0], "taskState")
+            if state == "succeeded":
+                return
+            if state not in ("pending", "in-progress"):
+                raise Error("refused", "EC2 failed to replace the root volume.")
+            self._pause()
+
+    def reinstall(self, id, start):
+        # https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/replace-root.html and user-data.html, read 2026-12-29: user data changes
+        # only while the instance is stopped, and its root volume is replaced only while it runs.
+        config = start["ignition"]
+        if not config or len(config.encode()) > 16384:
+            raise Error("refused", "The start configuration is empty or too long.")
+        item = self._instance(id)
+        if not VOLUME.fullmatch(root_volume(item) or ""):
+            raise Error("refused", "The instance has no EBS root volume, so Kiwi cannot install there.")
+        if state_of(item) not in ("on", "off"):
+            raise Error("busy", "The instance is between power states.")
+        # An address of Amazon's pool changes at every stop, and the install stops the instance twice.
+        owner = item.findtext("networkInterfaceSet/item/association/ipOwnerId")
+        if not owner or owner == "amazon":
+            raise Error("refused", "The instance has no Elastic IP address, so nothing was erased. Its address would change at every stop.")
+        answer = self._query("DescribeInstanceAttribute", InstanceId=id, Attribute="instanceInitiatedShutdownBehavior")
+        if answer.findtext("instanceInitiatedShutdownBehavior/value") != "stop":
+            raise Error("refused", "Amazon would delete the instance when it shuts down, so nothing was erased. Set its shutdown behavior to Stop.")
+        image = self._system({"AMD64": "x86_64", "ARM64": "aarch64"}.get(arch(item.findtext("architecture"))))
+        self.power(id, False)
+        self._query("ModifyInstanceAttribute", InstanceId=id, **{"UserData.Value": base64.b64encode(config.encode()).decode()})
+        self.power(id, True)
+        send(say="replacing the root volume with Fedora CoreOS")
+        self._replace_root(id, image)
+        self._await_running(id)
 
     def snapshots(self, id):
         params = {"Owner.1": "self", "Filter.1.Name": "tag:kiwi:instance", "Filter.1.Value.1": instance_id(id)}

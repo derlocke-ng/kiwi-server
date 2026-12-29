@@ -2375,7 +2375,7 @@ class RebuildDialog(Adw.Dialog):
         super().__init__(title="%s is lost" % host, content_width=560)
         self.win, self.host = win, host
         st = win.status.get(host) or {}
-        provider, role = providersmod.installs(st.get("provider") or ""), st.get("role") or ""
+        provider, role = providersmod.installs_name(st.get("provider") or ""), st.get("role") or ""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         # (the page's Rebuild… sentence, its words that name a setting links there: 514 step 3)
@@ -9740,7 +9740,7 @@ class Window(Adw.ApplicationWindow):
             return ("It has to be put on the VPN first. The master has to be running for that.", "Connect to VPN",
                     lambda: self.spawn(["enroll", self.doc.path, h], "Connecting %s to the VPN…" % h))
         st = self.status.get(h) or {}
-        provider, master = providersmod.installs(st.get("provider") or ""), self.group_of(h) == "Masters"
+        provider, master = providersmod.installs_name(st.get("provider") or ""), self.group_of(h) == "Masters"
         if phase == "install" and provider and st.get("installed"):
             # its installation was started before: Install at …, beside it, would erase it once more (beside_button)
             return ("Its installation at %s was started before. Set up connects to it and erases nothing. Install at %s… erases it "
@@ -9799,7 +9799,7 @@ class Window(Adw.ApplicationWindow):
         Set up (`next --set-up`: never installs) where no installation of it is on record, for it may have been installed by
         hand; Install at … (asks, then erases it) where one is. None for any other."""
         st = self.status.get(h) or {}
-        provider = providersmod.installs(st.get("provider") or "")
+        provider = providersmod.installs_name(st.get("provider") or "")
         if self.phase_of(h) != "install" or not provider or st.get("target") == "armbian":
             return None
         label, act = (("Install at %s…" % provider, lambda: self.install_at(h, provider)) if st.get("installed") else
@@ -15177,13 +15177,14 @@ class Window(Adw.ApplicationWindow):
         except (OSError, KiwiError) as e:
             self.toast(str(e), "bad")
             return
-        provider = providersmod.installs(plan["provider"])
+        provider = providersmod.installs_name(plan["provider"])
         if not provider:
             self.toast("The hosting provider changed. Check the machine’s settings.", "bad")
             return
         words = installmod.question(plan)
         dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (host, provider),
-                              body=words + " If you are not logged in at %s yet, its login page opens in your browser first." % provider)
+                              body=words + ("" if providersmod.get(plan["provider"] or providersmod.DEFAULT).fields else
+                                            " If you are not logged in at %s yet, its login page opens in your browser first." % provider))
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Install")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)

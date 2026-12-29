@@ -24,3 +24,7 @@ Keep the [latest private token](../README.md#methods) across retries. A definite
 ## Not there yet
 
 The record of a server holds its IPv6 network, a /64. Kiwi shows the first address of that network and cannot know which address the server really uses. You cannot upload your own images as install media or delete public ISOs. The media group covers the public catalogue only. There is no boot-order operation. Server details include primary disk capacity, but there is no disk format operation or reliable replacement identifier. The `disks` group is omitted. There is no snapshot dry run.
+
+## Install on an existing server
+
+`reinstall` rebuilds the server with `debian-13` and passes the start configuration as `user_data` ([API description](https://docs.hetzner.cloud/cloud.spec.json), read 2026-12-29). It refuses a server with rebuild protection or an attached ISO. It turns an armed rescue system off first, because that would start instead.

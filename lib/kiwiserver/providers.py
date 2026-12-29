@@ -603,7 +603,7 @@ NO_MASTER_SNAPSHOTS = "Kiwi lists and restarts your servers at %s and takes serv
 def takes_no_iso(name):
     """A provider where neither Kiwi nor a person can install a master: nothing leads to an ISO there."""
     p = PROVIDERS.get(name)
-    return bool(p and p.iso and not p.iso["way"])
+    return bool(p and p.iso and not p.iso["way"] and not installs(name))
 
 
 def iso_way(name):
@@ -616,7 +616,7 @@ def iso_words(name):
     """What a person has to know of an install there, in whole sentences: how the ISO gets there and what costs extra, or that
     there is no install yet. "" for one Kiwi installs at, and for a provider it knows nothing about."""
     p = PROVIDERS.get(name)
-    if not p or not p.iso:
+    if not p or not p.iso or installs(name):
         return ""
     if takes_no_iso(name):
         return (NO_MASTER_SNAPSHOTS if "snapshots" in p.can else NO_MASTER) % p.name
@@ -626,6 +626,16 @@ def iso_words(name):
 def installs(name):
     """Where Kiwi can install by itself. Else the machine gets its media made and is started by hand."""
     return name if supports(name, *INSTALL) or reinstalls(name) else ""
+
+
+def installs_name(name):
+    """What people call the provider where Kiwi can install; "" where it cannot."""
+    return PROVIDERS[name].name if installs(name) else ""
+
+
+def called(name):
+    """Its name in a sentence; netcup where a machine names none."""
+    return PROVIDERS[name or DEFAULT].name if (name or DEFAULT) in PROVIDERS else name
 
 
 def reinstalls(name):

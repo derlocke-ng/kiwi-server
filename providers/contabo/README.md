@@ -25,3 +25,7 @@ The action receipt names the command and instance. Kiwi polls the instance statu
 ## Not there yet
 
 The description gives no prices for new rentals, pollable action status, snapshot dry run, boot order or CPU architecture (`arch` is `null`). The primary disk capacity cannot identify a replacement or support formatting. Importing an image by URL cannot attach Kiwi install media. The `disks` and `media` groups are omitted.
+
+## Install on an existing server
+
+`reinstall` puts the newest image named `debian-N` on the instance and passes the start configuration as `userData` ([API description](https://api.contabo.com/), read 2026-12-29). No page names the image list, so the name is a guess from the panel's. Whether the instance gets its address over DHCP is not documented either. Kiwi looks before it goes on.

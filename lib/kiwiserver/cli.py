@@ -2900,7 +2900,7 @@ def cmd_next(args):
         if installmod.previous(plan):
             util.say(installmod.previous(plan))
             if plan["before"]["server"]["pending"]:
-                util.say(util.do("Choose Set up when it answers. To install again, choose Install at %s." % where,
+                util.say(util.do("Choose Set up when it answers. To install again, choose Install at %s." % providers.called(where),
                                  "When it answers, run kiwi-server next %s %s --set-up. To install again, use --install-again."
                                  % (typed_path(path), h.name)))
     if dry and phase in ("build", "install") and not anew and not only and where and starter_host(fleet) != h.name:
@@ -4648,7 +4648,7 @@ def _first_install(fleet, h, p):
     if (p["before"]["installed"] or h.target != "coreos-ram" and p["before"]["applied"] is not None
             or _needs_install_again(old, h)):
         raise util.NamedError("not-answering-yet", (installmod.previous(p) or "%s was installed or set up meanwhile." % h.name)
-                              + " " + util.do("Choose Set up. To install again, choose Install at %s." % (h.provider() or providers.DEFAULT),
+                              + " " + util.do("Choose Set up. To install again, choose Install at %s." % providers.called(h.provider()),
                                               "Try kiwi-server next %s %s --set-up. To install again, use --install-again."
                                               % (typed_path(fleet.path), h.name)))
 
@@ -4816,7 +4816,7 @@ def vps_install(args, fleet, client, server):
             raise KiwiError("Could not record the installation of %s (%s). The installer did not start." % (h.name, e)) from e
         say = lambda m: util.say("%s: %s" % (h.name, m))    # noqa: E731
         if anew:
-            current = reinstallmod.install(client, h, current, media, digest, say, check_start, check_provider)
+            reinstallmod.install(client, h, current, media, digest, say, check_start, check_provider)
         elif ram:
             installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
         else:
@@ -4839,19 +4839,27 @@ def vps_install(args, fleet, client, server):
                 renewal.clean([], force=True)
             util.say("%s: next: kiwi-server ram-watch %s applies its role once it answers" % (h.name, typed_path(fleet.path)))
             return
-        _installed(fleet, h, current)
         if anew:
-            reinstallmod.first_login(h, reinstallmod.reachable(current), reinstallmod.SYSTEM_WAIT)
+            _forget_known(fleet, h, current)
+            say("waiting until the installed system answers over SSH")
+            at = reinstallmod.first_login(h, lambda: reinstallmod.reachable(client.server(sid), client), reinstallmod.SYSTEM_WAIT)
             say("its SSH host key is proven and on record")
+            util.say("%s: next: kiwi-server apply %s %s --ssh %s@%s" % (h.name, typed_path(fleet.path), h.name, h.admin["user"], at))
+            return
+        _installed(fleet, h, current)
+
+
+def _forget_known(fleet, h, server):
+    known = fleet.resolve_path("secrets/known_hosts")
+    if os.path.isfile(known):                          # the reinstall made new host keys, and this is why
+        for a in server["addresses"] + [h.hostname]:
+            subprocess.run(["ssh-keygen", "-q", "-R", a, "-f", known], capture_output=True)
 
 
 def _installed(fleet, h, server):
     addresses = server["addresses"]
-    known = fleet.resolve_path("secrets/known_hosts")
-    if os.path.isfile(known):                          # the reinstall made new host keys, and this is why
-        for a in addresses + [h.hostname]:
-            subprocess.run(["ssh-keygen", "-q", "-R", a, "-f", known], capture_output=True)
-    if luks.uses_one_time_key(h) and not luks.opens_itself_once(h):
+    _forget_known(fleet, h, server)
+    if luks.uses_one_time_key(h):
         if h.cfg["unlock"].get("ssh"):
             util.say("%s: the disk waits for its LUKS password: kiwi-server unlock %s %s --manual" % (h.name, typed_path(fleet.path), h.name))
         else:
@@ -7062,7 +7070,7 @@ def cmd_apply(args):
                               "it one with Apply over IP address" % (h.name, h.hostname))
         try:
             if reinstallmod.number_of(h):       # installed at a provider without a drive: nothing goes there before its host key is proven
-                reinstallmod.first_login(h, remote.address_of(tgt))
+                reinstallmod.first_login(h, lambda: remote.address_of(tgt))
             if not args.no_run and h.target == "ucore":
                 coreos_t.wait_for_ucore(h.name, tgt)    # a fresh one restarts twice by itself first
             refuse_older_page(h, tgt)       # before anything changes there

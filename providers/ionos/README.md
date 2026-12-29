@@ -26,3 +26,7 @@ Delete targets only the specified server with `deleteVolumes=false`. Kiwi names 
 - Only one stop operation is described. There is no separate graceful or forced shutdown option. Boot settings identify the first device only.
 - No disk formatting or rescue operation is described. Snapshots belong to volumes, and the snapshot list lacks the source volume or server ID needed to scope restore and removal safely.
 - Own images arrive over FTPS. The description supplies no FTPS endpoint or tested certificate-checked upload flow. Upload and the rest of the media group are omitted.
+
+## Install on an existing server
+
+`reinstall` makes a new volume with the newest `debian:N` image alias, because user data only goes onto a new volume ([page](https://docs.ionos.com/cloud/compute-services/compute-engine/how-tos/boot-cloud-init), read 2026-12-29). Then it stops the server, makes that volume the boot volume, deletes the old one and starts the server. The server must have exactly one volume. A Cube cannot do this: its disk only comes together with the Cube. Reserve the IP address first, because one from DHCP can change when the server stops.

@@ -23,3 +23,7 @@ Use a unique snapshot name per Droplet. `snapshot_problems` checks the live stat
 ## Not there yet
 
 The references give no rescue mode, ISO operations, boot order or disk formatting. The `rescue`, `media` and `disks` groups are omitted. The primary disk size is reported, but its key cannot detect replacement by an identical disk. Architecture is unknown (`null`). The snapshot action accepts a name only, so Kiwi cannot store a separate description or request a dry run.
+
+## Install on an existing server
+
+There is no `reinstall`. A rebuild takes only an image, and [user data cannot be changed after a Droplet is created](https://docs.digitalocean.com/products/droplets/how-to/provide-user-data/) (read 2026-12-29). Without it Kiwi cannot check that it talks to the right server.

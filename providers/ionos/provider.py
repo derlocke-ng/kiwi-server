@@ -335,6 +335,56 @@ class Ionos:
             preferred = devices[0]
         self._call("PATCH", path, {field: {"id": preferred}})
 
+    def _system(self, dc):
+        """The newest Debian of the data center's location, as an image alias."""
+        place = self._call("GET", "/datacenters/" + dc)["properties"]["location"]
+        if not re.fullmatch(r"[a-z]+(/[a-z0-9]+)+", str(place)):
+            raise Error("away", "IONOS gave no location of the data center.")
+        aliases = self._call("GET", "/locations/" + place)["properties"].get("imageAliases") or []
+        numbered = [int(m[1]) for m in (re.fullmatch(r"debian:([0-9]+)", str(a)) for a in aliases) if m]
+        if numbered:
+            return "debian:%d" % max(numbered)
+        if "debian:latest" in aliases:
+            return "debian:latest"
+        raise Error("not-found", "IONOS lists no Debian image there, so nothing was erased.")
+
+    def reinstall(self, id, start):
+        # User data only goes onto a new volume: https://docs.ionos.com/cloud/compute-services/compute-engine/how-tos/boot-cloud-init
+        # and VolumeProperties of its API (userData, imageAlias; DAS only together with a Cube), read 2026-12-29
+        script, key = start["cloud-init"], start["public"]
+        if not script or not key:
+            raise Error("refused", "The start configuration is empty.")
+        dc = id.split("/")[0]
+        record = self._available(id)
+        volumes = list(self._items(server_path(id) + "/volumes"))
+        if record["properties"].get("type") == "CUBE" or any(v["properties"].get("type") == "DAS" for v in volumes):
+            raise Error("not-able", "The disk of a Cube comes with the Cube, so Kiwi cannot install there. Take a vCPU or Dedicated Core server.")
+        if len(volumes) != 1:
+            raise Error("refused", "The server has %d volumes, so nothing was erased. Kiwi installs on a server with one." % len(volumes))
+        old = volumes[0]
+        body = {"name": old["properties"].get("name") or "kiwi", "type": old["properties"]["type"], "size": old["properties"]["size"],
+                "bus": "VIRTIO", "imageAlias": self._system(dc), "sshKeys": [key],
+                "userData": base64.b64encode(script.encode()).decode()}
+        if old["properties"].get("availabilityZone"):
+            body["availabilityZone"] = old["properties"]["availabilityZone"]
+        send(say="making a new volume with Debian")
+        try:
+            # Every step waits until IONOS has done it (_call).
+            self.order_error = "Check the IONOS Cloud Console for a new volume that is attached to no server. It costs money until you delete it."
+            new = uuid(self._call("POST", "/datacenters/%s/volumes" % dc, {"properties": body})["id"])
+            self.order_error = "The new volume %s costs money until you delete it in the IONOS Cloud Console." % new
+            self.power(id, False)
+            self._call("POST", server_path(id) + "/volumes", {"id": new})
+            self._call("PATCH", server_path(id), {"bootVolume": {"id": new}})
+            self.order_error = "The old volume %s may still be there. It costs money until you delete it in the IONOS Cloud Console." % uuid(old["id"])
+            self._call("DELETE", "/datacenters/%s/volumes/%s" % (dc, uuid(old["id"])))
+        except Error as e:
+            left, self.order_error = self.order_error, None
+            raise Error(e.kind, "%s %s" % (e, left)) from e
+        self.order_error = None
+        self.power(id, True)
+        self._await_ready(id)
+
     def offers(self):
         places = [uuid(dc["id"]) for dc in self._items("/datacenters")]
         rows = []

@@ -3812,7 +3812,7 @@ def make_app(control: Control):
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
                         "vpn_client_note": machtable.vpn_client_note(h.get("vpn_client_for")),
                         "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
-                        "phase": h.get("phase") or "", "provider": h.get("provider") or "", "installs_at": providersmod.installs(h.get("provider") or ""), "address": h.get("address") or "",
+                        "phase": h.get("phase") or "", "provider": h.get("provider") or "", "installs_at": providersmod.installs_name(h.get("provider") or ""), "address": h.get("address") or "",
                         "target": h.get("target") or "",       # (a board's steps are its own: an image for its SD card)
                         "ram_boot": providersmod.ram_boot(image.get("scratch", h.get("scratch_disk"))) if image.get("target") == "coreos-ram" else "",
                         "installed": bool(h.get("installed")),

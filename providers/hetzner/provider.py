@@ -19,6 +19,7 @@ PREFIX = "/v1"
 COLLECTION = "/servers"
 TASK_TIMEOUT = 900
 GRACE_SECONDS = 60
+SYSTEM = "debian-13"           # what reinstall() starts from
 POLL_SECONDS = 2
 
 CHECK_ORDER = "Check the Hetzner Cloud Console for an existing order under this name, its running state and its IP address."
@@ -433,6 +434,24 @@ class Hetzner:
     def delete_snapshot(self, id, name):
         image = self._snapshot(id, name)
         self._api("DELETE", "/images/" + number(image["id"]))
+
+    def reinstall(self, id, start):
+        # https://docs.hetzner.cloud/cloud.spec.json, rebuild (image, user_data), read 2026-12-29
+        script = start["cloud-init"]
+        if not script or len(script.encode()) > 32768:
+            raise Error("refused", "The start configuration is empty or too long.")
+        record = self._get(id)
+        if record.get("locked"):
+            raise Error("busy", "The server is locked.")
+        if (record.get("protection") or {}).get("rebuild"):
+            raise Error("refused", "The server is protected against a rebuild, so nothing was erased. Turn that off at Hetzner first.")
+        # Either would start instead of the new system.
+        if record.get("iso") is not None:
+            raise Error("refused", "An ISO is attached to the server, so nothing was erased. Detach it at Hetzner first.")
+        self.rescue_off(id)
+        send(say="rebuilding the server with Debian 13")
+        self._action(id, "rebuild", {"image": SYSTEM, "user_data": script})
+        self._await_ready(id)
 
     def offers(self):
         # A new server gets an IPv4 address, which Hetzner bills separately. The price here has both.

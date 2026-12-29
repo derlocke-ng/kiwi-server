@@ -72,7 +72,9 @@ class TestShipped(unittest.TestCase):
         self.assertEqual(list(providers.hosters()), ["netcup", "aws", "contabo", "digitalocean", "hetzner", "ionos"])
         for name in SHIPPED:
             p = providers.get(name)
-            self.assertTrue(p.untested and p.fields and not providers.installs(name))
+            self.assertTrue(p.untested and p.fields)
+            # DigitalOcean: no user data for a server that exists (kiwi-providers, digitalocean/README.md)
+            self.assertEqual((bool(providers.installs(name)), providers.reinstalls(name)), (name != "digitalocean",) * 2)
             self.assertTrue(p.is_id({"aws": "i-0abc", "ionos": "/".join(["11111111-1111-4111-8111-111111111111"] * 2)}.get(name, "7")))
             self.assertFalse(p.is_id("203.0.113.7") or p.is_id("west"))
         self.assertFalse(providers.get("netcup").untested or providers.get("netcup").fields)
@@ -288,30 +290,30 @@ class TestWords(unittest.TestCase):
 
     def test_the_way_of_an_iso_is_the_providers_own(self):
         text = {w["key"]: w["text"] for w in addflow.ways("rented", True)}
-        self.assertEqual(text, {"netcup": "Installed for you", "aws": "No install yet", "contabo": "ISO from a web address", "digitalocean": "No install yet",
-                                "hetzner": "ISO through Hetzner's support", "ionos": "ISO by FTP", "elsewhere": "ISO to upload"})
+        self.assertEqual(text, {"netcup": "Installed for you", "aws": "Installed for you", "contabo": "Installed for you", "digitalocean": "No install yet",
+                                "hetzner": "Installed for you", "ionos": "Installed for you", "elsewhere": "ISO to upload"})
+        self.assertEqual({w["key"] for w in addflow.ways("rented", True) if w.get("untested")}, set(SHIPPED))
         self.assertTrue(all(len(t) <= 50 for t in text.values()))
-        self.assertIn("costs extra every month", providers.iso_words("contabo"))
-        for name in ("aws", "digitalocean"):
+        for name in ("digitalocean",):
             self.assertRegex(providers.iso_words(name), r"^Kiwi lists and restarts your servers at .+ and takes server snapshots\. It cannot install a master there yet\.$")
-        self.assertEqual([providers.iso_words(x) for x in ("netcup", "", None, "nowhere")], [""] * 4)
+        self.assertEqual([providers.iso_words(x) for x in ("netcup", "hetzner", "", None, "nowhere")], [""] * 5)
         questions = next(s for s in setup.questions() if s["id"] == "master")["questions"]
         labels = {o["value"]: o["label"] for o in questions[0]["options"]}
-        self.assertEqual(labels["aws"], "A rented server at Amazon EC2 (untested). No install yet")
-        self.assertEqual(next(q for q in questions if q["id"] == "provider_server")["installs"], {k: providers.iso_words(k) for k in SHIPPED})
-        for key, says in ((k, providers.iso_words(k)) for k in SHIPPED):
+        self.assertEqual(labels["aws"], "A rented server at Amazon EC2 (untested). Kiwi Server installs it for you")
+        self.assertEqual(labels["digitalocean"], "A rented server at DigitalOcean (untested). No install yet")
+        self.assertEqual(next(q for q in questions if q["id"] == "provider_server")["installs"], {"digitalocean": providers.iso_words("digitalocean")})
+        for key, says in ((k, providers.iso_words(k) or "It is erased.") for k in SHIPPED):
             way = addflow.way("rented", key, True)
             place = ui.add_machine_place("rented", way, True, fields=addflow.fields("master", provider=(key, way["title"])))
             self.assertIn(says, place["parts"][0]["parts"][0]["desc"])
             self.assertEqual("its install" in place["parts"][0]["note"], not providers.takes_no_iso(key))
 
     def test_the_next_step_leads_to_no_iso_that_cannot_be_used(self):
-        m = dict(name="gate", role="master", phase="build", provider="aws", target="coreos")
+        m = dict(name="gate", role="master", phase="build", provider="digitalocean", target="coreos")
         (r,) = ui.first_step(m)["rows"]
-        self.assertEqual((r["sub"], r["buttons"][0]["label"]), ("No install at Amazon EC2 yet", "Settings"))
+        self.assertEqual((r["sub"], r["buttons"][0]["label"]), ("No install at DigitalOcean yet", "Settings"))
         (r,) = ui.first_step(dict(m, provider="hetzner"))["rows"]
-        self.assertEqual(r["buttons"][0]["label"], "Install media")
-        self.assertIn(providers.iso_words("ionos"), json.dumps(ui.media_place("gate", {"state": "none"}, provider="ionos", disk="/dev/sda", target="coreos")))
+        self.assertEqual(r["sub"], "Waits for its provider")
 
     def test_the_app_gives_the_keys_on_standard_input(self):
         tree = ast.parse(util.read_text(os.path.join(ROOT, "gui", "kiwi-server-gui")))
@@ -378,15 +380,15 @@ class TestPage(tk.WebBase):
     def test_the_card_of_a_machine_at_a_provider(self):
         gate = dict(name="gate", hostname="gate.kiwi", role="master", modules=[], sites=[], phase="build", target="coreos", address="203.0.113.7")
         with mock.patch.object(self.c, "media", return_value=None):
-            for provider, words, acts in (("aws", "It cannot install a master there yet.", ["Open settings"]),
-                                          ("hetzner", "Send Hetzner's support a direct link to the ISO.", ["Make install media"])):
+            for provider, words, acts in (("digitalocean", "It cannot install a master there yet.", ["Open settings"]),
+                                          ("hetzner", "", ["Install at Hetzner Cloud"])):
                 with mock.patch.object(self.c, "fleet_info", return_value={"hosts": [dict(gate, provider=provider)]}):
                     (card,) = self.call("GET", "/api/steps")[1]["steps"]
                     page = html.unescape(self.ask("/hosts/gate")[1])
                 self.assertIn(words, card["title"] + " " + card["text"])
                 self.assertEqual([a["label"] for a in card["actions"]], acts)
                 self.assertIn(words, page)
-                self.assertEqual("Make install media</button>" in page, provider == "hetzner")
+                self.assertNotIn("Make install media</button>", page)
 
 
 if __name__ == "__main__":

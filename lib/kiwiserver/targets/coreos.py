@@ -337,6 +337,7 @@ def build_butane(host, role_script):
         storage["luks"] = [{"name": "root", "label": "luks-root", "device": "/dev/disk/by-partlabel/root", "uuid": once["uuid"],
                             "key_file": {"inline": once["key"]}, "discard": True, "wipe_volume": True}]
         storage["filesystems"] = [{"device": "/dev/mapper/root", "format": "xfs", "label": "root", "wipe_filesystem": True}]
+        storage["disks"] = _sized_by_ignition()         # (CoreOS's own growing opens a disk through Clevis only)
     elif not pins and getattr(host, "unlock_standin", False):
         # no ring answers yet: the machine's TPM stands in (the install checks there is one), and the
         # first apply puts the rings or the key for its screen in its place and removes it

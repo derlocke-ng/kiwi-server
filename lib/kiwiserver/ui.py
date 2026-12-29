@@ -1415,7 +1415,7 @@ def silenced_row(s):
 
 
 ADOPTED_WORDS = ("It is adopted and not set up yet.", "Set up installs its apps. Its system and its data stay.")
-NOT_ADOPTED_WORDS = ("It runs Debian already and is not adopted yet.", "Adopt it with the password of its login. It keeps its system and its data.")
+NOT_ADOPTED_WORDS = ("It runs Debian already and is not adopted yet.", "Adopt it with an SSH key or password. It keeps its system and its data.")
 
 
 def first_step(m, first=""):

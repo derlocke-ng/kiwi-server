@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from . import addflow, addone
+from . import addflow, addone, adopt
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
@@ -1381,6 +1381,10 @@ while, and when it is OK again. What everyone on your network sees without a log
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
 <p id="say" class="banner {{ 'warn' if job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) or job.state == 'stopped' and job.rc == 75 else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
+{% if adoption %}<form method="post" action="/machines/adopt">{{ tok }}
+<input type="hidden" name="name" value="{{ job.hosts[0] }}"><input type="hidden" name="login" value="{{ adoption[0] }}"><input type="hidden" name="address" value="{{ adoption[1] }}">
+<label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off" required>
+<button class="primary">Adopt again</button></form>{% endif %}
 {% if archive %}<a class="btn primary" href="{{ archive.href }}">Download zip</a> <span class="muted">One download only.</span>{% endif %}
 {% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
@@ -5302,7 +5306,7 @@ def make_app(control: Control):
     async def machines_adopt(request: Request, address: str = Form(""), login: str = Form("root"), password: str = Form(""),
                              preset: str = Form("cloud"), name: str = Form(""), gateway: str = Form(""), kind: str = Form("home"),
                              plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
-        """It runs Debian already: taken over by a job, its login's password given once (adopt_debian)."""
+        """It runs Debian already: taken over by a job with its key or a password given once (adopt_debian)."""
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -7274,6 +7278,13 @@ def make_app(control: Control):
                "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
         may_log = allowed(request, "jobs")      # (its log is asked for by who may read it; its state and summary by everyone)
         retry = may_retry(request, j)
+        # SSH and sudo ask in the job, after Add machine has closed. Offer the field here, for that same machine only.
+        adoption = None
+        if j["action"] == "adopt-debian" and j["state"] == "failed" and j.get("error") in (adopt.SSH_PASSWORD, adopt.SUDO_PASSWORD) and allowed(request, "settings"):
+            login, address = j["ask"]["at"].split("@")
+            if control._not_adopted_yet(address, j["hosts"][0]):
+                adoption = login, address
+                say["failed"] = j["error"]
         goes_on = retry and (j["action"] != "setup" or (j.get("ask") or {}).get("only"))     # (of any other setup Retry is the set-up alone)
         if not goes_on:
             say["stopped"] = "Stopped. What it changed until then stays."
@@ -7357,7 +7368,7 @@ def make_app(control: Control):
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
         return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
-                    retry=retry, may_log=may_log, archive=archive)
+                    retry=retry, may_log=may_log, archive=archive, adoption=adoption)
 
     def may_retry(request, j):
         """What Retry of a job would do (control.retry); None for who may not start it."""
@@ -7447,7 +7458,7 @@ def make_app(control: Control):
         need_job(request, action, at)
         if action == "peer-remove" and body.get("confirmed") is not True:
             return JSONResponse({"error": "Confirm removal of this VPN peer first."}, status_code=400)
-        if action in ("adopt-debian", "router"):        # each needs a password, which only these routes carry
+        if action in ("adopt-debian", "router"):        # only their own routes carry a login password
             route = "/api/routers" if action == "router" else "/api/machines/adopt"
             return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
         again = body.get("again", False)        # {"again": true}: Install at …, of one installed before too; false is no

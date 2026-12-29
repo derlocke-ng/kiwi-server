@@ -1878,9 +1878,7 @@ def add_on_node(args):
     if take_over:
         if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", take_over):
             raise KiwiError("--take-over takes its login, like root@192.168.1.40")
-        password = sys.stdin.readline().rstrip("\n") if args.password_stdin else None
-        if not password:
-            raise KiwiError("--take-over: its login's password on stdin (--password-stdin)")
+        password = sys.stdin.readline().rstrip("\n") if args.password_stdin else ""
     # what this copy has goes there first (as before a job): the forms below are the node's, for the data both have
     controlsync.push_api(d, fname)
     data = yaml.safe_load(util.read_text(args.fleet)) or {}
@@ -1982,9 +1980,7 @@ def _cmd_add(args):
         if take_over:                   # it runs Debian already: its login's password once, then adopt
             if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", take_over):
                 raise KiwiError("--take-over takes its login, like root@192.168.1.40")
-            password = sys.stdin.readline().rstrip("\n") if args.password_stdin else None
-            if not password:
-                raise KiwiError("--take-over: its login's password on stdin (--password-stdin)")
+            password = sys.stdin.readline().rstrip("\n") if args.password_stdin else ""
         name = setupmod.add_home_machine(args.fleet, args.preset or "minimal",
                                          take_over.split("@", 1)[1] if take_over else args.address or "", args.name or "",
                                          "debian" if take_over else args.target or "", args.gateway or "",
@@ -3734,7 +3730,7 @@ def next_step(fleet, roles, host, errors, out):
         if (fleet_state(fleet).get("adopted") or {}).get(host.name):
             return "install", util.do("It is adopted: Set up", "it is adopted: kiwi-server next %s %s --set-up sets it up"
                                       % (fname, host.name))
-        return "build", util.do("Adopt it with the password of its login: Adopt machine",
+        return "build", util.do("Adopt it with its SSH key or password",
                                 "adopt it: kiwi-server adopt %s %s --as USER@%s" % (fname, host.name, at))
     board = host.target == "armbian"
     if not out.status()["iso"] and installed_once(fleet, host):
@@ -7565,8 +7561,6 @@ def cmd_adopt(args):
     password = None
     if getattr(args, "password_stdin", False):      # its login's password, given once (Add a machine), never kept
         password = sys.stdin.readline().rstrip("\n")
-        if not password:
-            raise KiwiError("--password-stdin: no password on stdin")
     h = hosts[0]
     if fleet.masters() and any(waits_for_master(roles[h.role], h) or e == to_enroll(h) for e in settings_errors(roles, ms, h)):
         # a network with a master: its place on the VPN first, or its first apply has no VPN to set up; before the
@@ -16645,8 +16639,7 @@ def build_parser():
                    help="the board was flashed again: forget the SSH host key the network knows for that address")
     s.add_argument("--key", metavar="FILE", help="os coreos (a machine the starter stick installed): the SSH key that login takes")
     s.add_argument("--password-stdin", action="store_true",
-                   help="its login's password (and sudo's) on the first line of stdin, used once, never kept: the control "
-                        "page and Kiwi Server pass it this way")
+                   help="the login password on stdin, used once and never kept. Leave it blank for an SSH key and passwordless sudo")
     from . import setup as _setupmod
     adopt = s
     s = sub("take-in", cmd_take_in); s.add_argument("fleet", metavar="network"); s.add_argument("address", help="the IP address the waiting machine shows")

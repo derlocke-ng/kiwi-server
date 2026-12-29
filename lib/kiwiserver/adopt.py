@@ -326,11 +326,16 @@ def forget_host_key(login, runner=subprocess.run):
     runner(["ssh-keygen", "-R", name, "-f", remote.KNOWN_HOSTS], capture_output=True)
 
 
+SSH_PASSWORD = "Enter the login password for SSH."
+SUDO_PASSWORD = "Enter the login password for sudo."
+
+
 def run(host, login, runner=subprocess.run, new_host_key=False, password=None, taken=None):
     """Copy the bundle and run it, asking for the login's password and sudo's on this
     terminal if they are needed; `password`: given once instead (the control page, the app), to
-    ssh through an askpass that reads it from a file in RAM, and to sudo on its stdin. `taken`: called once
-    the machine has all an adoption puts on it, before the last look at its login. Returns the admin target."""
+    ssh through an askpass that reads it from a file in RAM, and to sudo on its stdin. "": a key and no prompt.
+    `taken`: called once the machine has all an adoption puts on it, before the last look at its login.
+    Returns the admin target."""
     if host.target not in ("debian", "armbian"):
         raise KiwiError("%s: adopt is for target: debian or armbian, or coreos for a machine the starter stick installed "
                         "(its target is %s)" % (host.name, host.target))
@@ -342,7 +347,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
         forget_host_key(login, runner)
     with tempfile.TemporaryDirectory(prefix="kiwi-adopt-", dir=remote.ram_folder()) as tmp:
         env = remote.no_desktop_askpass()     # on this terminal, never the desktop's dialog
-        if password is not None:            # no terminal: ssh asks the launcher, which reads it from RAM
+        if password:                        # no terminal: ssh asks the launcher, which reads it from RAM
             env = remote.askpass_env(password, tmp)
         # one connection, its password asked once; the host key goes to the fleet's known_hosts
         # IdentitiesOnly: an agent with many keys offers them all and the board hangs up before it
@@ -359,7 +364,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
             # and again (the lab, 2 Dec 2026); a new host is taken as it is the first time
             if not remote.KNOWN_HOSTS:
                 opts += ["-o", "StrictHostKeyChecking=accept-new"]
-            opts += ["-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"]
+            opts += ["-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"] if password else ["-o", "BatchMode=yes"]
         # with the copy: what its disk is (atrest.py). A disk that is not encrypted gets no secret, so a machine
         # nobody accepted like that is not taken over at all
         r = runner(["ssh"] + opts + [login, "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s && { %s}"
@@ -369,8 +374,14 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
             sys.stderr.write(r.stderr.decode(errors="replace"))
             if r.returncode != 0 and b"Permission denied" in r.stderr:
                 # (it said "could not copy the adopt files … a board flashed again": the password was wrong)
-                raise util.NamedError("login-refused", "%s: %s does not let %s in with this password. Is it the right one, and does its "
-                                      "SSH server take passwords for %s?" % (host.name, user[1], user[0], user[0]))
+                if password:
+                    raise util.NamedError("login-refused", "%s: %s does not let %s in with this password. Is it the right one, and does its "
+                                          "SSH server take passwords for %s?" % (host.name, user[1], user[0], user[0]))
+                methods = r.stderr.partition(b"Permission denied (")[2].partition(b")")[0].split(b",")
+                if b"password" in methods or b"keyboard-interactive" in methods:
+                    raise util.NamedError("login-refused", SSH_PASSWORD)
+                if r.returncode == 255:
+                    raise KiwiError("Check the user name and its SSH key.")
         if r.returncode != 0:
             raise KiwiError("%s: could not copy the adopt files to %s (a board flashed again shows a new "
                             "host key: --new-host-key forgets the old one)" % (host.name, login))
@@ -382,8 +393,17 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
         if password is not None:            # sudo takes it on its stdin, once
             util.say("%s: taking it over" % host.name)
             inner = "sh %s/adopt.sh; rc=$?; rm -rf %s; exit $rc" % (dest, dest)
-            cmd = inner if user[0] == "root" else "sudo -S -p '' sh -c %s" % shlex.quote(inner)
-            r = runner(["ssh"] + opts + [login, cmd], input=(password + "\n").encode(), env=env)
+            how = "sudo -S -p ''" if password else "LC_ALL=C sudo -n"
+            cmd = "%s sh -c %s" % (how, shlex.quote(inner)) if sudo else inner
+            r = runner(["ssh"] + opts + [login, cmd], input=(password + "\n").encode() if password else b"", env=env,
+                       stderr=subprocess.PIPE if sudo and not password else None)
+            if sudo and not password and r.stderr:
+                sys.stderr.write(r.stderr.decode(errors="replace"))
+                if r.returncode and b"sudo: a password is required" in r.stderr:
+                    # sudo never ran the script or its cleanup. The login still owns the copy.
+                    runner(["ssh"] + opts + [login, "rm -rf %s" % dest], env=env)
+                    runner(["ssh"] + opts + ["-O", "exit", login], capture_output=True)
+                    raise util.NamedError("login-refused", SUDO_PASSWORD)
         else:
             util.say("%s: taking it over (sudo may ask for the password of %s)" % (host.name, user[0]))
             r = runner(["ssh", "-t"] + opts + [login, "%ssh %s/adopt.sh; rc=$?; %srm -rf %s; exit $rc" % (sudo, dest, sudo, dest)],

@@ -585,6 +585,8 @@ class Control:
         self.newest_major = selfupdate.newest
         self.status_minutes = status_minutes
         self.watch_seconds = watch_seconds
+        self._dns_lock = threading.Lock()
+        self._dns_again = 0
         self._riseup_at = 0         # when Riseup certificates were last looked at (loop)
         self.clock = clock
         self._no_ones, self._over_ids, self._ids = set(), set(), {}     # (_nobodys, persons_over, _persons_ids)
@@ -8052,6 +8054,7 @@ class Control:
         return env
 
     def _env(self):
+        self._site_dns()
         env = dict(os.environ, PYTHONUNBUFFERED="1", KIWI_MEDIA_DIR=self.media_dir(),
                    # the agents' reports and the names that reported once: who a rotation's finish waits for
                    KIWI_AGENT_REPORTS=self.reports_dir, KIWI_AGENTS_SEEN=self._seen_path(), KIWI_PHONES=self._phones_path(),
@@ -8751,7 +8754,7 @@ class Control:
     def adopt_debian(self, address, login, password, preset, name="", user="admin", gateway="", modules=None, arch="",
                      accept_plain=False, at_boot=""):
         """A machine that runs Debian already, taken over as it is: added with the address it has (fixed
-        from now on), then a job logs in with its own login's password, given here once and kept
+        from now on), then a job logs in with a key or its login's password, given here once and kept
         nowhere, puts the network's key on it and sets it up (`adopt --password-stdin`). The job's id.
         `accept_plain`: the person ticked that its disk is not encrypted and that this is accepted; without,
         such a machine is not taken over (atrest.py)."""
@@ -8763,8 +8766,6 @@ class Control:
         login = (login or "").strip() or "root"
         if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", login):
             raise KiwiError("Its login is a user name like root or odroid.")
-        if not password:
-            raise KiwiError("Its login's password: used once to put the network's SSH key on it, kept nowhere.")
         again = self._not_adopted_yet(ip, name)
         made = again or self.add_machine(preset, ip, name, "debian", user=user, gateway=gateway, modules=modules, as_is=True, arch=arch,
                                          accept_plain=accept_plain, at_boot=at_boot)
@@ -10064,6 +10065,24 @@ class Control:
 
     # the container's own hosts file; None where this is no control node's container (a computer's file is its owner's)
     hosts_file = "/etc/hosts" if os.environ.get("KIWI_CONTROL_HOST") and os.environ.get("KIWI_PROXY") else None
+    resolver_file = "/etc/resolv.conf" if hosts_file else None
+
+    def _site_dns(self):
+        """One look for jobs that start together. A silent gateway gets a minute before it is asked again."""
+        from . import zone
+        servers = os.environ.get("KIWI_SITE_DNS", "").split()
+        if not self.resolver_file or len(servers) < 3:
+            return
+        with self._dns_lock:
+            now = self.clock()
+            if 0 < self._dns_again - now <= 60:
+                return
+            self._dns_again = now + 1
+            try:
+                if zone.site_dns(self.resolver_file, servers):
+                    self._dns_again = now + 60
+            except (OSError, ValueError) as e:
+                util.warn("control: could not put a master first for DNS: %s" % e)
 
     def _know_names(self):
         """This container learns the names of machines added since it started (zone.for_hosts). Not once its machine
@@ -13763,6 +13782,7 @@ class Control:
         while not stop.is_set():
             now = self.clock()
             try:
+                self._site_dns()            # status and the masters' watch also run outside jobs
                 self.netboot_sweep()        # an installer past its time goes, also while the store is closed
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                 util.warn("control: the installers that wait: %s" % e)

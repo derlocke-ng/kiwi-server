@@ -3,6 +3,7 @@ on the page's own functions. GET/POST /api/machines/add, /api/machines/take-in, 
 /api/hosters/{provider}/login, the install media of machines and desktops (streamed, with Range and their SHA-256),
 a desktop's install settings. Each read against the page: the same fields, the same functions, the same audit."""
 import contextlib
+import functools
 import hashlib
 import io
 import inspect
@@ -330,9 +331,9 @@ class TestProvisionApi(StoreBase):
         self.addCleanup(said.removeHandler, catch)
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            st, out, _h = self.call("POST", "/api/machines/adopt", {"kind": "home", "address": "192.168.1.32", "login": "odroid",
-                                                                     "name": "quince"})
-            self.assertEqual((st, list(out["wrong"])), (400, ["password"]), out)
+            st, out, _h = self.call("POST", "/api/machines/adopt", {"kind": "home", "address": "192.168.1.34", "login": "odroid",
+                                                                     "name": "lime"})
+            self.assertEqual((st, out.get("machine")), (200, "lime"), out)
             st, made, _h = self.call("POST", "/api/machines/adopt", {"kind": "home", "address": "192.168.1.32", "login": "odroid",
                                                                       "password": SECRET, "name": "quince", "plain": True})
             self.assertEqual(st, 200, made)
@@ -351,9 +352,11 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(self.hosts()["quince"]["quiet"], ["disk-plain"])     # ticked: its plain disk accepted, with the machine
         self.assertNotIn("quiet", self.hosts()["sloe"])
         for _ in range(100):
-            if len(ran) == 3:
+            if len(ran) == 4:
                 break
             time.sleep(0.05)
+        self.assertEqual([s for a, argv, s in ran if "odroid@192.168.1.34" in argv], [""])
+        ran = [r for r in ran if "odroid@192.168.1.34" not in r[1]]
         jobs = {a: (argv, secret) for a, argv, secret in ran}
         self.assertEqual(sorted(a for a, _v, _s in ran), ["adopt-debian", "adopt-debian", "router"])
         for action, (argv, secret) in jobs.items():
@@ -377,6 +380,28 @@ class TestProvisionApi(StoreBase):
             self.assertNotIn(SECRET, text, where)
         lines = [(e["user"], e["what"]) for e in self.audit(10)]
         self.assertIn(("phone", "a running Debian machine adopted"), lines)
+
+    def test_a_board_that_asks_after_all_gets_a_password_field(self):
+        self.network()
+        # As adopt reports it to the job. The password on the second try goes only to that job's stdin.
+        ask = ("import sys\nif sys.argv[1] == 'adopt':\n"
+               "    if sys.stdin.readline() == '\\n': sys.exit('error: Enter the login password for sudo.')\n"
+               "    sys.exit(0)\n")
+        self.c.kiwi = [sys.executable, "-c", ask + KIWI]
+        self.enterContext(mock.patch.object(self.c, "start", functools.partial(self.c.start, wait=True)))
+        form = {"address": "192.168.1.34", "name": "lime", "login": "odroid"}
+        st, out, _h = self.call("POST", "/api/machines/adopt", dict(form, kind="board", password=""))
+        self.assertEqual(st, 200, out)
+        body = self.page("/jobs/" + out["job"])[1]
+        self.assertIn("Enter the login password for sudo.", body)
+        retry = body.split('action="/machines/adopt"', 1)[1].split("</form>", 1)[0]
+        self.assertIn('name="password"', retry)
+        for k, v in form.items():
+            self.assertIn('name="%s" value="%s"' % (k, v), retry)
+        st, where, _c = self.page("/machines/adopt", dict(form, csrf=re.search(r'name="csrf" value="([^"]+)"', retry).group(1), password=SECRET))
+        self.assertEqual(st, 303)
+        self.assertEqual(self.c.job(where.split("/")[-1])["state"], "ok")
+        self.assertNotIn(SECRET, self.caught())
 
     def test_a_desktop_from_add_machine(self):
         self.network()

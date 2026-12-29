@@ -16960,7 +16960,7 @@ options, where a command reads them (kiwi-server <command> --help says which):
 # 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
 # runs. tests/test_cli_common.py holds each row to what the command's handler reads.
 COMMON = {
-    "output_dir": "access adopt apply build bundle card check connect device list move mtu netboot next old-data onion openwrt power preview "
+    "output_dir": "access adopt apply build bundle card check connect device enroll list move mtu netboot next old-data onion openwrt power preview "
                   "ram-watch remove render renumber script status switchover take-in update vps",
     "cache": "adopt apply build desktop netboot ram-watch render take-in update",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "

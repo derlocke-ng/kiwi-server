@@ -63,7 +63,8 @@ ACTIONS = {
     "remove-erase": ("remove", True),   # ...erased first (wipe.py): at: its name as the person typed it; module: the data that
                                         # is only on it and that they gave up, a,b
     "nbde-bind": ("unlock", True),      # its disk bound to its Tang servers now, nothing else applied (bind_tick)
-    "at-boot": ("unlock", False),       # At boot (at: automatic, planned, on-demand) for these machines, or the network's without one
+    "at-boot": ("unlock", False),       # At boot (at: automatic, planned, on-demand) for these machines, or the network's without one;
+                                        # module: a VPN group's, for its PCs and laptops
     "unlock-pause": ("unlock", False),  # Pause automatic unlock (at: on, off), for the whole network
     "self-unlock-on": ("unlock", True),     # Self-unlock: its TPM unlocks its disk at its next restart, once (at: hours, or update)
     "self-unlock-off": ("unlock", True),    # ...taken back
@@ -123,7 +124,7 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
 WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
            "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "peer-remove", "ai-load", "remove-erase", "card", "erase", "export"}
-WITH_MODULE = {"remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
+WITH_MODULE = {"at-boot", "remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
                "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export"}
 WHOLE = {"backup", "check", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
          "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
@@ -143,6 +144,7 @@ CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snaps
            "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "peer-remove", "router", "card",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+VPN_GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
 
 
@@ -1488,7 +1490,7 @@ class Control:
         the page's new password as a way into the store, the keyring's way gone. `plain`: {"fleet.yaml": bytes, and
         "federation.yaml" when there is one}; `state`: the fleet's .kiwi-state.json; `made`: when the network backup was made. Nothing reaches the machines until
         a person publishes it (restored)."""
-        from . import backup as backupmod
+        from . import backup as backupmod, fleetstate
         accounts = storeopen.mode(st) == "accounts"
         if not accounts:
             self._restore_password(password)
@@ -1520,6 +1522,7 @@ class Control:
             if state is not None and os.environ.get("KIWI_STARTER") == "1":
                 state = self._lost(os.path.join(tmp, "fleet.yaml"), state)
             if state is not None:           # what was set up and applied (names and times): moves and Rebuild need it
+                state = fleetstate.restored(state)
                 util.write_bytes(os.path.join(staging, ".kiwi-state.json"), state, 0o600)
                 places.append((".kiwi-state.json", os.path.join(self.fleet_dir, ".kiwi-state.json")))
             paths = ((made.open_file, self.open_file), (made._persons_file(), self._persons_file()), (made._roles_file(), self._roles_file())) if accounts else (
@@ -6944,7 +6947,9 @@ class Control:
         if action == "at-boot":             # no machine: the network's default
             if at not in ("automatic", "planned", "on-demand"):
                 raise KiwiError("at-boot: at is automatic, planned or on-demand")
-            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + ["--at-boot", at]
+            if module and (hosts or not VPN_GROUP.fullmatch(module)):
+                raise KiwiError("at-boot: machines, or a VPN group (module), not both")
+            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + (["--group=" + module] if module else []) + ["--at-boot", at]
         if action == "unlock-pause":
             if at not in ("on", "off") or hosts:
                 raise KiwiError("unlock-pause: at is on or off, and no machine: it is the whole network's")
@@ -7168,7 +7173,7 @@ class Control:
             # how disks open at boot: what was set, not only that it was (the review of 26 Dec 2026). Kept in the signed
             # line, and a row of the audit log shows it (timeline.SET)
             if action in ("at-boot", "unlock-pause", "unlock", "reboot", "wake") and at.strip() and at.strip() != "self":
-                more = {"at": at.strip()}
+                more = dict({"at": at.strip()}, **({"group": module.strip()} if module.strip() else {}))
             if action in ("ring-off", "ring-on", "rotate-ring") and module.strip():
                 more = {"tang": module.strip()}
             if action == "service":
@@ -12032,7 +12037,7 @@ class Control:
         said = (facts.parse(got[0]).get("tang_said") or {}) if got else {}
         here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
         return [tangkeys.line(key, name, container, tangkeys.numbered(here, types.SimpleNamespace(name=name), ring, names,
-                                                                         int((said.get(ring) or {}).get("n") or 0)), names)
+                                                                         int((said.get(ring) or {}).get("n") or 0)), names, self.clock())
                 for ring, container, names in mine]
 
     def _tangs(self):
@@ -12046,7 +12051,55 @@ class Control:
             for ring, s in tangkeys.servers_of(servers):
                 out.setdefault(s.name, []).append((ring, ringsmod.container(s, ring), tangkeys.allowed(fleet, ring, ring in ringsmod.stopped(s))))
             return out
-        return self._read_once("tangs", read)
+        return self._read_once("tangs", read, also=(json.dumps(self.group_times(), sort_keys=True),))
+
+    # ---- a VPN group's computers unlock by themselves for some hours (backlog 460; docs/design/unlock.md) ----------------------
+    def group_times(self):
+        """{VPN group: {until, hours, by}} of those that are Automatic for a time now (tangkeys.group_times)."""
+        import types
+        from . import tangkeys
+        return tangkeys.group_times(types.SimpleNamespace(dir=self.fleet_dir), self.clock())
+
+    def unlock_groups(self):
+        """The VPN groups that have PCs or laptops, as Disk unlock shows them (unlock.groups_now); [] for a network without."""
+        from . import cli, config, roles as rolesmod, unlock
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+
+        def read():
+            fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
+            if not (fleet.raw or {}).get("clients"):
+                return []
+            ms = cli.modset(fleet)
+            return unlock.group_rows(fleet, unlock.ring_servers(
+                fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None))
+        rows = self._read_once("unlock_groups", read)
+        return unlock.groups_now(rows, self.group_times(), {c["name"]: c["facts"] for c in self.clients()} if rows else {})
+
+    def unlock_group(self, group, hours=8, user="admin", stop=False):
+        """The PCs and laptops of a VPN group are Automatic for `hours` from now (0: until switched off), whatever their own At boot says;
+        `stop`: no longer. No job: one waits for those before it, and a Stop must not wait. What it changes is what the network remembers
+        (.kiwi-state.json), which no job holds; then every Tang server hears it at once. The group as it is then."""
+        import types
+        from . import tangkeys
+        rows = {g["name"]: g for g in self.unlock_groups()}
+        if self.charge.over is not None and self.charge.holds():        # (another one is the control node now: start() refuses so too)
+            raise util.NamedError("not-in-charge", self.charge.holds())
+        here = types.SimpleNamespace(dir=self.fleet_dir)
+        if stop:        # (also of a group whose computers left it meanwhile)
+            if not tangkeys.stop_group_time(here, group):
+                raise KiwiError("%s: no time is running" % group)
+            self.audit(user, "unlock-group-stop", group=group)
+        else:
+            if group not in rows:
+                raise KiwiError("There is no VPN group %s with a PC or laptop" % group)
+            if not rows[group]["can"]:
+                raise KiwiError("%s: %s" % (group, "its computers are Automatic already" if any(m["acts"] for m in rows[group]["members"])
+                                            else "none of its computers has a Tang server"))
+            entry = tangkeys.set_group_time(here, group, hours, self.person_of(user) or str(user).split(":")[-1], self.clock())
+            self.audit(user, "unlock-group", group=group, hours=entry["hours"], until=entry["until"])
+        self._settle_tang()
+        return next((g for g in self.unlock_groups() if g["name"] == group), {"name": group, "members": [], "until": None})
 
     def _tang_peers(self):
         """{machine with Tang servers: [the other ones of its site, in its LAN]} (tangkeys.peers)."""
@@ -15013,6 +15066,8 @@ class Control:
         return got
 
     def _audit_groups(self, user, name, got):
+        if self.group_times():          # (it left a group whose computers unlock by themselves now, or came into one)
+            self._settle_tang()
         self.audit(user, "%s: VPN groups %s" % (name, ", ".join(got.get("groups") or []) or "none"))
 
     def _device_groups(self, name, groups, new=""):

@@ -3702,19 +3702,38 @@ def _either_and(names):
 UNLOCK_GROUP_INFO = "Its computers are Automatic until the time is over. Their own setting stays On demand."
 
 
+def unlock_group_until(g):
+    """"Automatic until 17:12", "Automatic" (until somebody stops it), or "": no time runs."""
+    if g.get("until") is None:
+        return ""
+    return "Automatic until %s" % clock_at(g["until"]) if g["until"] else "Automatic"
+
+
+def unlock_group_line(g):
+    """The line of a VPN group's row, the same on the command line: its computers, how they unlock, and who started its time. 50
+    characters: a long name is cut."""
+    from . import unlock
+    many = [(sum(1 for m in g["members"] if m["kind"] == k), k) for k in ("PC", "laptop")]
+    line = " · ".join(x for x in (", ".join(util.count(n, k) for n, k in many if n), unlock_group_until(g) or unlock.group_acts(g)) if x)
+    if g.get("until") is None or not g.get("by"):
+        return line
+    left = 50 - len(line) - 3
+    return line + " · " + (g["by"] if len(g["by"]) <= left else g["by"][:max(1, left - 1)] + "…")
+
+
 def unlock_group(g):
-    """A VPN group's machines and PCs unlock by themselves for a while (backlog 460): {name, members, until (0: until switched off), by, on}."""
-    kinds = [util.count(sum(1 for m in g["members"] if m["kind"] == k), k) for k in ("PC", "laptop", "machine")]
-    kinds = ", ".join(k for k in kinds if not k.startswith("0 "))
-    inside = [row(m["name"], m["line"], lines=0, pills=[(m["chip"], "acc" if m["chip"] == "Tang" else "dim")]) for m in g["members"]]
-    if g.get("on"):
-        till = "Automatic until %s" % clock_at(g["until"]) if g.get("until") else "Automatic"
-        return row(g["name"], "%s · %s · %s" % (kinds, till, g["by"]), lines=0, expand=inside, open=g.get("open"),
-                   buttons=[button("Stop", "unlock-group:off:%s" % g["name"], "flat")])
-    return row(g["name"], "%s · On demand" % kinds, lines=0, expand=inside, open=g.get("open"),
-               buttons=[button("Automatic for 8 h", "unlock-group:8:%s" % g["name"])],
-               menu=[{"label": label, "do": "unlock-group:%d:%s" % (h, g["name"])} for h, label in
-                     ((1, "1 hour"), (4, "4 hours"), (24, "24 hours"), (0, "Until I switch it off"))])
+    """A VPN group on Disk unlock (backlog 460; unlock.groups_now): its PCs and laptops unlock by themselves for some hours, or until
+    Stop. Inside, each by name and one chip."""
+    inside = [row(m["name"], "", lines=0, pills=[(m["chip"], "acc" if m["chip"] == "Tang" else "dim")]) for m in g["members"]]
+    more = dict(lines=0, expand=inside, mark=("group", g["name"]))
+    if g.get("until") is not None:
+        return row(g["name"], unlock_group_line(g), buttons=[button("Stop", "unlock-group:off:%s" % g["name"], "flat")], **more)
+    menu = [{"label": label, "do": "unlock-group:%d:%s" % (h, g["name"])} for h, label in
+            ((1, "1 hour"), (4, "4 hours"), (24, "24 hours"), (0, "Until I switch it off"))] if g.get("can") else []
+    if any(m["acts"] not in ("", "on-demand") for m in g["members"]):       # (else there is nothing its hours would change)
+        menu.append({"label": "On demand", "do": "at-boot-group:on-demand:%s" % g["name"]})
+    return row(g["name"], unlock_group_line(g), menu=menu,
+               buttons=[button("Automatic for 8 h", "unlock-group:8:%s" % g["name"])] if g.get("can") else [], **more)
 
 
 def nbde(machines, said, error="", waiting=(), pending=(), groups=()):

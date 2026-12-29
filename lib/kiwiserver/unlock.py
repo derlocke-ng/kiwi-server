@@ -3478,6 +3478,53 @@ def picture(fleet, roles, ms, new=()):
     return rows
 
 
+def group_rows(fleet, servers):
+    """The VPN groups that have PCs or laptops with Kiwi Agent, for Disk unlock (backlog 460): [{name, at_boot: the group's own
+    ("": none), members: [{name, rings: Tang servers its disk is bound to, off: too few of them are on, acts}]}]. Machines are never in
+    it. groups_now() adds what changes by the minute."""
+    from . import rings as ringsmod, tangkeys
+    modes, blocks, out = tangkeys.group_modes(fleet), (getattr(fleet, "raw", None) or {}).get("clients") or {}, {}
+    for name, groups in sorted(tangkeys.computers(fleet).items()):
+        u = blocks[name].get("unlock") if isinstance(blocks[name].get("unlock"), dict) else {}
+        rings = [str(r) for r in u.get("rings") or [] if str(r) in servers]
+        on = [r for r in rings if not ringsmod.is_stopped(servers, r)]
+        for g in groups:
+            out.setdefault(g, []).append({"name": name, "rings": len(rings), "off": len(on) < tangkeys.binding(u)["threshold"],
+                                          "acts": tangkeys.acts(fleet, u, groups)})
+    return [{"name": g, "at_boot": modes.get(g, ""), "members": out[g]} for g in sorted(out)]
+
+
+def groups_now(rows, times, said=None):
+    """group_rows with what is true now: `times` (tangkeys.group_times) and what Kiwi Agent said of each computer (`said`: {name:
+    facts}). Each group: until (None: no time runs, 0: until switched off), hours, by, can (a computer there would be opened by it).
+    Each computer: kind (PC or laptop) and its chip: Tang, Tang off, LUKS password, or Not encrypted."""
+    out = []
+    for g in rows:
+        members = []
+        for m in g["members"]:
+            f = (said or {}).get(m["name"]) or {}
+            bound = m["rings"] and f.get("clevis") != 0
+            chip = "Not encrypted" if f.get("crypt") == 0 else PASSWORD if not bound else "Tang off" if m["off"] else TANG
+            members.append({"name": m["name"], "kind": "laptop" if f.get("chassis") == "laptop" else "PC", "chip": chip,
+                            "acts": m["acts"] if m["rings"] else ""})
+        t = times.get(g["name"]) or {}
+        out.append({"name": g["name"], "at_boot": g["at_boot"], "members": members, "until": t.get("until"), "hours": t.get("hours"),
+                    "by": t.get("by") or "", "can": any(m["acts"] not in ("", "automatic") for m in members)})
+    return out
+
+
+def group_acts(g):
+    """How a group's computers with a Tang server unlock while no time runs: At boot's word, "2 of 3 On demand" where they differ (the
+    strictest is counted), "" when none has one."""
+    acts = [m["acts"] for m in g["members"] if m["acts"]]
+    if not acts:
+        return ""
+    words = {v: label for v, label, _line in AT_BOOT}
+    most = max(acts, key=[v for v, _l, _s in AT_BOOT].index)
+    n = acts.count(most)
+    return words[most] if n == len(acts) else "%d of %d %s" % (n, len(acts), words[most])
+
+
 def capital(text):
     return text[:1].upper() + text[1:]
 
@@ -3612,11 +3659,18 @@ def summary(rows):
     return state, " ".join(["After a restart: " + words + (" " + then if then else "")] + ram_words(rows))
 
 
-def say_picture(rows, out=print):
-    """The rows in words: one line per machine with its chip, and what a restart does."""
+def say_picture(rows, groups=(), out=print):
+    """The rows in words: one line per machine with its chip, each VPN group with computers, and what a restart does."""
     width = max([len(r["name"]) for r in rows] + [6])
     for r in rows:
         out("%-*s  %s%s" % (width, r["name"], r["line"], "  [%s]" % r["chip"] if r.get("chip") else ""))
+    if groups:
+        from . import ui
+        out("")
+        for g in groups:
+            out("VPN group %s: %s" % (g["name"], ui.unlock_group_line(g)))
+            for m in g["members"]:
+                out("  %s  [%s]" % (m["name"], m["chip"]))
     paused = any(r.get("paused") for r in rows)
     out("")
     if paused:

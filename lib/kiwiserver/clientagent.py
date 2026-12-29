@@ -70,7 +70,8 @@ LIMIT = 64 * 1024
 # 64: each answer signed for its request, and the result of an update once it ends
 # 65: read the answer's headers in any case and keep whole letters in the result of an update
 # 67: leave takes the locks of a managed computer away too; its logins and sudo stay
-VERSION = 67        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 68: says that it is a laptop (Disk unlock names a VPN group's PCs and laptops, backlog 460)
+VERSION = 68        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -86,6 +87,7 @@ echo "kernel $(uname -r)"
 echo "uptime $(cut -d. -f1 /proc/uptime)"
 c=$(timedatectl show -p NTPSynchronized --value 2>/dev/null); [ -n "$c" ] && echo "clock $c"        # kept right by a time server? (agent 21)
 echo "hostname $(cat /proc/sys/kernel/hostname)"
+case $(cat /sys/class/dmi/id/chassis_type 2>/dev/null) in 8|9|10|11|14|30|31|32) echo "chassis laptop" ;; esac      # (SMBIOS: portable to detachable)
 for i in $(ip -o link show type wireguard 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1); do
     echo "vpn $i $(ip -o -4 addr show dev "$i" 2>/dev/null | awk '{print $4}' | head -n 1)"
 done
@@ -3194,6 +3196,8 @@ def parse(text):
             out[k] = int(v)
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
             out[k] = plain(v)[:200]
+        elif k == "chassis" and v == "laptop":     # (agent 68)
+            out[k] = v
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
             out[k] = v
         elif k == "exit_gateway" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .:()-]{0,79}", v):     # or the node at home (agent 55)

@@ -58,6 +58,18 @@ def read(fleet_dir, strict=False):
     return {}
 
 
+def restored(data):
+    """A network backup's record (bytes), for the network made again from it: without the hours that a VPN group was Automatic for (Disk
+    unlock). Somebody may have stopped them since that backup."""
+    try:
+        state = json.loads(data)
+    except ValueError:
+        return data
+    if not isinstance(state, dict) or state.pop("unlock_groups", None) is None:
+        return data
+    return (json.dumps(state, indent=1, sort_keys=True) + "\n").encode()
+
+
 def _readable(state):
     # A broken map used to count as no installs. Even an apply of another machine could then erase the evidence.
     return (isinstance(state, dict) and all(isinstance(state.get(k, {}), dict) for k in ("installed_media", "applied", "server_installs"))

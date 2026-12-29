@@ -210,6 +210,8 @@ ROUTES.update(_routes(
     "jobs", "POST:/refresh POST:/api/check POST:/ack POST:/api/v1/ack POST:/hosts/{name}/again",
     # Unlock all: what Unlock disk is for each of them (the job's own rule, JOBS["unlock"]; the outside review, 6.2)
     "POST:/unlock/all",
+    # a VPN group's PCs and laptops unlock by themselves for some hours, and Stop: Unlock disk for each of them (backlog 460)
+    "POST:/unlock/group POST:/api/unlock/group",
     # a job's log: what a machine printed (kept in memory only for that reason). Its state and summary: read
     "GET:/api/jobs/{jid}/log"))
 ROUTES.update(_routes("updates", "POST:/hosts/{name}/now POST:/updates/skip POST:/api/updates/skip"))

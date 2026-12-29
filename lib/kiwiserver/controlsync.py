@@ -2060,6 +2060,24 @@ def order_api(fleet_dir, host, what, target="", key=None):
     return out
 
 
+def unlock_groups_api(fleet_dir, key=None):
+    """The VPN groups with PCs or laptops, as the control node's Disk unlock has them now (GET /api/unlock)."""
+    api, _key = api_for(fleet_dir, key, timeout=20)
+    status, out = api.call("GET", "/api/unlock")
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError("the control node refused: %s" % ((out or {}).get("error") if isinstance(out, dict) else status))
+    return out.get("groups") or []
+
+
+def unlock_group_api(fleet_dir, group, hours=None, key=None):
+    """A VPN group's PCs and laptops Automatic for `hours` (0: until switched off); None: no longer. The group as it is then."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/unlock/group", dict({"group": group}, **({"stop": True} if hours is None else {"hours": hours})))
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError("the control node refused: %s" % ((out or {}).get("error") if isinstance(out, dict) else status))
+    return out.get("group") or {}
+
+
 def orders_api(fleet_dir, host=None, key=None):
     """The orders of the last hours, of one machine when `host` is given."""
     api, _key = api_for(fleet_dir, key)

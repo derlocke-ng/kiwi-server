@@ -200,6 +200,10 @@ def standin(company, port):
     s = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
     s.url = "http://127.0.0.1:%d" % port
     ready(s)
+    for _ in range(90):         # (a company names a server's address from its first minute on; this one gets its own when it is up)
+        if address():
+            break
+        time.sleep(2)
     print("ready", flush=True)
     s.serve_forever()
 

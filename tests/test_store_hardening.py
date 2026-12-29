@@ -164,6 +164,21 @@ class TestTheStore(StoreBase):
             st.private_copy(recovery)
         self.assertEqual(left_in(self.run_dir, "kiwi-private-"), [])
 
+    def test_what_age_says_of_a_file_is_told_apart(self):
+        """Every line age 1.3.2 gave for some 700 files that were cut, changed or empty, both kinds of keys (29 Dec 2026)."""
+        damaged = ("failed to decrypt and authenticate payload chunk, file may be corrupted or tampered with", "bad header MAC", "unexpected EOF",
+                   "failed to read header: failed to parse header: failed to read line: EOF", "failed to read nonce: unexpected EOF",
+                   "failed to read header: failed to read header: EOF", "failed to read header: parsing age header: file is empty",
+                   'failed to read header: parsing age header: unexpected intro: "x"', "failed to read header: failed to parse header: malformed stanza: \"x\"",
+                   "failed to parse X25519 recipient: illegal base64 data at input byte 4",
+                   "failed to parse mlkem768x25519 recipient: illegal base64 data at input byte 4")
+        for kind, lines in ((store.BrokenArchive, damaged), (store.WrongKey, ("no identity matched any of the recipients", "malformed secret key: x")),
+                            (KiwiError, ("failed to open input file \"x\": open x: permission denied", "failed to read header: read x: input/output error"))):
+            for line in lines:
+                with self.subTest(line=line), self.assertRaises(KiwiError) as e:
+                    store._decrypted(types.SimpleNamespace(returncode=1, stdout=b"", stderr=("age: error: %s\n" % line).encode()), "this secret store")
+                self.assertIs(type(e.exception), kind, line)
+
     def test_a_store_that_cannot_be_linked_is_not_decrypted(self):
         """A plain secrets/ where its link goes: refused before any secret is in memory."""
         st, recovery = self.opened()

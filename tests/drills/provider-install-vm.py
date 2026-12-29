@@ -2,16 +2,20 @@
 """An install at a hosting provider without a drive for the ISO (docs/design/provider-install.md), without a provider: one VM in the
 lab, and beside it a stand-in of the company's API that really erases and starts it.
 
-    provider-install-vm.py standin hetzner|aws PORT      on the VM host (virsh, qemu-img, xorriso), as root
-    provider-install-vm.py drill hetzner|aws PORT DIR    where kiwi-server's tools are, in the VM host's network
+    provider-install-vm.py standin hetzner|aws PORT          on the VM host (virsh, qemu-img, xorriso), as root
+    provider-install-vm.py drill hetzner|aws PORT DIR [WITH]  where kiwi-server's tools are, in the VM host's network
 
 hetzner: Debian's cloud image and a script for cloud-init. aws: Fedora's CoreOS image and Ignition. The plug-ins are the released
-ones. The network is a throwaway of one master, installed, applied, restarted and unlocked. One PASS or FAIL line per check."""
+ones. The network is a throwaway of one master, installed, set up as the app does it (next --set-up), restarted and unlocked.
+WITH, any of: `ucore` (that system; SIZE=15G for the stand-in); `other` (after the install another server takes the address: nothing may
+be sent there); `cut` (the first set-up is killed in the middle of the volume key and again before its clean-up); `off` (restarted before
+its first set-up). One PASS or FAIL line per check."""
 import base64
 import http.server
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -22,7 +26,7 @@ SRC = os.path.dirname(os.path.dirname(HERE))
 LAB = "/mnt/nvme_2tb/share/virt"
 VM, MAC, DISK = "h714", "52:54:00:07:14:01", LAB + "/h714"
 TOKEN = "lab-token-of-the-stand-in"
-SIZE = "12G"            # the first apply writes the whole disk anew, so the file really gets this big
+SIZE = os.environ.get("SIZE", "12G")            # the first apply writes the whole disk anew, so the file really gets this big
 
 
 # ---- the VM ----
@@ -67,9 +71,41 @@ def erase(base, form, text):
     print(time.strftime("%H:%M:%S"), "erased with", base, flush=True)
 
 
+def other(wanted):
+    """Another server at the same address, with the same login and its own SSH host key; "" the one that was installed again."""
+    if not wanted:
+        for word in ("destroy", "undefine"):
+            virsh(word, VM + "-other", check=False)
+        return virsh("start", VM)
+    at, d = address(), DISK + "/other"
+    virsh("shutdown", VM)
+    for _ in range(60):
+        if state() == "off":
+            break
+        time.sleep(2)
+    else:
+        virsh("destroy", VM)
+    os.makedirs(d, exist_ok=True)
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", LAB + "/kiwi-lab/debian-13.qcow2", d + "/disk.qcow2"], check=True)
+    net = at.rpartition(".")[0]
+    for name, body in (("user-data", "#!/bin/bash\nuseradd -m -s /bin/bash core; mkdir -p ~core/.ssh; echo '%s' > ~core/.ssh/authorized_keys\nchown -R core ~core; "
+                                     "echo 'core ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/core\n" % wanted),
+                       ("meta-data", "instance-id: other-%d\nlocal-hostname: other\n" % time.time()),
+                       ("network-config", "version: 2\nethernets: { it: { match: { name: 'e*' }, addresses: [%s/24], gateway4: %s.1, nameservers: { addresses: [%s.1] } } }\n"
+                        % (at, net, net))):
+        with open("%s/%s" % (d, name), "w") as f:
+            f.write(body)
+    subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-V", "cidata", "-J", "-r", "-o", DISK + "/other.iso", d + "/user-data", d + "/meta-data",
+                    d + "/network-config"], check=True)
+    subprocess.run(["virt-install", "--name", VM + "-other", "--memory", "1024", "--vcpus", "1", "--import", "--osinfo", "generic", "--disk", d + "/disk.qcow2,bus=virtio",
+                    "--network", "network=default,model=virtio", "--graphics", "none", "--noautoconsole", "--disk", DISK + "/other.iso,device=cdrom"],
+                   check=True, capture_output=True)
+
+
 def gone():
-    virsh("destroy", VM, check=False)
-    virsh("undefine", VM, "--nvram", check=False)
+    for vm in (VM + "-other", VM):
+        virsh("destroy", vm, check=False)
+        virsh("undefine", vm, "--nvram", check=False)
     subprocess.run(["rm", "-rf", DISK], check=True)
 
 
@@ -102,6 +138,8 @@ class Hetzner(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path == "/lab/other":
+            return self.answer(200, other(body["key"]) or {})
         what = self.path.removeprefix("/v1/servers/7/actions/")
         if what == "rebuild":
             assert body["image"] == "debian-13"
@@ -119,6 +157,12 @@ def amazon():
     from tests import test_aws, test_reinstall
 
     class Handler(test_reinstall.TestAWS.handler):
+        def do_POST(self):
+            if self.path != "/lab/other":
+                return super().do_POST()
+            other(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["key"])
+            Hetzner.answer(self, 200, {})
+
         def respond(self, raw):
             s, params = self.server, dict(urllib.parse.parse_qsl(raw.decode()))
             action = params["Action"]
@@ -171,9 +215,29 @@ def check(ok, what):
     return ok
 
 
+def surroundings(work):
+    return dict(os.environ, KIWI_SERVER_HOME=SRC, KIWI_MEDIA_DIR=work + "/media", XDG_CACHE_HOME=os.path.dirname(work) + "/cache", HOME=work,
+                PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1")
+
+
+def killed_at(work, words, after, *args):
+    """The command, killed with everything it started `after` seconds after it said the words."""
+    p = subprocess.Popen([SRC + "/bin/kiwi-server", *args], env=dict(surroundings(work), KIWI_SSH_REUSE="0"), text=True, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    seen = False
+    for line in p.stdout:
+        print("    " + line.rstrip(), flush=True)
+        if words in line:
+            time.sleep(after)
+            os.killpg(p.pid, signal.SIGKILL)
+            seen = True
+            break
+    p.wait()
+    return seen
+
+
 def kiwi(work, *args, quiet=False, timeout=3600, stdin=None):
-    env = dict(os.environ, KIWI_SERVER_HOME=SRC, KIWI_MEDIA_DIR=work + "/media", XDG_CACHE_HOME=os.path.dirname(work) + "/cache", HOME=work,
-               PYTHONDONTWRITEBYTECODE="1")
+    env = surroundings(work)
     r = subprocess.run([SRC + "/bin/kiwi-server", *args], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        timeout=timeout, input=stdin)
     with open(work + "/log", "a") as f:
@@ -183,7 +247,8 @@ def kiwi(work, *args, quiet=False, timeout=3600, stdin=None):
     return r
 
 
-def drill(company, port, work):
+def drill(company, port, work, more):
+    import urllib.request
     import yaml
     os.makedirs(work)
     fleet, api = work + "/net/fleet.yaml", "http://127.0.0.1:%d" % port
@@ -208,6 +273,10 @@ def drill(company, port, work):
     with open(fleet, "w") as f:
         yaml.safe_dump(data, f, sort_keys=False)
     check(h["target"] == "coreos" and h["unlock"].get("ssh") and "debian" not in h, "first-run setup writes CoreOS with Boot SSH for it")
+    if "ucore" in more:
+        h["target"] = "ucore"
+        with open(fleet, "w") as f:
+            yaml.safe_dump(data, f, sort_keys=False)
     with open(work + "/net/secrets/%s.token" % company, "w") as f:
         json.dump({"login": login, "at": int(time.time())}, f)
     r = kiwi(work, "build", fleet, "quince", quiet=True)
@@ -218,16 +287,21 @@ def drill(company, port, work):
     if not check(r.returncode == 0, "installed at the stand-in (%d s)" % (time.time() - t0)):
         return
     secrets = work + "/net/secrets/"
-    known = [ln.split()[0] for ln in open(secrets + "known_hosts").read().splitlines() if not ln.startswith("@")]
-    where = known[-1] if known else ""
-    check(len(known) == 1 and not os.path.exists(secrets + "first-login/quince"), "its proven SSH host key is on record")
+    where = re.findall(r"--ssh \S+@(\S+)", r.stdout)[-1]
+    rec, known = json.load(open(secrets + "first-login/quince")), open(secrets + "known_hosts").read().splitlines()
+    check(rec["stage"] == "proven" and rec["once"] and len(rec["keys"]) == 3
+          and all("%s %s" % (a, k) in known for a in (where, "master.example.org") for k in rec["keys"]), "its proven SSH host keys are on record")
     once = open(secrets + "luks/quince.once").read().strip()
 
-    def ssh(command, stdin=None):
+    def ssh(command, stdin=None, known=None):
         keys = [os.path.join(secrets, x) for x in os.listdir(secrets) if x.endswith(".pub") and "admin" in x]
-        argv = ["ssh", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + secrets + "known_hosts",
+        argv = ["ssh", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=" + ("accept-new" if known else "yes"),
+                "-o", "UserKnownHostsFile=" + (known or secrets + "known_hosts"),
                 "-o", "IdentitiesOnly=yes"] + [y for k in keys for y in ("-i", k[:-4])] + [data["defaults"].get("admin", {}).get("user", "core") + "@" + where, command]
-        return subprocess.run(argv, input=stdin, text=True, capture_output=True, timeout=120)
+        try:
+            return subprocess.run(argv, input=stdin, text=True, capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(argv, 255, "", "no answer")
     opens = "sudo cryptsetup open --test-passphrase --key-file=- /dev/disk/by-partlabel/root && echo opens"
     r = ssh("sudo cryptsetup status root | sed -n 's/^ *type: *//p'; sudo ls /boot/kiwi-install.key; cat /proc/cmdline; sudo cryptsetup luksDump /dev/disk/by-partlabel/root | grep -A9 'Digests:'")
     print("    " + r.stdout.replace("\n", "\n    "))
@@ -235,8 +309,54 @@ def drill(company, port, work):
     check("LUKS2" in r.stdout and "rd.luks.key=" in r.stdout, "its root is encrypted, and opens with the one-time password until the first apply")
     check("opens" in ssh(opens, once).stdout, "the one-time password opens the disk")
 
-    r = kiwi(work, "apply", fleet, "quince", "--ssh", "%s@%s" % (data["defaults"].get("admin", {}).get("user", "core"), where))
-    check(r.returncode == 0, "applied")
+    set_up = ("next", fleet, "quince", "--set-up", "--yes", "--at", where)
+
+    def answers(seconds=300):
+        until = time.time() + seconds
+        while time.time() < until:
+            if ssh("true").returncode == 0:
+                return True
+            time.sleep(5)
+        return False
+    if "off" in more:
+        ssh("sudo systemctl reboot")
+        time.sleep(20)
+        check(answers(600), "a restart before its first set-up needs nobody: the one-time password is on the boot partition")
+    if "other" in more:
+        public = open(next(os.path.join(secrets, x) for x in os.listdir(secrets) if x.endswith(".pub") and "admin" in x)).read().strip()
+
+        def server(key):
+            urllib.request.urlopen(urllib.request.Request(api + "/lab/other", json.dumps({"key": key}).encode(), method="POST"), timeout=300).read()
+
+        def there(command):         # the drill's own login there, with a list of its own
+            return ssh(command, known=work + "/other-hosts")
+        server(public)
+        until = time.time() + 300
+        while time.time() < until and "other" not in there("hostname; cloud-init status --wait").stdout:
+            time.sleep(5)
+        check("other" in there("hostname").stdout, "another server has the address, with the same login")
+        mine = there("sudo journalctl _COMM=sshd-session _COMM=sshd -o cat | grep -c '^Accepted'").stdout.strip()
+        r = kiwi(work, *set_up)
+        now = there("sudo journalctl _COMM=sshd-session _COMM=sshd -o cat | grep -c '^Accepted'; sudo ls -A /var/lib/kiwi-server 2>&1").stdout.split("\n")
+        print("    logins there before and after:", mine, now, flush=True)
+        check(r.returncode != 0 and "host key" in r.stdout and int(now[0]) == int(mine) + 1 and "No such file" in now[1],
+              "Set up stops, and nobody but this drill logged in there")
+        server("")
+        check(answers(600), "the installed one is back at its address")
+    if "cut" in more:
+        check(killed_at(work, "new volume key", 12, *set_up), "killed in the middle of the new volume key")
+        r = ssh("ps -C cryptsetup -o args=; sudo cryptsetup luksDump /dev/disk/by-partlabel/root | grep -iE 'reencrypt|requirements'; sudo ls /boot/kiwi-install.key")
+        print("    " + r.stdout.replace("\n", "\n    "), flush=True)
+        check("reencrypt" in r.stdout, "the disk is in the middle of it")
+        check(killed_at(work, "the one-time LUKS password is replaced", 0, *set_up), "killed again, right after the password")
+        r = ssh("sudo ls /boot/kiwi-install.key; rpm-ostree kargs")
+        check("kiwi-install.key" in r.stdout.split("\n")[0] and "rd.luks.key=" in r.stdout and os.path.exists(secrets + "first-login/quince"),
+              "the clean-up is still to do, and the record says so")
+    r = kiwi(work, *set_up)
+    check(r.returncode == 0, "set up as the app does it")
+    if "ucore" in more:
+        check("ucore" in ssh("rpm-ostree status --booted").stdout, "it runs uCore")
+    check(not os.path.exists(secrets + "first-login/quince"), "the record of the install is gone")
     key = open(secrets + "luks/quince.key").read().strip() if os.path.exists(secrets + "luks/quince.key") else ""
     r = ssh("sudo ls /boot/kiwi-install.key /etc/luks/root /etc/kiwi-server/first-login 2>&1; sudo cat /etc/crypttab; rpm-ostree kargs; "
             "sudo cryptsetup luksDump /dev/disk/by-partlabel/root | grep -A9 'Digests:'")
@@ -269,6 +389,6 @@ if __name__ == "__main__":
     elif what == "gone":
         gone()
     else:
-        drill(company, port, sys.argv[4])
+        drill(company, port, sys.argv[4], sys.argv[5:])
         print("all passed" if not fails else "%d failed: %s" % (len(fails), "; ".join(fails)), flush=True)
         sys.exit(1 if fails else 0)

@@ -277,15 +277,17 @@ seen_by() {     # what a person of one network sees of the other cloud without a
             say "SEEN $n's device, no login: cloud.$m/$c: $(dev $n "curl -s -m 12 -o /dev/null -w '%{http_code} %{size_download} bytes' -H 'OCS-APIRequest: true' --cacert /run/lk/dev/both-$n.pem https://cloud.$m.$o.internal/$c" 2>/dev/null)"; done; done; }
 
 works() { ctl "python3 /run/lk/share.py --look" >/dev/null 2>&1; }      # the share that stands (share --keep): changed by sara, read by nora
-back() {        # SECONDS WHAT: how long until the share that stands works again. Nextcloud looks after a cloud that did not answer
-                # once in ten minutes, however soon the link is back (its storages' RECHECK_TTL_SEC); a new share works at once
+back() {        # SECONDS WHAT: how long until the share that stands works again. When somebody asks for it while the link is away,
+                # Nextcloud leaves it alone for up to 20 minutes, however soon the link is back (its Availability wrapper: 600 s,
+                # and the last look noted 600 s ahead). A new share works at once
     local t=$SECONDS; wait_for "$1" works; check $? "$2: the share that stood works again ($((SECONDS - t)) s after)"; }
 
 both_ways() { [ "$(code_of north https://cloud.medlar.south.internal/status.php)" = "200 0" ] && [ "$(code_of south https://cloud.quince.north.internal/status.php)" = "200 0" ]; }
 restart() {     # MACHINE: restarted. A control node's store stays closed then (plain disks here); the share must not need it
-    local m=$1; vh "$V reboot $N-$m >/dev/null"; sleep 20; wait_for 240 answers ${IP[$m]}; check $? "$m is up again"; back 900 "$m restarted"
-    # (a node's tunnel may be the last to come back: up to three minutes after its master)
-    wait_for 200 both_ways; check $? "both devices open the other cloud"; }
+    local m=$1 t; vh "$V reboot $N-$m >/dev/null"; t=$SECONDS; sleep 20; wait_for 240 answers ${IP[$m]}; check $? "$m is up again ($((SECONDS - t)) s)"
+    # (a node's tunnel comes back up to three minutes after its master's restart: WireGuard's own time for a peer that forgot it)
+    wait_for 400 both_ways; check $? "both devices open the other cloud ($((SECONDS - t)) s after the restart)"
+    back 1500 "$m restarted, nobody asked for the share meanwhile"; }
 
 cut() {         # the link away for CUT seconds: nothing passes between the two masters
     local s=${CUT:-900}; vh "nft -f -" <<NFT
@@ -298,14 +300,14 @@ NFT
     check $? "the link is cut"; sleep 30
     say "SEEN during the cut: $(ctl "python3 /run/lk/share.py --while-cut" 2>&1 | tr '\n' ' ')"
     ! works; check $? "the share does not work while the link is away"
-    sleep $((s > 90 ? s - 90 : 1)); vh "nft delete table bridge lk608"; back 900 "the link was away for $s s"; }
+    sleep $((s > 90 ? s - 90 : 1)); vh "nft delete table bridge lk608"; back 1500 "the link was away for $s s"; }
 
 keys() {        # a new WireGuard key on north's master: announced, then switched. The lab's devices take their configs again after it
     local f=north/fleet.yaml l=$LOGS/keys.log
     { k north rotate $f wireguard tarte && k north apply $f tarte quince && k north rotate $f wireguard tarte --switch --anyway; } > "$l" 2>&1 </dev/null
     check $? "north's master has a new WireGuard key"
     ctl "rm -f /home/anna/north/secrets/devices/dev-north.conf.old"; k north device add $f dev-north --reuse-peer >> "$l" 2>&1 </dev/null; k north device add $f pc-north --split --reuse-peer >> "$l" 2>&1 </dev/null
-    pc >/dev/null; t_devices >/dev/null; back 900 "new WireGuard key on tarte"; }
+    pc >/dev/null; t_devices >/dev/null; back 1500 "new WireGuard key on tarte"; }
 
 t_again() {
     local x; people; ctl 'cat > /run/lk/share.py; rm -f /run/lk/kept' < "$top/tests/drills/linked-clouds-share.py"

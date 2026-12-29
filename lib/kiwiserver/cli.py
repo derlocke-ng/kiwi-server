@@ -14717,8 +14717,8 @@ def cmd_unlock(args):
         # the boot systems' SSH keys as the network has them now (a controller phone's key came or went:
         # docs/design/unlock-kit.md): written and the boot system rebuilt, nothing else of the machine touched
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
-        todo = boot_systems(fleet, [args.host] if args.host else ())
-        failed = []
+        todo = boot_systems(fleet, [args.host] + list(getattr(args, "more", None) or []) if args.host else ())
+        failed, back = [], "when it is back" if os.environ.get("KIWI_CONTROL_JOB") else "with its next apply"
         for h in todo:
             try:
                 if unlock._initramfs_ssh(h, remote.reach(h), servers):     # (a kernel's boot system not made: said by its kernel)
@@ -14726,6 +14726,9 @@ def cmd_unlock(args):
                 else:
                     util.say("%s: its boot system has the SSH keys of now" % h.name)
             except KiwiError as e:
+                if isinstance(e, remote.Unreachable) or unlock.waiting_place(h):    # (off, asleep, or it waits at boot: no failure)
+                    util.say("%s does not answer: its boot system gets the SSH keys %s" % (h.name, back))
+                    continue
                 failed.append(h.name)
                 util.warn("%s: its boot system's SSH keys were not written: %s" % (h.name, str(e).splitlines()[-1][:160]))
         store.Store.for_fleet(fleet.path).sync()

@@ -9573,10 +9573,10 @@ def make_app(control: Control):
         if name in storemod.OWN_WAYS:
             return JSONResponse({"error": "%s is %s: it is not removed here" % (name, CONTROLLER_WORDS[name])}, status_code=400)
         try:
-            control.cred_reset().remove(name, who)
+            still = control.cred_reset().remove(name, who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        return {"removed": name, "controllers": controller_rows(who)}
+        return dict({"removed": name, "controllers": controller_rows(who)}, **({"warning": still + "."} if still else {}))
 
     @app.get("/api/devices/{name}/seen")
     def api_device_seen(request: Request, name: str):
@@ -10623,17 +10623,17 @@ def make_app(control: Control):
     @app.post("/api/unlock/key")
     async def api_unlock_key(request: Request):
         """{public: "ssh-ed25519 AAAA…"}: the asking controller's own SSH key for the boot systems (the command `unlock`
-        only). {job}: this node writes it into the boot systems at once; `GET /api/unlock` says `ready` per machine.
-        {public: null} takes it away."""
+        only). This node writes it into each boot system as soon as its machine answers, behind this answer ({job: ""}: there is none
+        to wait for); `GET /api/unlock` says `ready` per machine. {public: null} takes it away."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
         try:
-            jid = await run_in_threadpool(control.set_unlock_key, who, (body or {}).get("public"))
-        except KiwiError as e:          # (saved, but its job did not start: 503, never {"job": ""} as if nothing was due)
-            return JSONResponse({"error": str(e)}, status_code=503 if util.named(e, "boot-keys-not-started") else 400)
-        return {"job": jid}
+            await run_in_threadpool(control.set_unlock_key, who, (body or {}).get("public"))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"job": ""}
 
     @app.get("/activity")
     def activity(request: Request):
@@ -11630,8 +11630,8 @@ def make_app(control: Control):
             if what == "remove":
                 if name == bearer(request):       # also when the page's login is sent beside the controller's token
                     return went(request, "/controllers", error="That is the computer asking: remove it from another one.", status=409)
-                control.cred_reset().remove(name, u)
-                return went(request, "/controllers", "%s is removed." % name, removed=name)
+                still = control.cred_reset().remove(name, u)
+                return went(request, "/controllers", "%s is removed.%s" % (name, " %s." % still if still else ""), removed=name)
             if what == "person":
                 control.set_person(name, person, u, any(c for _w, c in asking(request)))    # (Kiwi posts the page's form with its token: a controller then)
                 whose = str(person or "").strip().lower()

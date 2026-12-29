@@ -440,6 +440,92 @@ class TestWireguardRotation(Base):
         self.assertEqual((self.gate.keys(), self.data()), ((new, new), (new, new)))
         self.assertTrue(self.entry()["switched"] and not self.entry()["put"])
 
+    def cut(self, name, on=None, after=False):
+        """A switch that the control node's restart ends at (`after`: right after) this step."""
+        on = on or sys.modules["kiwiserver.rotate"]
+        real = getattr(on, name)
+
+        def stop(*a, **kw):
+            if after:
+                real(*a, **kw)
+            raise SystemExit("cut off")
+        with mock.patch.object(on, name, stop), self.assertRaises(SystemExit):
+            self.rotate(switch=True)
+
+    def test_a_switch_cut_off_on_the_new_key_is_ended_while_a_client_is_away(self):
+        """The master runs with the new key and only the network's data do not know it: nobody more is cut off by ending it (backlog
+        704). Whoever is away gets nothing sent: the wg0.conf there stays as it is until the data name the key."""
+        behind, pushed, push = [("desk", "off")], [], wgplain.push
+        for name, on, after in (("push", wgplain, True), ("_confirmed", rotate, False), ("_standbys", rotate, False),
+                                ("set_server_key", wgplain.Peers, True), ("_rekey_configs", rotate, False), ("_rekey_configs", rotate, True)):
+            with self.subTest(cut_at=name, after=after):
+                self.rotate()
+                new = self.entry()["new"]
+                self.cut(name, on, after)
+                number = self.entry()["put"]["number"]
+                self.assertEqual((self.gate.keys(), self.entry()["switched"]), ((new, new), None))
+                pushed.clear()
+                with mock.patch.object(wgplain, "push", lambda *a, **kw: pushed.append(self.data()) or push(*a, **kw)):
+                    self.rotate(switch=True, behind=lambda: behind)
+                self.assertEqual(pushed, [(new, new)])          # (the peers, as after every switch)
+                self.assertEqual((self.gate.keys(), wgplain.number_of(self.gate.text().encode())[0]), ((new, new), number))
+                self.assertTrue(self.entry()["switched"] and not self.entry()["put"])
+                self.rotate(back=True)
+                self.rotate(cancel=True)
+
+    def test_a_second_try_cut_off_before_its_push_is_ended_too(self):
+        """The record counts one further than the master. The data take the record's number: a push on its way then is no newer key."""
+        self.rotate()
+        new = self.entry()["new"]
+        self.cut("_confirmed")
+        st = rotate.load(self.f)
+        st["wireguard"]["gate"]["put"]["number"] += 1
+        number = st["wireguard"]["gate"]["put"]["number"]
+        rotate._save(self.f, st)
+        self.rotate(switch=True, behind=lambda: [("desk", "off")])
+        self.assertEqual((self.gate.keys(), self.data(), self.entry()["put"]), ((new, new), (new, new), None))
+        self.assertEqual(wgplain.number_of(self.gate.text().encode())[0], number)
+
+    def test_a_switch_cut_off_before_the_new_key_runs_asks_as_before(self):
+        """Nothing is sent, and the record stays: the master has the old key, or the file alone, or says nothing."""
+        behind = [("desk", "off")]
+        for name, on, mark in (("push", wgplain, ""), ("_confirmed", rotate, "stuck"), ("_confirmed", rotate, "away")):
+            with self.subTest(cut_at=name, mark=mark):
+                self.rotate()
+                new = self.entry()["new"]
+                if mark == "stuck":
+                    self.gate.mark("stuck")
+                self.cut(name, on)
+                self.gate.away = mark == "away"
+                before = (self.gate.keys(), self.gate.text(), self.data(), self.entry())
+                self.assertEqual(before[0], {"": (self.old, self.old), "stuck": (self.old, new), "away": (new, new)}[mark])
+                with self.assertRaisesRegex(KiwiError, "Not fetched yet: .*desk"):
+                    self.rotate(switch=True, behind=lambda: behind)
+                self.assertEqual((self.gate.keys(), self.gate.text(), self.data(), self.entry()), before)
+                self.gate.away = False
+                self.gate.mark("stuck", False)
+                self.rotate(back=True)
+                self.rotate(cancel=True)
+
+    def test_a_master_that_lost_the_new_key_meanwhile_gets_it_only_after_the_question(self):
+        """It said the new key, then somebody put the old one back by hand: before anything is sent the clients are asked about."""
+        self.rotate()
+        old = self.gate.text()
+        self.cut("_confirmed")
+        entry, asked, ask = self.entry(), [], wgplain.ask
+
+        def by_hand(*a):
+            got = ask(*a)
+            if not asked:
+                write(self.gate.conf, old)
+                write(os.path.join(self.gate.dir, "key"), self.old + "\n")
+            asked.append(got)
+            return got
+        with mock.patch.object(wgplain, "ask", by_hand), self.assertRaisesRegex(KiwiError, "Not fetched yet: .*desk"):
+            self.rotate(switch=True, behind=lambda: [("desk", "off")])
+        self.assertEqual([x[:2] for x in asked], [(entry["new"],) * 2, (self.old,) * 2])
+        self.assertEqual((self.gate.keys(), self.data(), self.entry()["put"]), ((self.old, self.old), (self.old, self.old), entry["put"]))
+
     def test_the_record_is_kept_before_the_master_is_touched(self):
         self.rotate()
         kept = []
@@ -1647,6 +1733,39 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         for hosts, at in (([], "skip"), (["deb2"], "now")):
             with self.assertRaises(KiwiError):
                 self.c.argv("rotate-machine-key", hosts, at)
+
+    def test_a_switch_cut_off_on_the_new_key_goes_on_while_a_client_is_away(self):
+        """The master says that it runs with the new key: the control node ends the switch, whoever is away (backlog 704). Without that word
+        it waits as before: no job that fails every half hour."""
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        for n in ("gateb", "ctl", "off"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg")
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next")
+        self.report("desk1", "agent 20", "wg " + self.old, "next " + new, desktop=True)
+
+        def says(put, *keys):
+            st = rotate.load(self.f)
+            st["wireguard"]["gate"]["put"] = put
+            rotate._save(self.f, st)
+            self.report("gate", "kiwi-engine agent 3", "kiwi-engine wg", " ".join(("kiwi-engine server",) + keys))
+            self.now += 3600
+            row = next(m for m in self.c.rotation()["wireguard"] if m["name"] == "gate")
+            return self.c.rotation_tick(), [w["name"] for w in row["switch_waits"]]
+        put = {"to": "new", "number": 1, "at": "2026-12-13T03:31:00"}
+        for was, keys in ((None, (self.old, self.old)), (put, (self.old, self.old)), (put, (new, self.old)), (put, (new,)), (put, (new, "off")),
+                          (None, (new, new)), (dict(put, to="old"), (new, new))):
+            with self.subTest(was=was, keys=keys):
+                self.assertEqual(says(was, *keys), ([], ["deb2"]))
+                with self.assertRaisesRegex(KiwiError, "Not fetched yet"):
+                    self.c.argv("rotate-wireguard", [], "switch", "gate")
+        self.assertEqual(says(put, new, new), (["job"], []))
+        self.assertEqual(self.started[-1][:4], ("rotate-wireguard", "switch", "gate", "control"))
+        self.assertIn("cut off", self.started[-1][4])
+        audit = json.dumps(self.c.audit_tail())
+        self.assertIn("gate has its new WireGuard key already", audit)
+        self.assertNotIn("every machine and desktop with a tunnel", audit)
+        self.assertEqual([x for x in self.c.argv("rotate-wireguard", [], "switch", "gate") if "named" in x], [])
 
     def test_without_a_window_the_switch_comes_once_everything_has_the_key(self):
         y = yaml_load(self.f.path)

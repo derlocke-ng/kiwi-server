@@ -2852,7 +2852,9 @@ class Control:
             window = pieces.window_of(h.updates())
             row = {"window": pieces.window_words(window), "switches": None, "finishes": None, "switch_waits": [], "waits": []}
             if not e.get("switched") or e.get("put"):      # (a way back that did not end has both)
-                sw = rotatemod.switch_waits(fleet, master, self.reports_dir, self._seen_path(), self._phones_path(), now)
+                row["runs_new"] = rotatemod.says_new(e, machines.get(master))       # (nobody more is cut off by ending the switch)
+                sw = [] if row["runs_new"] else rotatemod.switch_waits(
+                    fleet, master, self.reports_dir, self._seen_path(), self._phones_path(), now)
                 row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
                 if e.get("switch") == "window" and not sw:
                     # (one that did not end goes on at once: the master may have the new key already)
@@ -3401,11 +3403,15 @@ class Control:
         for master, row in sorted((steps.get("wireguard") or {}).items()):
             key = "wireguard:" + master
             if row.get("switches") is not None and now >= row["switches"] and due(key):
-                self.audit("control", "%s switches to its new WireGuard key by itself%s: every machine and desktop with a "
-                                      "tunnel to it has the key" % (master, " in its maintenance window (%s)" % row["window"]
-                                                                    if row.get("window") else ""))
-                started.append(self.start("rotate-wireguard", [], user="control", at="switch", module=master,
-                                          why="switched by the control node%s" % (" in its maintenance window" if row.get("window") else "")))
+                if row.get("runs_new"):
+                    self.audit("control", "%s has its new WireGuard key already: the switch that was cut off is finished" % master)
+                    why = "finished by the control node: the switch was cut off, and the master has its new key"
+                else:
+                    self.audit("control", "%s switches to its new WireGuard key by itself%s: every machine and desktop with a "
+                                          "tunnel to it has the key" % (master, " in its maintenance window (%s)" % row["window"]
+                                                                        if row.get("window") else ""))
+                    why = "switched by the control node%s" % (" in its maintenance window" if row.get("window") else "")
+                started.append(self.start("rotate-wireguard", [], user="control", at="switch", module=master, why=why))
             elif row.get("finishes") and now >= row["finishes"] and due(key):
                 self.audit("control", "the rotation of %s's WireGuard key finishes by itself: every machine and desktop has "
                                       "answered through the new key for %s" % (master, _hours(self.finish_after)))

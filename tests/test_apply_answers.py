@@ -9,6 +9,8 @@ import tempfile
 import time
 import types
 import unittest
+import urllib.error
+import urllib.request
 from unittest import mock
 
 import test_kiwiserver as tk
@@ -392,8 +394,8 @@ class TestTheCommand(tk.Base):
                      "[Interface]\nPrivateKey = k\nAddress = 10.8.0.%d/24\n\n[Peer]\nPublicKey = p\nAllowedIPs = 0.0.0.0/0\nEndpoint = v:51820\n" % (7 + n))
         return self.fleet({"defaults": self.base_defaults(), "hosts": {
             "gate": {"role": "master", "master": self.master()},
-            "sh3": {"role": "node", "node": {"modules": ["reverse-proxy", "vault"]}},
-            "mango": {"role": "node", "node": {"modules": ["reverse-proxy", "paste"]}}}})
+            "sh3": {"role": "node", "node": {"modules": ["reverse-proxy", "vault"], "vpn_ip": "10.8.0.7"}},
+            "mango": {"role": "node", "node": {"modules": ["reverse-proxy", "paste"], "vpn_ip": "10.8.0.8"}}}})
 
     def apply(self, *args, rc=0, says=b""):
         sent = {}
@@ -444,6 +446,72 @@ class TestTheCommand(tk.Base):
         told = applyask.shell(applyask.parse("without-backup:immich"))
         for follow in (False, True):
             self.assertIn("KIWI_NO_BACKUP_FOR=immich", cli.self_apply(role=told + cli.run_role(), follow=follow))
+
+
+class TestThePage(tk.WebBase):
+    """The buttons' forms, the page of the data and the API, against the real control page."""
+
+    def api(self, body):
+        req = urllib.request.Request(self.url + "/api/answer", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer tok"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_a_click_answers_for_that_machine(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        name = sorted(self.f.hosts)[0]
+        token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
+        info, done = {"hosts": [{"name": name, "modules": ["immich", "paste", "docs"]}]}, []
+        two = dict(ASKS, data=ASKS["data"] + [dict(ASKS["data"][0], app="docs")])
+        with mock.patch.object(self.c, "start", lambda action, hosts=(), **kw: done.append((action, list(hosts), kw["module"])) or "j1"), \
+                mock.patch.object(self.c, "order", lambda host, what, target, user: done.append((host, what, target)) or {"id": "o1"}), \
+                mock.patch.object(self.c, "fleet_info", lambda *a, **k: info), \
+                mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None), \
+                mock.patch.object(self.c, "asked_by", lambda host: two):
+            where = "/hosts/%s/answer" % name
+            self.assertEqual(self.ask(where, {"csrf": token, "answer": "without-backup:immich"}), (303, "/jobs/j1"))
+            self.assertEqual(self.ask(where, {"csrf": token, "data-from:paste": "docker", "data-from:docs": "podman"}), (303, "/jobs/j1"))
+            self.assertEqual(self.api({"host": name, "data_from": {"paste": "docker", "docs": "docker"}}), (200, {"job": "j1"}))
+            self.assertEqual(done, [("apply", [name], "without-backup:immich"), ("apply", [name], "data-from:docs:podman,data-from:paste:docker"),
+                                    ("apply", [name], "data-from:docs:docker,data-from:paste:docker")])
+            del done[:]
+            for body in ({"host": name}, {"host": name, "without_backup": ["vault"]}, {"host": name, "without_backup": "immich"}, {"host": name, "data_from": {"paste": "rkt"}},
+                         {"host": name, "without_backup": ["$(id)"]}, {"host": name, "without_backup": ["immich"], "more": 1}, []):
+                self.assertEqual(self.api(body)[0], 400, body)
+            for answer in ("", "without-backup:vault", "without-backup:$(id)", "x"):
+                code, back = self.ask(where, {"csrf": token, "answer": answer})
+                self.assertEqual((code, "/jobs/" in back), (303, False), answer)
+            self.assertNotEqual(self.ask(where, {"answer": "without-backup:immich"}), (303, "/jobs/j1"))     # (no token of the page's own)
+            self.assertEqual(done, [])
+        with mock.patch.object(self.c, "asked_by", lambda host: two):
+            code, page = self.ask("/hosts/%s/data" % name)
+            self.assertEqual(code, 200)
+            self.assertIn('name="data-from:paste"', page)
+            self.assertLess(page.index("3.0 KB, last written"), page.index("1.2 GB, last written"))
+        with mock.patch.object(self.c, "order", lambda host, what, target, user: done.append((host, what, target)) or {"id": "o1"}), \
+                mock.patch.object(self.c, "fleet_info", lambda *a, **k: info), \
+                mock.patch.object(self.c, "asked_by", lambda host: dict(ASKS, by="agent")):
+            code, back = self.ask(where, {"csrf": token, "answer": "data-from:paste:docker"})
+            self.assertEqual((code, back.startswith("/hosts/%s?" % name), done), (303, True, [(name, "answer", "data-from:paste:docker")]))
+        with mock.patch.object(self.c, "asked_by", lambda host: ASKS):
+            code, page = self.ask("/hosts/%s/data" % name)
+            self.assertIn('name="answer" value="data-from:paste:docker"', page)
+
+    def test_the_order_is_signed_with_the_answer_in_it(self):
+        self.ask("/login", {"password": self.PW})
+        name = sorted(self.c._agent_keys())[0]
+        with mock.patch.object(self.c, "fleet_info", lambda *a, **k: {"hosts": [{"name": name, "modules": ["immich"]}]}):
+            o = self.c.order(name, "answer", "without-backup:immich", user="plum")
+            for bad in ("without-backup:vault", "without-backup:immich;id", "", "-"):
+                with self.assertRaises(KiwiError, msg=bad):
+                    self.c.order(name, "answer", bad)
+        self.assertEqual((o["what"], o["target"]), ("answer", "without-backup:immich"))
+        line = [e for e in self.c.audit_tail(20) if "answered the apply" in str(e.get("what"))]
+        self.assertEqual([(e["what"], e["user"]) for e in line], [("answered the apply of %s: immich without a backup" % name, "plum")])
 
 
 if __name__ == "__main__":

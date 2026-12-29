@@ -1,0 +1,575 @@
+======== file .build-coreos 0600
+======== file .build-coreos-plain 0600
+======== file .build-coreos-tang 0600
+======== file .build-debian 0600
+======== file .build-debian-crypt 0600
+======== file .build-debian-parts 0600
+======== file .build-ucore 0600
+======== file coreos-plain/README.txt 0644
+(the same as coreos-plain: file coreos-plain/README.txt 0644)
+======== file coreos-plain/coreos-plain.bu 0600
+(the same as coreos-plain: file coreos-plain/coreos-plain.bu 0600)
+======== file coreos-plain/coreos-plain.ign 0600
+ignition of coreos-plain.bu
+======== file coreos-plain/coreos-plain.iso 0600
+golden iso
+======== file coreos-plain/coreos-plain.iso.id 0644
+golden-media-id
+======== file coreos-plain/coreos-plain.iso.install 0600
+{"name": "coreos-plain", "target": "coreos", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file coreos-plain/coreos-plain.role.sh 0600
+THE ROLE SCRIPT
+======== file coreos-tang/README.txt 0644
+(the same as coreos-tang: file coreos-tang/README.txt 0644)
+======== file coreos-tang/coreos-tang.bu 0600
+(the same as coreos-tang: file coreos-tang/coreos-tang.bu 0600)
+======== file coreos-tang/coreos-tang.ign 0600
+ignition of coreos-tang.bu
+======== file coreos-tang/coreos-tang.iso 0600
+golden iso
+======== file coreos-tang/coreos-tang.iso.id 0644
+golden-media-id
+======== file coreos-tang/coreos-tang.iso.install 0600
+{"name": "coreos-tang", "target": "coreos", "disk": "auto", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file coreos-tang/coreos-tang.role.sh 0600
+THE ROLE SCRIPT
+======== file coreos/README.txt 0644
+(the same as coreos: file coreos/README.txt 0644)
+======== file coreos/coreos.bu 0600
+(the same as coreos: file coreos/coreos.bu 0600)
+======== file coreos/coreos.ign 0600
+ignition of coreos.bu
+======== file coreos/coreos.iso 0600
+golden iso
+======== file coreos/coreos.iso.id 0644
+golden-media-id
+======== file coreos/coreos.iso.install 0600
+{"name": "coreos", "target": "coreos", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file coreos/coreos.role.sh 0600
+THE ROLE SCRIPT
+======== file debian-crypt/README.txt 0644
+(the same as debian-crypt: file debian-crypt/README.txt 0644)
+======== file debian-crypt/debian-crypt.iso 0600
+golden iso
+======== file debian-crypt/debian-crypt.iso.id 0644
+golden-media-id
+======== file debian-crypt/debian-crypt.iso.install 0600
+{"name": "debian-crypt", "target": "debian", "disk": "auto", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file debian-crypt/debian-crypt.kiwi-server/20auto-upgrades 0644
+(the same as debian: file debian/debian.kiwi-server/20auto-upgrades 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/52kiwi-updates 0644
+(the same as debian: file debian/debian.kiwi-server/52kiwi-updates 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/agent-install.key 0600
+golden-agent-key
+(no line break at its end)
+======== file debian-crypt/debian-crypt.kiwi-server/agent-install.sh 0600
+THE AGENT
+======== file debian-crypt/debian-crypt.kiwi-server/authorized_keys 0600
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+======== file debian-crypt/debian-crypt.kiwi-server/dropbear-authorized_keys 0600
+no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+======== file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/guard.sh 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/guard.sh 0755)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-loopback 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/kiwi-loopback 0755)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-reboot-if-required.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-reboot-if-required.timer 0644
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-role.service 0644
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/kiwi-role.service 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-unlock-ip 0644
+IP=192.0.2.10::192.0.2.1:255.255.255.0::IFACE:off
+======== file debian-crypt/debian-crypt.kiwi-server/late.sh 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/late.sh 0755)
+======== file debian-crypt/debian-crypt.kiwi-server/media-id 0644
+golden-media-id
+======== file debian-crypt/debian-crypt.kiwi-server/motd 0644
+golden
+======== file debian-crypt/debian-crypt.kiwi-server/role.sh 0600
+THE ROLE SCRIPT
+======== file debian-crypt/debian-crypt.kiwi-server/sshd-kiwi.conf 0644
+(the same as debian: file debian/debian.kiwi-server/sshd-kiwi.conf 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/sudoers-kiwi 0644
+core ALL=(ALL) NOPASSWD: ALL
+======== file debian-crypt/debian-crypt.kiwi-server/window-restart.sh 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/window-restart.sh 0755)
+======== file debian-crypt/debian-crypt.preseed.cfg 0600
+(the same as debian-crypt: file debian-crypt/debian-crypt.preseed.cfg 0600)
+======== file debian-crypt/debian-crypt.role.sh 0600
+THE ROLE SCRIPT
+======== file debian-parts/README.txt 0644
+(the same as debian-parts: file debian-parts/README.txt 0644)
+======== file debian-parts/debian-parts.iso 0600
+golden iso
+======== file debian-parts/debian-parts.iso.id 0644
+golden-media-id
+======== file debian-parts/debian-parts.iso.install 0600
+{"name": "debian-parts", "target": "debian", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file debian-parts/debian-parts.kiwi-server/20auto-upgrades 0644
+(the same as debian: file debian/debian.kiwi-server/20auto-upgrades 0644)
+======== file debian-parts/debian-parts.kiwi-server/52kiwi-updates 0644
+(the same as debian: file debian/debian.kiwi-server/52kiwi-updates 0644)
+======== file debian-parts/debian-parts.kiwi-server/agent-install.key 0600
+golden-agent-key
+(no line break at its end)
+======== file debian-parts/debian-parts.kiwi-server/agent-install.sh 0600
+THE AGENT
+======== file debian-parts/debian-parts.kiwi-server/authorized_keys 0600
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+======== file debian-parts/debian-parts.kiwi-server/dropbear-authorized_keys 0600
+no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+======== file debian-parts/debian-parts.kiwi-server/dropbear.conf 0644
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644)
+======== file debian-parts/debian-parts.kiwi-server/guard.sh 0755
+(the same as debian-parts: file debian-parts/debian-parts.kiwi-server/guard.sh 0755)
+======== file debian-parts/debian-parts.kiwi-server/kiwi-loopback 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/kiwi-loopback 0755)
+======== file debian-parts/debian-parts.kiwi-server/kiwi-reboot-if-required.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== file debian-parts/debian-parts.kiwi-server/kiwi-reboot-if-required.timer 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== file debian-parts/debian-parts.kiwi-server/kiwi-role.service 0644
+(the same as debian-parts: file debian-parts/debian-parts.kiwi-server/kiwi-role.service 0644)
+======== file debian-parts/debian-parts.kiwi-server/kiwi-unlock-ip 0644
+IP=:::::IFACE:dhcp
+======== file debian-parts/debian-parts.kiwi-server/late.sh 0755
+(the same as debian-parts: file debian-parts/debian-parts.kiwi-server/late.sh 0755)
+======== file debian-parts/debian-parts.kiwi-server/media-id 0644
+golden-media-id
+======== file debian-parts/debian-parts.kiwi-server/motd 0644
+======== file debian-parts/debian-parts.kiwi-server/role.sh 0600
+THE ROLE SCRIPT
+======== file debian-parts/debian-parts.kiwi-server/sshd-kiwi.conf 0644
+(the same as debian-parts: file debian-parts/debian-parts.kiwi-server/sshd-kiwi.conf 0644)
+======== file debian-parts/debian-parts.kiwi-server/sudoers-kiwi 0644
+kiwi ALL=(ALL) NOPASSWD: ALL
+======== file debian-parts/debian-parts.kiwi-server/window-restart.sh 0755
+(the same as debian: file debian/debian.kiwi-server/window-restart.sh 0755)
+======== file debian-parts/debian-parts.preseed.cfg 0600
+(the same as debian-parts: file debian-parts/debian-parts.preseed.cfg 0600)
+======== file debian-parts/debian-parts.role.sh 0600
+THE ROLE SCRIPT
+======== file debian/README.txt 0644
+(the same as debian: file debian/README.txt 0644)
+======== file debian/debian.iso 0600
+golden iso
+======== file debian/debian.iso.id 0644
+golden-media-id
+======== file debian/debian.iso.install 0600
+{"name": "debian", "target": "debian", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file debian/debian.kiwi-server/20auto-upgrades 0644
+(the same as debian: file debian/debian.kiwi-server/20auto-upgrades 0644)
+======== file debian/debian.kiwi-server/52kiwi-updates 0644
+(the same as debian: file debian/debian.kiwi-server/52kiwi-updates 0644)
+======== file debian/debian.kiwi-server/agent-install.key 0600
+golden-agent-key
+(no line break at its end)
+======== file debian/debian.kiwi-server/agent-install.sh 0600
+THE AGENT
+======== file debian/debian.kiwi-server/authorized_keys 0600
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+======== file debian/debian.kiwi-server/guard.sh 0755
+(the same as debian: file debian/debian.kiwi-server/guard.sh 0755)
+======== file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== file debian/debian.kiwi-server/kiwi-reboot-if-required.timer 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== file debian/debian.kiwi-server/kiwi-role.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-role.service 0644)
+======== file debian/debian.kiwi-server/late.sh 0755
+(the same as debian: file debian/debian.kiwi-server/late.sh 0755)
+======== file debian/debian.kiwi-server/media-id 0644
+golden-media-id
+======== file debian/debian.kiwi-server/motd 0644
+======== file debian/debian.kiwi-server/role.sh 0600
+THE ROLE SCRIPT
+======== file debian/debian.kiwi-server/sshd-kiwi.conf 0644
+(the same as debian: file debian/debian.kiwi-server/sshd-kiwi.conf 0644)
+======== file debian/debian.kiwi-server/sudoers-kiwi 0644
+core ALL=(ALL) NOPASSWD: ALL
+======== file debian/debian.kiwi-server/window-restart.sh 0755
+(the same as debian: file debian/debian.kiwi-server/window-restart.sh 0755)
+======== file debian/debian.preseed.cfg 0600
+(the same as debian: file debian/debian.preseed.cfg 0600)
+======== file debian/debian.role.sh 0600
+THE ROLE SCRIPT
+======== file ucore/README.txt 0644
+ucore — ucore.home
+OS: ucore    role: bare    install disk: /dev/sda
+
+ucore.role.sh
+    The first-boot script: runs once as root on the installed machine
+    (kiwi-role.service). Also usable on an existing CoreOS/uCore system:
+        scp ucore.role.sh MACHINE:  &&  ssh MACHINE sudo bash ucore.role.sh
+    It contains this machine's secrets — keep it private.
+
+ucore.bu / ucore.ign
+    Butane and Ignition. The ISO embeds the Ignition for the installed system.
+    First boot rebases to ghcr.io/ublue-os/ucore:stable (unsigned, reboot,
+    then signed, reboot); the role runs on the third boot.
+
+ucore.iso
+    Boot it and walk away: it installs to /dev/sda WITHOUT ASKING, reboots, and
+    the role runs on first boot. Write it with:
+        kiwi-server stick ucore.iso /dev/sdX
+
+On the machine:
+    journalctl -u kiwi-role -f            follow the first boot
+    cat /var/lib/kiwi-server/role.done    when it finished
+From this controller:
+    kiwi-server apply <network> ucore    run the role again (the machine keeps no copy of it: its secrets)
+======== file ucore/ucore.bu 0600
+variant: fcos
+version: 1.6.0
+passwd:
+  users:
+  - name: kiwi
+    ssh_authorized_keys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+    password_hash: $6$golden$notarealpasswordhash
+    groups:
+    - wheel
+    - sudo
+storage:
+  directories:
+  - path: /etc/ucore-autorebase
+    mode: 492
+  - path: /var/lib/kiwi-server
+    mode: 448
+  files:
+  - path: /etc/hostname
+    mode: 420
+    overwrite: true
+    contents:
+      inline: |
+        ucore.home
+  - path: /var/lib/kiwi-server/staged-reboot.sh
+    mode: 493
+    overwrite: true
+    contents:
+      inline: |
+        (the window's restart script)
+  - path: /var/lib/kiwi-server/role.sh
+    mode: 448
+    overwrite: true
+    contents:
+      inline: |
+        THE ROLE SCRIPT
+  - path: /var/lib/kiwi-server/agent-install.sh
+    mode: 448
+    overwrite: true
+    contents:
+      inline: |
+        THE AGENT
+  - path: /var/lib/kiwi-server/agent-install.key
+    mode: 384
+    overwrite: true
+    contents:
+      inline: golden-agent-key
+  links:
+  - path: /etc/localtime
+    target: ../usr/share/zoneinfo/Europe/Berlin
+    overwrite: true
+systemd:
+  units:
+  - name: kiwi-staged-reboot.service
+    contents: |
+      [Unit]
+      Description=Kiwi Server: reboot into a staged rpm-ostree update
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/bin/bash /var/lib/kiwi-server/staged-reboot.sh
+  - name: kiwi-staged-reboot.timer
+    enabled: true
+    contents: |
+      [Unit]
+      Description=Kiwi Server: update reboot window
+
+      [Timer]
+      OnCalendar=Sun *-*-* 03:30:00
+      Persistent=false
+      RandomizedDelaySec=5min
+
+      [Install]
+      WantedBy=timers.target
+  - name: ucore-unsigned-autorebase.service
+    enabled: true
+    contents: |
+      [Unit]
+      Description=uCore autorebase to unsigned OCI and reboot
+      ConditionPathExists=!/etc/ucore-autorebase/unverified
+      ConditionPathExists=!/etc/ucore-autorebase/signed
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      StandardOutput=journal+console
+      Restart=on-failure
+      RestartSec=30
+      ExecStart=/usr/bin/rpm-ostree rebase --bypass-driver ostree-unverified-registry:ghcr.io/ublue-os/ucore:stable
+      ExecStart=/usr/bin/touch /etc/ucore-autorebase/unverified
+      ExecStart=/usr/bin/systemctl disable ucore-unsigned-autorebase.service
+      ExecStart=/usr/bin/systemctl reboot
+
+      [Install]
+      WantedBy=multi-user.target
+  - name: ucore-signed-autorebase.service
+    enabled: true
+    contents: |
+      [Unit]
+      Description=uCore autorebase to signed OCI and reboot
+      ConditionPathExists=/etc/ucore-autorebase/unverified
+      ConditionPathExists=!/etc/ucore-autorebase/signed
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      StandardOutput=journal+console
+      Restart=on-failure
+      RestartSec=30
+      ExecStart=/usr/bin/rpm-ostree rebase --bypass-driver ostree-image-signed:docker://ghcr.io/ublue-os/ucore:stable
+      ExecStart=/usr/bin/touch /etc/ucore-autorebase/signed
+      ExecStart=/usr/bin/systemctl disable ucore-signed-autorebase.service
+      ExecStart=/usr/bin/systemctl reboot
+
+      [Install]
+      WantedBy=multi-user.target
+  - name: kiwi-role.service
+    enabled: true
+    contents: |
+      [Unit]
+      Description=Kiwi Server first-boot role setup (bare on ucore.home)
+      Documentation=https://github.com/derlocke-ng/kiwi-server
+      After=network-online.target
+      Wants=network-online.target
+      ConditionPathExists=!/var/lib/kiwi-server/role.done
+      ConditionPathExists=/etc/ucore-autorebase/signed
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/bin/bash /var/lib/kiwi-server/role.sh
+      SuccessExitStatus=76
+      ExecStartPost=-/usr/bin/bash -c '[ -f /var/lib/kiwi-server/agent-install.sh ] || exit 0; /usr/bin/bash /var/lib/kiwi-server/agent-install.sh < /var/lib/kiwi-server/agent-install.key && rm -f /var/lib/kiwi-server/agent-install.sh /var/lib/kiwi-server/agent-install.key'
+      StandardOutput=journal+console
+      StandardError=journal+console
+      TimeoutStartSec=0
+
+      [Install]
+      WantedBy=multi-user.target
+boot_device:
+  luks:
+    tpm2: true
+    discard: true
+======== file ucore/ucore.ign 0600
+ignition of ucore.bu
+======== file ucore/ucore.iso 0600
+golden iso
+======== file ucore/ucore.iso.id 0644
+golden-media-id
+======== file ucore/ucore.iso.install 0600
+{"name": "ucore", "target": "ucore", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file ucore/ucore.role.sh 0600
+THE ROLE SCRIPT
+======== commands
+$ butane --strict --pretty -o TMP/out/ucore/ucore.ign TMP/out/ucore/ucore.bu
+$ butane --strict --pretty -o TMP/out/ucore/WORK/ucore.live.ign TMP/out/ucore/WORK/ucore.live.bu
+    < TMP/out/ucore/WORK/ucore.live.bu
+    | variant: fcos
+    | version: 1.6.0
+    | passwd:
+    |   users:
+    |   - name: root
+    |     password_hash: $6$golden$notarealpasswordhash
+    |   - name: kiwi
+    |     password_hash: $6$golden$notarealpasswordhash
+    |     ssh_authorized_keys:
+    |     - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+    | systemd:
+    |   units:
+    |   - name: kiwi-live-disks.service
+    |     enabled: true
+    |     contents: |
+    |       [Unit]
+    |       Description=kiwi-server: this machine's disks, for the console
+    |       DefaultDependencies=no
+    |       After=systemd-udev-settle.service
+    |       Before=coreos-installer.service
+    |       [Service]
+    |       Type=oneshot
+    |       StandardOutput=tty
+    |       TTYPath=/dev/console
+    |       ExecStart=/bin/sh -c 'echo "kiwi-server: the fleet file says disk: /dev/sda — the disks here:"; lsblk -d -o NAME,SIZE,MODEL,TRAN'
+    |       [Install]
+    |       WantedBy=multi-user.target
+$ coreos-installer iso customize --dest-ignition TMP/out/ucore/ucore.ign --dest-device /dev/sda --pre-install TMP/out/ucore/WORK/ucore.pre-install.sh --live-karg-append coreos.inst.skip_reboot --post-install TMP/out/ucore/WORK/ucore.post-install.sh --live-ignition TMP/out/ucore/WORK/ucore.live.ign -f -o TMP/out/ucore/ucore.iso TMP/cache/fcos-stable.iso
+    < TMP/out/ucore/WORK/ucore.pre-install.sh
+    | #!/bin/bash
+    | # kiwi-server: the guard. This install media installed this machine already: not again.
+    | kiwi_guard() {
+    |     local id=golden-media-id src parent live p m f hit= disk esp num label arch entry t
+    |     case " $(cat /proc/cmdline) " in *" kiwi.reinstall "*) return 0 ;; esac
+    |     udevadm settle --timeout=30 2>/dev/null || true
+    |     src=$(findmnt -no SOURCE /run/media/iso 2>/dev/null || true)
+    |     if [ -n "$src" ]; then parent=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1); live=${parent:+/dev/$parent}; live=${live:-$src}; fi
+    |     m=$(mktemp -d)
+    |     while read -r p; do
+    |         [ -n "$p" ] || continue
+    |         [ "/dev/$(lsblk -no PKNAME "$p" 2>/dev/null | head -1)" = "${live:-none}" ] && continue
+    |         mount -o ro "$p" "$m" 2>/dev/null || continue
+    |         for f in "$m/kiwi-installed" "$m/boot/kiwi-installed"; do
+    |             if [ -f "$f" ] && grep -q " $id " "$f"; then hit=$(head -n 1 "$f"); disk=/dev/$(lsblk -no PKNAME "$p" | head -1); fi
+    |         done
+    |         umount "$m" 2>/dev/null || true
+    |         [ -n "$hit" ] && break
+    |     done < <(lsblk -lnpo NAME,FSTYPE | awk '$2 == "ext4" { print $1 }')
+    |     rmdir "$m" 2>/dev/null || true
+    |     [ -n "$hit" ] || return 0
+    |     say() { for t in /dev/console /dev/tty1 /dev/ttyS0; do printf '%s\n' "$1" > "$t" 2>/dev/null || true; done; }
+    |     say ""
+    |     say "kiwi-server: ucore is installed already (${hit##* }), by this install media: nothing is installed again."
+    |     say "Take the install media out. To install it again on purpose: make the install media again."
+    |     if [ -d "${KIWI_EFIVARS:-/sys/firmware/efi/efivars}" ] && command -v efibootmgr >/dev/null 2>&1; then
+    |         # UEFI: the disk first from now on, so the machine starts by itself with the media left in
+    |         label="kiwi-server disk"
+    |         case "$(uname -m)" in aarch64) arch=aa64 ;; *) arch=x64 ;; esac
+    |         esp=$(lsblk -lnpo NAME,PARTTYPE "$disk" | awk 'tolower($2) == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" { print $1; exit }')
+    |         entry=$(efibootmgr 2>/dev/null | sed -n "s/^Boot\([0-9A-Fa-f]\{4\}\)[* ] *$label.*/\1/p" | head -n 1)
+    |         if [ -z "$entry" ] && [ -n "$esp" ]; then
+    |             num=$(cat "/sys/class/block/${esp##*/}/partition" 2>/dev/null)
+    |             efibootmgr -q -c -d "$disk" -p "$num" -L "$label" -l "\EFI\fedora\shim$arch.efi" 2>/dev/null                 && entry=$(efibootmgr 2>/dev/null | sed -n "s/^Boot\([0-9A-Fa-f]\{4\}\)[* ] *$label.*/\1/p" | head -n 1)
+    |         fi
+    |         if [ -n "$entry" ] && efibootmgr -q -n "$entry" 2>/dev/null; then
+    |             say "It starts from its disk now."
+    |             sleep 5
+    |             systemctl --no-block reboot
+    |             exit 1
+    |         fi
+    |     fi
+    |     say "It is switched off in a minute: take the media out, then switch it on."
+    |     sleep 60
+    |     systemctl --no-block poweroff
+    |     exit 1
+    | }
+    | kiwi_guard
+    | set -u
+    | why=
+    | todo="Switch the TPM on and start again from this stick"
+    | if [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" != 2 ]; then
+    |     why="it has no TPM 2.0 chip that is switched on (in the firmware settings: TPM, fTPM or PTT)"
+    | elif [ "$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)" -lt 3500000 ]; then
+    |     why="it has less than 4 GB of memory, which encrypting its disk takes at the first start"
+    |     todo="Give it 4 GB of memory and start again from this stick"
+    | fi
+    | if [ -n "$why" ]; then
+    |     for t in /dev/console /dev/tty1 /dev/ttyS0; do
+    |         printf '\nkiwi-server: ucore is not installed: its disk cannot be encrypted here: %s.\n%s, or switch Disk encryption off in the settings of ucore (Next install) and build the stick again: whoever has the disk can then read it.\n' "$why" "$todo" > "$t" 2>/dev/null || true
+    |     done
+    |     exit 1
+    | fi
+    | set -u
+    | other_system_disk() {   # DISK [DISK…]: the disk that is installed on, and those that do not count (the stick). Prints the first other
+    |     # disk with a partition named, or a file system labelled, boot or root
+    |     local own=" " d p found
+    |     for d in "$@"; do own+="$(readlink -f "$d") "; done
+    |     while read -r p; do
+    |         found=
+    |         while read -r d; do
+    |             case $own in *" $d "*) found=; break ;; esac
+    |             found=${found:-$d}
+    |         done < <(lsblk -nrspo NAME,TYPE "$p" 2>/dev/null | awk '$2 == "disk" { print $1 }')
+    |         [ -z "$found" ] || { echo "$found"; return 0; }
+    |     done < <(lsblk -nrpo NAME,LABEL,PARTLABEL 2>/dev/null | awk -F '[ ]' '$2 ~ /^(boot|root)$/ || $3 ~ /^(boot|root)$/ { print $1 }')
+    |     return 1
+    | }
+    | target=/dev/sda
+    | stick=$(findmnt -no SOURCE /run/media/iso 2>/dev/null | head -n1)
+    | [ -z "$stick" ] || { parent=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1); stick=${parent:+/dev/$parent}; }
+    | if other=$(other_system_disk "$target" ${stick:+"$stick"}); then
+    |     for t in /dev/console /dev/tty1 /dev/ttyS0; do
+    |         printf '\nkiwi-server: ucore is not installed: %s has a boot or root partition of another Linux system, and CoreOS could take it for its own and erase it.\nTake that disk out, or erase it if it is not needed, and start again from this stick. The disks here:\n%s\n' \
+    |             "$other" "$(lsblk -d -o NAME,SIZE,MODEL,TRAN)" 2>/dev/null > "$t" || true
+    |     done
+    |     exit 1
+    | fi
+    < TMP/out/ucore/WORK/ucore.post-install.sh
+    | #!/bin/bash
+    | # kiwi-server: the install is done. This media's id goes onto the installed system's boot
+    | # partition: the guard finds it there when the media is started in this machine again.
+    | kiwi_mark() {
+    |     local src parent live p m
+    |     udevadm settle --timeout=30 2>/dev/null || true
+    |     src=$(findmnt -no SOURCE /run/media/iso 2>/dev/null || true)
+    |     if [ -n "$src" ]; then parent=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1); live=${parent:+/dev/$parent}; live=${live:-$src}; fi
+    |     m=$(mktemp -d)
+    |     while read -r p; do
+    |         [ -n "$p" ] || continue
+    |         [ "/dev/$(lsblk -no PKNAME "$p" 2>/dev/null | head -1)" = "${live:-none}" ] && continue
+    |         if mount "$p" "$m" 2>/dev/null; then
+    |             printf '%s %s %s\n' "ucore" "golden-media-id" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$m/kiwi-installed" && echo "kiwi-server: marked $p as installed by this media"
+    |             umount "$m" 2>/dev/null || true
+    |         fi
+    |     done < <(lsblk -lnpo NAME,FSTYPE,LABEL | awk '$2 == "ext4" && $3 == "boot" { print $1 }')
+    |     rmdir "$m" 2>/dev/null || true
+    | }
+    | kiwi_mark
+    | # kiwi-server: the install is done — turn the machine off so the install media
+    | # can be removed before it boots again (install.on_done: poweroff)
+    | echo "kiwi-server: installed — powering off; remove the install media, then power on"
+    | sleep 3
+    | systemctl poweroff
+
+said:
+======== window /etc/systemd/system/kiwi-staged-reboot.timer 0644 unit=kiwi-staged-reboot.timer beside=
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== window /var/lib/kiwi-server/staged-reboot.sh 0755 unit= beside=
+(the same as debian: file debian/debian.kiwi-server/window-restart.sh 0755)
+======== OS updates: rpm-ostree
+======== skipped update units
+(the same as coreos: skipped update units)
+======== Self-unlock
+Debian's boot system is made ready: False
+======== adopted as it runs
+ucore: a machine that runs CoreOS is adopted as target: coreos (its target is ucore)
+======== answers
+atrest.written: true
+config._disk_encrypted: true
+unlock.ssh: true
+unlock._way: "not encrypted"
+unlock.plain_system: false
+unlock.debian_like: false
+unlock.ssh_port: 22
+unlock.takes_password: true
+unlock.ssh_only: false
+unlock._ssh_nets: [["10.8.0.0/16", "VPN"]]
+luks.uses_one_time_key: false
+luks.on_media: ["", ""]
+luks.supplied_key: ""
+luks.current_key: ""
+luks.at_first_boot: false
+luks.unasked: false
+luks.shown_key: ""
+luks.wants_reencrypt: false
+netboot.KINDS: true
+netboot.takes_noswap: true
+netboot.holder_refusal: "ucore: its disk is bound to no Tang server (unlock.rings, opening by itself), so it holds no other machine's installer: bind it to Tang servers, or run the netboot app on a machine whose disk is encrypted and bound to Tang servers"
+baseline.sysctl: true
+baseline.nftables: false
+baseline lines: ["KS_BASELINE_PORTS=''"]
+firmware.restart: ["It reboots in its maintenance window (Sunday from 03:30) to finish them.", true]
+wake.is_board: null
+careful._not_waited: "asked"
+compliance._disk: "encrypted"
+install.disks: {"data": [], "disk": "/dev/sda", "erase": [], "mirror": [], "name": "ucore", "scratch": "", "target": "ucore"}
+machtable.as_it_runs: false
+ui.boot_ssh_can: true
+cli.built_image_end: ".img"
+status: {"config": true, "ignition": true, "iso": true, "iso_size": 11, "script": true, "stack": false}
+roles: ["bare", "master", "node", "node-cloud", "node-gw"]
+validate: [[], []]

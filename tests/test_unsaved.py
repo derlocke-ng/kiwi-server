@@ -130,6 +130,44 @@ class PlaceOfTheLink(WebBase):
                 self.assertEqual(util.read_bytes(os.path.join(self.c.fleet_dir, now, name)), b"mine")
                 self.assertIn("kept, not encrypted, in ", " ".join(e["what"] for e in self.c.audit_tail(9)))
 
+    def test_a_cut_on_the_way_is_made_good_at_the_next_opening(self):
+        """Moved, and the power went before it was encrypted: until the next opening only."""
+        self.stray(seed=b"mine" * 8)
+        with mock.patch.object(storemod, "_encrypt_aside", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.c._open(self.c._password_key(self.PW))
+        self.assertEqual((len(self.left()), self.kept()), (1, []))
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        self.assertEqual((self.left(), len(self.kept())), ([], 1))
+        self.assertIn("kept encrypted in ", " ".join(e["what"] for e in self.c.audit_tail(9)))
+        # links are in no copy: it stays, and is named once
+        self.stray()
+        os.symlink("/etc", os.path.join(self.link, "ca", "elsewhere"))
+        for _ in range(2):
+            self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+            self.c.lock_store()
+        self.assertEqual((len(self.left()), len(self.kept())), (1, 1))
+        self.assertTrue(os.path.islink(os.path.join(self.c.fleet_dir, self.left()[0], "ca", "elsewhere")))
+        self.assertEqual(sum("kept, not encrypted, in" in e["what"] for e in self.c.audit_tail(20)), 1)
+
+    def test_only_for_a_key_that_opens_the_store(self):
+        self.stray(seed=b"mine" * 8)
+        self.assertFalse(self.c.login("not the password", "10.0.0.9"))
+        with self.assertRaises(KiwiError):
+            self.c._open(storemod.keygen(self.c.store.pq())[0])
+        self.assertTrue(os.path.isdir(self.link) and not os.path.islink(self.link))
+        self.assertEqual((self.left(), self.kept()), ([], []))
+
+    def test_a_folder_through_a_link_and_back(self):
+        """As os.makedirs: `..` behind a link is where the link leads, not where the words do."""
+        at = os.path.join(self.tmp, "data", "net")
+        os.makedirs(at)
+        os.symlink(at, os.path.join(self.tmp, "net"))
+        util.write_text(os.path.join(self.tmp, "net", "..", "shared", "ca.pem"), "x")
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "data", "shared", "ca.pem")))
+        os.makedirs(os.path.join(self.tmp, "a"))
+        util.make_folder(os.path.join(self.tmp, "a", "b", ".", "c") + "/")
+        self.assertEqual([os.stat(os.path.join(self.tmp, "a", *p)).st_mode & 0o077 for p in (("b", "c"),)], [0])
+
     def test_nothing_else_is_touched(self):
         os.makedirs(os.path.join(self.c.fleet_dir, "secrets.left-notes"))
         self.stray()                                    # (folders without a file: they just go)

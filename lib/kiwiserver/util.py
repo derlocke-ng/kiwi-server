@@ -410,21 +410,25 @@ def make_folder(d, mode=0o700):
     before each one: the store may close after a first look, and a plain folder in the place of its link then kept every key
     out, the recovery key too (2 of 7 runs of Kiwi's trial, 29 Dec 2026)."""
     guard_store_dir(d)
-    missing, at = [], os.path.abspath(d)
-    while not os.path.isdir(at) and os.path.dirname(at) != at:
-        missing.append(at)
-        at = os.path.dirname(at)
-    for at in reversed(missing):
-        if os.path.exists(at + ".age"):
-            raise _store_closed(d)
-        try:
-            os.mkdir(at, mode if at == missing[0] else 0o777)
-        except FileExistsError:
-            if not os.path.isdir(at):
-                raise
-        except FileNotFoundError:
-            guard_store_dir(d)              # (the link above it went away meanwhile)
+    head, tail = os.path.split(d)
+    if not tail:
+        head, tail = os.path.split(head)
+    if head and tail and not os.path.exists(head):
+        make_folder(head, 0o777)
+        if tail == os.curdir:
+            return
+    if os.path.isdir(d):
+        return
+    if os.path.exists(d.rstrip(os.sep) + ".age"):
+        raise _store_closed(d)
+    try:
+        os.mkdir(d, mode)
+    except FileExistsError:
+        if not os.path.isdir(d):
             raise
+    except FileNotFoundError:
+        guard_store_dir(d)                  # (the link above it went away meanwhile)
+        raise
 
 
 def there(path):

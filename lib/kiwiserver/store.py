@@ -551,33 +551,50 @@ def _extract(data, target):
                 os.chmod(dest, m.mode & 0o777)
 
 
+LEFT = re.compile(r"secrets\.left-\d{8}-\d{6}-[a-z0-9_]{8}")
+
+
 def put_aside(st):
     """A plain folder where the closed store's link belongs kept every key out, the recovery key too (util.make_folder: how one
     came there until 2.449.0). It goes out of the way, so that the store opens. What it holds is encrypted beside, like the changes
-    that give way to a push (Store.keep), and only what is in that copy leaves the disk. (where it is now, encrypted?) or None."""
-    if not st.exists() or os.path.islink(st.link) or not os.path.isdir(st.link):
-        return None
-    aside = tempfile.mkdtemp(prefix="secrets.left-", dir=st.dir)
-    os.rename(st.link, aside)               # (onto the new, empty folder: in one step, over nothing)
+    that give way to a push (Store.keep), and only what is in that copy leaves the disk. One whose copy did not come to its end (a
+    power cut, a full disk) is tried again at the next opening. [(where it is now, encrypted?, tried before?)]"""
+    if not st.exists():
+        return []
+    before = sorted(n for n in os.listdir(st.dir) if LEFT.fullmatch(n) and not os.path.islink(os.path.join(st.dir, n)))
+    out = [(*got, True) for got in (_encrypt_aside(st, os.path.join(st.dir, n)) for n in before) if got]
+    if os.path.isdir(st.link) and not os.path.islink(st.link):
+        aside = tempfile.mkdtemp(prefix=time.strftime("secrets.left-%Y%m%d-%H%M%S-"), dir=st.dir)
+        try:
+            os.rename(st.link, aside)       # (onto the new, empty folder: in one step, over nothing)
+        except OSError:
+            os.rmdir(aside)
+            raise
+        got = _encrypt_aside(st, aside)
+        out += [(*got, False)] if got else []
+    return out
 
+
+def _encrypt_aside(st, aside):
     def stop(e):
         raise e
-    try:        # (every name there is: a snapshot leaves half-written files out)
-        found = [os.path.join(d, n) for d, _dirs, names in os.walk(aside, onerror=stop) for n in names if n != ".kiwi-lock"]
+    try:        # (every name there is: a snapshot leaves half-written files and links out)
+        found = [os.path.relpath(os.path.join(d, n), aside) for d, dirs, names in os.walk(aside, onerror=stop)
+                 for n in names + [x for x in dirs if os.path.islink(os.path.join(d, x))] if n != ".kiwi-lock"]
         if not found:
             shutil.rmtree(aside)
             return None
         data = snapshot(aside)
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             packed = {m.name for m in tar if m.isfile()}
-        path = st.keep("secrets", data)
-        if packed == {os.path.relpath(p, aside) for p in found} and _unused(aside, data):
-            shutil.rmtree(aside)
-            return path, True
-        return aside, False                 # (a half-written file, a link, somebody still writes: it stays, and is named)
+        if packed == set(found) and _unused(aside, data):
+            path = st.keep("secrets", data)
+            if _unused(aside, data):
+                shutil.rmtree(aside)
+                return path, True
     except (KiwiError, OSError) as e:       # (a full disk: the store opens all the same)
         util.warn("%s is not encrypted: %s" % (aside, e))
-        return aside, False
+    return aside, False                     # (a half-written file, a link, somebody still writes: it stays, and is named)
 
 
 def _unused(folder, original=None):

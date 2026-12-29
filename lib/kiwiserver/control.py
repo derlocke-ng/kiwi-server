@@ -1543,14 +1543,21 @@ class Control:
         self.audit(user, "wrote the documents for audits", lang=lang)
         return compliance.archive_name(lang), r.stdout
 
-    def _stray_aside(self):
-        """A plain folder in the place of the closed store's link never keeps anybody out here (store.put_aside)."""
+    def _stray_aside(self, identity):
+        """A plain folder in the place of the closed store's link never keeps anybody out here (store.put_aside). Only for a key
+        that opens the store."""
+        link = self.store.link
+        if not (os.path.isdir(link) and not os.path.islink(link) or any(storemod.LEFT.fullmatch(n) for n in os.listdir(self.fleet_dir))):
+            return
+        self.store.recover_move()               # (its keys, after a change of them that was cut off: the copy is for those)
+        storemod.decrypt_file(identity, self.store.file)
         try:
             with self.store.alone():
                 got = storemod.put_aside(self.store)
-            if got:
-                self.audit("control", ("files stood where the closed secret store belongs: they are kept encrypted in %s" if got[1] else
-                                       "files stood where the closed secret store belongs: they are kept, not encrypted, in %s") % got[0])
+            for path, encrypted, again in got:
+                if encrypted or not again:      # (one that still cannot be encrypted was named the first time)
+                    self.audit("control", ("files stood where the closed secret store belongs: they are kept encrypted in %s" if encrypted else
+                                           "files stood where the closed secret store belongs: they are kept, not encrypted, in %s") % path)
         except (KiwiError, OSError) as e:       # (unlock says it then, or opens)
             util.warn("the folder in the secret store's place: %s" % e)
 
@@ -1567,7 +1574,7 @@ class Control:
                     # (its sum first: a file that is replaced meanwhile is taken in once more, never saved over)
                     incoming[name] = util.sha256_file(path), storemod.decrypt_file(identity, path)
         if was_locked:
-            self._stray_aside()
+            self._stray_aside(identity)
         self.store.unlock(identity, kept=kept)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
             self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)

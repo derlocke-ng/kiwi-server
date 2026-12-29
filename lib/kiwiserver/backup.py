@@ -393,7 +393,7 @@ def _copy_files(fleet):
     roots += [fleet.resolve_path(str(x)) for x in (cfg.get("extra") or [])]
     # (secrets/ is the store's place: nothing plain belongs there)
     return _below(fleet, roots, lambda name, real: real in own or real.startswith(inside) or name.split("/")[0] == "secrets"
-                  or name.startswith("secrets.left-"))
+                  or storemod.LEFT.fullmatch(name.split("/")[0]))
 
 
 def copy_files(fleet):

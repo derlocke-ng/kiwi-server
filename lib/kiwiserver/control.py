@@ -10368,7 +10368,7 @@ class Control:
                 from . import jobsummary
                 if ":: %s: update waits: %s" % (h, jobsummary.AGAIN) in said:
                     e["after"] = int(self.clock()) + 6 * 3600
-            if meta["action"] == "update" and h not in stopped | skips:     # even where an apply waited already, with its tries so far
+            if meta["action"] == "update" and h not in stopped | skips:     # even where an apply waited already
                 e["action"] = "update"
             if persons and e["action"] == "update":     # a person asked for the settings alone: Not this time holds the update back
                 e["own_update"] = True

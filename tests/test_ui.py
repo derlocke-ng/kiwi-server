@@ -303,6 +303,15 @@ def places():
     yield ui.home(dict(net, reset=dict(reset, left=0, confirmed="phone", can=["finish", "stop"]))), ("app", "page")
     yield ui.controllers(dict(net, side="app", reset={"state": "none", "can": ["ask"]})), ("app",)
     yield ui.controllers(dict(net, side="page", reset={"state": "none", "can": []})), ("page",)
+    # devices that join by a login: one that waits, one that is in, an account whose joins are stopped
+    phone = {"name": "pixel", "person": "anna", "kind": "phone", "from": "10.9.1.5"}
+    joining = {"waiting": [dict(phone, fingerprint="Z57F-NARR-GFIG-QW7R", since=1766500000, again=False, can=["allow", "refuse"]),
+                           dict(phone, name="tab", person="", kind="", fingerprint="Z57F-NARR-GFIG-QW7R", since=1766500000, again=True, can=[])],
+               "joined": [dict(phone, at=1766500000, mine=True), dict(phone, name="desk", person="omar", kind="computer", at=1766500000, mine=False)],
+               "stopped": [{"name": "omar", "at": 1766500000, "can": ["again"]}, {"name": "anna", "at": 1766500000, "can": []}]}
+    yield ui.home(dict(net, joining=joining)), ("app", "page")
+    for side in ("app", "page"):
+        yield ui.controllers(dict(net, side=side, joining=joining)), (side,)
     for tab in ("overview", "settings", "history"):
         yield ui.desktop_place(made_up_desktop(), tab), ("app", "page")
         yield ui.desktop_place(made_up_desktop("office-pc"), tab), ("app", "page")

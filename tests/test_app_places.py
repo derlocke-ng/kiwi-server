@@ -251,7 +251,7 @@ class AppPlaces(unittest.TestCase):
 
     def test_release_from_the_control_node_reaches_overview(self):
         w = self.w
-        w._controllers = w._admins = w._sshca = w._spare = w.emergency_logins = None
+        w._controllers = w._admins = w._sshca = w._spare = w.emergency_logins = w.joining = None
         w.polling, w.checked, w.unsaved, w.reset, w.silent, w.emergencies, w.on_network = False, 0, None, None, [], [], False
         w.rotation_pending.return_value = {}
         self.env["rotatemod"] = mock.Mock(under_way_words=lambda _: [])

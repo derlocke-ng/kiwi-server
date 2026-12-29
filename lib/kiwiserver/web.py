@@ -10963,6 +10963,10 @@ def make_app(control: Control):
             if verb == "apply-at":          # over the IP address its form gives (field `at`)
                 return dict(run("apply"), confirm="Apply %s over this IP address now? Apps that changed restart for a "
                                                   "moment." % host)
+            def joins(what):                # NAME:FINGERPRINT, a device; NAME, an account
+                name, _, fingerprint = rest.partition(":")
+                return {"post": "/join-request/" + what, "fields": {"name": name, "fingerprint": fingerprint, "back": "/controllers" if here == "/controllers" else "/"}}
+
             def offboard(what):             # NAME:KEY, one line of an offboarding (ui.offboard_place)
                 return {"post": "/accounts/offboard/%s/%s" % (rest.partition(":")[0], what), "fields": {"key": rest.partition(":")[2]}}
             table = {
@@ -11001,8 +11005,7 @@ def make_app(control: Control):
                 "reset-stop": {"post": "/credential-reset/stop", "fields": {"by": rest.partition(":")[0], "at": rest.partition(":")[2]}},
                 "reset-confirm": {"post": "/credential-reset/confirm", "fields": {"by": rest.partition(":")[0], "at": rest.partition(":")[2]}},
                 **{"emergency-%s" % w: {"post": "/emergency-login/" + w, "fields": {"ident": rest}} for w in emergencylogin.ANSWERS},
-                **{"join-%s" % w: {"post": "/join-request/" + w, "fields": {"name": rest.partition(":")[0], "fingerprint": rest.partition(":")[2],
-                                                                            "back": "/controllers" if here == "/controllers" else "/"}} for w in uimod.JOIN_ANSWERS},
+                "join-allow": joins("allow"), "join-refuse": joins("refuse"), "join-not-me": joins("not-me"), "join-again": joins("again"),
                 "reset-ask": None, "reset-finish": None, "page-password": {"post": "/controllers/password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},

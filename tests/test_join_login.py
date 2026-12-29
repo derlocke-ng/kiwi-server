@@ -132,8 +132,7 @@ class Joins(locks.LockBase):
         self.cookie = ""
 
     def asked_accounts(self, *argv, user="admin"):
-        self.assertEqual(argv[0], "login")
-        if self.factor is None:
+        if argv[0] != "login" or self.factor is None:
             raise util.KiwiError("the machines did not answer in time")
         return {"name": argv[1], "second_factor": self.factor, "credential": self.credential}
 
@@ -395,6 +394,37 @@ class TestJoins(Joins):
         self.assertEqual(self.says("waiting/pixel", {"allow": True, "fingerprint": row["fingerprint"]}, cookie=omar)[0], 200)
         self.assertEqual(self.comes_in(), "admin")
 
+    def test_on_the_page(self):
+        """The list with its buttons on Controllers and on the Overview, and what they post."""
+        self.enterContext(mock.patch.dict("os.environ", KIWI_UI="shared"))
+
+        def presses(cookie, what, name, fingerprint="", back="/controllers", csrf=None):
+            form = {"name": name, "fingerprint": fingerprint, "back": back, "csrf": self.c.csrf(cookie.partition("=")[2]) if csrf is None else csrf}
+            status, _, headers = self.send("/join-request/" + what, form=form, cookie=cookie)
+            self.assertEqual(status, 303)
+            return self.send(headers["location"], cookie=cookie)[1] if headers["location"] != "/login" else "/login"
+        self.waits()
+        mira, omar, fp = self.account("mira"), self.account("omar"), storemod.fingerprint(storemod.public_of(self.keys["pixel"]))
+        page = self.send("/controllers", cookie=omar)[1]
+        for words in ("Waiting devices", "mira · phone · from " + PHONE, fp, 'action="/join-request/allow"', 'action="/join-request/refuse"'):
+            self.assertIn(words, page)
+        self.assertIn("Waiting devices", self.send("/", cookie=omar)[1])
+        hers = self.send("/", cookie=mira)[1]
+        self.assertNotIn('action="/join-request/allow"', hers)
+        self.assertIn('action="/join-request/refuse"', hers)
+        self.assertEqual(presses(omar, "allow", "pixel", fp, csrf="x"), "/login")
+        self.assertIn("Allow it on a device of yours, or ask an admin.", presses(mira, "allow", "pixel", fp))
+        self.assertNotIn("pixel", dict(self.c.controllers()))
+        self.assertIn("pixel is in.", presses(omar, "allow", "pixel", fp))
+        self.assertEqual(self.comes_in(), "admin")
+        self.assertIn("New devices", self.send("/", cookie=mira)[1])
+        self.assertNotIn("New devices", self.send("/", cookie=omar)[1])         # (it is hers: his is on Controllers)
+        self.assertIn("Not theirs", self.send("/controllers", cookie=omar)[1])
+        self.assertIn("pixel is out. Change the password now, then rotate the keys.", presses(mira, "not-me", "pixel", back="/"))
+        self.assertIn("Joins stopped", self.send("/controllers", cookie=omar)[1])
+        self.assertIn("Logins of mira can add devices again.", presses(omar, "again", "mira"))
+        self.assertIn("Nothing was done.", presses(omar, "else", "mira"))
+
     def test_an_operators_own_phone_lets_the_next_one_in(self):
         self.factor = True
         self.adds(self.ident(), person="jonas", groups=["operators@x"])
@@ -590,6 +620,10 @@ class TestSession(Joins):
         ident = self.asks()
         self.assertEqual(self.hello(ident, name="office-pc")[1]["fingerprint"], storemod.fingerprint(storemod.public_of(self.keys["office-pc"])))
         self.assertEqual(self.send("/api/join/%s/cancel" % device, body={})[0], 200)
+        kept, got = self.keys["office-pc"], self.begin(name="office-pc", at=OTHER)[1]
+        self.assertEqual(got["name"], "office-pc")                              # (a login holds no name)
+        self.assertEqual(self.send("/api%s/cancel" % got["login"], body={})[0], 200)
+        self.keys["office-pc"] = kept
         self.assertAlmostEqual(self.state(ident, name="office-pc")["until"], self.now[0] + 300, delta=2)
         body = self.logs_in(ident)
         self.assertIn("Log in on this computer?", body)

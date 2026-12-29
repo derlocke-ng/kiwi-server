@@ -125,6 +125,23 @@ def _drive_of(objects, device):
     raise KiwiError("%s: no such drive on this computer" % device)
 
 
+def _lsblk(b):
+    """lsblk's entry of a drive (its block properties), or None: what the kernel has now. UDisks2 follows a moment later."""
+    dev = _text(b.get("Device"))
+    try:
+        text, _links = card.here() or ("", {})
+        return next(d for d in json.loads(text)["blockdevices"] if (d.get("path") or "/dev/" + d["name"]) == dev)
+    except (ValueError, KeyError, TypeError, StopIteration):
+        return None
+
+
+def _parts(disk, mounted=False):
+    """The parts of lsblk's entry that hold something, as _content: its partitions, else the whole of it with a file system on it
+    (`mounted`: also one whose kind nobody knows)."""
+    parts = [x for x in list(card._walk(disk))[1:] if x.get("type") == "part"] if disk else []
+    return parts or ([disk] if disk and (disk.get("fstype") or mounted and card._mounts(disk)) else [])
+
+
 def check(objects, device, size):
     """The block object to write `size` bytes to, after the checks; a KiwiError says why not."""
     path, b, drive = _drive_of(objects, device)
@@ -136,11 +153,8 @@ def check(objects, device, size):
     if int(b.get("Size") or 0) < size:
         raise KiwiError("%s holds %d MB, the file has %d MB" % (device, int(b.get("Size") or 0) // 10 ** 6, size // 10 ** 6))
     # UDisks knows the current mounts. lsblk sees the holders even when the desktop has no driver for them.
-    dev = _text(b.get("Device"))
-    try:
-        text, _links = card.here() or ("", {})
-        disk = next(d for d in json.loads(text)["blockdevices"] if (d.get("path") or "/dev/" + d["name"]) == dev)
-    except (ValueError, KeyError, TypeError, StopIteration):
+    disk = _lsblk(b)
+    if disk is None:
         raise KiwiError("%s: could not check the drive with lsblk. Check the drive and try again" % device)
     everything = list(card._walk(disk))
     mounts = [m for x in everything for m in card._mounts(x)]
@@ -169,11 +183,13 @@ def _runs_the_system(objects, drive):
 
 def which(objects, path):
     """What tells the drive of this block object from the next one plugged in under its name, a stick of the same make without a
-    serial number too: its drive, its size, and since when it (its card, in a reader) is there. And what is on it: a drive that was
-    empty when a person was asked is not written once its partitions show (udev was not through yet), or got some meanwhile."""
+    serial number too: its drive, its size, and since when it (its card, in a reader) is there. And what is on it, for UDisks2 and for
+    lsblk: a drive that was empty when a person was asked is not written once its partitions show (udev was not through yet), or got
+    some meanwhile."""
     b = (objects.get(path) or {}).get(BLOCK) or {}
     drive = (objects.get(b.get("Drive")) or {}).get(DRIVE) or {}
     said = [b.get("Drive"), b.get("Size"), drive.get("TimeDetected"), drive.get("TimeMediaDetected")] + _named(_content(objects, path))
+    said.append([x.get("name") for x in _parts(_lsblk(b))])      # (never its mounts: they go before the write)
     return hashlib.sha256(repr(said).encode()).hexdigest()[:16]
 
 
@@ -210,9 +226,10 @@ def _named(blocks):
 
 def on_it(objects, device):
     """What is on the drive, ["KIWI (vfat)", "sdb2 (ext4)", …]: its partitions, or a file system on the whole of it (also a mounted one
-    whose kind nobody knows). [] is empty."""
+    whose kind nobody knows). UDisks2 and lsblk can differ for a moment: what either of them finds is on it. [] is empty."""
     path, b, _drive = _drive_of(objects, device)
-    return _named(_content(objects, path) or ([b] if mounted_on(objects, path) else []))
+    return _named(_content(objects, path) or ([b] if mounted_on(objects, path) else [])) or [
+        "%s (%s)" % (x.get("label") or x.get("name"), x.get("fstype") or "no file system") for x in _parts(_lsblk(b), mounted=True)]
 
 
 def about(devices, bus=None):
@@ -307,19 +324,16 @@ def write_open(src, device, bus=None, progress=None, drive=None):
     if which(objects, path) != drive:
         raise changed
     for fs in mounted_on(objects, path):
-        # Another partition may have been mounted by hand while the desktop asked about the first one.
+        # Another partition may have been mounted by hand while the desktop asked about the first one, or something on it opened.
         objects = bus.objects()
-        if which(objects, path) != drive or fs not in mounted_on(objects, path):
+        if check(objects, device, total) != path or which(objects, path) != drive or fs not in mounted_on(objects, path):
             raise changed
-        _why, todo = card.in_use([], [_text(m) for m in objects[fs][FS]["MountPoints"]])
-        if todo:
-            raise KiwiError("%s: %s" % (device, todo))
         bus.unmount(fs)
     fd = bus.open_for_writing(path)
     done, step = 0, max(total // 10, CHUNK)
     try:
         objects = bus.objects()
-        if which(objects, path) != drive or check(objects, device, total) != path:
+        if check(objects, device, total) != path or which(objects, path) != drive:
             raise changed
         while done < total:
             chunk = src.read(min(CHUNK, total - done))

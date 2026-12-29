@@ -17226,7 +17226,7 @@ def build_parser():
     s.add_argument("--sha256", help="the image's SHA-256 as its build named it: another file is not written")
     s = sub("stick", cmd_stick); s.add_argument("file", help="the install media: an .iso or .img file")
     s.add_argument("device", nargs="?", help="the USB stick, as /dev/sdX (without: the sticks plugged in now)")
-    s.add_argument("--erase", action="store_true", help="write without asking first: everything on the stick is erased")
+    s.add_argument("--erase", action="store_true", help="write without asking first, also a drive that is not empty: no name is typed, everything on it is erased")
     s.add_argument("--sha256", help="the expected SHA-256 of the install media")
     s.add_argument("--drive", help=argparse.SUPPRESS)       # which drive the app's question was about (stick.which)
     sub("doctor", cmd_doctor)

@@ -684,7 +684,7 @@ class WriteAStick(unittest.TestCase):
         self.assertEqual(stick.about(["/dev/sdb"], bus=Drives(self.target))["/dev/sdb"][1], "")
         # an empty one, also with an empty partition table: asked as before, no name typed
         empty = Drives(self.target)
-        del empty.tree[Drives.B + "sdb1"]
+        del empty.tree[Drives.B + "sdb1"], self.disk["children"]
         self.assertEqual(stick.about(["/dev/sdb"], bus=empty)["/dev/sdb"][3], [])
         with mock.patch.object(stick, "usb_sticks", lambda: []), mock.patch.object(stick, "Bus", lambda: empty), \
                 mock.patch.object(sys.stdin, "isatty", lambda: True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
@@ -709,7 +709,7 @@ class WriteAStick(unittest.TestCase):
     def test_an_empty_disk_that_is_not_removable_wants_its_name_too(self):
         # what is on it may be something nobody can read: an encrypted disk without a header
         bus, asked, out = Drives(self.target), [], io.StringIO()
-        del bus.tree[Drives.B + "sdb1"]
+        del bus.tree[Drives.B + "sdb1"], self.disk["children"]
         bus.tree[Drives.D + "stick"][stick.DRIVE].update(Removable=False, Vendor="Made Up", Model="Portable SSD")
         with mock.patch.object(stick, "usb_sticks", lambda: []), mock.patch.object(stick, "Bus", lambda: bus), \
                 mock.patch.object(sys.stdin, "isatty", lambda: True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -722,7 +722,7 @@ class WriteAStick(unittest.TestCase):
 
     def test_a_drive_that_was_empty_when_asked_about_is_not_written_with_something_on_it(self):
         # its partitions were not known yet when the question was asked, or somebody made some meanwhile
-        bus = Drives(self.target)
+        bus, there = Drives(self.target), self.disk.pop("children")
         part = bus.tree.pop(Drives.B + "sdb1")
         name, _fixed, drive, on = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"]
         self.assertEqual(on, [])
@@ -738,6 +738,64 @@ class WriteAStick(unittest.TestCase):
                 stick.write(self.image, name, bus=bus, drive=drive)
             self.assertIn("or what is on it", str(e.exception))
             self.assertEqual((bus.unmounted, os.path.getsize(self.target)), ([], 0))
+        # lsblk alone finds them
+        bus.tree.pop(Drives.B + "sdb1")
+        bus.at_the_dialog = None
+        self.disk["children"] = there
+        with self.assertRaisesRegex(util.KiwiError, "or what is on it"):
+            stick.write(self.image, name, bus=bus, drive=drive)
+        self.assertEqual(bus.opened, [Drives.B + "sdb"])        # (the look at the dialog above)
+
+    def test_what_either_look_finds_on_it_wants_the_name_typed(self):
+        """UDisks2 and lsblk differ for a moment after a stick is plugged in: the drive is empty only when both say so."""
+        for finds, on in (("UDisks2", "STICK (vfat)"), ("lsblk", "KIWI (vfat)"), ("lsblk, on the whole of it", "sdb (iso9660)"),
+                          ("lsblk, a kind nobody knows", "sdb (no file system)")):
+            bus, asked, out = Drives(self.target), [], io.StringIO()
+            for k in ("children", "fstype", "mountpoints"):
+                self.disk.pop(k, None)
+            if finds != "UDisks2":
+                del bus.tree[Drives.B + "sdb1"]
+            if finds == "lsblk":
+                self.disk["children"] = [{"name": "sdb1", "type": "part", "fstype": "vfat", "label": "KIWI"}]
+            elif "whole" in finds:
+                self.disk["fstype"] = "iso9660"
+            elif "nobody" in finds:
+                self.disk["mountpoints"] = ["/run/media/a/x"]
+            with self.subTest(finds=finds), mock.patch.object(stick, "usb_sticks", lambda: []), mock.patch.object(stick, "Bus", lambda: bus), \
+                    mock.patch.object(sys.stdin, "isatty", lambda: True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+                    mock.patch("builtins.input", lambda q: asked.append(q) or "y"):
+                self.assertEqual(stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"][3], [on])       # (the app's question)
+                cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
+                self.assertTrue(asked[0].endswith("Type its name, sdb: "), asked[0])
+                self.assertIn("/dev/sdb is not empty: %s" % on, out.getvalue())
+                self.assertEqual((bus.unmounted, bus.opened), ([], []))
+
+    def test_the_last_look_is_right_before_unmounting(self):
+        """A LUKS volume on the drive opened, or a partition mounted by hand, after the first look: nothing is unmounted."""
+        def opened(bus):
+            self.disk["children"][0]["children"] = [{"name": "luks-1", "type": "crypt", "mountpoints": []}]
+
+        def mounted(bus):
+            bus.tree[Drives.B + "sdb2"] = {stick.BLOCK: {"Device": b"/dev/sdb2\0", "Drive": Drives.D + "stick"}, stick.FS: {"MountPoints": [b"/mnt\0"]}}
+        for came, why in ((opened, "Close the LUKS volume on this drive first"), (mounted, "Unmount /mnt first")):
+            bus, looks, seen = Drives(self.target), [], Drives.objects
+            self.disk["children"] = [{"name": "sdb1", "type": "part"}]
+
+            def objects():
+                looks.append(1)
+                if len(looks) == 2:         # (1: the checks at the start)
+                    came(bus)
+                return seen(bus)
+            bus.objects = objects
+            with self.subTest(why=why), self.assertRaisesRegex(util.KiwiError, why):
+                stick.write(self.image, "/dev/sdb", bus=bus)
+            self.assertEqual((bus.unmounted, bus.opened), ([], []))
+
+    def test_the_help_says_what_erase_leaves_out(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            cli.build_parser().parse_args(["stick", "--help"])
+        self.assertIn("also a drive that is not empty: no name is typed", " ".join(out.getvalue().split()))
 
     def test_a_checksum_beside_it_is_the_one_that_is_checked(self):
         for name, beside, there in (("a.iso", ".install", True), ("a.iso", ".sha256", False), ("a.img", ".sha256", True), ("a.img.xz", ".sha256", True),

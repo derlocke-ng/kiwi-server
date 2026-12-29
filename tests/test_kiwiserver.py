@@ -31784,6 +31784,16 @@ class TestRecovery(Base):
         rep = recovery.report(f, self.roles, self.ms, status, "fleet.yaml", now=now, new=cli.not_installed(f, status))
         return rep, {c["id"]: c for c in rep["checks"]}
 
+    def test_what_fetches_a_backup_is_what_the_plan_says(self):
+        """A network with one password needs that too, and the plan left it out (outside review, 29 Dec 2026)."""
+        quince = self.network().raw["hosts"]["quince"]
+        f = self.network(quince=dict(quince, node=dict(quince["node"], modules=["vpn-client", "reverse-proxy", "control"])))
+        for fetch, accounts, says in ((("sorbet", "203.0.113.7"), False, True), (("sorbet", "203.0.113.7"), True, False), (None, False, False)):
+            with mock.patch.object(recovery, "fetch_from", return_value=fetch), mock.patch.object(recovery, "by_accounts", return_value=accounts):
+                cases = {c["id"]: c for c in self.report(f)[0]["cases"]}
+            for case in ("control", "network"):
+                self.assertEqual("recovery key and the network password. " in cases[case]["you"], says, (case, fetch, accounts))
+
     def test_with_two_masters_the_control_node_has_a_place_on_each(self):
         """docs/design/two-masters.md: a control node on one master only loses the control page with that master; a
         gap that names both and says what to do. The mesh part: ready. One master: no line."""

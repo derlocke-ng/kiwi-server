@@ -1035,6 +1035,7 @@ class TestTheSameAgain(Joins):
     def after(self, name):
         """`name` proves its key, and the next look round."""
         self.assertEqual(self.comes_in(name), "admin")
+        self.now[0] += 1            # (never the same moment as what comes next: to the microsecond that went either way)
         self.c.join_logins.tick()
         return set(dict(self.c.controllers())) - {"laptop", "desktop", "control", "recovery"}
 

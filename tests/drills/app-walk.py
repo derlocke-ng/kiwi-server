@@ -318,7 +318,7 @@ def persons(win):
         raise RuntimeError("closing the app ends the open login %d times, the locked one %d" % (open_one.ended, locked_one.ended))
     at("Shared computer in Join as controller")
     gui.nodeview.forget(gui.SHARED_DIR)
-    asked, had_set_up, had_recent = [], gui.nodeview.set_up, gui.load_recent
+    asked, had_set_up, had_recent, had_doc = [], gui.nodeview.set_up, gui.load_recent, win.doc
     gui.nodeview.set_up = lambda folder, where: (asked.append(where), gui.nodeview._keep(folder, {"url": "https://control.example", "address": None, "people": []}))
     try:
         for recent in ([], [FLEET]):                    # (with a copy of a network here it is said first)
@@ -340,10 +340,11 @@ def persons(win):
                 if asked:
                     raise RuntimeError("set up as shared beside a copy of a network")
                 close_dialogs(win)
-            elif asked != ["control.example"] or win.covered != "start" or gui.gui_conf().get("shared") is not True:
-                raise RuntimeError("set up as shared: %s, the window shows %r" % (asked, win.covered))
+            elif asked != ["control.example"] or win.covered != "start" or gui.gui_conf().get("shared") is not True or win.doc.path:
+                raise RuntimeError("set up as shared: %s, the window shows %r of %r" % (asked, win.covered, win.doc.path))
+            win.doc = had_doc
     finally:
-        gui.nodeview.set_up, gui.load_recent = had_set_up, had_recent
+        gui.nodeview.set_up, gui.load_recent, win.doc = had_set_up, had_recent, had_doc
         gui.gui_conf_set(shared=False)
     gui.nodeview.forget(gui.SHARED_DIR)
     win.me = had

@@ -1218,8 +1218,8 @@ class TestTheSameAgain(Joins):
         """Asks as `name` and is let in by its login: the name it got."""
         got = self.begin(name=name, at=at, key=key, **more)[1]
         self.keys[got["name"]] = self.keys[name]
-        self.id = got["login"].rpartition("/")[2]
-        self.adds(self.id, person=person, at=at)
+        self.login_id = got["login"].rpartition("/")[2]
+        self.adds(self.login_id, person=person, at=at)
         self.assertIn(got["name"], dict(self.c.controllers()))
         self.now[0] += 1
         return got["name"]
@@ -1260,14 +1260,14 @@ class TestTheSameAgain(Joins):
                 self.assertEqual(self.send("/api/join/%s/cancel" % ident, body={})[0], 200)
         self.factor = True
         self.assertEqual(self.joins(), "pixel-2")
-        status, said = self.hello(self.id, "pixel-2")
+        status, said = self.hello(self.login_id, "pixel-2")
         self.assertEqual((status, said["join"]), (200, {"name": "pixel-2", "yours": {"name": "pixel", "last": int(came)}}))
         self.assertIn("challenge", said)
         for other in (None, "x" * 43):
             status, said = self.hello(other, "pixel-2")
             self.assertEqual((status, "join" in said), (200, False))
         self.joins("tab")
-        self.assertEqual(self.hello(self.id, "tab")[1]["join"], {"name": "tab", "yours": None})
+        self.assertEqual(self.hello(self.login_id, "tab")[1]["join"], {"name": "tab", "yours": None})
 
     def test_of_several_the_one_that_has_not_come_for_longest(self):
         """Two phones of one model, the second one set up anew: the first one is in use, and nobody was asked about it."""
@@ -1280,7 +1280,7 @@ class TestTheSameAgain(Joins):
         self.comes_in("pixel")
         self.now[0] += 60
         self.assertEqual(self.joins(replace=True), "pixel-3")
-        self.assertEqual(self.hello(self.id, "pixel-3")[1]["join"]["yours"]["name"], "pixel-2")
+        self.assertEqual(self.hello(self.login_id, "pixel-3")[1]["join"]["yours"]["name"], "pixel-2")
         self.assertEqual(self.after("pixel-3"), {"pixel", "pixel-3"})
 
     def test_the_old_key_goes_once_the_new_one_was_used(self):
@@ -1309,7 +1309,7 @@ class TestTheSameAgain(Joins):
 
     def test_one_that_did_not_join_by_a_login_stays(self):
         self.assertEqual(self.joins("laptop", replace=True), "laptop-2")
-        self.assertIsNone(self.hello(self.id, "laptop-2")[1]["join"]["yours"])
+        self.assertIsNone(self.hello(self.login_id, "laptop-2")[1]["join"]["yours"])
         self.after("laptop-2")
         self.assertIn("laptop", dict(self.c.controllers()))
 

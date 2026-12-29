@@ -213,20 +213,26 @@ def _san(name):
 
 
 def ca_permitted(pem):
-    """The domains a CA certificate (PEM text) may sign names under: its name constraint's
-    permitted DNS entries, without the leading dot some CAs write. None: no constraint, it may sign any name."""
-    if "-----BEGIN CERTIFICATE-----" not in str(pem or ""):
+    """The domains the CA certificates of a PEM text may sign names under: their name constraints' permitted DNS entries,
+    without the leading dot some CAs write. None: one of them has no constraint, it may sign any name; []: one of them permits
+    no domain. Every certificate of the text counts, because whoever imports it trusts them all (one behind the first, without
+    a constraint, was not looked at until 29 Dec 2026)."""
+    every, permitted = certificates(pem), []
+    if not every:
         raise KiwiError("not a certificate")
-    out = _openssl(["x509", "-noout", "-ext", "nameConstraints"], input=pem).stdout
-    if "Name Constraints" not in out:
-        return None
-    permitted, inside = [], False
-    for line in out.splitlines():
-        line = line.strip()
-        if line.endswith(":") and not line.startswith("DNS:"):
-            inside = line == "Permitted:"
-        elif inside and line.startswith("DNS:"):
-            permitted.append(line[4:].strip().lstrip(".").lower())
+    for one in every:
+        out, inside, mine = _openssl(["x509", "-noout", "-ext", "nameConstraints"], input=one).stdout, False, []
+        if "Name Constraints" not in out:
+            return None
+        for line in out.splitlines():
+            line = line.strip()
+            if line.endswith(":") and not line.startswith("DNS:"):
+                inside = line == "Permitted:"
+            elif inside and line.startswith("DNS:"):
+                mine.append(line[4:].strip().lstrip(".").lower())
+        if not mine:
+            return []
+        permitted += [d for d in mine if d not in permitted]
     return permitted
 
 

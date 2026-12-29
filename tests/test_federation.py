@@ -1,6 +1,8 @@
 """The settings of a link on both sides, and what the master and the node get from them."""
 import argparse
+import ipaddress
 import os
+import shutil
 import unittest
 from unittest import mock
 
@@ -286,6 +288,17 @@ class Linked(server.Base):
                                     "none": dict(link, ca="no certificate")}, "kiwi")
         self.assertEqual(got, [{"name": "none", "mesh": "10.41.0.0/16", "cas": []}, {"name": "south", "mesh": "10.41.0.0/16", "cas": [good, before]},
                                {"name": "wide", "mesh": "10.42.0.0/16", "cas": []}])
+        # two certificates in one text: whoever imports it trusts both, so the second one counts as the first does
+        any_name = util.read_text(certs.ensure_ca(os.path.join(self.tmp, "any"), key_type="ecdsa-p256")[1])
+        self.assertEqual((certs.ca_permitted(good + before), certs.ca_permitted(good + any_name), certs.ca_permitted(good + wide)),
+                         (["south.internal"], None, ["south.internal", "kiwi"]))
+        self.assertEqual(federation.for_nodes({"south": dict(link, ca=good + any_name, ca_was=good + wide)}, "home")[0]["cas"], [])
+        # a machine here has a name under the other network's domain: that CA could sign it
+        self.assertEqual(federation.for_nodes({"south": dict(link, ca=good)}, ["kiwi", "mail.south.internal"])[0]["cas"], [])
+        # its addresses are among this machine's own ones: left out, or its LAN would go over the link
+        lan = [("its LAN", ipaddress.ip_network("10.41.7.0/24"))]
+        self.assertEqual(federation.for_nodes({"south": dict(link, ca=good), "wide": dict(link, ca=wide, seen_as={"mesh": "10.42.0.0/16"})}, "kiwi", lan),
+                         [{"name": "wide", "mesh": "10.42.0.0/16", "cas": []}])
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()},
                                                                     "papaya": {"role": "node", "node": self.node_cloud()}}})
         federation.write(self.tmp, "south", dict(link, endpoint="gate.example.org", public_key="A" * 43 + "=", ca=good))
@@ -295,6 +308,16 @@ class Linked(server.Base):
         found = [os.path.join(d, n) for d, _dirs, names in os.walk(out) for n in names if n == "linked-south.crt"]
         self.assertEqual([util.read_text(x) for x in found], [good])    # the node's, not the master's
         self.assertIn("papaya", os.path.relpath(found[0], out))
+        # a node without the VPN has no way there; one whose LAN has such addresses is said
+        for more, said in ((dict(node={"vpn": False, "modules": ["reverse-proxy", "vault"], "vault": {}}, network={"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"}), ""),
+                           (dict(node=self.node_cloud(), network={"dhcp": False, "address": "10.41.0.5/24", "gateway": "10.41.0.1"}), "has addresses of its LAN")):
+            g = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()},
+                                                                        "papaya": dict({"role": "node"}, **more)}})
+            shutil.rmtree(out)
+            rc, text, err = self.run_cli("render", g.path, "-o", out)
+            self.assertEqual(rc, 0, err)
+            self.assertFalse([n for _d, _dirs, names in os.walk(out) for n in names if n == "linked-south.crt"])
+            self.assertIn(said, text + err)
 
     def test_a_removed_networks_certificate_is_kept_but_no_longer_served(self):
         f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {"web": {"role": "node", "node": self.node_cloud()}}})

@@ -6837,7 +6837,8 @@ class Control:
         brought none (taking their link file again brings it: Linked networks offers it)."""
         from . import certs, linkinfo
         from . import federation as fedmod
-        own = (self.fleet_info() or {}).get("domain") or ""
+        info = self.fleet_info() or {}
+        own = [info.get("domain") or ""] + [str(h.get("hostname") or "").partition(".")[2] for h in info.get("hosts") or []]
         out = {}
         for name, p in self.federation().items():
             try:

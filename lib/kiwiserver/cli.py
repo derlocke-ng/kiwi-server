@@ -1166,12 +1166,22 @@ class Renderer:
             # its Pi-hole answers the network's names from the zone its agent holds (kiwi-stack's view of it): the records
             # are not in its names files, or it would answer with both after a change (backlog 4, 18 Dec 2026)
             host.module_settings["dns"]["fleet_records"] = False
+        linked = ()
+        if self._partners and role.node_type != "master" and (host.role_settings_raw or {}).get("vpn") is not False:
+            # (their addresses as this rendering has them everywhere; their CAs stand in federation.yaml alone)
+            kept, ranges = fedmod.partners(self.fleet.dir), fedmod.node_ranges(self.fleet, host)
+            found = {n: dict(p, ca=(kept.get(n) or {}).get("ca"), ca_was=(kept.get(n) or {}).get("ca_was")) for n, p in self._partners.items()}
+            linked = fedmod.for_nodes(found, fedmod.own_domains(self.fleet), ranges)
+            for n, p in sorted(found.items()):
+                what = fedmod.clash(p, ranges)
+                msg = "the linked network %s has addresses of %s: this machine does not reach it" % (n, what)
+                if what and msg not in host.warnings:       # (rendered more than once per command)
+                    host.warnings.append(msg)
         spec = rolesmod.stack_spec(host, role, records, master_ip=self._master_ip, ca_cert=self.ca_cert(host),
                                    mesh_only=self._mesh_only,
                                    ready=self.ready_parts(host), moving=self.moving_names(),
                                    leased=self.leased_parts(host),
-                                   linked=fedmod.for_nodes(fedmod.partners(self.fleet.dir), host.domain)
-                                   if self._partners and role.node_type != "master" else ())
+                                   linked=linked)
         # a machine whose agent holds the zone asks the network's DNS servers for its names, and its containers too
         # (zone.asks; backlog 4, 18 Dec 2026)
         ask = zonemod.asks(self, host, role, spec)
@@ -10727,7 +10737,7 @@ def _trust_partners(fleet, domain, tc):
         return
     for name, p in sorted(found.items()):
         try:
-            ok, why = fedmod.ca_offer(p, domain, certs.ca_permitted(p["ca"]) if p.get("ca") else [])
+            ok, why = fedmod.ca_offer(p, [domain] + fedmod.own_domains(fleet), certs.ca_permitted(p["ca"]) if p.get("ca") else [])
         except KiwiError as e:
             ok, why = False, str(e)
         if not ok:
@@ -12754,6 +12764,9 @@ def _seen_as(fleet, entry, them, theirs):
             raise KiwiError("%s has the VPN subnet %s, as %s, a linked network already: two linked networks of one VPN subnet cannot share the "
                             "link" % (them, theirs["mesh"], n))
     out = {}
+    if theirs.get("mesh") != entry["mesh"] and fedmod.clash({"mesh": theirs.get("mesh")}, [("own", ipaddress.ip_network(str(entry["mesh"]), strict=False))]):
+        raise KiwiError("%s has the VPN subnet %s, which overlaps this network's own, %s. One of the two needs "
+                        "another VPN subnet before they are linked" % (them, theirs["mesh"], entry["mesh"]))
     if theirs.get("mesh") == entry["mesh"]:
         taken = set()
         for net in [entry["mesh"]] + [v for x in others.values() for v in (x.get("mesh"), (x.get("seen_as") or {}).get("mesh")) if v]:
@@ -12799,7 +12812,7 @@ def _partner_ca(args):
     if args.ca not in found:
         raise KiwiError("no linked network called %s (%s)" % (args.ca, ", ".join(sorted(found)) or "none"))
     p = found[args.ca]
-    ok, why = fedmod.ca_offer(p, fleet.defaults.get("domain") or "home", certs.ca_permitted(p["ca"]) if p.get("ca") else [])
+    ok, why = fedmod.ca_offer(p, fedmod.own_domains(fleet), certs.ca_permitted(p["ca"]) if p.get("ca") else [])
     if not ok:
         raise KiwiError("%s's CA is not offered to your devices: %s" % (args.ca, why))
     sys.stdout.write(str(p["ca"]).rstrip("\n") + "\n")

@@ -934,7 +934,7 @@ can share a file or folder with a person of the other: *Share*, then the person'
 - The file stays on the owner's Nextcloud. Both sides change the same file, by the rights the owner gave.
 - Nobody needs an account on the other Nextcloud, and neither side sees the other's people, address books or other files.
 - The two servers talk to each other directly: apply both nodes after linking, so that each has the route to the other
-  network and its CA certificate. Both networks need a control node, whose apply sets the nodes up to ask the masters for names.
+  network and its CA certificate, and a site's gateway machine too, so that its DNS server knows the other network's names. Both networks need a control node, whose apply sets the nodes up to ask the masters for names.
 - Two networks with the same domain (both `home`) can link, but their Nextclouds cannot share: each calls itself by a
   name that means another machine on the other side.
 - After an interruption of the link, Nextcloud looks after a share that did not answer once in ten minutes.

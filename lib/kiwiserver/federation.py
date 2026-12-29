@@ -28,6 +28,7 @@ The exit rides the link: the master is not a client of the partner's VPN server.
 The master's vpn-server and the nodes' reverse-proxy get their settings from it at load time.
 """
 import base64
+import contextlib
 import hashlib
 import ipaddress
 import os
@@ -384,8 +385,14 @@ NO_CA = "its link file brought no CA"
 NO_CA_AGAIN = {"cli": "link it again (kiwi-server link) to bring it", "page": "take their link file again to bring it"}
 
 
+def own_domains(fleet):
+    """Every domain of this network: its own, and those its machines have besides (a machine's `domain` or `hostname`)."""
+    return sorted({str(d).strip(".").lower() for d in [fleet.defaults.get("domain") or "home"] + [h.domain for h in fleet.hosts.values()] if d})
+
+
 def ca_offer(entry, own_domain, permitted, side="cli"):
-    """(may this network's devices import the partner's CA, why not). `permitted`: the domains its
+    """(may this network's devices import the partner's CA, why not). `own_domain`: this network's, or a list
+    of them (own_domains). `permitted`: the domains its
     certificate may sign names under (certs.ca_permitted), None for any. Only when every one is
     the partner's own domain or below it, and none is this network's domain, above or below it
     (a translated partner has this network's domain: its CA could sign this network's names).
@@ -395,7 +402,7 @@ def ca_offer(entry, own_domain, permitted, side="cli"):
     if not permitted:
         return False, "its CA is not limited to its own names: it could sign any name"
     theirs = str(entry.get("domain") or "").strip(".").lower()
-    own = str(own_domain or "").strip(".").lower()
+    own = [str(d or "").strip(".").lower() for d in ([own_domain] if own_domain is None or isinstance(own_domain, str) else own_domain)]
 
     def under(name, dom):
         return bool(dom) and (name == dom or name.endswith("." + dom))
@@ -406,16 +413,17 @@ def ca_offer(entry, own_domain, permitted, side="cli"):
     if public:
         return False, ("its CA may sign names under .%s, a domain of the Internet: nobody here can tell whose it is. Its sites need "
                        "a public certificate" % public[0])
-    mine = [d for d in permitted if under(d, own) or under(own, d)]
+    mine = [d for d in permitted if any(under(d, o) or under(o, d) for o in own)]
     if mine:
         return False, "its CA may sign names under .%s, this network's own" % mine[0]
     return True, "it can sign names under .%s only" % ", .".join(permitted)
 
 
-def for_nodes(found, own_domain):
+def for_nodes(found, own_domain, ranges=()):
     """What a node needs to ask a linked network's services itself (StackSpec.linked in kiwi-modules), as Nextcloud does for a
     share between two clouds: the VPN subnet it sees the network at, and its CA where `ca_offer` offers it; while that CA
-    rotates also the one before."""
+    rotates also the one before. `ranges`: [(what, network)] of this node; a linked network whose addresses are among them is
+    left out: the node's own LAN or containers would go to it. (what they have for it, by `clash`)"""
     from . import certs
     out = []
     for name, p in sorted((found or {}).items()):
@@ -426,8 +434,32 @@ def for_nodes(found, own_domain):
                     cas.append(str(pem))
             except KiwiError:           # not a certificate: nothing here trusts it
                 continue
-        out.append({"name": name, "mesh": seen(p)[0], "cas": cas})
+        if not clash(p, ranges):
+            out.append({"name": name, "mesh": seen(p)[0], "cas": cas})
     return out
+
+
+def node_ranges(fleet, host):
+    """[(what, network)]: the addresses a node reaches by a way of its own: the VPN's, its LAN and VLANs, its containers'."""
+    from kiwimodules.modules import DEFAULT_SUBNET
+    net = host.cfg.get("network") or {}
+    found = [("the VPN", fleet.mesh_of(m)) for m in fleet.masters()] + [("its LAN", net.get("address"))]
+    found += [("its VLAN %s" % v.get("id"), v.get("address")) for v in net.get("vlans") or [] if isinstance(v, dict)]
+    found.append(("its containers", (host.role_settings_raw or {}).get("docker_subnet") or DEFAULT_SUBNET["node"]))
+    out = []
+    for what, sub in found:
+        with contextlib.suppress(ValueError):       # (none, or DHCP)
+            out.append((what, ipaddress.ip_network(str(sub), strict=False)))
+    return out
+
+
+def clash(p, ranges):
+    """Which of `ranges`, [(what, network)], has addresses that the linked network `p` is seen at here; "" for none."""
+    try:
+        mesh = ipaddress.ip_network(seen(p)[0], strict=False)
+    except ValueError:
+        return ""
+    return next((what for what, net in ranges if net.version == mesh.version and net.overlaps(mesh)), "")
 
 
 def exit_through(fleet_dir):

@@ -9817,7 +9817,7 @@ class Window(Adw.ApplicationWindow):
             dev = sticks[pick.get_selected()][0]
             _name, fixed, _drive, on = about.get(dev, ("", "", "", []))
             dlg.set_body(body + ("\nThis drive is not removable: %s." % fixed if fixed else "") + ("\nOn it: %s." % ", ".join(on) if on else ""))
-            typed.set_visible(bool(on))
+            typed.set_visible(bool(on or fixed))
             typed.set_placeholder_text("Type %s" % os.path.basename(dev))
             typed.set_text("")
             ready()

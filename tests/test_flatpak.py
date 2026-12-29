@@ -695,6 +695,58 @@ class WriteAStick(unittest.TestCase):
         # a file system on the whole of it, without partitions, is something on it too
         empty.tree[Drives.B + "sdb"][stick.BLOCK].update(IdUsage="filesystem", IdType="ext4", IdLabel="")
         self.assertEqual(stick.about(["/dev/sdb"], bus=empty)["/dev/sdb"][3], ["sdb (ext4)"])
+        # a kind without a use said, one nobody knows that is mounted, a part of the drive outside its partition table
+        whole = empty.tree[Drives.B + "sdb"]
+        whole[stick.BLOCK].update(IdUsage="", IdType="zfs_member")
+        self.assertEqual(stick.about(["/dev/sdb"], bus=empty)["/dev/sdb"][3], ["sdb (zfs_member)"])
+        whole[stick.BLOCK].update(IdType="")
+        whole[stick.FS] = {"MountPoints": [b"/run/media/a/x\0"]}
+        self.assertEqual(stick.about(["/dev/sdb"], bus=empty)["/dev/sdb"][3], ["sdb (no file system)"])
+        del whole[stick.FS]
+        empty.tree[Drives.B + "sdb2"] = {stick.BLOCK: {"Device": b"/dev/sdb2\0", "Drive": Drives.D + "stick", "IdType": "crypto_LUKS"}}
+        self.assertEqual(stick.about(["/dev/sdb"], bus=empty)["/dev/sdb"][3], ["sdb2 (crypto_LUKS)"])
+
+    def test_an_empty_disk_that_is_not_removable_wants_its_name_too(self):
+        # what is on it may be something nobody can read: an encrypted disk without a header
+        bus, asked, out = Drives(self.target), [], io.StringIO()
+        del bus.tree[Drives.B + "sdb1"]
+        bus.tree[Drives.D + "stick"][stick.DRIVE].update(Removable=False, Vendor="Made Up", Model="Portable SSD")
+        with mock.patch.object(stick, "usb_sticks", lambda: []), mock.patch.object(stick, "Bus", lambda: bus), \
+                mock.patch.object(sys.stdin, "isatty", lambda: True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            for said in ("y", "sdb"):
+                with mock.patch("builtins.input", lambda q: asked.append(q) or said):
+                    cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
+                self.assertEqual(bus.opened, [Drives.B + "sdb"] if said == "sdb" else [])
+        self.assertTrue(asked[0].endswith("Type its name, sdb: "), asked[0])
+        self.assertNotIn("is not empty", out.getvalue())
+
+    def test_a_drive_that_was_empty_when_asked_about_is_not_written_with_something_on_it(self):
+        # its partitions were not known yet when the question was asked, or somebody made some meanwhile
+        bus = Drives(self.target)
+        part = bus.tree.pop(Drives.B + "sdb1")
+        name, _fixed, drive, on = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"]
+        self.assertEqual(on, [])
+        for later in (False, True):         # before it is opened, and while the password is typed
+            def came():
+                bus.tree[Drives.B + "sdb1"] = part
+            bus.tree.pop(Drives.B + "sdb1", None)
+            if later:
+                bus.at_the_dialog = came
+            else:
+                came()
+            with self.assertRaises(util.KiwiError) as e:
+                stick.write(self.image, name, bus=bus, drive=drive)
+            self.assertIn("or what is on it", str(e.exception))
+            self.assertEqual((bus.unmounted, os.path.getsize(self.target)), ([], 0))
+
+    def test_a_checksum_beside_it_is_the_one_that_is_checked(self):
+        for name, beside, there in (("a.iso", ".install", True), ("a.iso", ".sha256", False), ("a.img", ".sha256", True), ("a.img.xz", ".sha256", True),
+                                    ("a.img", ".install", False), ("a.bin", ".sha256", False)):
+            path = os.path.join(self.tmp, name)
+            with open(path + beside, "w"):
+                pass
+            self.assertEqual(stick.recorded(path), there, (name, beside))
+            os.unlink(path + beside)
 
     def test_udisks_says_why(self):
         class Error(Exception):

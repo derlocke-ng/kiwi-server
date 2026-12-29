@@ -15607,6 +15607,7 @@ def cmd_stick(args):
             question = "Write %s to %s%s? EVERYTHING ON IT IS ERASED" % (os.path.basename(args.file), shown, " (%s)" % what if what else "")
             if on:
                 util.say("%s is not empty: %s" % (shown, ", ".join(on)))
+            if on or fixed:             # (a disk may hold what nobody can read, an encrypted one without a header)
                 go = input("%s. Type its name, %s: " % (question, name)).strip() == name
             else:
                 go = input("%s. [y/N]: " % question).strip().lower() in ("y", "yes")

@@ -240,7 +240,8 @@ def judged(d, known=None, need=0):
 def seen(drive):
     """A mark of what the person was shown of a drive: its name that stays, size, serial, model, and what is on it. It goes
     along with the write; a drive that is not as shown by then is not written."""
-    text = json.dumps({k: v for k, v in drive.items() if k not in ("seen", "size_said")}, sort_keys=True)
+    # (without what the question says beside it: that is worked out where it is asked, and what is on the drive stands here itself)
+    text = json.dumps({k: v for k, v in drive.items() if k not in ("seen", "size_said", "ask")}, sort_keys=True)
     # (a machine's report squeezes runs of spaces, its own lsblk does not: "Generic  STORAGE" is the same drive)
     text = re.sub(r" {2,}", " ", text)
     return hashlib.sha256(text.encode()).hexdigest()[:16]

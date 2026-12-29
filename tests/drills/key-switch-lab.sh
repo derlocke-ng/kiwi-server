@@ -332,14 +332,21 @@ t_cancel() {    # before the switch: forgotten. While the master's answer is los
 only_way() {    # the way the control node takes to tarte
     on quince "podman exec kn-control python3 -c 'import sys; sys.path.insert(0, \"/opt/kiwi-server/lib\")
 from kiwiserver import cli, config, remote
-f = config.Fleet.load(\"/fleet/fleet.yaml\"); remote.configure(f.resolve_path(\"secrets/known_hosts\"), cli.fleet_identities(f)); print(remote.reach(f.hosts[\"tarte\"]))'" </dev/null 2>&1 | tail -n 1; }
+f = config.Fleet.load(\"/fleet/fleet.yaml\"); remote.configure(f.resolve_path(\"secrets/known_hosts\"), cli.fleet_identities(f)); t = remote.reach(f.hosts[\"tarte\"]); print(t, \"hears\", remote.run(t, \"ss -Htn state established sport = :22\").decode().split())'" </dev/null 2>&1 | tail -n 1; }
+only_tunnel() { # on|off: quince's SSH to tarte's public address goes into its tunnel to tarte, as with a full tunnel; the Internet has no way to it.
+                # (a master's SSH does not answer at its VPN address, and there is no setting for this: the lab routes it by hand and keeps it so)
+    on quince "pkill -f way704; ip rule del table 704 2>/dev/null; ip route flush table 704 2>/dev/null; true" </dev/null >/dev/null 2>&1; [ "$1" = on ] || return 0
+    on quince 'cat > /run/way704.sh; ip route add 198.51.100.10/32 dev kiwi-mesh-a src 10.106.0.3 table 704; ip rule add to 198.51.100.10/32 ipproto tcp dport 22 table 704; setsid bash /run/way704.sh >/dev/null 2>&1 </dev/null &' <<'WAY'
+while sleep 1; do wg show kiwi-mesh-a allowed-ips | while read -r p a; do case "$a" in *10.106.0.0/16*) case "$a" in *198.51.100.10*) ;; *) wg set kiwi-mesh-a peer "$p" allowed-ips "$(echo "$a" | tr ' ' ',' ),198.51.100.10/32" ;; esac ;; esac; done; done
+WAY
+}
 t_only() {      # the control node reaches tarte through tarte's own VPN alone
-    local new t t0; helpers; announced; new=$(notes new); on crostata 'systemctl stop km-vpn-server' </dev/null
-    vh "nft add rule ip kl_keys kl_door ip saddr 10.88.1.0/24 ip daddr ${IP[tarte]} tcp dport 22 drop"; sleep 100; say "  crostata's VPN server is off; the control node reaches tarte at $(only_way)"
-    only_way | grep -q '@10\.106\.0\.1'; check $? "only through tarte's own VPN"; ways start "only$RUN"; sleep 12; t0=$(ctl 'date +%s'); t=$SECONDS
-    say "  Switch now: $(page press switch tarte)"; until ends_itself "$new" || [ $((SECONDS - t)) -gt 1500 ]; do sleep 3; done; ends_itself "$new" && [ "$(running tarte)" = "$new" ]; check $? "switched, and the network's data follow ($((SECONDS - t)) s)"
+    local new t t0; helpers; announced; new=$(notes new); on crostata 'systemctl stop km-vpn-server' </dev/null; only_tunnel on
+    vh "nft add rule ip kl_keys kl_door ip saddr 10.88.1.0/24 ip daddr ${IP[tarte]} tcp dport 22 drop"; sleep 60; say "  crostata's VPN server is off; the control node reaches tarte at $(only_way)"
+    only_way | grep -qE "hears.*'(10\.106\.0\.3|198\.18\.[0-9.]+):"; check $? "tarte hears the control node through its own tunnel"; ways start "only$RUN"; sleep 12; t0=$(ctl 'date +%s'); t=$SECONDS
+    say "  Switch now: $(page press switch tarte)"; until ends_itself "$new" || [ $((SECONDS - t)) -gt 900 ]; do sleep 3; done; ends_itself "$new" && [ "$(running tarte)" = "$new" ]; check $? "switched, and the network's data follow ($((SECONDS - t)) s)"
     look; follow "$new" 420 quince medlar desk ph; sleep 30; ways gaps "only$RUN" "$t0"; ways stop
-    vh "nft flush chain ip kl_keys kl_door"; on crostata 'systemctl start km-vpn-server' </dev/null; }
+    only_tunnel off; vh "nft flush chain ip kl_keys kl_door"; on crostata 'systemctl start km-vpn-server' </dev/null; }
 
 t_standby() {   # strudel, tarte's standby master, and the nodes that know of it
     keys_for strudel; vm strudel "$K/keys-strudel"; k control pull $F > "$LOGS/standby.log" 2>&1 </dev/null

@@ -55,7 +55,12 @@ Two Kiwi networks, yours and a partner's, can open single services to each other
 2. They do the same. Each of you adds the other's file and presses **Link network**.
 3. Each ticks what the other may open. Nothing is open before that.
 
+4. Each device that opens a service of the other network imports that network's CA certificate once: **Linked networks**, **CA certificate**.
+   It can sign that network's names only. Without it, the browser warns.
+
 Your phone then opens a service of the other network by its name. You can even use the other network's way to the Internet.
+
+Two Nextclouds, each opened to the other network, can [share files](network-reference.md#share-files-between-two-nextclouds) between their people.
 
 ## Let strangers in without a VPN
 

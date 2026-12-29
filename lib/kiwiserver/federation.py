@@ -412,6 +412,24 @@ def ca_offer(entry, own_domain, permitted, side="cli"):
     return True, "it can sign names under .%s only" % ", .".join(permitted)
 
 
+def for_nodes(found, own_domain):
+    """What a node needs to ask a linked network's services itself (StackSpec.linked in kiwi-modules), as Nextcloud does for a
+    share between two clouds: the VPN subnet it sees the network at, and its CA where `ca_offer` offers it; while that CA
+    rotates also the one before."""
+    from . import certs
+    out = []
+    for name, p in sorted((found or {}).items()):
+        cas = []
+        for pem in (p.get("ca"), p.get("ca_was")):
+            try:
+                if pem and ca_offer(dict(p, ca=pem), own_domain, certs.ca_permitted(pem))[0]:
+                    cas.append(str(pem))
+            except KiwiError:           # not a certificate: nothing here trusts it
+                continue
+        out.append({"name": name, "mesh": seen(p)[0], "cas": cas})
+    return out
+
+
 def exit_through(fleet_dir):
     """The partner this network leaves to the internet through, or None."""
     return next((n for n, x in partners(fleet_dir).items() if x["exit"]), None)

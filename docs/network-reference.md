@@ -846,7 +846,7 @@ Two Kiwi networks can be linked and share chosen services with each other: each 
 a **linked network** of the other ([design](design/federation.md)):
 
 ```bash
-kiwi-server federate ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml   # the link, nothing shared yet
+kiwi-server link ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml   # the link, nothing shared yet
 kiwi-server access ~/kiwi/fleet.yaml kiwi2 cloud.papaya     # what the partner may reach here
 kiwi-server plan ~/kiwi/fleet.yaml && kiwi-server apply ~/kiwi/fleet.yaml
 ```
@@ -857,7 +857,7 @@ home's LAN and not the VPN subnet of another network on that controller (its adv
 question *The VPN's addresses* shows it).
 
 Two networks with the same VPN subnet or the same domain link all the same: each
-side sees the other under an alias that `federate` picks and writes in its
+side sees the other under an alias that `link` picks and writes in its
 `federation.yaml` as `seen_as`, a free /16 and `<its name>.<its domain>`. Your
 devices reach the linked network's `papaya.home` as `papaya.kiwi2.home` at an address
 in the alias /16, while your own `papaya.home` stays yours. The master maps the
@@ -886,9 +886,9 @@ address, the VPN subnet, the domain, the groups, the CA certificate and a certif
 request per machine):
 
 ```bash
-kiwi-server federate ~/kiwi/fleet.yaml --invite kiwi.card.yaml   # send this file to the other
-kiwi-server federate ~/theirs/fleet.yaml --accept kiwi.card.yaml # they take it; it writes their card beside it
-kiwi-server federate ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take theirs
+kiwi-server link ~/kiwi/fleet.yaml --invite kiwi.card.yaml   # send this file to the other
+kiwi-server link ~/theirs/fleet.yaml --accept kiwi.card.yaml # they take it; it writes their card beside it
+kiwi-server link ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take theirs
 ```
 
 When the network has a control node, `--invite` writes the link file that the control
@@ -902,21 +902,21 @@ link (`our_name`), because a linked network of your domain sees yours under it.
 ### A linked network's certificates on your devices
 
 A linked network's services carry certificates of its own CA. Your devices trust them once
-they import that CA. Since 2.222.0 `federate` keeps the linked network's CA in
+they import that CA. Since 2.222.0 `link` keeps the linked network's CA in
 `federation.yaml` (`ca:`). It is offered to your devices only when its name constraint
 permits nothing but the linked network's own domain, so it can sign nothing of yours:
 
 - the control page: *Linked networks*, a download with the CA's fingerprint;
 - Kiwi Server: the area *Linked networks*, *CA certificate*, *Save…*;
-- `kiwi-server federate ~/kiwi/fleet.yaml --ca kiwi2` prints it;
+- `kiwi-server link ~/kiwi/fleet.yaml --ca kiwi2` prints it;
 - `kiwi-server connect` puts it into this controller's browsers, beside your own CA.
 
 A linked network with your own domain (translated at the link) gets its names signed by
-your CA instead: `federate` signs the names your devices use for its machines, and its
+your CA instead: `link` signs the names your devices use for its machines, and its
 machines show that certificate on them. Apply its machines afterwards. Between two
 admins (2.227.0) the link files carry the requests: `--accept` of the other network's link
 file writes `<you>.signed-for-<partner>.yaml` beside it; send it back, and the other admin
-takes it with `kiwi-server federate THEIR-FLEET --accept` that file. When both networks have a
+takes it with `kiwi-server link THEIR-FLEET --accept` that file. When both networks have a
 control node, the certificates also go over the link without a file, are signed again before they
 run out, and follow a [rotation of the CA](design/rotate-ca-vpn.md). On the control page,
 *Link network* shows that file once, under *Send this back to* the other network, to download
@@ -924,6 +924,21 @@ or copy; the other admin takes it as their link file, on their page or in Kiwi S
 offered: it could sign your names. Networks linked before 2.222.0 bring their CA when they
 are linked again: on the control page, *CA certificate* says that their link file brought
 none, and *Their link file…* leads to *Link a network*, where their link file is taken again.
+
+### Share files between two Nextclouds
+
+When each network opens its Nextcloud to the other (`access NETWORK PARTNER cloud.NODE`, on both sides), a person of one
+can share a file or folder with a person of the other: *Share*, then the person's federated cloud ID,
+`NAME@cloud.NODE.DOMAIN`. The other person accepts it in their own Nextcloud and finds it in the folder *Shared*.
+
+- The file stays on the owner's Nextcloud. Both sides change the same file, by the rights the owner gave.
+- Nobody needs an account on the other Nextcloud, and neither side sees the other's people, address books or other files.
+- The two servers talk to each other directly: apply both nodes after linking, so that each has the route to the other
+  network and its CA certificate. Both networks need a control node, whose apply sets the nodes up to ask the masters for names.
+- Two networks with the same domain (both `home`) can link, but their Nextclouds cannot share: each calls itself by a
+  name that means another machine on the other side.
+- After an interruption of the link, Nextcloud looks after a share that did not answer once in ten minutes.
+- Nextcloud takes five new shares in 20 minutes from another server; the next one fails with *Failed to create share*.
 
 ### Another exit every day
 
@@ -946,7 +961,7 @@ comes out at the second's master. This is multihop: the traffic passes two maste
 it reaches the Internet.
 
 ```bash
-kiwi-server federate ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml --exit
+kiwi-server link ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml --exit
 ```
 
 The first network leaves through the second. The command writes `exit: true` for the
@@ -966,7 +981,7 @@ the first's.
 Only some groups of the VPN can use that exit, the others their own master:
 
 ```bash
-kiwi-server federate ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml --exit family,phones
+kiwi-server link ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml --exit family,phones
 ```
 
 This writes `exit: [family, phones]`. A device's exit follows its group: put it into one of
@@ -977,5 +992,5 @@ control page and Kiwi Server have the same as a field beside the switch.
 - The names a device asks for are still answered by its own master's Pi-hole, which
   asks its resolvers from the first master, not through the linked network.
 
-`kiwi-server federate … --no-exit` puts it back. `kiwi-server validate` says which exit
+`kiwi-server link … --no-exit` puts it back. `kiwi-server validate` says which exit
 a network's devices use.

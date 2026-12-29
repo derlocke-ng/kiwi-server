@@ -1169,7 +1169,9 @@ class Renderer:
         spec = rolesmod.stack_spec(host, role, records, master_ip=self._master_ip, ca_cert=self.ca_cert(host),
                                    mesh_only=self._mesh_only,
                                    ready=self.ready_parts(host), moving=self.moving_names(),
-                                   leased=self.leased_parts(host))
+                                   leased=self.leased_parts(host),
+                                   linked=fedmod.for_nodes(fedmod.partners(self.fleet.dir), host.domain)
+                                   if self._partners and role.node_type != "master" else ())
         # a machine whose agent holds the zone asks the network's DNS servers for its names, and its containers too
         # (zone.asks; backlog 4, 18 Dec 2026)
         ask = zonemod.asks(self, host, role, spec)

@@ -276,6 +276,26 @@ class Linked(server.Base):
         self.assertEqual(rc, 0, err)
         self.assertEqual(linkinfo.told(fleet)[name]["requests"], {})
 
+    def test_a_node_reaches_a_linked_network_and_trusts_its_ca_for_its_own_names_only(self):
+        """Two Nextclouds that share ask each other themselves: the node, not a device (the lab, 29 Dec 2026)."""
+        def ca(name, *permitted):
+            return util.read_text(certs.ensure_ca(os.path.join(self.tmp, name), key_type="ecdsa-p256", name_constraints=list(permitted))[1])
+        good, before, wide = ca("good", "south.internal"), ca("before", "south.internal"), ca("wide", "south.internal", "kiwi")
+        link = {"mesh": "10.41.0.0/16", "domain": "south.internal"}
+        got = federation.for_nodes({"south": dict(link, ca=good, ca_was=before), "wide": dict(link, ca=wide, seen_as={"mesh": "10.42.0.0/16"}),
+                                    "none": dict(link, ca="no certificate")}, "kiwi")
+        self.assertEqual(got, [{"name": "none", "mesh": "10.41.0.0/16", "cas": []}, {"name": "south", "mesh": "10.41.0.0/16", "cas": [good, before]},
+                               {"name": "wide", "mesh": "10.42.0.0/16", "cas": []}])
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()},
+                                                                    "papaya": {"role": "node", "node": self.node_cloud()}}})
+        federation.write(self.tmp, "south", dict(link, endpoint="gate.example.org", public_key="A" * 43 + "=", ca=good))
+        out = os.path.join(self.tmp, "out")
+        rc, _out, err = self.run_cli("render", f.path, "-o", out)
+        self.assertEqual(rc, 0, err)
+        found = [os.path.join(d, n) for d, _dirs, names in os.walk(out) for n in names if n == "linked-south.crt"]
+        self.assertEqual([util.read_text(x) for x in found], [good])    # the node's, not the master's
+        self.assertIn("papaya", os.path.relpath(found[0], out))
+
     def test_a_removed_networks_certificate_is_kept_but_no_longer_served(self):
         f = self.fleet({"defaults": self.base_defaults(domain="home"), "hosts": {"web": {"role": "node", "node": self.node_cloud()}}})
         ca = linkinfo.ca_dir(f)

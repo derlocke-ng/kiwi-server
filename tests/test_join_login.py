@@ -181,7 +181,7 @@ class Joins(locks.LockBase):
     def adds(self, ident, body=None, at=PHONE, **more):
         body = body if body is not None else self.logs_in(ident, at=at, **more)
         proof = re.search(r'name="proof" value="([^"]+)"', body)
-        self.assertTrue(proof, body)
+        self.assertTrue(proof, "no Add on the page: " + " ".join(re.sub(r"<(script|style).*?</\1>|<[^>]+>", " ", body, flags=re.S).split())[-200:])
         return self.send("/join/%s/add" % ident, form={"proof": proof.group(1)}, **{"X-Real-IP": at})[1]
 
     def page(self, ident, at=PHONE):

@@ -104,6 +104,9 @@ class Skip(tk.Base):
         self.assertEqual((a, b, b - a), (at(22), at(29), WEEK - 3600))
         self.assertEqual(updateskip.openings(dict(WINDOW, time="02:30"), "Europe/Berlin", at(21)), (at(22, 2), None))
         self.assertIn("03:30", ui.day_clock(b, "Europe/Berlin"))
+        # the week before that hour: the opening after it, and not "never" (a key switch waits for it)
+        self.assertEqual(pieces.window_next("Sun@02:30+90", at(23), "Europe/Berlin"),
+                         int(datetime.datetime(2026, 4, 5, 2, 30, tzinfo=ZoneInfo("Europe/Berlin")).timestamp()))
 
     def test_machine_report_and_signed_undo(self):
         c = self.c
@@ -131,6 +134,13 @@ class Skip(tk.Base):
         self.assertEqual(answer, ["updates-skip 0 %d %s" % (self.now, machineagent.skip_signature(test_orders.KEY, "quince", 0, self.now))])
         report(0)
         self.assertEqual(details(), [])
+        # a control node that is not the one in charge says nothing: the other one may know of a skip
+        with mock.patch.object(c.charge, "holds", return_value="plum is the control node now"):
+            self.assertEqual(report(until), [])
+        with mock.patch.object(c, "restored", return_value={"at": 1}):
+            self.assertEqual(report(until), [])
+        c.charge.over = (1, "plum")
+        self.assertRaisesRegex(util.KiwiError, "plum is the control node now", self.press)
 
     def test_automatic_release_and_manual_update(self):
         c = self.c
@@ -164,6 +174,35 @@ class Skip(tk.Base):
         c._write_waiting({"quince": {"user": "anna", "action": "update"}})
         self.assertIsNotNone(c._apply_who_is_back(rows))
         self.assertEqual(c._start_job.call_args.args[0]["hosts"], ["quince"])
+        self.assertNotIn("keep_skips", c._start_job.call_args.args[0])
+        # its own retry of two machines looks at the skips again at each of them; a person's stays apart from it
+        self.press(on=False)
+        c._retrying.clear()
+        c._start_job.reset_mock()
+        c._write_waiting({"quince": {"user": "control", "action": "update"}, "pear": {"user": "control", "action": "update"},
+                          "off": {"user": "anna", "action": "update"}})
+        c._apply_who_is_back({n: {"state": "ok"} for n in ("quince", "pear", "off")})
+        self.assertEqual([(sorted(x.args[0]["hosts"]), x.args[0].get("keep_skips")) for x in c._start_job.call_args_list],
+                         [(["off"], None), (["pear", "quince"], True)])
+
+    def test_a_skip_is_no_failed_try(self):
+        c = self.c
+        c._write_waiting({"quince": {"user": "control", "action": "update", "tries": 2, "since": 1}})
+        meta = {"id": "j1", "action": "update", "hosts": ["quince"], "user": "control"}
+        os.makedirs(c.jobs_dir, exist_ok=True)
+        util.write_text(c._log_path("j1"), ":: quince skips this maintenance window.\n")
+        c._read_applied(meta)
+        self.assertEqual(c.waiting()["quince"]["tries"], 2)
+
+    def test_everyone_skips_after_the_control_nodes_own_update(self):
+        c = self.c
+        c._start_job = mock.Mock()
+        self.info["hosts"] = self.info["hosts"][:1]
+        self.press()
+        selfupdate.hand_over(c.dir, "control", "0.1.0", "0.2.0", self.now)
+        self.assertIsNone(c.handed_tick(self.now))
+        c._start_job.assert_not_called()
+        self.assertFalse(selfupdate.read(c.dir))
 
     def test_key_switch_in_the_window(self):
         state = {"wireguard": {"quince": {"switch": "window"}}}
@@ -174,6 +213,10 @@ class Skip(tk.Base):
             until = self.press()
             self.now = SUNDAY
             self.assertEqual(when(), until)
+            # one that was cut off after the key was sent goes on: the master may have it already
+            state["wireguard"]["quince"]["put"] = "x"
+            self.assertEqual(when(), SUNDAY)
+            del state["wireguard"]["quince"]["put"]
             self.now = until
             self.assertEqual(when(), self.now)
 
@@ -262,14 +305,14 @@ class Shell(tk.Base):
         a.run_agent()
         self.assertFalse(path.exists())
         said = a.said()
-        self.assertIn("systemctl start --no-block zincati.service", said)
+        self.assertIn("systemctl start zincati.service", said)
         self.assertIn("stack held", said)
         a.w("hold", "")
         for t in (SUNDAY, SUNDAY + 15 * DAY + 1):
             path.write_text(str(t))
             a.run_agent()
             self.assertFalse(path.exists())
-            self.assertIn("systemctl start --no-block zincati.service", a.said())
+            self.assertIn("systemctl start zincati.service", a.said())
 
 
 class Ram(unittest.TestCase):
@@ -279,6 +322,10 @@ class Ram(unittest.TestCase):
         self.addCleanup(n.doCleanups)
         skips = updateskip.Skips(os.path.join(n.f.dir, "control"))
         skips.skip(n.f.hosts["gate"], time.time())
+        with mock.patch.dict(os.environ, KIWI_CONTROL_OWN="1", KIWI_KEEP_SKIPS="1"):
+            rc, out, err = n.update("gate")
+        self.assertEqual((rc, n.log), (0, []), out + err)
+        self.assertIn("gate skips this maintenance window.", out)
         with mock.patch.dict(os.environ, KIWI_CONTROL_OWN="1"):
             rc, out, err = n.update("--network-update", "gate")
         self.assertEqual(rc, 0, out + err)

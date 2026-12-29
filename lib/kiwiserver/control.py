@@ -2853,7 +2853,7 @@ class Control:
                 row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
                 if e.get("switch") == "window" and not sw:
                     # (one that did not end goes on at once: the master may have the new key already)
-                    earliest = self.skips.current(now).get(master, {}).get("until", now)
+                    earliest = now if e.get("put") else self.skips.current(now).get(master, {}).get("until", now)
                     row["switches"] = earliest if window == "-" or e.get("put") else pieces.window_next(
                         window, earliest, h.cfg.get("timezone") or "UTC")
             else:
@@ -3345,7 +3345,10 @@ class Control:
         try:
             with self.done_for(who, got.get("person") or ""):       # (a shared controller: the person it named then)
                 self.start("update", user=who, self_first=False, job=jid, self_job=got.get("self_job"))
-        except Exception:
+        except Exception as e:
+            if util.named(e, "every-machine-skips", "Every machine skips this window."):
+                selfupdate.done(self.dir)           # (nothing to try again: each takes its next window)
+                return None
             with self._ending:
                 if (selfupdate.read(self.dir) or {}).get("job") == jid:
                     selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
@@ -6129,7 +6132,7 @@ class Control:
                 network_update = True
                 hosts = [n for n in update_hosts((self.fleet_info() or {}).get("hosts")) if n not in skipped]
                 if not hosts:
-                    raise KiwiError("Every machine skips this window.")
+                    raise util.NamedError("every-machine-skips", "Every machine skips this window.")
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
         jid = job or self.job_id()
@@ -6151,6 +6154,10 @@ class Control:
         if action == "update":
             meta["network_update"] = network_update
             meta["named_one"] = named_one
+            # its own update of a machine that was off (_apply_who_is_back): one skipped meanwhile keeps its skip
+            waits = self.waiting() if automatic and not network_update else {}
+            if any((waits.get(h) or {}).get("user") == "control" for h in hosts):
+                meta["keep_skips"] = True
         if self_job:
             meta["self_job"] = self_job
         if step:
@@ -6588,7 +6595,9 @@ class Control:
                 if meta["action"] == "self-update" and set(meta["hosts"]) & self.skips.current(self.clock()).keys():
                     refuse = "The control node skips this window."
                 if (meta["action"] == "rotate-wireguard" and ask.get("at") == "switch"
-                        and ask.get("module") in self.skips.current(self.clock())):
+                        and ask.get("module") in self.skips.current(self.clock())
+                        # (cut off after the new key was sent: the master may have it, so it goes on)
+                        and not ((self.rotation_state().get("wireguard") or {}).get(ask.get("module")) or {}).get("put")):
                     refuse = "The master skips this window."
             meta.update(state="running", started=self.clock())
             self._write(meta)
@@ -6616,6 +6625,8 @@ class Control:
                                 env["KIWI_WAITED_FOR"] = " ".join(meta["waited_for"])
                             if meta.get("until"):           # no restart of a master in RAM after it (renew.in_time)
                                 env["KIWI_UNTIL"] = str(meta["until"])
+                            if meta.get("keep_skips"):
+                                env["KIWI_KEEP_SKIPS"] = "1"
                             if meta["action"] == "card":       # a disk may have been reported while the job waited
                                 secret.update(self._card_disks())
                                 secret = json.dumps(secret)
@@ -10210,7 +10221,7 @@ class Control:
         kept = off | left | waiting
         # ... nor had one the job stopped before
         stopped = {n for names in re.findall(r"Not touched: ([a-z0-9, -]+?)\.?\s*$", said, re.M) for n in re.split(r",\s*", names)}
-        kept |= stopped
+        kept |= stopped | set(re.findall(r"^:: (\S+) skips this maintenance window\.", said, re.M))
         away = off | left | set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
@@ -10275,8 +10286,11 @@ class Control:
                 return None
             self._retrying |= set(back)
         jid = None
-        for action in ("apply", "update"):      # what waited: its apply, or its part of an update (in steps, as that was)
-            mine = [h for h in back if ((data.get(h) or {}).get("action") or "apply") == action]
+        # what waited: its apply, or its part of an update (in steps, as that was); a person's update apart from the control
+        # node's own, which leaves out a machine that skips its window
+        for action, own in (("apply", None), ("update", False), ("update", True)):
+            mine = [h for h in back if ((data.get(h) or {}).get("action") or "apply") == action
+                    and own in (None, (data.get(h) or {}).get("user") == "control")]
             if not mine:
                 continue
             try:
@@ -12018,6 +12032,8 @@ class Control:
         from . import config
         if self.locked():
             raise KiwiError("The secret store is closed.")
+        if self.charge.over is not None:
+            raise util.NamedError("not-in-charge", self.charge.holds())
         host = config.Fleet.load(self.fleet_path).hosts.get(name)
         if host is None:
             raise KiwiError("There is no machine of that name.")
@@ -12055,7 +12071,10 @@ class Control:
         until = self.skips.current(now).get(name, {}).get("until", 0)
         if not until and not pieces.said(body).get("updates_skip"):
             return None
-        sign = machineagent.skip_signature(self._agent_keys()[name], name, until, now)
+        key = None if self.charge.holds() or self.restored() is not None else self._agent_keys().get(name)
+        if not key:             # (another control node may know better: one that is back, or a restored one)
+            return None
+        sign = machineagent.skip_signature(key, name, until, now)
         return "updates-skip %d %d %s" % (until, now, sign)
 
     def answer(self, name, body):

@@ -7304,7 +7304,7 @@ def cmd_apply(args):
         # A network update can run for hours. Someone may have skipped this
         # machine's window since the control node picked the machines to update.
         automatic = (r.updating and os.environ.get("KIWI_CONTROL_OWN") == "1"
-                     and (getattr(args, "network_update", False) or os.environ.get("KIWI_UNTIL")))
+                     and (getattr(args, "network_update", False) or os.environ.get("KIWI_UNTIL") or os.environ.get("KIWI_KEEP_SKIPS")))
         for i, h in enumerate(todo):
             if automatic:
                 from . import updateskip

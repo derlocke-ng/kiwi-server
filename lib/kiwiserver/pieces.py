@@ -233,7 +233,7 @@ def window_ends(window, now, tz="UTC"):
 
 def window_next(window, now, tz="UTC"):
     """When the window opens next (seconds; `now` while it is open), or None without one."""
-    for a, b in _window_starts(window, now, tz):
+    for a, b in _window_starts(window, now, tz, ahead=14):      # (a week's one opening may fall into the hour skipped in spring)
         if b > now:
             return max(a, now)
     return None

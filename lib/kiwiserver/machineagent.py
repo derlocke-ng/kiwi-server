@@ -118,10 +118,12 @@ skip_check() {
 skip_clear() {
     if systemctl is-enabled -q zincati.service 2>/dev/null; then
         # The condition must see the cleared time before the service starts.
-        : > "$skip_file" || return 1
-        systemctl start --no-block zincati.service || return 1
+        : > "$skip_file" && sync "$skip_file" || return 1
+        # The empty file goes only when it runs: until then every tick tries again.
+        timeout 30 systemctl start zincati.service 2>/dev/null
+        systemctl is-active -q zincati.service 2>/dev/null || return 1
     fi
-    rm -f "$skip_file"
+    rm -f "$skip_file" && sync "$st"
 }
 skip_take() {
     local kind until at sign want now

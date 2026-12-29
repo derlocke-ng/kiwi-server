@@ -38,10 +38,10 @@ class TestControlRun(unittest.TestCase):
     def tearDown(self):
         cs.push_api, cs.pull_api, cs.api_for, cs.util.say, cs.time.sleep = self.keep
 
-    def run_with(self, answers, action="apply"):
+    def run_with(self, answers, action="apply", **more):
         page, out = Page(answers), []
         cs.api_for = lambda fleet_dir, key=None: (page, "key")
-        ok = cs.run_api("/nowhere", "fleet.yaml", action, ["papaya"], write=out.append)
+        ok = cs.run_api("/nowhere", "fleet.yaml", action, ["papaya"], write=out.append, **more)
         return ok, "".join(out), page
 
     def test_a_job_that_ends_well(self):
@@ -157,6 +157,16 @@ class TestControlRun(unittest.TestCase):
         finally:
             cs.time.monotonic = keep
         self.assertIn("did not come back within 5 minutes", str(e.exception))
+
+    def test_a_job_that_took_this_computers_vpn_says_so(self):
+        """29 Dec 2026, lab: a master's new WireGuard key cut the admin's own PC off (a plain WireGuard app); the command waited five
+        minutes and blamed the control node, whose job had ended well."""
+        from unittest import mock
+        clock = iter(range(0, 100000, 100))
+        with mock.patch.object(cs.time, "monotonic", lambda: next(clock)), self.assertRaises(KiwiError) as e:
+            self.run_with([(502, {})] * 10, away="pc-anna has a plain WireGuard app: PublicKey = abc")
+        self.assertIn("goes on there. pc-anna has a plain WireGuard app: PublicKey = abc", str(e.exception))
+        self.assertNotIn("did not come back", str(e.exception))
 
     def test_kiwi_server_names_its_buttons_and_a_terminal_its_commands(self):
         """The research of 13 Dec 2026 (D8): what Kiwi Server says names what to press there; a terminal keeps the command."""

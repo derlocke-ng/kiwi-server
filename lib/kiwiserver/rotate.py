@@ -1285,6 +1285,17 @@ def plain_devices(fleet, key):
     return out
 
 
+def new_key_words(fleet, master):
+    """What a switch of this master's key, done by the control node, takes from whoever starts it: a computer with a plain WireGuard app
+    loses its VPN at that moment, and with it every answer of the control node. So its new key is said before (it is a public one).
+    "" when nobody here has such an app, or nothing is announced."""
+    entry = (load(fleet).get("wireguard") or {}).get(master) or {}
+    devices = plain_devices(fleet, entry["old"]) if entry.get("new") and entry.get("old") and not entry.get("switched") else []
+    return "" if not devices else (
+        "%s %s a plain WireGuard app and no VPN after the switch until the config there has %s's new key: PublicKey = %s"
+        % (", ".join(devices), "has" if len(devices) == 1 else "have", master, entry["new"]))
+
+
 TAKES = 20              # seconds for a running VPN server to load the wg0.conf it got
 AWAY = 300              # seconds a master that says nothing is asked again: the way there can be the tunnel that its new key ended
 

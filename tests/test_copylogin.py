@@ -11,13 +11,20 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-from kiwiserver import backup, cli, copylogin, recovery  # noqa: E402
+from kiwiserver import backup, cli, copylogin, recovery, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 COPY_KEY = "ab" * 32
 
 
 class TestTheKey(unittest.TestCase):
+    def test_from_the_copy_key_alone(self):
+        with mock.patch("hashlib.scrypt", side_effect=AssertionError):
+            pair = copylogin.pair(COPY_KEY)
+            self.assertEqual(copylogin.pair(COPY_KEY + "\n"), pair)
+            self.assertNotEqual(copylogin.pair("cd" * 32)[1], pair[1])
+        self.assertNotEqual(copylogin.pair(COPY_KEY, "")[1], pair[1])
+
     def test_from_both_and_always_the_same(self):
         private, public = copylogin.pair(COPY_KEY, "a long password")
         self.assertEqual(copylogin.pair(COPY_KEY, " a long password ")[1], public)      # (as the page takes it)
@@ -92,6 +99,27 @@ class TestOnAMachine(unittest.TestCase):
 class TestAsking(unittest.TestCase):
     KEY = "AGE-SECRET-KEY-1" + "Q" * 58
 
+    def test_only_a_refusal_asks_for_the_password(self):
+        args = types.SimpleNamespace(archive=None, ssh=None, fetch="papaya", recovery_file=None, into="/nowhere")
+        denied = util.NamedError("copy-login-refused", "This machine refused the recovery key alone.")
+        with mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch.object(backup, "recovery_key", return_value=self.KEY), \
+                mock.patch.object(backup, "kind", return_value="store"), mock.patch.object(cli, "restore_copy"), \
+                mock.patch("getpass.getpass", return_value="last password") as ask, contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(copylogin, "fetch", side_effect=[b"copy", util.NamedError("copy-none", "none"), denied, b"copy"]) as fetch:
+            cli.cmd_restore(args)
+            with self.assertRaisesRegex(KiwiError, "none"):
+                cli.cmd_restore(args)
+            ask.assert_not_called()
+            cli.cmd_restore(args)
+            ask.assert_called_once()
+            self.assertIn(str(denied), out.getvalue())
+            self.assertEqual(fetch.call_args_list, [mock.call("papaya", self.KEY, None)] * 3 +
+                             [mock.call("papaya", self.KEY, "last password")])
+
+    def test_one_line_on_stdin(self):
+        with mock.patch.object(sys, "stdin", io.StringIO(self.KEY.lower() + "\n")):
+            self.assertEqual(cli.fetch_secrets(None), (self.KEY, None))
+
     def fetch(self, rc, out=b"", err=b""):
         with mock.patch("kiwiserver.store.is_identity", lambda k: k.startswith("AGE-SECRET-KEY-1")):
             return copylogin.fetch("203.0.113.40", self.KEY, "pw", runner=lambda argv, **kw: subprocess.CompletedProcess(argv, rc, out, err))
@@ -120,6 +148,18 @@ class TestAsking(unittest.TestCase):
 
 
 class TestRecovery(unittest.TestCase):
+    def test_only_the_recovery_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            copylogin.note(d, "ssh-ed25519 old", recovery="ssh-ed25519 first")
+            self.assertTrue(copylogin.note(d, recovery="ssh-ed25519 next", now=9))
+            self.assertFalse(copylogin.note(d, recovery="ssh-ed25519 next", now=10))
+            mine = copylogin.read(d)
+            self.assertEqual(mine, {"recovery": "ssh-ed25519 next", "at": 9})
+            state = {"copy": {"hosts": {"a": 8}}}
+            self.assertTrue(copylogin.waits(mine, state))
+            copylogin.stored(state, "a", mine["recovery"])
+            self.assertEqual(copylogin.ready(mine, state, ["a"]), ["a"])
+
     def test_the_machine_to_fetch_from(self):
         def host(name, modules=(), wg_host="", port=22):
             return types.SimpleNamespace(name=name, modules=list(modules), role_settings_raw={"vpn-server": {"wg_host": wg_host}} if wg_host else {},

@@ -6292,7 +6292,7 @@ class CopyDialog(Adw.Dialog):
             self.source.connect("notify::selected", lambda *_: self.pick())
             g.add(self.source)
             self.machine = Adw.EntryRow(title="Address (IP[:port])")
-            self.machine.connect("changed", lambda *_: self.check())
+            self.machine.connect("changed", lambda *_: self.forget_password())
             g.add(self.machine)
             # a backup server's offsite copy holds the newest network backups: its login and the recovery key bring it back
             self.url = Adw.EntryRow(title="Offsite URL")
@@ -6306,7 +6306,7 @@ class CopyDialog(Adw.Dialog):
         self.where.connect("activated", lambda *_: self.choose())
         g.add(self.where)
         self.pw1 = Adw.PasswordEntryRow(title="Key or passphrase" if restore else "Backup passphrase")
-        self.pw1.connect("changed", lambda *_: self.check())
+        self.pw1.connect("changed", lambda *_: self.forget_password())
         if not self.keyed:
             g.add(self.pw1)
         if restore:
@@ -6348,10 +6348,17 @@ class CopyDialog(Adw.Dialog):
             self.note.set_visible(False)
         self.check()
 
+    def forget_password(self):
+        if self.page_pw and self.page_pw.get_visible():
+            self.page_pw.set_visible(False)
+            self.page_pw.set_text("")
+            self.note.set_visible(False)
+        self.check()
+
     def pick(self):
         there, away = self.fetches(), self.offsite()
         self.machine.set_visible(there)
-        self.page_pw.set_visible(there)
+        self.forget_password()
         for w in (self.url, self.user, self.offsite_pw):
             w.set_visible(away)
         self.where.set_visible(not there and not away)
@@ -6381,7 +6388,8 @@ class CopyDialog(Adw.Dialog):
             return
         a = self.pw1.get_text()
         if self.fetches():
-            self.go.set_sensitive(bool(self.machine.get_text().strip() and a.strip() and self.page_pw.get_text()))
+            self.go.set_sensitive(bool(self.machine.get_text().strip() and a.strip() and
+                                       (not self.page_pw.get_visible() or self.page_pw.get_text())))
             return
         if self.offsite():
             self.go.set_sensitive(bool(self.url.get_text().strip() and self.user.get_text().strip() and a.strip() and self.offsite_pw.get_text()))
@@ -6408,8 +6416,11 @@ class CopyDialog(Adw.Dialog):
             into, args = self.file, ["backup", win.doc.path, "--local", self.file]
 
         # (on its stdin, kept nowhere)
-        typed = ("%s\n%s\n" % (pw, self.page_pw.get_text()) if self.fetches() else "%s\n%s\n" % (pw, self.offsite_pw.get_text())
-                 if self.offsite() else None)
+        typed = None
+        if self.fetches():
+            typed = pw + "\n" + (self.page_pw.get_text() + "\n" if self.page_pw.get_visible() else "")
+        elif self.offsite():
+            typed = "%s\n%s\n" % (pw, self.offsite_pw.get_text())
 
         def work():
             if self.keyed or typed is not None:
@@ -6422,6 +6433,15 @@ class CopyDialog(Adw.Dialog):
 
     def done(self, rc, out, into):
         lines = [ln.replace(":: ", "").replace("error: ", "") for ln in out.strip().splitlines() if ln.strip()]
+        if rc != 0 and self.fetches() and not self.page_pw.get_visible() and told(out, out, "copy-login-refused"):
+            self.page_pw.set_visible(True)
+            self.page_pw.grab_focus()
+            self.note.set_label(lines[-1])
+            self.note.set_css_classes([])
+            self.note.set_visible(True)
+            self.go.set_label("Restore")
+            self.check()
+            return False
         if rc != 0 and self.restore and self.offsite() and not self.host_key and told(out, out, "offsite-host-key", "--offsite-host-key"):
             # an SFTP server: its host key first, then the password goes there (to that one only)
             keys = re.findall(r"SHA256:[A-Za-z0-9+/=]+(?: \(\w+\))?", out)

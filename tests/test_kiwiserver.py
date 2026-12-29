@@ -19478,6 +19478,33 @@ class TestControl(StoreBase):
         self.assertIsNone(c.job("../../etc/passwd"))
         self.assertFalse(c.has_ram_masters())
 
+    def test_an_open_store_upgrades_without_a_password(self):
+        from kiwiserver import copylogin
+        key = store.copy_key_from(self.init())
+        c = self.control()
+        c.set_password(self.PW)
+        old, public = copylogin.pair(key, self.PW)[1], copylogin.pair(key)[1]
+        write(os.path.join(c.store.link, copylogin.FILE), json.dumps({"key": old, "at": 1}))
+        write(c.disk_key_file, c._password_key(self.PW))
+        c.lock_store()
+        c = self.control()
+        with mock.patch.object(c, "_disk_encrypted", return_value=True), mock.patch("hashlib.scrypt", side_effect=AssertionError):
+            self.assertTrue(c.try_auto())
+        state = {"copy_login": {"a": copylogin.key_print(old)}, "copy": {"hosts": {"a": 2}}}
+        mine = copylogin.read(c.store.link)
+        self.assertTrue(copylogin.waits(mine, state))
+        self.assertEqual(copylogin.ready(mine, state, ["a"]), ["a"])
+        with mock.patch.object(remote, "run") as run, mock.patch.object(cli, "change_state", lambda f, change: change(state)):
+            cli.copy_login(self.f, self.f.hosts["a"], "t")
+        self.assertEqual(run.call_args.args[2].decode().splitlines(), [copylogin.authorized_line(k) for k in (public, old)])
+        self.assertEqual(state["copy_login"]["a"], copylogin.key_print(public))
+        secret, pub = store.keygen(c.store.pq())
+        c.recovery_take(self.PW, pub, store.copy_key_from(secret))
+        mine = copylogin.read(c.store.link)
+        self.assertEqual(mine["recovery"], copylogin.pair(store.copy_key_from(secret))[1])
+        self.assertNotEqual(mine["key"], old)
+        self.assertEqual(copylogin.ready(mine, state, ["a"]), [])
+
     def test_on_an_encrypted_disk_it_opens_by_itself_after_a_restart(self):
         """The owner, 12 Dec 2026: "if it is encrypted, it unlocks itself, since it is already encrypted". With its own
         disk encrypted, its key stays on that disk and the store opens by itself after a restart; never on a plain disk.
@@ -28637,6 +28664,50 @@ class TestFirstRunPage(StoreBase):
             status, body, _got = self.ask("/setup/offsite", dict(sftp, fingerprint="SHA256:wrong"))
             self.assertIn("not the one confirmed", body)
         self.assertTrue(c3.fresh())
+
+    @needs_setup_keys
+    def test_fetch_with_the_recovery_key_alone(self):
+        from kiwiserver import copylogin
+        recovery, data, machines, key = self.lost()
+        public = copylogin.pair(store.copy_key_from(recovery))[1]
+        c, _folder, self.url = self.another_machine()
+        new = "a new password for this page"
+        form = dict(code=c.setup_code(), machine="papaya", recovery=recovery, new_password=new, again=new)
+        self.assertNotIn('id="f-pw"', self.ask("/setup")[1])
+        real = copylogin.fetch
+
+        def machine(argv, **kw):
+            mine = argv[argv.index("-i") + 1]
+            self.assertEqual(subprocess.check_output(["ssh-keygen", "-y", "-f", mine], text=True).strip(), public)
+            return subprocess.CompletedProcess(argv, 0, data, b"")
+        with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)):
+            self.assertEqual(self.ask("/setup/fetch", form)[:2], (303, "/"))
+        self.assertEqual(sorted(config.Fleet.load(c.fleet_path).hosts), machines)
+        c.lock_store()
+        self.assertTrue(c.login(new))
+        c.lock_store()
+
+        c, folder, self.url = self.another_machine("node3")
+        phone = dict(form, code=c.setup_code(), controller_name="phone", controller_key=key)
+        with mock.patch.object(copylogin, "fetch", return_value=data) as fetch:
+            self.back_for_the_phone(c, folder, "/api/setup/fetch", phone, machines, [new, recovery])
+            fetch.assert_called_once_with("papaya", recovery, None)
+
+    @needs_setup_keys
+    def test_the_first_page_asks_for_the_last_password_only_on_refusal(self):
+        from kiwiserver import copylogin
+        form = dict(machine="papaya", recovery="AGE-SECRET-KEY-1X", code=self.c.setup_code())
+        real = copylogin.fetch
+        for error, asks in ((b"Connection refused", False), (b"ssh: connect to host papaya port 22: Permission denied", False),
+                            (b"root@papaya: Permission denied (publickey).", True)):
+            def machine(argv, **kw):
+                return subprocess.CompletedProcess(argv, 255, b"", error)
+            with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)):
+                body = self.ask("/setup/fetch", form)[1]
+            self.assertEqual('id="f-pw"' in body, asks)
+            self.assertEqual("This machine refused the recovery key alone." in body, asks)
+            self.assertNotIn(form["recovery"], body)
+        self.assertEqual(len(self.c.failures["127.0.0.1"]), 1)
 
     @needs_setup_keys
     def test_a_new_machine_fetches_the_network_backup_itself(self):

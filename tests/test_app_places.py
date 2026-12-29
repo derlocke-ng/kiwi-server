@@ -86,6 +86,33 @@ class AppPlaces(unittest.TestCase):
             dialog = w.write_card("loquat")
         return w.ui_draw.call_args.kwargs["local"], {"/hosts/loquat/card": back.connect.call_args.args[1], "/hosts/loquat/install-media": dialog.close}
 
+    def test_restore_asks_for_the_last_password_only_after_a_refusal(self):
+        dlg = types.SimpleNamespace(win=mock.Mock(), restore=True, keyed=False, machine=mock.Mock(), pw1=mock.Mock(),
+                                    page_pw=mock.Mock(), note=mock.Mock(), go=mock.Mock(), source=mock.Mock())
+        dlg.source.get_selected.return_value = 0
+        dlg.machine.get_text.return_value = "papaya"
+        dlg.pw1.get_text.return_value = "recovery key"
+        dlg.page_pw.get_visible.return_value = False
+        dlg.page_pw.get_text.return_value = ""
+        run = mock.Mock(return_value=(1, "", util.said("error: No answer.\n", ["copy-unreachable"])))
+        self.env.update(run_cli=run, split_names=util.said, told=util.told)
+        bind(dlg, self.env, "CopyDialog", "run", "done", "check", "fetches", "offsite", "forget_password")
+        dlg.check()
+        dlg.go.set_sensitive.assert_called_with(True)
+        dlg.run()
+        self.assertEqual(run.call_args.kwargs["input"], "recovery key\n")
+        dlg.page_pw.set_visible.assert_not_called()
+        run.return_value = (1, "", util.said("error: Refused.\n", ["copy-login-refused"]))
+        dlg.run()
+        dlg.page_pw.set_visible.assert_called_once_with(True)
+        dlg.page_pw.get_visible.return_value = True
+        dlg.page_pw.get_text.return_value = "last password"
+        dlg.run()
+        self.assertEqual(run.call_args.kwargs["input"], "recovery key\nlast password\n")
+        dlg.forget_password()
+        dlg.page_pw.set_visible.assert_called_with(False)
+        dlg.page_pw.set_text.assert_called_with("")
+
     def test_every_shared_action_and_path_has_a_handler(self):
         w = self.w
         # A machine not answering has grey entries. Check the handlers it has when it answers.

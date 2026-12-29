@@ -632,14 +632,18 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 <input id="f-at" name="machine" value="{{ back_machine }}" autocapitalize="off" spellcheck="false" required>
 <label for="f-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
 <input id="f-key" name="recovery" autocomplete="off" required>
-<label for="f-pw">Network password</label><p class="muted" style="margin:0 0 4px">As it was last. It stays the same.</p>
+{% if back_password %}<label for="f-pw">Last network password</label>
 <input id="f-pw" type="password" name="password" autocomplete="current-password" required>
+{% else %}<label for="f-new">New network password</label><p class="muted" style="margin:0 0 4px">Choose at least 12 characters for this page.</p>
+<input id="f-new" type="password" name="new_password" autocomplete="new-password" required>
+<label for="f-again">The password again</label><input id="f-again" type="password" name="again" autocomplete="new-password" required>
+{% endif %}
 <label for="f-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="f-code" name="code" value="{{ back_code }}" required>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form>
 <details{% if back_error and back_file and not back_offsite %} open{% endif %}><summary>From a file…</summary>
-<p>Without that password, or when none of its machines can be reached. You need two things: a <strong>network backup</strong>
+<p>If you have a file, you need two things: a <strong>network backup</strong>
 (a file named <code>fleet-….tar</code>, from <em>Backup to file</em> on the Backups page, or kept on one of your machines) and
 its <strong>recovery key</strong>, the one the network had when that backup was made.</p>
 <p class="muted">An older <code>fleet-….tar.enc</code> opens with its <strong>backup passphrase</strong> instead.
@@ -4102,7 +4106,7 @@ def make_app(control: Control):
         from . import setup as setupmod
         return [{"address": found["this"], "name": setupmod.free_name("node")}] if found.get("this") else []
 
-    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None, back_offsite=None):
+    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None, back_offsite=None, back_password=False):
         """The questionnaire of `kiwi-server init`, as the terminal and the app ask it; above it,
         the way back for a network that exists (back_error: what went wrong with that; back_machine: the address it was
         to come from, None for a file; back_offsite: {url, user, error, fingerprints} of the way from an offsite copy)."""
@@ -4122,7 +4126,7 @@ def make_app(control: Control):
         return page("setup.html", steps=steps, values=values, errors=errors, error=error, machines=machines,
                     blank=blank, free=free, open=opened, guess=not values and found["timezone"] in ("UTC", "Etc/UTC"),
                     back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None,
-                    back_offsite=back_offsite)
+                    back_offsite=back_offsite, back_password=back_password)
 
     def setup_answers(form):
         """The posted form as the answers `setup.make` takes; a question that does not apply is left out."""
@@ -4610,13 +4614,17 @@ def make_app(control: Control):
         form = await request.form()
         machine, code = (str(form.get(k, "")).strip() for k in ("machine", "code"))
         try:
+            new = str(form.get("new_password", ""))
+            if new != str(form.get("again", "")):
+                raise KiwiError("The two passwords differ.")
             _recovery, token = await fetched(control.restore_from, code, str(form.get("password", "")), machine,
-                                                       str(form.get("recovery", "")), address(request))
+                                            str(form.get("recovery", "")), address(request), None, new)
         except KiwiError as e:
             await asyncio.sleep(1)
             said = str(e)
             return await run_in_threadpool(setup_page, None, None, None, request.headers.get("host", ""),
-                                           said[:1].upper() + said[1:] + ("" if said.endswith((".", "?")) else "."), code, machine)
+                                           said[:1].upper() + said[1:] + ("" if said.endswith((".", "?")) else "."), code, machine,
+                                           back_password=util.named(e, "copy-login-refused"))
         if not token:
             return login_page()
         return network_is_back(request, RedirectResponse("/", status_code=303), token)
@@ -4802,7 +4810,8 @@ def make_app(control: Control):
     @app.post("/api/setup/fetch")
     async def api_setup_fetch(request: Request):
         """/setup/fetch for the Kiwi app: {code, machine, recovery, password, controller_name, controller_key} -> what POST
-        /api/setup/restore answers (`recovery_key` is always null: no new one is made). `password`: the network's, as it was last.
+        /api/setup/restore answers (`recovery_key` is always null). Send `new_password` for this page, or `password`
+        for an older machine that refused the recovery key alone.
         The answer comes when the network is back, after copylogin.WAIT seconds and a restore at most. Refused: {error, reason};
         `reason` is code (429 with `locked_until` after five wrong tries), broken (no JSON object), password (too short),
         not-a-recovery-key, copy-address, copy-unreachable, copy-none (that machine keeps no network backup),
@@ -4811,9 +4820,10 @@ def make_app(control: Control):
         sent, no = await asked_by_phone(request)
         if no:
             return no
-        if len(sent.get("password", "").strip()) < MIN_PASSWORD:        # (the network had none so short: nobody is asked)
+        if len((sent.get("password") or sent.get("new_password", "")).strip()) < MIN_PASSWORD:
             return not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
-        return await brought_back(request, sent, control.restore_from, sent["code"].strip(), sent["password"],
+        run = functools.partial(control.restore_from, new_password=sent.get("new_password"))
+        return await brought_back(request, sent, run, sent["code"].strip(), sent.get("password"),
                                   sent.get("machine", "").strip(), sent.get("recovery", ""), address(request), offsite=False)
 
     @app.post("/api/setup/offsite")

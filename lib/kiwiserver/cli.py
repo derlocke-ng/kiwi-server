@@ -10829,15 +10829,14 @@ def boot_copy_of(state, name):
 
 
 def copy_login(fleet, h, tgt):
-    """A machine that just got a network backup lets a new machine fetch it, with the recovery key and the control page's
-    password (copylogin.py). Every time, not only once: a machine installed anew or in RAM has forgotten it."""
+    """Install both logins again with every backup. A machine installed anew or in RAM has forgotten them."""
     from . import copylogin
-    public = copylogin.read(fleet.resolve_path("secrets")).get("key")
-    if not public:
-        return                      # (nobody has logged in to the control page since 2.370.0, or there is none)
+    mine = copylogin.read(fleet.resolve_path("secrets"))
+    if not mine:
+        return
     try:
-        copylogin.install(h, tgt, public)
-        change_state(fleet, lambda state: copylogin.stored(state, h.name, public))
+        copylogin.install(h, tgt, mine.get("key"), recovery=mine.get("recovery"))
+        change_state(fleet, lambda state: copylogin.stored(state, h.name, mine.get("recovery") or mine["key"]))
     except KiwiError as e:
         util.warn("%s: a new machine cannot fetch the network backup from it yet: %s" % (h.name, str(e).splitlines()[-1][:160]))
 
@@ -15181,16 +15180,15 @@ def restore_copy(args, name, data, into):
 
 
 def fetch_secrets(recovery_file):
-    """(recovery key, the network password) for `restore --fetch`: typed; or both on stdin, a line each (an app)."""
+    """The recovery key, with a second line on stdin for a retry on an older machine."""
     if sys.stdin.isatty():
-        import getpass
-        return backupmod.recovery_key(recovery_file, None), getpass.getpass("network password (as it was last): ")
+        return backupmod.recovery_key(recovery_file, None), None
     lines = sys.stdin.read().splitlines() + ["", ""]
     if recovery_file or os.environ.get("KIWI_RECOVERY_KEY"):
         lines.insert(0, backupmod.recovery_key(recovery_file, None))
-    if not lines[0].strip() or not lines[1].strip():
-        raise KiwiError("restore --fetch needs the recovery key and the network password: typed, or a line each on stdin")
-    return "".join(lines[0].split()).upper(), lines[1]
+    if not lines[0].strip():
+        raise KiwiError("Give the recovery key on the first line.")
+    return "".join(lines[0].split()).upper(), lines[1] or None
 
 
 def offsite_host_key(url, said=None, runner=subprocess.run):
@@ -15271,7 +15269,14 @@ def cmd_restore(args):
     if args.fetch:
         from . import copylogin
         args.identity, pw = fetch_secrets(args.recovery_file)
-        data = copylogin.fetch(args.fetch, args.identity, pw)
+        try:
+            data = copylogin.fetch(args.fetch, args.identity, pw)
+        except KiwiError as e:
+            if not sys.stdin.isatty() or not util.named(e, "copy-login-refused"):
+                raise
+            import getpass
+            util.say(str(e))
+            data = copylogin.fetch(args.fetch, args.identity, getpass.getpass("Last network password: "))
         name = "the network backup of %s" % args.fetch
         util.say("fetched the newest network backup from %s" % args.fetch)
     elif args.archive:
@@ -16965,7 +16970,7 @@ def build_parser():
     s.add_argument("--ssh", "--from", dest="ssh", metavar="USER@ADDR",
                    help="fetch the network backup from this node (its LAN address works before any VPN); --from is its old name")
     s.add_argument("--fetch", metavar="ADDRESS",
-                   help="fetch the newest network backup from this machine, with the recovery key and the network password (203.0.113.40 or 203.0.113.40:2222)")
+                   help="fetch the newest network backup from this machine with the recovery key (203.0.113.40 or 203.0.113.40:2222)")
     s.add_argument("--offsite", metavar="URL",
                    help="fetch the newest network backup from a backup server's offsite host (its Offsite URL), with its login and the recovery key")
     s.add_argument("--offsite-user", metavar="USER", help="with --offsite: the account's user name there (its password: typed, KIWI_OFFSITE_PASSWORD, or stdin)")

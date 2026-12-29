@@ -74,13 +74,13 @@ The machines keep running and keep backing up. Only changes have to wait.
    on its page. For each way back you need the setup code on its screen and the recovery key that goes with the backup.
 2. Choose where the network backup comes from.
 
-   - **Another machine.** Enter its address and the last network password. The new machine can fetch the backup
-     only if the other one got a login for that when it received the backup. A network managed from Linux alone may lack it.
+   - **Another machine.** Enter its address. If it refuses the recovery key alone, the page asks for the last
+     network password and keeps it. A network managed from Linux alone may lack the login for fetching backups.
    - **From a file…** Choose the network backup you kept.
    - **From offsite copy…** Give the Offsite URL, user name and password. If asked, compare the SFTP host
      fingerprint with the provider's before sending again.
 
-   For a file or offsite copy enter a **New network password** of at least 12 characters twice. Keep it.
+   When asked for a **New network password**, enter at least 12 characters twice. Keep it.
 
 3. Check on Overview whether all your machines are there. Untick the controllers you removed since that network backup, then press **Publish network**.
 4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.

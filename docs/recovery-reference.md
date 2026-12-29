@@ -304,18 +304,16 @@ newest network backup itself:
 - the address of one of the network's other machines, for example the rented
   server's (with `:PORT` where its SSH has another port than 22),
 - your recovery key,
-- the network password, as it was last. It stays the password,
+- a new password for the restored page, twice,
 - the setup code, as for a new network.
 
-Every machine that keeps a network backup lets in one more SSH key for this,
-made from the recovery key and that password together. All it can do is hand over
-the newest network backup, which stays encrypted. Whoever finds your recovery
-key alone gets nothing with it. Machines learn the key with the first network
-backup after a login to the control page (since 2.370.0), and a new one when the
-password changes. The report names the machine and its address.
+The report names the machine and its address. The machine learns the new SSH key when it receives
+a network backup after the update. That key can only fetch the newest encrypted network backup.
+Anyone with your recovery key and the address can now fetch and open it.
 
-Without that password, or when no machine can be reached: **From a file…**, with
-a network backup you downloaded before.
+If the machine refuses the recovery key alone, the page asks for the last network password and
+keeps it. If you lack that password or no machine answers, use **From a file…** with a network
+backup you downloaded before.
 
 Then, on the new machine's page:
 

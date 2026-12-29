@@ -1120,10 +1120,10 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                         "Then it is the spare, %s" % rebuilt, "The disk it is installed on is erased."),
                    _how("Restore network", back, None, "restore-copy", "Only if the spare is lost too")]
         else:
-            you = ("Start a new machine from the starter stick and choose Restore network… on its page, with the recovery key%s. "
+            you = ("Start a new machine from the starter stick and choose Restore network… on its page, with the recovery key. "
                    "Look whether all machines are there, press Publish network, then Set up on the card that says it takes the place "
                    "of %s. Never switch the lost machine on again after that. For the next time: a spare control node, a second "
-                   "machine that has the network data and can take over." % (" and the network password" if fetch_from(fleet, state) else "", n))
+                   "machine that has the network data and can take over." % n)
             how = [_how("Restore network", back, None, "restore-copy", "On a new machine, with the recovery key", _backup_at(fleet, state, kept)),
                    _how("Publish network", line="On its Overview, once all machines are there"),
                    _how("Set up %s" % n, line="On the card that says it takes its place", info="Never switch the lost machine on again after that.")]
@@ -1196,8 +1196,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 "by_itself": "The machines keep running and keep backing up; nothing on them changes. Nobody can "
                              "change the network until it is back."
                 + (" %s can open it too: there it goes on as before." % names(holders) if len(holders) > 1 else ""),
-                "you": ("Start a new machine from the starter stick, and choose Restore network… on its page: the address of %s (%s), "
-                        "the recovery key and the network password. " % fetch if fetch else
+                "you": ("Start a new machine from the starter stick, and choose Restore network… on its page: the address of %s (%s) "
+                        "and the recovery key. " % fetch if fetch else
                         "Restore the network from a network backup, with the recovery key: on a new machine from the starter stick, "
                         "on its page (Restore network…). ")
                 + "A computer with Kiwi Server can do it too (Restore network…). "

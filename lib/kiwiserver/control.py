@@ -1136,23 +1136,22 @@ class Control:
             util.warn("restore: the network is back, but %s" % e)
         return recovery, session
 
-    def restore_from(self, code, password, machine, key, address="?", controller=None):
-        """restore_run with the network backup one of the network's machines keeps (copylogin.py): `machine` is its
-        address, `key` the recovery key, `password` the control page's as it was last, which this page keeps.
-        `controller`: the phone that restores, as in restore_run."""
+    def restore_from(self, code, password, machine, key, address="?", controller=None, new_password=None):
+        """Fetch with the recovery key. Only an older machine needs `password`, which the page then keeps.
+        Otherwise `new_password` sets up this page as in a restore from a file."""
         from . import copylogin
         if not self.fresh():
             raise KiwiError("this machine has a network already")
         if not self.setup_code_ok(code, address):
             raise util.NamedError("code", "that is not the setup code")
         try:
-            archive = copylogin.fetch(machine, key, password)
+            archive = copylogin.fetch(machine, key, password or None)
         except KiwiError as e:
             if util.named(e, "copy-login-refused", "does not let this recovery key"):      # guesses wait as a password's do
                 self._failed(address)
                 self.audit("admin", "a network backup was not fetched from %s: refused there" % machine, address=address)
             raise
-        return self.restore_run(code, password, archive, key, address, controller=controller)
+        return self.restore_run(code, password or new_password, archive, key, address, controller=controller)
 
     def offsite_host_keys(self, code, url, address="?"):
         """The fingerprints of an SFTP offsite host's host key, as it shows them now, for a person to compare with its provider's
@@ -1639,6 +1638,7 @@ class Control:
             self.reload_if_pushed()
         else:
             self._save()
+            self._note_copy_login()
 
     # the key lies beside the open store too, in the same folder in RAM, so that a process that starts anew (an update) can
     # still open what a controller pushes; it goes with the open store. Not on a machine whose memory can land on a disk
@@ -1977,6 +1977,7 @@ class Control:
                     self.store.recover_move()
                     with self.lock.anyway():
                         self._open(identity)
+                        self._note_copy_login()
                     self._identity = identity
                     self.audit("control", "secret store opened by itself: its key is on its own encrypted disk")
                     return True
@@ -1995,6 +1996,7 @@ class Control:
         try:
             with self.lock.anyway():
                 self._open(identity)
+                self._note_copy_login()
         except KiwiError:
             return False                         # an older password's key: the next login makes a new one
         self._identity = identity
@@ -2102,17 +2104,19 @@ class Control:
         elif self._makes(password, salt) == control:
             os.remove(self.salt_file + ".next")     # (cut before the store took it: the old one counts)
 
-    def _note_copy_login(self, password):
-        """The key with which a new machine fetches the network backup comes from the recovery key and this password
-        (copylogin.py), and only here is the password known. Its public half is noted; the next network backup, made
-        soon when it is another than before (copy_tick), puts it on the machines. Never in the way of a login."""
+    def _note_copy_login(self, password=None):
+        """The next network backup puts these public lines on the machines. Only a login or a change of
+        password can supply the older one."""
         from . import copylogin
         try:
             key = util.read_text(os.path.join(self.store.link, storemod.COPY_KEY)).strip()
         except OSError:
             return              # (a store from before 2.170.0: its network backups have no signature either)
         try:
-            if copylogin.note(self.store.link, copylogin.pair(key, password)[1]):
+            if not re.fullmatch(r"[0-9a-f]{64}", key):
+                return
+            public = copylogin.pair(key, password)[1] if password else None
+            if copylogin.note(self.store.link, public, recovery=copylogin.pair(key)[1]):
                 self._sync_store()
                 self._copy_tried = -1e12
         except (KiwiError, OSError, ValueError) as e:
@@ -2558,6 +2562,7 @@ class Control:
                         self._age[n] = util.sha256_file(self._fleet_file(n) + ".age")
                 self._note_files()
                 self._drop_move_key()
+                self._note_copy_login(password)
                 got = dict(got, dropped=list(got["dropped"]) + aside)       # (a key that only proves a controller is of the old kind too)
         finally:
             self.lock.release()
@@ -2829,8 +2834,11 @@ class Control:
         state = fleetstate.read(self.fleet_dir) or {}
         made = (state.get("copy") or {}).get("hosts") or {}
         newest = max([int(t) for t in made.values() if isinstance(t, (int, float))] or [0])
-        # also sooner: another password on the page, and the machines let in the key of the one before (copylogin.py)
-        if (now - newest < self.COPY_EVERY and not copylogin.waits(copylogin.read(self.store.link), state)) or now - getattr(self, "_copy_tried", -1e12) < self.COPY_RETRY:
+        mine = copylogin.read(self.store.link)
+        if not mine.get("recovery"):
+            self._note_copy_login()
+            mine = copylogin.read(self.store.link)
+        if (now - newest < self.COPY_EVERY and not copylogin.waits(mine, state)) or now - getattr(self, "_copy_tried", -1e12) < self.COPY_RETRY:
             return None
         self._copy_tried = now
         try:
@@ -3873,6 +3881,7 @@ class Control:
             kept = self._keep_unsaved() if lost else None
             try:
                 self._open(self._identity, kept=kept)
+                self._note_copy_login()
                 self._unsaved = ""
                 self.audit("control", "took the pushed network data")
                 self._say_replaced(lost)

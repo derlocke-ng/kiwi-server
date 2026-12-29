@@ -1050,11 +1050,11 @@ var d=new DOMParser().parseFromString(x,'text/html'),m=d.querySelector('main'),o
 document.title=d.title;draw();if(push)history.pushState({kiwi:[u,q]},'');o.scrollTop=0;scrollTo(0,0)}).catch(function(e){
 if(e&&e.name!='AbortError'){var x=w.querySelector('b');if(x&&w.isConnected){x.textContent=e.page?'Not opened. Reload the page.':'The control node does not answer.';w.querySelector('span').textContent='';w.querySelector('button').textContent='Close';w.querySelector('button').onclick=function(){w.remove()};clearInterval(n);w=null}}
 }).then(function(){clearInterval(n);if(w)w.remove();if(on===c)on=null})}
-var at='',on2={},n2=0;
+var at='',on2={},n2=0,T='input[type=checkbox][name=pick]';
 function put(k,v){if(!(k in on2))n2++;on2[k]=v}function drop(k){if(k in on2){n2--;delete on2[k]}}
 function size(n){var u=['B','kB','MB','GB','TB'];while(n>=999.5&&u.length>1){n/=1000;u.shift()}return (n<9.95&&u[0]!='B'&&u[0]!='kB'?n.toFixed(1):n.toFixed(0))+' '+u[0]}
 function draw(){var f=document.querySelector('form.fb[data-at]');if(!f)return;if(f.dataset.at!=at){at=f.dataset.at;on2={};n2=0}
-var here=0,b=f.querySelectorAll('input[name=pick]'),a=f.querySelector('[data-page]'),t=f.querySelector('.fb-foot');if(!t)return;
+var here=0,b=f.querySelectorAll(T),a=f.querySelector('[data-page]'),t=f.querySelector('.fb-foot');if(!t)return;
 b.forEach(function(x){x.checked=x.value in on2;if(x.checked)here++;x.closest('tr').classList.toggle('sel',x.checked)});
 if(a){a.hidden=!b.length;a.checked=here&&here==b.length;a.indeterminate=here&&here<b.length}
 var k=Object.keys(on2),sum=0,folders=0;k.forEach(function(x){if(on2[x]==null)folders++;else sum+=on2[x]});var files=n2-folders;
@@ -1063,17 +1063,17 @@ t.querySelector('small').textContent=(files?size(sum):'')+(files&&folders?' + ':
 t.querySelector('.go').textContent=n2==1&&files?'Download':'Download as ZIP'}
 document.addEventListener('change',function(e){var x=e.target;if(!x.closest||!x.closest('form.fb'))return;
 function one(x){if(x.checked)put(x.value,x.dataset.bytes==null?null:+x.dataset.bytes);else drop(x.value)}
-if(x.name=='pick')one(x);else if(x.dataset.page!=null)x.form.querySelectorAll('input[name=pick]').forEach(function(y){y.checked=x.checked;one(y)});draw()});
+if(x.name=='pick')one(x);else if(x.dataset.page!=null)x.form.querySelectorAll(T).forEach(function(y){y.checked=x.checked;one(y)});draw()});
 document.addEventListener('reset',function(e){if(e.target.matches('form.fb')){on2={};n2=0;setTimeout(draw,0)}});
 function get(f,all){var m=Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(8)),function(x){return ('0'+x.toString(16)).slice(-2)}).join(''),
 w=document.createElement('div'),r=document.querySelector('iframe[name=fb-get]'),t=Date.now(),on=true;
 f.querySelectorAll('.fb-more').forEach(function(x){x.remove()});
 function more(k,v){var i=document.createElement('input');i.type='hidden';i.className='fb-more';i.name=k;i.value=v;f.appendChild(i)}
-more('mark',m);if(all){var seen={};f.querySelectorAll('input[name=pick]').forEach(function(x){seen[x.value]=1});Object.keys(on2).forEach(function(k){if(!seen[k])more('pick',k)})}
+more('mark',m);if(all){var seen={};f.querySelectorAll(T).forEach(function(x){seen[x.value]=1});Object.keys(on2).forEach(function(k){if(!seen[k])more('pick',k)})}
 if(r)r.remove();r=document.createElement('iframe');r.name='fb-get';r.hidden=true;document.body.appendChild(r);f.target='fb-get';
 document.querySelectorAll('.fb-wait').forEach(function(x){x.remove()});
 w.className='fb-wait';w.setAttribute('role','status');w.innerHTML='<b>Preparing the download…</b><span></span><button type="button">Cancel</button>';document.querySelector('main').appendChild(w);
-function done(){on=false;clearInterval(n);f.removeAttribute('target')}
+function done(){on=false;clearInterval(n);f.removeAttribute('target');f.querySelectorAll('.fb-more').forEach(function(x){x.remove()})}
 w.querySelector('button').onclick=function(){if(on){done();r.remove()}w.remove()};
 var n=setInterval(function(){if(document.cookie.indexOf('kiwi-download='+m)>=0){done();w.remove();document.cookie='kiwi-download=; Path=/; Max-Age=0; SameSite=Strict';return}
 w.querySelector('span').textContent=Math.round((Date.now()-t)/1000)+' s'},300);

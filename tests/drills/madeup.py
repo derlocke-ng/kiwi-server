@@ -792,6 +792,8 @@ def open_backup(host, asked):
                                     role_settings_raw={}, role_settings={})
     q = openbackup.question(json.dumps(asked).encode())
     try:
+        if os.environ.get("KIWI_PREVIEW_NO_FILES"):
+            raise openbackup.Refused(409, "Stopped: the backups on lychee are being pruned. Try again later.")
         if q["what"] == "download":
             return openbackup.download(machine, [(source, source.backups())], q)
         return {"answer": (openbackup.answer_open if q["what"] == "open" else openbackup.answer_ls)(machine, [(source, source.backups())], [], q)}

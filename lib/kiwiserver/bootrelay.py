@@ -449,6 +449,14 @@ Match User kiwi-allow
 
 # keys: one line a machine, "NAME<tab>PEERS<tab>ADDRESSES<tab>NAMES<tab>FINGERPRINT<tab>SITE<tab>KEY LINE", "-" for none (sources())
 # sites: one line a site, "SITE<tab>PEERS": every machine that stands there (site_peers())
+# Where an address stands, for the gate's awk and the judgement's: one text, so that they never disagree.
+PLACES = r'''function range(a,    g) {       # the /16 of an IPv4 address, the /32 of an IPv6 one
+    split(a, g, a ~ /:/ ? ":" : "."); return a ~ /:/ ? "6:" (g[1] == "" ? 0 : g[1]) ":" (g[2] == "" || g[1] == "" ? 0 : g[2]) : "4:" g[1] "." g[2]
+}
+function inside(a) { return a ~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|[fF][cdCD][0-9a-fA-F][0-9a-fA-F]:|[fF][eE][89abAB][0-9a-fA-F]:)/ }     # of a LAN
+function same(a, b) { return a == b || inside(a) && inside(b) && range(a) == range(b) }      # one place: each machine of a LAN has its own address there
+'''
+
 GATE = r'''#!/bin/sh
 # kiwi-server: who may open an unlock tunnel on this master (backlog 209, 18 Dec 2026). Each machine's key from its own
 # place only: its WireGuard peer's endpoint while its last handshake is recent, its site's gateway's, the home's names,
@@ -696,18 +704,19 @@ handshakes=
         else if (a ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$/) sub(/:[0-9]+$/, "", a)
         else next
         print $1, a, $5 }')
-seen() {        # PEERS TIME [ADDRESS]: "ADDRESS HANDSHAKE" of each of these peers with a handshake after that time; with an
+seen() {        # PEERS TIME [ADDRESS]: "ADDRESS HANDSHAKE PEER" of each of these peers with a handshake after that time; with an
     # address, only those of its family (IPv4 or IPv6)
     [ -z "$dump" ] || printf '%s\n' "$handshakes" | awk -v want=",$1," -v since="$2" -v a="$3" '
         index(want, "," $1 ",") && $3 > since && (a == "" || index($2, ":") == 0 && index(a, ":") == 0 || index($2, ":") && index(a, ":")) {
-            print $2, $3 }'
+            print $2, $3, $1 }'
 }
+own_of() { awk -F"$tab" -v n="$1" '$1 == n { print $2; exit }' $d/machines; }       # its own keys alone, without its gateway's
 peers_of() { awk -F"$tab" -v n="$1" '$1 == n { print $2; exit }' $d/keys; }
-elsewhere() {   # KEYS ADDRESS TIME: is one of these machines on the VPN since then, and all of them from other addresses?
-    # (an address of the other family says nothing about this one. In one LAN with this master each has an address of its own)
-    seen "$1" "$3" "$2" | awk -v a="$2" '
-        function lan(x,    g) { split(x, g, "."); return x ~ /^(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\./ ? g[1] "." g[2] : x }
-        { n++ } lan($1) == lan(a) { here = 1 } END { exit !(n && !here) }'
+elsewhere() {   # KEYS ADDRESS TIME OWN: is one of these machines on the VPN since then, and all of them from other addresses?
+    # (an address of the other family says nothing about this one. In one LAN with this master each has an address of its own:
+    # the others there are at the same place, but the machine itself, OWN, runs where it is on the VPN from)
+    seen "$1" "$3" "$2" | awk -v a="$2" -v own=",$4," '@PLACES@
+        { n++ } index(own, "," $3 ",") ? $1 == a : same($1, a) { here = 1 } END { exit !(n && !here) }'
 }
 fail=
 asks=$ask
@@ -723,8 +732,8 @@ elif [ "$asks" = allow ]; then
         if [ "$at" = "$address" ] && name_of "$print" && [ "$name" = "$who" ]; then echo "$now"; fi; done | head -n 1)
     if [ -z "$dump" ]; then fail="the VPN server does not answer: try again"
     elif [ -z "$first" ]; then fail="$who does not dial from this address now"
-    elif elsewhere "$beside" "$address" "$first"; then fail="its site is on the VPN from another address"
-    elif elsewhere "$beside" "$address" "$(expr "$now" - @LIVE@)"; then
+    elif elsewhere "$beside" "$address" "$first" "$(own_of "$who")"; then fail="its site is on the VPN from another address"
+    elif elsewhere "$beside" "$address" "$(expr "$now" - @LIVE@)" "$(own_of "$who")"; then
         fail="its site was on the VPN from another address in the last three minutes: try again then"
     fi
 fi
@@ -740,9 +749,11 @@ fi
 # IPv6 says nothing of where it dials from over IPv4). /run: after a restart the first look ends it
 let_in=$(while read -r name at from_then until up_until with; do
     [ "$until" -gt "$now" ] && [ "$up_until" -gt "$up" ] || continue
-    peers=$(peers_of "$name")
-    [ -n "$peers" ] && [ -z "$(seen "$peers" "$from_then" "$at")" ] || continue
-    ! elsewhere "$with" "$at" "$from_then" || continue
+    peers=$(peers_of "$name") own=$(own_of "$name")
+    # (its gateway in this master's own LAN has another address there, and says nothing of this one's)
+    [ -n "$peers" ] && ! seen "$peers" "$from_then" "$at" | awk -v a="$at" -v own=",$own," '@PLACES@
+        index(own, "," $3 ",") || $1 == a || !same($1, a) { found = 1 } END { exit !found }' || continue
+    ! elsewhere "$with" "$at" "$from_then" "$own" || continue
     echo "$name $at $from_then $until $up_until $with"
 done < $run.allowed)
 put $run.allowed "$let_in"
@@ -984,7 +995,7 @@ def machine_lines(master):
 def master_script(master):
     lo, _, hi = PORTS.partition("-")
     gate = GATE.replace("@LISTEN@", listen_address(master)).replace("@RANGE@", "%s-%s" % (lo, hi)).replace("@CUTOFF@", str(CUTOFF)).replace("@LOGIN@", str(ALLOW_PORT)).replace("@SSH@", str(_ssh_port(master)))
-    gate = gate.replace("@KNOCK@", str(KNOCK)).replace("@ALLOW@", str(ALLOW)).replace("@LIVE@", str(LIVE)).replace("@REDIAL@", str(REDIAL))
+    gate = gate.replace("@PLACES@", PLACES).replace("@KNOCK@", str(KNOCK)).replace("@ALLOW@", str(ALLOW)).replace("@LIVE@", str(LIVE)).replace("@REDIAL@", str(REDIAL))
     return (MASTER_SCRIPT.replace("@DROP_IN@", DROP_IN).replace("@GATE_SERVICE@", GATE_SERVICE).replace("@GATE_TIMER@", GATE_TIMER)
             .replace("@WATCH_SERVICE@", WATCH_SERVICE).replace("@WATCH_UNIT@", WATCH_UNIT).replace("@GATE_UNIT@", GATE_UNIT).replace("@GATE_PATH@", GATE_PATH).replace("@GATE@", gate)
             .replace("@MATCH@", MATCH.replace("@LISTEN@", listen_address(master))))
@@ -1094,16 +1105,11 @@ function refusal(site, whose, till,    n, i, y, w, by) {
     if (whose != "") { split(whose, w, "!"); return (w[1] == "" ? "its connection from another address may have just ended" : w[1] " was on the VPN from another address a moment ago") ": allow it " when(till) }
     return ""
 }
-function range(a,    g) {       # the /16 of an IPv4 address, the /32 of an IPv6 one
-    split(a, g, a ~ /:/ ? ":" : "."); return a ~ /:/ ? "6:" (g[1] == "" ? 0 : g[1]) ":" (g[2] == "" || g[1] == "" ? 0 : g[2]) : "4:" g[1] "." g[2]
-}
-function family(a) { return a ~ /:/ ? 6 : 4 }
-function inside(a) { return a ~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|[fF][cdCD]|[fF][eE][89abAB])/ }     # of a LAN
-function same(a, b) { return a == b || inside(a) && inside(b) && range(a) == range(b) }      # one place: each machine of a LAN has its own address there
+@PLACES@function family(a) { return a ~ /:/ ? 6 : 4 }
 # One machine at two masters, one in its LAN and one on the Internet: they see it at two addresses, a LAN's and its router's. That
 # says nothing. One master that sees both says that there are two (by1, by2: the masters that saw it at a and at b)
 function apart(a, b, by1, by2,    n, i, w) {
-    if (inside(a) == inside(b)) return 0
+    if (inside(a) == inside(b) || by1 == "" || by2 == "") return 0
     n = split(by1, w, " "); for (i = 1; i <= n; i++) if (has(by2, w[i])) return 0
     return 1
 }
@@ -1167,7 +1173,7 @@ END {
     n = split(self == "" ? heard : self, y, " ")
     if (self != "" && has(lets[k], self)) delete first[k]
     else if (typed_name in part && !(k in first))
-        for (i = 1; i <= n; i++) if (y[i] != typed_name && !has(lets[k], y[i])) { first[k] = last[k] = now; by[k] = "" }
+        for (i = 1; i <= n; i++) if (y[i] != typed_name && !has(lets[k], y[i])) { first[k] = last[k] = now; by[k] = ""; k_seen[k] = self }
     n = 0
     for (k in first) { split(k, x, " "); if (!(x[2] in ours)) { n++; ask[n] = k; is_ask[k] = 1 } }
     # the last heard first, then by name and address
@@ -1181,10 +1187,12 @@ END {
         k = ask[i]; split(k, x, " "); name = x[1]; a = x[2]
         here = live = recent = 0; site = ""
         for (s = 1; s <= n_seen; s++) {
-            if (!index(" " speaks[name] " ", " " s_who[s] " ") || family(s_at[s]) != family(a) || apart(a, s_at[s], k_seen[k], s_by[s])) continue
-            if (s_time[s] > first[k]) { live = 1; site = add(site, s_who[s] "!" s_at[s]); if (same(s_at[s], a)) here = 1 }
+            own = s_who[s] == name      # it runs there itself: the same place is the same address, and whoever dials beside it is another
+            if (!index(" " speaks[name] " ", " " s_who[s] " ") || family(s_at[s]) != family(a) || !own && apart(a, s_at[s], k_seen[k], s_by[s])) continue
+            at = own ? s_at[s] == a : same(s_at[s], a)
+            if (s_time[s] > first[k]) { live = 1; site = add(site, s_who[s] "!" s_at[s]); if (at) here = 1 }
             if (s_time[s] > now - LIVE) {
-                if (same(s_at[s], a)) here = 1
+                if (at) here = 1
                 w = s_who[s] "!" s_at[s]
                 if (!recent || s_time[s] > recent || (s_time[s] == recent && w "" > whose "")) { recent = s_time[s]; whose = w }
             }
@@ -1201,7 +1209,7 @@ END {
             o = name " " y[j]
             if (y[j] == a || last[k] <= up[o] - REDIAL || apart(a, y[j], k_seen[k], up_by[o])) continue
             # (a router that got another address: the master holds the tunnel from the one before for up to 75 s after it is dead)
-            if (now > first[k] + REDIAL) others = add(others, y[j])
+            if (up[o] > first[k] + REDIAL) others = add(others, y[j])
             else ended = y[j]
         }
         n_more = (name in more) ? more[name] : 0
@@ -1211,7 +1219,9 @@ END {
         site = here ? "" : sorted(site)
         till = recent + LIVE + 1
         if (here || live || !recent) whose = ""
-        if (ended != "" && (whose == "" || first[k] + REDIAL + 1 > till)) { whose = "!" ended; till = first[k] + REDIAL + 1 }
+        t = first[k] + REDIAL + 1
+        if (t <= now) t = now + 1       # (that master was heard a while ago: its next word says it)
+        if (ended != "" && site == "" && (whose == "" || t > till)) { whose = "!" ended; till = t }
         if (name == typed_name && a == typed_at) why = refusal(site, whose, till)
         if (only != "") continue
         changes = (others != "" || n_more) && !copied
@@ -1246,7 +1256,7 @@ END {
     if (typed_name != "" && asks == "asks") printf ", \"refused\": %s", text(why)
     print "}"
 }
-''').replace("@COPIED@", COPIED).replace("@CHANGES@", CHANGES).replace("@BOTH@", BOTH_THERE)
+''').replace("@PLACES@", PLACES).replace("@COPIED@", COPIED).replace("@CHANGES@", CHANGES).replace("@BOTH@", BOTH_THERE)
 
 
 def _judge(rows, now=None):

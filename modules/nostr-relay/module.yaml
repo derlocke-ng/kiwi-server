@@ -4,7 +4,7 @@ module:
   name: nostr-relay
   title: Nostr relay (strfry)
   summary: "A relay for Nostr, the open social network"
-  version: 1.3.0
+  version: 1.3.1
   description: "strfry, a nostr relay, behind the reverse proxy at relay.<hostname>: the relay a hub built on kiwi-framework keeps its events on. Reachable through the VPN (TLS from the network's CA); public when the machine publishes 443 under a public name with a certificate for it"
   category: network
   node_types: [master, node]
@@ -84,7 +84,7 @@ settings:
   - key: members
     type: enum
     label: Write access
-    help: "After proving their key (NIP-42). approved: the keys on the list an admin signs; an account alone can only read. registered: anyone with an account on this hub, made with proof of work against spam. The VPN may always post."
+    help: "After proving their key (NIP-42). approved: the keys on the list an admin signs; an account alone can only read. registered: anyone with an account on this hub, made with proof of work against spam. Local VPN clients may post unless banned."
     options: [approved, registered]
     default: approved
   - key: open_writes

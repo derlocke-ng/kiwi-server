@@ -4,7 +4,7 @@ module:
   name: vault
   title: Passwords (Vaultwarden)
   summary: "Passwords on all your devices"
-  version: 1.3.1
+  version: 1.4.1
   description: "Vaultwarden — the Bitwarden-compatible password manager, behind the reverse proxy"
   category: security
   node_types: [node]
@@ -33,6 +33,7 @@ outputs:
   people: { path: "kiwi/people/vault.sh", mode: 0700, when: accounts_client }
 
 derived:
+  vault_url: "{{ vault_domain if '://' in vault_domain else 'https://' ~ (vault_domain or 'vault.' ~ hostname) }}"
   # Vaultwarden takes ADMIN_TOKEN as the token itself or as an Argon2 hash of it ($argon2…)
   admin_token_plain: "{{ 'yes' if admin_token and not admin_token.startswith('$argon2') else '' }}"
   admin_token_hashed: "{{ 'yes' if admin_token.startswith('$argon2') else '' }}"
@@ -42,7 +43,7 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-vault", type: dir, required: true }
 
 urls:
-  - "Vaultwarden: {{ vault_domain or 'https://vault.' ~ hostname }}"
+  - "Vaultwarden: {{ vault_url }}"
 
 logins:
   - label: Passwords (Vaultwarden)
@@ -66,15 +67,15 @@ nginx:
   upstream:
     name: vaultwarden
     server: "{{ container_prefix }}-vault:80"
-  server_name: "{{ (vault_domain or 'https://vault.' ~ hostname) | replace('https://', '') | replace('http://', '') }}"
+  server_name: "{{ vault_url | replace('https://', '') | replace('http://', '') }}"
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'vault.' ~ hostname if vault_domain else '' }}"
   proxy_pass: "http://vaultwarden"
   client_max_body_size: "525m"      # attachments, as Vaultwarden's own guide has it
   websocket: true
   extra_locations:
-    # Vaultwarden's admin page (with admin_token): from the VPN only, for the groups with the admin pages
-    - { path: "^~ /admin", admin: true, proxy: true, config: "{% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}deny all;" }
+    # Vaultwarden serves this page only with admin_token set.
+    - { path: "^~ /admin", admin: true, proxy: true }
   comment: Vaultwarden
 
 backup:
@@ -120,6 +121,11 @@ settings:
     label: Admin page token
     help: "Empty: the admin page (/admin) stays off."
     default: ""
+  - key: public_admin
+    type: bool
+    label: Public admin page
+    help: "Opens its admin page under its public name and at its onion address, if it has one."
+    default: false
   - key: sso_only
     label: Single sign-on only
     type: bool

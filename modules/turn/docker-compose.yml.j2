@@ -3,9 +3,9 @@ services:
   {{ container_prefix }}-turn:
     image: {{ image }}
     container_name: {{ container_prefix }}-turn
-    # does its port answer? (an image without bash counts as well)
+    # does its port answer?
     healthcheck:
-      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/127.0.0.1/{{ port }}'"]
+      test: ["CMD-SHELL", "if command -v bash >/dev/null; then bash -c '</dev/tcp/127.0.0.1/{{ port }}'; else {{ port | listening }}; fi"]
       interval: 60s
       timeout: 10s
       retries: 3

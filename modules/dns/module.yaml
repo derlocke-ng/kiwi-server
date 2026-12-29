@@ -4,7 +4,7 @@ module:
   name: dns
   title: DNS server (Pi-hole)
   summary: "DNS server that blocks ads and trackers"
-  version: 1.7.0
+  version: 1.8.0
   description: "Pi-hole v6 — the DNS server for the VPN or the LAN, which blocks ads, forwarding to the VPN client's DNS-over-TLS; serves the network's own names and, optionally, the Mullvad SOCKS5 proxies'"
   category: core
 
@@ -132,6 +132,7 @@ nginx:
     - server_name: "{{ pihole_hostname or 'pihole.' ~ hostname }}"
       client_max_body_size: "64m"      # Pi-hole's own backup, taken in again
       admin: true
+      admin_page: true
       # inside the WireGuard server's namespace Pi-hole has no name of its own: nginx
       # in the same namespace reaches it at localhost, from outside through the server
       proxy_pass: "http://{% if network_mode %}{{ '127.0.0.1' if module_config.get('reverse-proxy', {}).get('network_mode') == network_mode else container_prefix ~ '-' ~ network_mode }}{% else %}{{ container_prefix }}-pihole{% endif %}:{{ web_port_effective }}"
@@ -237,6 +238,11 @@ settings:
     label: Admin page host name
     help: "Empty: pihole.<hostname>. Served by the reverse proxy when there is one."
     default: ""
+  - key: public_admin
+    type: bool
+    label: Public admin page
+    help: "Opens its admin page under its public name and at its onion address, if it has one."
+    default: false
   - key: fleet_records
     type: bool
     label: Local DNS records

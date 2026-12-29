@@ -29,10 +29,10 @@ relay {
     realIpHeader = "x-real-ip"
 
     info {
-        name = "{{ relay_name or hostname }}"
-        description = "{{ relay_description }}"
-        pubkey = "{{ relay_pubkey }}"
-        contact = "{{ relay_contact }}"
+        name = {{ (relay_name or hostname) | replace('\r', ' ') | replace('\n', ' ') | tojson }}
+        description = {{ (relay_description) | replace('\r', ' ') | replace('\n', ' ') | tojson }}
+        pubkey = {{ (relay_pubkey) | replace('\r', ' ') | replace('\n', ' ') | tojson }}
+        contact = {{ (relay_contact) | replace('\r', ' ') | replace('\n', ' ') | tojson }}
         icon = ""
         nips = ""
     }

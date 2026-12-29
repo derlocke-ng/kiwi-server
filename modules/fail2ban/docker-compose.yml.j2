@@ -4,6 +4,7 @@ services:
     image: {{ image }}
     container_name: {{ container_prefix }}-fail2ban
     network_mode: host
+    x-kiwi-after: [kn-sshd-log.service]
     cap_add:
       - NET_ADMIN
       - NET_RAW

@@ -84,7 +84,7 @@ listen:
       /admin: ejabberd_web_admin
 
 {% if join_on %}
-  # the network's sign-up page (/join) makes accounts here: two commands, from the stack network only
+  # the network's sign-up page (/join) makes accounts here: two commands, from that page only
   - port: 5281
     ip: "::"
     module: ejabberd_http
@@ -158,7 +158,7 @@ api_permissions:
   "kiwi sign-up page":
     from: mod_http_api
     who:
-      ip: {{ docker_subnet }}
+      ip: {{ xmpp_join_ip }}/32
     what:
       - register
       - check_account

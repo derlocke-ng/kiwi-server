@@ -9,9 +9,9 @@ services:
       {{ network_name }}:
         ipv4_address: {{ container_ip }}
     restart: unless-stopped
-    # strfry answers on its port (the image Kiwi builds has python3; another image without it: no check)
+    # strfry answers on its port
     healthcheck:
-      test: ["CMD-SHELL", "command -v python3 >/dev/null || exit 0; python3 -c \"import socket; socket.create_connection(('127.0.0.1', 7777), 5)\""]
+      test: ["CMD-SHELL", "if command -v python3 >/dev/null; then python3 -c \"import socket; socket.create_connection(('127.0.0.1', 7777), 5)\"; else {{ 7777 | listening }}; fi"]
       interval: 60s
       timeout: 10s
       retries: 3

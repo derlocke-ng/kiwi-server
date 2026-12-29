@@ -2,6 +2,7 @@
 Description=sshd's log for fail2ban on {{ hostname }}
 Documentation=https://github.com/derlocke-ng/kiwi-server
 After=systemd-journald.service
+Before=kiwi-stack.service{{ ' docker.service' if runtime == 'docker' else '' }}
 
 [Service]
 # sshd logs to the journal only (Debian 13, CoreOS); fail2ban's image reads files. The unit ends after a day and
@@ -9,6 +10,11 @@ After=systemd-journald.service
 # {{ f2b_days or 1 }} day(s) (privacy.logs_days, a day without it): it names who logged in and from where. Every start emptied it before,
 # and every restart of this unit took the failed logins of the last hours from fail2ban's sight. ($$ and %% are
 # systemd's way to write a dollar and a percent sign)
+{% if f2b_web %}
+# The jails read these even when nginx is down.
+ExecStartPre=/usr/bin/mkdir -p {{ docker_dir }}/{{ container_prefix }}-nginx/log
+ExecStartPre=/usr/bin/touch {{ docker_dir }}/{{ container_prefix }}-nginx/log/access.log {{ docker_dir }}/{{ container_prefix }}-nginx/log/error.log
+{% endif %}
 ExecStartPre=/usr/bin/install -d -m 0755 /var/log/kiwi
 ExecStartPre=/bin/sh -c 'test -e /var/log/kiwi/sshd.log || : > /var/log/kiwi/sshd.log'
 ExecStartPre=/bin/sh -c 'test "$$(stat -c %%s /var/log/kiwi/sshd.log)" -lt 5242880 || : > /var/log/kiwi/sshd.log'
@@ -21,3 +27,6 @@ RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
+
+[X-Kiwi]
+Gone=for t in iptables ip6tables; do "$t" -S INPUT 2>/dev/null | while read -r rule; do case "$rule" in "-A INPUT "*' --hashlimit-name kiwi_ssh '*'-j DROP') "$t" -D ${rule#-A } ;; esac; done; done

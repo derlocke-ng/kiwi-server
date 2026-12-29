@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.19.1
+  version: 1.20.0
   description: "WireGuard connects devices, desktops and nodes to the network."
   category: core
   node_types: [master]
@@ -28,6 +28,8 @@ templates:
   start_script: start.sh.j2
   fed_key: wg-fed.key.j2
   groups_rules: groups.rules.j2
+  groups_spare: groups.rules.j2
+  groups_minimum: groups.rules.j2
   run_script: run.sh.j2
   fed_dns: fed-dns.py.j2
   fed_dns_conf: fed-dns.json.j2
@@ -51,6 +53,9 @@ outputs:
   fed_key: { path: "{{ container_prefix }}-vpn-server/wg-fed.key", mode: 0600, when: federation }
   # (start.sh loads it again when it changes: another rule restarts nothing)
   groups_rules: { path: "{{ container_prefix }}-vpn-server/groups.rules", mode: 0644, live: true }
+  # The spare has the same rules. The minimum keeps the group restrictions on SSH and the control node.
+  groups_spare: { path: "{{ container_prefix }}-vpn-server/groups.spare", mode: 0644, live: true }
+  groups_minimum: { path: "{{ container_prefix }}-vpn-server/groups.minimum", mode: 0644, live: true }
   run_script: { path: "{{ container_prefix }}-vpn-server/run.sh", mode: 0755 }
   server_config: { path: "{{ container_prefix }}-vpn-server/wg0.conf", mode: 0600 }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }
@@ -77,10 +82,18 @@ backup:
   # stopping it takes away the mesh a restore comes over
   no_restore: "it carries the mesh this restore would come over. kiwi-server apply puts it back from the copy in the fleet's secrets; the snapshots here are for by hand, on the backup node"
   frozen:
-    containers: ["{{ container_prefix }}-vpn-server"]
+    # Keep the snapshot name. Both masters must keep answering during the copy.
     paths: ["${DOCKERDIR}/{{ container_prefix }}-vpn-server"]
 
 validate:
+  - when: "wg_subnet is not ipv4(true) or '/' not in wg_subnet"
+    error: "Set wg_subnet to an IPv4 network with a prefix length."
+  - when: "mesh_subnet is not ipv4 or '/' not in mesh_subnet"
+    error: "Set mesh_subnet to an IPv4 network with a prefix length."
+  - when: "phones_subnet and (phones_subnet is not ipv4 or '/' not in phones_subnet)"
+    error: "Set phones_subnet to an IPv4 network with a prefix length."
+  - when: "control_ip and (control_ip is not ipv4 or '/' in control_ip or mesh_subnet is not holding(control_ip))"
+    error: "Set control_ip to the control node's IPv4 address in mesh_subnet."
   # what reaches iptables as it is written: one bad value kept the whole groups.rules from loading
   - when: "mesh_ips | reject('dns_address') | list"
     error: "Give one IPv4 or IPv6 address for each name in dns_records."
@@ -144,6 +157,11 @@ settings:
     label: VPN subnet
     help: "The VPN subnet wg_default_address lies in, e.g. 10.8.0.0/24. Its VPN peers reach the Internet through the exit."
     default: 10.8.0.0/24
+  - key: control_ip
+    group: Generated
+    label: Control node VPN address
+    help: "The control node's IPv4 address, even when its page has no DNS alias. When empty the control page's DNS records give the address."
+    default: ""
   - key: wg_default_address
     label: Peer address pattern
     help: "The x stands for the peer number, starting at 2. The address must be in wg_subnet."
@@ -175,7 +193,7 @@ settings:
     label: Range for phones
     help: "A second master in use: the range at which a phone with the plain WireGuard app reaches the network through this master, which translates it to the VPN subnet. That app can tell two masters apart by range only. kiwi-server fills it in. Empty: none."
     default: ""
-    pattern: '([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}'
+    pattern: '([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]{1,2}|([0-9]{1,3}\.){3}[0-9]{1,3})'
   - key: relay_names
     type: list
     group: Advanced

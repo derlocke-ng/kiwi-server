@@ -13,7 +13,7 @@ services:
       - USER={{ transmission_user }}
       - PASS={{ transmission_password }}
 {% for k, v in extra_env.items() %}
-      - {{ k }}={{ v }}
+      - {{ (k ~ '=' ~ v) | tojson }}
 {% endfor %}
     restart: unless-stopped
     # its page takes connections
@@ -50,7 +50,7 @@ services:
       - WEB_AUTHENTICATION_USERNAME={{ jd_web_user or transmission_user }}
       - WEB_AUTHENTICATION_PASSWORD={{ jd_web_password or transmission_password }}
 {% for k, v in jd_extra_env.items() %}
-      - {{ k }}={{ v }}
+      - {{ (k ~ '=' ~ v) | tojson }}
 {% endfor %}
 {% if myjd_email %}
       - MYJDOWNLOADER_EMAIL={{ myjd_email }}

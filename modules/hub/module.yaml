@@ -4,7 +4,7 @@ module:
   name: hub
   title: Hub (kiwi-framework)
   summary: "A marketplace, feed and chat for a community"
-  version: 1.5.0
+  version: 1.5.1
   description: "A hub built on kiwi-framework (Armory, or your fork) as a container behind the reverse proxy at hub.<hostname>: its relays, policy and public area set here, so a private hub inside the VPN, a semi-public one with a public chat, or a public one come from the same image"
   category: productivity
   node_types: [master, node]
@@ -27,10 +27,10 @@ templates:
 
 derived:
   hub_host: "{{ hub_domain or 'hub.' ~ hostname }}"
-  # the node's own relay when it runs one and no relays are given; the relay module's name, or relay.<hostname>
+  # A relay's name can still reach it on another machine while this one keeps it ready.
   relays_effective: "{{ (relays | join(',')) if relays else ('wss://' ~ ((module_config.get('nostr-relay') or {}).get('relay_domain') or ('relay.' ~ hostname)) if has_nostr_relay else '') }}"
-  # the calls' STUN and TURN servers: those named here, else this host's turn module, else none (the distribution's public STUN)
-  turn_config: "{{ 'yes' if 'turn' in module_config else '' }}"
+  # A hub kept ready starts with the other apps kept ready. A running hub needs a running TURN server.
+  turn_config: "{{ 'yes' if 'turn' in (running if 'hub' in running else modules) else '' }}"
   turn_host: "{{ ((module_config.get('turn') or {}).get('turn_domain') or (module_config.get('vpn-server') or {}).get('wg_host') or hostname) if turn_config else '' }}"
   turn_port: "{{ (module_config.get('turn') or {}).get('port', 3478) if turn_config else '' }}"
   ice_effective: "{{ (ice | join(' ')) if ice else (('stun:%s:%s turn:%s:%s?transport=udp turn:%s:%s?transport=tcp' | format(turn_host, turn_port, turn_host, turn_port, turn_host, turn_port)) if turn_config else '') }}"
@@ -41,7 +41,7 @@ validate:
   - { when: "public_mounts and not public_relays", error: "public_mounts need public_relays" }
   - { when: "ice_hours | int < 1 or ice_hours | int > 24", error: "hub.ice_hours: 1 to 24" }
   - { when: "ice_secret and ice_credential", error: "hub.ice_secret or hub.ice_username with ice_credential, not both: the server takes one kind of login" }
-  - { when: "space_relays and (space_relays | join(' ')).count('=') < (space_relays | length)", error: "space_relays: one <space id>=<relays> per line" }
+  - { when: "space_relays | reject('match', '^[^=]+=') | list", error: "space_relays: one <space id>=<relays> per line" }
 
 urls:
   - "Hub: https://{{ hub_host }}"

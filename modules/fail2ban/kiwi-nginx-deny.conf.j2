@@ -9,4 +9,5 @@ actionflush = : > /kiwi-banned/<name>.map
 actionstop  =
 actioncheck =
 actionban   = grep -qxF '<ip> 1;' /kiwi-banned/<name>.map || echo '<ip> 1;' >> /kiwi-banned/<name>.map
-actionunban = grep -vxF '<ip> 1;' /kiwi-banned/<name>.map > /kiwi-banned/<name>.map.new; cat /kiwi-banned/<name>.map.new > /kiwi-banned/<name>.map; rm -f /kiwi-banned/<name>.map.new
+# grep returns 1 for the last ban. A failed read or write must leave the old list in place.
+actionunban = (grep -vxF '<ip> 1;' /kiwi-banned/<name>.map || [ $? -eq 1 ]) > /kiwi-banned/<name>.map.new && mv -f /kiwi-banned/<name>.map.new /kiwi-banned/<name>.map

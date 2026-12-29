@@ -4,7 +4,7 @@ module:
   name: opencloud
   title: Files (OpenCloud)
   summary: "Files and sharing, smaller than Nextcloud"
-  version: 1.0.2
+  version: 1.0.3
   description: "OpenCloud, files and sharing in one Go binary, behind the reverse proxy at opencloud.<hostname>"
   category: productivity
   node_types: [node]
@@ -31,6 +31,10 @@ outputs:
 derived:
   opencloud_host: "{{ opencloud_domain or 'opencloud.' ~ hostname }}"
   data_path: "{{ data_dir or docker_dir ~ '/' ~ container_prefix ~ '-opencloud/data' }}"
+
+validate:
+  - when: "user_id < 1"
+    error: "Choose a user and group ID above zero."
 
 storage:
   bind_mounts:
@@ -85,7 +89,7 @@ settings:
     help: "The password of the OpenCloud user `admin`, set on the first start. Empty: generated from the seed."
   - key: data_dir
     label: Data directory
-    help: "Where the files live, e.g. a big disk mounted at /mnt/data/opencloud. It must belong to uid 1000. Empty: under the Compose project's directory."
+    help: "Where the files live, e.g. a big disk mounted at /mnt/data/opencloud. It must belong to user_id. Leave empty to use the stack folder."
     default: ""
   - key: log_level
     label: Log level
@@ -97,8 +101,14 @@ settings:
     type: bool
     group: Advanced
     label: Skip certificate checks inside OpenCloud
-    help: "Its containers call each other through its own web address, whose certificate comes from the network's CA, which the image does not know."
+    help: "Turn off to check certificates when OpenCloud calls its own web address. It uses the network's CA if supplied."
     default: true
+  - key: user_id
+    type: int
+    group: Advanced
+    label: User and group ID
+    help: "Run as this user and group. Both IDs must match the owner of the app's folders."
+    default: 1000
   - key: extra_env
     type: map
     group: Advanced

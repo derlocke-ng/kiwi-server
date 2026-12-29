@@ -49,7 +49,11 @@ services:
       - ONLYOFFICE_HOST=nextcloud-aio-onlyoffice
       - EUROOFFICE_HOST=nextcloud-aio-eurooffice
       - TZ={{ timezone }}
-      - APACHE_MAX_SIZE=1073741824
+{# Apache takes bytes. Keep its old allowance for small limits and settings only PHP understands. #}
+{% set limit = upload_limit | trim | upper %}
+{% set units = {'G': 1073741824, 'M': 1048576, 'K': 1024} %}
+{% set size = limit[:-1] | int * units[limit[-1:]] if limit[-1:] in units else limit | int %}
+      - APACHE_MAX_SIZE={{ size if 1073741824 < size <= 9223372036854775807 else 1073741824 }}
       - APACHE_MAX_TIME={{ max_time }}
       - NOTIFY_PUSH_HOST=nextcloud-aio-notify-push
       - WHITEBOARD_HOST=nextcloud-aio-whiteboard

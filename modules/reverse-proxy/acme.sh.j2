@@ -31,7 +31,7 @@ account_for() { # NAME
     echo "$a"
 }
 
-for name in {{ public_names | join(' ') }}; do
+for name in {{ public_names | map('shquote') | join(' ') }}; do
 {% if not acme_staging %}
     # certbot would keep a certificate from the test service until it expires
     if grep -qs 'acme-staging' "$dir/letsencrypt/renewal/$name.conf"; then

@@ -4,7 +4,7 @@ module:
   name: reverse-proxy
   title: Reverse proxy (nginx)
   summary: "Opens the apps by name, with https"
-  version: 1.5.9
+  version: 1.6.1
   description: "nginx with TLS — one server block per service the other apps announce; certificates from the network's CA unless you bring your own. On a master it lives inside the WireGuard server's network namespace: the admin services get names, reachable from the VPN only"
   category: core
   node_types: [master, node]
@@ -14,32 +14,41 @@ dependencies:
   optional: [vpn-client, cloud, vault, downloader, dns, portainer]
 
 network:
-  listen_ports: ["80/tcp", "443/tcp"]
+  listen_ports:
+    - 80/tcp
+    - 443/tcp
+    - "{% if runtime == 'docker' and (not network_mode or public_names or (exposed or {}).get('names')) %}10080/tcp{% endif %}"
+    - "{% if runtime == 'docker' and (not network_mode or public_names or (exposed or {}).get('names')) %}10443/tcp{% endif %}"
   needs_vpn_dnat: false
   # on the host only with an address of its own; inside the WireGuard server's
   # namespace (a master) it answers on the mesh address and nothing is published
   open_ports:
     - "{% if not network_mode or public_names or (exposed or {}).get('names') %}80/tcp 443/tcp{% endif %}"
     # what the master hands on to a node besides web sites (Jabber's ports, say)
-    - "{% for p in (exposed or {}).get('ports', []) %}{{ p.port }}/{{ p.proto or 'tcp' }} {% endfor %}"
+    - "{% for p in (exposed or {}).get('ports') or [] %}{{ p.port }}/{{ p.proto or 'tcp' }} {% endfor %}"
 
 firewall:
   scope: vpn-client
   rules:
-    # a node's public sites: what the master hands on arrives at the mesh address on 8443, from the master only
-    - "{% if via and public_names %}-t nat -A PREROUTING -s {{ via }} -d {{ vpn_ip }} -p tcp --dport 8443 -j DNAT --to-destination {{ proxy_ip }}:8443{% endif %}"
+    # Only the masters may tell nginx the visitor's address.
+    - |
+      {% for ip in via | as_list if public_names %}
+      -t nat -A PREROUTING -s {{ ip }} -d {{ vpn_ip }} -p tcp --dport 8443 -j DNAT --to-destination {{ proxy_ip }}:8443
+      {% endfor %}
 
 # nginx's log files kept for a number of days (privacy.logs_days), by a small script; without, the
 # timer keeps today's and yesterday's as it always did
 derived:
-  logs_kept: "{{ 'yes' if public_names and logs_days | int > 0 else '' }}"
+  web_logs: "{{ 'yes' if public_names or exposed.names or exposed.ports else '' }}"
+  logs_kept: "{{ 'yes' if logs_days | int > 0 else '' }}"
   # a log file past this many MB keeps its last lines (hourly): a master in RAM keeps them in memory
   logs_cap_mb: "50"
 
 validate:
   - { when: "rate_limit | int < 0", error: "reverse-proxy.rate_limit is a number of requests a second, 1 or more (0: no limit)" }
   - { when: "logs_days | int < 0", error: "logs_days is a number of days, 1 or more (0: today's and yesterday's)" }
-  - { when: "public and not network_mode and not via", error: "reverse-proxy.public on a node needs a master that hands its public names on: kiwi-server sets that up in a fleet with a master (via)" }
+  - { when: "public and not network_mode and not via", error: "reverse-proxy.public on a node needs a master. Add a master so kiwi-server can set via." }
+  - { when: "via | as_list | reject('ipv4_address') | list", error: "Set reverse-proxy.via to one VPN IPv4 address or a list of them." }
   - { when: "module_config.get('onion', {}).get('tls') and not onion_fullchain_present", error: "onion.tls needs a certificate for the .onion addresses: kiwi-server issues one from the network's CA (reverse-proxy.onion_fullchain, onion_privkey)" }
   - { when: "public and not public_names", error: "reverse-proxy.public: no site has a name outside the network's domain (hub_domain, relay_domain)" }
 
@@ -73,12 +82,12 @@ outputs:
   nginx_start: { path: "{{ container_prefix }}-nginx/start.sh", mode: 0755, when: public_names }
   acme_script: { path: "kiwi/acme.sh", mode: 0755, when: public_names }
   acme_service: { kind: host_unit, name: "{{ container_prefix }}-acme.service", when: public_names }
-  logs_service: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs.service", when: public_names }
-  logs_timer: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs.timer", when: public_names }
+  logs_service: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs.service" }
+  logs_timer: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs.timer" }
   logs_script: { path: "kiwi/nginx-logs.sh", mode: 0755, when: logs_kept }
-  logs_size_script: { path: "kiwi/nginx-logs-size.sh", mode: 0755, when: public_names }
-  logs_size_service: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs-size.service", when: public_names }
-  logs_size_timer: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs-size.timer", when: public_names }
+  logs_size_script: { path: "kiwi/nginx-logs-size.sh", mode: 0755, when: web_logs }
+  logs_size_service: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs-size.service", when: web_logs }
+  logs_size_timer: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs-size.timer", when: web_logs }
   acme_timer: { kind: host_unit, name: "{{ container_prefix }}-acme.timer", when: public_names }
 
 storage:
@@ -86,7 +95,7 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-nginx", type: dir, required: true }
     - { host: "${DOCKERDIR}/{{ container_prefix }}-nginx/acme", type: dir, required: true, when: public_names }
     - { host: "${DOCKERDIR}/{{ container_prefix }}-nginx/www", type: dir, required: true, when: public_names }
-    - { host: "${DOCKERDIR}/{{ container_prefix }}-nginx/log", type: dir, required: true, when: public_names }
+    - { host: "${DOCKERDIR}/{{ container_prefix }}-nginx/log", type: dir, required: true, when: web_logs }
     - { host: "${DOCKERDIR}/{{ container_prefix }}-nginx/letsencrypt", type: dir, required: true, when: public_names }
     - { host: "${DOCKERDIR}/{{ container_prefix }}-nginx/banned", type: dir, required: true, when: via }
     - { host: "${DOCKERDIR}/{{ container_prefix }}-nginx/own", type: dir, required: true, when: exposed }
@@ -105,7 +114,7 @@ settings:
     type: object
     group: Generated
     label: Linked network access
-    help: "Filled in by kiwi-server from federation.yaml: which addresses of linked networks may open which of this machine's names (names: name -> allow, deny), and the linked networks shut out of the rest (deny)."
+    help: "Filled in by kiwi-server from federation.yaml: linked networks allowed on the whole machine (allow), access to individual names (names: name -> allow, deny), and linked networks shut out of the rest (deny)."
     default: {}
   - key: access
     type: object
@@ -132,10 +141,11 @@ settings:
     default: ""
     pattern: '(https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._/?=&-]*)?'
   - key: via
+    type: list
     group: Generated
-    label: The master that hands on
-    help: "Filled in by kiwi-server on a node whose reverse proxy is public: the master's VPN address. The node's public services answer it on port 8443 and learn each visitor's address from it."
-    default: ""
+    label: Masters that forward public connections
+    help: "kiwi-server fills in the VPN addresses of the masters in use. The node takes the visitor's address from them on port 8443."
+    default: []
   - key: logs_days
     type: int
     group: Generated
@@ -197,7 +207,7 @@ settings:
   - key: public
     type: bool
     label: Public
-    help: "A service whose name is outside the network's domain (an app's public name) is public, with a certificate from Let's Encrypt; every other service, the admin services among them, answers the VPN only. On a master: publishes 80 and 443. On a node: nothing is opened at home; the master passes the public names on to the node through the VPN (TLS passthrough), and the node holds the certificates. The names need DNS records pointing at the master."
+    help: "A service whose name is outside the network's domain (an app's public name) is public, with a certificate from Let's Encrypt; every other service, the admin services among them, answers the VPN only. On a master: publishes 80 and 443. On a node: nothing is opened at home; the master passes the public names on to the node through the VPN (TLS passthrough), and the node holds the certificates. The names need DNS records pointing at the master. To open an admin page, turn on its public_admin setting too."
     default: false
   - key: acme_email
     label: Email for Let's Encrypt

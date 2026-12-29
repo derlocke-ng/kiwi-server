@@ -4,7 +4,7 @@ module:
   name: games
   title: Game servers
   summary: "Game servers for you and your friends"
-  version: 1.8.0
+  version: 1.8.1
   description: "Game servers for the people on your network: Minecraft, Enshrouded, Abiotic Factor, Zandronum, Valheim, Factorio, Satisfactory, Palworld, Terraria, or any other from an image. One container and one folder per server, reachable at home and through the VPN"
   category: gaming
   node_types: [node]
@@ -39,6 +39,12 @@ templates:
   sleep_service: kn-games-sleep.service.j2
 
 derived:
+  bad_game_ports: >-
+    {% for n, s in servers.items() if s.game in catalog and s.port %}
+    {% set ports = catalog[s.game].ports %}
+    {% set shift = (s.port | int) - (ports[0].split('/')[0] | int) %}
+    {% for p in ports if not 1 <= (p.split('/')[0] | int) + shift <= 65535 %}{{ n }}: {{ s.port }} ({{ p }} shifts to {{ (p.split('/')[0] | int) + shift }}) {% endfor %}
+    {% endfor %}
   sleepers: "{{ 'yes' if servers.values() | selectattr('sleep') | list else '' }}"
 
 outputs:
@@ -48,6 +54,8 @@ outputs:
 validate:
   - when: "servers.values() | map(attribute='game') | reject('in', catalog) | list"
     error: "games.servers: no such game: {{ servers.values() | map(attribute='game') | reject('in', catalog) | join(', ') }}. Known: {{ catalog.keys() | sort | join(', ') }} (catalog: adds your own)"
+  - when: "bad_game_ports"
+    error: "games.servers: choose a first port that keeps every port from 1 to 65535: {{ bad_game_ports }}"
   - when: "not eula and servers.values() | map(attribute='game') | select('in', ['minecraft', 'minecraft-bedrock']) | list"
     error: "games.eula: a Minecraft server needs its licence accepted (https://aka.ms/MinecraftEULA): eula: true"
   - when: "servers.values() | selectattr('sleep') | rejectattr('sleep', 'integer') | list or servers.values() | selectattr('sleep') | selectattr('sleep', 'lt', 5) | list"
@@ -62,7 +70,14 @@ storage:
     - { each: servers, host: "{% for k in ((catalog.get(servers[item].game) or {}).files or {}) %}${DOCKERDIR}/{{ container_prefix }}-games-files/{{ item }}/{{ k }} {% endfor %}", type: dir }
 
 urls:
-  - "{% for n, s in servers.items() if s.game in catalog %}{% set g = catalog[s.game] %}{% set shift = (s.port | int) - (g.ports[0].split('/')[0] | int) if s.port else 0 %}{{ g.title }} \"{{ n }}\": {{ hostname }}:{{ (g.ports[0].split('/')[0] | int) + shift }} (at home, and from the VPN for a group with {{ hostname.split('.')[0] }}:{{ (g.ports[0].split('/')[0] | int) + shift }} in kiwi-server access){% if not loop.last %}; {% endif %}{% endfor %}"
+  - >-
+    {% for n, s in servers.items() if s.game in catalog %}
+    {%- set g = catalog[s.game] %}
+    {%- set first = (s.port | int) if s.port else g.ports[0].split('/')[0] %}
+    {%- set node = hostname.split('.')[0] %}
+    {{- g.title }} "{{ n }}": {{ hostname }}:{{ first }} (at home, and from the VPN for a group with
+    {% if g.ports | select('match', '.*/udp$') | list %}access to the whole node {{ node }}, since a port grant covers TCP only
+    {%- else %}{{ node }}:{{ first }} in kiwi-server access{% endif %}){% if not loop.last %}; {% endif %}{% endfor %}
 
 backup:
   # the worlds are read with every server paused: a world half saved is never copied. A server

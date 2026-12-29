@@ -2,13 +2,16 @@
 Description={{ 'Accounts' if internal else 'Public accounts' }} on {{ hostname }}: the rules for everyone, and the sign-up page's token
 Documentation=https://github.com/derlocke-ng/kiwi-server
 After=kiwi-stack.service
+Wants=kiwi-stack.service
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=300
 # Kanidm takes a few seconds to start after an apply: wait until its page answers, two minutes at
 # most. (Until 0.126.2 this asked `kanidmd healthcheck`, which Kanidm 1.12 no longer has: the wait
 # never ended early, and every apply of the machine took two minutes more.)
-ExecStartPre=/bin/sh -c 'for i in $(seq 60); do curl -fsk -m 3 -o /dev/null https://{{ container_ip }}:8443/status && exit 0; sleep 2; done; exit 0'
+ExecStartPre=/bin/sh -c 'for i in $(seq 60); do curl -fsk -m 3 -o /dev/null https://{{ container_ip }}:8443/status && exit 0; sleep 2; done; exit 1'
 ExecStart=/bin/sh {{ docker_dir }}/kiwi/{{ part }}.sh setup
 
 [Install]

@@ -77,7 +77,7 @@ services:
     - ONLYOFFICE_HOST=nextcloud-aio-onlyoffice
     - EUROOFFICE_HOST=nextcloud-aio-eurooffice
     - TZ=Europe/Berlin
-    - APACHE_MAX_SIZE=1073741824
+    - APACHE_MAX_SIZE=53687091200
     - APACHE_MAX_TIME=360000
     - NOTIFY_PUSH_HOST=nextcloud-aio-notify-push
     - WHITEBOARD_HOST=nextcloud-aio-whiteboard

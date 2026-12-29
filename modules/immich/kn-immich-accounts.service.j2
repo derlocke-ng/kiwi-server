@@ -7,6 +7,8 @@ Wants=kiwi-stack.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Restart=on-failure
+RestartSec=300
 ExecStart=/usr/bin/bash {{ docker_dir }}/kiwi/immich-accounts.sh
 TimeoutStartSec=30min
 

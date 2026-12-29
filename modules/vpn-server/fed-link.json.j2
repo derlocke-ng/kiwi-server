@@ -2,7 +2,7 @@
    allowed-ips; what it is seen as here is no address it comes from), and what it is told (link_info) #}
 [
 {%- for pname, p in (federation or {}).items() %}
-  {"name": {{ pname | tojson }}, "at": {{ ((p.seen_as or {}).dns or p.dns or '') | tojson }}, "mesh": {{ p.mesh | tojson }},
+  {"name": {{ pname | tojson }}, "at": {{ ((p.seen_as or {}).dns or (p.dns | parallel([p.mesh, (p.seen_as or {}).mesh]) | last if p.dns else '')) | tojson }}, "mesh": {{ p.mesh | tojson }},
    "tell": {{ (link_info or {}).get(pname, {}) | tojson }}}{{ ',' if not loop.last }}
 {%- endfor %}
 ]

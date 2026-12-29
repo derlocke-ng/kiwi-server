@@ -13,9 +13,9 @@ services:
       # nothing in its folder yet: it waits as the spare, and offers no first-run setup
       - KIWI_CONTROL_SPARE=1
       - KIWI_CONTROLLER_LANS={{ controller_lans | join(' ') }}
-{% if proxy_ip %}
+{% if proxy_netns_ip %}
       # the reverse proxy in front: the only one whose X-Real-IP the page believes
-      - KIWI_PROXY={{ proxy_ip }}
+      - KIWI_PROXY={{ proxy_netns_ip }}
 {% endif %}
       - XDG_RUNTIME_DIR=/run/kiwi
       - KIWI_STORE_RAM=/store-ram

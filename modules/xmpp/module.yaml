@@ -4,7 +4,7 @@ module:
   name: xmpp
   title: XMPP (ejabberd)
   summary: "Your own messenger, with groups and calls"
-  version: 2.1.0
+  version: 2.2.1
   description: "An XMPP (Jabber) server for your people: chats, group rooms, files, message history across devices. One service with up to three endpoints: the VPN (jabber.<hostname>), the Internet (a public domain) and Tor (an onion service). Or two separate servers, an internal and a public, that do not talk to each other. By default, people use an invite code or ask for an account at /join. With registration: true, anyone can sign up there or in an XMPP app after a CAPTCHA. It runs on a node or on the master; a node's public name comes in through the master"
   category: productivity
   node_types: [master, node]
@@ -33,13 +33,14 @@ firewall:
   rules:
     # a node: the service is in the VPN client's network. Apps on the VPN reach it at the mesh address
     - "{% if node_type != 'master' %}-A INPUT -i tun0 -p tcp -m multiport --dports 5222,5223 -j ACCEPT{% endif %}"
-    # and what the master hands on from the Internet, from the master only
-    - "{% if forwarded and not two %}-A INPUT -i tun0 -s {{ via }} -p tcp -m multiport --dports 15222,15223,15269 -j ACCEPT{% endif %}"
-    # two instances: the public one has an address of its own
+    # Only the masters hand on connections from the Internet. With two instances the public one has its own address.
     - |
-      {% if forwarded and two %}{% for port in (15222, 15223, 15269) %}
-      -t nat -A PREROUTING -s {{ via }} -d {{ vpn_ip }} -p tcp --dport {{ port }} -j DNAT --to-destination {{ container_ip }}:{{ port }}
-      {% endfor %}{% endif %}
+      {% for ip in via | as_list if forwarded %}
+      {% if two %}{% for port in (15222, 15223, 15269) %}
+      -t nat -A PREROUTING -s {{ ip }} -d {{ vpn_ip }} -p tcp --dport {{ port }} -j DNAT --to-destination {{ container_ip }}:{{ port }}
+      {% endfor %}{% else %}
+      -A INPUT -i tun0 -s {{ ip }} -p tcp -m multiport --dports 15222,15223,15269 -j ACCEPT
+      {% endif %}{% endfor %}
 
 templates:
   compose: docker-compose.yml.j2
@@ -65,7 +66,7 @@ derived:
   door: "{{ 'vpn-server' if node_type == 'master' else 'vpn-client' }}"
   # the sign-up page, the one page for new accounts whatever way is on: a small container of its
   # own (kiwi-server signup). ejabberd's own /register page is not used
-  join_on: "yes"
+  join_on: "{{ 'yes' if invites or requests or registration else '' }}"
   join_ways: "{{ ((['invites'] if invites else []) + (['requests'] if requests else []) + (['captcha'] if registration else [])) | join(',') }}"
   # the proxy reaches that service at 127.0.0.1 when it shares the network too (a master's does)
   local_http: "{{ '127.0.0.1' if module_config.get('reverse-proxy', {}).get('network_mode') == 'vpn-server' else container_prefix ~ ('-vpn-server' if node_type == 'master' else '-vpn-client') }}:5280"
@@ -92,20 +93,26 @@ validate:
 
 storage:
   bind_mounts:
-    - { host: "${DOCKERDIR}/{{ container_prefix }}-xmpp/join", type: dir, required: true, when: join_on }
+    # The backup keeps old requests even with the sign-up page off.
+    - { host: "${DOCKERDIR}/{{ container_prefix }}-xmpp/join", type: dir, required: true }
+    # Podman needs the folder before it can start a container that waits for the certificate.
+    - { host: "${DOCKERDIR}/{{ container_prefix }}-nginx/acme/{{ xmpp_domain }}", type: dir, required: true, when: xmpp_domain }
     # one folder per name under hosts/: start.sh makes it (from an older layout's data/ or public/)
     - { host: "${DOCKERDIR}/{{ container_prefix }}-xmpp/hosts", type: dir, required: true }
 
 urls:
-  - "XMPP: {{ admin_user }}@{{ main_host }} in any XMPP app (Conversations, Monal, Dino, Gajim); from the VPN the server is {{ internal_host }}{% if xmpp_domain and not separate %}, from the Internet {{ xmpp_domain }}{% endif %}; new accounts: https://{{ internal_host }}/join; its admin page (from the VPN): https://{{ internal_host }}/admin"
-  - "{% if two %}XMPP, the public server: {{ admin_user }}@{{ xmpp_domain }}; new accounts: https://{{ xmpp_domain }}/join{% endif %}"
+  - "XMPP account {{ admin_user }}@{{ main_host }} (VPN server {{ internal_host }})"
+  - "{% if join_on %}New XMPP accounts at https://{{ internal_host }}/join{% endif %}"
+  - "XMPP admin on the VPN at https://{{ internal_host }}/admin"
+  - "{% if two %}Public XMPP account {{ admin_user }}@{{ xmpp_domain }}{% endif %}"
+  - "{% if two and join_on %}New public XMPP accounts at https://{{ xmpp_domain }}/join{% endif %}"
 
 logins:
   - label: XMPP (ejabberd)
     site: jabber
     user: "{{ admin_user }}@{{ main_host }}"
     password: admin_password
-    note: "The admin's account, in an XMPP app or on the admin page at /admin (from the VPN). Every start sets this password again. Other people make their own account on the page /join, in the ways switched on."
+    note: "Use this account in an XMPP app or at /admin on the VPN. Every start sets this password again."
 
 # its page on the VPN (jabber.<hostname>); the Internet's door is its own public name
 pages:
@@ -126,19 +133,19 @@ nginx:
       proxy_read_timeout: 3600s
       extra_locations:
         # the page's front door: where a new account is made
-        - { path: "= /", config: "return 302 /join;" }
+        - { path: "= /", config: "return 302 /join;", when: join_on }
         # ejabberd's own sign-up page: the one page is /join
-        - { path: "^~ /register", config: "return 302 /join;" }
-        # ejabberd's admin panel: from the VPN only, never from the internet or Tor
-        - { path: "^~ /admin", admin: true, proxy: true, config: "{% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}deny all;" }
+        - { path: "^~ /register", config: "return 302 /join;", when: join_on }
+        - { path: "^~ /admin", admin: true, proxy: true }
         # the sign-up page: invite codes, requests, and the open way with a picture test (kiwi-server signup)
         - path: "/join"
+          when: join_on
           config: >-
             set $join http://{{ container_prefix }}-xmpp-join:8080;
             proxy_pass $join;
-            proxy_set_header Host $host;
+            proxy_set_header Host {{ internal_host }};
             proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Proto $scheme;
       comment: Jabber (new accounts, files, chat for web apps)
     # the same service under its public name
     - server_name: "{{ xmpp_domain }}"
@@ -152,19 +159,19 @@ nginx:
       proxy_read_timeout: 3600s
       extra_locations:
         # the page's front door: where a new account is made
-        - { path: "= /", config: "return 302 /join;" }
+        - { path: "= /", config: "return 302 /join;", when: join_on }
         # ejabberd's own sign-up page: the one page is /join
-        - { path: "^~ /register", config: "return 302 /join;" }
-        # ejabberd's admin panel: from the VPN only, never from the internet or Tor
-        - { path: "^~ /admin", admin: true, proxy: true, config: "{% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}deny all;" }
+        - { path: "^~ /register", config: "return 302 /join;", when: join_on }
+        - { path: "^~ /admin", admin: true, proxy: true }
         # the sign-up page: invite codes, requests, and the open way with a picture test (kiwi-server signup)
         - path: "/join"
+          when: join_on
           config: >-
             set $join http://{{ container_prefix }}-xmpp-join:8080;
             proxy_pass $join;
-            proxy_set_header Host $host;
+            proxy_set_header Host {{ xmpp_domain }};
             proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Proto $scheme;
       when: one_public
       comment: Jabber under its public name
     # two instances: the public one has a container of its own
@@ -179,25 +186,26 @@ nginx:
       proxy_read_timeout: 3600s
       extra_locations:
         # the page's front door: where a new account is made
-        - { path: "= /", config: "return 302 /join;" }
+        - { path: "= /", config: "return 302 /join;", when: join_on }
         # ejabberd's own sign-up page: the one page is /join
-        - { path: "^~ /register", config: "return 302 /join;" }
-        # ejabberd's admin panel: from the VPN only, never from the internet or Tor
-        - { path: "^~ /admin", admin: true, proxy: true, config: "{% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}deny all;" }
+        - { path: "^~ /register", config: "return 302 /join;", when: join_on }
+        - { path: "^~ /admin", admin: true, proxy: true }
         # the sign-up page: invite codes, requests, and the open way with a picture test (kiwi-server signup)
         - path: "/join"
+          when: join_on
           config: >-
             set $join http://{{ container_prefix }}-xmpp-join:8080;
             proxy_pass $join;
-            proxy_set_header Host $host;
+            proxy_set_header Host {{ xmpp_domain }};
             proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Proto $scheme;
       when: two
       comment: Jabber, the public instance
 
 backup:
   frozen:
-    containers: ["{{ container_prefix }}-xmpp", "{% if two %}{{ container_prefix }}-xmpp-public{% endif %}"]
+    containers: ["{{ container_prefix }}-xmpp", "{% if two %}{{ container_prefix }}-xmpp-public{% endif %}",
+                 "{% if join_on %}{{ container_prefix }}-xmpp-join{% endif %}"]
     # and the sign-up page's folder: the invite codes given out, the requests waiting
     paths: ["${DOCKERDIR}/{{ container_prefix }}-xmpp/hosts", "${DOCKERDIR}/{{ container_prefix }}-xmpp/join"]
 
@@ -217,6 +225,11 @@ settings:
     help: "A name that points at the master in DNS, like chat.example.org (a plain record: no proxy in front, XMPP is not web traffic). It opens the service to the Internet: this name comes after the @, people log in from anywhere and write with people on other servers. Apps on the VPN can still use the name above as the server to connect to."
     default: ""
     pattern: '[a-z0-9.-]*'
+  - key: public_admin
+    type: bool
+    label: Public admin page
+    help: "Opens its admin page under its public name and at its onion address, if it has one."
+    default: false
   - key: invites
     type: bool
     label: Invite codes
@@ -260,7 +273,7 @@ settings:
   - key: admins
     type: list
     label: More admins
-    help: "Accounts of this server (the part before the @) that are admins as well as the first one."
+    help: "Use only names of existing accounts you trust. Whoever registers a name on this list becomes an admin."
     default: []
   - key: admin_user
     label: Admin

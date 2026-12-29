@@ -17,6 +17,12 @@ for _ in {1..240}; do
     sleep 5
 done
 
+# A previous run may have committed the change without restarting Immich.
+pending={{ docker_dir }}/kiwi/immich-accounts.restart
+restart=''
+if [[ -e $pending ]]; then restart=yes; fi
+touch "$pending"
+
 # the secret goes in on psql's input, never on a command line (where every process could read it)
 changed=$( { printf '\\set secret %s\n' "'${KIWI_SECRET//\'/\'\'}'"; cat <<'SQL'
 select coalesce((select value->'oauth' from system_metadata where key = 'system-config'), '{}'::jsonb)::text as before \gset
@@ -33,9 +39,10 @@ select (value->'oauth')::text <> :'before' from system_metadata where key = 'sys
 SQL
 } | db -v issuer={{ accounts_issuer | shquote }} -v client={{ accounts_client | shquote }} \
        -v mobile=https://{{ immich_host }}/api/oauth/mobile-redirect)
-if [[ $changed == t ]]; then
-    {{ runtime }} restart {{ container_prefix }}-immich >/dev/null
+if [[ $changed == t || $restart ]]; then
+    {{ 'docker restart ' ~ container_prefix ~ '-immich >/dev/null' if runtime == 'docker' else 'systemctl restart ' ~ container_prefix ~ '-immich.service' }}
     echo "kiwi: Immich signs people in with the network's accounts (restarted)"
 else
     echo "kiwi: Immich signs people in with the network's accounts"
 fi
+rm -f "$pending"

@@ -1433,6 +1433,7 @@ class TestRebuild(unittest.TestCase):
         self.ns = ns
         self.win = mock.Mock(status={"gate": {"provider": "netcup", "role": "master", "modules": ["backup"]}})
         self.win.phase_of.return_value = "build"
+        self.win.when_back.return_value = False         # (its window is not locked)
         self.win.install_at.side_effect = lambda *a: self.ns["install_at"](self.win, *a)
 
     def test_back_up_before_rebuild(self):

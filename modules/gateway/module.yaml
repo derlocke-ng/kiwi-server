@@ -4,7 +4,7 @@ module:
   name: gateway
   title: Gateway (policy routing)
   summary: "Leads the local network into the VPN"
-  version: 1.4.1
+  version: 1.4.2
   description: "Policy routing on the machine: LAN hosts that use this machine as their default gateway leave through the VPN client, or with the mesh app through the machine's own WireGuard to each master; they can reach the VPN but not the container network"
   category: network
   node_types: [node]
@@ -19,6 +19,9 @@ validate:
   - when: "'vpn-client' not in modules and 'mesh' not in modules"
     error: "the gateway sends what its LAN sends out through the VPN: add vpn-client (one master, or with vpn: false a VPN provider's tunnel) or mesh (the machine's own WireGuard to each master) to its modules"
 
+  - when: "(((vpn_subnet or mesh_subnet) | string).split(',') + (mesh_subnets or [])) | reject('ipv4', bits=True) | list or (vpn_ip and vpn_ip is not ipv4)"
+    error: "gateway.vpn_subnet must be one IPv4 network, such as 10.8.0.0/16, and so must the network's own ranges."
+
 network:
   needs_vpn_dnat: false
   open_ports: []
@@ -30,9 +33,24 @@ firewall:
 
 # The same guard before the stack's disk is mounted and when the endpoints are known.
 derived:
+  # as nft takes it too: a netmask (10.8.0.0/255.255.0.0) becomes a prefix, the bits of a host go
+  vpn_nets: "{{ ((vpn_subnet or mesh_subnet) | string).split(',') | select('ipv4', bits=True) | map('network') | join(',') }}"
+  # what of the VPN the LAN groups are held to here: each range of it
+  vpn_ranges: "{{ (vpn_nets.split(',') + (mesh_subnets or []) | select('ipv4', bits=True) | map('network') | list) | unique | join(' ') if lan_groups else '' }}"
   guard_rules: |
+    # CHAIN: whether FORWARD leads into it. 4: somebody keeps the lock, nobody knows
+    jumps() {
+        local status=0
+        iptables -w 5 -t mangle -C FORWARD -j "$1" 2>/dev/null || status=$?
+        [[ $status != 4 ]] || echo "iptables: another app is holding the xtables lock" >&2
+        return $status
+    }
+    # ENDPOINTS [shut]. With LAN groups the VPN is closed for the LAN, whatever the machine's own firewall lets through, except for what
+    # went through the groups' chain (gw.sh): that has the mark 0x2000. At boot, and when something takes the chain out (a reload of
+    # firewalld with its iptables backend), nothing has it. shut: closed for all of it.
     guard() {
-        local ip port
+        local ip port net there=0 marked='meta mark & 0x2000 == 0 ' unmarked='-m mark --mark 0/0x2000 '
+        [[ ${2:-} != shut ]] || marked='' unmarked=''
         # Both loaders read a rules file. Never let a name end a quoted argument.
         [[ $PUB_IFACE != *[\"$'\n'$'\r']* && $PUB_IFACE != *\\* ]] || return 1
         if nft list tables >/dev/null 2>&1; then     # (there, and the kernel takes it)
@@ -43,23 +61,38 @@ derived:
                 echo 'table inet kiwi_gateway { chain lan { type filter hook forward priority -10; policy accept;'
                 echo "iifname != \"$PUB_IFACE\" return"
                 echo "ip daddr $DOCKER_SUBNET ct state new ct status & dnat == 0 drop"
+                for net in $VPN_RANGES; do echo "ip daddr $net ${marked}drop"; done
+                [[ -z $VPN_RANGES || -z $PROXY_IP || -z $OWN_MESH_IP ]] || echo "ip daddr $PROXY_IP ct original ip daddr $OWN_MESH_IP ${marked}drop"
+                [[ -z $VPN_RANGES ]] || echo 'meta mark set meta mark & 0xffffdfff'
                 echo "oifname != \"$PUB_IFACE\" return"
                 while read -r ip port; do
                     [[ -z $ip ]] || echo "ip daddr $ip udp dport $port return"
                 done <<< "${1:-}"
                 echo 'drop'
                 echo '}; }'
-            } | nft -f -
+            } | nft -f - || return 1
+            # The one of iptables, from when nftables was not there yet, would hold what it held then
+            if jumps KIWI_GW_GUARD 2>/dev/null; then
+                iptables -w 5 -t mangle -D FORWARD -j KIWI_GW_GUARD && iptables -w 5 -t mangle -F KIWI_GW_GUARD &&
+                    iptables -w 5 -t mangle -X KIWI_GW_GUARD || return 1
+            fi
         else
             # mangle runs before filter, even when Docker inserts an ACCEPT at the head of FORWARD.
+            jumps KIWI_GW_GUARD || there=$?
+            [[ $there != 4 ]] || return 1
             {
                 echo '*mangle'
                 echo ':KIWI_GW_GUARD - [0:0]'
-                if iptables -t mangle -C FORWARD -j KIWI_GW_GUARD 2>/dev/null; then
-                    echo '-D FORWARD -j KIWI_GW_GUARD'
-                fi
+                [[ $there != 0 ]] || echo '-D FORWARD -j KIWI_GW_GUARD'
                 echo '-I FORWARD 1 -j KIWI_GW_GUARD'
+                if [[ -n $VPN_RANGES ]] && jumps KIWI_GW_IN; then       # (the groups' chain stays the first)
+                    echo '-D FORWARD -j KIWI_GW_IN'
+                    echo '-I FORWARD 1 -j KIWI_GW_IN'
+                fi
                 echo "-A KIWI_GW_GUARD -i \"$PUB_IFACE\" -d $DOCKER_SUBNET -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP"
+                for net in $VPN_RANGES; do echo "-A KIWI_GW_GUARD -i \"$PUB_IFACE\" -d $net ${unmarked}-j DROP"; done
+                [[ -z $VPN_RANGES || -z $PROXY_IP || -z $OWN_MESH_IP ]] ||
+                    echo "-A KIWI_GW_GUARD -i \"$PUB_IFACE\" -d $PROXY_IP -m conntrack --ctorigdst $OWN_MESH_IP ${unmarked}-j DROP"
                 while read -r ip port; do
                     [[ -z $ip ]] || echo "-A KIWI_GW_GUARD -d $ip/32 -p udp --dport $port -j RETURN"
                 done <<< "${1:-}"
@@ -68,11 +101,16 @@ derived:
             } | iptables-restore -w 5 --noflush
         fi
     }
+  lan_remove: >-
+    iptables -w 5 -t mangle -D FORWARD -j KIWI_GW_IN 2>/dev/null || true;
+    for c in KIWI_GW_IN KIWI_GW_LAN; do iptables -w 5 -t mangle -F $c 2>/dev/null || true; done;
+    for c in KIWI_GW_IN KIWI_GW_LAN; do iptables -w 5 -t mangle -X $c 2>/dev/null || true; done
   guard_remove: >-
     nft delete table inet kiwi_gateway 2>/dev/null || true;
-    iptables -t mangle -D FORWARD -j KIWI_GW_GUARD 2>/dev/null || true;
-    iptables -t mangle -F KIWI_GW_GUARD 2>/dev/null || true;
-    iptables -t mangle -X KIWI_GW_GUARD 2>/dev/null || true
+    iptables -w 5 -t mangle -D FORWARD -j KIWI_GW_GUARD 2>/dev/null || true;
+    iptables -w 5 -t mangle -F KIWI_GW_GUARD 2>/dev/null || true;
+    iptables -w 5 -t mangle -X KIWI_GW_GUARD 2>/dev/null || true;
+    {{ lan_remove }}
   gateway_gone: >-
     f=/var/lib/kiwi-gateway/remove.sh; if [ -s "$f" ]; then /bin/bash "$f" gone; fi;
     {{ guard_remove }}

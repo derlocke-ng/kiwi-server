@@ -13723,7 +13723,7 @@ class TestManage(Base):
         self.assertNotIn("10.9.", " ".join(got))            # the second master's range for phones is nothing a LAN is sent to
         self.assertEqual(got[-1], "192.168.40.0/24 drop")
         gw = b.files["kiwi/gw.sh"][0]
-        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.8.0.25 -p tcp --dport 443 -j RETURN", gw)
+        self.assertIn("\n-A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.8.0.25 -p tcp --dport 443 -j RETURN", gw)
         self.assertIn('declare -A MASTER=([a]="10.8.0.1" [b]="10.8.0.2")', gw)
         # the same gateway with vpn-client: the first master's addresses alone
         f = self.two_masters_gateway(["vpn-client", "gateway"], lan)

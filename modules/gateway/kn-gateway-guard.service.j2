@@ -11,6 +11,7 @@ Type=oneshot
 RemainAfterExit=yes
 Environment={{ ('PUB_IFACE=' ~ pub_iface) | replace('%', '%%') | tojson }}
 Environment="DOCKER_SUBNET={{ docker_subnet }}"
+Environment="VPN_RANGES={{ vpn_ranges }}" "OWN_MESH_IP={{ vpn_ip }}" "PROXY_IP={{ proxy_ip }}"
 # No stack disk or running firewalld needed here. With automatic detection the route is known only later: the card of the last start.
 ExecStart=:/bin/bash -c {{ (guard_rules ~ '\n[[ -n $PUB_IFACE ]] || PUB_IFACE=$(sed -n "s/^declare -- PUB_IFACE=.\\([^ ]*\\).$/\\1/p" /var/lib/kiwi-gateway/remove.sh 2>/dev/null)\n[[ -z $PUB_IFACE ]] || guard') | replace('%', '%%') | tojson }}
 # The gateway may never have reached ExecStart. The guard stays over a restart, also when the stack restarts both units, and while

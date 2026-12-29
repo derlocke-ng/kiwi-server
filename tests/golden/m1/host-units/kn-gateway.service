@@ -23,4 +23,4 @@ Also=kn-gateway-guard.service
 # an apply in which this unit does not start ends with an error (kiwi-stack): the LAN has no way out without it
 [X-Kiwi]
 Needed=yes
-Gone=f=/var/lib/kiwi-gateway/remove.sh; if [ -s "$f" ]; then /bin/bash "$f" gone; fi; nft delete table inet kiwi_gateway 2>/dev/null || true; iptables -t mangle -D FORWARD -j KIWI_GW_GUARD 2>/dev/null || true; iptables -t mangle -F KIWI_GW_GUARD 2>/dev/null || true; iptables -t mangle -X KIWI_GW_GUARD 2>/dev/null || true
+Gone=f=/var/lib/kiwi-gateway/remove.sh; if [ -s "$f" ]; then /bin/bash "$f" gone; fi; nft delete table inet kiwi_gateway 2>/dev/null || true; iptables -w 5 -t mangle -D FORWARD -j KIWI_GW_GUARD 2>/dev/null || true; iptables -w 5 -t mangle -F KIWI_GW_GUARD 2>/dev/null || true; iptables -w 5 -t mangle -X KIWI_GW_GUARD 2>/dev/null || true; iptables -w 5 -t mangle -D FORWARD -j KIWI_GW_IN 2>/dev/null || true; for c in KIWI_GW_IN KIWI_GW_LAN; do iptables -w 5 -t mangle -F $c 2>/dev/null || true; done; for c in KIWI_GW_IN KIWI_GW_LAN; do iptables -w 5 -t mangle -X $c 2>/dev/null || true; done

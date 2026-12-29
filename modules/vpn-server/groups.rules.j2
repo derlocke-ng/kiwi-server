@@ -179,8 +179,12 @@
 {% elif rs == 'apps' %}{% for ip in mesh_ips %}{% set _ = parts.append((ip, '80')) %}{% set _ = parts.append((ip, '443')) %}{% endfor %}
 {% elif rport %}
 {% if ip and rport.isdigit() and 0 < rport | int < 65536 %}{% set _ = parts.append((ip, rport)) %}{% else %}{% set _ = unknown.append(rs) %}{% endif %}
-{% elif rs is ipv4 and 'peers' in block %}
-{% set _ = allowed.extend(rs | link_ranges({}, exclude=mesh_subnet)) %}
+{% elif rs is ipv4 and ('peers' in block or 'internet' in block) %}
+{# (a blocked Internet: of an address or a range another group gives, what is in a private one stays) #}
+{% for part in (['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16'] if 'internet' in block else ['0.0.0.0/0']) %}
+{% set _ = allowed.extend(rs | link_ranges({}, part, mesh_subnet)) %}
+{% endfor %}
+{% if 'peers' not in block %}{% set _ = allowed.extend(rs | link_ranges({}, mesh_subnet)) %}{% endif %}
 {% for ip in mesh_ips if rs is holding(ip) %}{% set _ = allowed.append(ip) %}{% endfor %}
 {% elif rs is ipv4 %}{% set _ = allowed.append(rs) %}
 {% elif ip and ('.' in full[:-(domain | length + 1)] or not machine) %}{% set _ = parts.append((ip, '80')) %}{% set _ = parts.append((ip, '443')) %}

@@ -1066,7 +1066,7 @@ def emergency_part(logins, accounts_mode=False):
     def one(r):
         denied, at = r["state"] == "not-me", ":" + r["id"]
         buttons = {"mine": button("That was me", "emergency-mine" + at, "suggested"),
-                   "not-mine": button("Not me", "emergency-not-mine" + at, "destructive", ["Was it not you?", "The other admins are told.", "Not me"]),
+                   "not-mine": button("Not me", "emergency-not-mine" + at, "destructive", ["Was it not you?", "The other admins are told." if r.get("controller") else "That login ends, and the other admins are told.", "Not me"]),
                    "dismiss": button("Dismiss", "emergency-dismiss" + at)}
         name = r["name"] or "No name"
         return row(name if r["known"] or not r["name"] else "%s · unknown name" % name,

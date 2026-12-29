@@ -432,9 +432,41 @@ class TestApiForms(FormsBase):
         self.closed_again()
         for _ in range(5):
             self.assertIsNone(self.c.reset_password("AGE-SECRET-KEY-1NOTTHEONE", NEW_PW, "127.0.0.1"))
-        st, out, _h = self.call("POST", "/api/recover", {"recovery": self.recovery, "new": NEW_PW})
-        self.assertEqual(st, 400, out)                                      # the right one neither, for ten minutes
+        for where, body in (("/api/recover", {"recovery": self.recovery, "new": NEW_PW}), ("/api/recovery/try", {"recovery": self.recovery})):
+            st, out, _h = self.call("POST", where, body)
+            self.assertEqual(st, 400, out)                                  # the right one neither, for ten minutes
+            self.assertIn("The key was not looked at", out["error"])        # (and never "not this network's": it is)
         self.assertIsNone(self.c.login(NEW_PW))
+
+    def test_a_right_key_that_could_not_be_checked_is_not_called_a_wrong_one(self):
+        """age-keygen failing for a moment, or a file of the network missing: said as that, and no try is counted (29 Dec 2026: a new key
+        was refused as "not this network's", and nobody could say why)."""
+        self.closed_again()
+        real = store._age
+        broken = lambda argv, *a, **kw: (subprocess.CompletedProcess(argv, 2, "", "fatal error: failed to reserve page summary memory\n")     # noqa: E731
+                                         if argv[0] == "age-keygen" else real(argv, *a, **kw))
+        asks = (("/api/recover", {"recovery": self.recovery, "new": NEW_PW}), ("/api/recovery/try", {"recovery": self.recovery}))
+        with mock.patch.object(store, "_age", broken):
+            for where, body in asks * 3:
+                st, out, _h = self.call("POST", where, body)
+                self.assertEqual(st, 400, out)
+                self.assertIn("could not be checked", out["error"])
+                self.assertIn("page summary memory", out["error"])
+                self.assertNotIn(self.recovery, out["error"])
+        with mock.patch.object(self.c, "ready", lambda: False):
+            for where, body in asks:
+                self.assertIn("not complete", self.call("POST", where, body)[1]["error"])
+        self.assertTrue(self.c.locked())
+        self.assertEqual(self.call("POST", "/api/recover", asks[0][1])[:2], (200, {"changed": True}))      # six tries, none counted
+
+    def test_a_typing_mistake_in_the_key_is_a_wrong_key(self):
+        self.closed_again()
+        typo = self.recovery[:-1] + ("Q" if self.recovery[-1] != "Q" else "P")
+        for where, body in (("/api/recover", {"recovery": typo, "new": NEW_PW}), ("/api/recovery/try", {"recovery": typo})):
+            st, out, _h = self.call("POST", where, body)
+            self.assertEqual(st, 400, out)
+            self.assertIn("not this network's recovery key", out["error"])
+        self.assertEqual(len(self.c._tries("127.0.0.1", self.c.clock())), 2)
 
     def test_the_command_hands_both_to_the_control_node(self):
         """`control new-password` (Kiwi Server's Network password, New…): a line each on stdin, none among the arguments."""

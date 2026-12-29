@@ -544,7 +544,7 @@ class TestTheControlNode(WebBase):
         seen = []
         with mock.patch.object(self.c, "TOLD_TICK", 0.2), mock.patch.object(self.c, "_goes_down", lambda *x, **kw: seen.append((x, kw))):
             jid = self.c.start("reboot", [a, b], user="pixel-10a", wait=True)
-        self.assertEqual(seen, [((a, "reboot"), {"by": "pixel-10a"})])          # not the one whose turn has not come
+        self.assertEqual(seen, [((a, "reboot"), {"by": "pixel-10a", "several": jid})])       # not the one whose turn has not come
         self.assertIn(" %s %s restart --yes" % (a, b), util.read_text(self.ran))
         job = self.c.job(jid)
         self.assertEqual([s["name"] for s in job["summary"]["steps"]], [a, b])

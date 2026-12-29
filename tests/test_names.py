@@ -141,6 +141,8 @@ class TestNames(unittest.TestCase):
         with open(self.path, "w") as f:
             f.write(FLEET)
         os.makedirs(os.path.join(self.tmp, "secrets"))
+        # (the hoster's own answer: `next` asks it which server the name means before it asks about an install; `vps login` is a stand-in here)
+        self.enterContext(mock.patch("kiwiserver.providers.Netcup.find", lambda _self, word: {"id": "4711", "name": word}))
 
     def run_cli(self, *args, names=True, main=None):
         """(rc, stdout, stderr as a Said) of `kiwi-server ARGS`, with KIWI_NAMES=1 unless names=False."""
@@ -1080,7 +1082,7 @@ class TestNames(unittest.TestCase):
 
     def test_sign_in_page(self):
         """vps login: the line before the page to open (the app opens it: nobody reads a closed output)."""
-        with mock.patch("kiwiserver.netcup.Netcup.login", lambda self, show: show("https://www.servercontrolpanel.de/x")):
+        with mock.patch("kiwiserver.providers.Netcup.sign_in", side_effect=[{"show": "https://www.servercontrolpanel.de/x", "code": ""}, {}]):
             rc, out, err = self.run_cli("vps", "login", self.path)
         self.assertEqual((rc, err.names), (0, ("sign-in-page",)), out + err)
         self.assertIn("https://www.servercontrolpanel.de/x", out)

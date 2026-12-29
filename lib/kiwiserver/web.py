@@ -3510,7 +3510,7 @@ def make_app(control: Control):
 
         def way(do):
             if not act:             # (the page's net once, and only for a place with buttons)
-                act.append(page_act(page_net()[0], where, role(request)))
+                act.append(page_act(page_net()[0], where, role(request), place.get("confirmed")))
             if do not in known:
                 known[do] = act[0](do)
             return known[do]
@@ -4479,8 +4479,8 @@ def make_app(control: Control):
         if until:
             return code_waits(until)
         hoster = str(body.get("hoster") or "")
-        if hoster not in providersmod.PROVIDERS:
-            why = "Kiwi Server signs in at %s." % " or ".join(providersmod.PROVIDERS)
+        if hoster not in providersmod.hosters():
+            why = "Kiwi Server signs in at %s." % " or ".join(providersmod.hosters())
             return JSONResponse({"error": why, "wrong": {"hoster": why}}, status_code=400)
         code = str(body.get("code") or "")
         if not control.setup_code_ok(code, who):
@@ -5334,7 +5334,7 @@ def make_app(control: Control):
         return shared_place(request, "/machines", uimod.add_machine_place(
             kind, w, not master, master, fields, schema.get("modules"), {k: q[k] for k in ("address", "name") if q.get(k)}),
             {"hoster": lambda p: slot_group(p, env.get_template("hoster.html").render(
-                hosters={x.id: x.name for x in providersmod.PROVIDERS.values()}))})
+                hosters={w["key"]: w["title"]}))})
 
     def add_one_page(request, **kw):
         """Add device: a step of kiwiserver.ui.add_device_place (addone), or with `made` its QR code, shown once."""
@@ -5538,9 +5538,9 @@ def make_app(control: Control):
         if not u:
             return login_page()
         try:
-            made, _moved, said = control.add_master(address, name, user=u, hoster=hoster, server=provider_server)
+            made, _moved, said = control.add_master(address, name, user=u, hoster=hoster, server=provider_server, way=way or providersmod.DEFAULT)
         except KiwiError as e:
-            return back_to_add(request, "rented", way if way in ("netcup", "elsewhere") else "elsewhere", e)
+            return back_to_add(request, "rented", way if providersmod.supports(way, "servers") else "elsewhere", e)
         return added(request, made, said, at_boot=at_boot)
 
     MEDIA_GONE = "The install media of %s are deleted."
@@ -5595,7 +5595,7 @@ def make_app(control: Control):
         """(id, name) of the hosting provider a way signs in at (the master's `netcup` way), or None."""
         if w.get("form") != "master" or w.get("key") == "elsewhere":
             return None
-        p = providersmod.PROVIDERS.get(w["key"]) or next(iter(providersmod.PROVIDERS.values()), None)
+        p = providersmod.PROVIDERS.get(w["key"])
         return (p.id, p.name) if p else None
 
     def way_fields(kind, w, router, presets, groups, default_group):
@@ -5662,7 +5662,7 @@ def make_app(control: Control):
             values["modules"] = ok if ok or always else None      # (the VPN alone: no other app, not the preset's)
         return values, wrong
 
-    def add_by_way(kind, form, v, who, base):
+    def add_by_way(kind, way, form, v, who, base):
         """What the page's form of this way does (addflow.ROUTES), with the values checked: {kind, name, job, next}
         (and `machine` for a machine, `join_code` for a desktop). KiwiError says why not."""
         def text(k):
@@ -5684,7 +5684,7 @@ def make_app(control: Control):
             name = control.add_bare(text("name"), text("target") or "ucore", user=who)
         elif form == "master":
             name, _moved, _said = control.add_master(text("address"), text("name"), user=who, hoster=text("hoster"),
-                                                     server=text("provider_server"))
+                                                     server=text("provider_server"), way=way)
         elif form == "standby":
             name = control.add_standby(text("address"), text("name"), user=who)
         elif form == "board":
@@ -5728,7 +5728,7 @@ def make_app(control: Control):
         if wrong:
             return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
         try:
-            made = await run_in_threadpool(add_by_way, kind, w["form"], values, who, base_url(request))
+            made = await run_in_threadpool(add_by_way, kind, way, w["form"], values, who, base_url(request))
         except KiwiError as e:
             field = addflow.wrong_field(e, [f["name"] for f in flds])
             return JSONResponse({"error": str(e), "wrong": {field: str(e)} if field else {}},
@@ -5760,7 +5760,7 @@ def make_app(control: Control):
                 "targets": [{"target": k, "text": x} for k, x in (schema.get("targets") or configmod.TARGETS).items()],
                 "providers": [{"provider": p.id, "name": p.name,
                                "login_kept": os.path.isfile(os.path.join(control.fleet_dir, p.token_file()))}
-                              for p in providersmod.PROVIDERS.values()],
+                              for p in providersmod.hosters().values()],
                 "sites": sites, "groups": groups, "default_group": default_group,
                 "default_gateway": router if router != "?" else "", "master": master}
 
@@ -5828,8 +5828,8 @@ def make_app(control: Control):
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
-        if provider not in providersmod.PROVIDERS:
-            return JSONResponse({"error": "Kiwi Server signs in at %s." % " or ".join(providersmod.PROVIDERS)}, status_code=404)
+        if not providersmod.supports(provider, "servers"):
+            return JSONResponse({"error": "Kiwi Server signs in at %s." % " or ".join(providersmod.hosters())}, status_code=404)
         try:
             handle = await run_in_threadpool(control.hoster_start, provider, "", address(request), who)
         except KiwiError as e:
@@ -6166,8 +6166,9 @@ def make_app(control: Control):
                  "exit": machtable.desk_exit(f, machtable.masters_in_use(_info)), "locked": control.locked(),
                  "masters": len(machtable.masters_in_use(_info)),
                  "orders": orders if tab == "history" else [], "media": kw.get("media") or 0, "media_old": kw["media_old"]}
-            luks = control.desk_luks(name) if tab == "overview" and allowed(request, "secrets") else None
-            v.update(luks=desk_shown(request, name, luks[0]) if luks else None, luks_waits=bool(luks) and not luks[1])
+            luks = control.desk_luks(name) if allowed(request, "secrets") else None
+            v.update(luks=desk_shown(request, name, luks[0]) if luks and tab == "overview" else None, luks_waits=bool(luks) and not luks[1],
+                     luks_kept=bool(luks and luks[0]))
             if tab == "settings" and v["on_vpn"]:     # its VPN group, and the ones it may be moved to (vpn_group_form)
                 v.update(vpn=next((r for r in control.device_rows() if r["name"] == name), None), groups=control.group_choices())
             place = uimod.desktop_place(v, tab)
@@ -7673,8 +7674,8 @@ def make_app(control: Control):
         h = request.headers
         # (in a thread: what a report sets going may wait for the network's lock, and the page waits for nothing)
         why = await run_in_threadpool(control.report, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
-                                      h.get("x-kiwi-boot") or "", h.get("x-kiwi-sign") or "", body)
-        if not why:
+                                      h.get("x-kiwi-boot") or "", h.get("x-kiwi-sign") or "", body, stale=False)
+        if why is None:
             control.reported_to(h.get("x-kiwi-host") or "", h.get("host"))
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
@@ -7688,10 +7689,10 @@ def make_app(control: Control):
                 return JSONResponse({"error": "waiting for the control node"}, status_code=503)
             if name not in keys:
                 return JSONResponse({"error": "no such machine"}, status_code=403)
-            lines = await run_in_threadpool(control.answer, name, body)
+            lines = [] if why is False else await run_in_threadpool(control.answer, name, body)
             if lines is None:
                 return JSONResponse({"error": "could not record the jobs. Try again."}, status_code=503)
-            if h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
+            if why is None and h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
                 # an agent that keeps its machine current: the pieces it should run (docs/design/engine.md)
                 try:
                     want = await run_in_threadpool(control.want, h.get("x-kiwi-host") or "")
@@ -8141,6 +8142,10 @@ def make_app(control: Control):
             return JSONResponse({"error": "the page has no way for %s" % do}, status_code=404)
         return got
 
+    def emergency_said(row):
+        """The emergency login an answer names, for a controller that has to say who it is (nothing where there was none)."""
+        return {"emergency": dict({k: row[k] for k in ("id", "name", "known")}, **({} if row["name"] else {"reason": "person-missing"}))} if row else {}
+
     @app.post("/api/store/open")
     async def api_store_open(request: Request):
         """{password, person?}: the secret store opened with the network password by a controller (Kiwi, when the control node
@@ -8160,9 +8165,7 @@ def make_app(control: Control):
         if not done:
             return JSONResponse({"error": "the password did not open it (or too many tries: wait ten minutes)"},
                                 status_code=403)
-        if row is None:
-            return {"open": True}
-        return {"open": True, "emergency": dict({k: row[k] for k in ("id", "name", "known")}, **({} if row["name"] else {"reason": "person-missing"}))}
+        return dict({"open": True}, **emergency_said(row))
 
     def restored_now():
         """The network backup that waits to be published (Control.restored), with whose key opens the secret store again; or None."""
@@ -9422,6 +9425,8 @@ def make_app(control: Control):
             server = control.vps_server(name)
         except (KiwiError, OSError) as e:
             server = {"error": str(e)}
+        if "provider" in server and not providersmod.allows(server["provider"], "server"):
+            return JSONResponse({"error": "No server snapshots or rescue system here."}, status_code=404) if wants_json(request) else RedirectResponse("/hosts/" + name, status_code=303)
         shown = None
         if request.query_params.get("show") == "rescue" and server.get("rescue_password") and not wants_json(request):
             need(request, "secrets")
@@ -10124,7 +10129,11 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
-        if control.try_recovery(recovery, u, address(request)):
+        try:
+            good = control.try_recovery(recovery, u, address(request))
+        except KiwiError as e:              # (not looked at, or it could not be checked: never "not this network's")
+            return try_page(request, error=str(e))
+        if good:
             return try_page(request, good=True)
         time.sleep(1)
         return try_page(request, error=WRONG_KEY)
@@ -10139,7 +10148,11 @@ def make_app(control: Control):
         body = await api_body(request)
         if body is None or not isinstance(body.get("recovery"), str):
             return JSONResponse({"error": "a JSON object: {recovery}"}, status_code=400)
-        if await run_in_threadpool(control.try_recovery, body["recovery"], who, address(request)):
+        try:
+            good = await run_in_threadpool(control.try_recovery, body["recovery"], who, address(request))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        if good:
             return {"good": True}
         await run_in_threadpool(time.sleep, 1)
         return JSONResponse({"error": WRONG_KEY}, status_code=400)
@@ -10488,10 +10501,11 @@ def make_app(control: Control):
         bare = re.sub(r"(?<=[?&])show=[^&]*&?", "", here).rstrip("?&")
         return "%s%sshow=%s" % (bare, "&" if "?" in bare else "?", show)
 
-    def page_act(net, here="/", who=None):
+    def page_act(net, here="/", who=None, listed=None):
         """What a `do` of kiwiserver.ui is on this page: {href}, or {post, fields, confirm}, or None (Kiwi Server's own, or
         what the role `who` may not do: that one is in .refused, with the word of may.MAY it takes)."""
         by = {m["name"]: m for m in net["machines"]}
+        servers = {}
 
         def act(do, label=""):
             if not do:
@@ -10524,10 +10538,37 @@ def make_app(control: Control):
             if verb in ("settings-save", "settings-apply"):     # (one form, its two buttons: then= says which)
                 return {"post": "/hosts/%s/settings" % rest if rest else "/settings"}
             host = rest.split(":")[-1] if rest else ""
+            action = rest.partition(":")[0] if verb in ("machine", "run") else verb
+            if action.startswith("vps-") or action == "rescue":
+                at = (by.get(host) or {}).get("provider") or providersmod.DEFAULT
+                if not providersmod.allows(at, action.removeprefix("vps-")):
+                    return None
             # (XMPP's sign-up or the public accounts, on Accounts: what `accounts_act` calls them)
             kind = {"xmpp": "jabber-", "public": "public-"}.get(uimod.account_kind(rest)[0] or rest if verb in ("invite-make", "account-new")
                                                                 else uimod.account_kind(rest)[0], "")
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
+            if action in ("vps-restart", "vps-revert", "vps-rescue", "vps-snapshot"):
+                # Every snapshot button on this page is about the same server.
+                if host not in servers:
+                    try:
+                        servers[host] = (listed, listed) if listed else providersmod.named(control.fleet_path, host)
+                    except (OSError, KiwiError):        # (the job says why)
+                        servers[host] = "", ""
+                server, key = servers[host]
+                machine = "%s (%s)" % (host, server) if server else host
+                fields = dict(action=action, host=host, confirmed=key)
+                if action == "vps-snapshot":
+                    ask = "Take a snapshot of %s?" % machine
+                elif action == "vps-restart":
+                    ask = "Restart %s at its hosting provider? It is switched off and on: what it was doing stops, as with a power cut." % machine
+                elif action == "vps-revert":
+                    fields["at"] = rest.rsplit(":", 1)[0]
+                    ask = "Put %s back to %s? What it wrote since is gone." % (machine, fields["at"])
+                else:
+                    fields["at"] = rest.split(":")[0]
+                    ask = ("Restart %s into the rescue system? Its services are away until it is off again." % machine
+                           if fields["at"] == "on" else "Restart %s into its own system?" % machine)
+                return {"post": "/run", "fields": fields, "confirm": ask}
             if verb == "run":
                 return run(rest.split(":")[0])
             if verb == "peer-remove":
@@ -10568,7 +10609,7 @@ def make_app(control: Control):
                 if key == "vps-server":     # its server snapshots and rescue system: a place of their own
                     return {"href": "/hosts/%s/server" % host}
                 if key == "luks":           # shown on its page once, in the audit log
-                    return {"href": "/hosts/%s?show=luks" % host}
+                    return {"href": ("/hosts/%s?show=luks" if host in by else "/desktops/%s?show=luks") % host}
                 if key == "luks-new":       # one of a person's own, or a generated one: a form, so a page of its own
                     return {"href": "/hosts/%s/luks-new" % host}
                 if key == "netboot":        # (the model's question, with its switch: restart=1)
@@ -10581,8 +10622,6 @@ def make_app(control: Control):
                 if key == "reboot-self":
                     return dict(run("reboot", at="self"), confirm=power_ask(dict(m, name=host), "restart", True), verb="Reboot")
                 ask = {"reboot": power_ask(dict(m, name=host), "restart"), "poweroff": power_ask(dict(m, name=host), "off"),
-                       "vps-restart": "Restart %s at its hosting provider? It is switched off and on: what it was doing "
-                                      "stops, as with a power cut." % host,
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host,
                        "update": "Update %s? Its OS and apps to the newest; apps restart for a moment, and it reboots "
                                  "where an update needs it." % host}.get(key)
@@ -10598,15 +10637,6 @@ def make_app(control: Control):
                         "confirm": "Allow %s for %s?" % (at, host)}     # (its row's own question says the rest)
             if verb == "address-typed":     # one that its place does not list, out of its form (field `at`)
                 return dict(run("address-allow"), confirm="Allow this address for %s? Its unlock tunnel only, 30 minutes at most." % host)
-            if verb == "vps-revert":        # Server snapshots: back to one (vps-revert:SNAPSHOT:MACHINE), asked first
-                snap = rest.rsplit(":", 1)[0]
-                return {"post": "/run", "fields": {"action": "vps-revert", "host": host, "at": snap},
-                        "confirm": "Put %s back to %s? What it wrote since is gone." % (host, snap)}
-            if verb == "vps-rescue":        # ...its provider's rescue system on or off (vps-rescue:on|off:MACHINE)
-                what = rest.split(":")[0]
-                return {"post": "/run", "fields": {"action": "vps-rescue", "host": host, "at": what},
-                        "confirm": "Restart %s into the rescue system? Its services are away until it is off again." % host
-                        if what == "on" else "Restart %s into its own system?" % host}
             if verb == "rescue" and HOST.fullmatch(rest or ""):    # its rescue password: shown on its place, logged
                 return {"href": "/hosts/%s/server?show=rescue" % rest}
             if verb == "luks" and HOST.fullmatch(rest or ""):      # a machine's LUKS password: shown on its page, logged
@@ -10764,9 +10794,9 @@ def make_app(control: Control):
         return allowed_act
 
     class PageCtx:
-        def __init__(self, request, net, slots=None, here="/"):
+        def __init__(self, request, net, slots=None, here="/", listed=None):
             self.tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
-            self.act = page_act(net, here, role(request))
+            self.act = page_act(net, here, role(request), listed)
             self.slots = slots or {}
             self.open_details = request.query_params.get("details") == "1"
 
@@ -10865,8 +10895,8 @@ def make_app(control: Control):
     def shared_place(request, here, place, slots=None, **kw):
         """A place of kiwiserver.ui that needs nothing of the page's own but its frame (Recovery plan, Disk unlock …)."""
         net, _ms, _st, _info = page_net()
-        body = uihtml.draw(place["parts"], PageCtx(request, net, slots or {}, here))
-        ctx = PageCtx(request, net, slots or {}, here)
+        ctx = PageCtx(request, net, slots or {}, here, place.get("confirmed"))
+        body = uihtml.draw(place["parts"], ctx)
         return page("ui.html", request, here, adw=True, place=place, body=body, acts_html=place_menu(place, ctx), **kw)
 
     def place_menu(place, ctx, title="More"):
@@ -11633,9 +11663,10 @@ def make_app(control: Control):
 
     @app.post("/api/recover")
     async def api_recover(request: Request):
-        """{recovery, new, again?} -> {changed: true}: a forgotten network password, as /recover does it (its checks, its
+        """{recovery, new, again?} -> {changed: true, emergency?}: a forgotten network password, as /recover does it (its checks, its
         words, its five tries), for a controller. The store may be closed: the recovery key opens it. Whose the controllers
-        are is in the store too, so no role is asked: the recovery key is what counts. Neither goes into a log or an answer."""
+        are is in the store too, so no role is asked: the recovery key is what counts. Neither goes into a log or an answer.
+        `emergency` as in POST /api/store/open: it is an emergency login too where Emergency only is on."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -11654,10 +11685,11 @@ def make_app(control: Control):
         if not changed:
             await run_in_threadpool(time.sleep, 1)
             return JSONResponse({"error": "that is not this network's recovery key; after five wrong tries, wait ten minutes"}, status_code=400)
+        row = None
         if control.password_emergency():
-            await run_in_threadpool(control.controller_emergency, "recovery-key", who, address(request))
+            row = await run_in_threadpool(control.controller_emergency, "recovery-key", who, address(request))
         await run_in_threadpool(control.look)
-        return {"changed": True}
+        return dict({"changed": True}, **emergency_said(row))
 
     @app.get("/api/sshca")
     def api_sshca(request: Request):

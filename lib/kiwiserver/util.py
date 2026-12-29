@@ -210,8 +210,7 @@ def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the
             yield
             return
         if not read and not os.path.isdir(d):
-            guard_store_dir(d)
-            os.makedirs(d, mode=0o700, exist_ok=True)
+            make_folder(d)
         path = os.path.join(d, name) if name else d
         wait = LOCK_WAIT if timeout is None else min(LOCK_WAIT, timeout)
         with contextlib.ExitStack() as stack:
@@ -387,6 +386,11 @@ def _sync_parent(path):
         os.close(d)
 
 
+def _store_closed(d):
+    return NamedError("store-locked", "the secret store is closed: kiwi-server secrets open <network> "
+                      "(nothing was written to %s)" % d, page=STORE_CLOSED + " (nothing was written)")
+
+
 def guard_store_dir(d):
     """Never make the secret store's folder on disk: with the store locked its link is gone, and
     a write into secrets/ made a plain folder beside secrets.age (an apply that outlived the
@@ -394,12 +398,37 @@ def guard_store_dir(d):
     d = os.path.abspath(d)
     while d and not os.path.lexists(d):
         if os.path.exists(d + ".age"):
-            raise NamedError("store-locked", "the secret store is closed: kiwi-server secrets open <network> "
-                             "(nothing was written to %s)" % d, page=STORE_CLOSED + " (nothing was written)")
+            raise _store_closed(d)
         parent = os.path.dirname(d)
         if parent == d:
             break
         d = parent
+
+
+def make_folder(d, mode=0o700):
+    """The folder `d` and those above it, as os.makedirs(exist_ok=True) makes them, but never the closed secret store's. Asked anew
+    before each one: the store may close after a first look, and a plain folder in the place of its link then kept every key
+    out, the recovery key too (2 of 7 runs of Kiwi's trial, 29 Dec 2026)."""
+    guard_store_dir(d)
+    head, tail = os.path.split(d)
+    if not tail:
+        head, tail = os.path.split(head)
+    if head and tail and not os.path.exists(head):
+        make_folder(head, 0o777)
+        if tail == os.curdir:
+            return
+    if os.path.isdir(d):
+        return
+    if os.path.exists(d.rstrip(os.sep) + ".age"):
+        raise _store_closed(d)
+    try:
+        os.mkdir(d, mode)
+    except FileExistsError:
+        if not os.path.isdir(d):
+            raise
+    except FileNotFoundError:
+        guard_store_dir(d)                  # (the link above it went away meanwhile)
+        raise
 
 
 def there(path):
@@ -421,8 +450,7 @@ def there(path):
 def ssh_key(path, comment):
     """The SSH key at path (path.pub beside it), made on first use. The path."""
     if not there(path):
-        guard_store_dir(os.path.dirname(path))      # a closed store: no key in a folder on the disk
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        make_folder(os.path.dirname(path))          # a closed store: no key in a folder on the disk
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path], check=True)
     return path
 
@@ -432,8 +460,7 @@ def _write(path, data, mode, binary):
         path = os.path.realpath(path)   # link into RAM, and a copy beside the link would be on disk
     d = os.path.dirname(path)
     if d:
-        guard_store_dir(d)
-        os.makedirs(d, exist_ok=True)
+        make_folder(d, 0o777)
     tmp = tmp_name(path)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     try:

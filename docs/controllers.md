@@ -15,21 +15,23 @@ The new controller makes its own controller key, checks that the invite comes fr
 data. The key stays in that computer's keyring.
 
 A phone becomes a controller when you add it: press **+**, choose **Smartphone**, and tick **Controller**. Kiwi on the phone
-scans one QR code, which puts the phone on the VPN and joins it as a controller.
+scans one QR code, which puts the phone on the VPN and joins it as a controller. With admin access the phone can
+download the stored LUKS passwords for machines with **Boot SSH** and use them offline.
 
 *Controller invites* lists the invites that are still valid. **Revoke…** makes one invalid before it is used.
 
 ## Say whose it is
 
-On a network that runs the Accounts app, a controller's ⋮ has **Person…**. It names the account of the person who uses
-the controller. The audit log then names this person and the controller for everything done from it. A computer can be *shared* (the log names whoever is logged in there), and a
-controller can have nobody.
+With the accounts app, use the control page to assign a person under **Controllers → ⋮ → Person…**. Another admin must assign your own controller.
+By default the first assignment turns on **Controller roles**. Controllers without a person lose access.
+On a shared controller, even an admin has at most the operator role unless **Admin here** is on.
 
 ## Remove a controller
 
 Under its ⋮, **Remove…** takes the controller's key out of the secret store. From then on it opens nothing new. The
-controller you are working on, the control node's own key and the recovery key cannot be removed this way.
+controller you are working on, the control node's own key, *Recovery key (paper)* and *Emergency key (parts)* cannot be removed this way.
 
+If you use a [synced folder](control-reference.md#without-a-control-node-a-synced-folder), revoke access to the folder too.
 A removed controller still knows what it read before. If you do not trust it any more, rotate the keys.
 
 ## A controller is lost or stolen
@@ -44,6 +46,7 @@ A removed controller still knows what it read before. If you do not trust it any
    | Service secrets | the passwords the apps use among themselves; some apps restart |
    | Tang keys | each Tang server makes new keys, and every disk bound to it is bound again |
    | CA certificate | a new CA beside the old one; both are trusted until every machine has the new one |
+   | Machine WireGuard keys | each machine makes a new key and restarts its VPN client |
    | Master WireGuard keys | per master: announced first, switched in its maintenance window, finished a day later |
 
 3. Change the network password if the controller knew it.

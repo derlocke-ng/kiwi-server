@@ -1,5 +1,7 @@
 """The coreos-ram target: a master in RAM only, its role pushed from home (docs/design/ram-master.md)."""
 import argparse
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -9,7 +11,7 @@ from unittest import mock
 import yaml
 
 from test_kiwiserver import KEY, Base, have, write
-from kiwiserver import baseline, cli, config, sshca, util
+from kiwiserver import baseline, cli, config, install, logins, sshca, util
 from kiwiserver.targets import ram
 from kiwiserver.util import KiwiError
 
@@ -31,6 +33,36 @@ class TestRam(Base):
 
     def files(self, bu):
         return {fl["path"]: fl for fl in bu["storage"]["files"]}
+
+    def test_older_ram_image(self):
+        f = self.ram_fleet()
+        h = f.hosts["trifle"]
+        path = f.resolve_path("output/trifle/trifle.iso")
+        write(path, "live")
+        write(path + ".bare", "")
+        write(path + ".id", "old")
+        install.keep(path, dict(install.disks(h), id="old", bare=True, sha256=util.sha256_file(path)))
+        self.assertFalse(install.plan(h, f.resolve_path("output"), sid=7)["build"])
+        self.assertTrue(install.manual(h, path, sha=True))
+
+    def test_ram_uses_the_machine_password(self):
+        f = self.ram_fleet(admin={"user": "core", "password_hash": util.sha512_crypt("pw", "salt"), "ssh_keys": [KEY]})
+        write(f.resolve_path("secrets/admin.trifle.password"), "pw")
+        h, bu = self.butane(f)
+        self.assertEqual(bu["passwd"]["users"][0]["password_hash"], h.password_hash())
+        pw, = [x["password"] for x in logins.console(h)]
+        self.assertEqual(pw, "pw")
+        self.assertFalse(any(name.endswith(".json") for name in os.listdir(ram.key_dir(h))))
+        audit = f.resolve_path("control/audit.jsonl")
+        self.assertNotIn(pw, json.dumps(logins.listed(h, self.roles, self.ms)))
+        self.assertFalse(os.path.exists(audit))
+        with mock.patch.object(cli, "load", return_value=(f, self.roles, self.ms)), contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.cmd_logins(argparse.Namespace(hosts=[h.name], porcelain=True))
+        self.assertIn(pw, out.getvalue())
+        line = util.read_text(audit)
+        self.assertEqual(json.loads(line)["what"], "logins shown")
+        self.assertEqual(json.loads(line)["hosts"], [h.name])
+        self.assertNotIn(pw, line)
 
     def test_the_image_holds_the_host_key_and_no_role(self):
         h, bu = self.butane(self.ram_fleet())
@@ -177,7 +209,8 @@ class TestRam(Base):
         util.write_bytes(os.path.join(tar, "km-tang", "k.jwk"), b"OLD", 0o600)
         util.write_bytes(os.path.join(ram.key_dir(h), "kept.tar"),
                          subprocess.run(["tar", "-cf", "-", "-C", tar, "km-tang"], capture_output=True, check=True).stdout, 0o600)
-        local = lambda argv, input=None, **kw: subprocess.run(["sh", "-c", argv[-1]], input=input, capture_output=True)  # noqa: E731
+        def local(argv, input=None, **kw):
+            return subprocess.run(["sh", "-c", argv[-1].removeprefix("sudo ")], input=input, capture_output=True)
         self.assertTrue(ram.put_back(h, "core@trifle", runner=local))                    # booted empty: put back
         util.write_bytes(os.path.join(stack, "km-tang", "k.jwk"), b"LIVE", 0o600)
         self.assertFalse(ram.put_back(h, "core@trifle", runner=local))                   # its own keys there: left alone

@@ -17,7 +17,7 @@ import os
 import tempfile
 import time
 
-from . import util
+from . import providers, util
 
 FILE = ".kiwi-state.json"
 OUTBOX = os.path.join("control", "state-out.json")     # changes made here, not taken by the control node yet
@@ -45,6 +45,7 @@ def read(fleet_dir, strict=False):
     except (OSError, ValueError):
         state = None
     if _readable(state):
+        _normalize(state)
         return state
     if strict:          # an unreadable record is no reason to install a server a second time
         raise util.KiwiError("Cannot read the network's state in %s. Put it back from a network backup." % path(fleet_dir))
@@ -62,7 +63,7 @@ def _readable(state):
     return (isinstance(state, dict) and all(isinstance(state.get(k, {}), dict) for k in ("installed_media", "applied", "server_installs"))
             and all(isinstance(mid, str) and mid for mid in state.get("installed_media", {}).values())
             and all(isinstance(at, (int, float)) and not isinstance(at, bool) for at in state.get("applied", {}).values())
-            and all(isinstance(server, str) and server.startswith("netcup:") and server.isascii() and server[7:].isdigit() and isinstance(r, dict)
+            and all(providers.valid_key(server) and isinstance(r, dict)
                     and all(isinstance(r.get(k), str) and r[k] for k in ("name", "key", "media", "target"))
                     and ("finished" not in r or isinstance(r["finished"], dict)
                          and all(isinstance(r["finished"].get(k), str) and r["finished"][k] for k in ("media", "key")))
@@ -70,9 +71,22 @@ def _readable(state):
                     and isinstance(r.get("pending"), bool) for server, r in state.get("server_installs", {}).items()))
 
 
+def _normalize(state):
+    records = state.get("server_installs", {})
+    if not isinstance(records, dict):
+        return
+    for key in list(records):
+        plain = providers.canonical_key(key)
+        if key != plain:
+            if plain in records and records[plain] != records[key]:
+                raise util.KiwiError("Two install records disagree about %s. Check them before continuing." % plain)
+            records[plain] = records.pop(key)
+
+
 def _write(fleet_dir, state):
     if not _readable(state):
         raise util.KiwiError("Cannot save the network's state. Check its install and apply records.")
+    _normalize(state)
     util.write_text(path(fleet_dir), json.dumps(state, indent=1, sort_keys=True) + "\n", 0o644)
 
 
@@ -120,6 +134,7 @@ def _record_step(op, where, value):
 def apply(state, steps, stamps=None, now=None):
     """`state` with the steps done (in place, and returned). A step that does not fit (a path
     through something that is no map) is left out: the keeper's state stays whole."""
+    _normalize(state)
     for step in steps or []:
         try:
             op, where = step[0], [str(k) for k in step[1]]
@@ -135,6 +150,7 @@ def apply(state, steps, stamps=None, now=None):
             records = state.get("server_installs", {})
             if not isinstance(records, dict) or not _record_step(op, where, step[2] if len(step) > 2 else None):
                 continue
+            where[1] = providers.canonical_key(where[1])
             old = records.get(where[1])
             if old and op == "del" and old["pending"]:
                 continue
@@ -154,7 +170,7 @@ def apply(state, steps, stamps=None, now=None):
         if stamps is not None:
             if op in ("add", "remove") and len(step) < 3:
                 continue
-            when, line = (step[3] if len(step) > 3 else None), _line(step)
+            when, line = (step[3] if len(step) > 3 else None), _line([op, where, *step[2:]])
             if isinstance(when, (int, float)) and stamps.get(line, 0) > when:
                 if not follows:
                     continue
@@ -326,6 +342,7 @@ def hand_over(fleet_dir, theirs):
     keeper what is newer here (a machine this computer applied after the control node did, a
     copy of the network made here, install media used from here). The rest is the keeper's."""
     mine, theirs, steps = read(fleet_dir, strict=True), theirs or {}, []
+    _normalize(theirs)
     for name, t in (mine.get("applied") or {}).items():
         if isinstance(t, (int, float)) and t > ((theirs.get("applied") or {}).get(name) or 0):
             steps.append(["set", ["applied", name], t])

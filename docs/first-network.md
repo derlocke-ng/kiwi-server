@@ -11,7 +11,7 @@ and every device opens a WireGuard tunnel to the master, and together they are y
 
 | | For the first network | Good to know |
 |---|---|---|
-| A rented server, the master | 1–2 cores, 2 GB of memory, 20 GB of disk, a public IPv4 address, Debian | the provider lets TCP 22 (SSH), TCP 2222 (Boot SSH, to unlock its disk) and UDP 51820 (WireGuard) through |
+| A rented server, the master | 1–2 cores, 2 GB of memory, 20 GB of disk, a public IPv4 address, Debian | allow TCP 22 (SSH), TCP 2222 (Boot SSH while the disk waits) and UDP 51820 (WireGuard) from the Internet at the provider |
 | A machine on site, the node | 4 cores, 8 GB of memory, 256 GB of disk or more, TPM 2.0 switched on, a network cable | it stays on; everything on its disk is erased |
 | A USB stick | 4 GB or more | one is enough, one machine after the other |
 | A place for backups | a writable SFTP account or WebDAV folder over HTTPS, with enough space | it only sees encrypted files |
@@ -28,17 +28,18 @@ CoreOS node needs TPM 2.0 and about 4 GB of memory at first boot, a small gatewa
 
 1. [Get `kiwi-starter.iso`](getting-started.md#without-a-linux-computer-the-starter-stick),
    [check the file](getting-started-reference.md#the-starter-stick) and write it to the USB stick.
-2. Start the machine from the stick. **One blank disk is erased at once.** With several disks, or one that holds
-   something, it asks at `http://kiwi.local`: check the disk before you type `ERASE` or press *Erase this disk and install*.
+2. Start the machine from the stick. **One blank disk is erased at once.** For one disk with data, type `ERASE` at
+   the machine or enter the code from its screen at `http://kiwi.local` and press *Erase this disk and install*.
+   With several disks, enter the code on that page beside the right disk and check its name on the button before pressing it.
 3. If it cannot encrypt the disk, switch TPM 2.0 on in the firmware or give it more memory, and start again.
-   **Do not choose PLAIN:** Kiwi then sends no secrets to that machine, and setup can stop later.
+   Avoid `PLAIN`. By default Kiwi refuses to send secrets to an unencrypted disk, so setup can stop.
 4. Take the stick out when asked. The machine downloads the control page, which takes a few minutes. Open
-   `https://kiwi.local` and compare the start of the certificate's SHA-256 fingerprint with the screen; the screen
-   shows the setup code too. On Android with Kiwi 0.1.285 or later: *Start a network*, *Scan its QR code*.
+   `https://kiwi.local`. In your browser, view the certificate details. Check that the SHA-256 fingerprint starts
+   with the characters on the machine's screen. The screen also shows the setup code. On Android with Kiwi 0.1.285 or later: *Start a network*, *Scan its QR code*.
 
 **Linux.** You answer the questions first, then install the machines; the control node comes at the end.
 
-1. [Install Kiwi Server](install.md) and press *Check tools* (`kiwi-server doctor`). The keys need OpenSSH and age.
+1. [Install Kiwi Server](install.md) with OpenSSH and `age`. Under *Help → Build tools*, press *Check tools* (`kiwi-server doctor`).
 2. On the welcome page press *New network* (in the menu: *Start a new network…*), or run `kiwi-server init` in a
    terminal (`init --all` shows the advanced settings too).
 3. *New network* puts it into `~/kiwi`, or `~/kiwi-2` and so on when that folder holds a network.
@@ -81,8 +82,8 @@ On the phone, save the key even if the login fails: starting again does not show
 Follow *Setup steps* on *Overview*, or run `kiwi-server next ~/kiwi/fleet.yaml` for each step. *Open settings*
 means a setting is missing.
 
-Install media hold the machine's secrets and erase its disk: delete downloaded copies afterwards. With more than
-one disk, choose *Its disk* under *Advanced* before building.
+Install media erase the system disk and can contain a one-time LUKS password. Delete downloaded copies afterwards.
+With more than one disk, choose *Its disk* under *Advanced* before building.
 
 1. **The master at netcup.** *Install at netcup* erases and installs the server. Log in if asked.
    **The master somewhere else.** *Make install media* (on the page *Fetch install media*; on Linux the file is
@@ -113,8 +114,9 @@ one disk, choose *Its disk* under *Advanced* before building.
 6. **On Linux, the control node.** In Kiwi Server, *Next steps → Set up control node → Set up…*: pick the node on
    site and choose a network password. Check that `https://control.home` opens on the VPN.
 
-**Write down each machine's LUKS password** as soon as it is set up: its *Services → Logins…*. The first node has
-no other machine to unlock it: after a power cut it waits for that password, and the control page may run there.
+**Write down each machine's LUKS password** after setup. Open the machine's ⋮ menu and choose *Show LUKS password…*.
+After a power cut the first node may need that password at its screen, which may use a US keyboard layout.
+The control page may run on that node.
 
 On virtual machines with a fast connection it took about 20 minutes:
 
@@ -143,7 +145,8 @@ On virtual machines with a fast connection it took about 20 minutes:
 5. **The offsite copy, the next day.** It starts at 05:30, starts no new file after 07:00, and the first one can take several nights.
    *Backups* says when it is complete and holds the network backup. Until then your files and their backup sit on
    one disk.
-6. **The recovery key, in full:** *Recovery plan → Try…* (the 8 characters did not test it). Then read *Recovery plan*
+6. **The recovery key, in full:** *Recovery plan → Try…* (the 8 characters did not test it). After five wrong tries on the
+   page, wait ten minutes. Then read *Recovery plan*
    (`kiwi-server recovery ~/kiwi/fleet.yaml`): a gap needs work, *None noted on this controller* means Kiwi cannot tell.
 
 ## Let the local network use the gateway
@@ -176,8 +179,9 @@ Later, from the network you have:
    Give it a free static address. Debian needs SSH with *User name* and *Password* (sudo unless root), a plain disk
    *Accept unencrypted disk*.
 2. Tick *Backup client (restic)* and *Backup server (restic)*.
-3. Follow its *Setup steps*. An adoption that failed: fix the cause and press *Adopt again*.
-   In a terminal: `kiwi-server add ~/kiwi/fleet.yaml node lychee --home --address 192.168.1.31 --modules reverse-proxy,backup,backup-server`.
+3. Follow its *Setup steps*. If adoption failed, fix the cause. On the machine's page press
+   *Adopt machine* for Debian or *Adopt again* for the starter stick.
+   In a terminal: `kiwi-server add ~/kiwi/fleet.yaml node lychee --lan-address --address 192.168.1.31 --modules reverse-proxy,backup,backup-server`.
 4. On *Backups*, open the ⋮ of the machine with your files and choose *Back up to lychee too*
    (`kiwi-server backups ~/kiwi/fleet.yaml papaya --to lychee`). The first destination stays.
 

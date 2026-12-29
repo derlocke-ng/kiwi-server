@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from . import emergencylogin, store as storemod, util
+from . import emergencylogin, providers, store as storemod, util
 from .util import KiwiError
 
 NAME = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
@@ -252,7 +252,7 @@ class Offboarding:
                 "devices": [d for d in devices if d in theirs],
                 "steps": rotations(all_data, seen, self.c.rotation(), machines + desks, desks),
                 "hand": by_hand(all_data, seen, bool(person.get("admin")), shared, bool(person.get("jabber")),
-                                os.path.isfile(os.path.join(self.c.fleet_dir, "secrets", "netcup.token")), self._keys(), apps, kept,
+                                any(os.path.isfile(os.path.join(self.c.fleet_dir, p.token_file())) for p in providers.PROVIDERS.values()), self._keys(), apps, kept,
                                 {d: day for d, day in seen["devices"].items() if d in devices and d not in theirs},
                                 {d: day for d, day in seen["desktops"].items() if d in desktops},
                                 [d for d in devices if d not in seen["devices"] and d not in have and d not in desktops and not d.endswith("-join")],

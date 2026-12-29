@@ -8,9 +8,9 @@ to give a phone number.
 1. On the [control page](control.md), open a machine, then **Settings**, and tick **XMPP (ejabberd)**.
 2. Choose its exposure:
    - **Only your network**: leave *Public domain* empty. People need your VPN.
-   - **The whole Internet**: enter a domain of yours, such as `chat.example.org`, under *Public domain*. Let that name point at your rented
-     server, and [open the machine to the Internet](public-services.md). People can then also write with other XMPP servers.
-3. Save, and press **Apply**.
+   - **The whole Internet**: point a DNS record such as `chat.example.org` directly at the master, without an HTTP proxy.
+     On a node, enter the name under **Exposure** in *jabber.<machine> from the Internet*. On a master, set *Public domain* and turn on *Public* for the reverse proxy.
+3. Save and press **Apply**. For a public service on a node, [apply the master first](public-services.md).
 
 ## Bring people in
 
@@ -19,7 +19,7 @@ Everyone opens `https://<your chat's name>/join`:
 | | |
 |---|---|
 | **Invite code** | you make a code under **Accounts**, *XMPP invite code…*, and the person chooses a name and a password |
-| **Sign-up request** | the person asks, and you press **Review**, then **Accept**, under **Accounts** |
+| **Sign-up request** | the person asks, and you press **Review**, then **Accept**, under **Accounts**. The person returns to `/join` with the request code to see the password once |
 | **Registration** | anyone can make an address. Off unless you switch it on |
 
 These addresses are separate from the [accounts](accounts.md) for your other services.
@@ -33,8 +33,6 @@ These addresses are separate from the [accounts](accounts.md) for your other ser
 | Linux, Windows | Dino, Gajim |
 
 People enter their address, like `anna@chat.example.org`, and their password.
-
-Logging in from the Internet, over the VPN and through Tor has been tried. Groups, files, calls and writing with other servers have not been tried yet.
 
 ## More
 

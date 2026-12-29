@@ -1,8 +1,8 @@
 """coreos-ram: a master that lives in RAM only (docs/design/ram-master.md).
 
 The Fedora CoreOS live ISO with the host's live Ignition: every boot starts from the image,
-everything written stays in RAM, no disk is touched. The image holds no role. It holds one
-secret, the machine's SSH host key (signed by the fleet's SSH CA when there is one), so home
+everything written stays in RAM, no disk is touched. The image holds no role. It carries the
+administrator password hash and the machine's SSH host key (signed by the fleet's SSH CA when there is one), so home
 knows it is talking to this master. After every boot the master waits with SSH only, and home
 pushes: `kiwi-server watch` sees a blank master and runs apply, which sends the role and puts
 back what the fleet keeps of the master (the WireGuard identity, the Let's Encrypt state).
@@ -76,7 +76,7 @@ def scratch_unit():
             % SCRATCH_SCRIPT_PATH)
 
 
-# ---- the host key: the image's one secret ---------------------------------------------
+# ---- the machine's host key -------------------------
 
 def key_dir(host):
     return host.fleet.resolve_path("secrets/ram/%s" % host.name)
@@ -199,7 +199,7 @@ def keep(host, tgt, runner=subprocess.run):
     path = _kept_copy(host)
     if not out or (os.path.isfile(path) and util.read_bytes(path) == out):
         return False
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    util.make_folder(os.path.dirname(path))
     util.write_bytes(path, out, 0o600)
     return True
 

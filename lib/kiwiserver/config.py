@@ -150,13 +150,15 @@ DEFAULTS = {
         "kernel_arguments": [],
         "non_free_firmware": True,
         "iso_url": None,
+        "iso_sha256": None,
     },
     "armbian": {
         "board": None,           # its name at dl.armbian.com: odroidn2, odroidm1, uefi-arm64, ...
         "release": "trixie",
         "branch": "current",
         "variant": "minimal",    # minimal or server
-        "image_url": None,       # another .img.xz (its .sha beside it)
+        "image_url": None,       # another .img.xz
+        "image_sha256": None,
         # its root is in LUKS: an image built with Armbian's build framework (CRYPTROOT_ENABLE), its
         # key in secrets/luks/<host>.key. Then unlock.rings binds it as a Debian machine's disk.
         "encrypt": False,
@@ -629,8 +631,9 @@ class Host:
     def provider(self):
         """The hoster of a rented machine: vps.provider, or netcup where vps.server names one there (`kiwi-server vps`
         speaks netcup's API; kiwi2, 13 Dec 2026: crumble had only vps.server, and its ⋮ offered no Restart at provider)."""
+        from . import providers
         v = self.cfg.get("vps") or {}
-        return str(v.get("provider") or ("netcup" if v.get("server") else ""))
+        return str(v.get("provider") or (providers.DEFAULT if v.get("server") else ""))
 
     def updates(self):
         """Its maintenance window as it keeps it: as set, or after the windows of the machines that run its Tang
@@ -1335,7 +1338,7 @@ class Fleet:
                 # (found: a watch run whose store was locked under it made one in a plain secrets/)
                 raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open %s" % util.typed_path(self.path),
                                       page=util.STORE_CLOSED)
-            os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+            util.make_folder(os.path.dirname(p))
             util.write_bytes(p, os.urandom(32), 0o600)
             # stderr: `script` and --porcelain keep stdout for their payload
             print(":: made %s — the generated secrets (database passwords and the like) derive from it; "

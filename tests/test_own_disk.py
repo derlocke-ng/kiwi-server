@@ -89,6 +89,57 @@ class OwnDisk(unittest.TestCase):
         self.only_own(self.sh(luks.SWAP_SCRIPT, "\nsupplied\nold\n"), "already " + OWN)
         self.assertFalse(any("luksChangeKey" in c for c in self.asked))
 
+    def test_a_swap_needs_a_successful_change_and_only_the_new_password(self):
+        self.fake("cryptsetup", r'''
+slots=$HOME/slots
+case "$1" in
+    open) [ "$2" = --test-passphrase ] && grep -qxF "$(cat "${3#--key-file=}")" "$slots" ;;
+    luksChangeKey)
+        grep -qxF "$(cat "${3#--key-file=}")" "$slots" || exit 2
+        how=$(cat "$HOME/change")
+        [ "$how" = both ] || : > "$slots"
+        [ "$how" = neither ] || echo "$(cat "$5")" >> "$slots"
+        [ "$how" != failed ] ;;  # even if it wrote the slot, its failure counts
+    *) exit 2 ;;
+esac''')
+        for how, key, code, answer in (("failed", "once", 3, ""), ("both", "once", 3, ""), ("neither", "once", 3, ""),
+                                       ("ok", "once", 0, "swapped"), ("ok", "next", 0, "already"), ("ok", "current", 0, "current")):
+            with self.subTest(change=how, key=key):
+                with open(self.tmp + "/slots", "w") as f:
+                    f.write(key + "\n")
+                with open(self.tmp + "/change", "w") as f:
+                    f.write(how)
+                r = self.sh(luks.SWAP_SCRIPT, "once\nnext\ncurrent\n")
+                self.assertEqual((r.returncode, r.stdout), (code, answer + " " + OWN + "\n" if answer else ""), r.stderr)
+                self.assertEqual(sum("luksChangeKey" in c for c in self.asked), int(key == "once"))
+
+    def test_a_rejected_password_keeps_every_tang_slot(self):
+        self.fake("cryptsetup", 'cat > "$HOME/tried"; exit 2')
+        r = self.sh(unlock.UNBIND_SCRIPT, "wrong passphrase")
+        self.only_own(r)
+        with open(self.tmp + "/tried") as f:
+            self.assertEqual(f.read(), "wrong passphrase")
+        self.assertIn("cryptsetup open --test-passphrase %s --key-file -" % OWN, self.asked)
+        self.assertFalse(any("luks unbind" in c for c in self.asked))
+        self.assertEqual(r.stdout, "")
+
+    def test_reencrypt_removes_the_key_directory_even_on_failure(self):
+        for code in (0, 1):
+            with self.subTest(code=code):
+                self.fake("cryptsetup", r'''
+[ "$1 $2" = "reencrypt --batch-mode" ] || exit 2
+for arg; do case $arg in --key-file=*) key=${arg#*=} ;; esac; done
+printf '%s\n' "$key" "${!#}" > "$HOME/used"
+cat "$key" >> "$HOME/used" || exit 2
+exit ''' + str(code))
+                r = self.sh(luks.REENCRYPT_SCRIPT, "  key\\word  \n" + OWN + "\n")
+                self.assertEqual(r.returncode, code, r.stderr)
+                with open(self.tmp + "/used") as f:
+                    key, dev, password = f.read().split("\n", 2)
+                self.assertEqual((dev, password), (OWN, "  key\\word  "))
+                self.assertTrue(key.startswith(self.tmp + "/kiwi-luks."))
+                self.assertFalse(os.path.exists(os.path.dirname(key)))
+
     def test_a_disk_that_opened_before_counts_only_while_it_is_its_own(self):
         """The device kept from the last time (luks.known_opens) may be another disk's name by now."""
         for script in (unlock.LIST_SCRIPT, unlock.ADD_KEY_SCRIPT):

@@ -50,7 +50,7 @@ class TestTheRow(us.Controls):
         f = us.network(self, lychee={"leash": 15})
         h = f.hosts["lychee"]
         rebind = mock.Mock()
-        with mock.patch.object(unlock, "tree", lambda host, servers: {"pin": "tang"}), \
+        with mock.patch.object(unlock, "tree", return_value={"pin": "tang"}), \
                 mock.patch.object(unlock.luks, "current_key", lambda host: "k"), \
                 mock.patch.object(unlock.remote, "run", lambda *a, **k: b""), \
                 mock.patch.object(unlock, "_rebind", rebind), \
@@ -301,8 +301,9 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
         # a restart now, of the control node and of lychee: infra still answers for it, home already does
         self.assertEqual(self.lists(f), {"infra": ["fig", "lychee"], "home": ["lychee"]})
         # its report: its agent could not bind it yet: nothing changes
-        waits = {"host": "lychee", "facts": {"tang_urls": [self.INFRA], "rings_bind": "waits none of the Tang servers answers"}}
-        self.assertEqual(self.control(f, [waits]).applied_tick(), [])
+        for status in ("waits A data disk is missing.", ""):
+            waits = {"host": "lychee", "facts": {"tang_urls": [self.HOME], "rings_bind": status}}
+            self.assertEqual(self.control(f, [waits]).applied_tick(), [])
         self.assertEqual(self.lists(f)["infra"], ["fig", "lychee"])
         # its report: bound to home now: infra lets it go
         done = {"host": "lychee", "facts": {"tang_urls": [self.HOME], "rings_bind": "bound 1798000000"}}
@@ -330,7 +331,7 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
         f = us.network(self)
         self.control(f).save_settings("lychee", {("unlock", "rings"): ["home"]})
         g = config.Fleet.load(f.path)
-        with mock.patch.object(unlock, "tree", lambda host, servers: {"pin": "tang"}), \
+        with mock.patch.object(unlock, "tree", return_value={"pin": "tang"}), \
                 mock.patch.object(unlock.luks, "current_key", lambda host: "k"), \
                 mock.patch.object(unlock.remote, "run", lambda *a, **k: b""), \
                 mock.patch.object(unlock, "_rebind", lambda *a, **k: True), \

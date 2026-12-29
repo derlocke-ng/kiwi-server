@@ -220,7 +220,7 @@ class Peers:
             if self.new and util.there(self.path):      # (another command made them meanwhile: one key, not two)
                 self.state = self._read()
             self.new = False
-            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            util.make_folder(os.path.dirname(self.path))
             util.write_text(self.path, json.dumps(self.state, indent=2) + "\n", 0o600)
             write_confs(self.fleet, self.master, self.state)
 

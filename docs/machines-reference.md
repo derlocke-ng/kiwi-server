@@ -60,7 +60,7 @@ root after the network is up, and never again once
   is `/var/log/kiwi-server-role.log`.
 - On uCore the unit also waits for `/etc/ucore-autorebase/signed`, so the
   role always runs on the final image.
-- The script carries every secret of the machine, so it removes itself once it has
+- The script can contain secrets, so it removes itself once it has
   run without a fault. After an `apply` it is removed however the run ended: the next
   apply sends it anew. Only the script install media put there stays after a failed
   first boot, for the next boot's try. To run the role again, apply the machine from a
@@ -72,7 +72,7 @@ A Debian, Armbian or Fedora CoreOS machine has a firewall of its own (nftables, 
 `inet kiwi`); uCore brings firewalld, which kiwi-server sets up. Only SSH and the ports its apps need are open to its networks.
 Its containers, and what comes to it over the VPN, reach it as before. New SSH
 connections from one address are limited by the nftables rules to 20 a minute. A machine with the
-`fail2ban` app (every master) keeps that app's own limit instead.
+`fail2ban` app uses that app's limit instead.
 
 - Every apply writes the rules again from the machine's apps and loads them only
   when they changed. `kiwi-firewall.service` loads them at every boot.
@@ -484,11 +484,11 @@ fetched. Firmware is downloaded only when you install it.
 While fwupd offers an update, the machine's page and Kiwi Server show it under
 *Actions*:
 
-- **Install firmware updates** names the updates and asks first. The job asks
+- **Install firmware updates…** names the updates and asks first. The job asks
   fwupd again and installs exactly the updates you were shown, one component after
   the other. If fwupd offers something else by then (a newer BIOS release, say),
   it installs nothing and says so; look at the machine's page again.
-- **Install and reboot now** does the same and then reboots the machine at
+- **Install and reboot now…** does the same and then reboots the machine at
   once, as *Reboot* does. It is there only when an update needs a reboot.
 
 fwupd says for each component whether its update needs a reboot. Only then does
@@ -527,9 +527,9 @@ once.
 with the master's live Ignition, booted every time; it touches no disk. The
 ISO carries no role, only the machine's SSH host key.
 
-After every boot the master waits, and `kiwi-server watch <fleet>` on a
+After every boot the master waits, and `kiwi-server ram-watch <fleet>` on a
 controller at home applies the role and puts back the WireGuard identity and
-certificates the network keeps of it. `watch --timer on` checks every minute
+certificates the network keeps of it. `ram-watch --timer on` checks every minute
 while this controller is on. `ram.copy_to_ram` is off by default (the OS image
 is read from the medium); on, it is copied into RAM, which needs 3 GiB or more.
 
@@ -578,7 +578,7 @@ line, make the window longer (`updates.length_minutes`) or start the update
 yourself.
 
 If the job breaks off (the control node restarts, a power cut), the control
-node goes on with it within a minute or two. Without a control node, `watch`
+node goes on with it within a minute or two. Without a control node, `ram-watch`
 or the next `kiwi-server update` does.
 
 One case needs you: the control node restarts while the only master is off for
@@ -625,12 +625,12 @@ keeps its routes and no backup starts.
 **A new name restarts nothing.** A new service (a web address of an app) on a machine gives each
 of its containers one more name, so that they reach the service through the machine's reverse
 proxy. The containers take the name while they run. Only the reverse proxy restarts, because its
-configuration changed. The preview (`kiwi-server plan`) says how many containers take new names
+configuration changed. The preview (`kiwi-server preview`) says how many containers take new names
 (on Podman; with Docker a container whose names changed is still created anew).
 
 **Nor in DNS.** The network's names reach Pi-hole as a file it reloads automatically within a
 second of the apply. A new or removed service restarts no Pi-hole, on no machine of the network.
-The preview (`kiwi-server plan`) marks such a file "read again while running". The first apply
+The preview (`kiwi-server preview`) marks such a file "read again while running". The first apply
 with 2.328.0 restarts Pi-hole once, because its settings change. Pi-hole's admin page no longer
 lists these names under "Local DNS records".
 
@@ -688,7 +688,8 @@ With `--reboot` as well, a machine whose OS update waits for a reboot (Debian's
 machine waits until it is back: answering with a new boot, its disk unlocked by its Tang
 servers, the Tang servers it runs answering, its services and containers healthy. A machine not
 back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server unlock`).
-**Update network** on the control page runs `apply --update --careful --reboot` over every machine that is set up.
+**Update network** first updates the control node if a newer release of the same major version is available.
+It then runs `apply --network-update --update --careful --reboot` on the machines that are set up, the control node last.
 
 With two masters in use, a careful apply never takes both away at once. The second master's turn
 comes only when the first is back: its VPN server is up, its Pi-hole answers and no longer says
@@ -729,8 +730,8 @@ One container of a machine can be restarted, stopped, started, or
 show its last lines of log, without an apply:
 
 ```bash
-kiwi-server service ~/kiwi/fleet.yaml papaya kn-nginx restart
-kiwi-server service ~/kiwi/fleet.yaml papaya kn-vault logs --lines 50
+kiwi-server container ~/kiwi/fleet.yaml papaya kn-nginx restart
+kiwi-server container ~/kiwi/fleet.yaml papaya kn-vault logs --lines 50
 ```
 
 The name is the container's, as `status` lists it: `kn-…` on a node, `km-…` on
@@ -739,14 +740,14 @@ reboots. The control page has the same buttons on the machine's page,
 *Services* tab, **Containers**; Kiwi Server has them in the menu at each row of
 **Containers**. A restart from there is in the machine's audit log.
 
-kiwi-server's own systemd units on the machine take the same commands: the nightly update
+kiwi-server's own systemd units on the machine take the same commands: the weekly update
 (`kiwi-stack-update`), the runbook (`kiwi-runbook`, the rules for when a machine is
 unreachable), the role (`kiwi-role`). `start` runs one that has finished once more, `logs`
 shows what it said:
 
 ```bash
-kiwi-server service ~/kiwi/fleet.yaml papaya kiwi-stack-update logs
-kiwi-server service ~/kiwi/fleet.yaml papaya kiwi-stack-update start
+kiwi-server container ~/kiwi/fleet.yaml papaya kiwi-stack-update logs
+kiwi-server container ~/kiwi/fleet.yaml papaya kiwi-stack-update start
 ```
 
 The control page lists them under **kiwi-server units**, Kiwi Server under **Containers**,
@@ -757,22 +758,21 @@ folded away unless one has failed.
 When a machine updates its apps, it watches each container that got a new
 version (a new container image) until the container is well. A container that
 does not get well (unhealthy, stopped, still starting after its time, or never
-started on the new version) is noted on the machine. Its page on the control
-page and in Kiwi Server then names the part, for example "vault", and offers
-what helps: the main way on as the row's button, the others under the row's ⋮:
+started on the new version) is noted on the machine. The machine's page names the app and offers a button on its row.
+The row's ⋮ menu lists other actions. For example, for `vault`:
 
-- **Went back a version.** The container runs the version it had
+- **vault rolled back**. The container runs the version it had
   before the update. It rolls back automatically when it never started on the new
   version, or when its app allows it. The machine's next update takes a newer
   version when one comes out. **Try again…** lets the next update take the
   newest version anyway, after the fault is fixed.
-- **Failing on its new version; its earlier version is kept.** Every other
+- **vault update failed**. Every other
   container stays on the new version: an app that keeps data may still be
   converting it, and going back could break that data. The earlier version
-  stays on the machine. **Go back…** restarts the container on it. **Keep the
-  new version…** lets the earlier version go; it is offered only while the
+  stays on the machine. **Go back…** restarts the container on it. **Keep new
+  version…** discards the earlier version. It is offered only while the
   container runs, because without the earlier version there is no way back.
-- **Goes back at its next start.** Another container of the same version went
+- **vault rolls back**. Another container of the same version went
   back, and this one follows at its next start. **Restart** does it now.
 
 A container that is also stopped or reports unhealthy has one row, not two: the
@@ -811,7 +811,7 @@ kiwi-server history ~/kiwi/fleet.yaml papaya --days 30
 ```
 
 The machine's own journal: every apply (which kiwi-server, from which controller),
-the nightly updates, what its runbook did, its backups and its boots. A failed
+the weekly updates, what its runbook did, its backups and its boots. A failed
 update or backup comes with its reason, the last error it wrote (a backup server
 that refused it, for example). Applies made in a terminal are in it too, which
 the control node does not see.
@@ -935,7 +935,7 @@ kiwi-server netboot fleet.yaml papaya --yes --restart
   boot from the network (BootNext), so its disk stays first in its boot order; `--restart` restarts it at once.
   Afterwards it starts from its disk, and the first apply brings its role, as after install media.
 - `kiwi-server netboot fleet.yaml` lists what waits on each netboot node and what happened lately;
-  `--cancel` takes a machine off again. In Kiwi Server and on the control page it is *Reinstall over the network…*
+  `--cancel` takes a machine off again. In Kiwi Server and on the control page it is *Netboot reinstall…*
   in the machine's ⋮, and a line on top of the machine while it waits, with *Cancel*. With a control node, Kiwi and
   the control page ask the same of it through `/api/machines/NAME/netboot` ([control.md](control.md)): whether a
   reinstall can be asked for and why not, where it is at, and the job that starts or cancels it. The control node's
@@ -1023,25 +1023,25 @@ menu, *Enrolment code*.
 elsewhere they say that it has to join first):
 
 ```bash
-kiwi-server client add fleet.yaml desk --vpn
+kiwi-server desktop add fleet.yaml desk --vpn
 kiwi-server control push fleet.yaml
-kiwi-server client install fleet.yaml desk --here
+kiwi-server desktop install fleet.yaml desk --here
 ```
 
 `--vpn` puts it on the VPN (`--group` its group; `--tunnel full` or `--tunnel split`: everything
-through the VPN, or only the network; see [The tunnel](#the-tunnel)). With a control node, `client add` adds it there and
-prints its enrolment code, once (`--porcelain`: as JSON). `client invite --code` prints the enrolment code
-instead of the command. `install --here` enrols the computer you run it on and puts the machine
+through the VPN, or only the network). See [The tunnel](#the-tunnel). With a control node, `desktop add` adds it there and
+prints its enrolment code once (as JSON with `--porcelain`). `desktop install --here` enrols the computer you run it on and puts the machine
 agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on another one.
-`client invite fleet.yaml NAME` prints the one-time enrolment command; with `--code`, the enrolment
-code for Kiwi Agent, as the control page shows it. `client list` shows the desktops with their last report. `client remove` takes a desktop out
+`desktop invite fleet.yaml NAME` prints the one-time enrolment command. With `--code`, it prints the
+enrolment code for Kiwi Agent. `desktop list` shows the desktops with their last report.
+`desktop remove` takes a desktop out
 of the fleet file and off the VPN.
 
-`client set` changes what the desktop's *Settings* tab changes, with the same checks:
+`desktop set` changes what the desktop's *Settings* tab changes, with the same checks:
 
 ```bash
-kiwi-server client set fleet.yaml office-1 managed=yes tunnel=split tunnel_choice=yes rings=home
-kiwi-server client set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192.168.1.1 wifi=Office
+kiwi-server desktop set fleet.yaml office-1 managed=yes tunnel=split tunnel_choice=yes rings=home
+kiwi-server desktop set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192.168.1.1 wifi=Office
 ```
 
 The settings are `managed` (`yes` or `no`), `tunnel` (`full`, `split` or `off`) and
@@ -1088,7 +1088,7 @@ machine agent of 2.330 cannot do that yet: enrol it once more with a new *Enrolm
 page, its menu).
 
 **A managed desktop** (one whose settings the network locks, such as a company's):
-`client add NAME --managed` (or `kind: managed` in its block). Its people log in with their
+`desktop add NAME --managed` (or `kind: managed` in its block). Its people log in with their
 accounts of the network (the accounts app, Kanidm), and have no admin rights there; the network's admins get sudo. In the Accounts area, the *Desktop
 login* column lists the groups allowed to log in there (the Kanidm group `computers`; `login_groups` in
 the block names others), and *Admin* gives sudo (`admin_groups`). The machine agent sets the
@@ -1117,8 +1117,8 @@ KVM rule holds. Tech is a switch on each account (Accounts).
 Its software: `apps` in its block lists the Flatpaks it has for everyone (from Flathub, like
 `[org.mozilla.firefox, org.libreoffice.LibreOffice]`), and only the network's admins install or
 remove software for the whole desktop (`lock_software`, on unless set to `false`; a polkit
-rule). A person can still install a Flatpak into their own home folder; locking that too comes
-next.
+rule). People can install a Flatpak in their home folder. On desktops with these fapolicyd
+rules, regular users cannot run it.
 
 Its GNOME settings: `desktop_settings` sets GNOME's settings for everyone (dconf paths with
 their keys and values as dconf writes them), and `desktop_locks` names the ones its people may
@@ -1134,56 +1134,52 @@ clients:
     desktop_locks: [/org/gnome/desktop/screensaver/lock-enabled]
 ```
 
-**A new desktop from install media:** its page, *Settings*, *How it is installed* says what its
-install media are made with: its operating system, keyboard, time zone and language, the disk
-it goes on (every disk, or one), whether its LUKS password is network-managed or user-set, its
-LAN (an address by DHCP, or a static IP address), a Wi-Fi it joins, and an *Admin SSH key*.
-Then its menu, *Install media*, *Make install media*, and *Fetch install media*; write the
-file to a USB stick. The control node makes them.
+**A new desktop from install media.** Open *Settings → Installation*. By default *Install disk*
+is `all`, which erases every disk. To erase only one, enter its name, for example `/dev/nvme0n1`.
+Choose the operating system, keyboard layout, time zone, language and LUKS password setting.
+Set the LAN address (DHCP or static), Wi-Fi and *Admin SSH key* as needed.
+Press *Save*, then choose *Make install media…* in the desktop's ⋮ menu.
+On the control page, open *Overview*, press *Download* and write the file to a USB stick.
 
-**Its LUKS password.** By default it is network-managed: 16 lowercase letters and digits, the
-same on every keyboard layout, shown on its *Overview*. The install media encrypt the disk with
-it, and the machine agent binds the disk to the network's Tang servers with it, so nobody types
-anything. Phoenix Desktop has Clevis in its initramfs: its disk is bound at the install and is
-unlocked by the Tang servers from its first boot. Bluefin and Silverblue get Clevis with their
-first profile, so at their first boot, and only then, they ask for the LUKS password. It stays
-valid: where no Tang server answers, it unlocks the disk. Or it is user-set: its person sets the
-LUKS password at the install, and binds the disk to the Tang servers later in Kiwi Agent
-(*Bind…*). On a controller, `kiwi-server client iso` makes the same media, which install
+**Its LUKS password.** By default the network generates a 16-character password from lowercase
+letters and digits. On the control page, open the desktop's *Overview → LUKS password → Show*.
+The installer uses it without asking. Phoenix Desktop can unlock at first boot if the installer
+bound the disk to Tang servers and they answer. On Bluefin Classic, Bluefin Classic DX and
+Fedora Silverblue, type the password until the machine agent binds the disk to the Tang servers.
+Installing Clevis may take another restart. Keep the password for when the servers do not answer.
+With *Network-managed LUKS password* off, the user sets the password at installation
+and binds the disk later in Kiwi Agent (*Bind…*). On a controller, `kiwi-server desktop iso` makes the same media, which install
 Silverblue, Bluefin Classic, Bluefin Classic DX or Phoenix Desktop (Bluefin with Clevis in its
 initramfs, [phoenix-desktop](https://github.com/derlocke-ng/phoenix-desktop): `phoenix`,
 `phoenix-dx`, each also with `-nvidia` or `-t14amd`) and enrol the desktop at its first boot:
 
 ```bash
-kiwi-server client add fleet.yaml laptop-anna --vpn
+kiwi-server desktop add fleet.yaml laptop-anna --vpn
 kiwi-server control push fleet.yaml
-kiwi-server client iso fleet.yaml laptop-anna --system bluefin
+kiwi-server desktop iso fleet.yaml laptop-anna --system bluefin
 ```
 
 They are made from Fedora's network installer, which kiwi-server fetches once into its cache
 (about 1.3 GB, checked against the checksum on Fedora's own server); `--base FILE` takes an
 installer you have already. The install media install the OS image straight from its registry,
-so the desktop needs the Internet during the install. They wipe every disk of the desktop and
-encrypt the new one; the installer asks for the LUKS password. When it is done the desktop
-powers off: take the USB stick out, then power it on (left in, the USB stick would install
-again). GNOME asks for its person at the first boot (a managed desktop has none: its people log
-in with the network's accounts).
-Tried on 7 December 2026 in a virtual machine: media made on the control page, Phoenix installed,
-its disk unlocked by the Tang servers at its first boot, it enrolled, and a person with an
-account of the network logged in while one outside the allowed account group could not.
+so the desktop needs Internet access during installation. When the desktop powers off,
+remove the stick before restarting. Delete the ISO and wipe the stick after installation.
+By default both contain the LUKS password. At first boot GNOME asks for a user account.
+On a managed desktop, people log in with their network accounts.
 Universal Blue's OS images (Bluefin) are switched to their signed origin after the install, so
 their updates are checked against the signature. The install media carry a one-time enrolment
 code that works for 14 days (`--days`), once: whoever has the USB stick within that time can
 enrol as that desktop. `--keymap` sets the keyboard of the install and of the LUKS prompt;
 `--container` installs another bootc OS image (`ghcr.io/ublue-os/aurora:stable`).
-`--passphrase-file` puts the LUKS password on the install media: for test desktops only.
+`--luks-password-file` puts the LUKS password on the install media: for test desktops only.
 
 **What the machine agent does:**
 
 - It reports which hardware it runs on (a sum of the board's id, salted for this network), its
   operating system, its VPN links, whether its disk is encrypted and bound to Tang servers, and
   its pending updates. The Devices area lists them under *Desktops*, with their VM host: the
-  machine of the network whose hardware a desktop runs on.
+  machine of the network whose hardware a desktop runs on. If the control node refuses reports
+  because the clock is wrong, set the desktop's date and time to automatic.
 - It applies its profile when the network changes it: the network's CA certificate in the
   system's trust store, and its VPN as a NetworkManager VPN connection named after the network
   (`kiwi-home` for `home`) that comes up automatically. Only the network goes through it (split
@@ -1226,14 +1222,11 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   others an operator. Nothing else, never a
   shell command.
 
-**Its disk:** a desktop with `unlock:` (`rings`, `threshold`, `switch`, as a machine's) gets its
-Clevis policy in its profile. Binding the disk needs its LUKS password once: `sudo kiwi-client-agent
-bind` at the desktop installs Clevis and its initramfs support (Phoenix Desktop has them already),
-gives the initramfs the network, and asks for the LUKS password. From then on the machine agent
-keeps the Clevis binding as the network says (other Tang servers, new Tang keys) without the LUKS
-password, and unbinds it when `unlock:` goes. The LUKS password always unlocks the disk too.
-Switching a desktop's network unlock on and off on the control page, as a machine's: not
-built yet.
+**Its disk.** In the desktop's *Settings → Disk*, switch each *Tang server* on or off.
+The desktop gets its Clevis policy (`unlock.rings`, `threshold`, `switch`) in its profile.
+For a user-set LUKS password, run `sudo kiwi-client-agent bind` on the desktop and enter
+the password. The machine agent then updates the binding when the Tang servers or their
+keys change and removes it when you turn network unlock off. The LUKS password still works.
 
 Everything it sends and gets is signed with a signing key of its own. Nothing listens on the
 desktop.
@@ -1241,7 +1234,7 @@ desktop.
 ### The tunnel
 
 On a managed desktop an admin sets what goes through the VPN, in its *Settings* (*Tunnel*), on the
-control page and in Kiwi Server, or with `client set`:
+control page and in Kiwi Server, or with `desktop set`:
 
 ```yaml
 clients:
@@ -1274,7 +1267,7 @@ report (machine agent 46 or later). It also says when the tunnel in force is not
 after `kiwi-killswitch panic` on the desktop, or before a changed setting got there. A changed setting reaches the desktop with *Apply profile*.
 
 On a person's own desktop the kill switch is theirs: full tunnel, split tunnel or off. Full or split
-is only the default its config is made with (`client add --vpn --tunnel full`; split when not said).
+is the initial setting. Use `desktop add --vpn --tunnel full` for a full tunnel. The default is split.
 
 ### Auto-connect
 
@@ -1286,7 +1279,7 @@ kiwi-killswitch changes none of them: it only blocks what must not leave the des
 *Auto-connect* decides whether the VPN is moved: to the other master when the one in use does not
 answer, and at home to the site's gateway node. It is on unless you turn it
 off: `auto_connect: false` in the desktop's block, the *Auto-connect* switch in its *Settings*,
-or `kiwi-server client set fleet.yaml office-1 auto_connect=no`. When it is off, the desktop's
+or `kiwi-server desktop set fleet.yaml office-1 auto_connect=no`. When it is off, the desktop's
 first master carries the Internet and answers every name on every LAN: no node takes over at home,
 and there is no automatic change of master.
 Everything else below stays the same. Machine agent 39 or later does it with one master as with
@@ -1421,8 +1414,8 @@ kiwi-server remove fleet.yaml lime
 
 The machine leaves the network permanently. It is taken off the VPN, so its WireGuard key stops
 working; its keys and rendered files on this controller are removed; its block is taken out of
-the fleet file, and the comments of the other machines stay. Kiwi Server's "Remove" and the
-control page's "Remove this machine" do the same.
+the fleet file, and the comments of the other machines stay. In Kiwi Server or on the control
+page, choose **Remove…** in the machine's ⋮ menu, then press **Remove**.
 
 The command first names who still counts on the machine: a backup server that lists
 it, a machine that sends its backups to it, a disk it helps unlock. Those settings are
@@ -1473,9 +1466,10 @@ nothing.
   its disks are formatted. The ISO that Kiwi put there for it goes too: a RAM master starts from it every time. An ISO that is
   not in the network's record of that install stays. This works for a server that does not answer, too: what is on it then is not known, so that is
   one more thing to give up (`--lose server`), with the time of its last report. The disks and server snapshots that the
-  provider has are listed before the name is typed. When it has others by the time it is their turn, none is touched. It is
-  done only when `vps.server` in its settings is the id of the server at the provider, and its public address there is the
-  one in its settings. A name in the settings is resolved first.
+  provider has are listed before the name is typed. When it has others by the time it is their turn, none is touched. Set
+  `vps.server` to the server's ID or its name at the provider. A nickname is refused.
+  The public address must match and no other machine may share the server or its addresses.
+  To end the rental, cancel the server at the provider.
 - **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and the
   next steps.
 - **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not say afterwards that its LUKS

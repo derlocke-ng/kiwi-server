@@ -402,7 +402,10 @@ def password_identity(password, salt_hex, pq=False):
 def public_of(identity):
     r = _age(["age-keygen", "-y"], is_pq(identity), identity + "\n", text=True)
     if r.returncode != 0 or not r.stdout.startswith("age1"):
-        raise NotAKey("age-keygen did not take the key")
+        if "parse" in r.stderr or "malformed" in r.stderr:          # (what it says for every typo; measured with age 1.4.0)
+            raise NotAKey("age-keygen did not take the key")
+        raise KiwiError("The key could not be checked: age-keygen ended with %d: %s"
+                        % (r.returncode, (r.stderr.strip().splitlines() or ["no message"])[0][:160]))
     return r.stdout.strip()
 
 
@@ -549,6 +552,49 @@ def _extract(data, target):
                 with os.fdopen(fd, "wb") as out:
                     shutil.copyfileobj(tar.extractfile(m), out)
                 os.chmod(dest, m.mode & 0o777)
+
+
+LEFT = re.compile(r"secrets\.left-\d{8}-\d{6}-[a-z0-9_]{8}")
+
+
+def put_aside(st):
+    """A plain folder where the closed store's link belongs kept every key out, the recovery key too (util.make_folder: how one
+    came there until 2.449.0). It goes out of the way, so that the store opens. What it holds is encrypted beside, like the changes
+    that give way to a push (Store.keep), and only what is in that copy leaves the disk. One whose copy did not come to its end (a
+    power cut, a full disk) is tried again at the next opening. [(where it is now, encrypted?, tried before?)]"""
+    if not st.exists():
+        return []
+    before = sorted(n for n in os.listdir(st.dir) if LEFT.fullmatch(n) and not os.path.islink(os.path.join(st.dir, n)))
+    aside = ""
+    if os.path.isdir(st.link) and not os.path.islink(st.link):
+        # (first, and no new folder for it: a rename needs no room, so the store opens on a full disk too)
+        aside = os.path.join(st.dir, "secrets.left-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), os.urandom(4).hex()))
+        os.rename(st.link, aside)
+    out = [(*got, True) for got in (_encrypt_aside(st, os.path.join(st.dir, n)) for n in before) if got]
+    got = _encrypt_aside(st, aside) if aside else None
+    return out + ([(*got, False)] if got else [])
+
+
+def _encrypt_aside(st, aside):
+    def stop(e):
+        raise e
+    try:        # (every name there is: a snapshot leaves half-written files and links out)
+        found = [os.path.relpath(os.path.join(d, n), aside) for d, dirs, names in os.walk(aside, onerror=stop)
+                 for n in names + [x for x in dirs if os.path.islink(os.path.join(d, x))] if n != ".kiwi-lock"]
+        if not found:
+            shutil.rmtree(aside)
+            return None
+        data = snapshot(aside)
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            packed = {m.name for m in tar if m.isfile()}
+        if packed == set(found) and _unused(aside, data):
+            path = st.keep("secrets", data)
+            if _unused(aside, data):
+                shutil.rmtree(aside)
+                return path, True
+    except Exception as e:                  # (a full disk, a socket in it: the store opens all the same)
+        util.warn("%s is not encrypted: %s" % (aside, e))
+    return aside, False                     # (a half-written file, a link, somebody still writes: it stays, and is named)
 
 
 def _unused(folder, original=None):
@@ -852,7 +898,10 @@ class Store:
     def is_recovery(self, typed):
         """Is `typed` this store's recovery key (its public half is on the list)? Opens nothing. KiwiError: age cannot say."""
         key = "".join(str(typed or "").split()).upper()
-        return is_identity(key) and public_of(key) == dict(self.ways()).get("recovery")
+        try:
+            return is_identity(key) and public_of(key) == dict(self.ways()).get("recovery")
+        except NotAKey:                     # (a typo: its checksum does not match)
+            return False
 
     def ways(self):
         """[(name, public key)] in the order of secrets.recipients."""

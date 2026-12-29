@@ -124,7 +124,7 @@ def set_aside(fleet, name):
 def _aside(path, name):
     """Keep the original file, even when two moves have the same time. The newest passwords are tried first."""
     folder = os.path.join(os.path.dirname(path), "removed", name)
-    os.makedirs(folder, mode=0o700, exist_ok=True)
+    util.make_folder(folder)
     util._sync_parent(folder)
     util._sync_parent(os.path.dirname(folder))
     last = max((int(f[:20]) for f in os.listdir(folder) if re.match(r"[0-9]{20}\.", f)), default=0)
@@ -185,8 +185,7 @@ def _read(path):
 def _make(path, length, chosen=""):
     """A LUKS password into its file: the one a person chose, else a generated one."""
     util.there(path)                    # a file that is there and empty: the disk may have the password it held
-    util.guard_store_dir(os.path.dirname(path))
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    util.make_folder(os.path.dirname(path))
     key = chosen or "".join(secrets.choice(ALPHABET) for _ in range(length))
     util.write_bytes(path, key.encode(), 0o600)
     return key
@@ -356,8 +355,7 @@ def note_data(host, uuids, gone=()):
     if now == have:
         return
     if now:
-        util.guard_store_dir(os.path.dirname(path))
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        util.make_folder(os.path.dirname(path))
         util.write_bytes(path, ("\n".join(now) + "\n").encode(), 0o600)
     else:
         os.remove(path)

@@ -12,8 +12,11 @@ the same steps under *Devices*.
 
 1. Install Kiwi on the phone: [how](https://kiwi-network.eu/docs/server/kiwi/install/).
 2. On the control page, give the phone a name and choose its group. The page says what each group may reach.
-3. Tick *Controller* if this phone should also manage the network. Leave it off for everyone who only uses it.
-4. Scan the QR code with Kiwi. [Put a phone on the network](https://kiwi-network.eu/docs/server/kiwi/join/) shows where to press.
+3. If the network has groups, *Controller* requires one with *Admin services* and is ticked by default for that group.
+   Untick it if the phone should only use the VPN.
+4. Scan the QR code with Kiwi. A controller invite works once, within 15 minutes. [Put a phone on the network](https://kiwi-network.eu/docs/server/kiwi/join/) shows where to press.
+
+With a split tunnel, leave Android's *Block connections without VPN* off or the phone loses Internet access.
 
 The very first controller phone needs a minute more: the page prepares the machines for it and then asks you to make the code again.
 
@@ -24,6 +27,7 @@ The very first controller phone needs a minute more: the page prepares the machi
 3. Choose what goes through the VPN. With *Full tunnel* everything does, the Internet too. With *Split tunnel* only your network does, and
    the device keeps its own Internet.
 4. Scan the QR code with the WireGuard app. On a computer, import the config file instead.
+5. Under **Devices → CA certificate**, press **Download**. Install and trust `kiwiCA.pem` on the device.
 
 ## A Linux PC that the network looks after
 
@@ -53,5 +57,5 @@ network, remove it under **Controllers** too. [Recovery](recovery.md#a-device-wa
 ## A whole site, without an app
 
 A printer, a desk phone or a meeting-room screen cannot run a VPN app. If a machine at the site is a *gateway*, set its address as the DNS
-server and the default gateway on that device, or in the site's router for everything there. The device is then on the network.
-[Routers](routers.md) explains the router's side.
+server and default gateway on the device or in the site's router. This sends Internet traffic through the VPN too.
+To send only VPN traffic that way, use a [static route](routers.md).

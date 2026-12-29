@@ -102,9 +102,9 @@ class TestLowMemory(unittest.TestCase):
             "cryptsetup": 'k=; for a; do case $a in --key-file=*) k=${a#--key-file=} ;; esac; done\n'
                           'is() { [ "$(wc -l < "$k")" = 0 ] && grep -qxF -- "$(cat "$k")" %(d)s/keys; }      # (the whole file is the key)\n'
                           'case "$1" in\n  luksDump) cat %(d)s/keys ;;\n'
-                          '  open) is ;;\n'
+                          '  open) is && [ "$FAIL" != open ] ;;\n'
                           '  luksAddKey) echo "%(w)s"; is || { echo "No key available with this passphrase." >&2; exit 2; }\n'
-                          '              cat "${*: -1}" >> %(d)s/keys; echo >> %(d)s/keys ;;\n  *) exit 1 ;;\nesac\n',
+                          '              cat "${*: -1}" >> %(d)s/keys; echo >> %(d)s/keys; [ "$FAIL" != add ] ;;\n  *) exit 1 ;;\nesac\n',
             "findmnt": '[ "${*: -1}" = / ] && echo /dev/mapper/root\n',
             "lsblk": 'printf "/dev/mapper/root crypt\\n%(d)s/disk part\\n"\n',
             "clevis": 'case "$2" in\n  list) echo "1: sss \'{\\"t\\":1,\\"pins\\":{\\"tang\\":[{\\"url\\":\\"http://ring:7500\\"}]}}\'" ;;\n'
@@ -115,9 +115,22 @@ class TestLowMemory(unittest.TestCase):
                 f.write("#!/bin/bash\n" + body % {"d": self.d, "w": WARNING})
             os.chmod(self.d + "/bin/" + name, 0o755)
 
+    def add(self, fail=""):
+        return subprocess.run(["bash", "-c", unlock.ADD_KEY_SCRIPT.replace("/run/kiwi-luks", self.d + "/kiwi-luks")], input="console\n\n",
+                              text=True, capture_output=True, env=dict(os.environ, PATH=self.d + "/bin:" + os.environ["PATH"], FAIL=fail))
+
+    def test_no_console_key_is_promised_until_both_add_and_open_succeed(self):
+        for fail in ("add", "open"):
+            with self.subTest(fail=fail):
+                with open(self.d + "/keys", "w") as f:
+                    f.write("share\n")
+                r = self.add(fail)
+                self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+                with open(self.d + "/keys") as f:
+                    self.assertEqual(f.read(), "share\nconsole\n")  # the write was reached in both cases
+
     def test_the_warning_is_no_part_of_the_key_and_no_answer(self):
-        r = subprocess.run(["bash", "-c", unlock.ADD_KEY_SCRIPT.replace("/run/kiwi-luks", self.d + "/kiwi-luks")], input="console\n\n",
-                           text=True, capture_output=True, env=dict(os.environ, PATH=self.d + "/bin:" + os.environ["PATH"]))
+        r = self.add()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.split()[:2], ["added", self.d + "/disk"], r.stdout)     # what unlock.py reads first
         with open(self.d + "/keys") as f:

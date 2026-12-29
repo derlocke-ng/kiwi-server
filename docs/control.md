@@ -13,11 +13,12 @@ button for what to do about it. It runs on a machine at your own site, the *cont
 
 The page locks after 5 minutes without a click or a key, in every tab. Unlock it with what you logged in with: it goes on where it was, and
 what you typed is still there. **Switch user** logs you out and shows the login page. **Lock now** is in the ☰ menu. 12 hours after the login
-you are logged out. Another time, or never: **Settings**, *Security*, **Lock after**.
+you are logged out. Another time, or never: **Network settings**, *Security*, **Lock after**.
 
-If you lost the password, choose **Forgot the password?** on the login page, or in
-Kiwi Server **Controllers**, *Network password*, **New…**. Both ask for your recovery key and let you choose a new one.
-If the recovery key is lost too, a controller can ask for both anew: Kiwi Server, **Controllers**, *Credential reset*. It takes 24 hours
+If you lost the password, choose **Forgot the password?** on the login page or
+**Controllers → This controller → Network password → New…** in Kiwi Server. Use the recovery key to set a new password.
+If you lost both, use an admin controller. In Kiwi Server choose **Controllers → This controller → Credential reset → Ask…**.
+The wait is 24 hours unless a second admin controller confirms the request
 ([how it works](control-reference.md#the-password-and-the-recovery-key-are-both-lost)).
 
 The Android app [Kiwi](https://kiwi-network.eu/docs/server/kiwi/) and the Linux app [Kiwi Server](gui.md) do the same work with the same
@@ -64,7 +65,7 @@ something on your machines, Overview offers **Update network**. It updates the c
 
 ## After a power cut
 
-The control page keeps your network's passwords and keys encrypted, and opens them when you log in. When the control node restarts:
+The control page keeps your network's passwords and keys encrypted, and opens them when you log in. Closing the secret store with **Close** stops automatic jobs until it opens again. When the control node restarts:
 
 - **Its disk is encrypted**: it opens them automatically.
 - **Its disk is not encrypted**: log in once, unless a Tang server on another machine opens them (its settings, *Disk unlock*). Until then the machines keep running, but nobody looks after them.

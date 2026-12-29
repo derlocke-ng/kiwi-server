@@ -10,14 +10,13 @@ setup lists the requirements, asks where the master runs and what your machine a
 home does, and checks each answer before it goes on. What has an answer that
 works sits under **Advanced**. Then **Setup steps** lists your machines, the
 master first, with one sentence and one button each. When they run,
-**Next steps** offers the phone, backups and a control node (the node that
+**Next steps** offers the phone and a control node (the node that
 serves the control page and looks after everything). **Join as controller**
 takes a controller invite, a link from a network's control page
 ([control.md](control.md)).
 
 **Kiwi Server** in the app grid opens the network you had last. The sidebar on
-the left names the network's areas, the same sixteen in the same order as the
-menu of the control page ([control.md](control.md)): *Overview*, *Machines*,
+the left lists sixteen areas. The [control page](control.md) puts *Help* in ☰ and lists the other fifteen in the same order. Kiwi Server lists *Overview*, *Machines*,
 *Services* and *Activity* (the audit log); under *Network* the *Devices*, *Accounts*,
 *Access rules* and *Linked networks*; under *Recovery* the *Backups*, the
 *Recovery plan* and *Disk unlock* (how each machine's disk is unlocked at boot:
@@ -92,7 +91,7 @@ devices. A click on a chip goes where it comes from: the Machines table, Service
 domain, the VPN subnet and the masters each lead to where they are set.
 
 While a job of this window runs, a bar under the header bar says what it does and how far it is (*Applying ·
-6 of 9 · 1 failed*); **Open job** shows its output. One that failed stays red until it is opened. After a Save,
+6 of 9 · 1 failed*); **Open job** shows its output. A failed job stays red until opened, for at most a day. After a Save,
 while the machines fetch the change, the bar shows how many have it.
 The *Network map* draws the network as a family tree. The masters stand on
 top: this network's master, its standby master beside it (dashed) and every
@@ -163,12 +162,12 @@ Under each site's machines are the desktops that stand there, each as
 *Desktop* or *Managed desktop* (a desktop whose settings the network locks),
 Reporting, Away or Not enrolled, with its operating system; one at a place no
 machine stands at is under *elsewhere*. Desktops have tick boxes, as machines do: the
-ticked ones get *Update OS* and *Apply profile*. A click opens its own page:
+ticked ones get *Update OS*, *Restart* (managed desktops only) and *Apply profile*. A click opens its own page:
 *Overview* (state, site, operating system, the hardware it runs on, VPN, disk,
-updates, machine agent), *Settings* (*VPN group*, *Managed desktop*), *Audit log* (its
-updates and profiles), and its menu: *Install media…* (Bluefin Classic, Bluefin Classic DX,
-Silverblue or Phoenix, made from Fedora's installer), *Enrolment code…*,
-*Remove…*. *Add desktop* adds a new one. `role:desktop` shows the desktops
+updates, machine agent), *Settings* (*VPN group*, *Managed desktop*), *Jobs* (updates and profiles).
+The ⋮ menu offers *Enrolment code…*, *Make install media…*, *Install settings*, *New LUKS password…* where available and *Remove…*.
+Install media support Bluefin Classic, Bluefin Classic DX, Fedora Silverblue and Phoenix Desktop.
+*Add desktop…* adds a new one. `role:desktop` shows the desktops
 alone; a filter by state or app is about the machines.
 
 Above the table:
@@ -195,12 +194,12 @@ A machine opens from the table; the arrow at the top left leads back. On top
 stands who it is and how it is: its state in a word, what kind of machine it is
 and what it does for the others, and a line that tells its story (when it was
 last applied, its last backup, how many of its containers run). The ⋮ in the
-header holds the rarer actions, the same as on the control page: *Reboot…*,
-*Power off…* (both while it answers), *Measure the MTU* (a node), *Apply
-again…*, *Rebuild…* (the machine is lost or was replaced) and *Remove…*; then
-*Install media* (make it, open the output folder) and *Inspect* (the role
-script, the Compose file, the full status, render). Under that, five tabs, the
-same as on the control page:
+header includes *Reboot…*, *Power off…*, *Measure the MTU*, *Apply again…*,
+*Install media*, *Inspect*, *Rebuild…* and *Remove…*. **Remove and erase** permanently destroys
+the LUKS keys on the system disk and configured data disks. Check which disks and snapshots at the hosting provider
+are also listed for erasure.
+
+The same five tabs appear on the control page.
 
 - **Overview**: its problems and its Setup steps; four numbers (how long it has
   been on, processor, memory, the fullest disk); *Actions*, each with a
@@ -219,15 +218,14 @@ same as on the control page:
   user name and the password of each service (a password shows as dots until
   you reveal it; see [Log in to a service](machines-reference.md#log-in-to-a-service));
   under them the containers with *Restart*, *Stop* and their log.
-- **Settings** has two lists. *This machine*: Machine, Role (what kind of
-  machine it is, and that role's own settings), LAN, OS updates, Disk unlock and
-  Advanced. *Apps*: first *Add or remove…*, then one entry for each app
-  that is on, by its short name. *Add or remove…* lists every app the machine's
+- **Settings** groups the machine's own settings under *This machine*, including LAN, Disk unlock and, on boards, Armbian.
+  *Apps* lists *Add or remove*, then one entry for each app
+  that is on, by its short name. *Add or remove* lists every app the machine's
   role can run, by category (Productivity, Storage, Network, Security, Gaming,
-  Core), each with its whole description, its requirements and a switch; a field
+  Core, System), each with its whole description, its requirements and a switch; a field
   finds one by a word. A setting the machine does not set itself shows what it
   takes from *Network settings* ("every machine: UTC");
-  *Overrides only*, at the foot of the list, hides the others. A field's "?" says what it is for.
+  *Overrides only*, at the foot of the list, hides the others. The ⓘ explains the field.
 - **Backups**: its last backup, *Back up now* and *Restore…* (every backup that
   is kept); on a backup server *Stored on …*, the machines whose backups it keeps
   (*Prune now*) and its *Offsite copy* (*Set up…* opens its settings); *Move app*;
@@ -241,17 +239,17 @@ same as on the control page:
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; onion addresses; *Logins…* |
-| Devices | *Add device…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Split tunnel…* or *Full tunnel…*, *VPN group…* (a page with the groups and *Move*), *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop*; *This controller* |
+| Devices | *Add device…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Split tunnel…* or *Full tunnel…*, *VPN group…* (a page with the groups and *Move*), *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop…*; *This controller* |
 | Accounts | the accounts of the people who use the network's services |
 | Access rules | access per group of devices and per linked network: each with its current access, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
-| Backups | the network backup (the network's settings and keys in one encrypted file: *Back up now*, *Backup to file*, *Restore network…*), then each machine's last backup with *Back up now* and *Restore…*, then the backup servers with *Prune now* and their *Offsite copy* |
+| Backups | the network backup (the network's settings and keys in one encrypted file: *Back up now*, *Back up…* at *Backup to file*, *Restore…* at *Restore network*), then each machine's last backup with *Back up now* and *Restore…*, then the backup servers with *Prune now* and their *Offsite copy* |
 | Recovery plan | what would be lost if something broke today, and what to do about each gap |
 | Disk unlock | which machine's Tang servers unlock whose disk (network unlock, NBDE), their switches, and what happens after a power cut |
-| Controllers | as the control page has it: *Controllers*, each with what it is (Kiwi Server on a computer, the Kiwi app on a phone, the control node, your recovery key), *this controller* marked, a ⋮ with *Remove…* (not this controller, the control node's own key or the recovery key), *Add controller…* in its header and *Controller keys* (*Rekey to hybrid…*); *Controller invites* not used yet, each with ⋮ *Revoke…*; *Network data*: *Kept on* (the control node, a synced folder or only here; *Change…*) and *Sync* (*Sync now*, ⋮ *Compare…*); this controller's *Secret store*, and *Network password* (forgotten: a new one with the recovery key); *Rotate keys* only while a rotation is under way (a controller's ⋮ *Lost or stolen…* opens it); *SSH CA* (short-lived SSH certificates) |
+| Controllers | as the control page has it: *Controllers*, each with what it is (Kiwi Server on a computer, the Kiwi app on a phone, the control node, your recovery key), *this controller* marked, a ⋮ with *Remove…* (not this controller, the control node's own key, the recovery key or *Emergency key (parts)*), *Add controller…* in its header and *Controller keys* (*Rekey to hybrid…*); *Controller invites* not used yet, each with ⋮ *Revoke…*; *Network data*: *Kept on* (the control node, a synced folder or only here; *Change…*) and *Sync* (*Sync now*, ⋮ *Compare…*); this controller's *Secret store*, and *Network password* (forgotten: a new one with the recovery key); *Rotate keys* only while a rotation is under way (a controller's ⋮ *Lost or stolen…* opens it); *SSH CA* (short-lived SSH certificates) |
 | Activity | the audit log: what was done, by whom |
 | Network settings | what every machine takes unless it sets its own; *Documents for audits* (see [Security](security-reference.md#documents-for-audits)) |
-| Module sources | where modules come from besides kiwi-server's own |
+| Module sources | additional sources for apps. Their scripts run as root on machines that use them |
 | Help | the documentation, and whether this controller has the build tools to make install media |
 
 An area that asks kiwi-server itself (Accounts, Access rules, Recovery and the
@@ -261,7 +259,7 @@ again.
 
 ## Preferences
 
-The gear at the top of the sidebar, or *Preferences* in the menu (Ctrl+,):
+Open *Preferences* in the ☰ menu (Ctrl+,) to change these settings:
 Kiwi Server's icon, the kiwi in any of kiwi-icons' colourways and styles (as in
 Kiwi Apps); light or dark; the App log kept under the bell; *Applying*: when
 this controller's network data belongs to a control node, the machines are
@@ -271,7 +269,7 @@ The menu holds what is about a network as a whole and about Kiwi Server:
 *Open fleet file…*, *Start a new network…*, *Join as controller…*,
 *Restore network…*, *Recent*, *Sync now*, *Preferences*, *Help*,
 *About Kiwi Server* and, in a section of its own at the end, *Delete network…*
-([Delete a network](machines-reference.md#delete-a-network)).
+([Delete a network](machines-reference.md#delete-a-network)). This destroys the LUKS keys on every machine, the control node last.
 
 ## How it talks to the machines
 
@@ -286,14 +284,12 @@ seconds instead of at the next minute. A machine that somebody restarts or switc
 off is *Restarting* or *Switched off* there, not *Unreachable*; while the control node
 itself restarts, a line above every page says who planned it and since when. Without a
 control node, or when its word on a machine is older than 15 minutes, the
-machines are asked from here, over SSH and read-only. A machine is reached at
-its name, or at another address of it that an apply has met before, so `.home`
-names need not resolve on this controller; `apply --ssh` once introduces a new
-one.
+machines are asked from here, over SSH and read-only. Kiwi Server tries the machine's name and other addresses with a known SSH host key or a host certificate signed by the network's CA.
+Use `apply --ssh` to specify another address.
 
 A closed secret store shows a banner with *Open*, and the corner of the
 sidebar closes it again. When it does not open with this controller's key,
-*Open with recovery key…* opens it with the recovery key (`secrets unlock
+*Open with recovery key…* opens it with the recovery key (`secrets open
 --identity -`: the key goes to kiwi-server on stdin and is never written to a
 file).
 
@@ -315,7 +311,7 @@ the network looks after ([machines.md](machines-reference.md#desktops)), each wi
 control node last heard of it: Reporting or Away, its operating system, its VPN, its disk,
 its updates. A desktop's ⋮ holds what one can do with it: *Update OS* and
 *Apply profile* (jobs its machine agent takes within a minute), *Enrolment code…* (a new
-one-time code that Kiwi Agent on it takes to enrol) and *Remove…*. *Add desktop* opens
+one-time code that Kiwi Agent on it takes to enrol) and *Remove…*. *Add desktop…* opens
 *Add device* at *PC or laptop*. The code, the jobs and the reports go through
 the control node: without one, the desktops are listed by name.
 

@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest import mock
 
-from kiwiserver import certs, clientagent, config, lease, luks, partstandby, rotate, unlock, util
+from kiwiserver import certs, clientagent, config, lease, luks, partstandby, rotate, sshca, unlock, util
 from kiwiserver.util import KiwiError
 
 PLACES = {                              # file -> what makes it when there is none
@@ -112,6 +112,21 @@ class TestRotationCutOff(Base):
             self.assertEqual(self.read("secrets/admin_ed25519.old.pub"), pub, "cut at %d" % n)
             self.assertNotEqual(self.read("secrets/admin_ed25519"), old)
         self.assertGreater(n, 4)
+
+    def test_a_retry_restores_admin_and_ca_before_generating_another_key(self):
+        admin = "secrets/admin_ed25519"
+        util.ssh_key(self.fleet.resolve_path(admin), "kiwi admin")
+        sshca.init(self.fleet)
+        originals = {p: self.read(p) for key in (admin, sshca.CA) for p in (key, key + ".pub")}
+        with mock.patch.object(rotate, "_save", side_effect=OSError(errno.ENOSPC, "full")), self.assertRaises(OSError):
+            rotate.begin(self.fleet)
+        self.assertNotIn("ssh", rotate.load(self.fleet))
+        # Stop the next attempt just after _put_back, before the next pair can replace the originals.
+        with mock.patch.object(rotate, "_keygen", side_effect=KiwiError("keygen stopped")), self.assertRaisesRegex(KiwiError, "keygen stopped"):
+            rotate.begin(self.fleet)
+        for path, data in originals.items():
+            self.assertEqual(self.read(path), data, path)
+        self.assertFalse([p for p in os.listdir(self.fleet.resolve_path("secrets")) if p.endswith((".old", ".old.pub"))])
 
     def test_the_old_seed_survives_a_start_cut_off_anywhere(self):
         ms = types.SimpleNamespace()

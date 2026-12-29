@@ -15,7 +15,7 @@ The first time, a service asks for a name and a password:
 
 | Service | Where the login comes from |
 |---|---|
-| most of them | made at setup. Press **Logins…** at the service, then **Show password** |
+| most of them | made at setup. In the service's ⋮ menu, choose **Logins…**, then **Show password** (the eye in Kiwi Server) |
 | Vaultwarden | everyone makes their own |
 | all, if you use [accounts](accounts.md) | each person's own account |
 
@@ -29,6 +29,7 @@ services they may open.
 | You want to | Do this |
 |---|---|
 | know whether everything runs | look at **Overview** on the control page, or let it [tell you](status-page.md#get-told-when-something-is-wrong) |
+| open a disk after a restart | press **Unlock disk** on the machine's page at *Waiting for unlock* |
 | have newer versions | press **Update network** when Overview offers it |
 | be able to bring everything back | keep the recovery key on paper, and a copy of the network backup away from your machines: **Backups**, *Backup to file*, **Back up…** |
 | bring back a file or an app's data | [Backups](backups.md) |
@@ -41,7 +42,7 @@ On a computer with kiwi-server, the same things are:
 ```bash
 kiwi-server status                   # is everything running?
 kiwi-server logins                   # names and passwords of the services
-kiwi-server enroll phone --qr        # a QR code for a new device
+kiwi-server device add phone --qr    # a QR code for a new device
 kiwi-server update                   # newer versions
 kiwi-server network backup           # a network backup
 ```

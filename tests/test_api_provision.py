@@ -441,7 +441,9 @@ class TestProvisionApi(StoreBase):
     def test_a_failed_snapshot_lookup_ends_the_wait(self):
         name = next(iter(self.network()))
         url = "/hosts/%s/server" % name
-        with mock.patch.object(self.c, "_vps_snapshots", side_effect=ValueError("bad reply")):
+        from kiwiserver import providers
+        with mock.patch.object(self.c, "_vps_snapshots", side_effect=ValueError("bad reply")), \
+                mock.patch.object(providers, "confirmed", return_value="netcup:7"):
             for _ in range(20):
                 _st, body, headers = self.call("GET", url, headers={"Accept": "application/json"})
                 if "Waiting for" not in str(body):
@@ -464,7 +466,8 @@ class TestProvisionApi(StoreBase):
             return mock.Mock(returncode=0, stdout='[{"name":"before-the-install"}]')
 
         url = "/hosts/%s/server" % name
-        with mock.patch.object(controlmod.subprocess, "run", wait):
+        from kiwiserver import providers
+        with mock.patch.object(controlmod.subprocess, "run", wait), mock.patch.object(providers, "confirmed", return_value="netcup:7"):
             try:
                 body = self.page(url)[1]
                 self.assertTrue(asked.wait(2))
@@ -906,7 +909,7 @@ class TestProvisionApi(StoreBase):
             self.assertEqual((st, back.split("?")[0]), (303, "/hosts/" + name))
         self.assertIn("Make them again", self.page(back)[1])
 
-    def test_page_and_job_submission_do_not_look_up_a_nickname(self):
+    def test_a_page_does_not_look_up_a_nickname(self):
         import yaml
         from kiwiserver import netcup
         self.network()
@@ -921,8 +924,9 @@ class TestProvisionApi(StoreBase):
             action = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]["actions"][-1]
             self.assertIn("west", action["confirm"])
             self.assertTrue(action["job"]["confirmed"])
-            self.assertEqual(self.call("POST", "/api/jobs", action["job"])[0], 200)
             find.assert_not_called()
+            self.assertEqual(self.call("POST", "/api/jobs", action["job"])[0], 200)
+            find.assert_called_once()               # (the click pins the server the name means now: the job changes no other)
 
     def test_a_controller_has_them_made_and_fetches_them(self):
         """kiwi-server build on a computer without the programs for it (a Flatpak): the job, its log, the file, checked (backlog 150)."""

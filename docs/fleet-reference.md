@@ -53,7 +53,7 @@ hosts:
     node:
       preset: cloud                  # mesh, reverse-proxy, cloud, vault, portainer
       vpn_ip: 10.8.0.25              # optional too: the config's Address is the mesh address
-                                     # (no mesh line: `kiwi-server enroll papaya` wrote secrets/papaya.home.conf)
+                                     # (no mesh line: `kiwi-server device add fleet.yaml papaya` wrote secrets/papaya.home.conf)
       cloud: { nextcloud_datadir: /mnt/data/nextcloud, memory_limit: 8192M }
 ```
 
@@ -84,7 +84,7 @@ written in the defaults, for every machine of a role, is not moved: give each ma
 own, or leave it out to have one generated, which changes it.
 
 To take a kept password out again, so that the machine gets a generated one with its next
-apply: the control page's *clear* box, *Forget* in Kiwi Server, or
+apply: the control page's *Remove it* box, *Forget* in Kiwi Server, or
 
 ```bash
 kiwi-server secrets forget ~/kiwi/fleet.yaml papaya portainer.admin_password
@@ -96,7 +96,7 @@ A password that a database or an account keeps no longer fits after that: change
 ## How settings combine
 
 - Machines override defaults key by key.
-- The lists `admin.ssh_keys`, `debian.packages` and the `coreos.*` lists *add*
+- The lists `admin.ssh_keys`, `debian.packages`, `debian.kernel_arguments` and the `coreos.*` lists *add*
   to the defaults.
 - File settings are paths relative to the fleet file. Their content is
   embedded into the machine's role script.
@@ -114,7 +114,8 @@ the daily VPN restart and weekly update times.
 
 A node is any module set:
 
-- `preset: gateway | cloud | minimal` picks the usual shape.
+- `preset: gateway | cloud | cloud-gateway | minimal` sets the initial apps.
+  Set `cloud-gateway` in the fleet file. `kiwi-server add --preset` accepts only the other three.
 - `modules:` replaces the list outright. A cloud node that also downloads is
   `modules: [mesh, reverse-proxy, cloud, vault, downloader]` plus the
   downloader's settings.
@@ -156,11 +157,10 @@ network:
 An app answers at one of them only with its `listen` setting: its ports are bound
 to that address (`node: { paste: { listen: 192.168.20.5 } }`).
 
-What an app opens on the Internet leaves through the VPN with its
-`through_vpn` setting (`node: { paste: { through_vpn: true } }`), and not at all while
-the VPN is down. The way in stays as it is. Every app has the setting; `downloader`,
-`tor`, `onion` and `btcpay` always work that way. The machine then runs `vpn-client`
-instead of the `mesh` app.
+Where available, `through_vpn: true` sends the app's outgoing Internet traffic through
+the VPN and blocks it when the VPN is down. Incoming connections stay the same.
+On a node this can replace `mesh` with `vpn-client`, as can adding `downloader`, `tor`, `onion`, `xmpp` or `btcpay`.
+With two masters in use, a gateway using only `vpn-client` reaches only the first.
 
 Static IP addresses without typing them: `network: { dhcp: false, gateway: …,
 iprange: 192.168.1.20-192.168.1.99 }` in the defaults hands each machine with a
@@ -192,17 +192,16 @@ set: uid 1000 on a fresh install, matching the containers' PUID defaults);
 the rendered files stay root's.
 
 ```bash
-sudo kiwi-stack start|stop|update|status|verify|backup|snapshots|restore|logs|vpn-restart
+sudo kiwi-stack status
+sudo kiwi-stack verify
 ```
 
-The VPN restart also restarts the containers that share the VPN client's
+Other commands include `start`, `stop`, `update`, `logs`, `backup`, `snapshots`, `restore` and `cache-near`.
+`kiwi-stack vpn-restart` also restarts the containers that share the VPN client's
 network namespace (Transmission, JDownloader).
 
-By hand, never recreate a container that shares another's network namespace
-(Pi-hole, Tor and nginx on a master, the downloaders on a node) with
-`docker compose up --no-deps`: compose then gives it the literal network mode
-`service:km-vpn-server`, which docker refuses to start. `docker rm` it and run
-`docker compose up -d` without `--no-deps`, or `kiwi-stack restart`.
+For containers that share a network namespace, use `sudo kiwi-stack restart`.
+With Docker Compose, recreate the containers together with `docker compose up -d`.
 
 From the VPN a node answers on 80 and 443, on 22 for SSH, and on the ports its apps name.
 More ports: `mesh: { vpn_ports: [8080/tcp, 27015-27020/udp] }`. No SSH over the VPN:

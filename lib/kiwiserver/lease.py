@@ -481,7 +481,7 @@ def after_apply(fleet, host, tgt, roles, render, switch_on, runner=None):
         key = util.read_text(key_path(fleet, host.name)) if p["vote"] else ""
         said = run(tgt, install_script(host, p), key.encode()).decode(errors="replace").strip().splitlines()
         if said and said[-1].startswith("ssh-"):
-            os.makedirs(os.path.dirname(hostkey_path(fleet, host.name)), mode=0o700, exist_ok=True)
+            util.make_folder(os.path.dirname(hostkey_path(fleet, host.name)))
             util.write_text(hostkey_path(fleet, host.name), said[-1] + "\n", 0o644)
         if p["waits"]:
             util.warn("%s: it votes once %s %s been applied (their SSH host keys are not on record yet)"

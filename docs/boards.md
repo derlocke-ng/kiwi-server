@@ -19,11 +19,11 @@ let Kiwi Server or a machine of your network write the card
 
 On the control page or in Kiwi Server:
 
-1. **Add machine**, **Board**, **Disk image**. Fill in the board's name in
+1. **+ → Board → Disk image**. Fill in the board's name in
    Armbian (`orangepi4-lts`, `odroidm1`, …), its apps, its static IP address, its
    default gateway and DNS server (filled in with your network's router and the
    site's gateway machine), and its name.
-2. **Built on**: the machine that builds the image. The form lists the machines
+2. **Built on**: choose a machine with Docker or Podman. The form lists machines
    that are set up, are not a master and have 4 GB RAM and 30 GB free, as
    they last reported; the control node's machine last. *No machine can* says
    that none has the room yet. The line under **Accept unencrypted SD** says
@@ -45,7 +45,7 @@ volume to the card's size. If the board has Tang servers, it also binds the
 disk to them with Clevis. Its settings show it under **Armbian**: *LUKS encryption*,
 *Built on*, *Build version* and *Build kernel*.
 
-**Write card…** beside **Download**: [Write an SD card](write-card.md).
+**Write card…** on **Image ready**: [Write an SD card](write-card.md).
 
 **Accept unencrypted SD** on the form takes Armbian's own image from
 dl.armbian.com instead, with the first start written in: not encrypted, so
@@ -70,8 +70,8 @@ Then **Save**, and **Build image** again.
 ### The same from the command line
 
 ```bash
-kiwi-server add ~/kiwi/fleet.yaml node opi --home --os armbian --board orangepi4-lts \
-    --builder lime --address 192.168.1.67/24 --gateway 192.168.1.1 --dns 192.168.1.20
+kiwi-server add ~/kiwi/fleet.yaml node opi --lan-address --os armbian --board orangepi4-lts \
+    --builder lime --address 192.168.1.67/24 --default-gateway 192.168.1.1 --dns 192.168.1.20
 kiwi-server next ~/kiwi/fleet.yaml opi     # its VPN, then its image: output/opi/opi.img.xz
 kiwi-server card ~/kiwi/fleet.yaml opi     # the SD cards in this computer, and what becomes of each
 kiwi-server card ~/kiwi/fleet.yaml opi /dev/disk/by-id/usb-Generic_SD_MMC_0001-0:0     # asks, writes, reads back
@@ -93,8 +93,7 @@ opi:
 `--accept-plain-disk` in place of `--builder` writes `armbian: { board: … }`
 alone: Armbian's own image, `output/opi/opi.img`. `kiwi-server card` writes
 either one, `kiwi-server stick output/opi/opi.img /dev/sdX` the plain `.img`
-as before; or any image writer, or `xzcat output/opi/opi.img.xz | sudo dd
-of=/dev/sdX bs=4M conv=fsync`.
+as before. You can also use any image writer.
 
 | Setting | Default | |
 |---|---|---|
@@ -109,13 +108,13 @@ of=/dev/sdX bs=4M conv=fsync`.
 | `armbian.variant` | `minimal` | or `server` |
 | `armbian.reencrypt` | on for a master | Ask for a new [volume key](#the-disks-volume-key) when replacing the builder's one-time LUKS password |
 | `armbian.passphrase` | — | Your own LUKS password for the board, in plain text in the fleet file. An image from a builder gets it at the first apply |
-| `armbian.image_url` | — | another `.img.xz`, its `.sha` beside it (Armbian's own image only) |
+| `armbian.image_url` | — | another `.img.xz`. Kiwi checks Armbian's signature on its default download only. |
+| `armbian.image_sha256` | — | the SHA-256 to check for `image_url`. Without it Kiwi warns, checks a `.sha` file beside the image if there is one (that finds a broken download, not a forged one), and uses the image. |
 
-A board with a static IP address (`network.address`, `dhcp: false`) gets that
-address written at its first start, or with `adopt` for its next reboot: a file of
-systemd-networkd's that comes before netplan's, or the network interface's connection in
-NetworkManager. An encrypted board's initramfs takes it too, so its disk is first
-unlocked at that address.
+Kiwi sets a static IP address (`network.address`, `dhcp: false`) at first
+start or, with `adopt`, at the next reboot. It uses systemd-networkd or
+NetworkManager. On an encrypted image, the initramfs uses that address
+too, so **Set up** can reach the board to unlock its disk.
 
 Odroid N2/N2+: the boot switch must be on MMC, not SPI.
 
@@ -131,11 +130,12 @@ While a board that is already set up still runs on its old card, it shows and
 uses the password from `NAME.key` or `armbian.passphrase`. Changing the setting
 after the first apply does not change the password on the disk.
 
-**LUKS password…** in the machine's menu changes the password of the
+**New LUKS password…** in the machine's ⋮ menu changes the password of the
 installed disk while Kiwi Server has its password on record. This leaves
 the image alone. On the new card, the first Apply replaces the one-time password
 as described above. If there is no installed password on record, you
-can choose that new password yourself before the first Apply.
+can choose that new password yourself before the first Apply. The boot
+screen may use a US keyboard layout.
 
 The disk image includes a copy of the LUKS header. Changing the password
 alone leaves the volume key in use. Anyone with the image and its one-time
@@ -168,13 +168,14 @@ The machine is `target: debian` with `debian: { arch: arm64 }` (or
 `target: armbian`).
 
 ```bash
-kiwi-server enroll ~/kiwi/fleet.yaml n2plus
+kiwi-server device add ~/kiwi/fleet.yaml n2plus
 kiwi-server adopt ~/kiwi/fleet.yaml n2plus --as root@192.168.2.40   # the board's own login
 ```
 
 `adopt` checks the fleet file, puts on the local admin user, the admin SSH
-keys, the sshd and update settings, then applies the role. Disk and network stay as they
-are. A password login works; sudo may ask for it.
+keys, the sshd and update settings, then applies the role. The disk stays as it
+is. A static IP address takes effect at the next reboot. A password login works.
+The board may ask for the password again for sudo.
 
 - **Stock Armbian:** log in once by hand first; it asks for a new root password.
 - **Flashed again?** New SSH host key: add `--new-host-key`.

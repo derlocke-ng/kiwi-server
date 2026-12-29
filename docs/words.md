@@ -55,7 +55,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | device | a phone, tablet, laptop or router on the VPN with a WireGuard config only | |
 | site | where machines stand, worked out from the router a machine reports from | |
 | role | master, node or bare | |
-| preset | a starting set of apps: Files and passwords, Gateway, VPN only | |
+| preset | a starting set of apps: Files and passwords · Files, passwords and gateway · Gateway · VPN only | |
 | operating system (OS) | the system a machine gets: Fedora CoreOS, uCore, Debian, Armbian | |
 | hosting provider | the company a server is rented from | |
 | admin | the person who runs a network | |
@@ -108,10 +108,10 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | LAN group | a subnet or VLAN at a site with its own access | IEEE 802.1Q |
 | Access rules | what each group may reach | |
 | Every app | an access rule: every service, but no admin services | |
-| Everything on the VPN | an access rule for all addresses | |
+| All VPN | an access rule for all VPN addresses | |
 | VPN traffic | a device's or a desktop's choice of what goes through the VPN: full tunnel or split tunnel | |
 | full tunnel, split tunnel | everything through the VPN, or only the network | [NIST split tunneling](https://csrc.nist.gov/glossary/term/split_tunneling) |
-| kill switch | a desktop's setting: full tunnel, split tunnel or off (values `full`, `network`, `off`) | |
+| kill switch | a desktop's setting: full tunnel, split tunnel or off (values `full`, `split`, `off`) | |
 | Reach other devices | whether a device may reach the other machines and devices on the VPN | |
 | WireGuard config | a device's WireGuard file, also shown as a QR code | [wg-quick(8)](https://man7.org/linux/man-pages/man8/wg-quick.8.html) |
 | QR code | the square barcode | [ISO/IEC 18004](https://www.iso.org/standard/62021.html) |
@@ -179,8 +179,8 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | status check | the control node asking every machine for its state (*Check now*) | [Icinga checks](https://icinga.com/docs/icinga-2/latest/doc/03-monitoring-basics/) |
 | Check interval | how often the control node runs a status check | |
 | Refresh | fetching the view again from the control node, without a job | |
-| OK, Warning, Critical, Unreachable, Pending | the states of a machine or an app | (same source) |
-| Not installed, Suspended, Waiting for unlock | a machine not installed yet, suspended by schedule, or waiting at boot for its disk to be unlocked | |
+| OK, Warning, Critical, Unreachable, Checking… (Pending in the table) | the states of a machine or an app | (same source) |
+| Not installed, Being installed, Restarting, Switched off, Suspended, Waiting for unlock | installation, power and disk states of a machine | |
 | Reporting, Away, Not enrolled | the states of a desktop | |
 | Running, Idle, Stopped | the states of a game server | |
 | Problems | Overview's list of everything that is not OK | (same source) |
@@ -221,7 +221,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | Tang server | one Tang instance; each machine and PC has a key of its own on it, and it answers only for those it may | [Tang](https://github.com/latchset/tang) |
 | Pause automatic unlock | the network's one switch: while it is on, every Automatic machine acts as Planned restarts | |
 | Unlock disk | the button: its Tang servers answer for it for some minutes, or its LUKS password goes over Boot SSH | |
-| Emergency key | where more than one Tang server is required, a second key of the machine's own, any one enough, after Unlock disk only | |
+| Emergency key | a machine's second disk key. After Unlock disk, one Tang server can answer for it even when the usual policy needs several | |
 | Tang keys | a Tang server's own key pair; it never holds part of a disk's key | (same source) |
 | Clevis binding | a disk's link to Tang servers | [clevis-luks-bind(1)](https://github.com/latchset/clevis/blob/master/src/luks/clevis-luks-bind.1.adoc) |
 | Clevis policy | which Tang servers together unlock a disk | [clevis-encrypt-sss(1)](https://github.com/latchset/clevis/blob/master/src/pins/sss/clevis-encrypt-sss.1.adoc) |
@@ -231,7 +231,6 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | Tang port forward | the master passing the Tang port on to a Tang server at home | [netfilter](https://www.netfilter.org/documentation/) |
 | encryption | full-disk encryption with LUKS | [cryptsetup](https://man7.org/linux/man-pages/man8/cryptsetup.8.html) |
 | LUKS password | the secret typed at a LUKS prompt | [clevis-luks-bind(1)](https://github.com/latchset/clevis/blob/master/src/luks/clevis-luks-bind.1.adoc) |
-| Unlock disk | unlocking a disk that waits at boot | |
 | Self-unlock | a machine's TPM unlocking its own disk at its next reboot, once; *for updates*: at the reboot an update needs | [clevis-encrypt-tpm2(1)](https://github.com/latchset/clevis/blob/master/src/pins/tpm2/clevis-encrypt-tpm2.1.adoc) |
 | Control node unlock | the control node unlocking a waiting machine after a restart: it forwards a Tang server or types the LUKS password | [dropbear-initramfs](https://packages.debian.org/stable/dropbear-initramfs) |
 | Boot SSH | SSH into a machine that waits at boot (Dropbear in the initramfs); *Allowed networks* says where from | (same source) |
@@ -244,7 +243,8 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | idle timeout | Kiwi Server closing the secret store when unused | |
 | App lock | Kiwi's own lock on the phone | |
 | network password | logs in to the control page and opens the secret store there | not "control page password" |
-| recovery key | the secret store's emergency key (never a LUKS key) | |
+| recovery key | the key you keep offline to recover the secret store | |
+| Emergency key (parts) | a separate key for the secret store, split into parts | |
 | hybrid keys | classical and post-quantum keys combined; the default for a new network where age 1.3 or later is there | [RFC 9794](https://datatracker.ietf.org/doc/draft-ietf-pquip-pqt-hybrid-terminology/), [age](https://pkg.go.dev/filippo.io/age@v1.3.0) |
 | SSH keys | the keys that open machines over SSH (Admin SSH key) | [ssh-keygen](https://man.openbsd.org/ssh-keygen) |
 | SSH CA | short-lived SSH certificates (*Sign SSH key*, *Trust SSH CA*) | (same source) |
@@ -279,7 +279,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | Name | What it is | Source |
 |---|---|---|
 | account | a person's login to the network's services | [Kanidm](https://kanidm.github.io/kanidm/stable/accounts/people_accounts.html) |
-| account group | a Kanidm group: admins, games, computers, tech | (same source) |
+| account group | a Kanidm group such as admins, operators, viewers, games, computers or tech | (same source) |
 | Admin | an account's admin right | |
 | Desktop login | may log in to managed desktops | |
 | invite code | a code that lets someone sign up | [ejabberd mod_invites](https://docs.ejabberd.im/admin/configuration/modules/#mod_invites) |

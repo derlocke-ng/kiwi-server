@@ -117,7 +117,7 @@ def shard(report, argv):
 
         def stopTest(self, test):
             super().stopTest(test)
-            took[test.id()] = round(time.perf_counter() - now[1], 3)
+            took[now[0]] = round(time.perf_counter() - now[1], 3)
             now[0] = None
 
     class Runner(unittest.TextTestRunner):

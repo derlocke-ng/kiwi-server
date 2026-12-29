@@ -14146,7 +14146,7 @@ class TestManage(Base):
         f = self.manage_fleet()
         rc, out, err = self.run_cli("enroll", f.path, "../etc")
         self.assertEqual(rc, 1)
-        self.assertIn("neither a machine of the network nor a device name", err)
+        self.assertIn("'../etc' is not a device name", err)
         self.assertEqual(self.peers(f), {})
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
         rc, out, err = self.run_cli("enroll", f.path, "phone")

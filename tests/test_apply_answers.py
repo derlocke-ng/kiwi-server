@@ -371,6 +371,21 @@ cat %(t)s/question; exit 1
         self.assertEqual(self.tick(self.want()), [self.NONE, self.OLD])                     # the answer was for that one apply
         self.assertTrue(self.there("asks"))
 
+    def test_the_reason_is_its_error_not_what_it_puts_back_after_it(self):
+        """The lab, 29 Dec 2026: a change to Docker stopped with the question, and the page said "docker is switched off again" as the reason."""
+        with open(self.t + "/question") as f:
+            asked = f.read()
+        self.w("question", asked + ":: docker is switched off again, as it was: its firewall policy could hide the ports of the stack on Podman\n")
+        self.tick(self.want())
+        with open(self.t + "/engine/failed") as f:
+            said = f.read().split(" ", 3)[3]
+        self.assertTrue(said.startswith("applying them ended with 1: error: the backup before the new version of immich failed"), said)
+        self.assertEqual(applyask.plain(said), "the backup before the new version of immich failed")
+        self.w("question", "no word that begins with it\nthe last line\n")
+        self.tick(self.want())
+        with open(self.t + "/engine/failed") as f:
+            self.assertEqual(f.read().split(" ", 3)[3], "applying them ended with 1: the last line\n")
+
     def test_never_for_other_pieces(self):
         self.tick(self.want())
         self.assertEqual(self.tick(self.order("n-1", "answer", "without-backup:immich"), self.want("c" * 64)), [self.NONE, self.OLD])

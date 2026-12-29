@@ -474,7 +474,7 @@ rings() {
     else [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"; fi
 }
 engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
-    local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0 answered no_backup data_from
+    local kind plain secret at how window sign want now tries new rc prev x why applied=0 hold=0 answered no_backup data_from
     while read -r kind plain secret at how window sign; do
         [ "$kind" = want ] || continue
         case "$plain$secret" in ""|*[!0-9a-f]*) continue ;; esac
@@ -511,7 +511,9 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
                 [ -z "$answered" ] || logger -t kiwi-agent "a person's answer goes with these pieces: $answered"
                 { [ -z "$answered" ] || echo "kiwi-server: answered $answered"
                   KIWI_NO_BACKUP_FOR=$no_backup KIWI_DATA_FROM=$data_from run_pieces "$new.new" "$prev" "$hold"; } > "$eng/last.log" 2>&1 || rc=$?
-                [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(tail -n 1 "$eng/last.log" | tr -d '\r' | cut -c1-160)"
+                # (the error it ended with: what it puts back after that is said later, Docker switched off again for one)
+                why=$(grep '^error: ' "$eng/last.log" | tail -n 1)
+                [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(printf '%s' "${why:-$(tail -n 1 "$eng/last.log")}" | tr -d '\r' | cut -c1-160)"
             elif [ -z "$engine_said" ]; then
                 engine_said="the pieces did not unpack"
             fi

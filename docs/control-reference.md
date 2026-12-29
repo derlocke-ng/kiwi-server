@@ -332,7 +332,7 @@ carries out itself:
   ([why](security-reference.md#encrypted-disks)).
 - *Bare*: a bare machine; its role later, in its settings.
 - *Master*: *netcup*, one of five providers marked *untested*
-  ([what they can do](getting-started-reference.md#a-server-at-another-provider)) or *Other provider*
+  ([what Kiwi does there](getting-started-reference.md#a-server-at-another-provider)) or *Other provider*
   while the network has no master (below); once it has one,
   *Standby master*.
 - *Board*, *Disk image*: under *Built on*, choose the machine that builds the encrypted Armbian image for the SD card or eMMC.

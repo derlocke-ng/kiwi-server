@@ -1,5 +1,6 @@
 """A name that no import and no line gives: Python says so only when somebody runs that line. `rotate --porcelain` (Rotate keys in Kiwi
 Server) and `control join --login` ended so, with a NameError (29 Dec 2026)."""
+import ast
 import builtins
 import glob
 import os
@@ -25,7 +26,33 @@ def undefined(text, name="x"):
             if s.is_global() and s.is_referenced() and s.get_name() not in given]
 
 
+def twice(text):
+    """[(function or class, line)]: given a second time in one file or class, so the first is never called again."""
+    out = []
+
+    def scope(body):
+        seen = set()
+        for n in body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if n.name in seen and not n.decorator_list:
+                    out.append((n.name, n.lineno))
+                seen.add(n.name)
+                if isinstance(n, ast.ClassDef):
+                    scope(n.body)
+    scope(ast.parse(text).body)
+    return out
+
+
 class TestUndefinedNames(unittest.TestCase):
+    def test_no_name_is_given_twice(self):
+        """Two branches gave providers.py a function `called` each: git merged them without a word, and every install question broke
+        (29 Dec 2026)."""
+        for path in [*glob.glob(os.path.join(ROOT, "lib", "**", "*.py"), recursive=True), os.path.join(ROOT, "gui", "kiwi-server-gui"),
+                     *glob.glob(os.path.join(ROOT, "tests", "test_*.py"))]:
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(twice(fh.read()), [], path)
+        self.assertEqual(twice("def a(): pass\nclass B:\n    def c(self): pass\n    def c(self): pass\ndef a(): pass\n"), [("c", 4), ("a", 5)])
+
     def test_every_name_is_given(self):
         for path in [*glob.glob(os.path.join(ROOT, "lib", "**", "*.py"), recursive=True), os.path.join(ROOT, "gui", "kiwi-server-gui")]:
             with open(path, encoding="utf-8") as fh:

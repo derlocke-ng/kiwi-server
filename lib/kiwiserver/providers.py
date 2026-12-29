@@ -827,7 +827,7 @@ def confirmed(path, name):
     return server_key(*identity(h, for_host(h), reference(h)))
 
 
-def called(path, name, key):
+def server_called(path, name, key):
     """What a question calls the server: the name or address the settings give it, its address, and its permanent id."""
     from . import config, remote
     h = config.Fleet.load(path).select([name])[0]

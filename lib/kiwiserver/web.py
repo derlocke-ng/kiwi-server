@@ -11553,7 +11553,7 @@ def make_app(control: Control):
                 if host not in servers:
                     try:
                         key = listed or providersmod.known(control.fleet_path, host)
-                        servers[host] = key and providersmod.called(control.fleet_path, host, key), key
+                        servers[host] = key and providersmod.server_called(control.fleet_path, host, key), key
                     except (OSError, KiwiError):        # (its page says why)
                         servers[host] = "", ""
                 server, key = servers[host]

@@ -17210,7 +17210,7 @@ class Window(Adw.ApplicationWindow):
         def look():         # (which server that is only its provider can say, where the settings have its address or name)
             try:
                 key = providersmod.known(path, name) or providersmod.confirmed(path, name)
-                GLib.idle_add(self.vps_restart_question, path, name, providersmod.called(path, name, key), key)
+                GLib.idle_add(self.vps_restart_question, path, name, providersmod.server_called(path, name, key), key)
             except (OSError, KiwiError) as e:
                 GLib.idle_add(self.toast, str(e), "bad")
         threading.Thread(target=look, daemon=True).start()

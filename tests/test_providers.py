@@ -178,9 +178,9 @@ class TestShed(unittest.TestCase):
         fleetstate._write(self.f.dir, {"server_installs": {"shed:west-7": old}})
         key = providers.known(self.path, "gate")
         self.assertEqual(key, "shed:west-7")
-        self.assertEqual(providers.called(self.path, "gate", key), "west, shed:west-7")
+        self.assertEqual(providers.server_called(self.path, "gate", key), "west, shed:west-7")
         util.write_text(self.path, NETWORK.replace("vpn.example.org", "203.0.113.7"))
-        self.assertEqual(providers.called(self.path, "gate", "shed:west-7"), "203.0.113.7, shed:west-7")
+        self.assertEqual(providers.server_called(self.path, "gate", "shed:west-7"), "203.0.113.7, shed:west-7")
         self.assertEqual(self.shed.calls, [])
 
     def test_a_resumed_update_checks_a_text_id_before_reboot(self):

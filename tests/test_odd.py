@@ -62,6 +62,98 @@ class TestOdd(StoreBase):
         self.assertEqual(self.texts(), ["3 machines restarted at once, not planned: a power cut?"])
         self.assertEqual(self.texts(now=time.time() + 25 * 3600), [])                             # yesterday's is in the audit log
 
+    def say(self, name, boot, body=b"os=Debian\nuptime=40\n"):
+        from kiwiserver import machineagent
+        self.now += 20
+        self.c.clock = lambda: self.now
+        self.c._agent_keys = lambda: {name: "k"}
+        self.c._back = lambda name: None
+        when = str(self.now)
+        self.assertIsNone(self.c.report(name, when, boot, machineagent.signature("k", name, when, boot, body), body))
+
+    def start_again(self):
+        # A power cut takes all of RAM, including the last reports and the shutdown messages.
+        self.c = controlmod.Control(self.f.path, kiwi_cmd=self.c.kiwi, clock=lambda: self.now,
+                                    run_dir=os.path.join(self.tmp, "ram-%d" % self.now))
+
+    @mock.patch.dict(os.environ, KIWI_CONTROL_HOST="damson")
+    def test_a_power_cut_took_this_node_too(self):
+        for n in ("damson", "nashi", "kumquat"):
+            self.say(n, "one")
+        for i, order in enumerate((("damson", "nashi"), ("nashi", "damson"))):
+            self.start_again()
+            self.say("kumquat", "one")
+            for n in order:
+                self.say(n, "again%d" % i)
+            self.now += 400
+            due = self.c._restarts_due()
+            self.assertEqual([x["host"] for x in due], ["damson", "nashi"])
+            self.assertEqual({x["at"] for x in due}, {self.now - 440, self.now - 460})
+            util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": self.now, "hosts": []}))
+            self.c.tell()
+            self.assertEqual([x["host"] for x in self.c.restarted()], ["damson", "nashi"])
+            self.start_again()
+            for n in order:
+                self.say(n, "again%d" % i)
+            self.now += 400
+            self.assertEqual(self.c._restarts_due(), [])
+            self.assertEqual(sum(e["what"] == "restarted unasked" for e in self.c.audit_tail(30)), 2 * (i + 1))
+
+    @mock.patch.dict(os.environ, KIWI_CONTROL_HOST="damson")
+    def test_a_restart_here_alone_and_planned_restarts_are_quiet(self):
+        for n in ("damson", "nashi", "kumquat"):
+            self.say(n, "one")
+        self.start_again()
+        self.say("damson", "two")                         # only this node
+        self.say("nashi", "one")
+        self.say("kumquat", "one")
+        self.now += 1000
+        self.assertEqual(self.texts(), [])
+        self.say("damson", "two", b"kiwi-last reboot an update\n")
+        self.c._goes_down("nashi", "reboot", by="pixel", job="j")
+        self.start_again()
+        self.say("damson", "three")
+        self.say("nashi", "two")
+        self.say("kumquat", "two")                       # the only one nobody planned
+        self.assertEqual(self.texts(), ["kumquat restarted, not planned"])
+        self.c._forget_reports(["nashi"])
+        self.start_again()
+        self.say("nashi", "new")
+        self.say("kumquat", "two")
+        self.assertEqual(self.texts(), ["kumquat restarted, not planned"])
+
+    def test_only_the_boot_that_said_goodbye_was_planned(self):
+        self.say("lime", "one")
+        self.say("lime", "one", b"kiwi-last update\n")
+        self.now += 10800                    # it restarted on time, but the control node was away for hours
+        self.start_again()
+        self.say("lime", "two", b"uptime=10800\n")
+        self.assertEqual(self.texts(), [])
+        self.say("lime", "")
+        self.assertIsNotNone(self.c.report("lime", str(self.now), "three", "wrong", b"os=Debian\n"))
+        self.start_again()
+        self.say("lime", "three")
+        self.assertEqual(self.texts(), ["lime restarted, not planned"])
+
+    def test_a_full_disk_keeps_the_last_boot_and_the_next_report_tries_again(self):
+        self.say("lime", "one")
+        path = os.path.join(self.c.dir, "boots.json")
+        before, settle = util.read_text(path), util.settle
+
+        def full(tmp, dest, *args):
+            if dest == path:
+                raise OSError("full")
+            return settle(tmp, dest, *args)
+        with mock.patch.object(util, "settle", full), mock.patch.object(util, "warn") as warn:
+            self.say("lime", "two")
+            warn.assert_called()
+        self.assertEqual(util.read_text(path), before)
+        self.say("lime", "two")
+        self.start_again()
+        self.say("lime", "two")
+        self.assertEqual(self.texts(), ["lime restarted, not planned"])
+        self.assertEqual(sum(e["what"] == "restarted unasked" for e in self.c.audit_tail(30)), 1)
+
     def test_a_restart_is_unasked_only_when_it_was(self):
         """Through the machine's own reports: one that said it goes down, or that a job restarted, came back as it should."""
         from kiwiserver import machineagent

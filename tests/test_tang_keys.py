@@ -1183,7 +1183,7 @@ class TestTheNewBindingFirst(unittest.TestCase):
     """The outside review of 25 Dec 2026 (3.4): BIND_SCRIPT took the old binding out without trying the new one, and where
     the header had no room it took it out first without a word."""
 
-    def run_bind(self, passes, room=True):
+    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n"):
         from kiwiserver import unlock
         d = tempfile.mkdtemp(prefix="bind-")
         self.addCleanup(shutil.rmtree, d, True)
@@ -1200,7 +1200,7 @@ class TestTheNewBindingFirst(unittest.TestCase):
             with open(os.path.join(d, n), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(d, n), 0o755)
-        got = subprocess.run(["bash", "-c", unlock.BIND_SCRIPT], input=b"k\n/dev/vda3\n{}\n1\nprove\n", capture_output=True,
+        got = subprocess.run(["bash", "-c", unlock.BIND_SCRIPT], input=data, capture_output=True,
                              env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
         return got, open(log).read() if os.path.exists(log) else ""
 
@@ -1218,6 +1218,21 @@ class TestTheNewBindingFirst(unittest.TestCase):
         got, log = self.run_bind(passes=True, room=False)
         self.assertIn(b"no room beside the old binding", got.stdout)
         self.assertLess(log.index("clevis decrypt"), log.index("clevis luks unbind -f -d /dev/vda3 -s 1"))
+
+    def test_a_second_route_that_does_not_fit_leaves_the_first(self):
+        from kiwiserver import unlock
+        h = types.SimpleNamespace(name="lime", relay_urls={"home": ["http://second:7600"]}, cfg={"unlock": {"rings": ["home"]}})
+        old = "device /dev/vda3\n1: sss '{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"http://first:7600\"}]}}'\n"
+        tree = unlock.tree_of([{"url": "http://first:7600", "also": h.relay_urls["home"], "adv": {}}], 1)
+
+        def bind(tgt, script, data):
+            got, log = self.run_bind(passes=True, room=False, data=data)
+            self.assertNotEqual(got.returncode, 0)
+            self.assertNotIn("luks unbind", log)
+            raise KiwiError("no room")
+        with mock.patch.object(unlock, "_listing", return_value=old), mock.patch.object(unlock.remote, "run", bind), \
+                self.assertRaisesRegex(KiwiError, "no room"):
+            unlock._rebind(h, "lime", "k", tree)
 
     def test_without_room_the_old_one_goes_only_once_the_new_tree_gave_a_key_from_here(self):
         """The review of 26 Dec 2026: where the header had no room, the old binding went before anything showed that the new

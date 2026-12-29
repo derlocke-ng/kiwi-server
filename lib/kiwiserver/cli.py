@@ -703,7 +703,7 @@ class Renderer:
 
     def _scan(self):
         recs, needs_ca, master_ip = [], False, ""
-        master_host, public_host, vpn_ips = None, "", {}
+        forwards, vpn_ips = [], {}
         self._caches = []       # (LAN interface or None, hostname, registries, apt, site, its LAN address or "") of the nodes with the cache module
         self._clocks = []       # (LAN interface, name, site) of the nodes whose Pi-hole serves the time (dns.ntp)
         self._master_clock = False      # the master's Pi-hole serves the time at its mesh address
@@ -729,9 +729,10 @@ class Renderer:
                 if not spec.vpn_ip:
                     continue
                 vpn_ips[h.name] = spec.vpn_ip
-                if role.node_type == "master" and master_host is None:
-                    master_host = h
-                    public_host = str((h.module_settings.get("vpn-server") or {}).get("wg_host") or "")
+                if role.node_type == "master":
+                    vs = h.module_settings.get("vpn-server") or {}
+                    if vs.get("wg_host"):
+                        forwards.append((str(vs["wg_host"]), {str(k): v for k, v in (vs.get("unlock_relay") or {}).items()}))
                 if "control" in h.modules and not self._status_page:
                     c = h.module_settings.get("control") or {}
                     if c.get("status_page", True):
@@ -809,19 +810,22 @@ class Renderer:
         self._mesh_only = mesh_only
         words = namesmod.words(self.fleet, self.ms)
         self._words = {h: {n: words[n] for n in names if n in words} for h, names in self._names.items()}
-        # rings that machines at another site reach only through the master: it relays them over the
-        # mesh and keeps no key; such a machine finds them at the master's public address
+        # A machine at another site can ask through either master. Each passes the port on and holds no Tang key.
         self._relays = {}
-        if master_host is not None and public_host:
+        if forwards:
             try:
                 servers = unlock.ring_servers(self.fleet, lambda x: self.prepare(x))
                 self._relays = unlock.relays(self.fleet, servers, lambda s: vpn_ips.get(s.name, ""))
             except KiwiError as e:
                 util.warn("the Tang servers at other sites get no Tang port forward: %s" % e)
             for ring, e in self._relays.items():
+                # Keep the first URL. On another master a port forward written by hand can lead elsewhere.
+                urls = list(dict.fromkeys("http://%s:%d" % (util.bracketed(a), e["port"]) for i, (a, ports) in enumerate(forwards)
+                                          if not i or ports.get(str(e["port"]), e["to"]) == e["to"]))
                 for c in e["clients"]:
-                    c.cfg["unlock"] = dict(c.cfg["unlock"], via=dict(c.cfg["unlock"].get("via") or {},
-                                                                     **{ring: "http://%s:%d" % (util.bracketed(public_host), e["port"])}))
+                    c.cfg["unlock"] = dict(c.cfg["unlock"], via=dict(c.cfg["unlock"].get("via") or {}, **{ring: urls[0]}))
+                    if len(urls) > 1:       # only a port forward we made, never a Tang URL the person chose
+                        c.relay_urls = dict(getattr(c, "relay_urls", {}), **{ring: urls[1:]})
         self._records, self._needs_ca, self._master_ip = recs, needs_ca, master_ip
 
     def dns_records(self):
@@ -4184,7 +4188,7 @@ def ring_tree_files(fleet, roles, ms, h):
             adv = (known.get("%s/%s" % (server.name, ring)) or {}).get(key)
             if isinstance(server, unlock.OperatorRing) or server is h or not adv:
                 raise KeyError(ring)
-            out.append({"url": unlock.url(h, ring, server, port), "adv": adv})
+            out.append(unlock.tang_pin(h, ring, server, port, adv))
         return out
     try:
         tree = unlock.tree_of(pins(h.name), int(cfg.get("threshold") or 1), pins(h.name + ".now") if unlock.emergency(h) else None)

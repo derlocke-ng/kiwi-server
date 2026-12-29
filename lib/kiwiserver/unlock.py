@@ -264,16 +264,19 @@ done
 exit 0
 '''
 
-# stdin: the disk's key, the device, the Clevis tree, the slots to free, and "prove" or nothing. The new binding is in place
+# stdin: the disk's key, the device, the Clevis tree, the slots to free, "prove" or nothing and "keep" or nothing. The new binding is in place
 # before an old one goes, so a run that is cut off still leaves a way in; with "prove" the old ones go only once the new one
 # gave the disk's key from this machine (its Tang servers answer for it then: _rebind opens them for these minutes). Where
 # the header has no room for it, Self-unlock gives its up first; where there is still none, that is said before the old one
 # goes (the outside review of 25 Dec 2026, 3.4).
 BIND_SCRIPT = luks._PRELUDE + selfunlock.BINDINGS + r'''
-IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r prove
+IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r prove; IFS= read -r keep
 printf %s "$key" > "$d/key"
 bound=
 if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1
+elif [ "$keep" = keep ]; then
+    # Two ways to a Tang server take more room. Even on its own the new binding might not fit.
+    echo "could not bind the disk through both masters: the Clevis binding before stays" >&2; exit 1
 elif [ -n "$(self_slot "$dev")" ] && SELF_PATH off >/dev/null; then
     echo "self-unlock off"
     if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1; fi
@@ -1075,6 +1078,15 @@ def _in_ring(server, ring, command):
     return remote.run(remote.reach(server), "%s exec %s-tang-%s %s" % (runtime, prefix, ring, command)).decode(errors="replace")
 
 
+def tang_pin(host, ring, server, port, adv):
+    """One Tang server, with the same key through either master's port forward."""
+    pin = {"url": url(host, ring, server, port), "adv": adv}
+    also = getattr(host, "relay_urls", {}).get(ring)
+    if also:
+        pin["also"] = also
+    return pin
+
+
 def pins(host, servers, rings=None, key=None):
     """Where this host finds each of its rings, and the key each must answer with: the machine's own key there (tangkeys.py),
     `key` another one of its own (NAME.now, its emergency key). The controller's Tang server: its general key."""
@@ -1095,7 +1107,7 @@ def pins(host, servers, rings=None, key=None):
         thp, _general = ring_facts(server, ring)
         name = key or host.name
         adv = tangkeys.advs(host.fleet, server, ring, [name])[name]
-        out.append({"url": url(host, ring, server, port), "thp": thp, "adv": adv})
+        out.append(dict(tang_pin(host, ring, server, port, adv), thp=thp))
     return out
 
 
@@ -1114,12 +1126,20 @@ def emergency(host):
 
 def tree_of(main, n, now=None):
     """[{url, adv}] of its Tang servers, how many must answer, and the emergency key's: Clevis's sss tree."""
-    def tang(p):
-        return {"url": p["url"], "adv": json.loads(p["adv"]) if isinstance(p["adv"], str) else p["adv"]}
-    base = {"t": int(n), "pins": {"tang": [tang(p) for p in main]}}
+    def policy(group, need):
+        pins = {}
+        for p in group:
+            adv = json.loads(p["adv"]) if isinstance(p["adv"], str) else p["adv"]
+            ways = [{"url": u, "adv": adv} for u in [p["url"]] + p.get("also", [])]
+            if need > 1 and len(ways) > 1:      # two ways to one Tang server still give only one response
+                pins.setdefault("sss", []).append({"t": 1, "pins": {"tang": ways}})
+            else:
+                pins.setdefault("tang", []).extend(ways)
+        return {"t": need, "pins": pins}
+    base = policy(main, int(n))
     if not now:
         return base
-    return {"t": 1, "pins": {"sss": [base, {"t": 1, "pins": {"tang": [tang(p) for p in now]}}]}}
+    return {"t": 1, "pins": {"sss": [base, policy(now, 1)]}}
 
 
 def tang_urls(cfg):
@@ -1698,7 +1718,7 @@ def leash_urls(host, wanted_tree):
     out = []
     subs = ((wanted_tree or {}).get("pins") or {}).get("sss")
     # with a switch ring: its usual rings only; the switch ring is stopped on purpose (auto-unlock off)
-    urls = sorted(u for s in subs for u in tang_urls(s)) if subs else tang_urls(wanted_tree)
+    urls = sorted(u for s in subs for u in tang_urls(s)) if subs and wanted_tree.get("t") == 1 else tang_urls(wanted_tree)
     for p in [{"url": u} for u in urls]:
         try:
             h = urllib.parse.urlsplit(p["url"]).hostname
@@ -2414,7 +2434,8 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None):
     prove = bool(old) and servers is not None and not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]]
     if prove:
         tangkeys.lend(host.fleet, servers, [host.name], 2)
-    data = "%s\n%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if prove else "")
+    keep = old and getattr(host, "relay_urls", None)
+    data = "%s\n%s\n%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if prove else "", "keep" if keep else "")
     try:
         said = remote.run(tgt, BIND_SCRIPT, data.encode())
     finally:

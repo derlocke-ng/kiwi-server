@@ -607,7 +607,18 @@ class Control:
         self._book = threading.Lock()         # for _retrying
         self._password_lock = threading.Lock()        # password.json: a login writes it, and the switch on Controllers
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
-        self._boots = {}                      # machine -> the boot its last report came from
+        self._boots_path = os.path.join(self.dir, "boots.json")
+        self._boots_dirty = False
+        self._boots, self._planned = {}, {}   # machine -> its last boot, and until when a restart from it is expected
+        try:
+            kept = json.loads(util.read_text(self._boots_path))
+            self._boots = {n: b for n, b in kept["boots"].items() if isinstance(b, str) and b}
+            self._planned = {n: t for n, t in kept["planned"].items() if n in self._boots and isinstance(t, (int, float))}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            util.warn("control: could not read the last boots: %s" % e)
+        self._first_restarts = {}             # what changed while this node was away, in either order of reports
         self._restart_news = {}               # machine -> {boot, at, since}: back from a restart nobody planned, not told yet
         self._restart_told = {}               # machine -> {host, at, how, told}: the last such restart told (restarted())
         self._opened = None                   # who opened each machine's disk at its last start (opened)
@@ -642,7 +653,7 @@ class Control:
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self._orders_lock = threading.Lock()  # orders.json
         self._kept_seen = {}                  # machine -> what it said it keeps of an app's data from before (_note_kept)
-        self._down_lock = threading.Lock()    # _down
+        self._down_lock = threading.Lock()    # _down and boots.json
         self._down_from_jobs()
         self._coming = set()                  # machines a look after their report is under way for
         self._reads = {}                      # what a `--porcelain` read worked out, until the fleet changes (_read_once)
@@ -6336,6 +6347,8 @@ class Control:
                 with self._down_lock:
                     for h in [h for h, e in self._down.items() if e["job"] == meta["id"]]:
                         del self._down[h]
+                        if self._planned.pop(h, None) is not None:
+                            self._keep_boots()
             with self._ending:      # one job's ending at a time: the fleet's files, the book of waiting applies
                 try:
                     if self.store.is_open():
@@ -9311,7 +9324,13 @@ class Control:
                 if os.path.exists(path):
                     os.remove(path)
             if not desktops:
-                for kept in (self._boots, self._reported_at, self._reported_to, self._engine_said, self._host_keys_asked, self._noted,
+                with self._down_lock:
+                    self._first_restarts.pop(n, None)
+                    self._restart_news.pop(n, None)
+                    self._planned.pop(n, None)
+                    if self._boots.pop(n, None) is not None:
+                        self._keep_boots()
+                for kept in (self._reported_at, self._reported_to, self._engine_said, self._host_keys_asked, self._noted,
                              self._names_held):
                     kept.pop(n, None)
                 with self._opened_lock:
@@ -11810,6 +11829,57 @@ class Control:
             down = 0
         return self.clock() - got < self.MEDIA_RUNNING and down < got
 
+    def _keep_boots(self):
+        """With _down_lock held. A full disk must not stop the reports. The next one tries again."""
+        try:
+            self._put(self._boots_path, json.dumps({"boots": self._boots, "planned": self._planned}, sort_keys=True) + "\n")
+            self._boots_dirty = False
+        except OSError as e:
+            self._boots_dirty = True
+            util.warn("control: could not save the last boots: %s" % e)
+
+    TOGETHER = 900          # seconds between restarts that count as one outage (odd)
+
+    def _reported_boot(self, name, boot, body, first):
+        """Compare even this node's own boot by its machine agent's report. A restart here alone can be an update."""
+        from . import facts
+        # A job can still be waiting for this machine when the control node comes back.
+        down = boot and self._boots.get(name) != boot and name in {x["name"] for x in self.down()}
+        with self._down_lock:
+            before = self._boots.get(name)
+            if not boot or boot == before:
+                if self._boots_dirty:
+                    self._keep_boots()
+                return before
+            self._boots[name] = boot
+            until = self._planned.pop(name, 0)
+            self._keep_boots()
+            if not before or down or until < 0:
+                return before
+            now, up = self.clock(), None
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                up = facts.parse(body.decode(errors="replace")).get("uptime")
+            at = int(now - up) if isinstance(up, int) else int(now)
+            if until and at <= until:       # it restarted as planned but could not report until this node came back
+                return before
+            restart = {"boot": boot, "since": now, "at": at}
+            news = {name: restart}
+            me = os.environ.get("KIWI_CONTROL_HOST")
+            if first and me:
+                self._first_restarts[name] = restart
+                own = self._first_restarts.get(me)
+                if name == me:
+                    news = {}
+                if own and any(n != me and abs(r["at"] - own["at"]) < self.TOGETHER for n, r in self._first_restarts.items()):
+                    news[me] = self._first_restarts.pop(me)
+            for n, r in news.items():
+                try:
+                    self.audit("control", "restarted unasked", hosts=[n])
+                except OSError as e:
+                    util.warn("control: could not write the restart of %s in the audit log: %s" % (n, e))
+                self._restart_news[n] = r
+            return before
+
     def report(self, name, when, boot, sign, body):
         """A machine's agent says how the machine is. None when taken; else why not (the page
         answers 403 with it). A report that is taken is the machine's state for the next look,
@@ -11847,6 +11917,11 @@ class Control:
                             json.dumps({"at": int(self.clock()), "reason": reason[:20], "why": said[:200], "boot": boot[:64]}) + "\n", 0o600)
             if reason in ("reboot", "poweroff", "halt"):
                 self._goes_down(name, "reboot" if reason == "reboot" else "poweroff", boot=boot)
+            else:
+                with self._down_lock:
+                    if boot and boot == self._boots.get(name):
+                        self._planned[name] = self.clock() + 7200
+                        self._keep_boots()
             self.audit("control", "%s goes down: %s%s" % (name, {"reboot": "it restarts", "poweroff": "it switches off",
                                                                  "halt": "it stops"}.get(reason, "it stops"),
                                                           " (%s)" % said[:120] if said else ""), host=name)
@@ -11882,24 +11957,11 @@ class Control:
         self._links_heard(name, body)
         with contextlib.suppress(OSError, ValueError):
             self._note_kept(name, body)
-        before = self._boots.get(name)
-        if boot and before != boot:
+        before = self._reported_boot(name, boot, body, not last)
+        if boot and (not last or before != boot):
             self._erase_outlived(name, boot)
-        try:            # (its last words before it went: any of them, also an update's)
-            said_so = self.clock() - os.path.getmtime(os.path.join(self.reports_dir, name + ".last")) < 7200
-        except OSError:
-            said_so = False
-        if before and boot and before != boot and not said_so and name not in {x["name"] for x in self.down()}:
-            # nobody asked for it, and it did not say so itself before it went (a clean shutdown does): a power cut, a crash
-            self.audit("control", "restarted unasked", hosts=[name])
-            with contextlib.suppress(OSError, ValueError, TypeError):      # (told with the next look: tell, health.restarts)
-                from . import facts
-                up = facts.parse(body.decode(errors="replace")).get("uptime")
-                self._restart_news[name] = {"boot": boot, "since": self.clock(),
-                                            "at": int(self.clock() - up) if isinstance(up, int) else int(self.clock())}
-        self._boots[name] = boot
         self._tang_planned_over(name, boot)
-        for n in sorted(({name} if before != boot else set()) | set(self._opened_ask)):
+        for n in sorted(({name} if not last or before != boot else set()) | set(self._opened_ask)):
             try:                    # (before the restart's job says that it is back)
                 with self._opened_lock:
                     self._opening(n)
@@ -12361,11 +12423,16 @@ class Control:
     def _goes_down(self, name, why, by="", boot=None, job=None):
         """A machine goes down on purpose, from now on: `by` who started it, when that is known. What a job said first stays
         when the machine's own last word follows."""
+        from . import watchdog
         with self._down_lock:
             was = self._down.get(name) or {}
             fresh = was and self.clock() - was["at"] < 900
             self._down[name] = {"why": was["why"] if fresh else why, "by": (was.get("by") if fresh else "") or by, "job": job or was.get("job"),
                                 "at": was["at"] if fresh else int(self.clock()), "boot": boot or (was.get("boot") if fresh else None) or self._boots.get(name)}
+            if self._boots.get(name) and self._down[name]["boot"] == self._boots[name]:
+                # Its last report counts for two hours, a job as long as down() says. A power off has no deadline.
+                self._planned[name] = -1 if why == "poweroff" else self.clock() + (7200 if boot else watchdog.PLANNED_WAIT)
+                self._keep_boots()
 
     def _came_up(self, name, boot):
         """A report of a machine: with another boot it is back. One whose boot before is not known counts a minute after."""
@@ -12814,7 +12881,7 @@ class Control:
             what, host = e.get("what"), (e.get("hosts") or ["A machine"])[0]
             if what == "restarted unasked":
                 # a power cut takes many at once: one entry
-                if restarts and t - restarts[-1]["at"] < 900:
+                if restarts and t - restarts[-1]["at"] < self.TOGETHER:
                     restarts[-1]["hosts"].append(host)
                 else:
                     restarts.append({"at": int(t), "hosts": [host]})

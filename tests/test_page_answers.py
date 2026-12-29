@@ -21,7 +21,7 @@ from test_kiwiserver import _have_web, have  # noqa: E402
 OWN = {"/login", "/login/who", "/login/recovery", "/logout", "/page-used", "/lock-page", "/unlock-page", "/lock", "/setup", "/setup/fetch", "/setup/offsite", "/setup/restore", "/setup/hoster", "/recover", "/recovery/try", "/machines/hoster", "/play/do", "/play/out",
        "/join/{ident}/add", "/join/{ident}/password"}
 # what a page is given that it shows as the answer: words, or something shown once
-SHOWN = {"say", "said", "error", "card_error", "join", "own", "config", "key", "made", "shown", "ca_made", "cert", "changed", "done", "invite", "rows"}
+SHOWN = {"say", "said", "error", "card_error", "join", "own", "config", "key", "made", "shown", "ca_made", "cert", "changed", "done", "invite", "rows", "ended"}
 # pages that are an answer themselves (change_key: test_change_key_answers reads its ends)
 PAGES = {"login_page", "login_view", "went", "added", "back_to_add", "order_and_back", "settings_post", "account_imported_place", "change_key"}
 

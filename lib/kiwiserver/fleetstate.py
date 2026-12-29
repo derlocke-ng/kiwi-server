@@ -339,7 +339,7 @@ def receive(fleet_dir, steps):
     change of its line here gives way (the review of 22 Nov 2026: an outbox sent hours later wrote
     over newer values); one without a time is taken, as before. Never one of HERE_ONLY: an older copy would start again what a
     person stopped."""
-    steps = [s for s in steps if not (isinstance(s, (list, tuple)) and len(s) > 1 and isinstance(s[1], (list, tuple)) and s[1] and str(s[1][0]) in HERE_ONLY)]
+    steps = [s for s in steps or [] if not (isinstance(s, (list, tuple)) and len(s) > 1 and isinstance(s[1], (list, tuple)) and s[1] and str(s[1][0]) in HERE_ONLY)]
     with lock(fleet_dir):
         stamps, now = _times(fleet_dir), int(time.time())
         state = apply(read(fleet_dir, strict=True), steps, stamps, now)

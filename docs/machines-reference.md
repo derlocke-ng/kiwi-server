@@ -72,7 +72,7 @@ A Debian, Armbian or Fedora CoreOS machine has a firewall of its own (nftables, 
 `inet kiwi`); uCore brings firewalld, which kiwi-server sets up. Only SSH and the ports its apps need are open to its networks.
 Its containers, and what comes to it over the VPN, reach it as before. New SSH
 connections from one address are limited by the nftables rules to 20 a minute. A machine with the
-`fail2ban` app (every master) keeps that app's own limit instead.
+`fail2ban` app uses that app's limit instead.
 
 - Every apply writes the rules again from the machine's apps and loads them only
   when they changed. `kiwi-firewall.service` loads them at every boot.

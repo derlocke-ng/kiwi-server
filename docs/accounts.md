@@ -6,8 +6,9 @@ password. No email is needed.
 ## Turn it on
 
 1. On the control page, open the machine that should run it, then *Settings*, and tick **Accounts (Kanidm)**. Save, then apply.
-2. Open **Accounts** and connect your services: at each one, press **Enable single sign-on**. This works for Nextcloud, Forgejo, Paperless,
-   Vaultwarden and Immich. Apply the machine again.
+2. In **Accounts**, press **Enable single sign-on** for each service you want to connect.
+   Apply the machine for Nextcloud, Forgejo, Paperless, Vaultwarden, Immich or **Game page (play)**.
+   **Control page** needs no apply.
 
 People then find a button for the network's accounts on the login page of each service. In Vaultwarden they still choose a master password,
 which unlocks their passwords and never leaves their device.
@@ -24,6 +25,8 @@ The sign-up page is at `https://id.<machine>.<domain>/join`. It opens on the VPN
 its own: [public accounts](#public-accounts).
 
 ### From a CSV file
+
+In **Accounts**, choose **⋮ → Import CSV…**, or run
 
 ```bash
 kiwi-server accounts ~/kiwi/fleet.yaml import people.csv
@@ -65,14 +68,14 @@ network. The control node gets no public address for this.
 | | |
 |---|---|
 | **Account names** | `userName` becomes the account's name and its id. It must be 2-32 lowercase letters, digits, `-` and `_`, starting with a letter; capital letters are made lowercase. Any other value, for example a UPN such as `anna.berg@corp.example`, is refused with an error that names the attribute mapping. Send a valid name there: in Entra ID `mailNickname` or an expression such as `Replace(ToLower([mailNickname]), ".", , , "-", , )`, in Okta the application username format. Keep `userName` as the matching attribute. |
-| **What is kept** | `userName`, `displayName` (or `name` when no display name is sent), one email address (the primary one, else the work one) and `active`. Other attributes are accepted and not kept. Remove them from the attribute mapping, so that the tool does not send them again and again. |
+| **What is kept** | `userName`, `displayName` (or `name` when no display name is sent), one email address (primary, otherwise work, otherwise the first in the list) and `active`. Other attributes are accepted and not kept. Remove them from the attribute mapping, so that the tool does not send them again and again. |
 | **Disabling** | `active` set to false sets the account's expiry into the past. The person can then no longer log in anywhere. `active` set to true removes the expiry again. |
-| **Groups** | A group's `displayName` is its name, with the same rule as account names. Name a group `admins`, `computers` or `tech` to give its members those rights. Kanidm's own groups (`idm_*`, `system_*`, `domain_*`) are not visible through SCIM. The groups `admins`, `computers`, `tech` and `jabber` cannot be deleted; only their members change. The last active admin is not deleted, disabled or taken out of `admins` over SCIM (error 400): make another admin first, or do it on the Accounts page, which asks. |
+| **Groups** | A group's `displayName` is its name, with the same rule as account names. The groups `admins`, `operators` and `viewers` grant control page roles. SCIM can change their members and those of `computers`, `tech` and `jabber`. It cannot delete these six groups. Kanidm's own groups (`idm_*`, `system_*`, `domain_*`) are hidden. The last active admin is not deleted, disabled or taken out of `admins` over SCIM (error 400): make another admin first, or do it on the Accounts page, which asks. |
 | **Not offered** | Renaming an account or a group, passwords, and bulk requests. A new person sets their first password with a **Reset link** from the Accounts page. |
 | **The token** | There is one SCIM token at a time. **New token** replaces it, and **Withdraw…** ends it. Every change made through SCIM is in the audit log under the name `scim`. |
 
 The API follows Microsoft's and Okta's published SCIM request examples, including Entra ID's older forms (`"op": "Replace"`,
-`"value": "False"`). It has been tested against those examples, not yet against a real Entra ID or Okta tenant.
+`"value": "False"`).
 
 ## Public accounts
 
@@ -83,7 +86,7 @@ Kanidm with people, passwords, invite codes and a sign-up page of its own. The n
    [public services](public-services.md) describes. Save, then apply.
 2. Open **Accounts** and press **Enable single sign-on** at Forgejo or Nextcloud in the row that says *public accounts*. Apply that machine.
 
-People sign up at `https://id.example.org/join`. Their requests wait under *Waiting for you*, marked *public*. The sections *Public accounts*
+With **Sign-up page** on (the default), anyone on the Internet can request an account at `https://id.example.org/join`. Their requests wait under *Waiting for you*, marked *public*. The sections *Public accounts*
 and *Public invite codes* list the people and the codes.
 
 | | |
@@ -104,17 +107,19 @@ Press **Reset link** at their account and send them the link. It sets a new pass
 
 ## Make someone an admin
 
-Turn on **Admin** at their account. From their next login they are an admin in Nextcloud, Forgejo and Immich. When you turn it off, they
-lose the right at once, in open sessions too. Paperless and Vaultwarden keep admins of
-their own.
+Under **Accounts**, turn on **Admin** at the person's account. This adds them to `admins` and gives them full access
+to the control page, including all secrets, and `sudo` on managed desktops. **Desktop login** allows them to sign in there.
+At their next login they are also an admin in Nextcloud, Forgejo and Immich. Turning off **Admin** removes these rights
+as soon as each app receives the change. Paperless and Vaultwarden have their own admins.
 
 ## When someone leaves
 
+- To revoke access to the network and rotate keys, open the person's ⋮ and choose [**Offboard…**](control-reference.md#offboard-a-person).
 - **Disable…** ends the login and what is open in the apps: sessions, API tokens, SSH keys. **Enable** undoes it.
   [What ends in each app](control-reference.md#disable-an-account).
 - **Delete…** removes the account, and ends the same. Their files, photos and documents stay in the services.
-- **Erase everywhere…** removes those too, in Nextcloud, Immich, Paperless, Forgejo and XMPP. The page first asks each of them what it keeps of
-  the person, and shows you the list before anything is deleted. Some entries are not ticked, for example documents that the law may make you
+- **Erase everywhere…** can delete data from Nextcloud, Immich, Paperless, Forgejo and XMPP, and records from the sign-up page.
+  Review the list before you delete anything. Some entries are not ticked, for example documents that the law may make you
   keep. Services marked *by hand*, Vaultwarden for one, are not asked: delete the person there yourself.
 - **Erase deleted user…**, behind the ⋮ of the page, does the same for an account that is gone already: you type the name it had.
 - **Backups** keep the data until old backups are pruned. The page says how long that can take with your settings.
@@ -135,8 +140,8 @@ An XMPP address is an account of its own: a new person can register an address t
 
 People cannot change their account name themselves, unless `self_rename` is on in the accounts app's settings.
 
-A person can also ask for a copy of what the network keeps about them. So far there is only a command for it. Some things are not in the copy,
-passwords and chat history for example, and its README says which: [Download a person's data](control-reference.md#download-a-persons-data).
+On the control page, open **Accounts** and choose [**Download their data**](control-reference.md#download-a-persons-data).
+Copy the password before leaving the page. Open the AES-256 zip with 7-Zip or Keka. Its README lists what the export omits.
 
 ## People change their display name
 

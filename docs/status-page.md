@@ -16,8 +16,8 @@ It shows no settings and no admin pages. The name of a single machine, such as `
 
 ### For people outside your network
 
-You can show the same page on the Internet, with only the services that are open to the Internet. Open your control node's *Settings* and
-give it a public name for the status page. Nothing about your machines, games or VPN appears there.
+The public page shows only public services. [Point a name at the master](public-services.md) and enter it in
+*status.<machine> from the Internet* under **Settings → Exposure** for the control app. Save and apply the master first, then the control node.
 
 ## Get told when something is wrong
 
@@ -25,8 +25,8 @@ Open **Network settings** on the control page and fill in one or more of these u
 
 | Field | What it does |
 |---|---|
-| *Mail to*, *SMTP server* | sends an email. Your mail provider tells you the server's name |
-| *ntfy topic* | shows a message on your phone, with the free app [ntfy](https://ntfy.sh). Choose a topic name that nobody can guess |
+| *Mail to*, *SMTP server* | sends email. If the server requires a login, fill in *SMTP user* and *SMTP password* |
+| *ntfy topic* | shows a message on your phone, with the free app [ntfy](https://ntfy.sh). Enter the full topic URL, such as `https://ntfy.sh/your-private-topic` |
 | *Webhook* | sends the message to another program, such as a chat room or an SMS service |
 
 Press **Send test notification** to try it.
@@ -41,5 +41,5 @@ calls it after every check, and the service tells you when the calls stop.
 
 ## More pages it can serve
 
-- **Games**: people can start and stop game servers themselves, without being admins: [The game page](control-reference.md#the-game-page).
+- **Games**: people with the **Game page** right can start and stop game servers: [The game page](control-reference.md#the-game-page).
 - **A website**: a few pages of your own under your own name: [A website for strangers](control-reference.md#a-website-for-strangers).

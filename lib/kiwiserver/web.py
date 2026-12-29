@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from . import addflow, addone
+from . import addflow, addone, adopt
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
@@ -1364,6 +1364,10 @@ while, and when it is OK again. What everyone on your network sees without a log
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
 <p id="say" class="banner {{ 'warn' if job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) or job.state == 'stopped' and job.rc == 75 else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
+{% if adoption %}<form method="post" action="/machines/adopt">{{ tok }}
+<input type="hidden" name="name" value="{{ job.hosts[0] }}"><input type="hidden" name="login" value="{{ adoption[0] }}"><input type="hidden" name="address" value="{{ adoption[1] }}">
+<label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off" required>
+<button class="primary">Adopt again</button></form>{% endif %}
 {% if archive %}<a class="btn primary" href="{{ archive.href }}">Download zip</a> <span class="muted">One download only.</span>{% endif %}
 {% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
@@ -1776,7 +1780,7 @@ onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret st
 <div class="gh" id="lost"><h2>Lost controller</h2><span>{{ info("Removing a controller stops it from getting anything new. It still knows the secrets it saw: rotate them here, one after the other.") }}</span></div>
 <div class="card list">
 <details class="lf"{% if rot.pending %} open{% endif %}><summary class="li"><span><b>1. SSH keys</b><small>{% if rot.pending %}Under way: {{ rot.pending|join(", ") }} still on the old SSH keys
-{%- elif rot.last %}Last rotated {{ said_at(rot.last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+{%- elif rot.last %}Last rotated {{ said_at(rot.last, "%Y-%m-%d") }}{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.pending %}Power them on, then press again. {% endif %}Every machine gets a new SSH key; the old one stops working when the last machine has changed. Nothing restarts.</p>
 <form method="post" action="/run" onsubmit="return confirm('Rotate the SSH keys on every machine now?')">{{ tok }}
 <input type="hidden" name="action" value="rotate"><button class="primary">Rotate SSH keys</button></form>
@@ -1787,7 +1791,7 @@ onsubmit="return confirm('Skip {{ n }}? Its old SSH key stops working when the o
 <p class="muted small">Something outside this network that you gave the network's SSH key by hand (a PC, a NAS) is not
 reached: it needs the new SSH key.</p></div></details>
 <details class="lf"{% if rot.seed_pending %} open{% endif %}><summary class="li"><span><b>2. Service secrets</b><small>{% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones
-{%- elif rot.seed_last %}Last rotated {{ said_at(rot.seed_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+{%- elif rot.seed_last %}Last rotated {{ said_at(rot.seed_last, "%Y-%m-%d") }}{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the password for Pi-hole's admin page. Each
 machine is updated; some apps restart for a moment and may ask you to log in again. The generated database and
 admin passwords change too where the app has a way for it. A password you gave an app's admin yourself stays. Desktop
@@ -1815,13 +1819,15 @@ onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until 
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><input type="hidden" name="host" value="{{ n }}">
 <button class="small">Skip {{ n }}</button></form>{% endfor %}</div>{% endfor %}</div></details>{% endif %}
 {% set n0 = 3 if rot.rings else 2 %}
-{% if rot.ca %}<details class="lf"{% if rot.ca.under_way %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ said_at(rot.ca.begun, "%Y-%m-%d") }}: the old and the new CA are trusted
-{%- elif rot.ca.last %}Last rotated {{ said_at(rot.ca.last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+{% if rot.ca %}<details class="lf"{% if rot.ca.under_way or rot.ca.finishing %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ said_at(rot.ca.begun, "%Y-%m-%d") }}: the old and the new CA are trusted
+{%- elif rot.ca.finishing %}Finish was interrupted{% elif rot.ca.last %}Last rotated {{ said_at(rot.ca.last, "%Y-%m-%d") }}{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">A new CA beside the old one. Every machine gets a certificate from the new CA at once; machines, desktops and
 controllers trust both with their next update, and a device that has only the old CA certificate still reaches every machine.
 A day after every machine and desktop trusts the new CA, and the apps that read it at their start have restarted in their
 maintenance window, the control node finishes: from then on only the new CA is trusted.</p>
-{% if rot.ca.under_way %}<p class="muted small">Before it finishes: phones and computers where the CA certificate was imported by hand
+{% if rot.ca.finishing %}<form method="post" action="/run">{{ tok }}
+<input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="finish"><button class="primary">Finish now</button></form>
+{% elif rot.ca.under_way %}<p class="muted small">Before it finishes: phones and computers where the CA certificate was imported by hand
 need the new one (linked networks learn it over the link): <a href="/api/client/ca" download="kiwiCA.pem">kiwiCA.pem</a> (both CA certificates).</p>
 {% if rot.ca.waits %}<p class="small">Finish waits for: {% for w in rot.ca.waits %}<strong>{{ w.name }}</strong> ({{ w.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
 <button class="primary" disabled title="Finish waits until every machine, desktop and linked network trusts the new CA and their apps have restarted">Finish now</button>
@@ -1869,7 +1875,7 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required>
 <button>Change password</button></form></div></details></div>
 <div class="li"><span><b>WireGuard keys of the machines</b><small>{% if rot.machine_pending %}Under way: {{ rot.machine_pending|join(", ") }} still on the old ones
-{%- elif rot.machine_last %}Last rotated {{ said_at(rot.machine_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span>
+{%- elif rot.machine_last %}Last rotated {{ said_at(rot.machine_last, "%Y-%m-%d") }}{% endif %}</small></span>
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the WireGuard keys? Each machine makes a new one and updates.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-machine-key"><button class="small">Rotate</button></form>
 {% for n in rot.machine_pending %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Skip {{ n }}? Its master keeps accepting the key it has.')">{{ tok }}
@@ -3197,6 +3203,9 @@ def make_app(control: Control):
                 await asyncio.sleep(0.1)
         over = control.charge.over
         if over is None:
+            # Machine reports have their own hold below. The CA is public, even while the control nodes wait.
+            if agent and path not in ("/api/report", "/api/machines/report", "/api/client/ca", "/api/device/near") and control.charge.holds():
+                return JSONResponse({"error": "waiting for the control node"}, status_code=503)
             return await call_next(request)
         if agent:
             return JSONResponse({"error": control.charge.holds()}, status_code=421)
@@ -5502,7 +5511,7 @@ def make_app(control: Control):
     async def machines_adopt(request: Request, address: str = Form(""), login: str = Form("root"), password: str = Form(""),
                              preset: str = Form("cloud"), name: str = Form(""), gateway: str = Form(""), kind: str = Form("home"),
                              plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
-        """It runs Debian already: taken over by a job, its login's password given once (adopt_debian)."""
+        """It runs Debian already: taken over by a job with its key or a password given once (adopt_debian)."""
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -7474,6 +7483,13 @@ def make_app(control: Control):
                "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
         may_log = allowed(request, "jobs")      # (its log is asked for by who may read it; its state and summary by everyone)
         retry = may_retry(request, j)
+        # SSH and sudo ask in the job, after Add machine has closed. Offer the field here, for that same machine only.
+        adoption = None
+        if j["action"] == "adopt-debian" and j["state"] == "failed" and j.get("error") in (adopt.SSH_PASSWORD, adopt.SUDO_PASSWORD) and allowed(request, "settings"):
+            login, address = j["ask"]["at"].split("@")
+            if control._not_adopted_yet(address, j["hosts"][0]):
+                adoption = login, address
+                say["failed"] = j["error"]
         goes_on = retry and (j["action"] != "setup" or (j.get("ask") or {}).get("only"))     # (of any other setup Retry is the set-up alone)
         if not goes_on:
             say["stopped"] = "Stopped. What it changed until then stays."
@@ -7557,7 +7573,7 @@ def make_app(control: Control):
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
         return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
-                    retry=retry, may_log=may_log, archive=archive)
+                    retry=retry, may_log=may_log, archive=archive, adoption=adoption)
 
     def may_retry(request, j):
         """What Retry of a job would do (control.retry); None for who may not start it."""
@@ -7647,7 +7663,7 @@ def make_app(control: Control):
         need_job(request, action, at)
         if action == "peer-remove" and body.get("confirmed") is not True:
             return JSONResponse({"error": "Confirm removal of this VPN peer first."}, status_code=400)
-        if action in ("adopt-debian", "router"):        # each needs a password, which only these routes carry
+        if action in ("adopt-debian", "router"):        # only their own routes carry a login password
             route = "/api/routers" if action == "router" else "/api/machines/adopt"
             return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
         again = body.get("again", False)        # {"again": true}: Install at …, of one installed before too; false is no
@@ -7672,13 +7688,14 @@ def make_app(control: Control):
     reporting = {}              # a machine's name -> [its reports' turn, how many hold or wait for it]
 
     @contextlib.asynccontextmanager
-    async def in_order(name):
+    async def in_order(name, prefix=""):
         """One machine's reports one after the other, in the order they came (asyncio.Lock: first come, first served). They
         run in threads now, and two at once could leave the older one's state over the newer's (backlog 547). Kept only while
         one is asked."""
         if not HOST.match(name or ""):          # (refused in report: no machine of that name)
             yield
             return
+        name = prefix + name
         turn = reporting.setdefault(name, [asyncio.Lock(), 0])
         turn[1] += 1
         try:
@@ -7699,6 +7716,8 @@ def make_app(control: Control):
             return await agent_reported(request, body)
 
     async def agent_reported(request, body):
+        if control.charge.holds():
+            return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         h = request.headers
         # (in a thread: what a report sets going may wait for the network's lock, and the page waits for nothing)
         why = await run_in_threadpool(control.report, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
@@ -7707,10 +7726,19 @@ def make_app(control: Control):
             control.reported_to(h.get("x-kiwi-host") or "", h.get("host"))
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
-        if control.charge.holds():              # another machine may be the control node: it is taken, and nothing is told to do
-            return PlainTextResponse("")
+        if control.charge.holds():
+            return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         if h.get("x-kiwi-orders") == "1":       # an agent that takes orders: its orders, one line each
-            lines = list(await run_in_threadpool(control.answer, h.get("x-kiwi-host") or "", body))
+            name = h.get("x-kiwi-host") or ""
+            try:
+                keys = await run_in_threadpool(control._agent_keys)
+            except (KiwiError, OSError, ValueError):
+                return JSONResponse({"error": "waiting for the control node"}, status_code=503)
+            if name not in keys:
+                return JSONResponse({"error": "no such machine"}, status_code=403)
+            lines = await run_in_threadpool(control.answer, name, body)
+            if lines is None:
+                return JSONResponse({"error": "could not record the jobs. Try again."}, status_code=503)
             if h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
                 # an agent that keeps its machine current: the pieces it should run (docs/design/engine.md)
                 try:
@@ -7745,7 +7773,9 @@ def make_app(control: Control):
                     lines += await run_in_threadpool(control.tang_lines, h.get("x-kiwi-host") or "")
                 except (KiwiError, OSError, ValueError, KeyError):
                     pass
-            return PlainTextResponse("".join(line + "\n" for line in lines))
+            answer = "".join(line + "\n" for line in lines).encode()
+            reply = machineagent.reply_signature(keys[name], name, (h.get("x-kiwi-sign") or "").strip().lower(), answer)
+            return PlainTextResponse(answer, headers={"X-Kiwi-Reply": reply, "Cache-Control": "no-store"})
         return JSONResponse({"ok": True})
 
     @app.post("/api/agent/first-key")
@@ -7755,7 +7785,7 @@ def make_app(control: Control):
         h = request.headers
         line, why = await run_in_threadpool(control.first_key, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
                                             h.get("x-kiwi-boot") or "", h.get("x-kiwi-media") or "", h.get("x-kiwi-sign") or "",
-                                            request.client.host if request.client else "")
+                                            address(request))
         if line is None:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         return PlainTextResponse(line + "\n")
@@ -7825,23 +7855,34 @@ def make_app(control: Control):
         body = await request.body()          # (clientagent.LIMIT bytes at most: BODY_LIMITS)
         h = request.headers
         name = h.get("x-kiwi-client") or ""
+        async with in_order(name, "client:"):
+            return await client_reported(name, h, body)
+
+    async def client_reported(name, h, body):
+        if control.charge.holds():          # the other control node may have taken over while this one waited its turn
+            return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         held = h.get("x-kiwi-answers") or ""
         why = await run_in_threadpool(control.client_report, name, h.get("x-kiwi-time") or "", held, h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         await run_in_threadpool(control.client_at, name, h.get("host"))
         if control.charge.holds():
-            return PlainTextResponse("")
+            return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         if h.get("x-kiwi-orders") == "1":
-            return PlainTextResponse("".join(line + "\n" for line in await run_in_threadpool(control.client_answer, name, held, body)))
+            lines = await run_in_threadpool(control.client_answer, name, held, body)
+            if lines is None:
+                return JSONResponse({"error": "could not record the jobs. Try again."}, status_code=503)
+            return await run_in_threadpool(desktop_reply, h, "report", "".join(line + "\n" for line in lines).encode())
         return JSONResponse({"ok": True})
 
-    @app.post("/api/client/first-key")
+    @app.post("/api/client/first-key", dependencies=[Depends(desktop_check)])
     async def client_first_key(request: Request):
         """A computer that was just enrolled registers the public half of the signing key it made. No login: signed with the
         one-time key its enrolment code brought (Control.client_enrol)."""
         body = await request.body()
         h = request.headers
+        if not await run_in_threadpool(control.first_try, address(request), True):
+            return PlainTextResponse("too many tries from here: again in a minute", status_code=429, headers={"Retry-After": "60"})
         why = await run_in_threadpool(control.client_enrol, h.get("x-kiwi-client") or "", body, h.get("x-kiwi-sign") or "")
         if why:
             return PlainTextResponse(why + "\n", status_code=410 if why == clientagentmod.CODE_USED else
@@ -7902,6 +7943,18 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
+    def desktop_reply(h, what, body, sign=None):
+        # The request signature is fresh even for two reports in one second. Desktops fetching their first
+        # update still check X-Kiwi-Sign, so the signature for this request travels beside it.
+        headers = {"Cache-Control": "no-store"}
+        if sign:
+            headers["X-Kiwi-Sign"] = sign
+        got, reply = control._signed_for(h.get("x-kiwi-answers"), what, h.get("x-kiwi-client"), body, h.get("x-kiwi-sign"))
+        if got is None:
+            return JSONResponse({"error": reply}, status_code=503)
+        headers["X-Kiwi-Reply"] = reply
+        return PlainTextResponse(body, headers=headers)
+
     @app.get("/api/client/agent", dependencies=[Depends(desktop_check)])
     def client_agent(request: Request):
         """The newest agent for a person's computer, asked for with its own key, signed with the key of its answers."""
@@ -7910,7 +7963,7 @@ def make_app(control: Control):
                                          h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
-        return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
+        return desktop_reply(h, "agent", body, sig)
 
     @app.get("/api/client/profile", dependencies=[Depends(desktop_check)])
     def client_profile(request: Request):
@@ -7921,7 +7974,7 @@ def make_app(control: Control):
         body, sig = control.client_profile(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-answers") or "", h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
-        return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
+        return desktop_reply(h, "profile", body, sig)
 
     @app.get("/api/client/near", dependencies=[Depends(desktop_check)])
     def client_near(request: Request):
@@ -7932,7 +7985,7 @@ def make_app(control: Control):
                                         h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 404 if sig.startswith("no node") else 403)
-        return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
+        return desktop_reply(h, "near", body, sig)
 
     @app.get("/api/device/near")
     def device_near(request: Request):

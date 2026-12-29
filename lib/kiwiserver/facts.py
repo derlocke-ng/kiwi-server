@@ -10,9 +10,10 @@ import ipaddress
 import json
 import re
 import time
-from . import atrest, bootopen, card, firmware, osimage, selfunlock, util
+from . import atrest, bootopen, card, diskhealth, firmware, osimage, selfunlock, util
 
 MARK = "--- kiwi-facts ---"
+MARK_LINE = "^" + MARK + r"(?:\r?\n|\Z)"
 
 # what `kiwi-server status` has always printed for a person
 HUMAN = ("v=$(head -n1 /etc/kiwi-server/stack.env 2>/dev/null | sed -n 's/^# written by kiwi-server \\([^ ]*\\) .*/\\1/p'); "
@@ -221,6 +222,7 @@ if command -v lsblk >/dev/null 2>&1; then
     for p in /dev/disk/by-path/*; do [ -e "$p" ] && kv bypath "${p##*/} $(readlink -f "$p")"; done 2>/dev/null
     """ + DRIVES_BYID % "kv byid" + r"""
     printf '%s\n' "$kiwi_cards"
+""" + diskhealth.PROBE + r"""
 fi
 if [ -s /var/lib/kiwi-server/engine/rings ]; then kv engine_rings "$(head -c 300 /var/lib/kiwi-server/engine/rings | tr '\n' ' ')"; fi
 if [ -f /etc/kiwi-server/stack.env ]; then
@@ -448,7 +450,7 @@ if [ -w /run/kiwi-server ]; then
 fi
 """
 
-SCRIPT = HUMAN + "\necho '" + MARK + "'\n" + PROBE
+SCRIPT = HUMAN + "\necho\necho '" + MARK + "'\n" + PROBE
 
 _HEALTH = re.compile(r"\((?:health: )?(healthy|unhealthy|starting)\)")
 # podman's healthchecks are transient units named after their container: <64 hex>-<16 hex> (podman 4.6 to 5),
@@ -503,12 +505,17 @@ def lasts(days):
     return util.count(days, "day") if days < 60 else util.count(days / 7, "week") if days < 730 else "years"
 
 
+def directives(body):
+    """Just the probe and agent lines. Some callers already have those, without the human output."""
+    return re.split(MARK_LINE.encode() if isinstance(body, bytes) else MARK_LINE, body, flags=re.M)[-1]
+
+
 def split(text):
     """(what `status` shows a person, the probe's lines). An answer that was cut off before those still says since when the
     role is applied: without it the page called a running machine one that was never set up (19 Dec 2026)."""
-    human, found, data = text.partition(MARK + "\n")
-    if found:
-        return human, data
+    parts = re.split(MARK_LINE, text, maxsplit=1, flags=re.M)
+    if len(parts) == 2:
+        return parts[0], parts[1]
     since = re.match(r"applied: (\d{4}-\d\S+)", text)
     return text, "applied=%s\n" % since.group(1) if since else ""
 
@@ -807,6 +814,7 @@ def parse(data, local_now=None):
     tang_said = {}                  # ...and whom they answer for: {ring: {silent, always, now, n}} (tangkeys.py)
     tang_asks = set()               # ...and the machines whose boot system asks them in vain now: they wait for unlock
     bypath = {}                     # /dev/NAME -> its by-path name
+    disk_health = {}                # whole disk name -> smartctl, nvme or eMMC answer
     cardseq = []
     byid_pairs = []                 # (a by-id name, its device): by_id picks one for each disk
     boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
@@ -815,7 +823,7 @@ def parse(data, local_now=None):
     masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
     handshakes, addresses = [], []
     here_now = int(local_now if local_now is not None else time.time())
-    for line in data.splitlines():
+    for line in directives(data).splitlines():
         key, sep, value = line.partition("=")
         if not sep:
             if line.startswith("kiwi-engine near "):
@@ -840,6 +848,9 @@ def parse(data, local_now=None):
             units.append((name, state.strip() or "unknown"))
         elif key == "cardseq":
             cardseq.append(value)
+        elif key == "disk_health":
+            name, _, answer = value.partition(" ")
+            disk_health[name] = answer
         elif key == "byid":
             name, _, dev = value.partition(" ")
             byid_pairs.append((name, dev))
@@ -1127,6 +1138,10 @@ def parse(data, local_now=None):
         except (ValueError, KeyError, TypeError, AttributeError):
             text, disks = raw["blockdevs"], {}
         for drive in out["drives"]:     # (every name of each partition: holds is for the page, cut at 32)
+            if drive["name"] in disk_health:
+                reading = diskhealth.reading(disk_health[drive["name"]])
+                if reading:
+                    drive["health"] = reading
             if drive["is"] in ("system", "data") and drive["name"] in disks:
                 drive["aliases"] = card.report_aliases(drive["is"], disks[drive["name"]], links)
         out["cards"] = card.drives(text, links)
@@ -1203,6 +1218,7 @@ HINTS = {
     "crash-loop": "Its log says why it stops: a setting, a full disk or its data.",
     "kernel-stuck": "Reboot it. If it does not come back, switch it off and on. Its kernel log (dmesg) names the fault.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
+    "disk-health": "Back up the disk now and replace it.",
     "backup-store-full": "Prune removes old backups; or give the backup server more space.",
     "offsite-full": "More space at the offsite host, or a larger Offsite space: the next night goes on.",
     "offsite-nearly-full": "More space at the offsite host, or a larger Offsite space, before the copy stops.",
@@ -1372,6 +1388,7 @@ WORDS = {
     "crash-loop": ("Crash loop", ""),
     "kernel-stuck": ("Kernel stuck", ""),
     "disk-full": ("Disk almost full", ""),
+    "disk-health": ("{who} · Replace it", ""),
     "backup-store-full": ("Backup space low", ""),
     "offsite-full": ("Offsite host full", ""),
     "offsite-nearly-full": ("Offsite host almost full", ""),
@@ -1608,6 +1625,12 @@ def assess(f, quiet=(), now=None):
         problems.append(warn("%s: restarted again and again in the last ten minutes, it does not stay up" % (
             ", ".join("%s (%d times)" % (s, n) for n, s in loops)), "crash-loop",
             listed("%s %d×" % (part_word(s), n) for n, s in loops)))
+    for drive in f.get("drives", []):
+        reading = drive.get("health") or {}
+        if reading.get("state") == "Replace it":
+            name = drive["name"]
+            problems.append(warn("%s · Replace it · %s" % (name, reading["reason"]), "disk-health", reading["reason"], who=name,
+                                 disk=drive.get("wwn") or drive.get("serial") or name))
     for d in f.get("disks", []):
         used = d["used"] / d["size"] if d["size"] else 0
         if used >= .85:

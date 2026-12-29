@@ -585,6 +585,8 @@ class Control:
         self.newest_major = selfupdate.newest
         self.status_minutes = status_minutes
         self.watch_seconds = watch_seconds
+        self._dns_lock = threading.Lock()
+        self._dns_again = 0
         self._riseup_at = 0         # when Riseup certificates were last looked at (loop)
         self.clock = clock
         self._no_ones, self._over_ids, self._ids = set(), set(), {}     # (_nobodys, persons_over, _persons_ids)
@@ -687,7 +689,7 @@ class Control:
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
         self._netboot_lock = threading.Lock()     # the installers that wait: a report's word or the sweep, one at a time
         self._media_lock = threading.Lock()       # install media's keys: a first contact or a report's word, one at a time
-        self._media_open = {v.get("host") for v in self._media_now()[0].values() if not v.get("done") and not v.get("refused")}
+        self._media_open = {v.get("host") for v in self._media_now()[0].values() if not v.get("waiting") and not v.get("done") and not v.get("refused")}
         self._media_tries = {}                     # address -> times of its first contacts in the last minute
         self._netboot_since = clock()             # an installer queued before this lost its RAM with a restart
         self._join_tries = {}                 # address -> {n: wrong codes, until: refused until}: the invites' back-off
@@ -1581,6 +1583,14 @@ class Control:
         if not identity:                     # a push replaced the control key
             raise storemod.WrongKey("that key does not open this secret store")
         was_locked = self.locked()
+        # A tool failure reading the pushed settings must leave the previous RAM tree and its links intact.
+        incoming = {}
+        if not was_locked:
+            for name in FLEET_FILES:
+                path = self._fleet_file(name) + ".age"
+                if os.path.isfile(path):
+                    # (its sum first: a file that is replaced meanwhile is taken in once more, never saved over)
+                    incoming[name] = util.sha256_file(path), storemod.decrypt_file(identity, path)
         self.store.unlock(identity, kept=kept)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
             self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
@@ -1598,13 +1608,13 @@ class Control:
                     if os.path.islink(path):
                         os.remove(path)
                     continue
-                data = storemod.decrypt_file(identity, path + ".age")
+                sha, data = incoming[name] if name in incoming else (util.sha256_file(path + ".age"), storemod.decrypt_file(identity, path + ".age"))
                 util.write_bytes(os.path.join(ram, name), data, 0o600)
                 if os.path.islink(path) or os.path.exists(path):
                     os.remove(path)
                 os.symlink(os.path.join(ram, name), path)
                 self._saved[name] = hashlib.sha256(data).hexdigest()
-                self._age[name] = util.sha256_file(path + ".age")
+                self._age[name] = sha
         except (KiwiError, OSError):            # (OSError: a full RAM; the store does not stay open behind a failed login)
             if was_locked:              # (open already: reload_if_pushed closes it)
                 for name in self._saved:
@@ -1691,7 +1701,7 @@ class Control:
         with self.store.alone():
             # A store can stay open through an update. Only take the list beside the file we opened.
             if not os.path.lexists(self.store._file_digest_path()) and not self._fleet_pushed():
-                self.store._keep_unrecorded()
+                self.store._keep_unrecorded(self._key())
             if not self._pushed() and not os.path.exists(os.path.join(self.store.runtime(), storemod.RECIPIENTS)):
                 self.store._remember_file(self.store.written())
         if self._pushed():
@@ -2117,9 +2127,12 @@ class Control:
             kept = self._keep_unsaved() if lost else None
             if not pushed:
                 self.save_fleet()
+            elif not free and kept is None and self.store.is_open():
+                # A stalled push skips Store.lock, but the file may already have been replaced.
+                kept = self.store.keep_if_replaced(self._identity)
             # Leave the links in place until the save or the encrypted copy has succeeded.
             with self.answers.steady(), self._key_lock:
-                if kept is not None or not free:
+                if kept is not None or not free or rescued:
                     self.store.close_kept(kept)
                 else:
                     self.store.lock()
@@ -2888,7 +2901,7 @@ class Control:
             state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
         except (OSError, ValueError):
             return {}
-        return state if isinstance(state, dict) else {}
+        return state if isinstance(state, dict) and (state.get("ca") is None or isinstance(state["ca"], dict)) else {}
 
     def rotation(self):
         """Machines still on the old SSH keys (pending) or the old seed (seed_pending), and when
@@ -2915,12 +2928,12 @@ class Control:
         ca_dir = os.path.join(self.fleet_dir, "secrets", "ca")
         ca = None                       # (a network without a CA yet: nothing to rotate)
         # (and who each step waits for, and when the control node takes it by itself: rotation_steps)
-        steps = self.rotation_steps(state) if (os.path.isfile(os.path.join(ca_dir, "kiwiCA.cross.pem"))
+        steps = self.rotation_steps(state) if (state.get("ca") or os.path.isfile(os.path.join(ca_dir, "kiwiCA.cross.pem"))
                                                or any((state.get("wireguard") or {}).values())) else {}
         if os.path.isfile(os.path.join(ca_dir, "kiwiCA.pem")):
             ca = {"under_way": os.path.isfile(os.path.join(ca_dir, "kiwiCA.cross.pem")), "begun": (state.get("ca") or {}).get("begun"),
                   "kind": (state.get("ca") or {}).get("kind"), "last": last.get("ca")}
-            ca.update((steps.get("ca") or {}) if ca["under_way"] else {})
+            ca.update(steps.get("ca") or {})
         # the masters whose VPN server the network data keeps (secrets/wg-easy/MASTER.json): the ones it can rotate
         wg_dir = os.path.join(self.fleet_dir, "secrets", "wg-easy")
         masters = []
@@ -3030,18 +3043,14 @@ class Control:
     def _keep_lists(self, now):
         """The two lists of who has to hear of a master's new key (rotate.seen_agents, phones_kept), at every round and not only while
         one is announced: who reports now, and a list that was lost written anew, so that its guesses end."""
-        from . import clientagent, config, rotate as rotatemod
+        from . import clientagent
         names = set()
         for d in (self.reports_dir, os.path.dirname(clientagent.report_path(self.reports_dir, "x"))):
             with contextlib.suppress(OSError):
                 names |= {f[:-len(".txt")] for f in os.listdir(d) if f.endswith(".txt") and HOST.match(f[:-len(".txt")])}
         try:
             self._note_seen(names, now)
-            with self._phones_lock:
-                # (a network that cannot be read now: nothing is written, a lost list is not an empty one)
-                kept = rotatemod.phones_kept(self._phones_path(), lambda: config.Fleet.load(self.fleet_path), now)
-                if kept != rotatemod._said(self._phones_path()):
-                    util.write_text(self._phones_path(), json.dumps(kept) + "\n", 0o600)
+            self._phone_put(None, now=now)
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: who has to hear of a new WireGuard key was not noted: %s" % e)
 
@@ -3063,17 +3072,20 @@ class Control:
             return {}
         now = self.clock() if now is None else now
         if state is None:
-            try:
-                state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
-            except (OSError, ValueError):
-                state = {}
+            state = self.rotation_state()
+        if not state:
+            return {}
+        out = {}
         try:
             fleet = config.Fleet.load(self.fleet_path)
+            if rotatemod.ca_finishing(fleet, state):
+                out["ca"] = {"waits": [], "finishing": True}
+                if not any((state.get("wireguard") or {}).values()):
+                    return out
+            machines, desktops = rotatemod.agent_reports(fleet, self.reports_dir, rotatemod.agents_seen(self._seen_path(), fleet, now), sure=True)
         except (KiwiError, OSError, ValueError):
-            return {}
-        machines, desktops = rotatemod.agent_reports(fleet, self.reports_dir, self.agents_seen())
-        counted = rotatemod.agent_reports(fleet, self.reports_dir, rotatemod.agents_seen(self._seen_path(), fleet, now))
-        mem, out = self._rotation_memory(), {}
+            return out
+        mem = self._rotation_memory()
 
         def when(t):
             return "" if t is None else util.at(t, "%Y-%m-%d %H:%M")
@@ -3105,7 +3117,7 @@ class Control:
                     # (one that did not end goes on at once: the master may have the new key already)
                     row["switches"] = now if window == "-" or e.get("put") else pieces.window_next(window, now, h.cfg.get("timezone") or "UTC")
             else:
-                fw = rotatemod.wireguard_waits(fleet, master, *counted, step="finish")
+                fw = rotatemod.wireguard_waits(fleet, master, machines, desktops, step="finish")
                 row["waits"] = [{"name": n, "why": w} for n, w in fw]
                 row["finishes"] = ready("wireguard:" + master, e["switched"], fw)
             row["switches_words"], row["finishes_words"] = when(row["switches"]), when(row["finishes"])
@@ -3367,8 +3379,8 @@ class Control:
     def _note_kept(self, name, body):
         """A machine that became the standby kept what it held of the app beside the copy (partstandby.PULL): where, once, in
         the audit log. It is there for 14 days, and nowhere else."""
-        from . import fleetstate
-        found = sorted({(p.decode(), path.decode(errors="replace").strip()) for p, _at, path in self.KEPT_LINE.findall(body)})
+        from . import facts, fleetstate
+        found = sorted({(p.decode(), path.decode(errors="replace").strip()) for p, _at, path in self.KEPT_LINE.findall(facts.directives(body))})
         if self._kept_seen.get(name) == found or (not found and name not in self._kept_seen):
             return
         had = (fleetstate.read(self.fleet_dir).get("standby_kept") or {}).get(name) or []
@@ -3604,13 +3616,10 @@ class Control:
         most every half hour (a step that failed is tried again). Returns the jobs started."""
         if self.locked() or self.restored() is not None:       # (a restored network: not before it is published)
             return []
-        try:
-            state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
-        except (OSError, ValueError):
-            state = {}
+        state = self.rotation_state()
         self._keep_lists(self.clock() if now is None else now)
         started = self._machine_keys_tick(state, self.clock() if now is None else now)
-        ca_on = os.path.isfile(os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.cross.pem")) or (state.get("ca") or {}).get("undo")
+        ca_on = os.path.isfile(os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.cross.pem")) or state.get("ca")
         if not ca_on and not any((state.get("wireguard") or {}).values()):
             if os.path.isfile(os.path.join(self.dir, "rotation-steps.json")):
                 os.remove(os.path.join(self.dir, "rotation-steps.json"))
@@ -3633,6 +3642,8 @@ class Control:
         if undoes is not None and now >= undoes + 900 and due("ca"):        # (a person's own may still run)
             self.audit("control", "undoing the CA rotation was cut off: it goes on")
             started.append(self.start("rotate-ca", [], user="control", at="undo", why="undoing it was cut off: the control node goes on"))
+        elif ca.get("finishing") and due("ca"):
+            started.append(self.start("rotate-ca", [], user="control", at="finish"))
         elif ca.get("finishes") and now >= ca["finishes"] and due("ca"):
             self.audit("control", "the rotation of the CA finishes by itself: every machine and desktop has trusted the new CA "
                                   "for %s" % _hours(self.finish_after))
@@ -3742,9 +3753,15 @@ class Control:
         except storeopen.Damaged:
             raise
         except KiwiError as e:
+            if isinstance(e, storemod.BrokenArchive):
+                self._login_why.set("The encrypted network data is damaged. Check the copy that was sent.")
+                return None
             if isinstance(e, util.LockBusy) or util.named(e, "store-in-use"):       # (says nothing about the password: no wrong try)
                 util.warn("login: %s" % e)
                 self._login_why.set("The secret store is busy. Try again in a minute.")
+                return None
+            if util.named(e, "age-failed"):         # (nor does this)
+                self._login_why.set(str(e))
                 return None
             self._failed(address)
             self.audit(who, "login failed", address=address)
@@ -4316,9 +4333,16 @@ class Control:
                 self._say_replaced(lost)
                 return "locked"
             except (KiwiError, OSError) as e:
-                # The new store is open and a fleet file beside it is not (a full RAM, a damaged file): every job would find no network.
-                if any(os.path.islink(p) and not os.path.exists(p) for p in map(self._fleet_file, FLEET_FILES)):
+                # A broken archive leaves the old store open. Even without edits it may be the last good copy.
+                broken = isinstance(e, storemod.BrokenArchive)
+                if broken or any(os.path.islink(p) and not os.path.exists(p) for p in map(self._fleet_file, FLEET_FILES)):
                     self.answers.keep_own()
+                    if broken:
+                        if kept is None:
+                            kept = storemod.snapshot(self.store.link)
+                            path = self.store.keep("secrets", kept, identity=self._identity)
+                            self.audit("control", "The previous secret store is kept in %s" % path)
+                        self.store.close_kept(kept)
                     self._close(rescued=True)
                     self.audit("control", "closed: the network data that came in does not open: %s" % (str(e).splitlines() or ["?"])[0][:160])
                     self._say_replaced(lost)
@@ -6197,9 +6221,10 @@ class Control:
             if at not in ("", "finish", "undo") or (module and module not in ("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519")):
                 raise KiwiError("begin, finish or undo, and which kind of key?")
             if at == "finish":              # refused while a machine or desktop does not trust the new CA yet: it would be cut off
-                waits = (self.rotation_steps().get("ca") or {}).get("waits")
+                from . import rotate as rotatemod
+                waits = rotatemod.finish_waits(self.rotation_steps().get("ca"))
                 if waits:
-                    raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
+                    raise KiwiError("Finish waits for %s" % rotatemod.waits_words(waits))
             return list(self.kiwi) + ["rotate", self.fleet_path, "ca"] + (["--" + at] if at else []) + (
                 ["--key-type", module] if module and not at else []) + auto
         if action == "rotate-wireguard":    # module: the master; at: "" (announce), switch, switch-anyway, finish, back, cancel
@@ -6210,16 +6235,19 @@ class Control:
             if at in ("switch", "switch-anyway"):       # (the job asks again: it can start later)
                 from . import rotate as rotatemod
                 row = (self.rotation_steps().get("wireguard") or {}).get(module) or {}
-                waits = [(w["name"], w["why"]) for w in row.get("switch_waits") or []]
+                if not isinstance(row.get("switch_waits"), list):
+                    raise KiwiError("Cannot switch. Check the rotation and the list of devices.")
+                waits = [(w["name"], w["why"]) for w in row["switch_waits"]]
                 named = asked.split(",") if asked else [n for n, _why in waits] if at == "switch-anyway" else []
                 if any(n not in named for n, _why in waits):
                     raise rotatemod.not_fetched(module, waits)
                 return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module, "--switch"] + (
                     ["--named=" + ",".join(named)] if named else []) + auto
             if at == "finish":              # refused while a machine, desktop or standby master is on the old key
-                waits = ((self.rotation_steps().get("wireguard") or {}).get(module) or {}).get("waits")
+                from . import rotate as rotatemod
+                waits = rotatemod.finish_waits((self.rotation_steps().get("wireguard") or {}).get(module))
                 if waits:
-                    raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
+                    raise KiwiError("Finish waits for %s" % rotatemod.waits_words(waits))
             return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else []) + auto
         if action == "rotate-machine-key":  # hosts: these (none: all that wait, else all); at "skip": they stay as they are
             if at not in ("", "skip") or at and not hosts:
@@ -8716,6 +8744,7 @@ class Control:
         return env
 
     def _env(self):
+        self._site_dns()
         env = dict(os.environ, PYTHONUNBUFFERED="1", KIWI_MEDIA_DIR=self.media_dir(),
                    # the agents' reports and the names that reported once: who a rotation's finish waits for
                    KIWI_AGENT_REPORTS=self.reports_dir, KIWI_AGENTS_SEEN=self._seen_path(), KIWI_PHONES=self._phones_path(),
@@ -9371,7 +9400,7 @@ class Control:
         """The facts of a desktop's last report ({} without one)."""
         from . import clientagent
         try:
-            return clientagent.parse(util.read_text(clientagent.report_path(self.reports_dir, name)))
+            return clientagent.parse(clientagent.read_report(clientagent.report_path(self.reports_dir, name)))
         except OSError:
             return {}
 
@@ -9455,7 +9484,7 @@ class Control:
     def adopt_debian(self, address, login, password, preset, name="", user="admin", gateway="", modules=None, arch="",
                      accept_plain=False, at_boot=""):
         """A machine that runs Debian already, taken over as it is: added with the address it has (fixed
-        from now on), then a job logs in with its own login's password, given here once and kept
+        from now on), then a job logs in with a key or its login's password, given here once and kept
         nowhere, puts the network's key on it and sets it up (`adopt --password-stdin`). The job's id.
         `accept_plain`: the person ticked that its disk is not encrypted and that this is accepted; without,
         such a machine is not taken over (atrest.py)."""
@@ -9467,8 +9496,6 @@ class Control:
         login = (login or "").strip() or "root"
         if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", login):
             raise KiwiError("Its login is a user name like root or odroid.")
-        if not password:
-            raise KiwiError("Its login's password: used once to put the network's SSH key on it, kept nowhere.")
         again = self._not_adopted_yet(ip, name)
         made = again or self.add_machine(preset, ip, name, "debian", user=user, gateway=gateway, modules=modules, as_is=True, arch=arch,
                                          accept_plain=accept_plain, at_boot=at_boot)
@@ -10018,6 +10045,8 @@ class Control:
         """What removed machines (or desktops) last said: the next one of that name has said nothing yet."""
         from . import clientagent
         for n in names:
+            for cache in ("_near_told", "_near_desk_told"):
+                self.__dict__.get(cache, {}).pop(n, None)
             paths = [at(self.reports_dir, n) for at in (clientagent.report_path, clientagent.clock_path, clientagent.enrol_path)] if desktops \
                 else [os.path.join(self.reports_dir, n + end) for end in (".txt", ".last")]
             for path in paths:
@@ -10766,6 +10795,24 @@ class Control:
 
     # the container's own hosts file; None where this is no control node's container (a computer's file is its owner's)
     hosts_file = "/etc/hosts" if os.environ.get("KIWI_CONTROL_HOST") and os.environ.get("KIWI_PROXY") else None
+    resolver_file = "/etc/resolv.conf" if hosts_file else None
+
+    def _site_dns(self):
+        """One look for jobs that start together. A silent gateway gets a minute before it is asked again."""
+        from . import zone
+        servers = os.environ.get("KIWI_SITE_DNS", "").split()
+        if not self.resolver_file or len(servers) < 3:
+            return
+        with self._dns_lock:
+            now = self.clock()
+            if 0 < self._dns_again - now <= 60:
+                return
+            self._dns_again = now + 1
+            try:
+                if zone.site_dns(self.resolver_file, servers):
+                    self._dns_again = now + 60
+            except (OSError, ValueError) as e:
+                util.warn("control: could not put a master first for DNS: %s" % e)
 
     def _know_names(self):
         """This container learns the names of machines added since it started (zone.for_hosts). Not once its machine
@@ -11054,8 +11101,12 @@ class Control:
         key, why = self._client_asks("near", name, when, held, sign)
         if key is None:
             return None, why
-        text = self.__dict__.get("_near_desk_told", {}).get(name)
-        text = self._client_near(name) if text is None else text
+        leaves = self._leaving()
+        if name in leaves:
+            return None, "this desktop is being removed"
+        stamp, text = self.__dict__.get("_near_desk_told", {}).get(name, (None, ""))
+        if stamp != (self._gen, self._rev(), leaves) and text != self._client_near(name):
+            return None, "the list changed. Ask again with the next report."
         if not text:
             return None, "no node at its site"
         return self._signed_for(key, "near", name, text.encode())
@@ -11123,9 +11174,11 @@ class Control:
         key = self._agent_keys().get(name)
         if not key:
             return None
+        # Another report must not change the answer under its checksum. A change of rights must.
+        stamp = self._gen, self._rev(), self._leaving()
         text = self.near_text(name)
         total = near.total(text)
-        self.__dict__.setdefault("_near_told", {})[name] = (total, text)
+        self.__dict__.setdefault("_near_told", {})[name] = (stamp, text)
         at = int(self.clock())
         return "near %s %d %s" % (total, at, near.signature(key, name, total, at))
 
@@ -11443,7 +11496,9 @@ class Control:
             if why:
                 return None, why
         if kind == pieces.NEAR:             # sealed with its key, as its secrets bundle is; the ones its last line named
-            total, text = self.__dict__.get("_near_told", {}).get(name) or ("-", "")
+            stamp, text = self.__dict__.get("_near_told", {}).get(name, (None, ""))
+            if stamp and stamp != (self._gen, self._rev(), self._leaving()):
+                text = self.near_text(name)
             if not text:
                 return None, "no neighbours for this machine now"
             blob = pieces.seal(key, text.encode())
@@ -11635,9 +11690,16 @@ class Control:
             self._had_disk(name)
         # (not one that names another LUKS password than the last: its agent takes the one from before off the disk now; nor one from
         # another LAN: it is named the nodes there with the answer)
-        had = self._desk_facts(name)
-        if self.clock() - self._reported_at.get("client:" + name, 0) < 10 and all((says.get(k) or "") == (had.get(k) or "") for k in ("disk", "place", "near", "home")):
-            return None
+        if self.clock() - self._reported_at.get("client:" + name, 0) < 10:
+            from . import machineagent
+            try:
+                last = clientagent.read_report(clientagent.report_path(self.reports_dir, name))
+            except OSError:
+                last = ""
+            had = clientagent.parse(last)
+            keys = ("disk", "place", "near", "home", "profile", "killswitch", "network_mode", "agent")
+            if all((says.get(k) or "") == (had.get(k) or "") for k in keys) and machineagent.done_lines(body) == machineagent.done_lines(last.encode()):
+                return None
         self._reported_at["client:" + name] = self.clock()
         clientagent.keep(self.reports_dir, name, body)
         self._desk_joined(name, body)
@@ -11756,7 +11818,7 @@ class Control:
                                           util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))).encode()
         return self._signed_for(key, "agent", name, body)
 
-    def _signed_for(self, key, what, name, body):
+    def _signed_for(self, key, what, name, body, nonce=""):
         """(body, its signature with this pair), or (None, why not). A profile that names another pair than this node's as the
         one of now is not signed: the desktop would take its answers from who has that one."""
         from . import clientagent
@@ -11764,7 +11826,7 @@ class Control:
         if any(x != [self.answers.half()] for x in names):
             return None, "its profile cannot be given out now"
         try:
-            return body, self.answers.sign(key, clientagent.answer_text(what, name, body))
+            return body, self.answers.sign(key, clientagent.answer_text(what, name, body, nonce))
         except KiwiError as e:
             return None, str(e)
 
@@ -11779,14 +11841,19 @@ class Control:
             lines = []
         try:
             known = held in ((self._client_keys().get(name) or {}).get("answers") or [])
-            lines += self._orders_out(name, body, client=True, key=held) if known else []
+            if known:
+                lines += self._orders_out(name, body, client=True, key=held)
+            elif b"kiwi-done " in body:
+                return None
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the jobs for %s: %s" % (name, e))
+            return None             # the desktop drops its results when we answer
         if not self.locked():
             from . import near
             try:                        # (kept until it fetched it, as a machine's: near_line)
+                stamp = self._gen, self._rev(), self._leaving()
                 text = self._client_near(name)
-                self.__dict__.setdefault("_near_desk_told", {})[name] = text
+                self.__dict__.setdefault("_near_desk_told", {})[name] = (stamp, text)
                 lines.append("near %s" % near.total(text))
                 lines += self._client_tickets(name)
             except (KiwiError, OSError, ValueError) as e:
@@ -12263,11 +12330,17 @@ class Control:
     def orders_path(self):
         return os.path.join(self.run, "orders.json")
 
-    def _orders(self):
+    def _orders(self, strict=False):
         try:
             got = json.loads(util.read_text(self.orders_path))
-            return got if isinstance(got, list) else []
+            if not isinstance(got, list):
+                raise ValueError("the list of jobs is unreadable")
+            return got
+        except FileNotFoundError:
+            return []
         except (OSError, ValueError):
+            if strict:
+                raise KiwiError("The list of jobs could not be read. No jobs were changed.")
             return []
 
     def _keep_orders(self, orders):
@@ -12310,7 +12383,7 @@ class Control:
         if client:
             o["client"] = True
         with self._orders_lock:
-            self._keep_orders(self._orders() + [o])
+            self._keep_orders(self._orders(strict=True) + [o])
         self.audit(user, "asked %s on %s to %s%s" % ("Kiwi Agent" if client else "the machine agent", host, what, "" if target == "-" else " " + target), host=host)
         return o
 
@@ -12335,9 +12408,9 @@ class Control:
             return []
         try:
             out = self._orders_out(name, body)
-        except (KiwiError, OSError, ValueError) as e:       # the report stays taken; the orders wait
+        except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the jobs for %s: %s" % (name, e))
-            out = []
+            return None             # the machine drops its results when we answer
         try:
             out += self.standby_answer(name, body)
         except (KiwiError, OSError, ValueError) as e:
@@ -12357,20 +12430,22 @@ class Control:
         now = int(self.clock())
         lines, told = [], []
         with self._orders_lock:
-            orders = self._orders()
+            orders = self._orders(strict=bool(done))
             for o in orders:
                 if o.get("host") != name or bool(o.get("client")) != client:
                     continue
                 if "done" in o:
                     continue
                 update = not client and o["what"] == "update"
-                if o["id"] in done and (o.get("state") in ("waiting", "sent") or update and o.get("state") == "gone"):
+                if o["id"] in done and o.get("state") in ("waiting", "sent", "gone"):
                     rc, said = done[o["id"]]
                     state = "ok" if rc == 0 else "failed"
                     if update:
                         from . import jobsummary
                         if said.startswith("images: "):
                             said = ". ".join(jobsummary.image_waits(said))
+                            if rc == 0 and said:
+                                state = "waiting"
                         if rc == 75:
                             state = "waiting"
                             said = jobsummary.AGAIN + (" " + said if said else "")
@@ -12387,7 +12462,13 @@ class Control:
                     lines.append(o)         # its answer got lost: sent again (the agent runs an id once)
                 if o in lines:
                     o["sent"] = now
-            if lines or told:
+            # A restart can lose the order in RAM. Record its result before the agent discards it.
+            missing = done.keys() - {o["id"] for o in orders if o.get("host") == name and bool(o.get("client")) == client}
+            for oid in missing:
+                rc, said = done[oid]
+                orders.append(dict(id=oid, host=name, client=client, what="job", target="-", at=now, done=now,
+                                   state="failed" if rc else "ok", rc=rc, said=said[:200]))
+            if lines or told or missing:
                 self._keep_orders(orders)
         for o in told:
             self.audit("control", "%s's %s: %s%s %s%s" % (
@@ -12410,7 +12491,7 @@ class Control:
 
     @property
     def _media_path(self):
-        """On disk: {"ids": {media id: {host, made, boot, at, address, done, refused, said}}, "settled": {machine: when
+        """On disk: {"ids": {media id: {host, made, boot, at, address, waiting, done, refused, said}}, "settled": {machine: when
         the newest media it took its key with were made}}. No secret."""
         return os.path.join(self.dir, "media-keys.json")
 
@@ -12428,7 +12509,7 @@ class Control:
         old = self.clock() - self.MEDIA_KEPT
         ids = {k: v for k, v in ids.items() if float(v.get("made") or 0) >= old}      # older ones are refused by their age
         util.write_text(self._media_path, json.dumps({"ids": ids, "settled": settled}, sort_keys=True) + "\n", 0o600)
-        self._media_open = {v.get("host") for v in ids.values() if not v.get("done") and not v.get("refused")}
+        self._media_open = {v.get("host") for v in ids.values() if not v.get("waiting") and not v.get("done") and not v.get("refused")}
 
     def _media_settled(self, name):
         """A report signed with the machine's own key: it has its key, its media's first contact is over, and media made
@@ -12436,7 +12517,7 @@ class Control:
         with self._media_lock:
             ids, settled = self._media_now()
             for v in ids.values():
-                if v.get("host") == name and not v.get("refused") and not v.get("done"):
+                if v.get("host") == name and not v.get("waiting") and not v.get("refused") and not v.get("done"):
                     v["done"] = True
                     settled[name] = max(int(settled.get(name) or 0), int(v.get("made") or 0))
             self._media_keep(ids, settled)
@@ -12451,6 +12532,19 @@ class Control:
             util.warn("control: %s's install media: %s%s" % (name, what, " (from %s)" % address if address else ""))
         ids[rec.get("media")] = rec
 
+    def first_try(self, address, desktop=False):
+        """First contacts per address, counted apart so an enrolment never holds up install media."""
+        now = self.clock()
+        who = ("desktop", address) if desktop else address
+        with self._media_lock:
+            tries = [t for t in self._media_tries.get(who, []) if now - t < 60]
+            if len(tries) >= self.MEDIA_TRIES:
+                return False
+            self._media_tries[who] = tries + [now]
+            if len(self._media_tries) > 1000:
+                self._media_tries = {a: ts for a, ts in self._media_tries.items() if ts and now - ts[-1] < 60}
+            return True
+
     def first_key(self, name, when, boot, media, sign, address=""):
         """A machine from bare install media asks for its own key with the media's (machineagent.first_key): (the
         line that answers it, None) or (None, why not). Each media's key is taken once: again for the same start of
@@ -12464,12 +12558,8 @@ class Control:
         if not HOST.match(name or "") or not agent.MEDIA_ID.match(media or "") or not re.match(r"^[0-9a-f-]{8,64}$", boot or ""):
             return None, "no such machine"
         now = self.clock()
-        tries = [t for t in self._media_tries.get(address, []) if now - t < 60]
-        if len(tries) >= self.MEDIA_TRIES:
+        if not self.first_try(address):
             return None, "too many tries from here: again in a minute"
-        self._media_tries[address] = tries + [now]
-        if len(self._media_tries) > 1000:
-            self._media_tries = {a: ts for a, ts in self._media_tries.items() if ts and now - ts[-1] < 60}
         try:
             if name not in self._agent_keys():
                 return None, "not signed with its install media's key"
@@ -12487,6 +12577,8 @@ class Control:
         with self._media_lock:
             ids, settled = self._media_now()
             had = ids.get(media)
+            if had and had.get("waiting") and had.get("host") == name:
+                had = None
             if had is None and (now - made > self.MEDIA_KEPT or made > now + 3600 or made <= int(settled.get(name) or 0)):
                 self._media_refused(ids, media, {"media": media, "host": name, "made": made, "at": int(now), "boot": boot,
                                                  "address": address or "", "refused": True}, "old install media used", address)
@@ -12498,18 +12590,20 @@ class Control:
                     self._media_keep(ids, settled)
                 return None, "these install media were used already: make new ones"
             if had is None:
+                # A shutdown may have gone unheard. Wait for silence without spending the media or tying them to a boot.
+                if self._reported_lately(name):
+                    if media not in ids:
+                        self._media_refused(ids, media, {"media": media, "host": name, "made": made, "waiting": True},
+                                            "install media used while it ran", address)
+                        self._media_keep(ids, settled)
+                    return None, "%s reported recently. Its install media will try again in a minute." % name
                 ids[media] = {"media": media, "host": name, "made": made, "boot": boot, "at": int(now), "address": address or ""}
                 self.audit("control", "%s took its own report key: its install media's key is used up" % name, host=name)
-                if self._reported_lately(name):
-                    # another start than the one that runs: a reinstall says goodbye first (kiwi-last); somebody else
-                    # with these media does not
-                    self._media_refused(ids, media, dict(ids[media]), "install media used while it ran", address)
-                    ids[media].update(said=True)
                 self._media_keep(ids, settled)
         own = self._agent_keys().get(name)
         if not own:
             return None, "not signed with its install media's key"
-        return agent.key_line(mkey, name, int(now), own), None
+        return agent.key_line(mkey, name, int(now), own, boot, sign), None
 
     def _reported_lately(self, name):
         """Did the machine report with its own key in the last MEDIA_RUNNING seconds, and not say it goes down since?"""
@@ -12634,7 +12728,8 @@ class Control:
 
     def _links_heard(self, name, body):
         """What each linked network said to this one's master, of its report: kept, and taken by the loop (links_tick)."""
-        from . import linkinfo
+        from . import facts, linkinfo
+        body = facts.directives(body)
         shows = linkinfo.SERVES.search(body.decode("utf-8", "replace")) if b"alias_cert=" in body else None
         self._links_hears(("machine", name), shows and shows.group(1))     # (what this network tells its linked ones has it)
         got = linkinfo.said(body)
@@ -12914,8 +13009,8 @@ class Control:
         "applied" and the next change was measured against what it never got (the outside review of 20 Dec 2026, U6).
         Its fingerprint is put aside while the role is failed, so it counts as changed, and comes back when the role
         is in after all (a retry on the machine itself, which nobody else notes)."""
-        from . import fleetstate
-        failed = re.search(rb"^role_failed=\S", body, re.M) is not None
+        from . import facts, fleetstate
+        failed = re.search(rb"^role_failed=\S", facts.directives(body), re.M) is not None
         if not failed and self._role_failed.get(name) is False:
             return                  # (while it says failed it is looked at each time: a retry notes its fingerprint at its start)
         try:
@@ -13850,17 +13945,43 @@ class Control:
         except (KiwiError, OSError, ValueError):
             return {}
 
-    def _phone_put(self, name, **what):
-        """This of a phone, beside what is kept of it. Never a secret: the file is on this machine's disk."""
+    def _phone_put(self, name, now=None, **what):
+        """This of a phone, beside what is kept of it. Without a name, only put back a lost list."""
         from . import config, rotate as rotatemod
+        path = self._phones_path()
+        lost = False
+
+        def fleet():
+            nonlocal lost
+            lost = True         # only a lost list needs the network's devices
+            return config.Fleet.load(self.fleet_path)
+
         with self._phones_lock:
             try:
-                got = rotatemod.phones_kept(self._phones_path(), lambda: config.Fleet.load(self.fleet_path), self.clock())
+                got = rotatemod.phones_kept(path, fleet, self.clock() if now is None else now)
+                if lost:
+                    try:
+                        data = util.read_bytes(path)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        # With no devices to put back, the next round sees the same file.
+                        saved = path + ".unreadable-" + hashlib.sha256(data).hexdigest()[:16]
+                        if not os.path.lexists(saved):
+                            util.write_bytes(saved, data, 0o600)
+                            util.warn("Cannot read %s. Kept a copy in %s." % (path, saved))
+                        elif util.read_bytes(saved) != data:
+                            raise KiwiError("Cannot keep a copy of %s. Check %s." % (path, saved))
+                if name is None and (not lost or not got):
+                    return
             except (KiwiError, OSError, ValueError) as e:       # (a list with this phone alone would say that there is no other)
+                if name is None:
+                    raise
                 util.warn("control: %s asked, which is not noted: %s" % (name, e))
                 return
-            got[name] = dict({k: v for k, v in (got.get(name) or {}).items() if k != "unsure"}, **what)
-            util.write_text(self._phones_path(), json.dumps(got) + "\n", 0o600)
+            if name is not None:
+                got[name] = dict({k: v for k, v in (got.get(name) or {}).items() if k != "unsure"}, **what)
+            util.write_text(path, json.dumps(got) + "\n", 0o600)
 
     def kiwi_phones(self, now=None):
         """{name: [the new keys it was told]}: the devices Kiwi carries or may carry, that count now and are still on the VPN."""
@@ -14402,6 +14523,7 @@ class Control:
         while not stop.is_set():
             now = self.clock()
             try:
+                self._site_dns()            # status and the masters' watch also run outside jobs
                 self.netboot_sweep()        # an installer past its time goes, also while the store is closed
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                 util.warn("control: the installers that wait: %s" % e)

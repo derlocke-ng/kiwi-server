@@ -2825,6 +2825,14 @@ def _last_words(r, sent=""):
     return lines[-1] if lines else "no message"
 
 
+def _send_password(host, runner, argv, key):
+    try:
+        return runner(argv, input=key.encode(), capture_output=True, timeout=TYPED_TAKES)
+    except subprocess.TimeoutExpired:
+        raise KiwiError("%s: its boot system took the connection and did not open the disk within %d s: type the LUKS "
+                        "password at its console, then update it" % (host.name, TYPED_TAKES))
+
+
 def _as_new_installation(host, address, port, runner):
     """Only a one-time password may go to an unknown boot system. A supplied password stays on the new disk,
     so its boot system must prove it holds the key the person accepted for that install.
@@ -2844,7 +2852,7 @@ def _as_new_installation(host, address, port, runner):
                      "-o", "StrictHostKeyChecking=%s" % ("yes" if path else "accept-new"), "-o", "GlobalKnownHostsFile=/dev/null",
                      "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + remote.ssh_opts(identities=False)
                     + ["-p", str(port), "root@%s" % address, "unlock"])
-            return runner(argv, input=words.encode(), capture_output=True)
+            return _send_password(host, runner, argv, words)
         r = send(key, pinned) if accepted else None
         if r is None or not supplied and _key_not_on_record(r):     # (or a later image than the one whose key was accepted)
             accepted = False
@@ -2957,7 +2965,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
     `ways`: only these (lan_ways); none of them: nothing is sent."""
     if not takes_password(host):
         raise KiwiError("%s: its boot system has no SSH (unlock.ssh): type the LUKS password at its console" % host.name)
-    key = luks.current_key(host) or luks.one_time_key(host)
+    key = luks.shown_key(host) or luks.one_time_key(host)
     if not key:
         raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
     if ways is not None and not ways:
@@ -3014,12 +3022,37 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 continue
             if via and _not_sure(host, a, sshport, doubts, clock):
                 continue
-            try:
-                r = runner(_initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via), input=key.encode(),
-                           capture_output=True, timeout=TYPED_TAKES)
-            except subprocess.TimeoutExpired:
-                raise KiwiError("%s: its boot system took the connection and did not open the disk within %d s: type the LUKS "
-                                "password at its console, then update it" % (host.name, TYPED_TAKES))
+            argv = _initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via)
+            # With more than one installer, try the known boot key first. A new one gets only its one-time password below.
+            # (the first of an option counts: remote.ssh_opts brings accept-new again, for the running system)
+            strict = next((i for i, x in enumerate(argv) if x.startswith("StrictHostKeyChecking=")), 0)
+            pinned = _known_hosts(host)
+            if (host.target == "debian" and os.path.isfile(pinned)
+                    and (luks.supplied_key(host) or luks.current_key(host) or luks.earlier_keys(host))):
+                argv[strict] = "StrictHostKeyChecking=yes"
+            on_record, first_meeting = (argv[strict] == "StrictHostKeyChecking=" + x for x in ("yes", "accept-new"))
+            sent, seen = key, []
+            if host.target == "debian" and first_meeting:
+                # Whoever answers first is only on record once this password opened the disk: else the next try would take a
+                # stranger for the machine and give it the others.
+                with tempfile.TemporaryDirectory() as d:
+                    met = os.path.join(d, "known_hosts")
+                    before = util.read_text(pinned) if os.path.isfile(pinned) else ""
+                    util.write_text(met, before, 0o600)
+                    argv[argv.index("UserKnownHostsFile=%s" % pinned)] = "UserKnownHostsFile=%s" % met
+                    r = _send_password(host, runner, argv, sent)
+                    seen = [x for x in util.read_text(met).splitlines() if x not in before.splitlines()]
+            else:
+                r = _send_password(host, runner, argv, sent)
+            # Never give another password to a boot key that SSH just accepted for the first time.
+            if host.target == "debian" and on_record and r.returncode not in (0, 255):
+                others = [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)]
+                for other in dict.fromkeys(others + luks.earlier_keys(host)[::-1]):
+                    if r.returncode in (0, 255) or "Timeout reached" in _last_words(r, sent):
+                        break
+                    if other and other != key:
+                        sent = other
+                        r = _send_password(host, runner, argv, sent)
             if _key_not_on_record(r):
                 # (through a tunnel only the boot key on record: a stranger there gets nothing, not even the one-time key)
                 wrong[(a, sshport)] = via or a
@@ -3027,7 +3060,8 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 util.warn("%s: at %s an SSH host key that is not on record answers: nothing sent there" % (host.name, via or a))
                 continue
             answered = True
-            if took(r, a, sshport, via):
+            if took(r, a, sshport, via, sent):
+                record_boot_key(host, seen)
                 return True
         if strangers and not answered and (luks.one_time_key(host) or luks.supplied_key(host)):
             a, sshport = strangers.pop(0)

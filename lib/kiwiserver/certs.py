@@ -580,6 +580,16 @@ def _end_rotation(ca_dir):
             os.unlink(path)
 
 
+def finished_rotation(ca_dir):
+    """Only the new certificate and its key remain after Finish."""
+    try:
+        pem = util.read_text(os.path.join(ca_dir, "kiwiCA.pem"))
+        return not any(os.path.lexists(os.path.join(ca_dir, n)) for n in (CROSS, OLD_KEY, OLD_PEM)) \
+            and len(certificates(pem)) == 1 and _matches(os.path.join(ca_dir, "kiwiCA.key"), pem)
+    except (OSError, KiwiError, ValueError):
+        return False
+
+
 def finish_rotation(ca_dir):
     """The old CA goes: kiwiCA.pem is the new one alone, every fullchain ends with it."""
     with util.dir_lock(ca_dir):

@@ -442,13 +442,16 @@ elif [ -n "$(self_slot "$kiwi_disk")" ]; then kv self_unlock stuck; fi      # (i
 def asked(body, what="self_ask"):
     """The question of a machine's maintenance window for Self-unlock (its report, bytes), a new one each time; "" for none.
     `tang_ask`: its question for its Tang servers, before a planned restart."""
-    m = re.search(("^%s=(%s)$" % (what, QUESTION)).encode(), body, re.M)
+    from . import facts
+    m = re.search(("^%s=(%s)$" % (what, QUESTION)).encode(), facts.directives(body), re.M)
     return m.group(1).decode() if m else ""
 
 
 def ended(had, body):
     """Did it end without a restart between these two reports of a machine (bytes): its hours over, or an update that did not
     restart it? Not when a person took it back before, or a restart used it."""
+    from . import facts
+    had, body = facts.directives(had), facts.directives(body)
     was = re.search(rb"^self_unlock=on (\d{1,12}) ([a-z]+)$", had, re.M)
     now = re.search(rb"^now=(\d{1,12})$", body, re.M)
     if not was or not now or re.search(rb"^self_unlock=\S", body, re.M):

@@ -80,7 +80,7 @@ class Net:
             return linkinfo.told(self.fleet)
         with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": reports}), \
                 mock.patch("kiwiserver.machineagent.control_host", lambda fleet: fleet.hosts["gate"]), \
-                mock.patch("kiwiserver.fleetstate.read", lambda d: {"applied": {n: "x" for n in self.fleet.hosts}}):
+                mock.patch("kiwiserver.fleetstate.read", lambda d, **_kw: {"applied": {n: "x" for n in self.fleet.hosts}}):
             return linkinfo.told(self.fleet)
 
     def link(self, other):

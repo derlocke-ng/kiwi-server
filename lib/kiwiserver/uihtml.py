@@ -1166,7 +1166,7 @@ text-decoration:none;font-weight:700}.adw-vs a:hover{background:color-mix(in srg
 /* the "?" of a group, and a row's ⋮: popovers */
 details.adw-help,details.adw-menu{position:relative;display:inline-flex;margin:0}
 details.adw-help>summary,details.adw-menu>summary{list-style:none;width:34px;height:34px;min-height:34px}
-details.adw-help>summary{width:22px;height:22px;min-height:22px;min-width:22px;font-weight:700}
+details.adw-help>summary,details.adw-help>summary.adw-btn{width:22px;height:22px;min-height:22px;min-width:22px;font-weight:700}
 details.adw-help>summary::-webkit-details-marker,details.adw-menu>summary::-webkit-details-marker{display:none}
 .adw-pop{width:min(420px,80vw);padding:10px 12px}.adw-pop p{margin:0 0 8px}
 /* the frame: Kiwi Server's sidebar (its own header bar, Find under it, the areas, the machines by state, the store) */

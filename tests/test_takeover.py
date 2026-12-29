@@ -1953,7 +1953,7 @@ class TestAReplacedControlNode(Two):
         """The spare does not answer and a master neither: what starts by itself waits, what a person starts runs."""
         charge.note_holder(self.old, "quince", ["https://control-spare.kiwi"], ["10.8.0.40"])
         self.assertIn("quince, the other control node, does not answer", self.c.charge.holds())
-        self.assertEqual(self.ask("POST", "/api/report"), (200, ""))        # taken, and nothing told to do
+        self.assertEqual(self.ask("POST", "/api/report", "kiwi-done a1 0 ok\n", **{"X-Kiwi-Orders": "1"})[0], 503)    # keep the result for the next report
         with self.assertRaisesRegex(util.KiwiError, "does not answer"):
             self.c.start("apply", ["gate"], user="certificate")
         with mock.patch.object(self.c, "_run", create=True), mock.patch("threading.Thread"):

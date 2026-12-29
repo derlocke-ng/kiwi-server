@@ -20,6 +20,7 @@ from unittest import mock
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_orders import REPLY  # noqa: E402
 from test_kiwiserver import Base, apart, have, write  # noqa: E402
 
 from kiwiserver import atrest, cli, config, control as controlmod, machineagent as agent, pieces, remote, roles as rolesmod, util, zone  # noqa: E402
@@ -822,7 +823,7 @@ class TestAgentTakesTheZone(unittest.TestCase):
                  "flock": 'exit 0\n',
                  "kiwi-stack": 'echo "$*" >> %(t)s/views\n[ -f %(t)s/old-stack ] || exit 0\necho "usage: kiwi-stack start|stop"\nexit 1\n'}
         for name, body in stubs.items():
-            write(os.path.join(t, "bin", name), "#!/bin/bash\n" + body % {"t": t})
+            write(os.path.join(t, "bin", name), "#!/bin/bash\n" + (REPLY if name == "curl" else "") + body % {"t": t})
             os.chmod(os.path.join(t, "bin", name), 0o755)
         self.agent = os.path.join(t, "bin", "kiwi-agent")
         write(self.agent, agent.SCRIPT.replace("/etc/kiwi-server/agent", t + "/agent").replace("/var/lib/kiwi-server/agent", t + "/state")
@@ -870,6 +871,18 @@ class TestAgentTakesTheZone(unittest.TestCase):
         return [x for x in self.read("asked").split() if x.endswith("/api/pieces/names")]
 
     @unittest.skipUnless(have("openssl") and have("sha256sum"), "openssl or sha256sum not installed")
+    def test_disk_health_never_costs_the_machine_its_report(self):
+        self.answer()
+        for size in (50, agent.LIMIT - 1024):
+            write(os.path.join(self.t, "agent/facts.sh"), "echo 'disk_health=sda %s'\necho 'applied=yes'\necho 'other=%s'\n"
+                  % ("x" * 2048, "y" * size))
+            self.run_agent()
+            body = self.read("reported")
+            self.assertLessEqual(len(body), agent.LIMIT)
+            self.assertIn("applied=yes\nother=" + "y" * size, body)
+            self.assertEqual("disk_health=sda " in body, size == 50)
+
+    @unittest.skipUnless(have("openssl") and have("sha256sum"), "openssl or sha256sum not installed")
     def test_it_takes_checks_and_keeps_the_zone(self):
         now = int(time.time())
         one, two = pieces.checksum(self.ZONE1), pieces.checksum(self.ZONE2)
@@ -897,7 +910,7 @@ class TestAgentTakesTheZone(unittest.TestCase):
         views = self.read("views").splitlines()                         # (the order's report again, at once: twice)
         self.assertEqual(set(views), {"names " + took})
         self.assertIn("takes the network's names %s" % one, self.read("logged"))
-        self.assertIn("kiwi-engine agent 11", self.read("reported").splitlines())
+        self.assertIn("kiwi-engine agent 12", self.read("reported").splitlines())
         # the next report says which zone it holds; the same zone is not fetched again. Its view is asked for at every
         # report (a gateway answers in the range of a master that answers now: backlog 4, 18 Dec 2026)
         self.run_agent()

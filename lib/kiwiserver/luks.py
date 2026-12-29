@@ -111,44 +111,56 @@ def _path(fleet, name, kind):
     return fleet.resolve_path("secrets/luks/%s.%s" % (name, kind))
 
 
-def set_aside(fleet, name, day):
+def set_aside(fleet, name):
     """A machine leaves the fleet (`kiwi-server remove`): what is kept of its disk's keys goes to
-    secrets/luks/removed/DAY/, not away. The disk is not wiped and still opens with that key; a
+    secrets/luks/removed/NAME/, not away. The disk is not wiped and still opens with that key; a
     machine added later under the same name makes its own. The names of the files moved."""
     d = fleet.resolve_path("secrets/luks")
     mine = sorted(f for f in (os.listdir(d) if os.path.isdir(d) else [])
                   if re.fullmatch(re.escape(name) + r"\.[a-z]+", f) and os.path.isfile(os.path.join(d, f)))
-    if mine:
-        aside = os.path.join(d, "removed", day)
-        os.makedirs(aside, mode=0o700, exist_ok=True)
-        for f in mine:
-            _aside(os.path.join(d, f), os.path.join(aside, f))
-    return mine
+    return [_aside(os.path.join(d, f), name) for f in mine]
 
 
-def _aside(path, to):
-    """A file of LUKS passwords set aside: beside those that went there earlier the same day, never over them."""
-    have, mine = _read(to).splitlines(), _read(path).splitlines()
-    if have and to.rsplit(".", 1)[-1] in _KEYS:
-        util.write_bytes(to, ("\n".join(have + [ln for ln in mine if ln not in have]) + "\n").encode(), 0o600)
-        os.remove(path)
-    else:
-        os.replace(path, to)
+def _aside(path, name):
+    """Keep the original file, even when two moves have the same time. The newest passwords are tried first."""
+    folder = os.path.join(os.path.dirname(path), "removed", name)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    util._sync_parent(folder)
+    util._sync_parent(os.path.dirname(folder))
+    last = max((int(f[:20]) for f in os.listdir(folder) if re.match(r"[0-9]{20}\.", f)), default=0)
+    at = max(time.time_ns(), last + 1)
+    while True:
+        kept = "%020d.%s" % (at, os.path.basename(path))
+        to = os.path.join(folder, kept)
+        try:
+            moved = util._rename_new(path, to)
+            if not moved:
+                os.link(path, to)
+            util._sync_parent(to)
+            if not moved:
+                os.remove(path)
+            return kept
+        except FileExistsError:
+            at += 1
 
 
 _KEYS = ("before", "key", "renew", "next", "once", "install")
 
 
-def aside_keys(host, most=12):
+def aside_keys(host, most=None):
     """LUKS passwords set aside under this machine's name, the newest first: a data disk that was not among its data disks
     when they went, or was the data disk of a machine of its name that was removed, still opens with one
     (unlock.open_data)."""
     if getattr(host, "fleet", None) is None:
         return []
-    d, out = host.fleet.resolve_path("secrets/luks/removed"), []
-    for day in sorted(os.listdir(d) if os.path.isdir(d) else [], reverse=True):
-        for kind in _KEYS:
-            out += [ln for ln in _read(os.path.join(d, day, "%s.%s" % (host.name, kind))).splitlines() if ln and ln not in out]
+    top, out = host.fleet.resolve_path("secrets/luks/removed"), []
+    d = os.path.join(top, host.name)
+    keys = tuple(".%s.%s" % (host.name, kind) for kind in _KEYS)
+    mine = [os.path.join(d, f) for f in sorted(os.listdir(d) if os.path.isdir(d) else [], reverse=True) if f.endswith(keys)]
+    # (set aside before 2.450.0: a folder a day)
+    days = [x for x in sorted(os.listdir(top) if os.path.isdir(top) else [], reverse=True) if re.fullmatch(r"\d{4}-\d\d-\d\d", x)]
+    for f in mine + [os.path.join(top, day, "%s.%s" % (host.name, kind)) for day in days for kind in _KEYS]:
+        out += [ln for ln in reversed(_read(f).splitlines()) if ln and ln not in out]
     return out[:most]
 
 
@@ -203,7 +215,10 @@ def supplied_key(host):
 def on_media(host):
     """(one-time password, the one set in the settings): what the newest install media have, one of the two. Apply and Unlock go by this."""
     once = one_time_key(host) if uses_one_time_key(host) else ""
-    return once, "" if once else supplied_key(host)
+    supplied = "" if once else supplied_key(host)
+    if not once and not supplied and host.target == "debian" and atrest.written(host):
+        once = one_time_key(host)      # a password set after the install media were made is not on them
+    return once, supplied
 
 
 def install_boot_file(host):
@@ -261,6 +276,8 @@ def one_time_key(host):
 
 def at_first_boot(host):
     """Installed with a one-time key and not yet applied: there is no key on record but that."""
+    if host.target == "debian":
+        return _unasked(host, on_media(host)[0])
     return uses_one_time_key(host) and bool(one_time_key(host)) and not current_key(host)
 
 
@@ -278,14 +295,20 @@ def _met(host):
 def unasked(host):
     """A board that was never set up, with an image from a builder and armbian.passphrase: until its first apply it opens with the
     one-time password, not with that one. (A board that runs on its old card has been met: it keeps its own while an image waits.)"""
-    once = one_time_key(host) if uses_one_time_key(host) else ""
-    return bool(once) and not _read(key_file(host)) and not _met(host) \
-        and not _read(_path(host.fleet, host.name, "seen")).startswith(_mark(once) + " ")
+    return _unasked(host, one_time_key(host) if uses_one_time_key(host) else "")
+
+
+def _unasked(host, key):
+    # Media made for later say nothing about the disk in a machine we already met.
+    return bool(key) and not _read(key_file(host)) and not _met(host) \
+        and not _read(_path(host.fleet, host.name, "seen")).startswith(_mark(key) + " ")
 
 
 def shown_key(host):
-    """What a person types at the machine now: its LUKS password, and before its first apply the one-time one of its install
-    (also where armbian.passphrase is set: the new card opens with that one only after the apply, and who set it knows it)."""
+    """What a person types at the machine now. A setting changed after making the installer is not on it."""
+    if host.target == "debian":
+        once, supplied = on_media(host)
+        return (once or supplied) if _unasked(host, once or supplied) else current_key(host) or once or supplied
     return one_time_key(host) if at_first_boot(host) or unasked(host) else current_key(host)
 
 
@@ -314,10 +337,7 @@ def forget_earlier(host):
     that was taken out of its data disks while it was away was not looked at, and may have one: aside_keys.)"""
     path = _path(host.fleet, host.name, "before")
     if os.path.isfile(path):
-        day = time.strftime("%Y-%m-%d")
-        aside = host.fleet.resolve_path("secrets/luks/removed/" + day)
-        os.makedirs(aside, mode=0o700, exist_ok=True)
-        _aside(path, os.path.join(aside, os.path.basename(path)))
+        _aside(path, host.name)
 
 
 def data_ids(host):
@@ -407,16 +427,16 @@ def choose(host, password):
 
 
 def _set_in_the_settings(host, new):
-    """armbian.passphrase of a board whose image a builder made: the disk just took `new` in place of the one-time password, and
+    """Debian or a board whose image a builder made: the disk just took `new` in place of the one-time password, and
     the one that is set goes in after it, as one a person chose (the owner, 28 Dec 2026: who set it relies on it). In two steps:
     the installed card may have that very password while the image waits, and the first step tells the two cards apart. One typed
     since (LUKS password… in the menu) is the newer word."""
-    typed = str((host.cfg.get("armbian") or {}).get("passphrase") or "") if host.target == "armbian" and uses_one_time_key(host) else ""
+    typed = str((host.cfg.get(host.target) or {}).get("passphrase") or "")
     if not typed or typed == new or chosen(host):
         return
     why = untypable(typed)
     if why:
-        util.warn("%s: armbian.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, why))
+        util.warn("%s: %s.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, host.target, why))
         return
     _make(own_file(host), 0, typed)
 

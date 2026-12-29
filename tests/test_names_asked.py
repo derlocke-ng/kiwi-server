@@ -6,8 +6,11 @@ cannot, the block stays. A machine whose agent holds no zone renders as before, 
 render a moved machine again (Renderer.names_print)."""
 import os
 import re
+import socket
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -16,7 +19,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 from test_kiwiserver import Base, have, write  # noqa: E402
 
-from kiwiserver import cli, config, control as controlmod, roles as rolesmod, util, zone  # noqa: E402
+from kiwiserver import cli, config, control as controlmod, names, roles as rolesmod, util, zone  # noqa: E402
 
 LIB = os.path.join(HERE, "..", "roles", "common", "lib.sh")
 STACK = os.path.join(HERE, "..", "roles", "common", "kiwi-stack")
@@ -122,6 +125,9 @@ class TestMachinesAsk(Base):
         # the control node keeps its own names
         self.assertEqual(after["ctl"][1].names_ask, "kiwi - 192.168.1.6 10.8.0.1")
         self.assertEqual({x for _a, x in after["ctl"][1].hosts}, control)
+        env = "KIWI_SITE_DNS=ctl.kiwi 192.168.1.6 10.8.0.1"
+        self.assertIn(env, after["ctl"][1].compose["services"]["kn-control"]["environment"])
+        self.assertNotIn("KIWI_SITE_DNS", str(before["ctl"][1].compose) + str(after["quince"][1].compose))
         # the gateway: its own Pi-hole first, then the master; its containers likewise, not those in the VPN client's network
         _s, b, _sh = after["m1"]
         self.assertEqual(b.names_ask, "kiwi %s - 10.8.0.1" % b.dns_ip)
@@ -249,6 +255,58 @@ class TestMachinesAsk(Base):
         self.assertEqual(cli.names_readers(self.ms, ["no-such-part"]), ["no-such-part"])
 
     # ---- the control node's container ------------------------------------------------------------------------------
+
+    def test_a_silent_gateway_costs_one_wait_for_all_the_jobs_in_a_minute(self):
+        now = [1000]
+        c = controlmod.Control(self.network().path, run_dir=os.path.join(self.tmp, "ram"), clock=lambda: now[0])
+        c.resolver_file = os.path.join(self.tmp, "resolv.conf")
+        original = "search home\nnameserver 192.168.1.6\nnameserver 10.8.0.1\noptions edns0\n"
+        write(c.resolver_file, original)
+        # A gateway that hears but does not answer, and a master that replies. After a minute the gateway answers too.
+        servers, questions, ask = {}, [], names.asked
+        for ip in ("192.168.1.6", "10.8.0.1"):
+            s = servers[ip] = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.addCleanup(s.close)
+            s.bind(("127.0.0.1", 0))
+            s.settimeout(4)
+
+        def answer(s):
+            q, who = s.recvfrom(512)
+            s.sendto(q[:2] + b"\x81\x80" + q[4:], who)       # no A record is an answer too
+
+        def asking(ip, name, timeout):
+            questions.append((ip, name))
+            s = servers[ip]
+            if ip == "10.8.0.1" or now[0] >= 1060:
+                threading.Thread(target=answer, args=(s,), daemon=True).start()
+            return ask("127.0.0.1", name, timeout, s.getsockname()[1])
+
+        with mock.patch.dict(os.environ, KIWI_SITE_DNS="ctl.kiwi 192.168.1.6 10.8.0.1"), mock.patch.object(names, "asked", asking):
+            began = time.monotonic()
+            c._env()
+            self.assertLess(time.monotonic() - began, 2)
+            self.assertEqual(questions, [("192.168.1.6", "ctl.kiwi"), ("10.8.0.1", "ctl.kiwi")])
+            servers["192.168.1.6"].recvfrom(512)                 # the unanswered question
+            now[0] += 59
+            c._env()
+            self.assertEqual(len(questions), 2)
+            self.assertEqual(re.findall(r"^nameserver (\S+)", util.read_text(c.resolver_file), re.M), ["10.8.0.1", "192.168.1.6"])
+            now[0] += 1
+            c._env()
+            self.assertEqual(questions[2:], [("192.168.1.6", "ctl.kiwi")])
+            self.assertEqual(util.read_text(c.resolver_file), original)
+
+    def test_the_runtime_names_only_its_own_resolver(self):
+        path = os.path.join(self.tmp, "resolv.conf")
+        original = "nameserver 127.0.0.11\noptions ndots:0\n"
+        write(path, original)
+        servers = ["ctl.kiwi", "192.168.1.6", "10.8.0.1", "10.8.0.2"]
+        with mock.patch.object(names, "asked", side_effect=[None, None, ["10.8.0.5"]] * 2 + [None] * 3):
+            for _ in range(2):
+                self.assertTrue(zone.site_dns(path, servers))
+                self.assertEqual(re.findall(r"^nameserver (\S+)", util.read_text(path), re.M), ["10.8.0.2", "127.0.0.11"])
+            self.assertFalse(zone.site_dns(path, servers))
+            self.assertEqual(util.read_text(path), original)
 
     def test_the_control_nodes_container_learns_no_names_once_its_machine_asks(self):
         f = self.network()

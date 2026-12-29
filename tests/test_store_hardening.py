@@ -55,6 +55,39 @@ def left_in(d, prefix):
 
 
 class TestWhatAStoreHolds(unittest.TestCase):
+    def test_short_records_and_compressed_stores(self):
+        import bz2
+        import gzip
+        import lzma
+        data = tar_of(("one", "first"), ("two", "second"))
+        for raw in (data[:3072], gzip.compress(data), bz2.compress(data), lzma.compress(data)):
+            with self.subTest(size=len(raw)), tempfile.TemporaryDirectory() as tree:
+                store.extract(raw, tree)
+                self.assertEqual(util.read_text(os.path.join(tree, "two")), "second")
+                with self.assertRaises(store.BrokenArchive):
+                    store.extract(raw[:-1], tree)
+
+    def test_late_bad_paths_types_and_long_name_padding_precede_writes(self):
+        long_name = tar_of(("x" * 120, "text"))
+        fifo = tarfile.TarInfo("pipe")
+        fifo.type = tarfile.FIFOTYPE
+        for data in (tar_of(("one", "ok"), ("../outside", "bad")),
+                     tar_of(("one", "ok"))[:1024] + fifo.tobuf() + bytes(8704),
+                     long_name[:800] + b"!" + long_name[801:]):
+            with self.subTest(size=len(data)), tempfile.TemporaryDirectory() as tree:
+                with self.assertRaises(store.BrokenArchive):
+                    store.extract(data, tree)
+                self.assertFalse(os.listdir(tree))
+
+    def test_a_bad_second_header_or_a_cut_between_files_loses_neither(self):
+        data = tar_of(("one", "first"), ("two", "second"))
+        for damaged in (data[:1024] + b"!" + data[1025:], data[:1024], data[:1600], data[:2048], data[:2560],
+                        data[:-1], data[:-1] + b"!", data[:1023] + b"!" + data[1024:], data[:1024] + bytes(512) + data[1536:]):
+            with self.subTest(size=len(damaged)), tempfile.TemporaryDirectory() as tree:
+                with self.assertRaises(store.BrokenArchive):
+                    store.extract(damaged, tree)
+                self.assertFalse(os.listdir(tree))
+
     def test_a_link_out_of_the_store_is_left_out_and_the_store_opens(self):
         """A store is encrypted for public keys: what is in it stays inside it. A link that points out of it is not made
         (util._write follows links), the rest opens, and it is said; one to a place inside it is kept."""
@@ -130,6 +163,21 @@ class TestTheStore(StoreBase):
         with mock.patch.object(store, "extract", full), self.assertRaises(OSError):
             st.private_copy(recovery)
         self.assertEqual(left_in(self.run_dir, "kiwi-private-"), [])
+
+    def test_what_age_says_of_a_file_is_told_apart(self):
+        """Every line age 1.3.2 gave for some 700 files that were cut, changed or empty, both kinds of keys (29 Dec 2026)."""
+        damaged = ("failed to decrypt and authenticate payload chunk, file may be corrupted or tampered with", "bad header MAC", "unexpected EOF",
+                   "failed to read header: failed to parse header: failed to read line: EOF", "failed to read nonce: unexpected EOF",
+                   "failed to read header: failed to read header: EOF", "failed to read header: parsing age header: file is empty",
+                   'failed to read header: parsing age header: unexpected intro: "x"', "failed to read header: failed to parse header: malformed stanza: \"x\"",
+                   "failed to parse X25519 recipient: illegal base64 data at input byte 4",
+                   "failed to parse mlkem768x25519 recipient: illegal base64 data at input byte 4")
+        for kind, lines in ((store.BrokenArchive, damaged), (store.WrongKey, ("no identity matched any of the recipients", "malformed secret key: x")),
+                            (util.NamedError, ("failed to open input file \"x\": open x: permission denied", "failed to read header: read x: input/output error"))):
+            for line in lines:
+                with self.subTest(line=line), self.assertRaises(KiwiError) as e:
+                    store._decrypted(types.SimpleNamespace(returncode=1, stdout=b"", stderr=("age: error: %s\n" % line).encode()), "this secret store")
+                self.assertIs(type(e.exception), kind, line)
 
     def test_a_store_that_cannot_be_linked_is_not_decrypted(self):
         """A plain secrets/ where its link goes: refused before any secret is in memory."""
@@ -484,11 +532,15 @@ class TestChangingWhoCanOpen(StoreBase):
         self.assertFalse(st.swap_begun())
 
     def test_the_new_recovery_key_must_give_back_the_open_tree(self):
-        self.init()
+        old = self.init()
         st = self.st
-        decrypt = st._decrypt
-        with mock.patch.object(st, "_decrypt", lambda key: decrypt(key)[:-1]), self.assertRaisesRegex(KiwiError, "keep the old"):
-            st.new_recovery()
+        decrypt, new = st._decrypt, store.keygen(st.pq())[0]
+        with mock.patch.object(st, "_decrypt", lambda key: decrypt(key)[:-1]), self.assertRaisesRegex(util.NamedError, "new recovery key.*both") as why:
+            st.new_recovery(secret=new)
+        self.assertEqual(util.error_name(why.exception), "recovery-not-sent")
+        self.assertEqual(decrypt(new), store.snapshot(st.link))
+        with self.assertRaises(KiwiError):
+            decrypt(old)
 
     def test_recovery_checks_for_a_closed_store_before_and_after_keeping_the_key(self):
         recovery = self.init()
@@ -731,6 +783,24 @@ class TestKeysAndSnapshots(unittest.TestCase):
 
 @unittest.skipUnless(AGE, "age not installed")
 class TestAgeRefusals(unittest.TestCase):
+    def test_file_and_blob_distinguish_bad_keys_damage_and_tool_errors(self):
+        identity, public = store.keygen()
+        blob = store.encrypt_to(public, b"secret")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "file.age")
+            for key, data, error in ((identity[:-2], blob, store.WrongKey), (store.keygen()[0], blob, store.WrongKey),
+                                     (identity, blob[:-1], store.BrokenArchive), (identity, blob[:60], store.BrokenArchive)):
+                util.write_bytes(path, data, 0o600)
+                for read, args in ((store.decrypt_file, (key, path)), (store._decrypt_blob, (key, data, d))):
+                    with self.subTest(error=error, read=read), self.assertRaises(error):
+                        read(*args)
+                    for message in (b"", b"podman: cannot start container", b"podman: unexpected EOF",
+                                    b'age: error: failed to read identity file "/dev/fd/3": unexpected EOF'):
+                        with mock.patch.object(store, "_decrypt", return_value=subprocess.CompletedProcess([], 125, b"", message)):
+                            with self.assertRaises(KiwiError) as failed:
+                                read(*args)
+                            self.assertTrue(util.named(failed.exception, "age-failed"))
+
     def test_hybrid_commands_never_go_to_an_incapable_binary(self):
         if store.pq_possible():
             self.skipTest("hybrid keys are available here")
@@ -1039,6 +1109,91 @@ class TestFailedStoreWrites(StoreBase):
 
 
 class TestLockTimer(unittest.TestCase):
+    def test_a_missing_old_timer_leaves_one_replacement(self):
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        st = store.Store(d)
+        write(st.recipients, "# store: timer\n")
+        path = os.path.join(d, "locks_at")
+        self.enterContext(mock.patch.object(st, "_locks_at_file", return_value=path))
+        self.enterContext(mock.patch.object(util, "host_which", return_value=True))
+        active = set()
+
+        def run(argv, **kw):
+            if "systemd-run" in argv:
+                active.add(argv[argv.index("--unit") + 1] + ".timer")
+            elif argv[-1] in active:
+                active.remove(argv[-1])
+            else:
+                return subprocess.CompletedProcess(argv, 5)
+            return subprocess.CompletedProcess(argv, 0)
+        write(path, "12345 asked")
+        with mock.patch.object(subprocess, "run", run):
+            for after in ("5m", "1h"):
+                self.assertTrue(store.schedule_lock(st, "fleet.yaml", after, asked=True))
+                self.assertEqual(len(active), 1)
+                self.assertGreater(st.locks_at(), 12345)
+
+    def test_an_earlier_timer_that_will_not_stop_keeps_its_deadline(self):
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        st = store.Store(d)
+        write(st.recipients, "# store: timer\n")
+        path = os.path.join(d, "locks_at")
+        self.enterContext(mock.patch.object(st, "_locks_at_file", return_value=path))
+        self.enterContext(mock.patch.object(util, "host_which", return_value=True))
+        old = "kiwi-lock-timer-next.timer"
+        active = {old}
+        write(path, "12345 asked next")
+
+        def run(argv, **kw):
+            if "systemd-run" in argv:
+                active.add(argv[argv.index("--unit") + 1] + ".timer")
+            elif old in argv:
+                if missing:
+                    raise OSError("no systemctl")
+                return subprocess.CompletedProcess(argv, 1)
+            else:
+                active.remove(argv[-1])
+            return subprocess.CompletedProcess(argv, 0)
+        for missing in (False, True):
+            with mock.patch.object(subprocess, "run", run), mock.patch.object(util, "warn") as warn:
+                self.assertFalse(store.schedule_lock(st, "fleet.yaml", "6h", asked=True))
+            self.assertIn("earlier timer", str(warn.call_args))
+            self.assertEqual(active, {old})
+            self.assertEqual(util.read_text(path), "12345 asked next")
+
+    def test_a_failed_replacement_keeps_the_timer_and_its_deadline(self):
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        st = store.Store(d)
+        write(st.recipients, "# store: timer\n")
+        self.enterContext(mock.patch.object(st, "_locks_at_file", return_value=os.path.join(d, "locks_at")))
+        self.enterContext(mock.patch.object(util, "host_which", return_value=True))
+        fleet, active = os.path.join(d, "fleet.yaml"), set()
+
+        def run(argv, **kw):
+            if "systemd-run" in argv:
+                unit = argv[argv.index("--unit") + 1] + ".timer"
+                if unit in active or "1m" in argv:
+                    return subprocess.CompletedProcess(argv, 1)
+                active.add(unit)
+            else:
+                active.difference_update(argv[argv.index("stop") + 1:])
+            return subprocess.CompletedProcess(argv, 0)
+        self.enterContext(mock.patch.object(subprocess, "run", run))
+        for after in ("5m", "6m", "7m"):
+            self.assertTrue(store.schedule_lock(st, fleet, after, asked=True))
+            self.assertEqual(len(active), 1)
+            before, deadline = active.copy(), st.locks_at()
+            self.assertFalse(store.schedule_lock(st, fleet, "1m"))
+            self.assertEqual((active, st.locks_at()), (before, deadline))
+            with mock.patch.object(util, "write_text", side_effect=OSError(errno.ENOSPC, "full")), self.assertRaises(OSError):
+                store.schedule_lock(st, fleet, "2m")
+            self.assertEqual((active, st.locks_at()), (before, deadline))
+            self.assertTrue(store._asked_for(st, "1m"))
+        store.schedule_lock(st, fleet, "0", asked=True)
+        self.assertFalse(active)
+        self.assertIsNone(st.locks_at())
+        self.assertTrue(store._asked_for(st, "5m"))
+
     def test_a_bad_duration_does_not_cancel_the_existing_timer(self):
         with mock.patch.object(store, "cancel_lock") as cancel, self.assertRaisesRegex(KiwiError, "--for takes"):
             store.schedule_lock(None, "fleet.yaml", "later")

@@ -169,6 +169,8 @@ def tidy(fleet_dir):
                 data = storemod.snapshot(st.link) if st.changed() else None
                 if data is not None:
                     st.keep("secrets", data)
+                else:
+                    data = st.keep_if_replaced()
                 st.close_kept(data)
     for name in ("fleet.yaml", "federation.yaml"):
         if os.path.islink(os.path.join(fleet_dir, name)):

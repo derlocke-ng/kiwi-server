@@ -73,6 +73,18 @@ class TestSaves(tk.StoreBase):
                 self.assertEqual(util.read_bytes(st.file), before)
                 self.assertEqual(util.read_text(self.path), "new")
 
+    def test_old_opening_cannot_write_over_an_unrelated_store(self):
+        st = self.st
+        os.remove(st._file_digest_path())
+        other = store.encrypt_bytes(st.recipients, store.with_files(store.snapshot(st.link), {"other": b"elsewhere"}))
+        util.write_bytes(st.file, other, 0o600)
+        tk.write(self.path, "mine")
+        with self.assertRaisesRegex(KiwiError, "changed on disk"):
+            st.sync()
+        self.assertEqual(util.read_bytes(st.file), other)
+        self.assertEqual(util.read_text(self.path), "mine")
+        self.assertIsNone(st.written())
+
     def test_save_without_a_note_keeps_the_unidentified_revision(self):
         st = self.st
         os.remove(st._file_digest_path())

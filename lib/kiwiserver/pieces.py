@@ -19,7 +19,7 @@ import re
 import subprocess
 import tarfile
 
-from . import roles as rolesmod, util
+from . import facts, roles as rolesmod, util
 from .util import KiwiError
 
 KINDS = ("plain", "secret")
@@ -421,6 +421,7 @@ def said(body):
     zone it holds (a machine with a stack, agent 5 on; zone.py), or None, "near": {neighbour: "direct" or "master"},
     how it reaches the machines at its site now (agent 6 on; near.py)}."""
     out = {"runs": None, "failed": None, "held": [], "agent": 0, "names": None, "near": {}}
+    body = facts.directives(body or "")
     for line in (body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")).splitlines():
         parts = line.split(" ", 5)
         if parts[0] != "kiwi-engine" or len(parts) < 3:

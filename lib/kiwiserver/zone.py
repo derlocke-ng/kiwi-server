@@ -176,6 +176,31 @@ def asked(line):
     return words[0], "" if words[1] == NONE else words[1], "" if words[2] == NONE else words[2], words[3:]
 
 
+def site_dns(path, servers):
+    """Before a job on the control node: if the site's gateway is silent, put the first master that answers first.
+    Its own resolver waits five seconds per name, longer than remote._lookup gives it. SSH asks again itself, so
+    change the order in this container's resolver file. Keep the runtime's lines, also across a restart."""
+    from . import names
+    name, gateway, *masters = servers
+    if not _DOMAIN.fullmatch(name) or not all(_address(s) for s in [gateway] + masters):
+        return False
+    first = ""
+    if names.asked(gateway, name, timeout=0.5) is None:       # no such name is an answer too
+        first = next((m for m in masters if names.asked(m, name, timeout=0.5) is not None), "")
+    was = util.read_text(path)
+    mark = "# kiwi-server DNS: "
+    text = "".join(line.removeprefix(mark) for line in was.splitlines(True) if not line.endswith(" # kiwi-server DNS\n"))
+    if first:
+        # glibc takes only three servers. Listing the same master twice would push the other one out.
+        text = "nameserver %s # kiwi-server DNS\n" % first + "".join(
+            (mark if line.split()[:2] == ["nameserver", first] else "") + line for line in text.splitlines(True))
+    if text != was:
+        with open(path, "r+") as f:         # mounted into the container: write in place, as for its hosts file
+            f.write(text)
+            f.truncate()
+    return bool(first)
+
+
 def kept(r, host, records, own_ip):
     """The names a moved machine's hosts file keeps (docs/design/names.md, "What stays written into the machine"): its own
     (at its own VPN address), and the control node's (at its address, and the name its agent reports to): the agent's

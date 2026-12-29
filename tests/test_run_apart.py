@@ -102,8 +102,8 @@ class TestRunApart(unittest.TestCase):
         (rc, _), lines = self.go("echo warning: hello; echo 'images: a=new b=network c=fetched-rate-limit d=no-space e=held f=here g=current h=back i=backup j=unavailable k=failed'; exit 75", images=answers)
         self.assertEqual((rc, lines), (75, ["warning: hello"]))
         waits = jobsummary.image_waits(answers[-1])
-        self.assertEqual([x.split()[0] for x in waits], list("bcdijk"))
-        for line, word in zip(waits, ("reach", "download", "space", "backup", "available", "fetch")):
+        self.assertEqual([x.split()[0] for x in waits], list("bcdehijk"))
+        for line, word in zip(waits, ("reach", "download", "space", "failed before", "went back", "backup", "available", "fetch")):
             self.assertIn(word, line)
             self.assertLessEqual(len(line), 140)
         self.assertIn("not in use", waits[1])

@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -217,6 +218,30 @@ class TestDiskFull(MachineBase):
         self.assertEqual(len(self.did()), 1)                    # once an hour at most
         self.tick(60)
         self.assertEqual(len(self.did()), 2)
+
+    def test_the_runbook_waits_for_the_checks_after_an_update(self):
+        self.put("pct", "93")
+        self.put("checking-images", "update")
+        self.tick()
+        self.assertEqual(self.did(), [])
+        self.assertIn("93 %", self.log())
+        os.unlink(os.path.join(self.net, "checking-images"))
+        with open(os.path.join(self.bin, "kiwi-stack"), "w") as fh:
+            fh.write('#!/bin/bash\necho "kiwi-stack $*" >> "$NET/did"\n')
+        self.tick(1)
+        self.assertEqual(self.did(), ["kiwi-stack old-images quiet"])
+        self.assertIn("the disk is still at 93 %: left to a person", self.log())
+
+    def test_a_job_that_broke_off_holds_old_images_back_for_a_day_only(self):
+        self.put("pct", "93")
+        self.put("checking-images", "update")
+        self.tick()
+        self.assertEqual(self.did(), [])
+        os.utime(os.path.join(self.net, "checking-images"), (time.time() - 90000,) * 2)
+        with open(os.path.join(self.bin, "kiwi-stack"), "w") as fh:
+            fh.write('#!/bin/bash\necho "kiwi-stack $*" >> "$NET/did"\n')
+        self.tick(1)
+        self.assertEqual(self.did(), ["kiwi-stack old-images quiet"])
 
     def test_not_while_an_apply_runs(self):
         """An image the apply has just pulled looks old until its container is made: the next minute looks again."""

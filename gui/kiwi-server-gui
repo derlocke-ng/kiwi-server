@@ -148,7 +148,7 @@ def find_cli():
 
 # the commands that only read, which the resident kiwi-server (`kiwi-server agent`) answers without
 # starting a new one; its socket is only this user's
-AGENT_READS = {("list",), ("logins",), ("version",), ("names",), ("validate",), ("secrets", "status"), ("sources", "list")}
+AGENT_READS = {("list",), ("logins",), ("version",), ("names",), ("validate",), ("secrets", "status")}
 
 
 def agent_socket():
@@ -166,8 +166,9 @@ def agent_socket():
 def agent_reads(args):
     if not args:
         return False
-    two = tuple(args[:1]) + tuple(a for a in args[2:3] if not a.startswith("-"))
-    return (args[0],) in AGENT_READS or (len(args) >= 3 and two in AGENT_READS)
+    if args[0] == "sources":       # a missing network moves the action one place, and new takes no network
+        return len(args) >= 3 and not args[1].startswith("-") and args[1].endswith((".yaml", ".yml")) and args[2] == "list"
+    return (args[0],) in AGENT_READS or tuple(args[:2]) in AGENT_READS
 
 
 def agent_ask(message, timeout):
@@ -220,7 +221,8 @@ def run_cli(cli, args, timeout=120, input=None):
     said until then."""
     if input is None and agent_reads(list(args)):
         got = agent_ask({"argv": [str(a) for a in args], "names": True}, timeout)
-        if got and "rc" in got:
+        # A helper still running after an upgrade may not know this command yet.
+        if got and "rc" in got and got.get("err") != "the helper answers only commands that read":
             return got["rc"], got.get("out", ""), split_names(got.get("err", ""))
     else:
         agent_ask({"forget": True}, 2)          # a command that may change what the agent keeps

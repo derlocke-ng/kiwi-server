@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from . import remote, util
+from . import facts, remote, util
 from .util import KiwiError
 
 CA = "secrets/ssh_ca"
@@ -168,6 +168,7 @@ def trust(fleet, known_hosts):
 
 def reported_key(text):
     """The SSH host key a machine's report says (facts' sshhostkey), "TYPE BASE64", or ""."""
+    text = facts.directives(text or "")
     for line in (text.decode(errors="replace") if isinstance(text, bytes) else str(text or "")).splitlines():
         if line.startswith("sshhostkey="):
             bits = line[len("sshhostkey="):].split()

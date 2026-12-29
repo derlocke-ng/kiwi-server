@@ -36,27 +36,35 @@ _APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|update complete\s*$|applyi
 STEP = {"running": "applying", "rebooting": "rebooting"}
 
 
-_WAIT = re.compile(r"^([a-z0-9-]+): update waits: (.+)$")
+_WAIT = re.compile(r"^([a-z0-9-]+): update (?:waits|held): (.+)$")
 _IMAGE = re.compile(r"^([a-z0-9-]+): image waits: (.+)$")
 ROLE_WAIT = re.compile(r"^([a-z0-9-]+): (applied\. .+tries again.*)$")
 _DEFERRED = re.compile(r"^([a-z0-9-]+): (?:skipped: )?(its OS image .+)$")
 AGAIN = "The machine tries again in six hours."
 
 
-def image_waits(line, most=140):
-    """What still waits in kiwi-stack's last line. Compose can fetch an image without starting it."""
-    waits = []
-    if line.startswith("images: "):
+def image_waits(said, most=140, pending=None):
+    """Update the last answer for each image. Keep only unresolved names in pending across boots."""
+    waits, results = [], pending if pending is not None else {}
+    for line in said.splitlines():
+        if not line.startswith("images: "):
+            continue
         for pair in line.split()[1:]:
             name, _, result = pair.partition("=")
-            if not name or not result or result in ("new", "current", "here", "held", "back"):
-                continue
-            why = {"network": "could not reach the image server", "rate-limit": "the image server limits downloads",
-                   "no-space": "needs more disk space", "unavailable": "the earlier image is unavailable",
-                   "backup": "waits for a backup"}.get(result.removeprefix("fetched-"), "could not fetch the image")
-            if result.startswith("fetched-"):
-                why = "downloaded but not in use (%s)" % why
-            waits.append("%s — %s" % (_one_line(name, most - 3 - len(why)), why))
+            if name and result:
+                if result in ("new", "current", "here"):
+                    results.pop(name, None)
+                else:
+                    results[name] = result
+    for name, result in results.items():
+        why = {"network": "could not reach the image server", "rate-limit": "the image server limits downloads",
+               "no-space": "needs more disk space", "unavailable": "the earlier image is unavailable",
+               "held": "kept the earlier image because the new one failed before",
+               "back": "went back because the new image failed",
+               "backup": "waits for a backup"}.get(result.removeprefix("fetched-"), "could not fetch the image")
+        if result.startswith("fetched-"):
+            why = "downloaded but not in use (%s)" % why
+        waits.append("%s — %s" % (_one_line(name, most - 3 - len(why)), why))
     return waits
 
 
@@ -143,6 +151,9 @@ def summarize(hosts, lines, state="running", update=None):
         m = _COMPLETE.match(line)
         if m:
             at(m.group(1)).update(state="ok", step="", error="")
+            at(m.group(1)).pop("images", None)
+            if "Some apps still wait." not in applied.get(m.group(1), ""):
+                applied.pop(m.group(1), None)
             waits.pop(m.group(1), None)
             continue
         m = _IMAGE.match(line)
@@ -171,6 +182,10 @@ def summarize(hosts, lines, state="running", update=None):
         m = _SENDING.match(line)
         if m:
             s = at(m.group(1))
+            # A second pass lists all images still waiting, including those it did not fetch again.
+            s.pop("images", None)
+            waits.pop(m.group(1), None)
+            applied.pop(m.group(1), None)
             if s["state"] in ("waiting", "running"):
                 s.update(state="running", step=STEP["running"])
             continue

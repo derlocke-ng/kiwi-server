@@ -1068,6 +1068,13 @@ def ca_skip(fleet, names, say=util.say):
     say("the finish does not wait for %s: it needs a new link file to know the new CA" % ", ".join(names))
 
 
+def ca_finishing(fleet, state):
+    """Finish removed the cross certificate and only the record still needs to be saved."""
+    ca = state.get("ca") or {}
+    return bool(isinstance(ca, dict) and isinstance(ca.get("begun"), str) and ca["begun"] and not ca.get("undo")
+                and certs.finished_rotation(ca_dir(fleet)))
+
+
 def ca_undoes(fleet, state):
     """Since when the way back of the CA's rotation is under way (0: begun before it was noted), or None."""
     began = (state.get("ca") or {}).get("undo")
@@ -1092,13 +1099,20 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
     tls = fleet.defaults.get("tls") or {}
     d = ca_dir(fleet)
     state = load(fleet)
-    if finish and waits and certs.under_way(d):
+    # A Finish that was cut off has let the old CA go: whoever waits now cannot be spared by leaving it half done.
+    half = (finish or undo) and certs.under_way(d) and not certs.undo_begun(d) and (
+        not all(os.path.isfile(os.path.join(d, x)) for x in (certs.OLD_PEM, certs.OLD_KEY))
+        or len(certs.certificates(util.read_text(os.path.join(d, "kiwiCA.pem")))) < 2)
+    if finish and waits and certs.under_way(d) and not half:
         raise KiwiError("not finished: it waits for %s. Finishing now would cut them off" % waits_words(waits))
     if undo:
         there, begun = certs.under_way(d), (state.get("ca") or {}).get("undo")
-        # (first, so that the control node goes on with one that is cut off)
-        state["ca"] = dict(state.get("ca") or {}, undo=int(time.time())) if there else None
-        _save(fleet, state)
+        # Only record an Undo that is starting or resuming. A stale request must leave Finish intact.
+        if half:
+            raise KiwiError("Finish was interrupted. Run Finish again.")
+        if there or begun:
+            state["ca"] = dict(state.get("ca") or {}, undo=int(time.time())) if there else None
+            _save(fleet, state)
         labels = certs.undo_rotation(d) if there or not begun else []       # (else only its note was left)
         if there:
             state["ca"] = None
@@ -1106,7 +1120,9 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
         say("the old CA signs again and is the only one trusted; %d certificates of the machines issued again by it" % len(labels))
         return labels
     if finish:
-        if certs.under_way(d) or not state.get("ca"):       # (else a finish was cut off before its note)
+        if (state.get("ca") or {}).get("undo"):
+            raise KiwiError("Undo was interrupted. Run Undo again.")
+        if not ca_finishing(fleet, state):
             certs.finish_rotation(d)
         _finished(state, "ca", (state.get("ca") or {}).get("begun"))
         state["ca"] = None
@@ -1118,6 +1134,8 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
         say("a rotation of the CA is under way since %s: both CAs are trusted. Finish it (--finish) once every machine, "
             "desktop and linked network has the new one; --undo goes back" % timeline.said_at((state.get("ca") or {}).get("begun") or "?"))
         return []
+    if ca_finishing(fleet, state):
+        raise KiwiError("Finish was interrupted. Run Finish again.")
     kind = certs.ca_key_kind(key_type or tls.get("ca_key"))
     labels = certs.begin_rotation(d, kind, int(tls.get("days") or certs.DAYS), tls.get("name_constraints"))
     state["ca"] = {"begun": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why, "kind": kind}
@@ -1170,7 +1188,7 @@ def overview(fleet, ms=None, unknown=()):
     d = ca_dir(fleet)
     ca = None
     if os.path.isfile(os.path.join(d, "kiwiCA.pem")):
-        ca = {"under_way": certs.under_way(d), "begun": (state.get("ca") or {}).get("begun"),
+        ca = {"under_way": certs.under_way(d), "finishing": ca_finishing(fleet, state), "begun": (state.get("ca") or {}).get("begun"),
               "kind": (state.get("ca") or {}).get("kind"), "last": last.get("ca")}
     wg_dir = fleet.resolve_path("secrets/wg-easy")
     masters = []
@@ -1287,7 +1305,7 @@ def _private(fleet, master, entry, which):
     for private in (wgplain.Peers(fleet, fleet.hosts[master]).state["server"].get("privateKey"),
                     util.read_text(at).strip() if util.there(at) else ""):
         try:
-            if private and wgconf.public_key(private) == entry[which]:
+            if isinstance(private, str) and private and wgconf.public_key(private) == entry[which]:
                 return private
         except (KiwiError, ValueError):
             continue
@@ -1358,9 +1376,11 @@ def _change_key(fleet, state, entry, h, to, reach, runner, say, keep):
         if keep:
             try:
                 keep()
-            except BaseException:           # not on the disk: the master is left alone
-                entry.update({"switch": hand}, put=was or None)
-                _save(fleet, state)
+            except BaseException:
+                # We have not touched the master, but somebody may have put the new key there by hand.
+                if was or to != "new" or entry["new"] not in (running, saved):
+                    entry.update({"switch": hand}, put=was or None)
+                    _save(fleet, state)
                 raise
         with wgplain.vpn_lock(fleet):       # (nobody's peer is added or taken out between the look at them and the push)
             now = wgplain.Peers(fleet, h).state
@@ -1453,6 +1473,19 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
             raise util.Worded("%s: put the old one back first (--back)" % says, "%s: Use old key first" % says)
         if entry.get("switched"):
             raise KiwiError("%s has its new WireGuard key already: --back puts the old one on it again" % master)
+        if master not in skip:
+            try:
+                running, saved, number = wgplain.ask(h, reach(h))
+            except KiwiError as e:
+                raise KiwiError("Cannot cancel. %s did not say which WireGuard key it has (%s)" % (master, e))
+            if entry["new"] in (running, saved):
+                entry["put"] = {"to": "new", "number": number, "at": _stamp()}
+                entry["switch"] = "hand"
+                _save(fleet, state)
+                raise util.Worded("%s has its new WireGuard key. Put the old one back first (--back)" % master,
+                                  "%s has its new WireGuard key. Use old key first" % master)
+            if not saved:
+                raise KiwiError("Cannot cancel. Check the WireGuard config on %s first" % master)
         left = _standbys_take(fleet, state, entry, h, reach, runner, say, skip) if entry.get("standbys") else []
         if left:
             raise KiwiError("the new WireGuard key of %s is not forgotten: %s may still have it" % (master, ", ".join(left)))
@@ -1640,7 +1673,7 @@ def desk_told(text):
     return out
 
 
-def agent_reports(fleet, reports_dir, seen=()):
+def agent_reports(fleet, reports_dir, seen=(), sure=False):
     """({machine: its last report or None}, {desktop: its last report or None}): those whose agents must have what a
     rotation brings. A machine that was applied once, or that reported; a desktop that reported (now, or once:
     `seen`, the names the control node keeps on its disk; the reports themselves are in its memory)."""
@@ -1648,12 +1681,14 @@ def agent_reports(fleet, reports_dir, seen=()):
 
     def read(path):
         try:
-            return util.read_text(path)
+            return clientagent.read_report(path)
         except OSError:
             return None
     try:
-        applied = fleetstate.read(os.path.dirname(os.path.abspath(fleet.path))).get("applied") or {}
-    except (OSError, ValueError, AttributeError):
+        applied = fleetstate.read(os.path.dirname(os.path.abspath(fleet.path)), strict=sure).get("applied") or {}
+    except (OSError, ValueError, AttributeError) as e:
+        if sure:
+            raise KiwiError("Cannot read the network's state (%s)" % e)
         applied = {}
     machines = {}
     for n in sorted(fleet.hosts):
@@ -1664,6 +1699,8 @@ def agent_reports(fleet, reports_dir, seen=()):
     try:
         names = sorted(clientagent.names(fleet))
     except KiwiError:
+        if sure:
+            raise
         names = []
     for n in names:
         text = read(clientagent.report_path(reports_dir, n)) if reports_dir else None
@@ -1678,13 +1715,16 @@ def agent_reports(fleet, reports_dir, seen=()):
 UNSURE_DAYS = 30        # and a phone not seen for longer no longer holds a switch back (Kiwi gone from it)
 
 
-def _said(path):
+def _said(path, agents=True):
     """The names a list has, or None when it is not known."""
     try:
         got = json.loads(util.read_text(path))
     except (OSError, ValueError):
         return None
-    return dict.fromkeys(map(str, got)) if isinstance(got, list) else got if isinstance(got, dict) else None
+    # Only agents-seen.json used to be a list of names. Even [] means a lost phone record.
+    if agents and isinstance(got, list) and all(isinstance(n, str) and n for n in got):
+        return dict.fromkeys(got)
+    return got if isinstance(got, dict) else None
 
 
 def _time(t):
@@ -1693,10 +1733,7 @@ def _time(t):
 
 def _desktops(fleet):
     from . import clientagent
-    try:
-        return set(clientagent.names(fleet))
-    except KiwiError:
-        return set()
+    return set(clientagent.names(fleet))
 
 
 def reported(path):
@@ -1718,8 +1755,8 @@ def agents_seen(path, fleet, now):
 def phones_kept(path, fleet, now):
     """What kiwi-phones.json says: {name: {seen, told, near, ...}}, {"unsure": when it was lost} for a device it may have named. `fleet`: or
     what loads it, asked only then."""
-    got = _said(path)
-    good = {n: e for n, e in (got or {}).items() if isinstance(e, dict) and isinstance(e.get("told") or [], list)
+    got = _said(path, agents=False)
+    good = {n: e for n, e in (got or {}).items() if isinstance(e, dict) and (e.get("told") is None or isinstance(e["told"], list))
             and all(e.get(k) is None or _time(e[k]) for k in ("seen", "near", "unsure")) and any(e.get(k) for k in ("seen", "near", "unsure"))}
     if got is not None and good == got:
         return got
@@ -1766,7 +1803,7 @@ def switch_waits(fleet, master, reports_dir, seen, phones, now=None):
                  if any(_peer_key(util.read_text(p), k, k) for k in (e["old"], e["new"]))}
         hosts = {h.hostname: n for n, h in fleet.hosts.items()}
         return [(n, "no control node tells it the new WireGuard key") for n in sorted(hosts.get(n, n) for n in names)]
-    machines, desktops = agent_reports(fleet, reports_dir, agents_seen(seen, fleet, now))
+    machines, desktops = agent_reports(fleet, reports_dir, agents_seen(seen, fleet, now), sure=True)
     return wireguard_waits(fleet, master, machines, desktops, step="switch") + phone_waits(
         fleet, phones_kept(phones, fleet, now), e["old"], e["new"], now)
 
@@ -1869,6 +1906,15 @@ def wireguard_waits(fleet, master, machines, desktops, skip=(), step="finish"):
             elif step == "finish" and old in keys:
                 out.append((n, "its tunnel to %s still names the old WireGuard key" % master))
     return out
+
+
+def finish_waits(row):
+    """Only an empty list says that Finish waits for nobody. A missing answer tells us nothing."""
+    waits = row.get("waits") if isinstance(row, dict) else None
+    if not isinstance(waits, list) or not all(isinstance(w, dict) and all(isinstance(w.get(k), str) and w[k] for k in ("name", "why"))
+                                             for w in waits):
+        raise KiwiError("Cannot finish. The control node could not tell who the rotation waits for.")
+    return [(w["name"], w["why"]) for w in waits]
 
 
 def waits_words(waits):

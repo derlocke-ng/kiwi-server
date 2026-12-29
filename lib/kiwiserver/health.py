@@ -210,7 +210,9 @@ def update(state, machines, services, happened, now, after=600, acks=None, opene
             continue
         for p in m.get("problems") or []:
             if p.get("level") in ("warn", "bad"):
-                seen["problem:%s:%s" % (m["name"], _key(p["text"]))] = (
+                # The reason can change while the disk still needs replacing. _key would also merge nvme0 and nvme1.
+                problem = "disk:" + p["disk"] if p.get("disk") else _key(p["text"])
+                seen["problem:%s:%s" % (m["name"], problem)] = (
                     "problem", p["level"], "%s: %s" % (m["name"], p["text"]), "%s: no longer so: %s" % (m["name"], p["text"]),
                     p.get("hint") or "")
     down = {m["name"] for m in machines if not m["ok"]}

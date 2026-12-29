@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import io
 import json
+import lzma
 import os
 import re
 import shutil
@@ -26,6 +27,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import zlib
 
 from . import util
 from .util import KiwiError
@@ -301,9 +303,23 @@ def _decrypt_blob(identity, blob, ram=None):
     finally:
         with contextlib.suppress(OSError):
             os.remove(path)
-    if r.returncode != 0:
-        raise WrongKey("that key does not open this secret store")
-    return r.stdout
+    return _decrypted(r, "this secret store")
+
+
+def _decrypted(r, what):
+    if not r.returncode:
+        return r.stdout
+    # A container runtime can also report an unexpected EOF. Only age diagnoses the file.
+    error = next((line.lower() for line in (r.stderr or b"").splitlines() if line.startswith(b"age: error:")), b"")
+    if any(word in error for word in (b"no identity matched", b"malformed secret key", b"unknown identity type",
+                                      b"no secret keys found", b"invalid identity")):
+        raise WrongKey("that key does not open %s" % what)
+    # What age 1.3 says of a file that was cut, changed or is empty (measured, 29 Dec 2026). A disk that cannot be read is no damaged file.
+    if not any(word in error for word in (b"failed to read identity file", b"input/output error", b"permission denied", b"no such file", b"cannot allocate")) and any(
+            word in error for word in (b"unexpected eof", b"bad header mac", b"failed to decrypt and authenticate payload", b"trailing data",
+                                       b"invalid header", b"malformed", b"failed to read header", b"failed to read nonce", b"failed to parse", b"file is empty")):
+        raise BrokenArchive("Cannot read the encrypted secret store. Check the copy that was sent.")
+    raise util.NamedError("age-failed", "The age program could not open the file. Check that it can run.")
 
 
 def _listed(recipients_file):
@@ -413,10 +429,7 @@ def encrypt_to(public, data):
 
 
 def decrypt_file(identity, path):
-    r = _decrypt(identity, path)
-    if r.returncode != 0:
-        raise WrongKey("that key does not open %s" % os.path.basename(path))
-    return r.stdout
+    return _decrypted(_decrypt(identity, path), os.path.basename(path))
 
 
 def snapshot(root):
@@ -460,6 +473,10 @@ def with_files(data, more):
     return buf.getvalue()
 
 
+class BrokenArchive(KiwiError):
+    """A damaged store, distinct from a changed password or a full RAM."""
+
+
 def extract(data, target):
     """A store's tar into a directory. A store is encrypted for public keys, which anyone can
     read: a file that opens is not proof of who made it. So nothing in it may write outside
@@ -468,18 +485,48 @@ def extract(data, target):
     tree, so the next save drops it. Something written through such a link is refused."""
     try:
         _extract(data, target)
-    except (tarfile.TarError, EOFError, ValueError):
-        raise KiwiError("Cannot read the files in the secret store")
+    except (tarfile.TarError, EOFError, ValueError, FileExistsError, NotADirectoryError, IsADirectoryError):
+        raise BrokenArchive("Cannot read the files in the secret store")
+    except KiwiError as e:
+        raise BrokenArchive(str(e)) from e
 
 
 def _extract(data, target):
     os.makedirs(target, mode=0o700, exist_ok=True)
     root = os.path.realpath(target)
     left = []                           # the links that point out of it, not made
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r") as tar:
-        for m in tar.getmembers():
+    raw = io.BytesIO(data)
+    with tarfile.open(fileobj=raw, mode="r:*") as tar:
+        try:
+            members = tar.getmembers()
+            if tar.fileobj is not raw:
+                tar.fileobj.seek(0)
+                data = tar.fileobj.read()
+        except (OSError, lzma.LZMAError, zlib.error):
+            raise tarfile.ReadError("incomplete secret store")
+        # A tar ends in two zero blocks. The writer chooses the record size.
+        block = tarfile.BLOCKSIZE
+        if len(data) % block or len(data) - tar.offset < 2 * block or any(data[tar.offset:]):
+            raise tarfile.ReadError("incomplete secret store")
+        for m in members:
             if os.path.isabs(m.name) or ".." in m.name.split("/"):
                 raise KiwiError("the secret store holds a path that is not allowed: %s" % m.name)
+            if not (m.isdir() or m.issym() or m.isreg()):
+                raise KiwiError("the secret store holds something that is not a file: %s" % m.name)
+            # GNU long names and pax attributes have their own headers and padding.
+            pos = m.offset
+            while pos + block < m.offset_data and data[pos + 156:pos + 157] in (b"L", b"K", b"x", b"g"):
+                size = tarfile.nti(data[pos + 124:pos + 136])
+                if size < 0:
+                    raise tarfile.ReadError("invalid name size")
+                end = pos + block + size
+                pos = end + (-end % block)
+                if any(data[end:pos]):
+                    raise tarfile.ReadError("damaged padding after a name")
+            end = m.offset_data + m.size
+            if any(data[end:end + (-m.size % block)]):
+                raise tarfile.ReadError("damaged padding after a file")
+        for m in members:
             dest = os.path.join(target, m.name)
             name = os.path.normpath(m.name)
             if any(name == n or name.startswith(n + "/") for n in left) or \
@@ -502,8 +549,6 @@ def _extract(data, target):
                 with os.fdopen(fd, "wb") as out:
                     shutil.copyfileobj(tar.extractfile(m), out)
                 os.chmod(dest, m.mode & 0o777)
-            else:
-                raise KiwiError("the secret store holds something that is not a file: %s" % m.name)
 
 
 def _unused(folder, original=None):
@@ -1063,8 +1108,11 @@ class Store:
             raise KiwiError("nothing changed: the old recovery key is still the one")
         with self.alone():          # (the copy key, the list and the store: one change)
             self.take_recovery(public, copy_key_from(secret))
-            if self._decrypt(secret) != snapshot(self._tree()):
-                raise KiwiError("the secret store did not open with the new recovery key: keep the old one, and say so")
+            try:
+                if self._decrypt(secret) != snapshot(self._tree()):
+                    raise KiwiError("the files read back differ from the open secret store")
+            except (KiwiError, OSError) as e:
+                raise util.NamedError("recovery-not-sent", "The secret store now uses the new recovery key. The check failed (%s). Keep both recovery keys and leave the secret store open" % e)
         return secret
 
     def take_recovery(self, public, copy_key):
@@ -1781,12 +1829,20 @@ class Store:
         except (OSError, UnicodeError):
             return None
 
-    def _keep_unrecorded(self):
+    def _keep_unrecorded(self, identity=None):
         # An opening without a file note cannot tell what arrived while it was open. Keep that whole revision
         # before saving. An unreadable or damaged note still stops a save.
         if not self.written() and not os.path.lexists(self._file_digest_path()):
-            folder = tempfile.mkdtemp(prefix="before-save-", dir=self.dir)
             blob = util.read_bytes(self.file)
+            # Never adopt a replacement as the base of local edits. Older openings kept the tree digest.
+            if self.changed():
+                key = identity or keyring_get(self.store_id())
+                try:
+                    if not is_identity(key) or hashlib.sha256(self._decrypt(key, blob)).hexdigest() != self._saved_digest(self.runtime()):
+                        return     # the usual conflict check stops the save
+                except (WrongKey, BrokenArchive):
+                    return
+            folder = tempfile.mkdtemp(prefix="before-save-", dir=self.dir)
             util.write_bytes(os.path.join(folder, FILE), blob, 0o600)
             util.write_bytes(os.path.join(folder, RECIPIENTS), util.read_bytes(self.recipients), 0o600)
             util.warn("The open secret store has no record of the file it opened. The encrypted files from before this save are in %s" % folder)
@@ -1817,6 +1873,17 @@ class Store:
             raise
         util.warn("Your changes are kept in %s" % path)
         return path
+
+    def keep_if_replaced(self, identity=None):
+        # A push may have damaged the only copy on disk. A manual close must retry a failed rescue too.
+        try:
+            self._unchanged_on_disk()
+        except KiwiError:
+            if not identity and not os.path.isfile(os.path.join(self.runtime(), RECIPIENTS)) and not self.changed():
+                return None     # an older opening has no trusted recipients for a copy
+            data = snapshot(self.link)
+            self.keep("secrets", data, identity=identity)
+            return data
 
     def close_kept(self, data):
         # Never mark the old tree saved. If we stop before unlinking it, the next run still sees the edits.
@@ -1981,10 +2048,7 @@ class Store:
     def _decrypt(self, identity, blob=None):
         if blob is not None:
             return _decrypt_blob(identity, blob, self.ram)
-        r = _decrypt(identity, self.file)
-        if r.returncode != 0:
-            raise KiwiError("that key does not open this secret store")
-        return r.stdout
+        return _decrypted(_decrypt(identity, self.file), "this secret store")
 
     def private_copy(self, identity):
         """The store decrypted into a directory of its own for one process: the shared link, and
@@ -2204,7 +2268,8 @@ class Store:
             blob = util.read_bytes(self.file)
         except OSError as e:
             raise KiwiError("%s could not be read: %s" % (self.file, e.strerror or e))
-        data, pairs = self._decrypt(identity, blob), answers.Answers(self)
+        data = self._decrypt(identity, blob)
+        pairs = answers.Answers(self)
         had = pairs._state()
         home = self._open(data, kept)
         try:
@@ -2242,7 +2307,7 @@ class Store:
             except KiwiError as e:
                 if self.changed():
                     raise
-                # Nothing to save: this one can close. Even an unfinished change of keys must wait for the file to open again.
+                # Even an unfinished change of keys must wait for the file to open again.
                 util.warn(str(e))
                 return False
             self._finish()
@@ -2312,6 +2377,7 @@ class Store:
                 self.sync()
                 if self.changed():
                     raise KiwiError("The secret store changed while closing. Your changes are still in %s. Try again" % self.link)
+                self.keep_if_replaced()
             if ram and not self.exists():       # is_open also says no when only the encrypted file went away
                 raise KiwiError("%s is missing. Your changes are still in %s. Put the file back before closing the secret store" % (self.file, self.link))
             if ram or not os.path.isdir(self._home_runtime()):
@@ -2371,11 +2437,15 @@ def autolock():
 
 def set_autolock(**changes):
     now = autolock()
+    never = re.fullmatch(r"0+[smhd]?", str(now["idle"]))
     if changes.get("idle") is not None and not re.fullmatch(r"\d+[smhd]?", str(changes["idle"])):
         raise KiwiError("--idle takes a time like 30m, 1h or 0 (never)")
     now.update({k: v for k, v in changes.items() if v is not None})
     os.makedirs(os.path.dirname(_autolock_file()), mode=0o700, exist_ok=True)
     util.write_text(_autolock_file(), json.dumps(now, indent=1) + "\n", 0o600)
+    if never and not re.fullmatch(r"0+[smhd]?", str(now["idle"])):
+        for d in open_stores():
+            touch(Store(d), os.path.join(d, "fleet.yaml"))
     return now
 
 
@@ -2559,7 +2629,8 @@ def _lock_unit(store):
 
 def cancel_lock(store):
     if util.host_which("systemctl"):
-        subprocess.run(util.on_host(["systemctl", "--user", "stop", _lock_unit(store) + ".timer"]), capture_output=True)
+        unit = _lock_unit(store)
+        subprocess.run(util.on_host(["systemctl", "--user", "stop", unit + ".timer", unit + "-next.timer"]), capture_output=True)
     try:
         os.remove(store._locks_at_file())
     except OSError:
@@ -2575,8 +2646,8 @@ def _asked_for(store, idle):
     would: no command shortens it."""
     try:
         with open(store._locks_at_file()) as f:
-            at, _, asked = f.read().partition(" ")
-        return asked == "asked" and (int(at) == 0 or int(at) > time.time() + _seconds(idle))
+            at, *marks = f.read().split()
+        return "asked" in marks and (int(at) == 0 or int(at) > time.time() + _seconds(idle))
     except (OSError, ValueError, TypeError):
         return False
 
@@ -2585,17 +2656,48 @@ def schedule_lock(store, fleet_path, after, asked=False):
     """A user timer that locks the store again. False where there is none to set. `asked`: a person named this time (_asked_for)."""
     if not re.fullmatch(r"\d+[smhd]?", after):
         raise KiwiError("--for takes a time like 8h, 30m or 0 (stay open)")
-    cancel_lock(store)
-    never = re.fullmatch(r"0+[smhd]?", after)
-    if never and asked:
-        with open(store._locks_at_file(), "w") as f:
-            f.write("0 asked")
-    if never or not util.host_which("systemd-run"):
+    if re.fullmatch(r"0+[smhd]?", after):
+        cancel_lock(store)
+        if asked:
+            util.write_text(store._locks_at_file(), "0 asked", 0o600)
         return False
-    r = subprocess.run(util.on_host(["systemd-run", "--user", "--quiet", "--unit", _lock_unit(store), "--on-active", after]
-                                    + util.self_command() + ["secrets", "lock", os.path.abspath(fleet_path)]), capture_output=True)
-    if r.returncode != 0:
+    if not util.host_which("systemd-run"):
         return False
-    with open(store._locks_at_file(), "w") as f:
-        f.write("%d%s" % (int(time.time()) + _seconds(after), " asked" if asked else ""))
+
+    def stop(name):
+        try:
+            return subprocess.run(util.on_host(["systemctl", "--user", "stop", name + ".timer"]), capture_output=True).returncode in (0, 5)
+        except OSError:
+            return False
+    warning = "Could not stop the earlier timer. Check when the secret store closes before going on."
+    # Take turns between two names. Until the new timer runs and its deadline is saved, the old one stays.
+    path, unit = store._locks_at_file(), _lock_unit(store)
+    with util.dir_lock(os.path.dirname(path), None, read=True):
+        try:
+            before = util.read_text(path)
+        except FileNotFoundError:
+            before = ""
+        had = before.split()
+        timed = had and had[0] != "0"
+        other = timed and "next" not in had
+        if timed and not util.host_which("systemctl"):
+            util.warn(warning)
+            return False
+        new, old = (unit + "-next", unit) if other else (unit, unit + "-next")
+        r = subprocess.run(util.on_host(["systemd-run", "--user", "--quiet", "--unit", new, "--on-active", after]
+                                        + util.self_command() + ["secrets", "lock", os.path.abspath(fleet_path)]), capture_output=True)
+        if r.returncode != 0:
+            return False
+        try:
+            util.write_text(path, "%d%s%s" % (int(time.time()) + _seconds(after), " asked" if asked else "", " next" if other else ""), 0o600)
+        except OSError:
+            if timed:
+                stop(new)
+            raise
+        if timed and not stop(old):
+            # Both would run. In particular a five-minute timer could close a store just opened for hours.
+            stop(new)
+            util.write_text(path, before, 0o600)
+            util.warn(warning)
+            return False
     return True

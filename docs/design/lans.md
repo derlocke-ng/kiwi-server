@@ -34,10 +34,11 @@ defaults:
   group, `reverse-proxy.access`), and each node's nftables table `kiwi_lan` (kiwi-stack) for the
   ports, checked before a published container port's DNAT; and since 2.218.0 the gateway node,
   for what it routes from the home network into the VPN (machines at another site, nodes by their
-  VPN address): its chain `KIWI_GW_LAN` lets a LAN group through to what it was given only.
+  VPN address): its chain `KIWI_GW_LAN` lets a LAN group through to what it was given only. While
+  the chain is missing (at boot, or after a reload of firewalld), the VPN is closed for the LAN.
 - Proven on a kernel by `tests/drills/lan-netns.py`: rootless namespaces, a node with the table
-  kiwi-stack writes, a namespace in a LAN group and one in none, a published port, and the
-  gateway node's chain in front of a VPN.
+  kiwi-stack writes, a namespace in a LAN group and one in none, and a published port. The
+  gateway node's part: `tests/netns/lan-groups.sh` in kiwi-modules.
 - A LAN group's subnet keeps out of every other range the network uses
   (`config.Fleet.ranges_in_use`, each named in the refusal): the VPN groups, each master's VPN
   subnet, range of devices in no group and isolated subnet, the linked networks' VPN subnets

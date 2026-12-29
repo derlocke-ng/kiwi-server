@@ -27,7 +27,7 @@ the machine itself (the input chain). Its policy is drop. It accepts:
 - SSH, at `admin.ssh_port` and at every port sshd listens on when the rules are
   written;
 - the ports the machine's modules open, each rule named after its module, and
-  VRRP (IP protocol 112) for the `vip` module's keepalived.
+  VRRP (IP protocol 112) for the `vip` module's keepalived, from its own LAN where the machine has a fixed address.
 
 The ports come from the render. Each module lists them in its `module.yaml`
 (`network.open_ports`), and kiwi-stack already opens the same list in firewalld

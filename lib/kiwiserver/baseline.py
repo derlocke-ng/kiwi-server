@@ -231,7 +231,9 @@ def ruleset(host, bundle, ssh_ports=None):
         groups.setdefault((who, proto), []).append(port)
     for (who, proto), plist in groups.items():
         if proto == "vrrp":
-            L.append("        ip protocol 112 accept comment %s" % _q(who + " (VRRP)"))
+            # From its own LAN: a pair shares one, and there the other machine may have an address that this file does not know yet
+            lan = _lan(host)
+            L.append("        %sip protocol 112 accept comment %s" % ("ip saddr %s " % lan if lan and lan.version == 4 else "", _q(who + " (VRRP)")))
             continue
         dport = plist[0] if len(plist) == 1 else "{ %s }" % ", ".join(plist)
         L.append("        %s dport %s accept comment %s" % (proto, dport, _q(who)))

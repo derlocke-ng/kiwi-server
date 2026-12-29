@@ -3940,7 +3940,7 @@ def desktop_place(v, tab="overview", now=None):
     network's Tang servers), ring_gaps (machtable.ring_gaps), on_vpn, vpn (its row as machtable.device_rows reads its config:
     address, group, split), groups (addone.groups: the VPN groups it may be moved to), links (the tunnels its report shows), added (its kill switch as it was added),
     install (machtable.install_of), exit (the master it exits through now), locked, orders ([{what, at, state, said}] or
-    None: not asked), why (why not), luks (its LUKS password, where the network keeps it: the page's), media (its install
+    None: not asked), why (why not), luks (its LUKS password, where the network keeps it: the page's; luks_kept: there is one, on every tab), media (its install
     media, made on the control node: bytes; the page's)}."""
     from . import clientagent
     now = now or time.time()
@@ -3959,6 +3959,8 @@ def desktop_place(v, tab="overview", now=None):
              "menu": [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:" + name},
                       {"label": "Make install media…", "line": "An encrypted install that enrols it, about 1.3 GB", "do": "desk-media:" + name},
                       {"label": "Install settings", "line": "What its install media install", "do": "/desktops/%s?tab=settings#install" % name}]
+             + ([{"label": "Show LUKS password…", "line": "For its screen; each time in the audit log", "do": "machine:luks:" + name}]
+                if v.get("luks") or v.get("luks_kept") else [])
              + ([{"label": "New LUKS password…", "line": "The old one stops at its next report", "do": "desk-luks-new:" + name,
                   "ask": ["New LUKS password", desk_luks_new_ask(name), "New LUKS password"]}]
                 if clientagent.disk_by_network(block) else [])
@@ -3994,6 +3996,17 @@ def desktop_overview(v, said, now):
         why = "Its machine agent is too old: a new enrolment code renews it" if rep else "When it reports to the control node"
         acts = [row("Update OS", why, off=True), row("Apply profile", why, off=True)]
     parts.append(group("Actions", acts))
+    from . import clientagent
+    enrol, clock = clientagent.enrol_words(rep), clientagent.clock_words(rep)
+    if v.get("luks"):
+        # (high up: on the road it is looked up here and typed at the laptop's screen; the owner, 29 Dec 2026)
+        # (secret: a controller gets it only on asking, shown once, never in a place it keeps)
+        # (True: kept, and not asked for yet; each time it is shown is in the audit log)
+        shown = row("Show", go="/desktops/%s?show=luks" % name, mark=("luks", name)) if v["luks"] is True \
+            else row(v["luks"], copy=True, lines=0, password=True, mark=("luks", name))
+        parts.append(group("LUKS password", [shown],
+                           desc=enrol[2] if enrol else DESK_LUKS_WAITS if v.get("luks_waits") else "",
+                           info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     rows = [row("State", (machtable.DESKTOP_WORDS.get(row_.get("state"), row_.get("state") or "–")) + (
                 " · last report %s ago" % short(now - rep["seen"]) if rep and rep.get("seen") else ""), property=True, lines=0),
             row("Site", row_.get("site") or "–", property=True, lines=0),
@@ -4003,8 +4016,6 @@ def desktop_overview(v, said, now):
                 or ("none" if rep else "–"), property=True, lines=0)]
     if v.get("exit"):
         rows.append(row("Exit", "through %s" % v["exit"], property=True, lines=0, info=DESK_EXIT_INFO))
-    from . import clientagent
-    enrol, clock = clientagent.enrol_words(rep), clientagent.clock_words(rep)
     if enrol:
         rows.append(row("Enrolment", enrol[0], lines=0, dot=enrol[1], info=enrol[2], buttons=[button("Enrolment code…", "desk-code:" + name)]))
     if clock:
@@ -4026,14 +4037,6 @@ def desktop_overview(v, said, now):
     rows += [row("Disk", said["disk"] or "–", property=True, lines=0), row("OS updates", said["updates"] or "–", property=True, lines=0),
              row("Machine agent", said["agent"] or "–", property=True, lines=0), row("Profile", f.get("profile") or "–", property=True, lines=0)]
     parts.append(group("Status", rows, desc="From its last report to the control node" if rep else (row_.get("line") or "No report of it yet")))
-    if v.get("luks"):
-        # (secret: a controller gets it only on asking, shown once, never in a place it keeps)
-        # (True: kept, and not asked for yet; each time it is shown is in the audit log)
-        shown = row("Show", go="/desktops/%s?show=luks" % name, mark=("luks", name)) if v["luks"] is True \
-            else row(v["luks"], copy=True, lines=0, password=True, mark=("luks", name))
-        parts.append(group("LUKS password", [shown],
-                           desc=enrol[2] if enrol else DESK_LUKS_WAITS if v.get("luks_waits") else "",
-                           info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     return parts
 
 

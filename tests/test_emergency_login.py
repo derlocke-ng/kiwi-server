@@ -478,9 +478,18 @@ class AppTest(EmergencyBase):
         key, public = store.keygen(self.c.store.pq())
         with self.c.lock:
             self.c.store.take_recovery(public, store.copy_key_from(key))
-        self.assertEqual(self.app("/api/recover", body={"new": self.PW, "recovery": key}), (200, {"changed": True}))
+        def recover():
+            status, got = self.app("/api/recover", body={"new": self.PW, "recovery": key})
+            self.assertEqual((status, got["changed"]), (200, True))
+            return got["emergency"]
+        said = recover()
         self.assertEqual([(r["why"], r["controller"], r["name"]) for r in self.ones.rows()], [("recovery-key", "phone", "mira")])
         self.assertEqual(self.told, [emergencylogin.TOLD])
+        self.assertEqual((said["name"], said.get("reason")), ("mira", None))
+        self.persons = {"phone": ""}            # (nobody's yet: the answer asks who it is, as /api/store/open does)
+        said = recover()
+        self.assertEqual((said["name"], said["reason"]), ("", "person-missing"))
+        self.assertEqual(self.app("/api/emergency-logins/%s/name" % said["id"], body={"person": "omar"})[0], 200)
 
     def test_the_store_opened_by_a_controller_is_its_persons_emergency(self):
         self.persons = {"phone": "mira"}

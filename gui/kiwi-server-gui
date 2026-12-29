@@ -10617,6 +10617,7 @@ class Window(Adw.ApplicationWindow):
              "install": machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or "")),
              "locked": self.locked(), "orders": None, "why": "Loading…" if not self.locked() and self.doc.path
              else "The secret store is closed: open it to ask the control node."}
+        v["luks_kept"] = not self.locked() and clientagent.disk_by_network(block)
         if v["on_vpn"] and not self.locked():       # its VPN group, and the ones it may be moved to (vpn_group_form)
             v.update(vpn=next(iter(machtable.device_rows(os.path.dirname(conf), [name], self.fleet_info or {})), None),
                      groups=self.vpn_choices())
@@ -12020,6 +12021,8 @@ class Window(Adw.ApplicationWindow):
                 return lambda: self.boot_key_ask(host)
             if key == "new-address":        # it dials from an address no master knows: Allow once
                 return lambda: self.new_address_ask(host)
+            if key == "luks" and host in self.clients_of():         # (a managed computer's)
+                return lambda: self.show_luks(host)
             if not path or host not in self.doc.hosts() and host not in self.status:
                 return None
             m = self.ui_machine(host)       # (the machine the `do` names, wherever one is: never the one on show, backlog 578)
@@ -15843,11 +15846,17 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def show_luks(self, name):
-        """A machine's LUKS password from the network's secrets here (the store is open), with Copy: for its screen when
+        """A machine's or a managed computer's LUKS password from the network's secrets here (the store is open), with Copy: for its screen when
         nothing else opens it. The page and Kiwi ask the control node, which writes each time into its audit log."""
         from kiwiserver import config as configmod, luks as luksmod
+        info = uimod.MACHINE_LUKS_INFO
         try:
-            pw = luksmod.shown_key(configmod.Fleet.load(self.doc.path).hosts[name])
+            fleet = configmod.Fleet.load(self.doc.path)
+            if name in fleet.hosts:
+                pw = luksmod.shown_key(fleet.hosts[name])
+            else:                           # (a managed computer: the one its disk takes by its last report)
+                pw, taken = clientagent.disk_password_now(fleet, name, ((self.computer_reports or {}).get(name) or {}).get("facts"))
+                info = uimod.DESK_LUKS_INFO if taken else uimod.DESK_LUKS_WAITS
         except (KiwiError, KeyError, OSError) as e:
             pw, why = "", str(e)
         else:
@@ -15855,7 +15864,7 @@ class Window(Adw.ApplicationWindow):
         if not pw:
             self.alert("No LUKS password", why)
             return
-        dlg = Adw.AlertDialog(heading="%s: LUKS password" % name, body=uimod.MACHINE_LUKS_INFO)
+        dlg = Adw.AlertDialog(heading="%s: LUKS password" % name, body=info)
         shown = Gtk.Label(label=pw, selectable=True, css_classes=["monospace", "title-4"], wrap=True)
         dlg.set_extra_child(shown)
         dlg.add_response("close", "Close")

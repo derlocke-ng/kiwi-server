@@ -40,6 +40,9 @@ class Window:
     def ui_machine(self, name):
         return self.machines[name]
 
+    def clients_of(self):
+        return {}                   # (no managed computer among them)
+
 
 def dialog(name):
     class Dialog:

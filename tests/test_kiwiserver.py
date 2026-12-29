@@ -30039,6 +30039,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn(luks, mine)                                           # on Show only, and then in the audit log
         self.assertIn('href="/desktops/pentest-1?show=luks"', mine)
         self.assertIn(luks, self.ask("/desktops/pentest-1?show=luks", cookie=cookie)[1])
+        self.assertIn('/desktops/pentest-1?show=luks', self.ask("/desktops/pentest-1?look=shared&tab=settings", cookie=cookie)[1])    # (in its ⋮)
         status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf}, cookie=cookie)
         self.assertEqual(status, 303)
         self.assertTrue(where.startswith("/jobs/"), where)

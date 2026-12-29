@@ -106,6 +106,7 @@ class AppPlaces(unittest.TestCase):
         bind(forms, self.env, "AddMachineDialog", "go")
         bind(forms, self.env, "DeviceDialog", "add", "add_agent")
         places = [p for p, sides in t.places() if "app" in sides or p["key"] == "remove"]
+        w.clients_of.return_value = {p["title"]: {} for p in places if p["key"] == "desktop"}
         places += [ui.controllers(net), ui.incident_place(), dict(ui.sidebar(net), key="sidebar"),
                    {"key": "menu", "menu": [{"do": item[1]} for item in ui.main_menu("app") if item]},
                    {"key": "find", "rows": [{"go": do} for _, _, _, do in ui.find_index(net)]},

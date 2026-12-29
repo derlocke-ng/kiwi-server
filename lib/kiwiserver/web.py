@@ -6166,8 +6166,9 @@ def make_app(control: Control):
                  "exit": machtable.desk_exit(f, machtable.masters_in_use(_info)), "locked": control.locked(),
                  "masters": len(machtable.masters_in_use(_info)),
                  "orders": orders if tab == "history" else [], "media": kw.get("media") or 0, "media_old": kw["media_old"]}
-            luks = control.desk_luks(name) if tab == "overview" and allowed(request, "secrets") else None
-            v.update(luks=desk_shown(request, name, luks[0]) if luks else None, luks_waits=bool(luks) and not luks[1])
+            luks = control.desk_luks(name) if allowed(request, "secrets") else None
+            v.update(luks=desk_shown(request, name, luks[0]) if luks and tab == "overview" else None, luks_waits=bool(luks) and not luks[1],
+                     luks_kept=bool(luks and luks[0]))
             if tab == "settings" and v["on_vpn"]:     # its VPN group, and the ones it may be moved to (vpn_group_form)
                 v.update(vpn=next((r for r in control.device_rows() if r["name"] == name), None), groups=control.group_choices())
             place = uimod.desktop_place(v, tab)
@@ -8141,6 +8142,10 @@ def make_app(control: Control):
             return JSONResponse({"error": "the page has no way for %s" % do}, status_code=404)
         return got
 
+    def emergency_said(row):
+        """The emergency login an answer names, for a controller that has to say who it is (nothing where there was none)."""
+        return {"emergency": dict({k: row[k] for k in ("id", "name", "known")}, **({} if row["name"] else {"reason": "person-missing"}))} if row else {}
+
     @app.post("/api/store/open")
     async def api_store_open(request: Request):
         """{password, person?}: the secret store opened with the network password by a controller (Kiwi, when the control node
@@ -8160,9 +8165,7 @@ def make_app(control: Control):
         if not done:
             return JSONResponse({"error": "the password did not open it (or too many tries: wait ten minutes)"},
                                 status_code=403)
-        if row is None:
-            return {"open": True}
-        return {"open": True, "emergency": dict({k: row[k] for k in ("id", "name", "known")}, **({} if row["name"] else {"reason": "person-missing"}))}
+        return dict({"open": True}, **emergency_said(row))
 
     def restored_now():
         """The network backup that waits to be published (Control.restored), with whose key opens the secret store again; or None."""
@@ -10568,7 +10571,7 @@ def make_app(control: Control):
                 if key == "vps-server":     # its server snapshots and rescue system: a place of their own
                     return {"href": "/hosts/%s/server" % host}
                 if key == "luks":           # shown on its page once, in the audit log
-                    return {"href": "/hosts/%s?show=luks" % host}
+                    return {"href": ("/hosts/%s?show=luks" if host in by else "/desktops/%s?show=luks") % host}
                 if key == "luks-new":       # one of a person's own, or a generated one: a form, so a page of its own
                     return {"href": "/hosts/%s/luks-new" % host}
                 if key == "netboot":        # (the model's question, with its switch: restart=1)
@@ -11633,9 +11636,10 @@ def make_app(control: Control):
 
     @app.post("/api/recover")
     async def api_recover(request: Request):
-        """{recovery, new, again?} -> {changed: true}: a forgotten network password, as /recover does it (its checks, its
+        """{recovery, new, again?} -> {changed: true, emergency?}: a forgotten network password, as /recover does it (its checks, its
         words, its five tries), for a controller. The store may be closed: the recovery key opens it. Whose the controllers
-        are is in the store too, so no role is asked: the recovery key is what counts. Neither goes into a log or an answer."""
+        are is in the store too, so no role is asked: the recovery key is what counts. Neither goes into a log or an answer.
+        `emergency` as in POST /api/store/open: it is an emergency login too where Emergency only is on."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -11654,10 +11658,11 @@ def make_app(control: Control):
         if not changed:
             await run_in_threadpool(time.sleep, 1)
             return JSONResponse({"error": "that is not this network's recovery key; after five wrong tries, wait ten minutes"}, status_code=400)
+        row = None
         if control.password_emergency():
-            await run_in_threadpool(control.controller_emergency, "recovery-key", who, address(request))
+            row = await run_in_threadpool(control.controller_emergency, "recovery-key", who, address(request))
         await run_in_threadpool(control.look)
-        return {"changed": True}
+        return dict({"changed": True}, **emergency_said(row))
 
     @app.get("/api/sshca")
     def api_sshca(request: Request):

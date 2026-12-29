@@ -249,6 +249,12 @@ class TestStandby(unittest.TestCase):
         self.assertIsNone(ps.folders(types.SimpleNamespace(files={}), "vault"))              # no backup part
         conf = ps.send_conf({"vault": ps.folders(bundle(), "vault"), "cloud": cloud})
         self.assertEqual(conf, "runtime podman\n/srv/db frozen kn-db\n/srv/files bulk\n/home/user/docker/kn-vault frozen kn-vault\n")
+        # as the backup module writes it: a tab between folders, quoted for the shell where a name needs it
+        two = bundle("FROZEN[cloud]=''\nBULK[cloud]='/srv/my files:/source/srv/my files\t/srv/more:/source/srv/more'\nFREEZE[cloud]=\"a b\"\n")
+        self.assertEqual({k: ps.folders(two, "cloud")[k] for k in ("frozen", "bulk", "containers")},
+                         {"frozen": [], "bulk": ["/srv/my files", "/srv/more"], "containers": ["a", "b"]})
+        with self.assertRaisesRegex(ps.KiwiError, "no folder with a space in its name: /srv/my files"):
+            ps.send_conf({"cloud": ps.folders(two, "cloud")})
 
     def test_the_key_can_only_read_the_folders_kept_ready(self):
         line = ps.authorized_line("ssh-ed25519 AAAAkey kiwi-standby-medlar", "medlar")

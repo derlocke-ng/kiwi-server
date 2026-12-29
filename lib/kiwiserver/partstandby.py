@@ -1192,6 +1192,16 @@ def errors(fleet, roles):
     return errs
 
 
+def backup_list(text, name, part):
+    """NAME[part] of a rendered backup script as a list, read as bash reads it; None without that line. Its folders have a tab
+    between them (a name can have spaces), its containers a space."""
+    m = re.search(r"^%s\[%s\]=(.*)$" % (name, re.escape(part)), text, re.M)
+    if not m:
+        return None
+    value = "".join(shlex.split(m.group(1)))
+    return [x for x in value.split("\t") if x] if name in ("FROZEN", "BULK", "EXCLUDE") else value.split()
+
+
 def folders(bundle, part):
     """What the part keeps where, read from the machine's rendered backup script (the backup part
     knows every part's data): {"runtime", "frozen": [folders], "bulk": [folders], "containers": [names],
@@ -1204,8 +1214,7 @@ def folders(bundle, part):
     text = text.decode(errors="replace") if isinstance(text, bytes) else text
 
     def value(name):
-        m = re.search(r'^%s\[%s\]="([^"]*)"$' % (name, re.escape(part)), text, re.M)
-        return m.group(1).split() if m else None
+        return backup_list(text, name, part)
     frozen, bulk = value("FROZEN"), value("BULK")
     if frozen is None and bulk is None or value("ASIDE"):       # (ASIDE: only what it exports is backed up, no folder of its own)
         return None
@@ -1276,6 +1285,9 @@ def send_conf(found_by_part):
     for part in sorted(found_by_part):
         f = found_by_part[part]
         runtime = runtime or f["runtime"]
+        spaced = [d for d in f["frozen"] + f["bulk"] if re.search(r"\s", d)]
+        if spaced:                          # (a line's words are separated by spaces)
+            raise KiwiError("%s: a warm standby takes no folder with a space in its name: %s" % (part, spaced[0]))
         lines += ["%s frozen %s" % (d, " ".join(f["containers"])) for d in f["frozen"]]
         lines += ["%s bulk" % d for d in f["bulk"]]
         lines += ["vol:%s frozen %s" % (v, " ".join(f["containers"])) for v in f.get("frozen_volumes") or []]

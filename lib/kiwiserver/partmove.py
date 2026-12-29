@@ -541,8 +541,7 @@ def old_data(bundle, part, docker_dir, store=""):
     entry = (getattr(bundle, "files", None) or {}).get("kiwi/backup.sh")
     text = entry[0] if isinstance(entry, (tuple, list)) else entry or ""
     text = text.decode(errors="replace") if isinstance(text, bytes) else text
-    m = re.search(r'^FROZEN\[%s\]="([^"]*)"$' % re.escape(part), text, re.M)
-    found += [x.split(":", 1)[0].rstrip("/") for x in (m.group(1).split() if m else []) if "/kiwi/backup/dumps/" in x]
+    found += [x.split(":", 1)[0].rstrip("/") for x in partstandby.backup_list(text, "FROZEN", part) or [] if "/kiwi/backup/dumps/" in x]
     paths, outside = [], []
     for p in dict.fromkeys(found):
         why = unsafe(p, docker_dir)

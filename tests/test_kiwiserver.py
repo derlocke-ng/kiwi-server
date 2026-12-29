@@ -29488,16 +29488,15 @@ class TestFirstRunPage(StoreBase):
                 return r.read().decode()
         self.assertIn('"ok"', post(False))
         self.assertEqual(post(True), "")     # A repeated report cannot take an order.
-        # Another one, of the same second or an earlier one (a board's clock before NTP answered): never as if it were taken. The
-        # agent drops its goodbye, its logins and the results of its jobs when the control node says 200
-        for back in (0, 60):
-            body, when = b"facts\nkiwi-goodbye b0 reboot\n", when - back
-            with self.assertRaises(urllib.error.HTTPError) as e:
-                post(True)
-            self.assertEqual(e.exception.code, 403)
-            self.assertIn("a report with a later time is here already", e.exception.read().decode())
-            when += back
-        when += 1
+        # Another one of an earlier second (a board's clock before NTP answered): never as if it were taken. The agent drops its
+        # goodbye, its logins and the results of its jobs when the control node says 200
+        body, when = b"facts\nkiwi-goodbye b0 reboot\n", when - 60
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            post(True)
+        self.assertEqual(e.exception.code, 403)
+        self.assertIn("a report with a later time is here already", e.exception.read().decode())
+        # One of the same second with something new in it is taken: an order that ran at once brings its result with it
+        body, when = b"facts\nkiwi-more 1\n", when + 60
         got = post(True)
         self.assertTrue(got.startswith("order %s start kn-vault " % o["id"]), got)
 

@@ -6733,6 +6733,8 @@ def make_app(control: Control):
                             got = None
                             raise
                     got = control.open_backup(name, asked, stop=gone)
+                    if not valid():     # (it can take minutes: the page has locked meanwhile, or who asked may no more)
+                        raise openbackup.Refused(403, "This is no longer allowed.")
                 except (openbackup.Refused, KiwiError, OSError) as e:
                     with contextlib.suppress(OSError):
                         control.audit(u, "backup not opened", status=getattr(e, "status", 503), **where)
@@ -6744,6 +6746,8 @@ def make_app(control: Control):
             head = {"Cache-Control": "no-store"}
             if program and error:
                 return JSONResponse({"error": error}, status_code=status, headers=head)
+            if not program and what != "download" and not valid():
+                return RedirectResponse("/backups", 303, headers=head)     # (where the lock screen or the login is)
             if mark:                # (the page waits for the download in a frame that nobody sees, and says this)
                 return HTMLResponse('<!doctype html><title>Download</title><p id="said">%s</p>' % markupsafe.escape(error), status_code=status, headers=head)
             titles = module_titles()
@@ -6777,8 +6781,10 @@ def make_app(control: Control):
         look = asyncio.ensure_future(asyncio.to_thread(answer) if download else run_in_threadpool(answer))
         left = asyncio.ensure_future(request.receive())
         try:
-            if not await BackupFiles.wait(look, left, valid if download else None):
-                return JSONResponse({"error": "This download is no longer allowed."}, status_code=403)
+            if not await BackupFiles.wait(look, left, valid):
+                if not program and not download:
+                    return RedirectResponse("/backups", 303, headers={"Cache-Control": "no-store"})
+                return JSONResponse({"error": "This %sis no longer allowed." % ("download " if download else "")}, status_code=403)
             if left.done():
                 return Response(status_code=499)
             response = look.result()

@@ -34,8 +34,8 @@ def openings(updates, zone, now, record=None):
         return None, None
     record = record or {}
     start = record.get("until", now)
-    times = [int(a) for a, b in pieces._window_starts(window, start, zone, ahead=21)
-             if b > start and a >= record.get("until", 0)]
+    # (the window was moved since the press: the machine takes the rest of one that is open when the skip ends)
+    times = sorted({max(int(a), record.get("until", 0)) for a, b in pieces._window_starts(window, start, zone, ahead=21) if b > start})
     if not times:
         return None, None
     limit = record.get("first", now) + LIMIT

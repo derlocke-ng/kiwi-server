@@ -10356,7 +10356,8 @@ class Control:
             persons = own and e.get("action") != "update" and e.get("user") != "control"
             if not own and e.get("user") == "control":      # what waited was this node's own: now a person asked for it too
                 persons = e.get("action") == "update" and meta["action"] not in ("update", "self-update")
-                e["user"] = meta.get("user") or ""
+                e.update(user=meta.get("user") or "", tries=0)      # (with all its tries, and none of its six hours to wait)
+                e.pop("after", None)
             if not own and meta["action"] in ("update", "self-update"):
                 e.pop("own_update", None)
             if h in waiting:
@@ -12179,6 +12180,9 @@ class Control:
         _run_job writes that down first, then looks at the skips. A person's update that waited runs as `control` too.)"""
         for jid in list(self._working):
             job = self.job(jid) or {}
+            ask = job.get("ask") or {}
+            if job.get("user") == "control" and job.get("action") == "rotate-wireguard" and ask.get("at") == "switch" and ask.get("module") == name:
+                return True                     # (a master's new WireGuard key: it waits for a window too)
             if job.get("user") != "control" or name not in (job.get("hosts") or []):
                 continue
             if job["action"] == "self-update" or job["action"] == "update" and (

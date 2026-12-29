@@ -108,6 +108,16 @@ class Skip(tk.Base):
         self.assertEqual(pieces.window_next("Sun@02:30+90", at(23), "Europe/Berlin"),
                          int(datetime.datetime(2026, 4, 5, 2, 30, tzinfo=ZoneInfo("Europe/Berlin")).timestamp()))
 
+    def test_the_window_is_moved_while_one_is_left_out(self):
+        now = self.now
+        opening, until = updateskip.openings(dict(WINDOW, time="04:00", length_minutes=60), "UTC", now)
+        # an hour earlier and longer: when the skip ends that window is open, and the machine takes the rest of it
+        moved = dict(WINDOW, time="03:00", length_minutes=120)
+        record = {"first": now, "until": until}
+        self.assertEqual(updateskip.openings(moved, "UTC", now, record)[0], until)
+        # an hour later: the next whole one
+        self.assertEqual(updateskip.openings(dict(WINDOW, time="05:00", length_minutes=60), "UTC", now, record)[0], until + 3600)
+
     def test_machine_report_and_signed_undo(self):
         c = self.c
         until = self.press()
@@ -212,6 +222,15 @@ class Skip(tk.Base):
         c._write(dict(meta, network_update=False))      # (hers, that waited for the machine: it runs as this node's)
         self.assertEqual(self.press(), until)
         self.press(on=False)
+        # a new WireGuard key for this master, that waited for its window too; and for another one
+        for master, late in (("quince", True), ("pear", False)):
+            c._write(dict(meta, action="rotate-wireguard", hosts=[], ask={"at": "switch", "module": master}))
+            if late:
+                with self.assertRaisesRegex(util.KiwiError, "quince is updating now"):
+                    self.press()
+            else:
+                self.assertEqual(self.press(), until)
+                self.press(on=False)
         # the node's own update of itself: from the moment it has its turn, before there is a process
         c._write(dict(meta, action="self-update", hosts=["quince"]))
         with self.assertRaisesRegex(util.KiwiError, "quince is updating now"):
@@ -241,6 +260,16 @@ class Skip(tk.Base):
                 self.assertIsNotNone(c._apply_who_is_back(rows))
                 self.assertEqual(c._start_job.call_args.args[0]["action"], goes)
                 self.assertNotIn("keep_skips", c._start_job.call_args.args[0])
+
+    def test_what_a_person_asks_for_starts_with_all_its_tries(self):
+        c = self.c
+        os.makedirs(c.jobs_dir, exist_ok=True)
+        for action in ("apply", "update"):
+            c._write_waiting({"quince": {"user": "control", "action": "update", "tries": 2, "since": 1, "after": self.now + 6 * 3600}})
+            util.write_text(c._log_path("j1"), ":: quince is switched off: skipped, nothing changed there\n")
+            c._read_applied({"id": "j1", "action": action, "hosts": ["quince"], "user": "anna"})
+            got = c.waiting()["quince"]
+            self.assertEqual((got["user"], got["tries"], got.get("after")), ("anna", 0, None))
 
     def test_a_persons_settings_go_on_while_the_update_is_left_out(self):
         """Anna's Apply waits for a machine that is off. The control node's own network update finds it off too, then its window is

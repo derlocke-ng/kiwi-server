@@ -1339,6 +1339,31 @@ class TestRoutes(WebBase):
                     with self.assertRaises(http.client.IncompleteRead):
                         r.read()
 
+    def test_a_look_that_ends_after_its_login_shows_nothing(self):
+        import http.client
+        import urllib.parse
+        real, token, at = self.c.open_backup, self.cookie.split("=", 1)[1], urllib.parse.urlsplit(self.url)
+
+        def then(change):
+            def look(*a, **kw):
+                got = real(*a, **kw)
+                change()
+                return got
+            return unittest.mock.patch.object(self.c, "open_backup", look)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(then(lambda: stack.enter_context(unittest.mock.patch.object(self.c, "role_of", return_value="viewer"))))
+            self.assertEqual(self.send("ls", {"app": "cloud"})[:2], (403, {"error": "This is no longer allowed."}))
+        for what, q, change in (("ls", {"app": "cloud"}, self.c.lock_page), ("open", {}, self.c.logout)):
+            with self.subTest(what=what), then(lambda change=change: change(token)):
+                c = http.client.HTTPConnection(at.hostname, at.port, timeout=30)
+                self.addCleanup(c.close)
+                c.request("POST", "/api/machines/papaya/backups/" + what, body=urllib.parse.urlencode({"q": json.dumps(q), "csrf": self.csrf}),
+                          headers={"Content-Type": "application/x-www-form-urlencoded", "Cookie": self.cookie})
+                r = c.getresponse()
+                self.assertEqual((r.status, r.headers.get("Location"), r.read()), (303, "/backups", b""))
+                self.assertEqual(self.activity()[-1]["what"], "backup not opened")
+            self.c._page_locked.clear()
+
     def test_shutdown_ends_the_process_group(self):
         with open(self.log + ".silent", "w"):
             pass

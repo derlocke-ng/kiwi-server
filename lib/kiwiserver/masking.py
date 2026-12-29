@@ -185,6 +185,13 @@ def _plain_token(tok, before):
     return sum(c in "aeiouAEIOU" for c in core) / letters >= 0.35    # letters alone: as many vowels as words have
 
 
+def _plain(m, text):
+    """Whether a match of _TOKEN is no secret. The VPN server's access rules (groups.rules) carry checksums of themselves, each on a
+    line of its own kind."""
+    return _plain_token(m.group(0), text[max(0, m.start() - 24):m.start()]) \
+        or text.startswith(("# sum ", "# minimum "), text.rfind("\n", 0, m.start()) + 1)
+
+
 def _literal(value):
     """Whether a value as written is a literal: not a variable, a command, empty, a block that starts below, a switch,
     or masked already."""
@@ -211,13 +218,13 @@ def nets(text):
     text = "\n".join(out)
 
     def tok(m):
-        return m.group(0) if _plain_token(m.group(0), text[max(0, m.start() - 24):m.start()]) else DOTS
+        return m.group(0) if _plain(m, text) else DOTS
     return _TOKEN.sub(tok, text)
 
 
 def key_material(text):
     """The runs the last net takes as key material (what tests check ordinary files against)."""
-    return [m.group(0) for m in _TOKEN.finditer(text) if not _plain_token(m.group(0), text[max(0, m.start() - 24):m.start()])]
+    return [m.group(0) for m in _TOKEN.finditer(text) if not _plain(m, text)]
 
 
 @functools.lru_cache(maxsize=None)

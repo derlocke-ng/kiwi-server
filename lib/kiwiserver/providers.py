@@ -406,10 +406,10 @@ def identity(h, p, ref, server=None):
             state = fleetstate.read(h.fleet.dir, strict=True)
         except KiwiError as e:
             raise Changed(str(e)) from e
-        for old in recorded(state, h.name, p.id):
-            if sid != old:
-                raise Changed("%s was installed on %s server %s. %s now names server %s. Check the settings again."
-                              % (h.name, p.name, old, ref, sid))
+        known = recorded(state, h.name, p.id)       # (a machine that moved has had several)
+        if known and sid not in known:
+            raise Changed("%s was installed on %s server %s. %s now names server %s. Check the settings again."
+                          % (h.name, p.name, " and ".join(known), ref, sid))
     return p.id, sid
 
 

@@ -500,6 +500,18 @@ class TestInstall(unittest.TestCase):
                     client.power.assert_not_called()
                     self.assertEqual(fleetstate.read(self.f.dir), {"server_installs": {"netcup:7": old}})
 
+    def test_a_machine_that_moved_has_had_several_servers(self):
+        """Its address names the one it is on now: both are on record, and a third one is none of them."""
+        util.write_text(self.path, util.read_text(self.path).replace("server: 7", "server: west"))
+        old = dict(name="gate", key="before.iso", target="ucore", media="old", pending=False)
+        fleetstate._write(self.f.dir, {"server_installs": {"netcup:7": old, "netcup:8": dict(old)}})
+        for sid, right in ((7, True), (8, True), (9, False)):
+            client = provider()
+            client.find.side_effect = lambda _, sid=sid: {"id": sid, "name": "west"}
+            rc, said = run(client, "vps", "restart", self.path, "gate", "--yes")
+            self.assertEqual(rc == 0, right, said)
+            self.assertEqual("server 7 and 8" in said, not right, said)
+
     def test_a_prefix_is_never_an_ssh_address(self):
         for action in ("install", "rescue"):
             with self.subTest(action=action):

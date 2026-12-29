@@ -3991,13 +3991,16 @@ class Control:
             raise
         return jid
 
-    def _switch_unsure(self, master):
-        """rotate.switch_unsure of this master's key, by its last report."""
+    def _master_key(self, master, asks):
+        """rotate.switch_unsure or rotate.keeps_its_key (`asks`) of this master's key, by its last report."""
         from . import clientagent, rotate as rotatemod
+        entry = (self.rotation_state().get("wireguard") or {}).get(master) or {}
+        if not entry.get("put"):
+            return False
         path, text, came = os.path.join(self.reports_dir, master + ".txt"), "", 0
         with contextlib.suppress(OSError):
             text, came = clientagent.read_report(path), os.path.getmtime(path)
-        return rotatemod.switch_unsure((self.rotation_state().get("wireguard") or {}).get(master) or {}, text, came)
+        return getattr(rotatemod, asks)(entry, text, came)
 
     def rotation_tick(self, now=None):
         """The steps of a rotation the control node takes by itself (rotation_steps), as jobs of the user "control": a
@@ -6872,7 +6875,7 @@ class Control:
                     raise KiwiError("Cannot switch. Check the rotation and the list of devices.")
                 waits = [(w["name"], w["why"]) for w in row["switch_waits"]]
                 named = asked.split(",") if asked else [n for n, _why in waits] if at == "switch-anyway" else []
-                if any(n not in named for n, _why in waits) and not (at == "switch" and self._switch_unsure(module)):
+                if any(n not in named for n, _why in waits) and not (at == "switch" and self._master_key(module, "switch_unsure")):
                     raise rotatemod.not_fetched(module, waits)
                 return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module, "--switch"] + (
                     ["--named=" + ",".join(named)] if named else []) + auto
@@ -11858,6 +11861,8 @@ class Control:
             # it when the job is done (the first-use walk, 15 Dec 2026: a setting saved, then a machine added at once:
             # its adoption was cut off halfway, and the job list was empty). Not for media that wait for the masters to take a
             # group's rules (_join_rules): they began nothing, and this machine may be one of the masters they wait for
+            return None
+        if self._master_key(name, "keeps_its_key"):        # (a change of its WireGuard key that did not end: its pieces have the other one)
             return None
         sums = pieces.read_sums(self.pieces_dir, name)
         key = self._agent_keys().get(name)

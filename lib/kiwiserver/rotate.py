@@ -1882,6 +1882,14 @@ def switch_unsure(entry, report, came):
     return (entry.get("put") or {}).get("to") == "new" and (not came or came < put_at(entry) or told(report)["runs"] is None)
 
 
+def keeps_its_key(entry, report, came):
+    """Did a change of this master's key not end, and may the master have the key it was sent (`report`: its last one, `came`: when)?
+    The network's data and so its pieces name the other one: they would put that back on the master. Its pieces wait until the change
+    ended, or until the master says that the key never arrived. Not a report that was on its way while the key was sent."""
+    put, t = entry.get("put") or {}, told(report)
+    return bool(put) and (not came or came < put_at(entry) + TAKES or entry.get(put.get("to")) in (t["runs"], t["server"]))
+
+
 def _agent_why(t, desktop):
     """Why an agent cannot say yet, or ''."""
     if desktop:

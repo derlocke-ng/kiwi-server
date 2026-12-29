@@ -284,8 +284,12 @@ desk_on() { vh "$V start $N-desk >/dev/null 2>&1"; wait_for 120 on desk true </d
 ends_itself() { [ -n "$(notes switched)" ] && [ -z "$(notes put)" ] && [ "$(notes data)" = "$1" ]; }
 standing() { say "  $1: tarte runs ${2:-$(running tarte | cut -c1-8)}, the data name $(notes data | cut -c1-8), put: $(notes put), switched: $(notes switched)"; }
 
-t_cut() {       # HOW (kill: the job; power: the control node's VM) BY (hand: the page's Switch now; window: the control node itself)
-    local how=$1 by=$2 old new t t0 id; helpers; announced; old=$(running tarte) new=$(notes new); say "== cut off by $how, switched by $by: ${old:0:8} -> ${new:0:8}"
+t_cut() {       # HOW (kill: the job; power: the control node's VM) BY (hand: the page's Switch now; back: the same after a Use old key, so that
+                # nothing but a person switches; window: the control node itself)
+    local how=$1 by=$2 old new t t0 id=""; helpers; announced; new=$(notes new)
+    if [ "$by" = back ]; then page press switch tarte >/dev/null; wait_for 200 ends_itself "$new"; follow "$new" 420 quince medlar desk ph; page press back tarte >/dev/null
+        wait_for 200 eval '[ "$(notes data)" != "$new" ] && [ -z "$(notes put)" ]'; check $? "tarte is back on its old key by a person: $(notes switch)"; follow "$(notes old)" 420 quince medlar desk ph; by=hand; fi
+    old=$(running tarte); say "== cut off by $how, switched by $by: ${old:0:8} -> ${new:0:8}"
     ways start "cut$RUN"; ctl 'python3 /usr/local/lib/ph.py down'; desk_off; say "  the desktop and the phone are off"; cut_door; sleep 3; t0=$(ctl 'date +%s')
     if [ "$by" = hand ]; then id=$(page press switch tarte); say "  the page: $id"; id=${id#TASK }; else k control pull $F >/dev/null 2>&1 </dev/null; window_now; fi
     t=$SECONDS; until [ "$(running tarte)" = "$new" ] || [ $((SECONDS - t)) -gt 400 ]; do sleep 1; done; sleep 2; standing "cut"

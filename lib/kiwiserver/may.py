@@ -161,7 +161,8 @@ ROUTES.update(_routes(
     # a controller that joins or proves its key
     "POST:/api/controller/hello POST:/api/join POST:/api/controller/join",
     # a device that joins by its person's login (joinlogin.py): the page of its request, known by an id that only the device has
-    "GET:/join/{ident} POST:/join/{ident}/add POST:/join/{ident}/password POST:/api/join/{ident}/recovery POST:/api/join/{ident}/cancel",
+    "GET:/join/{ident} POST:/join/{ident}/add POST:/join/{ident}/password POST:/api/join/{ident}/recovery POST:/api/join/{ident}/cancel "
+    "POST:/api/join/{ident}/elsewhere",
     # the game page: its own login and group
     "GET:/play/ GET:/play/signin GET:/play/back POST:/play/do GET:/play/log POST:/play/out",
     # SCIM: its own token

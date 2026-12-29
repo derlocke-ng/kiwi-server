@@ -904,18 +904,22 @@ JOIN_ANSWERS = ("allow", "refuse", "not-me", "again")
 
 def _joins(r):
     """Whose a device that joins is, what it is and from where."""
-    return " · ".join(x for x in ("Tried a second time" if r.get("again") else "", r.get("person") or "", r.get("kind") or "",
+    return " · ".join(x for x in ("Tried a second time" if r.get("again") else "", "Nobody logged in yet" if r.get("elsewhere") else "",
+                                  r.get("person") or "", r.get("kind") or "",
                                   "from %s" % r["from"] if r.get("from") else "") if x)
 
 
 def waiting_devices(j, overview=False):
     """The devices that wait for a yes, with whose they are, their fingerprint and from where (joinlogin.py). `j`: {waiting,
     joined, stopped} as the control node says them to who looks (GET /api/controllers/waiting). `overview`: only what this person
-    can answer."""
+    can answer, and none that nobody logged in to (`elsewhere`): whoever is at that device looks under Controllers."""
     j, waiting = j or {}, []
     for r in j.get("waiting") or []:
+        if overview and r.get("elsewhere"):
+            continue
         at = "%s:%s" % (r["name"], r["fingerprint"])
-        gets = "It gets the role of %s." % r["person"] if r.get("person") else "It becomes a controller."
+        gets = "It becomes your device, with your role." if r.get("elsewhere") else \
+            "It gets the role of %s." % r["person"] if r.get("person") else "It becomes a controller."
         buttons = {"allow": button("Allow", "join-allow:" + at, "suggested", ["Allow %s?" % r["name"], "Its screen shows %s? %s" % (r["fingerprint"], gets), "Allow"]),
                    "refuse": button("Refuse", "join-refuse:" + at)}
         if r["can"] or not overview:

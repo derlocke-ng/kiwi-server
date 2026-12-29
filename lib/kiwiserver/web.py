@@ -3981,8 +3981,10 @@ def make_app(control: Control):
     def registry(request, strangers=False, machine=""):
         """The network as a person on it uses it, as data for an app (kiwi-app's user side): its name,
         every service with what it is for, where it is and whether it works, the game servers, how to
-        get an account, and where the status page and the network's CA are. No login, no admin page,
-        no setting: what the status page shows. `machine`: one machine's part."""
+        get an account, and where the status page and the network's CA are. No login and no setting: what
+        the status page shows. `control`: the control page's address, "" when it is not known, for a phone
+        whose person logs in to join (joinlogin.py). `strangers`: an answer for the Internet has no such field.
+        `machine`: one machine's part."""
         now = time.time()
         h = healthmod.public(control.health(), now, strangers=strangers)
         found = [] if strangers else games()
@@ -3995,7 +3997,9 @@ def make_app(control: Control):
         info = control.fleet_info() or {}
         base = "https://%s/" % page_host((request.headers.get("host") or request.url.netloc).split(",")[0].strip())
         join = public_join(h, info) if strangers else h.get("join") or ""
-        return {"kind": "kiwi-registry", "version": 1, "network": (os.environ.get("KIWI_BRAND") if strangers else "") or "Kiwi",
+        strangers = strangers or getattr(control, "public_only", False)
+        page = "" if strangers else control.page_url()
+        return {**({} if strangers else {"control": page.rstrip("/") + "/" if page else ""}), "kind": "kiwi-registry", "version": 1, "network": (os.environ.get("KIWI_BRAND") if strangers else "") or "Kiwi",
                 "domain": "" if strangers else info.get("domain") or "", "checked": h.get("checked") or 0,
                 "status": base, "machine": one,
                 "join": join,
@@ -5388,7 +5392,7 @@ def make_app(control: Control):
         address than the request's, or with an id that is none, it says the same: over."""
         a = control.join_logins.at(ident, address(request))
         c, home = control.admin_client(), control.admin_back()
-        if a and c and home and control.join_logins.shown(a)["state"] == "login" and control.account_login():
+        if a and c and home and control.join_logins.shown(a)["state"] in ("login", "elsewhere") and control.account_login():
             try:
                 return account_redirect(c, home, "join:" + a.id)
             except KiwiError as e:
@@ -12227,6 +12231,13 @@ def make_app(control: Control):
         await run_in_threadpool(time.sleep, 1)
         return JSONResponse({"error": "unknown"}, status_code=404) if good is None else JSONResponse({"error": WRONG_KEY}, status_code=400)
 
+    @app.post("/api/join/{ident}/elsewhere")
+    def join_elsewhere(ident: str):
+        """Its person logs in on another device: the request stands under Controllers there -> {state: "elsewhere"}, or how it stands when
+        somebody logged in meanwhile. 404: no such request."""
+        state = control.join_logins.elsewhere(ident)
+        return {"state": state} if state else JSONResponse({"error": "unknown"}, status_code=404)
+
     @app.post("/api/join/{ident}/cancel")
     def join_cancel(ident: str):
         """The device takes its request back -> {}. 404: no such request."""
@@ -12286,7 +12297,7 @@ def make_app(control: Control):
                 return JSONResponse(said, headers={"Cache-Control": "no-store"})
             if said:
                 fp = said.pop("fingerprint")
-                return JSONResponse({"error": "waits" if said["state"] in ("login", "yes", "closed") else "refused", "fingerprint": fp, "join": said},
+                return JSONResponse({"error": "waits" if said["state"] in ("login", "elsewhere", "yes", "closed") else "refused", "fingerprint": fp, "join": said},
                                     status_code=403, headers={"Cache-Control": "no-store"})
         state = control.join_state(asked)          # a joining device asks until a controller answered its request
         if state is not None:
@@ -12361,7 +12372,8 @@ def make_app(control: Control):
                 "joined": ones.joined(name, theirs, person, admin), "stopped": ones.stopped(person, admin)}
 
     def join_answer(request, what, name, fingerprint=""):
-        """allow or refuse one that waits, not-me for one that joined, again for an account whose joins are stopped. KiwiError why not."""
+        """allow or refuse one that waits, not-me for one that joined, again for an account whose joins are stopped. KiwiError why not.
+        False: allowed with a password alone, so the device waits for another yes (JoinLogins._theirs)."""
         who, person, _by_key, controller = emergency_asker(request)
         ones, admin, theirs = control.join_logins, role(request) == "admin", bool(controller)
         if control.cred_reset().waits() and what != "refuse":
@@ -12373,8 +12385,8 @@ def make_app(control: Control):
         elif ones.asked(name) is None and admin and theirs:
             control.answer_join(name, what == "allow", who, fingerprint)
         else:
-            ones.answer(name, what == "allow", who, theirs, person, fingerprint)
-        return name
+            return ones.answer(name, what == "allow", who, theirs, person, fingerprint)
+        return True
 
     async def join_answered(request, what, name, body=None):
         if not asking(request):
@@ -12385,14 +12397,15 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=409)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if "nobody asks" in str(e) else 403 if util.named(e, "not-yours") else 400)
-        return {"name": done, "allowed": what in ("allow", "again")}
+        return {"name": name, "allowed": done and what in ("allow", "again")}
 
     @app.get("/api/controllers/waiting")
     def api_joining(request: Request):
-        """{waiting: [{name, fingerprint, invite, since, from, again, person, kind, can: [allow, refuse]}], joined: [{name, person, at,
+        """{waiting: [{name, fingerprint, invite, since, from, again, person, kind, can: [allow, refuse], elsewhere?}], joined: [{name, person, at,
         from, kind, mine}], stopped: [{name, at, can: [again]}]}: the devices that asked to manage the network and wait for a yes
         (docs/design/controllers.md, "A device that is in says yes"), those that joined by a login in the last seven days, and
-        the accounts whose logins let no device in after "Not me". An admin sees all, anybody else their own."""
+        the accounts whose logins let no device in after "Not me". An admin sees all, anybody else their own. `elsewhere`: nobody
+        logged in on it, and Allow makes it a device of who allows it."""
         if not asking(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         return JSONResponse(joining(request), headers={"Cache-Control": "no-store"})
@@ -12400,7 +12413,8 @@ def make_app(control: Control):
     @app.post("/api/controllers/waiting/{name}")
     async def api_answer_join(request: Request, name: str):
         """{"allow": true|false, "fingerprint"}: a yes or no to a device that asked to manage the network. With the
-        fingerprint it showed, only that key is let in."""
+        fingerprint it showed, only that key is let in. {name, allowed}: false after an allow by a login with a password alone, for
+        a device marked `elsewhere`: it waits for another yes."""
         body = await api_body(request)
         if body is None or not isinstance(body.get("allow"), bool):
             return JSONResponse({"error": 'a JSON object: {"allow": true or false}'}, status_code=400)
@@ -12432,9 +12446,11 @@ def make_app(control: Control):
         try:
             if what not in uimod.JOIN_ANSWERS:
                 raise KiwiError("Nothing was done.")
-            join_answer(request, what, name, fingerprint)
+            done = join_answer(request, what, name, fingerprint)
         except KiwiError as e:
             return went(request, back, error=e)
+        if not done:
+            return went(request, back, "%s waits for a yes: on another device of yours, or from another admin." % name)
         return went(request, back, {"allow": "%s is in." % name, "refuse": "%s is refused." % name, "again": "Logins of %s can add devices again." % name,
                                     "not-me": "%s is out: change the password now, then rotate the keys." % name}[what])
 
@@ -12501,7 +12517,7 @@ def make_app(control: Control):
                # for who may answer it)
                "joining": [{k: j[k] for k in ("name", "fingerprint", "since")} for j in (
                    control.joining() if maymod.allows(control.role_of(who, controller=True, watch=True), "controllers") else [])
-                   + control.join_logins.waiting(who, True, control.controller_persons().get(who) or "")]}
+                   + [j for j in control.join_logins.waiting(who, True, control.controller_persons().get(who) or "") if not j.get("elsewhere")]]}
         # ?device=NAME: that device's vpn_next too (a master's next WireGuard key: addresses and public keys, as GET
         # /api/devices/NAME gives it), so Kiwi follows a key rotation while it is closed; noted like a fetch of it, so
         # a master's switch knows the phone was told (backlog 213, the Kiwi session's idea, 18 Dec 2026)

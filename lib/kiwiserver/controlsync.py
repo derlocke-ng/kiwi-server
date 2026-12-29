@@ -1143,7 +1143,7 @@ def _joined(fleet_dir, url, address, name, store_id, secret, held=None, key_file
 # ---- a phone or computer joins by logging in (docs/design/controllers.md, "Joining is logging in") ----
 JOIN_PAGE = re.compile(r"/join/([A-Za-z0-9_-]{32,128})")
 SESSION_TOKEN = re.compile(r"[A-Za-z0-9%:._~-]+(\|[A-Za-z0-9._-]*){7}")      # (Control._token; a controller's has no "|": Api.login refuses this one)
-JOIN_STATES = ("login", "yes", "closed", "refused", "over")
+JOIN_STATES = ("login", "elsewhere", "yes", "closed", "refused", "over")
 
 
 def join_login(api, name, key=None, client="kiwi-server", session=False):
@@ -1173,7 +1173,7 @@ def join_login(api, name, key=None, client="kiwi-server", session=False):
 
 def join_state(api, name, ident, key=None):
     """How the request stands, to ask every few seconds: {state, until, by, reason}. `state`: "in" (allowed: Api.login works
-    now), "login" (nobody logged in yet), "yes" (waits for a yes from one of `by`: the person's own devices, "admin", "recovery"),
+    now), "login" (nobody logged in yet), "elsewhere" (nor on another device, where it stands under Controllers), "yes" (waits for a yes from one of `by`: the person's own devices, "admin", "recovery"),
     "closed" (the secret store is closed), "refused" (`reason`: no-role, not-allowed or account-blocked, "" when it says none),
     or "over" (too late, cancelled, or the control node started anew: ask again). `key`: of a request with `session`. Its "in" comes
     once, with `token`: the person's login at the control page, for the cookie the page's own logins have."""

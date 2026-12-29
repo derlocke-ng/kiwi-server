@@ -5347,15 +5347,17 @@ class Control:
         self.audit(user, "%s: admin here %s" % (controller, "on" if on else "off"))
         self._follow_now()
 
-    def _let_in(self, name, key, meta=None, person=""):
+    def _let_in(self, name, key, meta=None, person="", asked=""):
         """A new controller's key, under self.lock. Once roles count it has no person yet, so its key proves it and opens
         nothing until an admin sets one; before that it is an admin's, a recipient of the network's data. `meta`: its
         invite's; a phone's code names the phone's own place on the VPN, kept from here on (_own_new). `person`: whose login let
-        it in (joinlogin.py). It has that person's role from here on, also where roles do not count for the others."""
+        it in (joinlogin.py). It has that person's role from here on, also where roles do not count for the others. `asked`: the
+        name it asked with, kept where it got another one."""
         from . import may
         entry = {"keys": [self._key_sum(key)]}
         if person:
-            entry.update(person=person, login=True, **({"id": self._ids[person]} if self._ids.get(person) else {}))
+            entry.update(person=person, login=True, **({"id": self._ids[person]} if self._ids.get(person) else {}),
+                         **({"asked": asked} if asked and asked != name else {}))
             if not self._ids.get(person):
                 self._roles_looked = 0          # (its id with the next look at the accounts: _persons_ids)
         if self.roles_on() or (person and may.role_of_groups(self.role_groups().get(person) or []) != "admin"):

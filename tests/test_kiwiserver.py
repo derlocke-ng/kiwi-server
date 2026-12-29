@@ -22224,6 +22224,16 @@ class TestWeb(WebBase):
         self.assertEqual(looked, [1])
         self.c.looking = False
 
+    def test_the_service_directory_names_the_control_page(self):
+        """Kiwi offers *Log in* on a phone that only uses the network so far: inside the network, without a login."""
+        with mock.patch.object(self.c, "pages", return_value=("https://control.papaya.home", "")):
+            for path in ("/api/registry", "/api/registry?machine=papaya"):
+                self.assertEqual(json.loads(self.ask(path)[1])["control"], "https://control.papaya.home/", path)
+
+    def test_the_service_directory_without_a_known_control_page(self):
+        with mock.patch.object(self.c, "pages", return_value=("", "")):
+            self.assertEqual(json.loads(self.ask("/api/registry")[1])["control"], "")
+
     def test_an_incident_report_from_the_audit_log(self):
         """NIS2 §32, DSGVO Art. 33: Compliance, ⋮, Incident report: a period, a language, a Markdown file."""
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

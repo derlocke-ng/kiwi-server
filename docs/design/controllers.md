@@ -92,7 +92,7 @@ A person has the role, a controller is a device of theirs. So a device joins by 
 
 1. `POST /api/join` {name, key, client, "login": true} answers {name, waits: true, fingerprint, login: "/join/ID"}. ID has 256
    random bits, and only that device gets it. The request is an entry in the control node's memory: three for one address,
-   fifteen minutes. Nobody is told of it before the login.
+   fifteen minutes. Nobody is told of it before the login (but see 8).
 2. `/join/ID` leads to the accounts, which always ask anew. Then it says *Add this phone?* with name and fingerprint. The page
    works only from the address the request came from, and gives that browser no login of the control page.
 3. With a second factor the login is the yes: *Require 2FA* is on for that person, and their account has one. Kanidm 1.12.4 goes
@@ -109,8 +109,18 @@ A person has the role, a controller is a device of theirs. So a device joins by 
    login of that account until its password changed (Kanidm gives it a new id) or another admin allows it. The recovery key
    still lets one in.
 
-`POST /api/controller/hello` with {name, "join": ID} says beside its answer how the request stands: `join`: {state: login, yes,
-closed, refused or over, until, by, reason}. Without the ID, or with a wrong one, it says no more than for any waiting device.
+8. *Log in on another device*, for an account with a passkey that the device cannot use: `POST /api/join/ID/elsewhere`. From then on, and
+   never before, the request stands under Controllers for everybody who is there with an account or a device of their own and may
+   let controllers in. It is not on the Overview, and nobody is notified. Allow is the login: the device belongs to the person who
+   allows it, with their role, or a lower one when theirs is lowered later. On a device of theirs that is enough. A login of the
+   page counts as in 3 and 4: with a second factor the device is in, with a password alone it waits for a yes. `/join/ID` goes
+   on working. The first of the two counts, the other says that the request is over.
+9. The same person's device joins again under the same name: it gets a number (`pixel-2`), and the old key goes out once the new one
+   was used. Only for an old one that joined by a login. The device that said yes stays, and so does one that was used since the
+   new one asked: that is another device of the same name.
+
+`POST /api/controller/hello` with {name, "join": ID} says beside its answer how the request stands: `join`: {state: login, elsewhere,
+yes, closed, refused or over, until, by, reason}. Without the ID, or with a wrong one, it says no more than for any waiting device.
 
 **A shared computer** asks with "session": true: a login, and no device. Five minutes, no waiting list, no key anywhere. hello then gives
 {"challenge", "session": true} once, to the address that asked: the person's login of the control page, encrypted to the key of the

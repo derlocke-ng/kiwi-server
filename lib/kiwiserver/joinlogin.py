@@ -3,6 +3,9 @@
 The device sends its public key and gets the address of a page. There its person logs in with the network's accounts. With a second
 factor required for that person the login is the yes. Else the request waits for one: from a device of theirs, another admin, or the
 recovery key. A request is an entry in memory for fifteen minutes. Only its id, which that device alone knows, says how it stands.
+"Log in on another device" (`elsewhere`): the request stands under Controllers for whoever may let controllers in, and becomes a device
+of the person who allows it there. The same person's device that joins again under the same name puts its old key out, once the new one
+was used.
 A shared computer asks for a login instead (`session`): a login of the control page, sealed to its key, and no controller.
 
 What joined within the last seven days ("That was not me") and whose joins are stopped is in joins.json beside the audit log."""
@@ -43,6 +46,9 @@ class Ask:
     credential: str = ""        # which password it was, as the accounts number them
     proof: str = field(default="", repr=False)
     key_yes: bool = False       # the recovery key said yes
+    asked: str = ""             # the name it asked with: a taken one got a number
+    elsewhere: bool = False     # its person logs in on another device
+    there: bool = False         # and did
     emergency: str = ""         # its emergency login, which has no name before the login
     token: str = field(default="", repr=False)
 
@@ -59,7 +65,11 @@ class JoinLogins:
     def __init__(self, control):
         self.c, self.path = control, os.path.join(control.dir, "joins.json")
         self._lock, self._asks, self._going = threading.RLock(), {}, threading.Lock()
-        self.out = frozenset(r["name"] for r in self.kept()["joined"] if r.get("out"))      # put out, their keys not gone yet
+        self._know(self.kept())
+
+    def _know(self, got):
+        self.out = frozenset(r["name"] for r in got["joined"] if r.get("out"))      # put out, their keys not gone yet
+        self.again_in = any(r.get("instead") for r in got["joined"])                # joined again, their old keys not gone yet
 
     # ---- what stays on the disk ----
     def kept(self):
@@ -82,7 +92,7 @@ class JoinLogins:
             old = self.c.clock() - KEPT
             got["joined"] = [r for r in got["joined"] if r.get("out") or float(r.get("at") or 0) > old]
             util.write_text(self.path, json.dumps(got, sort_keys=True) + "\n", 0o600)
-            self.out = frozenset(r["name"] for r in got["joined"] if r.get("out"))
+            self._know(got)
 
     # ---- the requests ----
     def _sweep(self):
@@ -134,7 +144,8 @@ class JoinLogins:
             while not session and (name in taken or name in c._waiting or name in self.names() or name in OWN_USERS):
                 name, n = "%s-%d" % (base[:24], n), n + 1
             now = c.clock()
-            a = Ask(secrets.token_urlsafe(32), name, key, client, address, now, now + (SESSION_SECONDS if session else SECONDS), session is True)
+            a = Ask(secrets.token_urlsafe(32), name, key, client, address, now, now + (SESSION_SECONDS if session else SECONDS), session is True,
+                    asked=base)
             self._asks[a.id] = a
             return a
 
@@ -153,6 +164,17 @@ class JoinLogins:
                 return False
             self._drop(a)
             return True
+
+    def elsewhere(self, ident):
+        """Its person logs in on another device (a passkey works there only): the request stands under Controllers from now on, and its own
+        page goes on working. Its state then, or None: there is no such request."""
+        with self._lock:
+            self._sweep()
+            a = self._asks.get(ident)
+            if a is None or a.session or not self._open(a):
+                return None
+            a.elsewhere = True
+        return self.shown(a)["state"]
 
     def at(self, ident, address):
         """The request of this id for the page at that address, else None: the page is for the device that asked, and nobody else logs in there."""
@@ -176,6 +198,8 @@ class JoinLogins:
         out = {"state": "over" if a.until < self.c.clock() else a.state, "until": int(a.until)}
         if out["state"] in OPEN and self.c.locked():
             out["state"] = "closed"
+        if out["state"] == "login" and a.elsewhere:
+            out["state"] = "elsewhere"
         if out["state"] == "yes":
             out["by"] = self.by(a)
         if out["state"] == "refused":
@@ -231,6 +255,13 @@ class JoinLogins:
             return "no-role"
         return "" if a.session or a.key_yes or a.person not in self.kept()["stopped"] else "account-blocked"
 
+    def _new_password(self, a):
+        """The joins of this account go on when its password is another one than at "Not me"."""
+        stop = None if a.session else self.kept()["stopped"].get(a.person)
+        if stop and stop.get("credential") and a.credential and stop["credential"] != a.credential:
+            self._lift(a.person)
+            self.c.audit("control", "joins by login of %s go on: the password was changed" % a.person)
+
     def login(self, ident, address, person, groups):
         """Its person logged in on its page. They still press Add there: `proof` of the request is for that form."""
         c, a = self.c, self.at(ident, address)
@@ -247,10 +278,7 @@ class JoinLogins:
             if not may:
                 self._refuse(a, "account-blocked" if person in c.barred()[1] else "no-role")
                 return a
-            stop = self.kept()["stopped"].get(person)
-            if stop and not a.session and stop.get("credential") and a.credential and stop["credential"] != a.credential:
-                self._lift(person)
-                c.audit("control", "joins by login of %s go on: the password was changed" % person)
+            self._new_password(a)
             why = self._account(a)
             if why:
                 self._refuse(a, why)
@@ -366,8 +394,9 @@ class JoinLogins:
                 if a.name in dict(c.controllers()) or a.name in c._waiting:
                     a.until = c.clock() - 1             # (another device has the name now: it asks again)
                     return
+            old = self._instead_of(a, user)
             with c.lock:
-                c._let_in(a.name, a.key, person=a.person)
+                c._let_in(a.name, a.key, person=a.person, asked=a.asked)
                 c.note_kind(a.name, a.kind)
             a.state = "in"
         c.audit(user, "allowed %s to manage the network" % a.name if user != a.name else "joined as controller by a login", host=a.name,
@@ -376,19 +405,30 @@ class JoinLogins:
             c.audit(a.name, "joined as controller by a login", host=a.name, hosts=[a.name], address=a.address, how=how)
         try:
             row = {"name": a.name, "sum": c._key_sum(a.key), "person": a.person, "at": int(c.clock()), "from": a.address, "kind": a.kind,
-                   "credential": a.credential, "how": how}
+                   "credential": a.credential, "how": how, **({"instead": old, "since": a.since} if old else {})}
             self._keep(lambda got: got["joined"].append(row))
         except OSError as e:
             util.warn("control: %s joined, and Not me cannot be offered for it: %s" % (a.name, e))
         c._follow_now()
 
+    def _instead_of(self, a, user):
+        """The controllers this one may stand in for: {name: sum of its key}. The same person's, joined by a login too, under the name this
+        one asked with. Never the one that said yes. They go once the new key was used (_remove_old)."""
+        c = self.c
+        entries, keys = {n: e for n, (p, e) in c._persons_kept().items() if p == a.person}, dict(c.controllers())
+        return {n: c._key_sum(keys[n]) for n, e in entries.items()
+                if e.get("login") is True and (e.get("asked") or n) == a.asked and n not in (a.name, user)}
+
     def _can(self, a, who, controller, person):
         """What `who` can do about this request: allow and refuse, refuse alone, or nothing. `person`: whose word it is by their own
         account or device. A shared controller's person is only what it says, and a login of the page with the same password is no
-        second yes."""
+        second yes. One that nobody logged in to (`elsewhere`) becomes theirs: only for somebody who is known, and an admin."""
         c, own = self.c, bool(a.person) and person == a.person
         if controller and who == a.name:
             return []
+        if a.state == "login":
+            may = person and c.role_of(who, controller=controller) == "admin" and c.account_role(person) == "admin"
+            return ["allow", "refuse"] if may else []
         if own:
             return ["allow", "refuse"] if controller else ["refuse"]
         said = c.person_of(who) if controller else ""
@@ -396,26 +436,32 @@ class JoinLogins:
             return ["allow", "refuse"]
         return []
 
+    def _asks_others(self, a):
+        """Does it wait for somebody at another device? Before a login only once its own device said so (`elsewhere`)."""
+        return self._open(a) and (a.state == "yes" or a.elsewhere and not a.session)
+
     def waiting(self, who, controller, person):
-        """The requests that wait for a yes and that `who` can do something about, oldest first."""
+        """The requests that wait for a yes and that `who` can do something about, oldest first. `elsewhere`: nobody logged in to it yet, and
+        nobody is notified of it."""
         with self._lock:
             self._sweep()
-            asks = sorted((a for a in self._asks.values() if a.state == "yes" and self._open(a)), key=lambda a: a.since)
+            asks = sorted((a for a in self._asks.values() if self._asks_others(a)), key=lambda a: a.since)
         out = []
         for a in asks:
             can = self._can(a, who, controller, person)
             if can:
                 out.append({"name": a.name, "fingerprint": a.fingerprint, "invite": None, "since": int(a.since), "until": int(a.until),
-                            "from": a.address, "again": False, "person": a.person, "kind": a.kind, "can": can})
+                            "from": a.address, "again": False, "person": a.person if a.state == "yes" else "", "kind": a.kind, "can": can,
+                            **({"elsewhere": True} if a.state == "login" else {})})
         return out
 
     def asked(self, name):
         with self._lock:
             self._sweep()
-            return next((a for a in self._asks.values() if a.name == name and a.state == "yes" and self._open(a)), None)
+            return next((a for a in self._asks.values() if a.name == name and self._asks_others(a)), None)
 
     def answer(self, name, allow, who, controller, person, fingerprint=""):
-        """Allow or Refuse. `fingerprint`: of the key that was shown there."""
+        """Allow or Refuse. `fingerprint`: of the key that was shown there. False: it waits for another yes now (_theirs)."""
         c, a = self.c, self.asked(name)
         can = self._can(a, who, controller, person) if a else []
         if not can:
@@ -427,16 +473,50 @@ class JoinLogins:
         if allow and fingerprint and fingerprint != a.fingerprint:
             raise KiwiError("%s asks with another key now, with the fingerprint %s: compare it again" % (name, a.fingerprint))
         if allow:
-            self._let_in(a, "a yes", who)
+            if a.state == "login":
+                if not self._theirs(a, who, controller, person):
+                    return False
+            else:
+                self._let_in(a, "a yes", who)
             if a.state != "in":
                 raise KiwiError("%s was not let in: its account may not manage the network now." % name)
-            return name
+            return True
         with self._lock:
             if not self._open(a):
                 raise KiwiError("nobody asks as %s now" % name)
             self._refuse(a, "not-allowed")
         c.audit(who, "refused %s, who asked to manage the network" % name, host=name, fingerprint=a.fingerprint)
-        return name
+        return True
+
+    def _theirs(self, a, who, controller, person):
+        """Allow for a request nobody logged in to: whoever allows it logs in for it, so it is their device, with their role. On a device of
+        theirs that is enough. A login of the page counts as one on the request's own page: with a second factor it lets the device in,
+        with a password alone the request waits for a yes (False)."""
+        factor = (False, "") if controller else self.factor(person)
+        with self._lock:
+            if a.state != "login" or not self._open(a):
+                raise KiwiError("nobody asks as %s now" % a.name)
+            a.person, (a.factor, a.credential) = person, factor
+            self._new_password(a)
+            why = self._account(a)
+            if why:                             # (another admin may still allow it, and its own page goes on)
+                a.person, a.factor, a.credential = "", False, ""
+                raise KiwiError((NO_ROLE if why == "no-role" else BLOCKED) % person)
+            a.proof, a.state, a.there = "", "yes", True
+        if a.emergency:
+            with contextlib.suppress(KiwiError, OSError):
+                self.c.emergency_logins.give_name(a.emergency, person, "", a.address)
+        if not (controller or a.factor or a.key_yes):
+            self.c.audit(who, "asks to manage the network, by a login", host=a.name, hosts=[a.name], address=a.address, fingerprint=a.fingerprint)
+            return False
+        try:
+            self._let_in(a, "a login on another device", who)
+        except (KiwiError, OSError):            # (a job holds the store, a full disk: Allow can be pressed again)
+            with self._lock:
+                if a.state == "yes":
+                    a.state, a.there, a.person, a.factor, a.credential = "login", False, "", False, ""
+            raise
+        return True
 
     # ---- afterwards: "That was not me" ----
     def _here(self, r, keys):
@@ -491,14 +571,40 @@ class JoinLogins:
             util.warn("control: nobody was told that %s was put out: %s" % (name, e))
 
     def tick(self):
-        """The keys of what was put out, once the store is open and no job runs."""
+        """The keys of what was put out, and the old ones of what joined again, once the store is open and no job runs."""
         c = self.c
-        if not self.out or c.locked() or not self._going.acquire(blocking=False):
+        if not (self.out or self.again_in) or c.locked() or not self._going.acquire(blocking=False):
             return
         try:
             self._remove_out(c)
+            self._remove_old(c)
         finally:
             self._going.release()
+
+    def _remove_old(self, c):
+        """The old keys of a device that joined again, once its new one was used: until then the old one is what its person has. One used
+        since the new one asked is another device of that name, and stays."""
+        logins = c.controller_logins()
+        for r in [r for r in self.kept()["joined"] if r.get("instead") and not r.get("out")]:
+            keys, whose = dict(c.controllers()), c.controller_persons()
+            here = self._here(r, keys) and whose.get(r["name"]) == r.get("person")
+            if here and r["name"] not in logins:
+                continue
+            left = {}
+            for n, was in r["instead"].items() if here else ():
+                if n not in keys or c._key_sum(keys[n]) != was or whose.get(n) != r["person"] or logins.get(n, {}).get("at", 0) >= r["since"]:
+                    continue
+                try:
+                    c.remove(n, r["name"])
+                except (KiwiError, OSError) as e:
+                    util.warn("control: the old key of %s goes later: %s" % (n, e))
+                    left[n] = was
+
+            def change(got, r=r, left=left):
+                for x in got["joined"]:
+                    if (x["name"], x.get("sum")) == (r["name"], r.get("sum")):
+                        x["instead"] = left
+            self._keep(change)
 
     def _remove_out(self, c):
         for r in [r for r in self.kept()["joined"] if r.get("out")]:
@@ -556,7 +662,10 @@ def page_of(joins, a, error=""):
         words = NO_ROLE % a.person if a.reason == "no-role" else BLOCKED % a.person if a.reason == "account-blocked" else "Somebody refused this device."
         return dict(about, title="Not added", lines=[words])
     if state == "in":
-        return dict(about, title="Logged in" if a.session else "Added", lines=["Go back to %s." % app])
+        if a.there:             # (let in on another device: this page did nothing)
+            return dict(OVER)
+        # (Kiwi shows this page in its own window and closes it, Kiwi Server opened a browser)
+        return dict(about, title="Logged in" if a.session else "Added", lines=["Go back to Kiwi Server."] if a.kind == "computer" else [])
     if state == "closed":
         if c.network_mode() == "password":
             return dict(about, title="Secret store closed", lines=["The network password opens it."], password=True, go="Open")

@@ -113,6 +113,22 @@ class Pages(Net):
                 with self.subTest(join=join, path=path):
                     self.assertEqual(json.loads(get(port, "example.org", path)[2])["join"], shown)
 
+    def test_strangers_are_not_told_the_control_page(self):
+        """The public answer, on the control node and in the container for the Internet, by each way it has."""
+        from kiwiserver import control, web
+        port = self.public()
+        for host, path in (("example.org", "/api/registry"), ("example.org", "/.well-known/kiwi"), ("desk.local", "/api/registry/public")):
+            with self.subTest(host=host, path=path):
+                code, _headers, body = get(port, host, path)
+                self.assertEqual(code, 200)
+                self.assertNotIn("control", json.loads(body))
+        write(os.path.join(self.tmp, "fleet.yaml"), "hosts: {}\n")
+        c = control.Control(os.path.join(self.tmp, "fleet.yaml"), run_dir=os.path.join(self.tmp, "run"))
+        with mock.patch.object(c, "pages", return_value=("https://control.node.kiwi", "")):
+            inside = serve_app(self, web.make_app(c), log_level="error")[1]
+            self.assertEqual(json.loads(get(inside, "status.node.kiwi", "/api/registry")[2])["control"], "https://control.node.kiwi/")
+            self.assertNotIn(b"control.node.kiwi", get(inside, "status.node.kiwi", "/api/registry/public")[2])
+
     def test_registry_before_the_first_status_check(self):
         port = self.public()
         path = "/api/registry/public"

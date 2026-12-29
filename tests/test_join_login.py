@@ -228,7 +228,9 @@ class TestJoins(Joins):
         self.assertIn("Logged in as mira.", body)
         self.assertEqual(self.state(ident)["state"], "login")                   # nothing before Add
         self.assertNotIn("pixel", dict(self.c.controllers()))
-        self.assertIn("Go back to Kiwi.", self.adds(ident, body))
+        added = self.adds(ident, body)
+        self.assertIn("<h1>Added</h1>", added)
+        self.assertNotIn("Go back to", added)                                   # (Kiwi closes its own window; a browser stays open)
         self.assertEqual(self.comes_in(ident=ident), "admin")
         self.assertEqual(self.c.controller_persons()["pixel"], "mira")
         self.assertIn("pixel", self.c._open_devices())                          # an admin's: it opens the store
@@ -316,7 +318,7 @@ class TestJoins(Joins):
         body = self.logs_in(ident)
         self.assertIn("Request over", self.adds(ident, body, at=OTHER))
         self.assertEqual(self.state(ident)["state"], "login")
-        self.assertIn("Go back to Kiwi.", self.adds(ident, body))
+        self.assertIn("<h1>Added</h1>", self.adds(ident, body))
 
     def test_add_takes_its_own_proof_once(self):
         ident = self.ident()
@@ -520,7 +522,7 @@ class TestJoins(Joins):
             body = self.adds(ident)
         self.assertIn("disk full", body)
         self.assertEqual(self.state(ident)["state"], "login")
-        self.assertIn("Go back to Kiwi.", self.adds(ident, body))
+        self.assertIn("<h1>Added</h1>", self.adds(ident, body))
         self.assertEqual(self.comes_in(ident=ident), "admin")
 
 
@@ -711,7 +713,7 @@ class TestOnePassword(Joins):
         self.assertNotIn("account", body.split("</style>")[-1].lower())
         self.assertIn("Wrong password", self.allow(ident, "not this one at all"))
         self.assertEqual(self.state(ident)["state"], "login")
-        self.assertIn("Go back to Kiwi.", self.allow(ident))
+        self.assertIn("<h1>Added</h1>", self.allow(ident))
         self.assertEqual(self.comes_in(ident=ident), "admin")
         self.assertIn("pixel", dict(self.c.store.ways()))
 
@@ -720,7 +722,7 @@ class TestOnePassword(Joins):
         self.c.lock_store()
         self.assertEqual(self.state(ident)["state"], "closed")
         self.assertIn('name="password"', self.page(ident)[1])
-        self.assertIn("Go back to Kiwi.", self.allow(ident))
+        self.assertIn("<h1>Added</h1>", self.allow(ident))
         self.assertEqual(self.comes_in(ident=ident), "admin")
 
     def test_an_invite_joins_as_before(self):
@@ -733,7 +735,7 @@ class TestOnePassword(Joins):
         with mock.patch.object(self.c, "role_of", lambda who, controller=False, **k: "" if controller else "admin"):
             ident = self.waits()
             self.assertIn('name="password"', self.page(ident)[1])
-            self.assertIn("Go back to Kiwi.", self.allow(ident))
+            self.assertIn("<h1>Added</h1>", self.allow(ident))
         self.assertEqual(self.comes_in(ident=ident), "admin")
         self.assertEqual([(r["name"], r["why"]) for r in self.c.emergency_logins.rows()], [("mira", "new-device")])
 
@@ -761,3 +763,297 @@ class TestOnePassword(Joins):
         self.adds(self.ident(name="tab"))
         self.assertEqual(self.comes_in("tab"), "admin")
         self.assertIn("tab", dict(self.c.store.ways()))
+
+
+class Marked(Joins):
+    def marked(self, name="pixel", **more):
+        ident = self.ident(name=name, **more)
+        self.assertEqual(self.send("/api/join/%s/elsewhere" % ident, body={})[:2], (200, {"state": "elsewhere"}))
+        return ident
+
+    def operator(self, name="jonas"):
+        return "kiwi_session=" + self.c.login_person(name, groups=["operators"])
+
+    def allows(self, name="pixel", **who):
+        return self.says("waiting/" + name, {"allow": True, "fingerprint": storemod.fingerprint(storemod.public_of(self.keys[name]))}, **who)
+
+
+@unittest.skipUnless(AGE, "age not installed")
+class TestElsewhere(Marked):
+    """Log in on another device: the request stands under Controllers there, for whoever may let controllers in."""
+    def setUp(self):
+        super().setUp()
+        self.network()
+
+    def test_nobody_else_sees_one_that_was_not_marked(self):
+        ident = self.ident()
+        for who in ({"who": "laptop"}, {"cookie": self.account("mira")}, {"cookie": self.account("omar")}):
+            self.assertEqual(self.listed(**who)["waiting"], [], who)
+            self.assertEqual(self.allows(**who)[0], 404, who)
+        self.logs_in(ident)                                                     # nor one whose person has not pressed Add yet
+        self.assertEqual(self.listed(who="laptop")["waiting"], [])
+        self.assertNotIn("pixel", dict(self.c.controllers()))
+
+    def test_it_stands_under_controllers_alone(self):
+        self.enterContext(mock.patch.dict("os.environ", KIWI_UI="shared"))
+        ident, omar = self.marked(), self.account("omar")
+        got = self.hello(ident)[1]
+        self.assertEqual((got["error"], got["join"]["state"], sorted(got["join"])), ("waits", "elsewhere", ["state", "until"]))
+        row, = self.listed(cookie=omar)["waiting"]
+        self.assertEqual({k: row[k] for k in ("name", "person", "from", "kind", "can", "elsewhere", "fingerprint")},
+                         {"name": "pixel", "person": "", "from": PHONE, "kind": "phone", "can": ["allow", "refuse"], "elsewhere": True,
+                          "fingerprint": got["fingerprint"]})
+        self.assertIn("pixel", self.send("/controllers", cookie=omar)[1])
+        self.assertNotIn("pixel", self.send("/", cookie=omar)[1])
+        watch = {"Authorization": "Bearer " + self.c.watch_token("laptop")}      # nobody's phone rings for it
+        self.assertEqual(self.send("/api/watch", **watch)[1]["joining"], [])
+        self.c.tell_all.assert_not_called()
+
+    def test_nobody_without_the_right_sees_it(self):
+        c = self.c
+        for name, person in (("jonas-pc", "jonas"), ("office", c.SHARED), ("old", c.NOBODY)):
+            self.keys[name], public = storemod.keygen(c.store.pq())
+            c.store.add(name, public)
+            c.set_person(name, person)
+        self.marked()
+        emergency = "kiwi_session=" + c.emergency_logins.enter(c.emergency_logins.begin("recovery-key", OTHER, key_only=True), "mira", OTHER)
+        asked = [{"cookie": self.operator()}, {"who": "jonas-pc"}, {"who": "old"}, {"cookie": emergency}]
+        for who in asked:
+            self.assertEqual(self.listed(**who)["waiting"], [], who)
+            self.assertEqual(self.allows(**who)[0], 404, who)
+        said = {"X-Kiwi-Person": "mira"}                                         # a shared computer's person is what somebody typed there
+        self.assertEqual(self.send("/api/controllers/waiting", who="office", **said)[1]["waiting"], [])
+        self.assertEqual(self.send("/api/controllers/waiting/pixel", body={"allow": True}, who="office", **said)[0], 404)
+        self.assertEqual(self.send("/api/controllers/waiting")[0], 401)
+        self.assertNotIn("pixel", dict(c.controllers()))
+
+    def test_it_becomes_a_device_of_who_allows_it(self):
+        ident = self.marked()
+        self.c._roles_put({"mira": ["admins"], "omar": ["admins"]})
+        self.keys["omars"], public = storemod.keygen(self.c.store.pq())
+        self.c.store.add("omars", public)
+        self.c.set_person("omars", "omar")
+        self.assertEqual(self.allows(who="omars"), (200, {"name": "pixel", "allowed": True}))
+        self.assertEqual(self.comes_in(ident=ident), "admin")
+        self.assertEqual(self.c.controller_persons()["pixel"], "omar")
+        self.assertIn("New device, by a login: pixel", [x["text"] for x in self.c.odd("laptop")])       # told as any new one
+        self.assertEqual([(r["name"], r["person"]) for r in self.listed(who="omars")["joined"]], [("pixel", "omar")])
+        self.c._roles_put({"mira": ["admins"], "omar": ["operators"]})           # never more than that person has
+        self.assertEqual(self.c.role_of("pixel", controller=True), "operator")
+
+    def test_on_the_page_a_second_factor_is_enough(self):
+        self.factor = True
+        ident = self.marked()
+        self.assertEqual(self.allows(cookie=self.account("mira")), (200, {"name": "pixel", "allowed": True}))
+        self.assertEqual(self.comes_in(ident=ident), "admin")
+        self.assertEqual(self.c.controller_persons()["pixel"], "mira")
+
+    def test_on_the_page_a_password_alone_waits_for_a_yes(self):
+        """Whoever has one stolen password adds no device with it, on this way neither."""
+        for factor, name in ((False, "pixel"), (None, "tab")):                   # (None: the accounts do not say it)
+            self.factor = factor
+            ident, mira = self.marked(name=name), self.account("mira")
+            self.assertEqual(self.allows(name, cookie=mira), (200, {"name": name, "allowed": False}))
+            self.assertNotIn(name, dict(self.c.controllers()))
+            said = self.state(ident, name=name)
+            self.assertEqual((said["state"], said["by"][0], said["by"][-2:]), ("yes", "laptop", ["admin", "recovery"]))
+            self.assertEqual(self.allows(name, cookie=mira)[0], 403)             # not twice with the same password
+            row, = self.listed(who="laptop")["waiting"]
+            self.assertEqual((row["person"], row.get("elsewhere")), ("mira", None))
+            self.assertEqual(self.allows(name, cookie=self.account("omar"))[1], {"name": name, "allowed": True})
+            self.assertEqual(self.comes_in(name, ident), "admin")
+            self.assertEqual(self.c.controller_persons()[name], "mira")
+
+    def test_the_page_says_what_comes_next(self):
+        self.enterContext(mock.patch.dict("os.environ", KIWI_UI="shared"))
+        self.marked()
+        mira = self.account("mira")
+        shown = self.send("/controllers", cookie=mira)[1]
+        self.assertIn("It becomes your device, with your role.", shown)
+        to = self.send("/join-request/allow", form={"name": "pixel", "back": "/controllers", "csrf": self.c.csrf(mira.partition("=")[2])}, cookie=mira)[2]
+        self.assertIn("pixel waits for a yes: on another device of yours, or from another admin.", self.send(to["location"], cookie=mira)[1])
+
+    def test_another_key_under_that_name_is_not_let_in(self):
+        self.marked()
+        self.assertEqual(self.says("waiting/pixel", {"allow": True, "fingerprint": "AAAA"}, who="laptop")[0], 400)
+        self.assertNotIn("pixel", dict(self.c.controllers()))
+
+    def test_the_page_on_the_phone_goes_on_too(self):
+        self.factor = True
+        ident = self.marked()
+        self.assertIn("Added", self.adds(ident))
+        self.assertEqual(self.comes_in(ident=ident), "admin")
+        self.assertEqual(self.allows(who="laptop")[0], 404)
+
+    def test_the_other_way_says_over_then(self):
+        ident = self.marked()
+        body = self.logs_in(ident, person="omar")                                # logged in there, and Add not pressed
+        self.assertIn("Add this phone?", body)
+        self.assertEqual(self.allows(who="laptop")[0], 200)
+        self.assertIn("Request over", self.adds(ident, body))
+        self.assertIn("Request over", self.page(ident)[1])
+        self.assertEqual(self.c.controller_persons()["pixel"], "mira")
+
+    def test_a_no(self):
+        ident = self.marked()
+        self.assertEqual(self.says("waiting/pixel", {"allow": False}, who="laptop")[0], 200)
+        self.assertEqual({k: v for k, v in self.state(ident).items() if k != "until"}, {"state": "refused", "reason": "not-allowed"})
+
+    def test_an_account_whose_joins_are_stopped(self):
+        self.factor = True
+        self.adds(self.ident(name="pad"))
+        self.comes_in("pad")
+        self.assertEqual(self.says("joined/pad", {"mine": False}, who="laptop")[0], 200)
+        ident, mira = self.marked(), self.account("mira")
+        status, got = self.allows(cookie=mira)
+        self.assertEqual(status, 400)
+        self.assertIn("No device joins by the login of mira now.", got["error"])
+        self.assertEqual(self.state(ident)["state"], "elsewhere")                # another admin still may
+        self.credential = "two"                                                  # a new password ends the stop here too
+        self.assertEqual(self.allows(cookie=mira)[0], 200)
+        self.assertEqual(self.comes_in(ident=ident), "admin")
+
+    def test_only_an_open_request_of_a_device(self):
+        def mark(ident):
+            return self.send("/api/join/%s/elsewhere" % ident, body={})[:2]
+        self.assertEqual(mark("x" * 43)[0], 404)
+        self.assertEqual(mark(self.ident(name="office", session=True))[0], 404)  # a shared computer: its login is there
+        waits = self.waits(name="tab")
+        self.assertEqual(mark(waits), (200, {"state": "yes"}))                   # its person logged in already
+        self.assertEqual(self.listed(who="laptop")["waiting"][0]["person"], "mira")
+        ident = self.marked()
+        self.c.lock_store()
+        self.assertEqual(self.state(ident)["state"], "closed")
+        self.later(16)
+        self.assertEqual(mark(ident)[0], 404)
+        self.assertEqual(self.state(ident)["state"], "over")
+
+    def test_an_allow_that_was_not_saved_can_be_pressed_again(self):
+        ident = self.marked()
+        with mock.patch.object(self.c, "_let_in", side_effect=util.KiwiError("the disk is full")):
+            self.assertEqual(self.allows(who="laptop")[0], 400)
+        self.assertEqual(self.state(ident)["state"], "elsewhere")
+        self.assertEqual(self.listed(who="laptop")["waiting"][0]["person"], "")
+        self.assertEqual(self.allows(who="laptop")[0], 200)
+        self.assertEqual(self.comes_in(ident=ident), "admin")
+
+
+@unittest.skipUnless(AGE, "age not installed")
+class TestElsewhereWithAPassword(Marked):
+    """The same in a network whose network password still logs in."""
+    def setUp(self):
+        super().setUp()
+        self.network("password")
+
+    def test_with_controller_roles_off_the_accounts_role_counts(self):
+        c = self.c
+        self.keys["jonas-pc"], public = storemod.keygen(c.store.pq())
+        c.store.add("jonas-pc", public)
+        c.set_person("jonas-pc", "jonas")
+        c._roles_put({"mira": ["admins"], "omar": ["admins"], "jonas": ["operators"]})
+        c.set_roles(False)
+        self.assertEqual(c.role_of("jonas-pc", controller=True), "admin")       # every controller is one then
+        self.marked()
+        self.assertEqual(self.listed(who="jonas-pc")["waiting"], [])
+        self.assertEqual(self.allows(who="jonas-pc")[0], 404)
+        self.assertEqual(self.allows(who="laptop")[0], 200)
+
+    def test_the_network_password_names_nobody(self):
+        self.marked()
+        admin = "kiwi_session=" + self.c.login(self.PW)
+        self.assertEqual(self.listed(cookie=admin)["waiting"], [])
+        self.assertEqual(self.allows(cookie=admin)[0], 404)
+
+
+@unittest.skipUnless(AGE, "age not installed")
+class TestTheSameAgain(Joins):
+    """The same person's device joins again under the same name: its old key goes once the new one was used."""
+    def setUp(self):
+        super().setUp()
+        self.network()
+        self.factor = True
+
+    def joins(self, name="pixel", person="mira", key=None, at=PHONE):
+        """Asks as `name` and is let in by its login: the name it got."""
+        got = self.begin(name=name, at=at, key=key)[1]
+        self.keys[got["name"]] = self.keys[name]
+        self.adds(got["login"].rpartition("/")[2], person=person, at=at)
+        self.assertIn(got["name"], dict(self.c.controllers()))
+        self.now[0] += 1
+        return got["name"]
+
+    def after(self, name):
+        """`name` proves its key, and the next look round."""
+        self.assertEqual(self.comes_in(name), "admin")
+        self.c.join_logins.tick()
+        return set(dict(self.c.controllers())) - {"laptop", "desktop", "control", "recovery"}
+
+    def test_the_old_key_goes_once_the_new_one_was_used(self):
+        self.assertEqual(self.joins(), "pixel")
+        self.assertEqual(self.after("pixel"), {"pixel"})
+        old = self.keys["pixel"]
+        self.assertEqual(self.joins(), "pixel-2")
+        self.c.join_logins.tick()
+        self.assertIn("pixel", dict(self.c.controllers()))                      # the new one has not come yet
+        self.c.join_logins = joinlogin.JoinLogins(self.c)                       # (a restart in between)
+        self.assertEqual(self.after("pixel-2"), {"pixel-2"})
+        self.keys["pixel"] = old
+        self.assertEqual(self.hello(), (404, {"error": "unknown"}))
+        self.assertNotIn("pixel", self.c._open_devices())
+        self.assertIn("pixel-2", self.c._open_devices())
+        self.assertIn("removed controller pixel: it gets nothing new; what it saw before it knows (Recovery plan: Controller lost)", self.log())
+        self.assertEqual(self.joins(), "pixel")                                 # the third time: the name is free again
+        self.assertEqual(self.after("pixel"), {"pixel"})
+
+    def test_a_strangers_device_of_that_name_replaces_nothing(self):
+        self.joins()
+        self.after("pixel")
+        self.assertEqual(self.joins(person="omar", at=OTHER), "pixel-2")
+        self.assertEqual(self.after("pixel-2"), {"pixel", "pixel-2"})
+        self.assertEqual({n: p for n, p in self.c.controller_persons().items() if n != "laptop"}, {"pixel": "mira", "pixel-2": "omar"})
+
+    def test_one_that_did_not_join_by_a_login_stays(self):
+        self.assertEqual(self.joins("laptop"), "laptop-2")
+        self.after("laptop-2")
+        self.assertIn("laptop", dict(self.c.controllers()))
+
+    def test_another_name_replaces_nothing(self):
+        self.joins()
+        self.joins("tab")
+        self.assertEqual(self.after("tab"), {"pixel", "tab"})
+
+    def test_one_that_is_in_use_stays(self):
+        """Two phones of one model: the first one proved its key while the second one joined."""
+        self.joins()
+        first = self.keys["pixel"]
+        self.assertEqual(self.joins(), "pixel-2")
+        self.keys["pixel"] = first
+        self.comes_in("pixel")
+        self.assertEqual(self.after("pixel-2"), {"pixel", "pixel-2"})
+        self.now[0] += 60
+        self.assertEqual(self.after("pixel-2"), {"pixel", "pixel-2"})           # settled, not tried for ever
+
+    def test_the_one_that_said_yes_stays(self):
+        self.joins()
+        first = self.keys["pixel"]
+        self.now[0] += 60
+        got = self.begin()[1]
+        self.keys["pixel-2"], self.keys["pixel"] = self.keys["pixel"], first
+        ident = got["login"].rpartition("/")[2]
+        self.assertEqual(self.send("/api/join/%s/elsewhere" % ident, body={})[0], 200)
+        self.assertEqual(self.says("waiting/pixel-2", {"allow": True}, who="pixel")[0], 200)
+        self.now[0] += 1
+        self.assertEqual(self.after("pixel-2"), {"pixel", "pixel-2"})
+
+    def test_a_job_that_runs_and_not_me(self):
+        self.joins()
+        self.joins()
+        with mock.patch.object(self.c, "remove", side_effect=util.KiwiError("a job runs")):
+            self.assertEqual(self.after("pixel-2"), {"pixel", "pixel-2"})
+        self.c.join_logins.tick()
+        self.assertNotIn("pixel", dict(self.c.controllers()))
+        self.joins()                                                            # "pixel" again, over pixel-2; and her: not me
+        self.assertEqual(self.says("joined/pixel", {"mine": False}, who="laptop")[0], 200)
+        self.assertTrue(eventually(lambda: "pixel" not in dict(self.c.controllers())))
+        self.c.join_logins.tick()
+        self.assertIn("pixel-2", dict(self.c.controllers()))                    # the one that was hers is still in

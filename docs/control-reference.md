@@ -763,7 +763,10 @@ behind the ⓘ. Entries from before keep the controller's name. On the command l
 ([how it goes](design/controllers.md#joining-is-logging-in-29-december-2026-the-control-nodes-half-is-built-kiwis-is-not)).
 With *Require 2FA* and a second factor on the account it is in after the login. Without, it waits up to 15 minutes
 under **Waiting devices** on *Controllers* and the Overview: compare the fingerprint, then **Allow** or
-**Refuse**, on a device of that person or as another admin. **New devices** lists what joined by a login in the
+**Refuse**, on a device of that person or as another admin. After *Log in on another device* in Kiwi it stands
+on *Controllers* before anybody logged in to it, for every admin: **Allow** makes it your device, with your role. If you
+allow it on the control page with a password alone, it then waits for a second yes. A device that joins again under its
+old name replaces the old entry when it is used first. **New devices** lists what joined by a login in the
 last seven days. **Not me…** puts one out and stops joins by that login until the password is changed or another
 admin allows them. On the command line: `kiwi-server control joins <fleet>` lists them, then
 `allow NAME`, `refuse NAME`, `not-me NAME` or `again ACCOUNT` after it.
@@ -817,9 +820,10 @@ and its next proved login clears any earlier capabilities.
 | `DELETE /api/desktops/{name}` | removes a desktop as *Remove…* in its ⋮ does: its reports are refused from now on and it goes off the VPN; written in the audit log under the controller asking. Gives `{removed, desktops}`, `desktops` as `GET /api/clients` lists them, and `still`, a sentence, when a master did not answer and has it on the VPN still. 404: no desktop of that name; 400: what the page says when it cannot |
 | `POST /api/join` with `{name, key, client, "login": true}` | a device joins by its person's login: `{name, waits: true, fingerprint, login}`. `login` is the page to open, `/join/ID`. 429: three requests from that address wait already. With `"session": true` it is a shared computer: a login for five minutes' asking, no controller. How it goes: [Joining is logging in](design/controllers.md) |
 | `POST /api/join/{ID}/recovery` with `{recovery}` | the recovery key as the yes to this request: `{good: true}`. 400: a wrong key, or five wrong ones in ten minutes. 404: no such request |
+| `POST /api/join/{ID}/elsewhere` | its person logs in on another device: `{state: "elsewhere"}`, and the request stands under *Controllers* there. `/join/ID` goes on working, and the first of the two counts. 404: no such request, or a shared computer's |
 | `POST /api/join/{ID}/cancel` | the device takes its request back. 404: no such request |
-| `GET /api/controllers/waiting` | `{waiting, joined, stopped}`: the devices that wait for a yes (`[{name, fingerprint, person, kind, from, since, can}]`), those that joined by a login in the last seven days, and the accounts whose logins add no device after *Not me*. An admin sees all, anybody else their own |
-| `POST /api/controllers/waiting/{name}` with `{allow, fingerprint}` | the yes or no. 403: this login may only refuse |
+| `GET /api/controllers/waiting` | `{waiting, joined, stopped}`: the devices that wait for a yes (`[{name, fingerprint, person, kind, from, since, can, elsewhere}]`; with `elsewhere` nobody logged in to it yet, and *Allow* makes it a device of who allows it), those that joined by a login in the last seven days, and the accounts whose logins add no device after *Not me*. An admin sees all, anybody else their own |
+| `POST /api/controllers/waiting/{name}` with `{allow, fingerprint}` | the yes or no: `{name, allowed}`. `allowed` false after a yes to one with `elsewhere` by a login with a password alone: it waits for another yes. 403: this login may only refuse |
 | `POST /api/controllers/joined/{name}` with `{"mine": false}` | *Not me*: the device goes out, and that account's logins add no other one until its password changed or another admin allows it |
 | `POST /api/controllers/stopped/{account}` with `{"allow": true}` | another admin allows them again |
 | `GET /api/emergency-logins` | the logins with the network password in an emergency that nobody confirmed yet, newest first: `{logins: [{id, name, known, why, text, at, address, controller, state, can}]}`. `name`: whose it is said to be, `known` records whether the page offers that name at login; `why`: `store-closed`, `accounts-down`, `no-admin`, `recovery-key` or `new-device` (it let a device in), `text`: the same in words; `at`: seconds since 1970; `state`: `open` or `not-me`; `can`: what who asks may answer. An admin gets all of them, anybody else the ones in their name |
@@ -945,6 +949,7 @@ gives, without a login, what the status page shows, as data for a program to rea
 | `games` | each game server with `name`, `title`, `address`, `state` |
 | `linked` | each linked network and what it shares with this one: `network` (its name here), `domain`, `services` with the fields above (`ok` and `uptime` are `null` where this network does not check them), and `ca`: its CA's certificate when your devices may import it (it signs only its own names), else `null`. Empty without linked networks and with `?machine=` |
 | `join`, `play`, `status` | the sign-up page, the game page, the status page |
+| `control` | the control page's address (`https://control.home/`), empty while it is not known. Only inside the network: `/api/registry/public` and the website do not have the field |
 | `ca`, `ca_mark` | the network's CA (`/api/ca`), from which the `.home` names' certificates come, and its fingerprint: the first 32 hex digits of its SHA-256, as a controller invite ends with (8 from an older control node); the status page shows it too |
 | `machine` | with `?machine=NAME`: that machine and whether it is reachable |
 

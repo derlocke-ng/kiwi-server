@@ -8292,7 +8292,7 @@ def cmd_control(args):
             print(json.dumps(got))
             return
         for r in got["waiting"]:
-            print("%s  waits for a yes  %s  from %s  %s" % (r["name"], r["fingerprint"], r["from"], r.get("person") or ""))
+            print("%s  waits for a yes  %s  from %s  %s" % (r["name"], r["fingerprint"], r["from"], "nobody logged in yet" if r.get("elsewhere") else r.get("person") or ""))
         for r in got["joined"]:
             print("%s  joined %s  from %s  %s" % (r["name"], util.at(r["at"]), r["from"], r["person"]))
         for r in got["stopped"]:

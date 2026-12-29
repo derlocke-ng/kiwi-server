@@ -13570,6 +13570,8 @@ def end_link(args):
     title, text, _verb = ui.link_end_ask(name, found[name], None, groups)
     if not args.yes:
         util.say(text)
+        if args.dry_run:
+            return
         if not sys.stdin.isatty():
             raise KiwiError("%s --yes ends it" % title)
         if input("%s [y/N] " % title).strip().lower() not in ("y", "yes"):
@@ -13599,6 +13601,8 @@ def cmd_federate(args):
         return _partner_ca(args)
     if args.end:
         return end_link(args)
+    if args.dry_run:
+        raise KiwiError("link: --dry-run goes with --end")
     if args.invite or args.accept:
         if args.other:
             raise KiwiError("--invite and --accept take one fleet file: the other network is the link file")
@@ -17704,6 +17708,7 @@ def build_parser():
     s.add_argument("--no-exit", action="store_true", help="the first network goes out to the Internet by its own master again")
     s.add_argument("--end", metavar="NETWORK", help="end the link with this linked network, also one it never joined; says first what stops")
     s.add_argument("--yes", action="store_true", help="--end: without the question")
+    s.add_argument("--dry-run", action="store_true", help="--end: only say what stops, also with --yes")
     s.add_argument("--ca", metavar="NETWORK", help="print the linked network's CA certificate, for your devices to import, "
                    "when it can sign only the linked network's own names")
     s = sub("warm-standby", cmd_standby, aliases=["standby"]); s.add_argument("fleet", metavar="network")

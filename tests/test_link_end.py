@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
-from kiwiserver import certs, cli, config, control as controlmod, federation, leaving, linkinfo, machineagent, rotate, ui, uihtml, util, zone  # noqa: E402
+from kiwiserver import certs, cli, config, control as controlmod, controlsync, federation, leaving, linkinfo, machineagent, rotate, ui, uihtml, util, zone  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, write  # noqa: E402
 from test_link_ca import Net, cut_at  # noqa: E402
@@ -125,6 +125,10 @@ class TestThisSide(Base):
         self.assertTrue(rc)
         self.assertIn("corp no longer reaches papaya.", out)
         self.assertIn("VPN groups that lose it: family, guests.", out)
+        rc, out = self.cli("link", self.path, "--end", "corp", "--yes", "--dry-run")
+        self.assertFalse(rc)
+        self.assertIn("corp no longer reaches papaya.", out)
+        self.assertTrue(self.cli("link", self.path, "--dry-run")[0])
         rc, out = self.cli("link", self.path, "--end", "corp")          # nobody to ask
         self.assertTrue(rc)
         self.assertIn("--yes", out)
@@ -133,10 +137,29 @@ class TestThisSide(Base):
         self.assertFalse(self.cli("link", self.path, "--end", "corp", answer="y")[0])
         self.assertNotIn("corp", federation.partners(self.tmp))
 
+    def test_with_a_control_node_it_ends_there_and_nothing_here(self):
+        """Kiwi Server's End link… runs this command too, its question asked before (--yes)."""
+        with open(os.path.join(HERE, "..", "gui", "kiwi-server-gui"), encoding="utf-8") as fh:
+            gui = fh.read()
+        self.assertIn('self.win.spawn(["link", self.win.doc.path, "--end", name, "--yes"]', gui)
+        self.assertIn('"link-end": lambda name: self.end_link(name)', gui)
+        asked = []
+
+        class Api:
+            def call(self, *what):
+                asked.append(what)
+                return 200, {"ended": "corp", "apply": ["gate", "papaya"]}
+        with mock.patch.object(cli, "to_control_node", lambda *a: True), mock.patch.object(controlsync, "api_for", lambda *a, **k: (Api(), None)), \
+                mock.patch.object(controlsync, "on_node", lambda d, f, do, said: said(do())), mock.patch.object(leaving, "end_link") as here:
+            rc, out = self.cli("link", self.path, "--end", "corp", "--yes")
+        self.assertFalse(rc)
+        self.assertEqual((asked, here.called), ([("POST", "/api/federation/end", {"name": "corp"})], False))
+        self.assertIn("apply %s gate papaya" % self.path, out)
+
     def test_a_cut_at_any_write_ends_it_whole_or_not_at_all(self):
         self.kept_of_corp()
         self.f.seed()
-        whole = os.path.join(tempfile.mkdtemp(dir=HERE if os.access(HERE, os.W_OK) else None), "net")
+        whole = os.path.join(tempfile.mkdtemp(), "net")
         self.addCleanup(shutil.rmtree, os.path.dirname(whole), True)
         shutil.copytree(self.tmp, whole)
         n, ended = 0, 0

@@ -971,7 +971,7 @@ On the control page and in Kiwi Server: *Linked networks*, the **⋮** of the ne
 command line:
 
 ```bash
-kiwi-server link ~/kiwi/fleet.yaml --end kiwi2     # says what stops, then asks (--yes: does not ask)
+kiwi-server link ~/kiwi/fleet.yaml --end kiwi2     # says what stops, then asks (--yes: does not ask, --dry-run: only says it)
 ```
 
 It works for a link the other network never joined, too. The linked network leaves `federation.yaml` and the rules of the VPN groups, and

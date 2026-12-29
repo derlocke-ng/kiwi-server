@@ -121,6 +121,7 @@ if [[ ${1:-} == cache-near ]]; then
             echo "kiwi-stack: Docker could not validate $file. Check the mirror address." >&2
             return 0
         fi
+        sync_file "$tmp" || return 1        # (a power cut must not leave an empty one: Docker would not start)
         if [[ ! -e $file ]]; then
             ln -T "$tmp" "$file"
         elif unchanged; then

@@ -1181,7 +1181,8 @@ ks_lan_nft() { # the nftables ruleset on stdout: replaces the table kiwi_lan in 
         done
         for subnet in "${subnets[@]}"; do
             [[ $subnet == *.*/* ]] || continue
-            printf '    ct state new ct status != dnat ip daddr %s jump groups\n' "$subnet"
+            # (a test of the bit: a connection to a published port has more of them set)
+            printf '    ct state new ct status and dnat == 0 ip daddr %s jump groups\n' "$subnet"
         done
         echo '  }'
     fi
@@ -2644,6 +2645,12 @@ ks_preflight_one() { # SERVICE COMMAND   — 0: it takes them, or was not asked;
         # nginx -t opens its logs for writing. Docker cannot give it a writable overlay of the host's logs.
         if [[ $KS_STACK_RUNTIME == docker && $dst == /var/log/nginx ]]; then
             args+=(--tmpfs "$dst")
+        elif [[ $KS_STACK_RUNTIME == docker && $dst == /etc/nginx/acme ]]; then
+            # start.sh puts a stand-in there for a public name without a certificate: in a copy
+            if ! { mkdir -p "$tmp/acme" && { [[ ! -d $src ]] || cp -a "$src/." "$tmp/acme/"; }; }; then
+                rm -rf "$tmp"; ks_warn "$svc could not be asked about its new settings: no room for a copy of its certificates"; return 0
+            fi
+            args+=(-v "$tmp/acme:$dst")
         elif [[ $src == "$dd"/* ]] && ks_has_file "stack/$rel"; then
             mkdir -p "$tmp/new/$(dirname "$rel")"
             ks_fetch "stack/$rel" "$tmp/new/$rel"

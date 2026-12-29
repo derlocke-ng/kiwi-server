@@ -61,7 +61,7 @@ unlock it at the next restart. Anyone with the machine can read unencrypted disk
 A controller is a phone or computer that manages the network, so it knows the network's keys.
 
 1. Open **Controllers**, the ⋮ at the lost one, and **Lost or stolen…**. *Rotate keys* opens: rotate each kind of key there. Then **Remove…** in the same ⋮ takes it off.
-2. Change the network password if the controller knew it.
+2. Change the network password if the network has one and the controller knew it.
 3. If you have an offsite copy, change the password at that provider too.
 
 ## The control node is lost and there is a spare

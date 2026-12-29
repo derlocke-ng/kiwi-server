@@ -614,6 +614,7 @@ post-quantum combined) on **Controllers**, **Rekey to hybrid…**. The page
 shows a new recovery key first and rekeys the secret store only after you have typed its
 last 8 characters back. A password network asks for the current network password.
 On an accounts network, rekeying or replacing the recovery key requires a fresh login for that action.
+Kiwi Server opens the control page for both. `kiwi-server secrets recovery` and `secrets rekey` name the page and make no key there.
 The page keeps the entry on the server for up to five minutes and uses it once. The login must be at most a minute old.
 After rekeying, the other controllers join again with a controller invite. The secret store as it was
 stays beside the new one until you press **Delete…** at *Pre-rekey store* on Controllers (or, in Kiwi Server,

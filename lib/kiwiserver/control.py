@@ -1907,14 +1907,21 @@ class Control:
     def _waits(self):
         """Why nothing may change here now, "" when it may: a controller's push lies on the disk that this node cannot open.
         What is changed on the older data in memory would be gone once it is."""
-        return self.LOGIN_FIRST if self.store.is_open() and self._pushed() and not self._key() else ""
+        return self._first(self.LOGIN_FIRST) if self.store.is_open() and self._pushed() and not self._key() else ""
+
+    OPEN_ANEW = "close the secret store, then open it with an admin's own device or the recovery key: a controller's network data waits to be " \
+                "opened. Nothing was changed"
+
+    def _first(self, login):
+        """What helps before anything else: `login`, with the network password, or where admins have accounts OPEN_ANEW."""
+        return self.OPEN_ANEW if os.path.lexists(self.open_file) else login
 
     def _change_begins(self):
         """Gate: a change is made on what lies on the disk, or not at all."""
         if self.store is None or not self.store.is_open() or not self._pushed():
             return
         if self._waits():
-            raise util.Unsaved("login-first", self.LOGIN_FIRST)
+            raise util.Unsaved("login-first", self._first(self.LOGIN_FIRST))
         try:
             took = self._reload()
         except util.LockBusy:
@@ -2020,7 +2027,8 @@ class Control:
         if self.store is None or self.locked():
             return None
         if self._waits():
-            return {"title": "Network data waits", "text": "A controller sent it. Log in with the network password to open it."}
+            return {"title": "Network data waits", "text": "A controller sent it. " + (
+                "Close the store, then open it with an admin's own device." if os.path.lexists(self.open_file) else "Log in with the network password to open it.")}
         if self._unsaved:
             return {"title": "Changes not saved", "text": "In memory only: %s. Saving is tried again every minute." % self._unsaved}
         if self._replaced is not None and self.clock() - self._replaced < self.REPLACED_SAID:
@@ -6002,7 +6010,7 @@ class Control:
             self._change_begins()
             if not self.locked():
                 if not self._key():             # (it would be shelved, and what is changed here meanwhile lost)
-                    raise util.Unsaved("login-first", self.CANNOT_OPEN)
+                    raise util.Unsaved("login-first", self._first(self.CANNOT_OPEN))
                 self.save_fleet()
             if base != controlsync.node_digest(self.fleet_dir):
                 return None
@@ -7387,11 +7395,12 @@ class Control:
             if took == "busy" and not free:
                 refuse = self.SYNC_RUNS + ": try again in a moment"
             elif self.locked():
-                refuse = "the network data pushed to this control node opens only with its new password: log in again"
+                refuse = "the secret store is closed: open it with an admin's own device or the recovery key" if os.path.lexists(self.open_file) else \
+                    "the network data pushed to this control node opens only with its new password: log in again"
             elif free:          # (Unlock disk after a power cut waits for nobody's login: it changes nothing here, and takes what is open)
                 pass
             elif self._waits():
-                refuse = self.LOGIN_FIRST
+                refuse = self._first(self.LOGIN_FIRST)
             elif self._pushed():
                 refuse = ("network data was pushed to this control node and it could not take it yet (busy for %d minutes): "
                           "nothing was done; start it again" % (self.PUSHED_WAIT // 60))

@@ -344,7 +344,7 @@ def wrong(folder, digest):
         if lacking:
             return "%s is missing" % lacking[0]
         if not re.search(r"^# control\b", util.read_text(os.path.join(folder, storemod.RECIPIENTS)), re.M):
-            return "the network password does not open it"
+            return "the control node's key does not open it" if storeopen.FILE in listed else "the network password does not open it"
     except (OSError, ValueError, KiwiError) as e:
         return "it is not whole (%s)" % (getattr(e, "strerror", None) or e)
     return ""

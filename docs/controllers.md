@@ -93,7 +93,7 @@ A removed controller still knows what it read before. If you do not trust it any
    | Machine WireGuard keys | each machine makes a new key and restarts its VPN client |
    | Master WireGuard keys | per master: announced first, switched in its maintenance window, finished a day later |
 
-3. Change the network password if the controller knew it.
+3. Change the network password if the network has one and the controller knew it.
 
 A machine that is off does not block a rotation: the old SSH key works until the last machine has changed. What is not
 rotated yet is listed in [The control node in detail](control-reference.md#rotate-keys).

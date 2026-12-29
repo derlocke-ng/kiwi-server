@@ -8006,7 +8006,7 @@ class JoinDialog(Adw.Dialog):
             self.close()
             self.win.show_start()
             return False
-        here = load_recent()
+        here = load_recent()        # (any network's: everybody at this computer has the same session, and with it that copy and its key)
         if not here:
             return begin()
         dlg = Adw.AlertDialog(heading="Remove copy first", body="%s holds a copy of a network, and this computer has its key. A shared computer keeps "
@@ -9279,8 +9279,8 @@ class Window(Adw.ApplicationWindow):
                 "A machine that is off waits until you do this again.")
         if control:
             name = (self.status.get(control) or {}).get("hostname") or control
-            body += ("\n\nFirst remove that controller on the control page (Controllers), and change the control page's "
-                     "password there.")
+            body += ("\n\nFirst remove that controller on the control page (Controllers)%s." % (
+                "" if self.me.get("kind") == "accounts" else ", and change the control page's password there"))
             dlg.add_response("page", "Control page")
         pending = self.rotation_pending()
         rings = self.rings_named()

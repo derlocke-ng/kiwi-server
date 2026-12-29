@@ -6170,6 +6170,8 @@ def secrets_store(args):
         if args.host == store.EMERGENCY:
             raise util.Worded("the emergency key is not removed here: new parts replace it (kiwi-server secrets emergency %s)"
                               % typed_path(args.fleet), "the emergency key is not removed here: new parts replace it")
+        if args.host == "control" and controlsync.by_accounts(st.dir):
+            raise KiwiError("that is the control node's own key. It changes on its own when an admin or an admin's device goes")
         if args.host == "control" and has_control_node(args.fleet):
             raise util.Worded("that is the network password's key, which opens the control node: a new password replaces it "
                               "(control page, Controllers; forgotten: kiwi-server control new-password %s)" % typed_path(args.fleet),
@@ -8703,7 +8705,7 @@ def cmd_serve_public(args):
 
 def cmd_serve(args):
     """The control node's pages and API (needs fastapi, uvicorn; the control image has them)."""
-    from . import charge as chargemod, control as controlmod, storeopen
+    from . import charge as chargemod, control as controlmod, controlsync, storeopen
     if not args.set_password:
         from . import takeover
         folder = os.path.dirname(os.path.abspath(args.fleet))
@@ -8720,6 +8722,8 @@ def cmd_serve(args):
                            status_minutes=args.status_minutes)
     if args.set_password:
         import getpass
+        if c.network_mode() != "password":
+            raise KiwiError(controlsync.ON_PAGE["password"])
         pw = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
         c.set_password(pw)
         util.say("the network password opens the secret store now; kiwi-server control push %s takes it to the control node" % typed_path(args.fleet))
@@ -15386,7 +15390,9 @@ def _check_restored(st, identity, fleet_path):
     for n in st.one_key_each(recovery=store.public_of(identity)):
         util.warn("this network backup had two keys for %s: one is left" % n)
     if backupmod.roles_restored(fleet_path, st) == "again":
-        util.say("this network backup knows no controller's person: on the control page, log in with the network password and set "
+        util.say("this network backup knows no controller's person: on the control page, log in with an admin's account or the recovery "
+                 "key and set them under Controllers" if recoverymod.by_accounts(st) else
+                 "this network backup knows no controller's person: on the control page, log in with the network password and set "
                  "them under Controllers. Until then only the network password and the recovery key are an admin's")
 
 

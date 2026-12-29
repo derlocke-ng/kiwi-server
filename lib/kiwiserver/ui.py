@@ -5755,7 +5755,7 @@ def controllers(net):
         parts.append(group("This controller", [go_row("Secret store", "Timeout, key password, recovery key",
                                                       "Open…", "store-dialog")] + (
                                               [go_row("Network password", FORGOTTEN, "New…", "network-password")]
-                                              if net.get("joined") and not accounts else []) + reset_rows(net),
+                                              if net.get("joined") and not accounts else []) + ([] if accounts else reset_rows(net)),
                            info="The secret store opens with this controller's key, in its keyring."))
     # a lost controller is rare: its steps are behind a controller's ⋮, under Recovery and in Find, not a group of their
     # own here (the owner, 9 Dec 2026: it "looks like it will crash by itself"); here only while a rotation waits

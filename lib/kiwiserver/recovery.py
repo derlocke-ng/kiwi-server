@@ -920,9 +920,9 @@ def key_check(fleet, state, now):
 
 def by_accounts(st):
     """Do the admins of this network log in with accounts? No network password then."""
-    from . import storeopen
-    with contextlib.suppress(KiwiError, OSError, ValueError):       # (closed here, or from before networks had a kind)
-        return storeopen.mode(st) == "accounts"
+    from . import controlsync
+    with contextlib.suppress(KiwiError, OSError, ValueError):       # (a damaged list of keys: said where it is read)
+        return controlsync.by_accounts(st.dir)
     return False
 
 
@@ -1182,8 +1182,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     out.append({"id": "computer", "title": "Controller lost", "auto": "Nothing: it still opens the secret store", "more": "",
                 "by_itself": "Nothing. It can still open the secret store, and it knows what it saw.",
                 "you": "Remove it under Controllers, so it can no longer open the secret store or get anything new. "
-                       "Then rotate the SSH keys and the service secrets: the backup servers get new passwords too. If it "
-                       "knew the network password, change that too."
+                       "Then rotate the SSH keys and the service secrets: the backup servers get new passwords too."
+                + ("" if accounts else " If it knew the network password, change that too.")
                 + (" It also knew the login of the offsite copy of %s: change that password at the offsite host, then in "
                    "the backup server's settings (Offsite password). Until then it can still fetch that copy and read it."
                    % names(offsite) if offsite else "")
@@ -1193,7 +1193,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "It no longer opens the secret store", "Now: %s." % names(computers) if computers else ""),
                         _how("Rotate keys", "kiwi-server rotate %s ssh\nkiwi-server rotate %s seed" % (f, f),
                              "/controllers", "rotate", "SSH keys and service secrets"),
-                        _how("Network password", line="Change it if it was known there")]
+                        ] + ([] if accounts else [_how("Network password", line="Change it if it was known there")])
                 + [_how("Offsite password, %s" % n, "", _settings(n, "mod:backup-server"), None, "Change it at the offsite host first",
                         "Until then the lost one can still fetch that copy and read it.") for n in offsite]})
 

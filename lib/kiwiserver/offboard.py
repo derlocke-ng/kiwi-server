@@ -111,19 +111,20 @@ def rotations(all_data, seen, rot, disks, desks=()):
     return out
 
 
-def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept=(), added=None, desks=None, others=(), offsite=()):
+def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept=(), added=None, desks=None, others=(), offsite=(),
+            password=True):
     """What only a person can change: [{key, title, why, do}]. `keys`: the names of the SSH keys somebody put into the
     settings (admin.ssh_keys): the rotation leaves them in, and one of them may be this person's own. `apps`, `kept`:
     the apps whose own admin password no rotation changes, and the other generated secrets none changes (rotate.kept),
     for who held the network's data. `added`: {device: day}, the VPN devices they added that are still there; `others`: the
     ones somebody else added, one of which may be theirs. `offsite`: the backup servers with an offsite copy: its login is
-    the provider's, and was in the data they held."""
+    the provider's, and was in the data they held. `password`: does the network have one?"""
     out = []
     if keys:
         said = ", ".join(keys)
         out.append({"key": "ssh-keys", "title": "Added SSH keys", "why": "Is one theirs? %s" % said if len(said) < 40
                     else "Is one of these %d theirs?" % len(keys), "do": "/settings"})
-    if admin or all_data:
+    if password and (admin or all_data):
         out.append({"key": "password", "title": "Network password", "why": "Change it if they knew it", "do": "/controllers"})
     if seen["recovery"]:
         out.append({"key": "recovery", "title": "Recovery key", "why": "They made it on %s" % seen["recovery"], "do": "/controllers"})
@@ -257,7 +258,7 @@ class Offboarding:
                                 {d: day for d, day in seen["devices"].items() if d in devices and d not in theirs},
                                 {d: day for d, day in seen["desktops"].items() if d in desktops},
                                 [d for d in devices if d not in seen["devices"] and d not in have and d not in desktops and not d.endswith("-join")],
-                                self._offsite() if all_data else ())}
+                                self._offsite() if all_data else (), self.c.network_mode() == "password")}
 
     def _offsite(self):
         """The backup servers with an offsite copy. With the apps worked out: a network's file alone does not say which are on."""

@@ -1435,6 +1435,41 @@ class TestAdopt(Base):
         self.assertEqual(take[1]["input"], b"s3cret pass\n")
         self.assertFalse(any("s3cret" in " ".join(map(str, argv)) for argv, _kw in calls))   # never on a command line
 
+    def test_a_blank_password_uses_the_key_and_never_prompts(self):
+        h = self.host(role="node", quiet=["disk-plain"])
+        calls = []
+
+        def take(copy=b"", sudo=b"", user="odroid"):
+            calls.clear()
+
+            def runner(argv, **kw):
+                calls.append((argv, kw))
+                if "tar -xz" in argv[-1]:
+                    return types.SimpleNamespace(returncode=255 if copy else 0, stdout=b"", stderr=copy)
+                error = sudo if "adopt.sh" in argv[-1] else b""
+                return types.SimpleNamespace(returncode=int(bool(error)), stdout=b"", stderr=error)
+            with mock.patch.object(adoptmod, "bundle", return_value=b"bundle"), mock.patch.object(remote, "run_ok", return_value=True), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                return adoptmod.run(h, user + "@192.168.2.40", runner=runner, password="")
+        self.assertEqual(take(), "kiwi@192.168.2.40")
+        self.assertIn("BatchMode=yes", calls[0][0])
+        self.assertNotIn("KIWI_ASKPASS_FILE", calls[0][1]["env"])
+        self.assertIn("sudo -n", calls[1][0][-1])
+        self.assertFalse(calls[1][1].get("input"))
+        take(user="root")
+        self.assertNotIn("sudo", calls[1][0][-1])
+        with self.assertRaisesRegex(KiwiError, "password for SSH"):
+            take(copy=b"Permission denied (publickey,password).")
+        with self.assertRaisesRegex(KiwiError, "SSH key"):
+            take(copy=b"Permission denied (publickey).")
+        with self.assertRaisesRegex(KiwiError, "password for sudo"):
+            take(sudo=b"sudo: a password is required\n")
+        self.assertEqual(calls[-2][0][-1], "rm -rf /tmp/kiwi-adopt")
+        with self.assertRaisesRegex(KiwiError, "script exited"):
+            take(sudo=b"apt-get failed\n")
+        with self.assertRaisesRegex(KiwiError, "could not copy"):
+            take(copy=b"Connection refused")
+
     def test_a_machine_with_a_plain_disk_is_not_taken_over_unless_accepted(self):
         """No secret goes to a machine whose disk is not encrypted (docs/security.md, Encrypted disks):
         the machine itself is asked with the first login, and one that says `none` is left as it was,
@@ -4937,9 +4972,12 @@ class TestSetup(Base):
                 contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()) as err:
             rc = real(["add", path, "node", "lab", "--take-over", "lab@10.79.0.20", "--password-stdin",
                        "--gateway", "10.79.0.1", "--modules", ""])
-        self.assertIn(rc, (0, None), err.getvalue())
-        self.assertEqual(order, ["enroll", "check", "apply"])
-        self.assertEqual((seen["login"], seen["password"]), ("lab@10.79.0.20", "kiwilab1"))
+            self.assertIn(rc, (0, None), err.getvalue())
+            self.assertEqual(order, ["enroll", "check", "apply"])
+            self.assertEqual((seen["login"], seen["password"]), ("lab@10.79.0.20", "kiwilab1"))
+            rc = real(["add", path, "node", "lime", "--take-over", "odroid@10.79.0.21", "--gateway", "10.79.0.1", "--modules", ""])
+            self.assertIn(rc, (0, None), err.getvalue())
+            self.assertEqual((seen["login"], seen["password"]), ("odroid@10.79.0.21", ""))
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_answers_the_questions_offer_make_a_network_that_validates(self):
@@ -6205,6 +6243,17 @@ class TestSetup(Base):
         self.assertIn("paste", after["fig"]["node"]["modules"])
         self.assertEqual(after["fig"]["node"]["paste"]["paste_domain"], "paste.quince.home")
         self.assertNotIn("paste", after["quince"]["node"])                          # its settings went with it
+        # the accounts are named after their machine, and people's passkeys belong to that name: it moves along, there and back
+        acc = yaml.safe_load(util.read_text(dest))
+        acc["hosts"]["quince"]["node"]["modules"].append("accounts")
+        there = partmove.plan(config.Fleet(dest, acc), roles, ms, "accounts", "quince", "fig", applied=both)
+        self.assertEqual((there["stops"], there["name"]), ([], "id.quince.home"))
+        self.assertEqual(there["data"]["hosts"]["fig"]["node"]["accounts"]["accounts_hostname"], "id.quince.home")
+        moved = config.Fleet(dest, there["data"])
+        at = {n: ip for ip, n in cli.Renderer(moved, roles, os.path.join(self.tmp, "out-id"), None, cli.modset(moved)).dns_records()}
+        self.assertEqual(at["id.quince.home"], at["fig.home"])
+        back = partmove.plan(moved, roles, ms, "accounts", "fig", "quince", applied=both)
+        self.assertEqual(back["data"]["hosts"]["quince"]["node"]["accounts"]["accounts_hostname"], "id.quince.home")
         # a part with a public name: the new machine's proxy opens to the Internet as the old one's is
         pub = yaml.safe_load(util.read_text(dest))
         pub["hosts"]["quince"]["node"]["paste"] = {"paste_domain": "paste.example.org"}
@@ -22867,7 +22916,7 @@ class TestWeb(WebBase):
                                       {"name": "deb", "machine": "deb", "job": "j%d" % len(sent), "next": None}), \
                     mock.patch.object(controlsync, "api_for", lambda d, key=None, timeout=None: (page, "key")), \
                     mock.patch.object(controlsync.time, "sleep", lambda s: None), \
-                    mock.patch.object(sys, "stdin", io.StringIO("geheim\n")):
+                    mock.patch.object(sys, "stdin", io.StringIO("geheim\n" if end == "failed" else "\n")):
                 rc, out, err = self.run_cli("add", path, "node", "deb", "--take-over", "root@192.168.1.41", "--password-stdin")
             self.assertEqual(rc, wanted, err)
             self.assertIn("as job j%d" % len(sent), out)
@@ -22875,7 +22924,7 @@ class TestWeb(WebBase):
             self.assertEqual(page.answers, [])                          # to its end
             self.assertNotIn("geheim", out + err)
         self.assertIn("failed on the control node (job j2", err)
-        self.assertEqual([b["password"] for b in sent], ["geheim", "geheim"])
+        self.assertEqual([b.get("password", "") for b in sent], ["", "geheim"])
 
     def test_add_on_a_copy_with_a_control_node_keeps_here_what_its_form_cannot_say(self):
         """Review of 13 Dec 2026: what the control node's Add machine cannot say is added in this copy, as before, with a
@@ -27121,6 +27170,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(hosts["sloe"]["quiet"], ["disk-plain"])                  # ticked: accepted, with the machine
         status, page, _c = self.ask("/machines/add?kind=home&way=debian", cookie=cookie)
         self.assertIn('name="plain"', page)
+        self.assertNotIn("required", re.search(r'<input [^>]*name="password"[^>]*>', page).group())
         self.assertIn("Accept unencrypted disk", page)
         status, page, _c = self.ask("/machines/add?kind=board&way=image", cookie=cookie)
         self.assertIn("Accept unencrypted SD", page)
@@ -27133,7 +27183,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn("pw once", " ".join(argv))
         self.assertNotIn("pw once", util.read_text(os.path.join(self.dir, "fleet.yaml")))
         status, where, _c = self.ask("/machines/adopt", {"csrf": csrf, "address": "192.168.1.33", "password": ""}, cookie=cookie)
-        self.assertTrue(where.startswith("/machines/add?kind=home&way=debian&answer="), where)
+        self.assertTrue(where.startswith("/jobs/"), where)       # SSH key and passwordless sudo
         # a board: its encrypted image needs a machine that can build it; nobody here can, so it is said on its step
         status, where, _c = self.ask("/machines/board", {"csrf": csrf, "board": "odroidm1", "name": "medlar", "preset": "minimal",
                                                          "address": "192.168.1.34"}, cookie=cookie)

@@ -114,6 +114,24 @@ class LoginTest(WebBase):
         api.login("lime", key, self.tmp)
         self.assertEqual(api.call("GET", "/api/me")[1]["name"], "lime")
 
+    def test_only_a_pass_is_sent_back(self):
+        """What the control node encrypted for this controller goes back as its pass only when it looks like one."""
+        import base64
+        from kiwiserver import controlsync, util
+        key, public = store.keygen(self.c.store.pq())
+        api = controlsync.Api("http://127.0.0.1:1")
+        for text, good in (("abc_-9", True), ("two\nlines", False), ("a b", False), ('{"a": 1}', False), ("", False)):
+            blob = base64.b64encode(store.encrypt_to(public, text.encode() or b" ")).decode()
+            with self.subTest(text), mock.patch.object(api, "call", return_value=(200, {"challenge": blob})):
+                if good:
+                    api.login("lime", key, self.tmp)
+                    self.assertEqual(api.token, text)
+                    continue
+                with self.assertRaises(util.NamedError) as e:
+                    api.login("lime", key, self.tmp)
+                self.assertEqual((util.error_name(e.exception), api.token), ("control-node-odd", None))
+                self.assertNotIn("lines", str(e.exception))
+
     def test_lan_asks_the_controller_to_log_in_again(self):
         expired = self.c._controller_token("phone", "phone|1|old")
         for token in ("invalid", expired):

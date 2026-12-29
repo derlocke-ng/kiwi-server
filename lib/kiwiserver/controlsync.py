@@ -497,10 +497,13 @@ class Api:
         os.makedirs(scratch_dir, mode=0o700, exist_ok=True)
         try:
             util.write_bytes(tmp, base64.b64decode(out["challenge"]), 0o600)
-            self.token = storemod.decrypt_file(key, tmp).decode().strip()
+            token = storemod.decrypt_file(key, tmp).decode("utf-8", "replace").strip()
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+            raise util.NamedError("control-node-odd", "%s did not answer like a control node. Nothing was sent to it" % self.u.netloc)
+        self.token = token
 
 
 def remote_of(fleet_dir):

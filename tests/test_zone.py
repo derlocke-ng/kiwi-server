@@ -871,6 +871,18 @@ class TestAgentTakesTheZone(unittest.TestCase):
         return [x for x in self.read("asked").split() if x.endswith("/api/pieces/names")]
 
     @unittest.skipUnless(have("openssl") and have("sha256sum"), "openssl or sha256sum not installed")
+    def test_disk_health_never_costs_the_machine_its_report(self):
+        self.answer()
+        for size in (50, agent.LIMIT - 1024):
+            write(os.path.join(self.t, "agent/facts.sh"), "echo 'disk_health=sda %s'\necho 'applied=yes'\necho 'other=%s'\n"
+                  % ("x" * 2048, "y" * size))
+            self.run_agent()
+            body = self.read("reported")
+            self.assertLessEqual(len(body), agent.LIMIT)
+            self.assertIn("applied=yes\nother=" + "y" * size, body)
+            self.assertEqual("disk_health=sda " in body, size == 50)
+
+    @unittest.skipUnless(have("openssl") and have("sha256sum"), "openssl or sha256sum not installed")
     def test_it_takes_checks_and_keeps_the_zone(self):
         now = int(time.time())
         one, two = pieces.checksum(self.ZONE1), pieces.checksum(self.ZONE2)

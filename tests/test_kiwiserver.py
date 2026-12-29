@@ -6243,6 +6243,17 @@ class TestSetup(Base):
         self.assertIn("paste", after["fig"]["node"]["modules"])
         self.assertEqual(after["fig"]["node"]["paste"]["paste_domain"], "paste.quince.home")
         self.assertNotIn("paste", after["quince"]["node"])                          # its settings went with it
+        # the accounts are named after their machine, and people's passkeys belong to that name: it moves along, there and back
+        acc = yaml.safe_load(util.read_text(dest))
+        acc["hosts"]["quince"]["node"]["modules"].append("accounts")
+        there = partmove.plan(config.Fleet(dest, acc), roles, ms, "accounts", "quince", "fig", applied=both)
+        self.assertEqual((there["stops"], there["name"]), ([], "id.quince.home"))
+        self.assertEqual(there["data"]["hosts"]["fig"]["node"]["accounts"]["accounts_hostname"], "id.quince.home")
+        moved = config.Fleet(dest, there["data"])
+        at = {n: ip for ip, n in cli.Renderer(moved, roles, os.path.join(self.tmp, "out-id"), None, cli.modset(moved)).dns_records()}
+        self.assertEqual(at["id.quince.home"], at["fig.home"])
+        back = partmove.plan(moved, roles, ms, "accounts", "fig", "quince", applied=both)
+        self.assertEqual(back["data"]["hosts"]["quince"]["node"]["accounts"]["accounts_hostname"], "id.quince.home")
         # a part with a public name: the new machine's proxy opens to the Internet as the old one's is
         pub = yaml.safe_load(util.read_text(dest))
         pub["hosts"]["quince"]["node"]["paste"] = {"paste_domain": "paste.example.org"}

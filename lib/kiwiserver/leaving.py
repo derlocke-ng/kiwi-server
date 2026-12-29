@@ -40,22 +40,27 @@ def take_out(fleet, key, what, text):
 
 def end_link(fleet, name, sync=None):
     """The link with the network `name` ends on this side: out of federation.yaml and of the groups' rules, then what this network kept
-    of it. The machines let go of it with their next apply. `sync`: how the caller has its store written (the control node's own)."""
+    of it. The machines let go of it with their next apply. `sync`: how the caller writes its store, when it is the control node: that one
+    saves both files after this and finishes then (its _save_fleet), so the note is on the disk until both are."""
     if name not in federation.partners(fleet.dir):
         raise util.KiwiError("no linked network called %s" % name)
-    path, sync = fleet.resolve_path(NOTE), sync or store.Store.for_fleet(fleet.path).sync
+    path, own = fleet.resolve_path(NOTE), store.Store.for_fleet(fleet.path)
     with util.dir_lock(os.path.dirname(path)):
         util.write_text(path, json.dumps(dict(_read(path), **{"network/" + name: {}})), 0o600)
-        sync()
+        (sync or own.sync)()
         links(fleet.path)
-        if not by_page():
+        if sync is None and not by_page():
             finish(fleet.path)
-            sync()
+            own.sync()
 
 
 def links(path):
-    """The two files without each linked network that `end_link` noted. May be done twice: what is out already stays out."""
+    """The two files without each linked network that `end_link` noted. May be done twice: what is out already stays out. False: not
+    now, the control node is still opening them (the entry would come back with the encrypted file, and nobody would know of it)."""
     note = os.path.join(os.path.dirname(os.path.abspath(path)), NOTE)
+    linked = os.path.join(os.path.dirname(os.path.abspath(path)), federation.FILE)
+    if not os.path.isfile(linked) and (os.path.islink(linked) or os.path.exists(linked + ".age")):
+        return False
     for name in [key.split("/", 1)[1] for key in _read(note) if key.startswith("network/")]:
         fleet = config.Fleet.load(path)
         rules = before = util.read_text(path)
@@ -66,6 +71,7 @@ def links(path):
         text = federation.without(fleet, name)
         if text is not None:
             util.write_text(os.path.join(fleet.dir, federation.FILE), text, 0o644)
+    return True
 
 
 def _anew(text, at, value):
@@ -84,11 +90,14 @@ def finish(path):
     fleet = config.Fleet.load(path)
     note = fleet.resolve_path(NOTE)
     with util.dir_lock(os.path.dirname(note), timeout=0):
-        links(path)
+        opened, later = links(path), {}
         for key, what in _read(note).items():
             kind, name = key.split("/", 1)
             if kind == "network":
-                linkinfo.forget(fleet)
+                if opened:
+                    linkinfo.forget(fleet)
+                else:
+                    later[key] = what
                 continue
             if name in (fleet.hosts if kind == "machine" else clientagent.names(fleet)):
                 continue
@@ -96,7 +105,9 @@ def finish(path):
                 _machine(fleet, name, what)
             else:
                 fleet.name_is_free("desktop", name, what["kept"])
-        if os.path.exists(note):
+        if later:
+            util.write_text(note, json.dumps(later), 0o600)
+        elif os.path.exists(note):
             os.remove(note)
 
 

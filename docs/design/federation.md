@@ -98,6 +98,32 @@ a link file, is left out: *Skip* beside *Undo* under *Rotate keys*, or
 `tests/test_link_ca.py` makes two networks and cuts each step at every write; the drill
 `tests/drills/translate-netns.py` asks over a real WireGuard link in network namespaces.
 
+## Ending a link
+
+Built in December 2026 (backlog 698; `leaving.end_link`, `linkinfo.GOODBYE`). Each network ends the link on its own side.
+
+**On this side.** A note in the secret store (`secrets/leaving.json`, as for a removed machine) comes first and decides: from then on the
+link ends, however often it is cut off. Then the entry leaves `federation.yaml`, the network's name leaves the groups' rules (`reach`,
+`block`), and what is kept by its name goes: the certificates its CA signed for the machines here, the ones signed here for its
+machines, *Skip* of a CA rotation. The link key stays: it is this network's own, for all its links.
+
+The other links keep the address they come from (`as`). It is written into `federation.yaml` when a link is made or ended: by the
+order of the names alone, the next network would get the address of the one that left, and a web server that was not applied yet
+would take one for the other.
+
+**On the machines.** One apply. The master loses the peer, its rules, its DNS forwarding; with the last link also `wg-fed`, its port,
+`fed-link` and `fed-dns`. The nodes lose the CA, the route and the web server's rules.
+
+**The other side.** Right before the stack without the peer goes on, the master puts `{"ended": true}` into what `fed-link` tells that
+network, and waits 75 seconds: it asks every minute. It does not wait for one that has not shaken hands for three minutes. Both ways to
+a machine do this, the role of an apply over SSH and the agent's own apply. The other control node keeps the day as `ended` in its
+`federation.yaml`, says so on *Linked networks* and in the audit log, and a CA rotation there no longer waits for this network. Nothing
+else changes there until its admin ends the link too. The word counts only over the link, which WireGuard ties to this network's key.
+**Silence is never read as an end:** a network that was off meanwhile sees a link without an answer. When the network says anything else
+again, or its link file is taken again, `ended` goes.
+
+`tests/test_link_end.py` cuts it at every write.
+
 ## Names and certificates
 
 Each Pi-hole forwards the linked network's domain to the linked network's DNS over the link.

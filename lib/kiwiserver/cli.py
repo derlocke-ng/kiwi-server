@@ -13586,7 +13586,7 @@ def end_link(args):
         return
     leaving.end_link(fleet, name)
     fleet, roles, ms = load(args)
-    changed, _newer = since_apply(fleet, roles, Renderer(fleet, roles, None, None, ms))
+    changed, _newer = since_apply(fleet, roles, Renderer(fleet, roles, out_dir_for(args, fleet), None, ms))
     said(sorted(changed, key=lambda n: fleet.hosts[n].role not in roles or roles[fleet.hosts[n].role].node_type != "master"))
 
 

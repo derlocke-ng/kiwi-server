@@ -1142,7 +1142,7 @@ Press *Save*, then choose *Make install media…* in the desktop's ⋮ menu.
 On the control page, open *Overview*, press *Download* and write the file to a USB stick.
 
 **Its LUKS password.** By default the network generates a 16-character password from lowercase
-letters and digits. On the control page, open the desktop’s *Overview → LUKS password → Show*.
+letters and digits. On the control page, open the desktop's *Overview → LUKS password → Show*.
 The installer uses it without asking. Phoenix Desktop can unlock at first boot if the installer
 bound the disk to Tang servers and they answer. On Bluefin Classic, Bluefin Classic DX and
 Fedora Silverblue, type the password until the machine agent binds the disk to the Tang servers.

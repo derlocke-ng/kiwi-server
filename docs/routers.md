@@ -6,7 +6,7 @@ each computer and phone. There are two ways:
 - **The router is a device on the VPN.** It runs WireGuard with a config the master
   issued, and routes the VPN subnet (`10.X.0.0/16`, your network's own: `mesh_subnet` in
   the fleet file) into the tunnel. This is the *split tunnel*: only the VPN's traffic goes
-  through. The *full tunnel* sends the LAN’s IPv4 Internet traffic through the master.
+  through. The *full tunnel* sends the LAN's IPv4 Internet traffic through the master.
 - **A static route to a gateway node.** The router has no tunnel; it sends the
   VPN subnet to a node on the LAN that runs the `gateway` app, which
   forwards it through the VPN.

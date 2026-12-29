@@ -282,7 +282,7 @@ kiwi-server apply fleet.yaml papaya --ssh core@<address>
 ```
 
 A node's install media can be built before `device add` writes its WireGuard
-config. `apply` checks the role’s settings.
+config. `apply` checks the role's settings.
 
 ## Offline media
 

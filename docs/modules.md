@@ -345,7 +345,7 @@ every file's parent), the ports to open on the machine, the sysctls, kernel
 modules and the machine's systemd units. `docker compose config` validates the
 result when the plugin is installed.
 
-By default, `output/<host>/<host>.stack/` is in the open secret store’s runtime directory in RAM, or on disk without a store.
+By default, `output/<host>/<host>.stack/` is in the open secret store's runtime directory in RAM, or on disk without a store.
 The role script carries the same files and, on first boot, `ks_stack_apply` from
 `roles/common/lib.sh`:
 

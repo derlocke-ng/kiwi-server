@@ -921,7 +921,7 @@ file writes `<you>.signed-for-<partner>.yaml` beside it; send it back, and the o
 takes it with `kiwi-server link THEIR-FLEET --accept` that file. When both networks have a
 control node, the certificates also go over the link without a file, are signed again before they
 run out, and follow a [rotation of the CA](design/rotate-ca-vpn.md). On the control page,
-*Link network* shows that file once under *Return to* followed by the other network’s name.
+*Link network* shows that file once under *Return to* followed by the other network's name.
 Press **Download**
 or **Copy** and send it to the other admin to import as a link file. Its own CA is not
 offered: it could sign your names. Networks linked before 2.222.0 bring their CA when they

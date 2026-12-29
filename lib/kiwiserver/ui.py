@@ -6224,7 +6224,8 @@ def page_warning(listed, installed=True):
 # settings that may need an apply beyond the pieces a machine fetches itself: its first Clevis binding to Tang servers,
 # a warm standby's link, the runbook, the SSH port
 # (docs/design/engine.md, "The steps that needed SSH"). Save and apply is the next step for them, Save for the rest.
-APPLY_ONLY = (("unlock",), ("keep_ready",), ("admin", "ssh_port"), ("runbook",), ("tang",))
+APPLY_ONLY = (("unlock",), ("keep_ready",), ("admin", "ssh_port"), ("runbook",), ("tang",),
+              ("network", "address"), ("network", "gateway"), ("network", "dns"), ("network", "dhcp"))       # (address.settle: an apply sets them)
 
 
 def apply_only(name):

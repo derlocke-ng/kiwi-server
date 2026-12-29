@@ -83,6 +83,9 @@ class SavedSaysWhatBringsIt(unittest.TestCase):
     def test_only_the_settings_an_apply_carries_out_wait_for_one(self):
         self.assertTrue(ui.apply_only("unlock.rings"))
         self.assertTrue(ui.apply_only(("admin", "ssh_port")))
+        # a new fixed address said "takes it within a minute", and stayed as it was until somebody pressed Apply (29 Dec 2026)
+        self.assertTrue(all(ui.apply_only("network." + k) for k in ("address", "gateway", "dns", "dhcp")))
+        self.assertFalse(ui.apply_only("network.wol"))
         self.assertFalse(ui.apply_only("admin.user"))
         self.assertFalse(ui.apply_only("updates.days"))
 

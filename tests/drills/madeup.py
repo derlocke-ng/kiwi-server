@@ -16,7 +16,9 @@ KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every 
 KIWI_PREVIEW_WAIT=NAME: that machine waits for unlock at boot (Disk unlock, its page, Overview, Machines).
 KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on.
 KIWI_PREVIEW_ROWS=1: rows that state a setting (514 step 2): lime's warning that its disk is not encrypted is muted, kumquat's
-disk opens with its LUKS password only, guava is suspended by its window until 07:00 (no Wake-on-LAN)."""
+disk opens with its LUKS password only, guava is suspended by its window until 07:00 (no Wake-on-LAN).
+KIWI_PREVIEW_MANY=1: a company's size, 72 machines more at five sites and 350 devices. KIWI_PREVIEW_MANY=300: the large network of the long
+lists (backlog 396): 20 masters, 300 machines at forty sites, 2000 people, 600 devices."""
 import os
 import time
 import json
@@ -136,7 +138,7 @@ def planned():
 
 
 # a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites, and 350 devices. A number above 1:
-# that many machines at forty sites, with 2000 people and 4000 devices (300, for the design of long lists)
+# that many machines at forty sites, 20 masters, 2000 people and 600 devices (300, for the design of long lists)
 SITES = (("Main building", 30), ("IT department", 10), ("Building 2", 10), ("Building 3", 2), ("China HQ", 20))
 LARGE = int(os.environ["KIWI_PREVIEW_MANY"]) if os.environ.get("KIWI_PREVIEW_MANY", "").isdigit() and int(os.environ["KIWI_PREVIEW_MANY"]) > 1 else 0
 CITIES = ("Berlin Hamburg Munich Cologne Frankfurt Stuttgart Dortmund Leipzig Dresden Nuremberg Vienna Graz Linz Zurich Basel Geneva Paris Lyon "
@@ -144,6 +146,7 @@ CITIES = ("Berlin Hamburg Munich Cologne Frankfurt Stuttgart Dortmund Leipzig Dr
           "Helsinki Tampere Dublin Rotterdam").split()
 if LARGE:
     SITES = tuple((c, LARGE // 40 + (1 if i < LARGE % 40 else 0)) for i, c in enumerate(CITIES))
+MASTERS = tuple(("%s-master" % c.lower()[:4], c) for c in CITIES[:19]) if LARGE else ()        # (sorbet is the twentieth)
 ODD = {3: ("warn", [{"level": "warn", "key": "reboot-waits", "text": "an update has waited 16 days for a reboot", "line": "An update has waited 16 days"}], {}),
        11: ("down", [], {"locked": True}), 17: ("down", [], {}), 23: ("asleep", [], {}),
        34: ("down", [], {"stage": "installing", "story": "Its install media were made 12 minutes ago and it has not answered since."}),
@@ -162,6 +165,12 @@ PLACES = {"sorbet": (HOSTER, "e5" * 8), "papaya": (HOME, "b6" * 8), "lime": (HOM
 
 
 def many(hosts, said):
+    for i, (name, site) in enumerate(MASTERS):
+        hosts.append({"name": name, "hostname": name + ".example", "role": "master", "modules": ["vpn-client", "vpn-server", "dns", "reverse-proxy"], "phase": "applied",
+                      "site": site, "sites": [], "site_labels": {}, "vpn_ip": "10.%d.0.1" % (100 + i), "next": "", "errors": [], "target": "ucore",
+                      "provider": "", "address": "198.51.100.%d" % (10 + i), "logins": [], "wg_host": name + ".example"})
+        said.append({"host": name, "target": "core@%s.example" % name, "ok": i != 7, "state": "down" if i == 7 else "ok", "problems": [], "notes": [],
+                     "facts": {} if i == 7 else facts(0.2 + i / 20, 4, (8, 2 + i % 4), [("/var", 120, 30 + i)], 5), "output": ""})
     n = 0
     for site, count in SITES:
         for i in range(count):
@@ -222,7 +231,7 @@ def devices():
                 "AllowedIPs = %s\nEndpoint = sorbet.example:51820\n" % (addr, "10.9.0.0/16" if split else "0.0.0.0/0, ::/0"))
     out = [("annas-phone", conf("10.9.3.2")), ("laptop", conf("10.9.3.3", True)), ("tablet", conf("10.9.4.2"))]
     if os.environ.get("KIWI_PREVIEW_MANY"):
-        for i in range(4000 if LARGE else 350):
+        for i in range(600 if LARGE else 350):
             kind = ("laptop", "phone", "desk", "tablet")[i % 4]
             out.append(("%s-%03d" % (kind, i + 1), conf("10.9.%d.%d" % ((32 if LARGE else 8) + i // 250, 2 + i % 250), kind == "desk")))
     return out
@@ -556,6 +565,8 @@ def answers():
     if os.environ.get("KIWI_PREVIEW_MANY"):
         many(hosts, said)
     masters = [{"name": "sorbet", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "dns": "10.9.0.1", "wg_host": "sorbet.example"}]
+    masters += [{"name": n, "mesh": "10.%d.0.0/16" % (100 + i), "address": "10.%d.0.1" % (100 + i), "dns": "10.%d.0.1" % (100 + i),
+                 "wg_host": n + ".example"} for i, (n, _site) in enumerate(MASTERS)]
     if TWO:             # a second master in use: every machine has a place on both
         name, mesh, addr, asked = SECOND
         sorbet = next(h for h in hosts if h["name"] == "sorbet")
@@ -837,7 +848,10 @@ def fleet_yaml():
     if os.environ.get("KIWI_PREVIEW_MANY"):     # the large network: the same machines many() answers for
         more = []
         many(more, [])
-        for h in more:
+        for h in [h for h in more if h["role"] == "master"]:
+            lines += ["  %s:" % h["name"], "    role: master", "    target: ucore",
+                      "    master: {mesh_subnet: %s, modules: [%s]}" % (h["vpn_ip"][:-3] + "0.0/16", ", ".join(h["modules"]))]
+        for h in [h for h in more if h["role"] == "node"]:
             lines += ["  %s:" % h["name"], "    role: node", "    target: ucore", "    node: {modules: [%s]}" % ", ".join(h["modules"]),
                       "    network: {dhcp: true, site: %s}" % json.dumps(h["site"])]
     if os.environ.get("KIWI_PREVIEW_BOARD"):    # the board of answers(): its encrypted image built on papaya

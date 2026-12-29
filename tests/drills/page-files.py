@@ -24,6 +24,7 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_PREVIEW_CARDS=1: papaya reports an SD card in its card reader, a USB stick and a mounted backup disk (Write card…, backlog 542),
    and KIWI_PREVIEW_BOARD, when it is a file there (an .img.xz), is loquat's image;
 -e KIWI_SHOTS_CARD=done|failed: loquat's image written onto it, ended so (its job page).
+-e KIWI_SHOTS_TIME=N: each page asked N times after a first one, and its line says the middle time in ms, the least, the most, and its size.
 post:/api/machines/papaya/backups/open and post:/api/machines/papaya/backups/ls?q={"app":"cloud"}: Open… of its backups, and a folder
    (or ls?in=anna/files/Photos: that folder of the newest one, madeup.in_backup).
 post:/refresh?back=/machines: the form sent as the page's button sends it, and the page it leads to, with its answer on top.
@@ -207,6 +208,15 @@ def main():
             code, body = case.ask(where) if where.startswith("/") else (0, where)
         else:
             code, body = case.ask(path)
+            if os.environ.get("KIWI_SHOTS_TIME"):
+                took = []
+                for _ in range(int(os.environ["KIWI_SHOTS_TIME"])):
+                    start = time.perf_counter()
+                    case.ask(path)
+                    took.append((time.perf_counter() - start) * 1000)
+                took.sort()
+                print("%s: %d ms (%d to %d, %d runs), %d kB" % (path, took[len(took) // 2], took[0], took[-1], len(took),
+                                                                len(body.encode()) // 1000), flush=True)
         if re.fullmatch(r"/jobs/[\w.-]+", path):           # (a job's page reads its log from here: what it answers, kept in the file)
             log = case.ask("/api/jobs/%s/log?offset=0" % path.rsplit("/", 1)[1])[1]
             body = body.replace("<head>", "<head><script>window.fetch=function(u){return String(u).indexOf('/api/jobs/')==0&&String(u)"

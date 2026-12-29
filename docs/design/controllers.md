@@ -105,8 +105,8 @@ A person has the role, a controller is a device of theirs. So a device joins by 
    admin's key opens the secret store, any other opens nothing. An account without a role adds no device.
 6. While the secret store is closed nobody joins. The recovery key opens it and says yes. The login still says who, and the
    emergency login gets that name.
-7. *Not me* (*New devices*, for seven days) puts the device out at once and removes its key when no job runs. No other device joins by a
-   login of that account until its password changed (Kanidm gives it a new id) or another admin allows it. The recovery key
+7. *Not me* (*New devices*, for seven days) puts the device out at once and removes its key when no job runs. The account's
+   logins to the control page end, too. No other device joins by a login of that account, and it logs in on no shared computer, until its password changed (Kanidm gives it a new id) or another admin allows it. The recovery key
    still lets one in.
 
 8. *Log in on another device*, for an account with a passkey that the device cannot use: `POST /api/join/ID/elsewhere`. From then on, and

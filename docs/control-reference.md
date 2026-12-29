@@ -493,11 +493,10 @@ from one of the network's other machines, and asks for four things:
 |---|---|
 | Address of one of its machines | the rented server's, for example; `203.0.113.40:2222` where its SSH has another port than 22 |
 | Recovery key | the one the network had when that backup was made; it starts with `AGE-SECRET-KEY-` |
-| New network password | Choose at least 12 characters for the restored page and enter it twice. |
+| Network password | as it was last; it stays the same. Leave it empty if admins log in with accounts. |
 | Setup code | from `podman logs kn-control`, as for a new network |
 
-If the machine refuses the recovery key alone, the page asks for the last network password and
-keeps it. See [Recovery](recovery.md). If no machine answers or you lack that password, choose
+See [Recovery](recovery.md). If no machine answers or you lack that password, choose
 **From a file…** and enter a new password.
 
 | Field | What to give |
@@ -768,8 +767,9 @@ under **Waiting devices** on *Controllers* and the Overview: compare the fingerp
 on *Controllers* before anybody logged in to it, for every admin: **Allow** makes it your device, with your role. If you
 allow it on the control page with a password alone, it then waits for a second yes. A device whose name is taken gets
 the next free one, `pixel-2`, and the other one stays, unless its person chose to replace it. **New devices** lists
-what joined by a login in the last seven days. **Not me…** puts one out and stops joins by that login until the
-password is changed or another admin allows them. On the command line: `kiwi-server control joins <fleet>` lists them, then
+what joined by a login in the last seven days. **Not me…** puts one out, ends that account's logins to the control page and
+stops joins and logins on shared computers by that account until the password is changed or another admin allows them. It works during a
+credential reset too, but not from the controller that asked for the reset. On the command line: `kiwi-server control joins <fleet>` lists them, then
 `allow NAME`, `refuse NAME`, `not-me NAME` or `again ACCOUNT` after it.
 
 **SSH logins.** The audit log also records who logged in to a machine by SSH and which
@@ -825,7 +825,7 @@ and its next proved login clears any earlier capabilities.
 | `POST /api/join/{ID}/cancel` | the device takes its request back. 404: no such request |
 | `GET /api/controllers/waiting` | `{waiting, joined, stopped}`: the devices that wait for a yes (`[{name, fingerprint, person, kind, from, since, can, elsewhere}]`; with `elsewhere` nobody logged in to it yet, and *Allow* makes it a device of who allows it), those that joined by a login in the last seven days, and the accounts whose logins add no device after *Not me*. An admin sees all, anybody else their own |
 | `POST /api/controllers/waiting/{name}` with `{allow, fingerprint}` | the yes or no: `{name, allowed}`. `allowed` false after a yes to one with `elsewhere` by a login with a password alone: it waits for another yes. 403: this login may only refuse |
-| `POST /api/controllers/joined/{name}` with `{"mine": false}` | *Not me*: the device goes out, and that account's logins add no other one until its password changed or another admin allows it |
+| `POST /api/controllers/joined/{name}` with `{"mine": false}` | *Not me*: the device goes out, that account's logins to the control page end, and it adds no other device and logs in on no shared computer until its password changed or another admin allows it |
 | `POST /api/controllers/stopped/{account}` with `{"allow": true}` | another admin allows them again |
 | `GET /api/emergency-logins` | the logins with the network password in an emergency that nobody confirmed yet, newest first: `{logins: [{id, name, known, why, text, at, address, controller, state, can}]}`. `name`: whose it is said to be, `known` records whether the page offers that name at login; `why`: `store-closed`, `accounts-down`, `no-admin`, `recovery-key` or `new-device` (it let a device in), `text`: the same in words; `at`: seconds since 1970; `state`: `open` or `not-me`; `can`: what who asks may answer. An admin gets all of them, anybody else the ones in their name |
 | `POST /api/emergency-logins/{id}/{answer}` | The named person can answer `not-mine` with their own account or controller. Only a named admin can answer `mine`. `dismiss`: another admin, once it was denied or when no admin has that name. Answers with the list (`GET`). 409 `{error, reason}`: `login-confirmed` (it is gone already), `not-yours` |

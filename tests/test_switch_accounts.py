@@ -54,7 +54,7 @@ case "$*" in
     *"group get idm_all_persons") echo "credential_type_minimum: $ALL" ;;
     *"person list -o json") echo "$PEOPLE" ;;
     *"credential status mira") printf 'totp:\n    phone\n' ;;
-    *"credential status jonas") printf 'passkeys:\n    laptop\n' ;;
+    *"credential status jonas") echo "Error getting credential status -> EmptyResponse" >&2 ;;     # only a passkey (Kanidm 1.12.4)
     *"credential status off") echo "security keys:" ;;
     *"credential status kim") printf 'totp: disabled\npasskeys: none registered\n' ;;
     *) exit 1 ;;
@@ -68,13 +68,14 @@ esac
             mark.write_text(re.search('^policy="(.*)"', script, re.M)[1])
             people = [dict(name=[n], memberof=["admins@id"]) for n in ("mira", "jonas", "kim", "off")]
             people[-1]["account_expire"] = ["1970-01-01T00:00:00Z"]
-            for admins, all_people in (("mfa", "any"), ("any", "mfa"), ("any", "any"), ("passkey", "mfa")):
+            people[0]["primary_credential"] = ["primary"]
+            people[1]["passkeys"] = ["laptop"]
+            for admins, all_people in (("mfa", "any"), ("any", "mfa"), ("any", "any"), ("passkey", "mfa"), ("mfa", "attested_passkey")):
                 env = dict(os.environ, KIWI_ACCOUNTS_LOCK="1", ADMINS=admins, ALL=all_people, PEOPLE=json.dumps(people))
                 answer = subprocess.check_output(["sh", "-s", "factors"], text=True, input=script, env=env)
-                enrolled = {"jonas"} if admins == "passkey" else {"mira", "jonas"}
+                enrolled = set() if "attested" in all_people else {"jonas"} if admins == "passkey" else {"mira", "jonas"}
                 self.assertEqual(adminlogin.factors(json.loads(answer)),
                                  (admins != "any" or all_people != "any", {"mira", "jonas", "kim"}, enrolled))
-                self.assertNotIn("laptop", answer)
 
 
 class SwitchBase(tk.WebBase):
@@ -154,6 +155,27 @@ class Checklist(SwitchBase):
         self.assertEqual(self.ask(URL)[0], 403)
         self.c.lock_store()
         self.assertIn("Open the secret store first", self.ask(URL)[1])
+
+    def test_an_account_login_counts_for_ten_minutes(self):
+        """A page that was left open changes nobody's way in: the account signs in anew, then it goes on."""
+        self.ready()
+        c, now = self.c, self.c.clock()
+        c.lock_after = lambda: 0                    # (else the page itself locks before)
+        c.clock = lambda: now + control.ACCOUNT_FRESH - 5
+        self.assertNotIn("your account", self.shown()["missing"])
+        c.clock = lambda: now + control.ACCOUNT_FRESH + 5
+        self.assertEqual(c.session(self.token), "account:mira")         # (still logged in)
+        data = self.shown()
+        self.assertIn("your account", data["missing"])
+        row = re.search("Your account.{0,900}", data["html"], re.S)[0]
+        self.assertIn("Log in again to change this", row)
+        self.assertIn("/login/account?unlock=1", row)
+        self.assertTrue(self.ask(URL, dict(self.form))[1].startswith(URL + "?answer="))         # (refused: no job)
+        self.assertEqual(c.network_mode(), "password")
+        self.assertEqual(c.account_fresh(self.password), "")            # the network password is nobody's account
+        self.token = c.login_person("mira", groups=["admins"])
+        self.cookie, self.form["csrf"] = "kiwi_session=" + self.token, c.csrf(self.token)
+        self.assertNotIn("your account", self.shown()["missing"])
 
     def test_only_warnings(self):
         c = self.c

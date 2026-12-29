@@ -275,12 +275,15 @@ case "${1:-}" in
         k person get "$2" 2>/dev/null | grep -q '^ *account_expire:' && on=false || on=true
         printf '{"name": "%s", "active": %s}\n' "$2" "$on" ;;
 {% if internal %}
-    factors)    # The policy actually in force, and enrolment, without any credential labels.
+    factors)    # the policy in force, and who has a second factor. `credential status` knows only the password with its codes or
+                # security keys (Kanidm 1.12): a passkey stands in the person's entry in `people`, which the control node reads
         in_group admins > "$work/admins" || exit 4
         k group get idm_all_persons > "$work/everyone" || exit 4
-        required=false; factors='^(totp|passkeys|security keys):$'
-        if grep -Eq '^credential_type_minimum: (passkey|attested_passkey|attested_residentkey)$' "$work/group" "$work/everyone"; then
-            required=true; factors='^passkeys:$'
+        required=false kinds=any factors='^(totp|security keys):$'
+        if grep -Eq '^credential_type_minimum: attested_(passkey|residentkey)$' "$work/group" "$work/everyone"; then
+            required=true kinds=attested factors='^$never'
+        elif grep -qx 'credential_type_minimum: passkey' "$work/group" "$work/everyone"; then
+            required=true kinds=passkey factors='^$never'
         elif grep -qx 'credential_type_minimum: mfa' "$work/group" "$work/everyone"; then
             required=true
         fi
@@ -288,12 +291,12 @@ case "${1:-}" in
         : > "$work/enrolled"
         while read -r n; do
             name_ok "$n"
-            k person credential status "$n" > "$work/status" || exit 4
+            k person credential status "$n" > "$work/status" 2>/dev/null || exit 4      # (with only a passkey: nothing, and it ends well)
             if grep -Eq "$factors" "$work/status"; then
                 printf '"%s"\n' "$n" >> "$work/enrolled"
             fi
         done < "$work/admins"
-        printf '{"required":%s,"enrolled":[%s],"people":%s}\n' "$required" "$(paste -sd, "$work/enrolled")" "$(cat "$work/all")" ;;
+        printf '{"required":%s,"kinds":"%s","enrolled":[%s],"people":%s}\n' "$required" "$kinds" "$(paste -sd, "$work/enrolled")" "$(cat "$work/all")" ;;
     groups)     # a JSON list of the groups as Kanidm says them (their members as name@domain)
         k group list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
     group)

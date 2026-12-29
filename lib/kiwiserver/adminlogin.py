@@ -21,7 +21,10 @@ def factors(answer):
             or not isinstance(answer["people"], list) or not all(isinstance(p, dict) for p in answer["people"]):
         raise util.KiwiError("Accounts did not report the second factors.")
     admins = {p["name"] for p in ui.account_people(answer["people"]) if p["admin"] and not p["off"]}
-    return answer.get("required") is True, admins, admins.intersection(answer["enrolled"])
+    # (Kanidm's credential status knows no passkeys; they stand in each person's own entry)
+    keys = ("attested_passkeys",) if answer.get("kinds") == "attested" else ("passkeys", "attested_passkeys")
+    enrolled = set(answer["enrolled"]) | {n for p in answer["people"] if any(p.get(k) for k in keys) for n in p.get("name") or []}
+    return answer.get("required") is True, admins, admins & enrolled
 
 
 class Switch:

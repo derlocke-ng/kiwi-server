@@ -9698,6 +9698,21 @@ class Control:
         at = next((h.get("control_url") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("control_url")), "")
         return at + "/login/back" if at else ""
 
+    def lone_admin_device(self):
+        """{"KIWI_ADMIN_DEVICE": its name, "" where none is left}, for the look at this node's own machine, where admins have accounts,
+        one alone is an admin, and no second device opens the closed store; else {}. Said on the pages, muted as any warning."""
+        from . import may
+        with contextlib.suppress(KiwiError, OSError, ValueError):
+            whose = self._whose()
+            if self.locked() or self.network_mode() != "accounts" or whose is None:
+                return {}
+            barred, leaving = self.barred()
+            admins = {n for n, groups in self.role_groups().items() if may.role_of_groups(groups or []) == "admin"} - leaving
+            devices = set(self._open_devices(whose)) | (self.admin_here(whose) - barred)
+            if len(admins) == 1 and len(devices) < 2:
+                return {"KIWI_ADMIN_DEVICE": min(devices, default="")}
+        return {}
+
     def recovery_warnings(self, people):
         """What removing an admin or a controller leaves the other admins to recover with."""
         from . import adminlogin, config, fleetstate, recovery, ui
@@ -14516,7 +14531,7 @@ class Control:
                 p = subprocess.Popen(list(self.kiwi) + ["status", self.fleet_path, "--porcelain", "--stream",
                                                          "--reports", self.reports_dir] + asked,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
-                                     cwd=self.fleet_dir)
+                                     cwd=self.fleet_dir, env=dict(os.environ, **self.lone_admin_device()))
                 for line in p.stdout:
                     tail.append(line)
                     try:

@@ -70,7 +70,7 @@ WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable"
          "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
 QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
-             "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
+             "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link", "one-admin-device")
 
 
 def word(state):
@@ -5506,6 +5506,10 @@ OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting
 OFFBOARD_NONE = "None is set as theirs: Controllers, Person…"
 OFFBOARD_LAST = "Network password is emergency only: no page login is left"
 LAST_ADMIN = "The last admin: only the network password logs in then"
+
+
+# (beside a new recovery key where admins have accounts. The days: Control.ADMIN_KEPT_HOURS)
+KEY_ALONE = "Only this key opens the closed secret store without an admin's device, or lets you in when Accounts has not answered for 7 days."
 
 
 def ways_in(admins, enrolled, own, tried, remove_admin="", remove_device="", remove_factor=""):

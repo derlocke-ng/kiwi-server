@@ -302,7 +302,7 @@ def pill(text, kind, tip=None):
 # ---------------------------------------------------------------------------
 # the warnings a machine may leave out (kiwi-server's facts.QUIETABLE, its setting `quiet`)
 QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
-             "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
+             "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link", "one-admin-device")
 
 
 def messages_file():

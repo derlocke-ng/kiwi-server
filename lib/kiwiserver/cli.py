@@ -9820,6 +9820,8 @@ def cmd_status(args):
         for g in measured.get("gate") or []:        # (it went to its standby: it waits for this machine's apply, for no word)
             if g["part"] in gone_to:
                 g["runs_on"] = gone_to[g["part"]]
+        if h.name == os.environ.get("KIWI_CONTROL_HOST") and "KIWI_ADMIN_DEVICE" in os.environ:       # (Control.lone_admin_device)
+            measured["admin_device"] = os.environ["KIWI_ADMIN_DEVICE"]
         state, problems, notes = facts.assess(measured, quiet=h.cfg.get("quiet") or [])
         if measured.get("image"):       # it runs from RAM: whether Update brings it a newer image, or one did not work there
             if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [],

@@ -67,6 +67,10 @@ without a person only gives a warning.
 
 The network password and logins made with it end. Controller roles apply. After a restart,
 an admin's own device or the recovery key opens the store unless it opens automatically.
+While only one device of the only admin is left, *Overview* shows *One admin device*: once that device is lost, only the
+recovery key opens the closed secret store. Add a second phone or computer, or mute the warning. The recovery key also
+lets you in when the Accounts app has not answered for 7 days.
+
 To go back, select **Admins log in with accounts → Use a password…** and enter a new
 network password twice.
 

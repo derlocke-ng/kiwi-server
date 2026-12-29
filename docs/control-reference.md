@@ -404,7 +404,7 @@ and no notification is sent about it. For an unencrypted disk it is also the acc
 without which the machine gets none of its secrets ([Encrypted disks](security-reference.md#encrypted-disks)).
 It is the machine's setting `quiet` (*Muted warnings*), which takes `disk-plain`,
 `data-disk-plain`, `swap-plain`, `clock`, `memory`, `failed-units`, `unhealthy`, `not-applied`, `master-away`,
-`update-missed`, `crash-loop`, `reboot-waits`, `image-waits`, `image-failed`, `master-link` and `no-backup`.
+`update-missed`, `crash-loop`, `reboot-waits`, `image-waits`, `image-failed`, `master-link`, `one-admin-device` and `no-backup`.
 Something broken can never be muted.
 
 A machine that keeps data and has no backup app is a row on Overview, *Not backed up*: *Set up…* leads to *Backups*. *Not needed* in

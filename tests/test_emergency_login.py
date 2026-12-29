@@ -240,7 +240,8 @@ class EmergencyLoginTest(EmergencyBase):
                 self.c.lock_store()
                 body = self.send("/login")[1]
                 self.assertIn('name="password"', body)                      # nobody looks for the password behind "Can't log in?"
-                self.assertIn('href="/recover"', body)
+                self.assertIn('href="/login/help"', body)                   # (one way to help, also while it is closed: backlog 728)
+                self.assertIn('href="/recover"', self.send("/login/help")[1])
             body = self.send("/recover")[1]
             self.assertEqual((body.count('name="password"'), body.count('name="again"')), (1, 1))
             for typed, why in (({}, "12 characters at least"), ({"password": new, "again": new + "x"}, "not the same")):

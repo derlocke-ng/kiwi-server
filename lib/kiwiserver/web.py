@@ -6673,6 +6673,8 @@ def make_app(control: Control):
             """The login which made the POST must still count, even if the request had two."""
             if control.locked() or control.charge.over is not None:
                 return False
+            if login is None:       # (answer() has not begun: every thread is busy. It looks itself who asks)
+                return True
             who = asking(request)
             return login in who and all(
                 (controller or not u.startswith("account:") or u[8:] not in control.barred()[1])
@@ -6784,7 +6786,8 @@ def make_app(control: Control):
             if not await BackupFiles.wait(look, left, valid):
                 if not program and not download:
                     return RedirectResponse("/backups", 303, headers={"Cache-Control": "no-store"})
-                return JSONResponse({"error": "This %sis no longer allowed." % ("download " if download else "")}, status_code=403)
+                return JSONResponse({"error": "This %sis no longer allowed." % ("download " if download else "")}, status_code=403,
+                                    headers={"Cache-Control": "no-store"})
             if left.done():
                 return Response(status_code=499)
             response = look.result()

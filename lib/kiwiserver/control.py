@@ -10354,10 +10354,12 @@ class Control:
                 continue
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
             persons = own and e.get("action") != "update" and e.get("user") != "control"
-            if not own and e.get("user") == "control":      # what waited was this node's own: now a person asked for it too
-                persons = e.get("action") == "update" and meta["action"] not in ("update", "self-update")
-                e.update(user=meta.get("user") or "", tries=0)      # (with all its tries, and none of its six hours to wait)
+            if not own:             # a person asked: with all its tries, and none of the six hours an earlier one waits
+                e["tries"] = 0
                 e.pop("after", None)
+                if e.get("user") == "control":              # what waited was this node's own
+                    persons = e.get("action") == "update" and meta["action"] not in ("update", "self-update")
+                    e["user"] = meta.get("user") or ""
             if not own and meta["action"] in ("update", "self-update"):
                 e.pop("own_update", None)
             if h in waiting:

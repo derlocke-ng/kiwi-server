@@ -264,12 +264,13 @@ class Skip(tk.Base):
     def test_what_a_person_asks_for_starts_with_all_its_tries(self):
         c = self.c
         os.makedirs(c.jobs_dir, exist_ok=True)
-        for action in ("apply", "update"):
-            c._write_waiting({"quince": {"user": "control", "action": "update", "tries": 2, "since": 1, "after": self.now + 6 * 3600}})
-            util.write_text(c._log_path("j1"), ":: quince is switched off: skipped, nothing changed there\n")
-            c._read_applied({"id": "j1", "action": action, "hosts": ["quince"], "user": "anna"})
-            got = c.waiting()["quince"]
-            self.assertEqual((got["user"], got["tries"], got.get("after")), ("anna", 0, None))
+        for before in ("control", "anna", "omar"):      # (this node's own that waited, or a person's: theirs too was tried twice)
+            for action in ("apply", "update"):
+                c._write_waiting({"quince": {"user": before, "action": "update", "tries": 2, "since": 1, "after": self.now + 6 * 3600}})
+                util.write_text(c._log_path("j1"), ":: quince is switched off: skipped, nothing changed there\n")
+                c._read_applied({"id": "j1", "action": action, "hosts": ["quince"], "user": "anna"})
+                got = c.waiting()["quince"]
+                self.assertEqual((got["user"], got["tries"], got.get("after")), ("anna" if before == "control" else before, 0, None))
 
     def test_a_persons_settings_go_on_while_the_update_is_left_out(self):
         """Anna's Apply waits for a machine that is off. The control node's own network update finds it off too, then its window is

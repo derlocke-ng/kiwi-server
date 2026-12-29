@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, have, write  # noqa: E402
 from kiwiserver import asleep, bootrelay, cli, config, control, luks, remote, store, ui, unlock, util, wgconf  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
+from vpn_start import as_commands  # noqa: E402
 
 
 def read(path):
@@ -415,7 +416,8 @@ class TestTheMastersSide(Tunnel):
             r._records = list(r._records) + list(records)
             gate = fleet.hosts["crumble"]
             b = r.bundle(gate, r.prepare(gate))
-            return gate, b.files["km-vpn-server/start.sh"][0]
+            write(os.path.join(self.tmp, "start.sh"), b.files["km-vpn-server/start.sh"][0])
+            return gate, as_commands(b.files["km-vpn-server/start.sh"][0])
         f0 = self.network(standby=False)
         gate, text = start(f0, [("10.8.0.30", "control.papaya.kiwi")])
         self.assertEqual(gate.module_settings["vpn-server"]["unlock_tunnels"], ["61009", str(bootrelay.ALLOW_PORT)])
@@ -431,14 +433,12 @@ class TestTheMastersSide(Tunnel):
             self.assertIn("-i wg0", ln)
             self.assertIn("-d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT", ln)     # the boot range, SSH's port, nothing else
         self.assertNotIn("-s 10.8.1.0/24 -d 10.8.240.0/20", text)               # guests: no
-        self.assertIn("iptables -I FORWARD 1 -i wg0 -o eth0 -d 172.64.0.1 -p tcp -m multiport --dports 61009,63063 -m conntrack "
+        self.assertIn("iptables -A FORWARD -i wg0 -o eth0 -d 172.64.0.1 -p tcp -m multiport --dports 61009,63063 -m conntrack "
                       "--ctstate DNAT --ctorigdstport 22 -j ACCEPT", text)
-        self.assertIn("iptables -I FORWARD 1 -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT --reject-with tcp-reset", text)   # all else there
+        self.assertIn("iptables -A FORWARD -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT --reject-with tcp-reset", text)   # all else there
         self.assertNotIn("-d 10.8.0.1 -p tcp -m multiport", text)               # no port at the master's own address any more
         self.assertNotIn("-i eth0 -p tcp -m multiport --dports", text)   # never from the Internet
-        p = os.path.join(self.tmp, "start.sh")
-        write(p, text)
-        self.assertEqual(subprocess.run(["sh", "-n", p]).returncode, 0)
+        self.assertEqual(subprocess.run(["sh", "-n", os.path.join(self.tmp, "start.sh")]).returncode, 0)
         f = self.network(standby=False)
         data = yaml.safe_load(read(f.path))
         data["hosts"]["crumble"]["master"]["vpn-server"]["admin_from_mesh"] = False

@@ -357,6 +357,7 @@ class TestAgent(test_auto_connect.Harness):
         """A new seed and a new name for the page while the desktop was off: one profile brings both, signed with the pair it has."""
         self.page(NEW)
         other = desktop_keys.pair("another")[1]
+        self.w("control.%s.pem" % clientagent.held_sum(other), desktop_keys.pair("another")[0], 0o600)
         self.give(self.body.replace(test_auto_connect.KEY.encode(), other.encode()))
         self.w("answer", "profile %s\n" % test_auto_connect.hashlib.sha256(self.body).hexdigest())
         self.minute(**{OLD: 200, NEW: 200})

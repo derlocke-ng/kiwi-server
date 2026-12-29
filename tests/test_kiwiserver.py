@@ -14439,7 +14439,7 @@ class TestManage(Base):
         _rc, _out, _err, calls = self.luks_apply(self.luks_host(), flags=("--no-run",))
         self.assertFalse(swapped(calls))
         _rc, _out, _err, calls = self.luks_apply(self.luks_host(passphrase="literal"))
-        self.assertFalse(swapped(calls))
+        self.assertTrue(swapped(calls))         # set after the install media were made: the disk opens with the one-time password
 
     def test_apply_and_status_through_fake_ssh(self):
         from kiwiserver import connect as connectmod      # the machine's name resolves, as on the VPN

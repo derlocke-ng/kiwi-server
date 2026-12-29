@@ -473,7 +473,7 @@ class TestProvisionApi(StoreBase):
                 st, place, headers = self.call("GET", url, headers={"Accept": "application/json"})
                 self.assertEqual(st, 200)
                 self.assertIn("Waiting for", str(place))
-                self.assertEqual(headers.get("Refresh"), "3")
+                self.assertEqual(headers.get("Refresh"), "3;url=?auto=1")      # (the page's own look is no use of it: the page lock)
             finally:
                 go.set()
             for _ in range(20):

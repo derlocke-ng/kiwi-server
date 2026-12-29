@@ -58,7 +58,7 @@ def clean(typed):
 class EmergencyLogins:
     def __init__(self, control):
         self.control, self.path = control, os.path.join(control.dir, "emergency-logins.json")
-        self._lock, self._pending = threading.RLock(), {}
+        self._lock, self._pending, self._tokens = threading.RLock(), {}, {}          # (tokens: entry -> its login of the page)
         self._unsaved = None
         self._running = {}       # one worker each for audit and notification, True when another pass is needed
         self._warned = False
@@ -233,14 +233,17 @@ class EmergencyLogins:
             if not name:
                 raise KiwiError("Type your name.")
             pending = self._pending.pop(token[len(PENDING):])
-            if "id" in pending:
+            ident = pending.get("id")
+            if ident:
                 try:
-                    name = self.give_name(pending["id"], name, "", address)["name"]
+                    name = self.give_name(ident, name, "", address)["name"]
                 except (util.NamedError, OSError):
                     pass  # already dismissed or unreadable: the password still counts
             else:
-                name = self.add(pending["why"], name, address)["name"]
-        return self.control._token(user(name), int(self.control.clock()))
+                row = self.add(pending["why"], name, address)
+                ident, name = row["id"], row["name"]
+            login = self._tokens[ident] = self.control._token(user(name), int(self.control.clock()))
+        return login
 
     def add(self, why, name, address, controller=""):
         """One emergency login: kept until it is confirmed, in the audit log, and the others are told. `controller`: through which."""
@@ -314,6 +317,9 @@ class EmergencyLogins:
             if what not in row["can"]:
                 raise util.NamedError("not-yours", "Only %s can confirm it, with their own account." % row["name"] if row["name"] in self.known()
                                       else "Another admin has to dismiss it.")
+            login = self._tokens.pop(ident, None)
+            if login and what == "not-mine":        # whoever it was is out at once, as a device is after its Not me
+                self.control.logout(login)
             rows = self.rows()
             saved = next(r for r in rows if r["id"] == ident)
             answer = {"by": by, "address": address, "audited": False}

@@ -12507,7 +12507,7 @@ def make_app(control: Control):
             emergency_answer(request, ident, what)
         except KiwiError as e:
             return went(request, "/", error=e)
-        return went(request, "/", {"mine": "The emergency login is confirmed.", "not-mine": "Denied, the other admins are told.",
+        return went(request, "/", {"mine": "The emergency login is confirmed.", "not-mine": "Denied. That login ended, the other admins are told.",
                                    "dismiss": "The emergency login is dismissed."}[what])
 
     def reset_state(request):

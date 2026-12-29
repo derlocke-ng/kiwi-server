@@ -13290,7 +13290,7 @@ class Window(Adw.ApplicationWindow):
                 return False
             if rc == 0:
                 self.emergency_logins = json.loads(out)["logins"]
-                self.toast({"mine": "Confirmed", "not-mine": "Denied: the other admins are told"}.get(what, "Dismissed"))
+                self.toast({"mine": "Confirmed", "not-mine": "Denied. That login ended, the other admins are told."}.get(what, "Dismissed"))
                 self.render_current()
             else:
                 self.alert("Emergency login", (err or out).strip().replace("error: ", ""))

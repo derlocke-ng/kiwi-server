@@ -357,8 +357,22 @@ class AfterwardsTest(EmergencyBase):
         self.told.clear()
         self.assertEqual(self.answer("not-mine", mira)[1]["logins"][0]["can"], ["dismiss"])
         self.assertEqual(self.told, ["Emergency login denied"])
-        self.assertEqual(self.answer("dismiss", self.cookie)[0], 409)           # (not by the network password)
+        self.assertEqual(self.answer("dismiss", self.cookie)[0], 401)           # (its own login ended)
+        self.c.set_password_emergency(False)
+        self.assertEqual(self.answer("dismiss", "kiwi_session=" + self.c.login(self.PW))[0], 409)           # (not by the network password)
         self.assertEqual(self.answer("dismiss", omar), (200, {"logins": []}))
+
+    def test_not_me_ends_that_login_at_once(self):
+        """It went on for up to twelve hours, as an admin (seen in a whole network, 29 December 2026)."""
+        self.answers = False
+        self.enter(person="mira")
+        denied, first = self.cookie, self.ones.rows()[-1]["id"]
+        self.enter(person="mira")
+        confirmed, second = self.cookie, self.ones.rows()[-1]["id"]
+        self.assertEqual([self.send("/api/status", cookie=c)[0] for c in (denied, confirmed)], [200, 200])
+        mira = self.account("mira")
+        self.assertEqual([self.answer("not-mine", mira, first)[0], self.answer("mine", mira, second)[0]], [200, 200])
+        self.assertEqual([self.send("/api/status", cookie=c)[0] for c in (denied, confirmed, mira)], [401, 200, 200])
 
     def test_an_unknown_name_is_dismissed_by_an_admin(self):
         self.answers = False

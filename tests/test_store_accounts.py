@@ -538,6 +538,34 @@ class Accounts(tk.StoreBase):
             self.assertRegex(str(e.exception), "^Nothing changed.*control page")
         self.assertEqual(dict(c.store.ways())["recovery"], before)
 
+    def test_nothing_speaks_of_a_password_that_is_not_there(self):
+        """What an accounts network can still reach of the texts that name the network password (the last review, 29 Dec 2026)."""
+        from kiwiserver import offboard, recovery, ui
+        c, net = self.c, {"side": "app", "joined": True, "me": "pixel", "reset": {"state": "none", "can": ["ask"]}}
+        seen = offboard.knew("anna", [], [])
+
+        def texts():
+            with mock.patch.object(c, "_waits", return_value="x"), mock.patch.object(c, "_opening_due", return_value=False):
+                waits = c.unsaved()["text"]
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), mock.patch.object(cli, "has_control_node", return_value=True):
+                self.assertEqual(cli.main(["secrets", "remove", c.fleet_path, "control"]), 1)
+            return [waits, c._first(c.LOGIN_FIRST), c._first(c.CANNOT_OPEN), err.getvalue(),
+                    json.dumps(ui.controllers(dict(net, admins={"mode": c.network_mode(), "state": "on"})), default=str),
+                    json.dumps(offboard.by_hand(True, seen, True, [], False, False, password=c.network_mode() == "password"))]
+        for text in texts():
+            self.assertIn("network password", text.lower())
+        self.assertFalse(recovery.by_accounts(c.store))
+        c.switch_to_accounts()
+        self.assertTrue(recovery.by_accounts(c.store))
+        for text in texts():
+            self.assertNotIn("network password", text.lower())
+            self.assertNotIn("Credential reset", text)
+        with mock.patch("getpass.getpass", side_effect=AssertionError("asked for a password")), mock.patch("sys.stdin", io.StringIO("a new network password\n")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(["serve", c.fleet_path, "--set-password"]), 1)
+        self.assertIn("There is no network password", err.getvalue())
+
     def test_a_new_recovery_key_opens_and_the_old_one_does_not(self):
         c = self.c
         c.switch_to_accounts()

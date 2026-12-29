@@ -37,6 +37,8 @@ turn on **Shared computer**. Kiwi Server then starts with the login, and everyon
 The computer keeps the address, the CA certificate and the names last used there. It gets no controller key and no network data.
 **Switch user** ends one person's login before the next one begins.
 
+Does the computer hold a copy of a network? Remove it under **Controllers** and delete its folder first.
+
 Some places open in the browser instead: the network settings, a machine's settings and the network map.
 
 ## Lock Kiwi Server
@@ -45,7 +47,7 @@ The foot of the sidebar shows whose window it is. Its menu has these entries:
 
 | Entry | What it does |
 |---|---|
-| **Lock** | hides the window until the same person logs in again |
+| **Lock now** | hides the window until the same person logs in again. What runs goes on, and what it has to say waits. What Kiwi Server copied leaves the clipboard |
 | **Switch user** | ends this login and shows the next one (networks with accounts) |
 | **Log out** | on an own computer, locks the window and closes that computer's secret store; on a shared one, ends the login |
 

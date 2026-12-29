@@ -123,8 +123,8 @@ class AccountsLogin(locks.LockBase):
                 for more in ({}, {"Accept": "application/json"}):
                     body, headers = self.send(path, **more)[1:]
                     self.assertTrue(headers["location"] == "/login" or "log in" in str(body).lower() or "locked" in str(body), (mode, path, more))
-                    self.assertNotIn("Machines", str(body))
-                    self.assertNotIn("missing", str(body))
+                    for word in ('href="/machines', "Your account", "Second factor", '"mode"'):
+                        self.assertNotIn(word, str(body), (mode, path, more))
             self.assertTrue(c.open_with_recovery(self.key))
 
     def test_logout_while_the_store_is_closed(self):

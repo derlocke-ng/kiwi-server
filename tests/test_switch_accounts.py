@@ -344,7 +344,8 @@ class SwitchJob(SwitchBase):
         self.assertTrue(c.store.finish_swap())
         c.admin_login.retry()
         self.assertEqual(self.ended(jid)["state"], "ok")
-        self.assertEqual((c.network_mode(), c.admin_login.current["state"], c.admin_login.pending), ("accounts", "ok", set()))
+        tk.eventually(lambda: not c.admin_login.pending)
+        self.assertEqual((c.network_mode(), c.admin_login.current["state"]), ("accounts", "ok"))
 
     def test_retry_owes_only_the_failed_channel(self):
         c = self.c

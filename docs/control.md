@@ -11,7 +11,9 @@ button for what to do about it. It runs on a machine at your own site, the *cont
 2. Open `https://control.<domain>`, for example `https://control.home`.
 3. Choose **Log in with account** and use your second factor. On a network with a shared password, you can also use that password when offered.
 
-**Can't log in?** lists the available ways back in. Another admin can send a reset link, or you can make one on your own admin device.
+On an accounts network the page shows who logged in with this browser in the last 90 days. The names are kept in a cookie of that browser.
+
+**Can't log in?** lists the ways back in. Another admin can send a reset link, or you can make one on your own admin device.
 On an accounts network, **Use recovery key** gives you one emergency login. Give your name, then choose **Accounts**, your name and
 **Reset link**. The other admins are told.
 

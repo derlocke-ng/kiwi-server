@@ -439,7 +439,7 @@ On an accounts network each admin signs in with their own account and second fac
 **Close store** closes the store for everyone. If it stays closed, use **Open secret store** on an admin's own phone or computer,
 or **Use recovery key**. The waiting tab returns to its page.
 
-**Can't log in?** lists the available ways back in, also on a password network with admin accounts. Another admin or your own
+**Can't log in?** lists the ways back in, also on a password network that offers account login. Another admin or your own
 device can make a reset link. On an accounts network, `/login/recovery` asks for the key and then your name. Activity records
 the name, address and reason. The other admins are notified. This emergency login can make a reset link in **Accounts**.
 After five wrong keys from one address in ten minutes, wait until the oldest try expires.
@@ -1006,6 +1006,7 @@ an app locks itself.
 | `account_login` | `true` when logging in with an account exists |
 | `password` | `{taken, why}`: whether the network password would log in now. `why`: `daily`, `store-closed`, `accounts-down`, `no-admin`, or empty when it would not. With **Emergency only** an answer counts for up to half a minute |
 | `lock_after` | minutes without use after which the page locks (`security.lock_after`); 0: never |
+| `opens` | only for a controller while the secret store is closed: whether its own key opens it there (`POST /api/store/open`) |
 | `csrf` | what this login's forms send along (`csrf`, or the header `X-Kiwi-Csrf`). Only for a login of the page, never for a controller |
 
 With **Emergency only** on, opening the closed store or resetting the password with the recovery key records an

@@ -15316,8 +15316,12 @@ def unlock_groups(fleet, roles, ms):
             return controlsync.unlock_groups_api(fleet.dir)
         except (KiwiError, OSError) as e:
             util.warn("the control node does not answer: the VPN groups as this computer knows them (%s)" % str(e).splitlines()[-1][:120])
-    return unlock.groups_now(unlock.group_rows(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))),
-                             tangkeys.group_times(fleet))
+    try:
+        rows = unlock.group_rows(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+    except KiwiError as e:              # (the machines show all the same)
+        util.warn(str(e))
+        return []
+    return unlock.groups_now(rows, tangkeys.group_times(fleet))
 
 
 def group_hours(text):

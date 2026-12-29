@@ -373,6 +373,17 @@ class TestWhoIsOpened(Network):
             self.assertEqual((c.tang_lines("papaya"), c.tang_lines("papaya")), ([], []))
         self.assertEqual(said, ["control: the Tang servers keep the lists they have: the VPN groups cannot be read"])
 
+    def test_the_machines_show_also_when_the_groups_cannot_be_read(self):
+        f, said, out = self.network(), [], []
+        c = controlmod.Control(f.path, kiwi_cmd=[sys.executable, "-c", "pass"], run_dir=os.path.join(self.tmp, "ram"), clock=lambda: NOW)
+        with mock.patch.object(tangkeys, "vpn_groups", mock.Mock(side_effect=KiwiError("the VPN groups cannot be read"))), \
+                mock.patch.object(util, "warn", said.append), mock.patch("builtins.print", lambda *a, **k: out.append(a[0])), mock.patch.object(c, "locked", lambda: False):
+            self.assertEqual(c.unlock_groups_shown(), [])
+            self.assertFalse(cli.main(["unlock", f.path, "--porcelain"]))
+        got = json.loads(out[-1])
+        self.assertEqual(("lychee" in [m["name"] for m in got["machines"]], got["groups"]), (True, []))
+        self.assertEqual(said, ["control: Disk unlock's VPN groups: the VPN groups cannot be read", "the VPN groups cannot be read"])
+
     def test_the_pause_leaves_a_time_a_person_started(self):
         f = self.network({"unlock": {"paused": True}})
         end = self.give(f, "secure-dev")["until"]

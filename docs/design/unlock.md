@@ -112,6 +112,8 @@ a time: *Automatic for 8 h*, or 1, 4 or 24 hours, or until he switches it off. U
 - What stays: a Tang server that is cut off from the control node hears a Stop late, as every change (*Not heard yet*). While
   the control node does not answer, nobody can press Stop; the end holds. If the control node's own clock is set back by less than two
   minutes and the Tang server's machine restarts then, the time is that much longer. Set back by more, the control node takes the time as over.
+  A Tang server in a virtual machine that its host pauses does not count the pause: without the control node the time ends that much
+  later. With it, the first answer after the pause ends it.
 
 ## How a Tang server is silent for one machine: a key for each
 

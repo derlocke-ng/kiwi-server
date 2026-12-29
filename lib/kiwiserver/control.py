@@ -12086,6 +12086,14 @@ class Control:
         rows = self._read_once("unlock_groups", read)
         return unlock.groups_now(rows, self.group_times(), {c["name"]: c["facts"] for c in self.clients()} if rows else {})
 
+    def unlock_groups_shown(self):
+        """unlock_groups for a page or an app that shows the machines too: those show all the same when the groups cannot be read."""
+        try:
+            return self.unlock_groups()
+        except (KiwiError, OSError) as e:
+            util.warn("control: Disk unlock's VPN groups: %s" % e)
+            return []
+
     def unlock_group(self, group, hours=8, user="admin", stop=False):
         """The PCs and laptops of a VPN group are Automatic for `hours` from now (0: until switched off), whatever their own At boot says;
         `stop`: no longer. No job: one waits for those before it, and a Stop must not wait. What it changes is what the network remembers

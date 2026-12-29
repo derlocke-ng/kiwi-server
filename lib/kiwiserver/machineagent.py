@@ -604,7 +604,7 @@ opener_take() {
         return 0
     done < "$1"
 }
-# ---- a machine that runs Tang servers: whom they may always answer for, the lines "tang MACHINE CONTAINER NUMBER NAMES AT SIGNATURE"
+# ---- a machine that runs Tang servers: whom they may always answer for, the lines "tang MACHINE CONTAINER NUMBER NAMES SIGNATURE"
 # of the control node's answer; the script there checks each signature and number (tangkeys.py, HOST_SCRIPT's take)
 tang_take() {
     grep -q '^tang ' "$1" 2>/dev/null || return 0

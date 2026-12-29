@@ -10911,11 +10911,7 @@ def make_app(control: Control):
             waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
             # (and the one just saved from its row: a setting of Disk unlock waits for Apply, unlock_set)
             pending = {m["name"] for m in listed if m.get("pending") or m["name"] == request.query_params.get("saved")}
-            try:
-                groups = [] if error else control.unlock_groups()
-            except (KiwiError, OSError) as e:       # (a device's file that cannot be read: the machines show all the same)
-                util.warn("control: Disk unlock's VPN groups: %s" % e)
-                groups = []
+            groups = [] if error else control.unlock_groups_shown()
             return shared_place(request, "/unlock", lists(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending,
                                                                                          groups)))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
@@ -11029,7 +11025,7 @@ def make_app(control: Control):
         try:
             # (for who may allow one, POST /api/jobs {action: "address-allow", hosts: [machine], at: address}: the machines
             # that dial a master from an address it does not know, as the last look had it)
-            out = dict({"machines": control.unlock_picture(), "groups": control.unlock_groups()}, **(control.dials_seen() if allowed(request, "controllers") else {}))
+            out = dict({"machines": control.unlock_picture(), "groups": control.unlock_groups_shown()}, **(control.dials_seen() if allowed(request, "controllers") else {}))
             who = bearer(request)
             if who:                     # a controller: how its unlock kit stands (docs/design/unlock-kit.md)
                 out["kit"] = control.unlock_kit_state(who)

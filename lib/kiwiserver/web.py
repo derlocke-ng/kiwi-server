@@ -1800,7 +1800,7 @@ the secrets it saw: <a href="/controllers/lost">Rotate keys</a>.</p>{% endif %}
 <pre id="inv">{{ invite }}</pre>
 {% if invite_qr %}<div class="qr">{{ invite_qr }}</div><p class="muted small">The same controller invite as a QR code.</p>{% endif %}
 <button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('inv').textContent);this.textContent='Copied'">Copy controller invite</button>
-<p class="muted small">It works once, for fifteen minutes. The controller must be on your VPN.</p></div>{% endif %}
+<p class="muted small">It works once, for fifteen minutes. {% if alone %}The controller must be in your local network.{% else %}The controller must be on your VPN.{% endif %}</p></div>{% endif %}
 <div class="card list">{% for name, key in ways %}<div class="li"><span><b>{{ name }}</b><small>{{ "Control node" if accounts_mode and name == "control" else controller_words(name, kinds.get(name)) }}</small></span>
 {% if name not in ("control", "recovery", "emergency") %}{% call dots("More for " ~ name, "controller") %}<form method="post" action="/controllers/remove"
 onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.' + {{ remove_device.get(name, '') | tojson | forceescape }})">{{ tok }}
@@ -11820,7 +11820,7 @@ def make_app(control: Control):
         net["spare"], net["reset"], net["joining"] = control.spare_state(), reset_state(request), joining(request)
         place = lists(request, "/controllers", uimod.controllers(net))
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
-        common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
+        common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(), alone=alone(),
                       show=request.query_params.get("show", ""))
         slots = {"sshca-sign": lambda p: slot_group(p, env.get_template("ctl-sign.html").render(**common))}
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/controllers"))

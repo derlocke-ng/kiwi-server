@@ -1,6 +1,7 @@
 """What the walk of three networks found (tests/drills/three-networks.sh): a private one without accounts, a company's and a mixed one."""
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -63,6 +64,13 @@ class NoMasterTest(LockBase):
         self.assertIn("It opens in your local network only.", body)
         self.assertIn("when they ask mango for names", body)
         self.assertEqual(self.c.page_reach(), {"ok": True, "waiting": []})
+
+    def test_a_controller_invite(self):
+        for more, there in (((), "in your local network"), (({"name": "sorbet", "hostname": "sorbet.home", "role": "master", "modules": [], "sites": []},),
+                                                         "on your VPN")):
+            self.of(*more)
+            body = self.ask("/controllers/invite", {"csrf": self.c.csrf(self.token)})[1]
+            self.assertEqual(re.findall("The controller must be ([^.<]*)", body), [there], re.findall('class="banner[^<]*', body))
 
     def test_with_a_master_the_way_onto_the_vpn_comes_first(self):
         body = self.of({"name": "sorbet", "hostname": "sorbet.home", "role": "master", "phase": "applied", "modules": [], "sites": []})

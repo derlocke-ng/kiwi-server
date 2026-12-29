@@ -6642,7 +6642,7 @@ class DeviceDialog(Area):
         phone = kind == "phone"
         place = uimod.add_device_place("phone" if phone else "pc", "" if phone else kind, self.choices,
                                        self.win.fleet_info.get("default_group") or "", name,
-                                       missing=addone.missing(kind, list(self.win.status.values()) or None), alone=self.no_master())
+                                       missing=addone.missing(kind, list(self.win.status.values()) or None), alone=self.win.no_master())
         sheet = place["parts"][0]
         self.form, self.form_kind, self.touched = AddForm(self.win, sheet), kind, False
         rows = self.form.rows
@@ -6663,10 +6663,6 @@ class DeviceDialog(Area):
             rows["vpn"].connect("notify::active", lambda sw, _p: [w.set_sensitive(sw.get_active()) for w in (self.group, self.traffic) if w is not None])
         self.traffic_shown()
         return self.step_page(place["sub"], self.form.groups + [self.note, self.go])
-
-    def no_master(self):
-        doc = self.win.doc
-        return bool(doc.hosts()) and not any(doc.get(h, ("role",)) == "master" for h in doc.hosts())
 
     def picked_group(self):
         return self.groups[self.group.get_selected()] if self.groups and self.group is not None and self.group.get_selected() < len(self.groups) else ""
@@ -7522,7 +7518,7 @@ class InviteDialog(Adw.Dialog):
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="On the other computer, in the Kiwi Server app: Join as controller, and paste this link. "
                                    "It works once, for fifteen minutes, and makes that computer a controller. "
-                                   "The computer must be on your VPN.",
+                                   + ("The computer must be in your local network." if win.no_master() else "The computer must be on your VPN."),
                              wrap=True, xalign=0))
         if svg:
             try:                     # drawn by the image loader for SVG; without one the link alone is shown
@@ -9029,6 +9025,10 @@ class Window(Adw.ApplicationWindow):
             InviteDialog(self, data["link"], data.get("qr") or "").present(self)
             return False
         threading.Thread(target=work, daemon=True).start()
+
+    def no_master(self):
+        """A network without a master (docs/design/no-master.md): there is no VPN."""
+        return bool(self.doc.hosts()) and not any(self.doc.get(h, ("role",)) == "master" for h in self.doc.hosts())
 
     def control_lost_copy(self, path):
         """The control node knows no computer: its copy is damaged, or it was installed anew. This
@@ -15818,7 +15818,7 @@ class Window(Adw.ApplicationWindow):
                 self.toast("There is already a machine called %s" % name)
                 return
             # docs/design/no-master.md: a network without a master keeps its machines off the VPN
-            alone = bool(self.doc.hosts()) and not any(self.doc.get(h, ("role",)) == "master" for h in self.doc.hosts())
+            alone = self.no_master()
             self.doc.add_host(name)
             kind = roles[role.get_selected()][0]
             self.doc.set(name, ("role",), kind)

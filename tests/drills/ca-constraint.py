@@ -11,7 +11,9 @@ Three networks, each before, during and after a rotation of its CA:
   between  the first CA has `.home`, everything made since is as this tree writes it: an existing network's next rotation
 Each result is compared with what is expected of that verifier; the exit status says whether all were as expected.
 """
+import ipaddress
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,7 +28,8 @@ GO_IMAGE = os.environ.get("GO_IMAGE", "docker.io/library/golang:1.25-alpine")
 JAVA_IMAGES = {"java21.0.1": "docker.io/library/eclipse-temurin:21.0.1_12-jdk-alpine",
                "java21": "docker.io/library/eclipse-temurin:21-jdk-alpine"}
 NAMES = {"inside": ["web.home", "*.web.home"], "domain": ["home"], "outside": ["web.example"], "ending": ["webhome"],
-         "longer": ["web.home.example"], "mixed": ["web.home", "web.example"]}
+         "longer": ["web.home.example"], "mixed": ["web.home", "web.example"], "lan": ["192.168.7.5"], "public": ["192.0.2.7"],
+         "ula": ["fd00:7::5"], "public6": ["2001:db8::7"]}        # (addresses: backlog 660)
 # which CA a client trusts and what the server sends: before a rotation, during it, after Finish
 STEPS = {"before": "the CA, before a rotation", "cross": "only the old CA, during a rotation (cross certificate)",
          "new": "the new CA, during a rotation", "after": "the new CA, after Finish"}
@@ -105,6 +108,10 @@ public class Check {
 """
 
 
+def is_address(name):
+    return name in ("lan", "public", "ula", "public6")
+
+
 def make(folder, form):
     """The cases of one network: ID.anchor (what the client trusts), ID.sent (the server's chain), ID.path (the path without the anchor)."""
     ca, key, made = os.path.join(folder, "ca-" + form), os.path.join(folder, "leaf.key"), []
@@ -113,7 +120,11 @@ def make(folder, form):
 
     def case(step, anchor, cross=""):
         for name, dns in NAMES.items():
-            sent = certs.sign_for(ca, key, dns)
+            if is_address(name):        # (as the netboot app's; away again: a rotation would permit an address in use)
+                sent = util.read_text(certs.ensure_names_cert(ca, "box", dns)[1])
+                shutil.rmtree(os.path.join(ca, "hosts"))
+            else:
+                sent = certs.sign_for(ca, key, dns)
             made.append("%s-%s-%s" % (form, step, name))
             for kind, text in (("anchor", anchor), ("sent", sent), ("path", certs.first_cert(sent) + cross)):
                 util.write_text(os.path.join(folder, "%s.%s" % (made[-1], kind)), text, 0o644)
@@ -146,6 +157,9 @@ def expected(who, form, step, name):
               "between": {"before": [1], "cross": [1, 0], "new": [0], "after": [0]}}[form][step]     # the trusted CA first
     if who.startswith("java"):
         dotted = dotted[1:]
+    if is_address(name):        # the CAs with a dot say nothing of addresses
+        return ipaddress.ip_address(NAMES[name][0]) in ipaddress.ip_network("192.168.0.0/16" if name[-1] != "6" and name != "ula" else "fc00::/7") or all(dotted)
+    if who.startswith("java"):
         if who.startswith("java21.0.1") and any(dotted):
             return False
     return all(name == "inside" or (name == "domain" and not dot) for dot in dotted)

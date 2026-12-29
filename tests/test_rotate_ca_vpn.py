@@ -121,6 +121,46 @@ class TestCaRotation(unittest.TestCase):
             util.write_text(leaf, certs.sign_for(self.d, key, names.split()))
             self.assertEqual((verify(old, leaf, cross), verify(new, leaf)), (ok, ok), names)
 
+    def test_a_constrained_ca_signs_for_lan_addresses_only(self):
+        """Its key signed for any IP address (backlog 660): a constraint for names says nothing of addresses."""
+        old = util.read_text(certs.ensure_ca(self.d, name_constraints=["lab"], key_type="ecdsa-p256")[1])
+        certs.begin_rotation(self.d, "ecdsa-p256", name_constraints=["lab"])
+        new, cross = certs.first_cert(util.read_text(os.path.join(self.d, "kiwiCA.pem"))), certs.chain(self.d)
+        for names, ok in ((["192.168.7.5", "deb2.lab"], True), (["10.9.0.4"], True), (["172.31.0.1"], True), (["100.64.0.9"], True), (["fd00:7::5"], True),
+                          (["fe80::1"], True), (["192.0.2.7"], False), (["172.32.0.1"], False), (["2001:db8::7"], False), (["192.168.7.5", "web.test"], False)):
+            _key, full = certs.ensure_names_cert(self.d, "box", names, key_type="ecdsa-p256")
+            self.assertEqual((verify(old, full, cross), verify(new, full)), (ok, ok), names)
+            shutil.rmtree(os.path.join(self.d, "hosts"))
+            address = next(n for n in names if n[0].isdigit() or ":" in n)
+            self.assertEqual(certs.may_sign_address(new, address), ok or "web.test" in names)
+        self.assertEqual([certs.ca_permitted(p) for p in (old, new, cross)], [["lab"]] * 3)        # (what a linked network compares)
+        # without a constraint nothing is limited, as before
+        free = util.read_text(certs.ensure_ca(self.d + "-free", key_type="ecdsa-p256")[1])
+        self.assertTrue(certs.may_sign_address(free, "192.0.2.7"))
+        self.assertIsNone(certs.ca_permitted(free))
+
+    def test_a_lan_with_public_addresses_keeps_its_certificates(self):
+        """Nobody is locked out: a CA from before stays as it is, its successor permits the addresses in use, and one can be named."""
+        with mock.patch.object(certs, "_permitted", lambda domains: ",".join("permitted;DNS:" + d for d in domains)):
+            _k, pem = certs.ensure_ca(self.d, name_constraints=["lab"], key_type="ecdsa-p256")
+        old = util.read_text(pem)
+        _key, full = certs.ensure_names_cert(self.d, "box.lab.netboot", ["192.0.2.7", "2001:db8::7", "box.lab"], key_type="ecdsa-p256")
+        self.assertEqual((util.read_text(pem), verify(old, full)), (old, True))
+        certs.begin_rotation(self.d, "ecdsa-p256", name_constraints=["lab"])
+        new, cross = certs.first_cert(util.read_text(pem)), certs.chain(self.d)
+        self.assertTrue(verify(old, full, cross) and verify(new, full))
+        self.assertEqual((certs.may_sign_address(new, "192.0.2.7"), certs.may_sign_address(new, "192.0.2.8")), (True, False))
+        self.assertEqual(linkinfo.next_ca(old, None, new, cross), (new, old))      # a linked network takes it: the same domain
+        named = util.read_text(certs.ensure_ca(self.d + "-named", name_constraints=["lab", "192.0.2.9"], key_type="ecdsa-p256")[1])
+        self.assertTrue(certs.may_sign_address(named, "192.0.2.9"))
+
+    def test_an_onion_name_in_capitals_is_one(self):
+        for names, may in (([], True), (None, True), (["lab"], False), (["lab", "onion"], True), (["ONION"], True), ([" .Onion "], True), (["onion.lab"], False)):
+            self.assertEqual(certs.may_sign_onion(names), may, names)
+        _k, pem = certs.ensure_ca(self.d, name_constraints=["lab", "ONION"], key_type="ecdsa-p256")
+        _key, full = certs.ensure_names_cert(self.d, "box.lab.onion-services", ["abcd.onion"], key_type="ecdsa-p256")
+        self.assertTrue(verify(util.read_text(pem), full))
+
     def test_a_ca_with_a_leading_dot_is_read_and_rotated(self):
         with mock.patch.object(certs, "_permitted", lambda domains: ",".join("permitted;DNS:." + d for d in domains), create=True):
             _k, pem = certs.ensure_ca(self.d, name_constraints=["lab"], key_type="ecdsa-p256")

@@ -210,7 +210,7 @@ def long_lists(place, here, params=None):
 
     def asked(key):
         n = view.get("n-" + key) or ""
-        return view.get("q-" + key) or "", max(STEP, min(int(n), 100000)) if n.isdigit() else STEP
+        return view.get("q-" + key) or "", max(STEP, int(n)) if re.fullmatch("[0-9]{1,6}", n) else STEP
 
     def search(key, title):
         if home_:

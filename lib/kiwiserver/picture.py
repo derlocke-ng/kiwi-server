@@ -44,7 +44,8 @@ def room(width, linked=(), opened=""):
     networks' machines and the opened site leave."""
     if width < 700:
         return MOST_NARROW
-    return ROWS * max(1, int((width - 2 * PAD) // CW) - len(_partner_zones(list(linked))) - bool(opened))
+    others = len(_partner_zones(list(linked))) + bool(opened)       # (the zones beside them, a column each: _wide)
+    return ROWS * max(1, int((width - 2 * PAD - others * ZGAP - (others + 1) * 14) // CW) - others)
 
 
 def sites(machines, opened="", most=MOST_NARROW):

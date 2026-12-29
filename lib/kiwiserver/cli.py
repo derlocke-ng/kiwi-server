@@ -2187,7 +2187,11 @@ def cmd_remove(args):
         unlocks, words = {}, ["whether it unlocked other machines could not be worked out: %s" % e]
     file_without(fleet, name, unlocks, roles)
     # (not the first of two masters in use: the devices' own configs are the ones it issued)
+    first = len(fleet.masters()) > 1 and name == fleet.masters()[0].name
     vpn_files = mastersmod.files_of(fleet, name) if is_master(h) and name not in [m.name for m in fleet.masters()[:1]] else []
+    if first and not (getattr(args, "porcelain", False) and getattr(args, "dry_run", False)):        # (said, never refused: nothing moves them yet)
+        util.warn("%s is the first of the masters: the WireGuard configs of the machines, desktops and phones name it, and %s does not take "
+                  "them over. Each of them needs a new WireGuard config" % (name, fleet.masters()[1].name))
     erase, lose = getattr(args, "erase", None), []
     if erase is not None:
         if wipe.never(h) and not getattr(args, "dry_run", False):
@@ -2382,7 +2386,10 @@ def cmd_remove(args):
     if on_boot:
         util.warn("%s keeps a network backup on its boot partition (%s/%s/%s), encrypted for the secret store's keys: it stays there"
                   % (name, backupmod.BOOT, backupmod.BOOT_FOLDER, on_boot))
-    if is_master(h):            # (they take its key, and the other master its link, until they have their new files)
+    if first:                   # (an apply gives them the config that is kept: the one of the master that is gone)
+        util.warn("Do not apply the other machines before each has a new WireGuard config from %s: the one they have names %s"
+                  % (fleet.masters()[1].name, name))
+    elif is_master(h):          # (they take its key, and the other master its link, until they have their new files)
         util.say("Now apply the other machines: until then they still take %s for a master" % name)
 
 

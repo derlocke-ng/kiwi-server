@@ -774,10 +774,10 @@ def home(net):
     waits = [m for m in net.get("machines") or [] if m.get("pending") == "Not applied"]
     regrouped = [{"name": n, "waits": w} for n, w in sorted(((net.get("info") or {}).get("groups_wait") or {}).items())]
     if regrouped:
-        parts.append(group("Not applied yet", [row(d["name"], groups_wait(d), dot="warn", go="device-group:%s" % d["name"]) for d in regrouped],
+        parts.append(group("Not applied yet", [row(d["name"], "Waits for Apply. " + groups_wait(d), lines=0, dot="warn", go="device-group:%s" % d["name"]) for d in regrouped],
                            key="groups-wait", where="app"))
     if waits or regrouped:
-        parts.append(group("Not applied yet", [row(d["name"], groups_wait(d), dot="warn", go="/devices/%s/group" % d["name"])
+        parts.append(group("Not applied yet", [row(d["name"], "Waits for Apply. " + groups_wait(d), lines=0, dot="warn", go="/devices/%s/group" % d["name"])
                                                 for d in regrouped] + [row(m["name"], "Changed since its last apply", dot="warn", go="/hosts/%s" % m["name"],
                                                     buttons=[button("Apply", "apply:%s" % m["name"], "suggested")])
                                                 for m in waits], key="waiting", where="page"))
@@ -3407,7 +3407,7 @@ def cell(text, pill=None, tip="", mono=False, dim=False):
 
 
 VPN_GROUP_INFO = "Several add up; what one of them blocks stays blocked. Without a group it reaches nothing. Its VPN address stays."
-NO_GROUP = {"nothing": "No group: nothing", "everything": "No group: everything", "": ""}
+NO_GROUP = {"nothing": "No group: nothing", "everything": "No group: everything", "unknown": "Config not readable", "": ""}
 
 
 def groups_words(d):
@@ -3420,7 +3420,17 @@ def groups_wait(d):
     w = (d or {}).get("waits")
     if not w:
         return ""
-    return "Still has the access of %s" % ", ".join(w["less"]) if w.get("less") else "New groups do not count yet"
+    lines = []
+    if w.get("less"):
+        old = ", ".join(w["less"])
+        lines.append("It still reaches everything." if old == "everything" else "It still has the access of %s." % old)
+    if w.get("previous"):
+        lines.append("Some machines still use the old rules for %s." % ", ".join(w["previous"]))
+    if w.get("still"):
+        lines.append("It may still reach %s." % w["still"])
+    if w.get("blocked"):
+        lines.append("The old rules still block %s." % w["blocked"])
+    return " ".join(lines) or "The new groups take effect after Apply."
 
 
 def vpn_group_form(name, d, choices, exits=None):
@@ -3463,8 +3473,7 @@ def vpn_group_waits(d):
     todo = d["waits"]["machines"]
     go = [button("Apply" if len(todo) == 1 else "Apply %s" % m, "apply:" + m, "suggested") for m in todo] if len(todo) < 4 \
         else [button("Update network", "update-all", "suggested")]
-    less, on = ", ".join(d["waits"].get("less") or []), ", ".join(todo)
-    return [group("", [row("Waits for Apply", "Still has the access of %s until Apply on %s" % (less, on) if less else "New groups count after Apply on %s" % on,
+    return [group("", [row("Waits for Apply", "%s Apply on %s." % (groups_wait(d), ", ".join(todo)),
                            dot="warn", lines=0, buttons=go)], key="groups-wait")]
 
 
@@ -3473,7 +3482,7 @@ def vpn_group_place(name, d, choices, exits=None):
     page): its VPN address and groups now, what waits for an Apply, the groups."""
     form = vpn_group_form(name, d, choices, exits)
     d = d or {}
-    rows = [row("Now", " · ".join(x for x in (d.get("address"), groups_words(d) or "no group") if x), property=True, lines=0)]
+    rows = [row("After Apply" if d.get("waits") else "Now", " · ".join(x for x in (d.get("address"), groups_words(d) or "no group") if x), property=True, lines=0)]
     if d.get("exit_from"):
         rows.append(row("Exit", "%s, by the group %s" % (exits.get(d["exit_from"]) if exits else d.get("internet") or "", d["exit_from"]),
                         property=True, info="Its groups name different exits: the first one counts."))
@@ -3492,6 +3501,8 @@ def device_row(d, groups=False):
     change = "full" if d.get("split") else "split"
     again = "" if d.get("own_key") else " It needs its new QR code or WireGuard config afterwards."
     said = groups_words(d) or d.get("group")
+    if d.get("waits"):
+        said = "%s · %s" % (said, groups_wait(d))
     return {"name": d["name"], "sub": "Waits for Apply" if d.get("waits") else "", "tags": [], "go": None, "mark": ("device", d["name"]),
             "cells": {"group": cell(said, tip=groups_wait(d), dim=not machtable.device_groups(d)), "address": cell(address, mono=True),
                       "traffic": cell(("Split tunnel" if d.get("split") else "Full tunnel")
@@ -4175,7 +4186,7 @@ def desktop_settings(v):
         desc="Its next install media are made with these.", key="install"))
     # its VPN groups: a step of its own beside the form, as a device's VPN groups page has it
     moved = vpn_group_form(name, place, v.get("groups"), v.get("exits")) if place else None
-    return (vpn_group_waits(place) + [moved] if moved else []) + [sheet(inner, "desk-save:" + name,
+    return vpn_group_waits(place) + ([moved] if moved else []) + [sheet(inner, "desk-save:" + name,
                                                note="Only what you change is saved. Apply profile brings it to the desktop.")]
 
 
@@ -4465,8 +4476,9 @@ ADMIN_INFO = ("Control page, Portainer, Pi-hole, backups. Not in All VPN without
 EXIT_INFO = ("The master its devices exit through to the Internet. When that master is unreachable, a desktop switches to the "
              "other. A phone with Kiwi fetches its new WireGuard config; a WireGuard app scans its new QR code.")
 ONION_DESC = ("Public via Tor; with client authorization, keyholders only. Exits at the master.")
-BLOCK_INFO = ("Machines, services like cloud.papaya, ports, internet, peers or admin. A block wins over what another group of the same "
-              "device gives.")
+BLOCK_INFO = "Blocked wins over what another group of the device allows."
+ACCESS_CHOICES = (("yes", "Allowed"), ("no", "Not allowed"), ("block", "Blocked"))
+PORT_INFO = "Put ! before a port or linked network to block it, for example !lychee:22 or !kiwi2."
 KINDS = {"group": "VPN group", "lan": "LAN group", "network": "linked network"}
 
 
@@ -4481,9 +4493,16 @@ def reaches(w, m, o=None):
     return ", ".join((["its services, with Every app"] if apps and pages else []) + single) or "nothing"
 
 
+def access_extra(w, machines):
+    """The entries without a choice of their own, including blocks of whole machines and ranges."""
+    extra = ["%s:%s" % (x, p) for x, o in w["open"]["machines"].items() for p in o["ports"]] + list(w["open"].get("other") or [])
+    shown = {"peers", "admin", "internet"} | {s + "." + m["name"] for m in machines if not m.get("master") for s in m["services"]}
+    return extra + ["!" + e for e in w.get("block") or [] if e not in shown]
+
+
 def access(rules, hidden=None, loose=(), error="", saved="", follow=False):
     """Access rules as Kiwi Server has them: each group of the VPN, LAN group and linked network with what it reaches now,
-    opening to a switch per machine and service; the onion services; a new group; one Save for all of it. `rules`:
+    opening to the choices per machine and service; the onion services; a new group; one Save for all of it. `rules`:
     `access --porcelain` ({who, machines, masters}); `hidden`: `onion --porcelain` by "service.machine" (None: not
     read, then not shown and not touched); `loose`: devices in no group. The fields are named as the page's own form
     named them: access_changes() and onion_wanted() read them back, for both sides."""
@@ -4505,6 +4524,13 @@ def access(rules, hidden=None, loose=(), error="", saved="", follow=False):
         n, kind = w["name"], w["kind"]
         is_group = kind in ("group", "lan")
         rows = []
+
+        def permission(title, name, word, allowed, **kw):
+            if kind != "group":
+                return field(title, name, "switch", allowed, **kw)
+            value = "block" if word in (w.get("block") or []) else "yes" if allowed else "no"
+            return field(title, name, "choice", value, options=ACCESS_CHOICES, **kw)
+
         if is_group:
             rows.append(field("All VPN", "all." + n, "switch", bool(w["open"].get("all"))))
             rows.append(field("Every app", "apps." + n, "switch", bool(w["open"].get("apps")),
@@ -4512,25 +4538,21 @@ def access(rules, hidden=None, loose=(), error="", saved="", follow=False):
         for m in machines:
             o = w["open"]["machines"].get(m["name"]) or {"whole": False, "services": [], "ports": []}
             inside = [field("All of it", "m.%s.%s" % (n, m["name"]), "switch", bool(o["whole"]))]
-            inside += [field(s, "s.%s.%s.%s" % (n, m["name"], s), "switch", s in o["services"],
-                             sub="Admin service: this or Admin services" if s in m.get("admin", []) else "only this service")
+            inside += [permission(s, "s.%s.%s.%s" % (n, m["name"], s), s + "." + m["name"], s in o["services"],
+                                  sub="This is an admin service." if s in m.get("admin", []) else "")
                        for s in m["services"]]
             rows.append(row(m["name"], reaches(w, m, o), expand=inside, mark=("machine", "%s.%s" % (n, m["name"]))))
-        extra = ["%s:%s" % (x, p) for x, o in w["open"]["machines"].items() for p in o["ports"]] + list(w["open"].get("other") or [])
-        rows.append(field("Ports, linked networks" if kind == "group" else "Single ports", "p." + n, "entry", " ".join(extra),
-                          hint="like lychee:22 kiwi2" if kind == "group" else "like lychee:22",
-                          info="A linked network by its name (kiwi2): what it opens to this network. Without it, or Everything "
-                               "on the VPN, the group reaches nothing of it." if kind == "group" else ""))
+        rows.append(field("Ports, linked networks" if kind == "group" else "Single ports", "p." + n, "entry", " ".join(access_extra(w, machines)),
+                          hint="like lychee:22 !kiwi2" if kind == "group" else "like lychee:22",
+                          info=PORT_INFO if kind == "group" else ""))
         if kind == "group":
-            rows.append(field("Reach other devices", "peers." + n, "switch", bool(w.get("peers"))))
-            rows.append(field("Internet egress", "internet." + n, "switch", bool(w.get("internet"))))
+            rows.append(permission("Reach other devices", "peers." + n, "peers", bool(w.get("peers"))))
+            rows.append(permission("Internet egress", "internet." + n, "internet", bool(w.get("internet"))))
             if len(masters) > 1:
                 rows.append(field("Exit through", "exit." + n, "choice", w.get("exit") or masters[0],
                                   options=[(x, x) for x in masters], info=EXIT_INFO))
         if is_group:
-            rows.append(field("Admin services", "admin." + n, "switch", bool(w.get("admin")), info=ADMIN_INFO))
-            if kind == "group":
-                rows.append(field("Blocked", "b." + n, "entry", " ".join(w.get("block") or []), hint="like lychee:22 internet", info=BLOCK_INFO))
+            rows.append(permission("Admin services", "admin." + n, "admin", bool(w.get("admin")), info=ADMIN_INFO))
         else:
             rows.append(row("Allowed IPs, exit", "Under Linked networks", go="/federation"))
         devices = ", ".join(w.get("devices") or [])
@@ -4542,6 +4564,10 @@ def access(rules, hidden=None, loose=(), error="", saved="", follow=False):
             else:
                 desc = desc + (" " if desc.endswith(".") else ". ") + said
         more = info_of(*more, ("Devices: " + devices) if devices else "")
+        if kind == "group":
+            if more:
+                rows.append(row("Group details", more, lines=0))
+            more = BLOCK_INFO
         inner.append(group(n, rows, desc=desc, info=more, key="who:" + n, fold=len(who) > 2))
     if hidden is not None:
         rows = []
@@ -4582,8 +4608,12 @@ def access(rules, hidden=None, loose=(), error="", saved="", follow=False):
             ("nothing", "Nothing"), ("apps", "Every app"), ("all", "All, incl. admin")),
             info="Nothing: set access after saving. Every app: users. All VPN and admin: admins' devices.")],
         desc="A device goes into it under Devices, Add device."))
+    waits = {n: d for n, d in (rules.get("devices") or {}).items() if d.get("waits")}
+    for n, d in waits.items():
+        parts.append(group(n, [row("Waits for Apply", groups_wait(d), dot="warn", lines=0)]))
     parts.append(sheet(inner, "access-save"))
-    said = ["Devices in no group that reach everything on the VPN" if loose else "Devices in no group reach nothing"]
+    said = ["Devices in no group that reach everything on the VPN" if loose else
+            "New devices in no group reach nothing" if waits else "Devices in no group reach nothing"]
     for i, n in enumerate(loose or []):         # (each one's VPN group page, where it is moved into one: 514)
         said += [": " if not i else ", ", said_link(n, "device-group:%s" % n)]
     parts.append({"kind": "note", "text": said_plain(said + ["."]), "said": said + ["."]})
@@ -4599,22 +4629,43 @@ def access_changes(rules, typed):
     changes = {}
     for w in rules.get("who") or []:
         n = w["name"]
+        vpn = w["kind"] == "group"
+        if not any(key.split(".")[1:2] == [n] for key in typed):
+            continue
+        extra = str(typed.get("p." + n, "")).split()
+        block = [e[1:].lower() for e in extra if vpn and e.startswith("!")]
+        if "p." + n not in typed:
+            block += [e[1:] for e in access_extra(w, machines) if e.startswith("!")]
+
+        def allowed(key, word, had):
+            value = typed.get(key)
+            if vpn and (value == "block" or value is None and word in (w.get("block") or [])):
+                block.append(word)
+                # A pre-existing block may mask a grant. Saving an unrelated field must keep both.
+                return had and word in (w.get("block") or [])
+            return value in ("yes", "on", "1", True)
+
+        reach = ["apps"] if "apps." + n in typed and w["kind"] in ("group", "lan") else []
+        for m in machines:
+            host = m["name"]
+            whole = "m.%s.%s" % (n, host) in typed
+            if whole:
+                reach.append(host)
+            for service in m["services"]:
+                word = service + "." + host
+                if allowed("s.%s.%s.%s" % (n, host, service), word, word in w["reach"]) and not whole:
+                    reach.append(word)
+        reach += [e for e in extra if e not in reach and not (vpn and e.startswith("!"))]
         if "all." + n in typed and w["kind"] in ("group", "lan"):
             reach = ["all"]
-        else:
-            reach = ["apps"] if "apps." + n in typed and w["kind"] in ("group", "lan") else []
-            for m in machines:
-                if "m.%s.%s" % (n, m["name"]) in typed:
-                    reach.append(m["name"])
-                else:
-                    reach += ["%s.%s" % (s, m["name"]) for s in m["services"] if "s.%s.%s.%s" % (n, m["name"], s) in typed]
-            reach += [e for e in str(typed.get("p." + n, "")).split() if e not in reach]
-            reach = accessmod.from_ticks(reach, [m["name"] for m in machines])
-        changes[n] = dict({"reach": reach}, **{k: "%s.%s" % (k, n) in typed for k in ("peers", "internet", "admin")})
+        changes[n] = dict(reach=accessmod.from_ticks(reach, [m["name"] for m in machines]),
+                          **{k: allowed(k + "." + n, k, bool(w.get(k))) for k in accessmod.FLAGS})
         if typed.get("exit." + n):
             changes[n]["exit"] = str(typed["exit." + n])
-        if w["kind"] == "group" and "b." + n in typed:
-            changes[n]["block"] = str(typed["b." + n] or "").lower().split()
+        if vpn:
+            if "b." + n in typed:   # a page opened before the update
+                block = str(typed["b." + n] or "").lower().split()
+            changes[n]["block"] = list(dict.fromkeys(block))
     return changes
 
 

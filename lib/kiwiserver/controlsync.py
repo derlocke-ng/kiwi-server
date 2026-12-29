@@ -1984,7 +1984,7 @@ def waiting_api(fleet_dir, key=None):
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node refused (%s)" % _said(status, out))
     said = out.get("waiting") or {k: out.get(k) or [] for k in ("changed", "newer_release")}    # (an older node: as listed)
-    return dict({k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}, restored=out.get("restored"),
+    return dict({k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}, groups_wait=out.get("groups_wait"), restored=out.get("restored"),
                 release=out.get("release"))
 
 

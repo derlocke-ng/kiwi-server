@@ -618,11 +618,14 @@ def device_names(folder):
     """The devices of a network by their WireGuard configs in secrets/devices (NAME@MASTER.conf is a device's config
     from a second master, not a device of its own)."""
     import os
+    from . import access
     try:
         files = os.listdir(folder)
-    except OSError:
+    except FileNotFoundError:
         return []
-    return sorted(f[:-5] for f in files if f.endswith(".conf") and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", f[:-5]))
+    except OSError as e:
+        raise access.DeviceError("The list of VPN devices could not be read.") from e
+    return sorted(f[:-5] for f in files if f.endswith(".conf") and access.DEVICE.fullmatch(f[:-5]))      # (a sync's conflict copy is no device)
 
 
 def device_rows(folder, names, info):
@@ -656,15 +659,19 @@ def device_rows(folder, names, info):
         own = {}
     out = []
     for n in names:
+        access.check_device(n, temporary=True)
         try:
             text = util.read_text(os.path.join(folder, n + ".conf"))
-        except OSError:
+        except (OSError, UnicodeError):
             text = ""
-        m = re.search(r"^\s*Address\s*=\s*([0-9A-Fa-f.:]+)", text, re.M)
+        try:
+            addr = access.checked_address(n, access.device_address(text, (info or {}).get("mesh")))
+        except access.DeviceError:          # one broken config: its own row says so, the other devices stay in the list
+            addr = ""
         allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", text, re.M)
         end = re.search(r"^\s*Endpoint\s*=\s*(\S+)", text, re.M)
         at = masters.get(end.group(1).rsplit(":", 1)[0].strip("[]") if end else "", ("", ""))
-        addr, group = (m.group(1) if m else ""), ""
+        group = ""
         # with two masters its config has an address on each, its exit's first: the group is by the one in the groups' range
         every = re.search(r"^\s*Address\s*=\s*(.*)$", text, re.M)
         for a in [addr] + [x.strip().split("/")[0] for x in (every.group(1).split(",") if every else [])]:
@@ -676,12 +683,13 @@ def device_rows(folder, names, info):
             if group:
                 break
         # its groups: the ones named for it, else the one of its address's range; in none it reaches nothing, or, from before, everything
-        mine, reaches = ([group], "") if group and n not in member_of else access.its_groups({}, member_of, n, addr, closed)
+        mine, reaches = ([group], "") if group and n not in member_of else \
+            access.its_groups({}, member_of, n, addr, closed) if addr else (list(member_of.get(n) or []), "unknown")
         wait = waits.get(n)
         row = {"name": n, "address": addr, "group": ", ".join(mine), "groups": mine, "reaches": reaches,
                "admin": reaches == "everything" or bool(admin & set(mine) and not never & set(mine)),
                "exit_from": next((g for g in mine if ways.get(g)), "") if len({ways[g] for g in mine if ways.get(g)}) > 1 else "",
-               "waits": {"machines": wait["machines"], "less": list(wait.get("less") or [])} if wait else None, "master": at[0], "site": at[1],
+               "waits": wait, "master": at[0], "site": at[1],
                "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
                "tunnel_choice": own.get(n),
                "own_key": wgconf.own_key(text)}         # its key made on the phone: nothing here to scan

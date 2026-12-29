@@ -37,16 +37,22 @@ A device outside all groups reaches everything by default. A new network has fiv
 | `routers` | a router that brings a whole site | everything except admin services |
 | `pentest` | someone who tests the network | Internet, DNS, ping and the master's Tor SOCKS proxy if enabled. No nodes or devices |
 
-**Access rules** on the [control page](control.md) shows each group's current access. Open a group, tick machines or single services,
-and press *Save*. The machines fetch the change within a minute or the page offers **Update network**.
+Open **Access rules** on the [control page](control.md) or in Kiwi Server and choose a VPN group.
+For each app, **Reach other devices**, **Internet egress** and **Admin services**, choose one of three settings.
 
-*Admin services* include the control page, Pi-hole, Portainer, the backup server and the cache.
-Turn on *Admin services* for the group or select individual admin services on nodes.
-On the master, use the switch for the admin pages.
+- **Allowed** gives the device access.
+- **Not allowed** gives no access through this group. Another group may still allow it.
+- **Blocked** wins over what another group of the device allows.
 
-A device can be in several groups: what they allow is added up, and what one of them blocks (*Blocked*) stays blocked. A new device without
-a group reaches nothing. Choose them under **Devices**, ⋮, **VPN groups…**
-([details](network-reference.md#several-groups-for-a-device)).
+Under **Ports, linked networks**, enter `lychee:22` to allow a port or `!lychee:22` to block it.
+The same applies to a linked network such as `kiwi2` or `!kiwi2`. Press **Save**.
+The machines fetch the change within a minute or the page offers **Update network**.
+
+**Admin services** include the control page, Pi-hole, Portainer, the backup server and the cache.
+You can also allow individual admin services on nodes. On the master, choose **Allowed** for **Admin services**.
+
+Choose the device's groups under **Devices**, ⋮, **VPN groups…**.
+A new device without a group reaches nothing. [Read how several groups work together](network-reference.md#several-groups-for-a-device).
 
 ## A machine at another site
 

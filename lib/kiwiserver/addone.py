@@ -91,7 +91,7 @@ def fields(way, groups=(), pick="", name=""):
         out.append(f("vpn", "On the VPN", "check", ON_VPN_INFO, True))
     if groups:
         out.append(f("group", GROUP, "choice", GROUP_INFO, pick or None, choices=[
-            {"value": g["name"], "label": g["name"], "sub": g.get("says") or "", "admin": g.get("admin") is True}
+            {"value": g["name"], "label": g["name"], "sub": g.get("says") or "", "admin": opens_admin(groups, g["name"])}
             for g in groups] + [{"value": "none", "label": "No group", "sub": "Reaches nothing until it is in one", "admin": False}]))
     if way != "managed":
         out.append(f("manage", MANAGE, "check", MANAGE_INFO_PHONE if phone else MANAGE_INFO_PC, phone and opens_admin(groups, pick)))
@@ -146,8 +146,8 @@ def groups(rows, names, default=""):
     out = []
     for n in sorted(names or by):
         r = by.get(n)
-        out.append({"name": n, "says": access.group_words(r) if r else "", "admin": bool(r.get("admin")) if r else None,
-                    "no_admin": bool({"admin", "all"} & set((r or {}).get("block") or [])), "default": n == default})
+        out.append({"name": n, "says": access.group_words(r) if r else "", "admin": r.get("opens_admin", bool(r.get("admin"))) if r else None,
+                    "no_admin": (r or {}).get("no_admin", access.blocks_admin(r or {})), "default": n == default})
     return out
 
 
@@ -155,7 +155,7 @@ def opens_admin(choices, group):
     """Is Controller ticked by itself for `group`: does a device in it open the admin pages (the control page
     among them)? Not known, or a network without groups: no."""
     got = next((c for c in choices or [] if c["name"] == group), None)
-    return bool(got and got["admin"] is True)
+    return bool(got and got["admin"] is True and not got.get("no_admin"))
 
 
 def manage_refused(choices, group):
@@ -166,17 +166,14 @@ def manage_refused(choices, group):
     mine = [c for c in choices or [] if c["name"] in names]
     shut = next((c["name"] for c in mine if c.get("no_admin")), "")
     if shut:
-        return "the group %s blocks the admin services, and the control page is one: a controller could not reach it over the VPN" % shut
+        return "The group %s blocks the admin services a controller needs, including the control page." % shut
     got = next((c for c in mine if c["admin"] is True), None) or next((c for c in mine if c["admin"] is None), None) or (mine or [None])[0]
     group = ", ".join(names)
     if not choices or (got is not None and got["admin"] is True):
         return ""
     if got is not None and got["admin"] is None:
-        return ("whether the group %s opens the admin services could not be read (Access rules): a controller needs a group "
-                "that does, so it is not made now" % group)
-    return ("the group %s does not open the admin services, and the control page is one: a controller could not reach it "
-            "over the VPN. Pick a group that opens them, or change %s under Access rules"
-            % (group or "(none)", group or "it"))
+        return "The admin permissions for %s could not be read." % group
+    return "The group %s does not open the admin services a controller needs, including the control page." % (group or "(none)")
 
 
 def phone_link(url, code, name, group="", config=""):

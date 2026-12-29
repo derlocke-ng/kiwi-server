@@ -12,7 +12,7 @@ import yaml
 
 import test_kiwiserver as server
 from kiwimodules import modules as kiwimodules
-from kiwiserver import access, addone, cli, config, machtable, near, wgconf, wgplain
+from kiwiserver import access, addone, cli, config, machtable, near, ui, wgconf, wgplain
 from kiwiserver.util import KiwiError
 
 GROUPS = {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"]}, "staff": {"subnet": "10.8.6.0/24", "reach": ["papaya", "cloud.lychee"], "peers": False},
@@ -181,6 +181,234 @@ class Device(server.Base):
         r = cli.Renderer(fleet, roles, None, None, ms)
         r.scan()
         return next(iter(fleet.masters())).module_settings["vpn-server"], r
+
+    def test_device_names_and_addresses_are_checked_before_use(self):
+        fleet = config.Fleet.load(self.network())
+        with self.assertRaisesRegex(KiwiError, "anna"):
+            access.its_groups(GROUPS, {"anna": ["family"]}, "anna", "")
+        for name in ("../phone", "bad name", "bad\n", "a-", "a-join", 42):
+            self.assertTrue(access.member_problems({name: []}, {}), name)
+            with mock.patch.object(fleet, "resolve_path", side_effect=AssertionError), self.assertRaises(KiwiError):
+                fleet.device_ips([name])
+        with self.assertRaises(KiwiError):
+            fleet.device_ips(["papaya"])
+        for text in (None, "Address = garbage", "Address = 10.8.9.999", "No address"):
+            if text:
+                server.write(fleet.resolve_path("secrets/devices/anna.conf"), text)
+            with self.assertRaisesRegex(KiwiError, "anna"):
+                fleet.fill_members({"member_of": {"anna": []}})
+            with self.assertRaisesRegex(KiwiError, "anna"):
+                cli.save_members(fleet, fleet.masters()[0], {"anna": []})
+        server.write(wgplain.state_path(fleet, "gate"), "{")
+        with self.assertRaisesRegex(KiwiError, "bert"):
+            fleet.device_ips(["bert"])
+        # a broken config without groups of its own stops nothing else: its own row says so
+        row, = machtable.device_rows(fleet.resolve_path("secrets/devices"), ["anna"], {})
+        self.assertEqual((row["address"], row["groups"], row["reaches"], row["admin"]), ("", [], "unknown", False))
+        self.assertEqual(ui.groups_words(row), "Config not readable")
+        for stray in ("anna (conflicted copy 2026-12-29 120000).conf", "Anna.conf", ".anna.conf.swp"):
+            server.write(fleet.resolve_path("secrets/devices/" + stray), "Address = garbage")
+        self.assertEqual(machtable.device_names(fleet.resolve_path("secrets/devices")), ["anna"])
+        self.assertEqual(access.suggested_group(GROUPS, fleet.resolve_path("secrets/devices")), "devices")
+
+    def test_a_missing_address_stops_the_render(self):
+        path = self.network(member_of={"anna": ["family"]})
+        with self.assertRaisesRegex(KiwiError, "anna"):
+            self.vpn(path)
+        self.assertIn("anna", self.run_cli("access", path, ok=False))
+
+    def test_a_master_cannot_have_its_own_members(self):
+        f = config.Fleet.load(self.network(masters=2, member_of={"anna": ["family"]}))
+        self.assertIn("member_of", " ".join(f.warnings + f.errors))
+
+    def test_near_checks_isolation_and_each_master(self):
+        vs = {"groups": GROUPS, "member_of": {"a": ["devices"]}, "device_ips": {"a": "10.8.5.7"}}
+        host = mock.Mock(hostname="papaya.home")
+        for servers in ([dict(vs, isolated_subnet="10.8.5.0/24")], [vs, {"groups": GROUPS}]):
+            self.assertFalse(near.may_desk(near.vpn_groups(servers), {}, "10.8.5.7", host, "10.8.0.9", "192.168.1.1"))
+
+    def test_near_keeps_generated_addresses_out_of_settings(self):
+        from kiwiserver import control
+        c = mock.Mock(fleet_path=self.network())
+        f, groups, _ = control.Control._near_data(c)
+        self.assertTrue(groups)
+        self.assertFalse(f.masters()[0].module_settings["vpn-server"].get("no_group_subnet"))
+
+    def test_device_commands_check_names_before_reading_configs(self):
+        f = config.Fleet.load(self.network(masters=2))
+        with mock.patch.object(f, "resolve_path", side_effect=AssertionError):
+            for call in (cli.device_cut, cli.device_seen):
+                with self.assertRaises(KiwiError):
+                    call(f, "../phone")
+
+    def test_node_blocks_both_web_ports_and_addresses(self):
+        for target in ("papaya:80", "papaya.home:80", "10.8.0.31", "10.8.0.0/24"):
+            g = dict(GROUPS["devices"], block=[target])
+            rules = access.node_rules({"g": g}, "papaya", "papaya.home", ip="10.8.0.31")
+            self.assertIn(g["subnet"], rules.get("others", []), target)
+            self.assertFalse(access._may_open([g], "cloud", False, "papaya", "papaya.home", "10.8.0.31"))
+        self.assertFalse(access._holds("10.8.0.0/24", "unknown"))
+
+    def test_custom_admin_page_keeps_its_name(self):
+        fleet = mock.Mock(hosts={"papaya": mock.Mock(hostname="papaya.home", role="node")})
+        fleet.hosts["papaya"].name = "papaya"
+        found = access.machines(fleet, {"node": mock.Mock(node_type="node")}, [("10.8.0.31", "papaya.home"), ("10.8.0.31", "panel.home")],
+                                {"papaya.home": ["panel.home"]}, {"panel.home": "control"})
+        self.assertEqual(found[0]["words"], {"panel.home": "control"})
+        with mock.patch.object(access, "node_rules", wraps=access.node_rules) as check:
+            cli._nodes_touched(found, (GROUPS, {}), (GROUPS, {}), {}, "")
+            self.assertIn("panel.home", check.call_args.args[3])
+            self.assertEqual(check.call_args.args[4], found[0]["words"])
+
+    def test_legacy_and_manual_addresses_wait_and_the_command_says_so(self):
+        path = self.network()
+        self.run_cli("enroll", path, "bert", "--group", "devices")
+        server.write(os.path.join(self.tmp, "secrets/devices/old.conf"), "Address = 10.8.0.77/16\n")
+        self.assertIn("No group: everything", self.run_cli("device", "list", path))
+        for args, name, old in [(("device", "groups", path, "old", "none"), "old", "everything"),
+                                (("device", "add", path, "new", "--address", "10.8.3.40", "--group", "family"), "new", "devices")]:
+            self.assertIn("Waits for Apply", self.run_cli(*args))
+            for call in (("device", "list", path), ("device", "groups", path, name), ("access", path)):
+                line = next(x for x in self.run_cli(*call).splitlines() if name in x and "Waits for Apply" in x)
+                self.assertIn(old, line)
+        self.assertIn("No group: nothing", self.run_cli("device", "list", path))
+
+    def test_partial_apply_and_failed_apply_keep_each_machines_old_access(self):
+        path = self.network()
+        self.run_cli("enroll", path, "anna", "--group", "family")
+        self.run_cli("enroll", path, "bert", "--group", "devices")
+        f = config.Fleet.load(path)
+        cli.change_state(f, lambda s: s.setdefault("rendered", {}).update(gate="old", papaya="old"))
+        self.run_cli("device", "groups", path, "anna", "devices")
+        cli.change_state(f, lambda s: s["rendered"].update(gate="new", papaya="failed"))
+        self.assertIn("papaya", cli.groups_waiting(f, ["papaya"])["anna"]["machines"])
+        self.run_cli("device", "groups", path, "anna", "family")
+        self.assertIn("devices", cli.groups_waiting(f, ["gate"])["anna"]["less"])
+        cli.change_state(f, lambda s: s["rendered"].update(gate="old", papaya="old"))
+        self.assertFalse(cli.groups_waiting(f, ["gate", "papaya"]))
+
+    def test_wait_names_the_block_when_added_or_removed(self):
+        path = self.network()
+        self.run_cli("access", path, "careful", "--new", "nothing", "--block", "internet", "papaya")
+        self.run_cli("enroll", path, "anna", "--group", "family")
+        f = config.Fleet.load(path)
+        for args in (("device", "groups", path, "anna", "family", "careful"), ("access", path, "careful", "--block", "nothing")):
+            self.run_cli(*args)
+            line = self.run_cli("device", "groups", path, "anna")
+            wait = self.groups_of(path, "anna")["waits"]
+            self.assertIn("family", wait["previous"])
+            self.assertIn("papaya", wait["still" if args[0] == "device" else "blocked"])
+            for word in ("Waits for Apply", "papaya", "Internet"):
+                self.assertIn(word, line)
+            cli.change_state(f, lambda s: s.setdefault("rendered", {}).update(gate="new", papaya="new", lychee="new"))
+
+    def test_small_mesh_enrolment_waits(self):
+        path = self.network(groups={"family": GROUPS["family"], "stop": dict(GROUPS["careful"], block=["internet"])})
+        d = self.data(path)
+        d["defaults"]["master"]["mesh_subnet"] = "10.8.0.0/20"
+        server.write(path, yaml.safe_dump(d))
+        self.assertIn("Waits for Apply", self.run_cli("device", "add", path, "anna", "--group", "family,stop"))
+        self.assertIn("Internet", self.run_cli("device", "groups", path, "anna"))
+
+    def test_removed_address_held_and_wait_forgotten(self):
+        path = self.network(masters=2)
+        self.run_cli("enroll", path, "anna", "--group", "family")
+        addr = access.device_address(self.conf("anna"))
+        self.run_cli("device", "groups", path, "anna", "staff")
+        f = config.Fleet.load(path)
+        with mock.patch.object(wgplain.Peers, "client", return_value=None):
+            self.run_cli("device", "remove", path, "anna")
+        self.assertIn(addr, cli.held_addresses(f))
+        self.assertNotIn("anna", cli._groups_wait(f))
+
+    def test_a_device_with_a_broken_config_can_always_be_removed(self):
+        path = self.network()
+        self.run_cli("enroll", path, "anna", "--group", "family,staff")
+        server.write(os.path.join(self.tmp, "secrets/devices/anna.conf"), "Address = bad")
+        with mock.patch.object(wgplain.Peers, "client", return_value=None):
+            self.assertIn("Apply the masters before you add another device", self.run_cli("device", "remove", path, "anna"))
+        self.assertNotIn("anna", config.Fleet.load(path).member_of())
+
+    def test_bad_group_operations(self):
+        path = self.network()
+        self.run_cli("enroll", path, "anna", "--group", "family")
+        for flags in (("--add", "--remove", "family"), ("--add", "none"), ("--remove", "none")):
+            self.run_cli("device", "groups", path, "anna", *flags, ok=False)
+
+    def test_last_admin_group_and_control_node(self):
+        path = self.network(groups={k: GROUPS[k] for k in ("family", "devices")})
+        d = self.data(path)
+        d["hosts"]["lychee"]["node"]["modules"] = ["control"]
+        server.write(path, yaml.safe_dump(d))
+        for t in ("all", "admin", "apps", "nodes", "lychee", "control.lychee", "10.8.0.32"):
+            self.assertIn("last", self.run_cli("access", path, "devices", "--block", t, ok=False), t)
+        before = self.data(path)
+        for args in (("--admin", "no"), ("nothing",), ("papaya",)):         # what could be saved before is saved, with a word
+            said = self.run_cli("access", path, "devices", *args)
+            self.assertIn("The last group that opens the admin services", said, args)
+            self.assertIn("It is saved", said)
+            self.assertNotEqual(self.data(path), before)
+            server.write(path, yaml.safe_dump(before))
+            self.assertEqual(self.data(path), d)
+
+    def test_closed_devices_and_blocked_groups_do_not_count_as_admins(self):
+        from kiwiserver import control, auditwords
+        path = self.network()
+        self.run_cli("enroll", path, "phone", "--group", "none")
+        folder = os.path.join(self.tmp, "secrets/devices")
+        self.assertEqual(access.suggested_group(GROUPS, folder, {"phone": []}, "10.8.239.0/24"), "devices")
+        self.assertEqual(access.suggested_group(GROUPS, folder, {}, "10.8.239.0/24"), "devices")
+        self.assertEqual(access.suggested_group(GROUPS, folder, {"phone": ["devices", "careful"]}), "devices")
+        groups = dict(GROUPS, devices=dict(GROUPS["devices"], block=["Admin"]))
+        choices = addone.groups(access.view(groups, {}, [], "home"), ["devices"])
+        self.assertFalse(addone.opens_admin(choices, "devices"))
+        fields = {f["name"]: f for f in addone.fields("phone", choices, "devices")}
+        self.assertFalse(fields["manage"]["default"])
+        self.assertFalse(fields["group"]["choices"][0]["admin"])
+        self.assertEqual(fields["group"]["choices"][-1]["label"], "No group")
+        self.assertEqual(control.Control.own_group(mock.Mock(fleet_info=lambda: {"admin_groups": ["devices", "other"], "admin_blocked": ["devices"]})), "other")
+        self.assertIn("no group", auditwords.said({"what": "anna: VPN groups none"})["line"])
+
+    def test_controller_sends_blocks_and_members_and_checks_the_reply(self):
+        from kiwiserver import controlsync
+        path = self.network()
+        self.run_cli("enroll", path, "anna", "--group", "family")
+        self.run_cli("access", path, "family", "--block", "peers")
+        server.write(os.path.join(self.tmp, "control", "remote"), json.dumps({"url": "https://control.x"}))
+        waits = {"anna": {"machines": ["gate"], "less": ["staff"]}}
+        with mock.patch.object(controlsync, "waiting_api", return_value={"groups_wait": waits}):
+            self.assertEqual(self.groups_of(path, "anna")["waits"], waits["anna"])
+            rules = json.loads(self.run_cli("access", path, "--porcelain"))
+            self.assertEqual(rules["devices"]["anna"]["waits"], waits["anna"])
+        with mock.patch.object(controlsync, "push_api"), mock.patch.object(controlsync, "pull_api"), \
+                mock.patch.object(controlsync, "access_api") as api:
+            for args, want in [(("family", "--block", "internet"), ["internet"]), (("family", "--block", "nothing"), []),
+                               (("kids", "--new", "apps", "--block", "internet"), ["internet"])]:
+                api.return_value = {"saved": [args[0]], "blocks": {args[0]: want}}
+                self.run_cli("access", path, *args)
+                self.assertEqual(api.call_args.args[1]["who"][args[0]]["block"], want)
+            api.return_value = {"saved": ["family"]}
+            self.assertIn("older", self.run_cli("access", path, "family", "all", "--block", "internet", ok=False))
+            api.return_value = {"saved": []}
+            self.assertIn("older", self.run_cli("device", "groups", path, "anna", "none", ok=False))
+            self.assertEqual(api.call_args.args[1]["devices"], {"anna": []})
+
+    def test_rendered_master_blocks_before_grant_and_stops_before_range(self):
+        path = self.network()
+        self.run_cli("access", path, "family", "--block", "papaya:22", "peers")
+        self.run_cli("enroll", path, "anna", "--group", "devices")
+        self.run_cli("enroll", path, "bert", "--group", "devices")
+        self.run_cli("device", "groups", path, "anna", "family", "devices")
+        vs, renderer = self.vpn(path)
+        master = renderer.fleet.masters()[0]
+        files = renderer.bundle(master, renderer.prepare(master)).files
+        rules = next(t for p, (t, _) in files.items() if p.endswith("/groups.rules"))
+        if isinstance(rules, bytes):
+            rules = rules.decode()
+        src = "-A KIWI_GROUPS_FWD -s " + vs["device_ips"]["anna"] + "/32 "
+        self.assertLess(rules.index(src + "-d 10.8.0.31 -p tcp --dport 22 -j DROP"), rules.index(src + "-j RETURN"))
+        self.assertLess(rules.index(src + "-j RETURN"), rules.index("-A KIWI_GROUPS_FWD -s 10.8.3.0/24"))
+        self.assertIn("-s 10.8.239.0/24 -d 10.8.0.0/16 -j DROP", rules)
 
     def test_a_device_keeps_its_address_whatever_its_groups(self):
         path = self.network()

@@ -46,10 +46,13 @@ The code works once, within a day. [Desktops](machines-reference.md#desktops) ha
 **Devices** lists all of them. The ⋮ at a device shows its QR code again, changes its tunnel or its VPN groups, or
 removes it.
 
-Its VPN groups decide what a device reaches ([Access rules](network-reference.md#access-rules)). **VPN groups…** in its ⋮ lists them:
-tick each group it is in and press **Save**. What the groups allow is added up, and what one of them blocks stays blocked. Without
-a group it reaches nothing. Its VPN address and its config stay. The change counts after the next **Apply**, and the page offers it. A
-desktop has the same list at the top of its **Settings**.
+Choose **VPN groups…** in the device's ⋮ menu, tick its groups and press **Save**.
+A desktop has the same list at the top of **Settings**. The device keeps its VPN address and config.
+The groups' permissions add up. **Blocked** in [Access rules](network.md) wins over any other group's **Allowed**.
+
+A new device without a group reaches nothing. An older device marked **No group: everything** keeps that access
+until you change its groups and apply the change. **Waits for Apply** tells you what the previous rules still allow
+or block. Press **Apply** for each machine listed.
 
 Is a phone lost? Press **Remove…** at once. Its connection ends immediately, and nobody can come in with it. If it also managed the
 network, remove it under **Controllers** too. [Recovery](recovery.md#a-device-was-lost-or-stolen) says what else to think of.

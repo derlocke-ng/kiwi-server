@@ -15,10 +15,14 @@ a new device without a group reaches nothing; the ones that exist keep what they
    group, nothing; else (the plain VPN range, devices from before) everything, as today.
 
 ## Allowed and blocked
-- Today nothing says "blocked": a group only leaves things out. New per group: `block: [...]` in the words of `reach` (all, nodes, apps, a
-  machine, cloud.papaya, papaya:22, an address, a linked network) and `internet`, `peers`, `admin`. A switch that is off (`internet: no`)
-  is "not given here", not a block: another group may give it.
-- A block counts for one group as well: everything except papaya.
+- A VPN group stores `block` beside `reach`. It accepts the same targets plus `internet`, `peers` and `admin`.
+  Even a device in one group can have everything except papaya.
+- On the page and in the app, each app on a machine, **Reach other devices**, **Internet egress** and **Admin services**
+  have the same choices. **Allowed** grants access. **Not allowed** is the default and leaves the decision to other grants.
+  **Blocked** overrides every grant. The group’s ⓘ says “Blocked wins over what another group of the device allows.”
+- The text field for ports and linked networks accepts `papaya:22 !kiwi2`. It also keeps blocks with no choice of their own.
+  The command keeps `--block`. A controller sends the list to the control node, including an empty list to clear it,
+  and checks that the reply acknowledges it. The API saves group and device edits together or rolls them back on refusal.
 - **At the master:** the blocks of all its groups stand first, before every ACCEPT. Always open stay: names (DNS), ping to the master, and
   answers to the control node.
 - **At a node:** a service is a name in the node's own web server, so `node_rules` refuses it there by the device's address. Admin
@@ -44,8 +48,15 @@ a new device without a group reaches nothing; the ones that exist keep what they
 - One-time keys (NAME-join) and machines are as before; `member_of` is for devices and desktops.
 
 ## Applies
-- A change of a device's groups is a change of rules: the masters and the nodes whose web server refuses something else need an apply; the page
-  offers it at the device. Until then the device's row says *Waits for Apply*, and Overview names the device and what was taken away. (Moving a device to another group had no apply, but a new address and a new config.)
+- Check each device name before looking up its config. An override needs a readable VPN address from the config
+  or, if absent, the first master's peer record. Stop on an error so the device cannot inherit a broader range.
+- Refuse a change that would close the last admin group's or last admin device's way to the admin services or the control page.
+- Changing memberships, editing a group's rules or enrolling outside the intended range can change what a device reaches.
+  The page, app and command show **Waits for Apply** and name the access or blocks that can still count.
+  Apply on every master and each node whose web rules changed.
+- `secrets/devices/groups-wait.json` records the previous rules and last applied fingerprint separately for each affected
+  machine. A missing or failed Apply leaves the warning in place. If a change is reversed halfway through, machines that
+  applied it still need the reversal. Machines already using the desired rules need no further change.
 - A removed device's address is not given again: the masters would treat its next owner as the old one until their apply.
 - **A broken rules file:** as decided: the sources whose rules are missing or damaged stay closed, each on its own. A device with an entry
   of its own whose rules are refused is closed; it never falls back to its range's group. Names, the way to the control node and SSH for

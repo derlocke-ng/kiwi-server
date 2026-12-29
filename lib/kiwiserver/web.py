@@ -29,6 +29,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
 from . import addflow, addone, adopt
+from .access import DeviceError
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
@@ -1490,7 +1491,7 @@ href="/devices?q={{ toggled(t.q, "site", x)|urlencode }}" title="Show only this 
 <form method="post" action="/devices/show">{{ tok }}{% for g in (t.sites if by_site else [{"site": "", "devices": t.devices}]) %}
 {% if by_site %}<h3 id="site-{{ g.slug }}">{{ g.site or "Master not known" }} <span class="muted small">({{ g.devices|length }})</span></h3>{% endif %}
 <div class="scroll"><table class="tbl dt"><thead><tr><th>Device</th><th class="w2">Group</th><th class="w2">VPN address</th><th class="w3">VPN traffic</th><th></th></tr></thead><tbody>
-{% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2">{% if d.places %}{% for a, on in places_by(d.places) %}<code class="sm">{{ a or "-" }}</code> <span class="sm">{{ on|join(", ") }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
+{% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ groups_words(d) or "-" }}{% if d.waits %}<small>Waits for Apply. {{ groups_wait(d) }}</small>{% endif %}</td><td class="w2">{% if d.places %}{% for a, on in places_by(d.places) %}<code class="sm">{{ a or "-" }}</code> <span class="sm">{{ on|join(", ") }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
 <td class="w3">{{ "Split tunnel" if d.split else "Full tunnel" }}{% if d.internet %} <span class="sm" title="Exit through {{ d.internet }}: the first master in its WireGuard config">exit {{ d.internet }}</span>{% endif %}</td>
 <td class="acts"><details class="pm flat" data-menu="device"><summary title="More for {{ d.name }}" aria-label="More for {{ d.name }}">{{ icon("dots") }}</summary><div class="pop" role="menu">
 <button class="mi" role="menuitem" name="name" value="{{ d.name }}" formaction="/devices/show">{{ item("Show QR code", "Its WireGuard config again, to scan or save") }}</button>
@@ -1633,16 +1634,22 @@ exits at your master. To the Internet only, never to your machines.</p>
 {% else %}<p class="muted">This network is linked to no other.</p>{% endif %}
 {% endblock %}""",
     "access.html": """{% extends "base.html" %}{% block main %}
-<p class="muted">A device on your VPN belongs to a group: you choose it when you add the device. A linked network is
-another Kiwi network. Tick what each may open. A machine: all of it. A service: only that service.
-The master is always reachable: it answers the names.</p>
+{% macro permission(w, field, word, label, on) -%}
+<label>{{ label }}
+{% if w.kind == "group" %}<select name="{{ field }}">
+{% set current = "block" if word in w.block else "yes" if on else "no" %}
+{% for value, text in choices %}<option value="{{ value }}"{% if value == current %} selected{% endif %}>{{ text }}</option>{% endfor %}
+</select>{% else %}<input type="checkbox" name="{{ field }}"{% if on %} checked{% endif %}>{% endif %}</label>
+{%- endmacro %}
+<p class="muted">A device can belong to several VPN groups. Choose what each group allows.</p>
+{% for n, wait in (waits or {}).items() %}<p>{{ n }} · Waits for Apply. {{ wait }}</p>{% endfor %}
 {% if saved %}<div class="banner ok">Saved: {{ saved }}. The machines get it with the next Apply.
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="update">
 <button>Update network</button></form></div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <form method="post" action="/access">{{ tok }}
 {#- a group a boxed list: its row (what it is, what it reaches now) over its ticks -#}
-{% for w in who %}<div class="list"><div class="row"><span class="rt"><strong>{{ w.name }}</strong>
+{% for w in who %}<div class="list"><div class="row"><span class="rt"><strong>{{ w.name }}</strong>{% if w.kind == "group" %}{{ info(block_info) }}{% endif %}
 <small>{{ {"group": "VPN group", "lan": "LAN group"}.get(w.kind, "linked network") }} · {{ w.range }}{% if w.devices %} ·
 {{ w.devices | join(", ") }}{% endif %}</small><small>Now: {{ w.says }}.</small></span></div><div class="in">
 {% if w.kind in ("group", "lan") %}<label><input type="checkbox" name="all.{{ w.name }}" style="width:auto"{% if w.open.all %} checked{% endif %}>
@@ -1652,25 +1659,20 @@ Every app <span class="muted">· the services of every machine, no admin service
 {% for m in machines if not m.master %}{% set o = w.open.machines[m.name] %}<div style="margin:6px 0">
 <label style="display:inline"><input type="checkbox" name="m.{{ w.name }}.{{ m.name }}" style="width:auto"{% if o.whole %} checked{% endif %}>
 <strong>{{ m.name }}</strong>, all of it</label>{% if m.services %}<span class="muted"> · or only:</span>
-{% for s in m.services if s not in m.admin %}<label style="display:inline;white-space:nowrap;margin-left:8px"><input type="checkbox"
-name="s.{{ w.name }}.{{ m.name }}.{{ s }}" style="width:auto"{% if s in o.services %} checked{% endif %}> {{ s }}</label>{% endfor %}
-{% if m.admin %}<span class="muted" style="margin-left:8px">· admin services:</span>
-{% for s in m.admin %}<label style="display:inline;white-space:nowrap;margin-left:8px"><input type="checkbox"
-name="s.{{ w.name }}.{{ m.name }}.{{ s }}" style="width:auto"{% if s in o.services %} checked{% endif %}> {{ s }}</label>{% endfor %}{% endif %}{% endif %}
+{% for s in m.services if s not in m.admin %}{{ permission(w, "s." ~ w.name ~ "." ~ m.name ~ "." ~ s, s ~ "." ~ m.name, s, s in o.services) }}{% endfor %}
+{% if m.admin %}<span class="muted">admin services:</span>
+{% for s in m.admin %}{{ permission(w, "s." ~ w.name ~ "." ~ m.name ~ "." ~ s, s ~ "." ~ m.name, s, s in o.services) }}{% endfor %}{% endif %}{% endif %}
 </div>{% endfor %}
 <label for="p-{{ w.name }}">Single ports{{ ", addresses and linked networks" if w.kind == "group" else "" }}</label>
 <input id="p-{{ w.name }}" name="p.{{ w.name }}" placeholder="{{ "lychee:22 kiwi2" if w.kind == "group" else "lychee:22" }}" value="{{ w.extra | join(' ') }}">
-{% if w.kind == "group" %}<p class="muted small" style="margin:4px 0 0">A linked network by its name (kiwi2): what it opens to this network. Without it, or <em>Everything</em>, the group reaches nothing of it.</p>
-<label for="b-{{ w.name }}">Blocked</label><input id="b-{{ w.name }}" name="b.{{ w.name }}" placeholder="lychee:22 internet" value="{{ w.block | join(' ') }}">{% endif %}
-{% if w.kind in ("group", "lan") %}<div style="margin-top:8px">
-{% if w.kind == "group" %}<label style="display:inline"><input type="checkbox" name="peers.{{ w.name }}" style="width:auto"{% if w.peers %} checked{% endif %}> Reach other devices</label>
-<label style="display:inline;margin-left:12px"><input type="checkbox" name="internet.{{ w.name }}" style="width:auto"{% if w.internet %} checked{% endif %}> Exit to the Internet</label>
+{% if w.kind == "group" %}<p class="muted small">{{ port_info }}</p>{% endif %}
+{% if w.kind in ("group", "lan") %}<div>
+{% if w.kind == "group" %}{{ permission(w, "peers." ~ w.name, "peers", "Reach other devices", w.peers) }}
+{{ permission(w, "internet." ~ w.name, "internet", "Internet egress", w.internet) }}
 {% if masters|length > 1 %}<label for="x-{{ w.name }}">Exit through{{ info("The master its devices exit through to the Internet. When that master is unreachable, a desktop switches to the other by itself. A phone gets a new WireGuard config: scan its QR code again.") }}</label>
 <select id="x-{{ w.name }}" name="exit.{{ w.name }}">{% for m in masters %}<option value="{{ m }}"{% if m == (w.exit or masters[0]) %} selected{% endif %}>{{ m }}</option>{% endfor %}</select>{% endif %}{% endif %}
-<label style="display:inline;margin-left:12px"><input type="checkbox" name="admin.{{ w.name }}" style="width:auto"{% if w.admin %} checked{% endif %}> Admin services</label>
-<p class="muted" style="margin:4px 0 0">Admin services are the network's controls: the control page, Portainer, Pi-hole,
-backups. Without this tick a group does not open them, also not with Everything on the VPN, unless one is
-ticked above.</p></div>{% else %}<p class="muted" style="margin:6px 0 0">Allowed IPs and exit of {{ w.name }}:
+{{ permission(w, "admin." ~ w.name, "admin", "Admin services", w.admin) }}
+<p class="muted">Admin services include the control page, Portainer, Pi-hole and backups.</p></div>{% else %}<p class="muted" style="margin:6px 0 0">Allowed IPs and exit of {{ w.name }}:
 <a href="/federation">Linked networks</a>.</p>{% endif %}
 </div></div>{% endfor %}
 <div class="card"><label for="new">New group</label><p class="muted" style="margin:0 0 4px">A name like interns or
@@ -3095,6 +3097,7 @@ def make_app(control: Control):
             return JSONResponse({"error": credreset.FROZEN, "reset": True}, status_code=423, headers={"Cache-Control": "no-store"})
         return await run_in_threadpool(went, request, "/", error=credreset.FROZEN)
 
+    @app.exception_handler(DeviceError)
     @app.exception_handler(util.Unsaved)
     async def not_done(request: Request, exc):
         """A change that Control's lock refused before it began, or that was not saved at its end, where the route did not answer
@@ -6203,12 +6206,16 @@ def make_app(control: Control):
     def regroup(name, form, who):
         """The VPN groups of a device or a desktop as its form sent them (kiwiserver.ui.vpn_groups_typed)."""
         row = next((d for d in control.device_rows() if d["name"] == name), None)
-        return control.set_device_groups(name, uimod.vpn_groups_typed({k: str(form.get(k) or "") for k in form.keys()}, row), who)
+        got = control.set_device_groups(name, uimod.vpn_groups_typed({k: str(form.get(k) or "") for k in form.keys()}, row), who)
+        if row and got.get("machines") and not got.get("waits"):
+            got["waits"] = row.get("waits") or {"less": row.get("groups") or [row["reaches"]]}
+        return got
 
     def in_groups(name, got):
         """What was done, and what is still to do: nothing counts before the Apply."""
-        now = "%s is in %s now" % (name, ", ".join(got["groups"])) if got.get("groups") else "%s is in no group now: it reaches nothing" % name
-        return now + "." if not got.get("machines") else "%s, once Apply brought it to %s." % (now, ", ".join(got["machines"]))
+        if got.get("waits"):
+            return "%s — Waits for Apply. %s" % (name, uimod.groups_wait(got))
+        return "The VPN groups of %s were saved." % name
 
     def ordered_words(name, what):
         """What a desktop was told to do: its machine agent takes it with its next report."""
@@ -8498,7 +8505,7 @@ def make_app(control: Control):
         for c in clients:           # two masters: the one that carries its Internet now, as its agent says
             c["exit_master"] = machtable.desk_exit(c.get("facts"), two)
         return page("devices.html", request, "/devices", devices=control.devices(), t=machtable.device_table(control.device_rows(), q),
-                    leftover=control.leftover_places(),
+                    leftover=control.leftover_places(), groups_words=uimod.groups_words, groups_wait=uimod.groups_wait,
                     groups=sorted(info.get("groups") or {}), default_group=info.get("default_group"), clients=clients,
                     now=time.time(), **kw)
 
@@ -9033,6 +9040,9 @@ def make_app(control: Control):
             return login_page()
         name = name.strip().lower()
         try:
+            if what == "group" and group:
+                got = control.set_device_groups(name, [] if group == "none" else [group], u)
+                return went(request, "/devices", in_groups(name, got))
             if what == "computer-add" and back == "add":    # Add a phone or computer: a desktop, a managed desktop
                 kind = "managed" if managed == "yes" else "desktop"
                 try:
@@ -9356,6 +9366,11 @@ def make_app(control: Control):
             body = await request.json()
         except ValueError:
             body = None
+        if isinstance(body, dict) and "group" in body:
+            if "groups" in body or not isinstance(body["group"], str):
+                return JSONResponse({"error": "Give one group or a list of groups."}, status_code=400)
+            group = body.pop("group")
+            body["groups"] = [] if group == "none" else [group]
         if not isinstance(body, dict) or not ({"split", "groups", "tunnel_choice"} & set(body)) \
                 or ("tunnel_choice" in body and not isinstance(body["tunnel_choice"], bool)) \
                 or ("split" in body and not isinstance(body["split"], bool)) \
@@ -9711,7 +9726,7 @@ def make_app(control: Control):
         if not classic(request):
             return shared_access(request, a, **kw)
         for w in a["who"]:          # what the ticks do not show: single ports, addresses, names of no machine
-            w["extra"] = ["%s:%s" % (n, p) for n, o in w["open"]["machines"].items() for p in o["ports"]] + w["open"]["other"]
+            w["extra"] = uimod.access_extra(w, a["machines"])
         from . import access as accessmod
         loose = accessmod.loose_devices(a)
         try:
@@ -9719,6 +9734,8 @@ def make_app(control: Control):
         except KiwiError:
             hidden = {}
         return page("access.html", request, "/access", who=a["who"], machines=a["machines"], loose=loose, hidden=hidden,
+                    choices=uimod.ACCESS_CHOICES, block_info=uimod.BLOCK_INFO, port_info=uimod.PORT_INFO,
+                    waits={n: uimod.groups_wait(d) for n, d in (a.get("devices") or {}).items() if d.get("waits")},
                     masters=a.get("masters") or [], **kw)
 
     @app.post("/onion")
@@ -9858,15 +9875,21 @@ def make_app(control: Control):
             devices = body.get("devices") or {}
             if not isinstance(devices, dict) or not all(isinstance(v, list) and all(isinstance(g, str) for g in v) for v in devices.values()):
                 raise KiwiError("devices: {name: [its VPN groups]}")
-            done = await run_in_threadpool(control.save_access, changes, made, str(body.get("new_as") or "nothing"), who, new_lan) \
-                if changes or made or not devices else []
-            for name, groups in devices.items():
-                if (await run_in_threadpool(control.set_device_groups, str(name).strip().lower(), groups, who)).get("changed"):
-                    done = list(done or []) + [name]
+            for name in devices:
+                accessmod.check_device(name)
+            done = await run_in_threadpool(control.save_access, changes, made, str(body.get("new_as") or "nothing"), who, new_lan,
+                                           **({"devices": devices} if devices else {}))
         except KiwiError as e:
             return JSONResponse(dict({"error": str(e)}, **({"wrong": e.wrong} if getattr(e, "wrong", None) else {})),
                                 status_code=400)
-        return {"saved": list(done or [])}
+        out = {"saved": list(done or [])}
+        blocks = {n: c["block"] for n, c in changes.items() if "block" in c}
+        if blocks:
+            out["blocks"] = blocks
+        waits = (await run_in_threadpool(control.fleet_info) or {}).get("groups_wait") or {}
+        if waits:
+            out["groups_wait"] = waits
+        return out
 
     @app.post("/api/masters")
     async def api_masters_do(request: Request):
@@ -10931,7 +10954,11 @@ def make_app(control: Control):
             clients = control.clients()
         except (KiwiError, OSError, ValueError):
             clients = []
-        net["devices"] = control.device_rows()
+        try:
+            net["devices"] = control.device_rows()
+        except DeviceError as e:
+            net["devices"] = []
+            kw.setdefault("error", str(e))
         net["desktops_seen"] = [{"name": c["name"], "kind": c.get("kind") or "", "report": c} for c in clients]
         place = uimod.devices(net, q)
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))

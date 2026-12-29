@@ -193,7 +193,7 @@ def _whole(group, other):
     """Does the master let everything of this group through to the machine `other`? Its reach gives all of it (access.py's
     words: all, nodes, its name), and the group may reach other peers: without `peers` the master drops its pings."""
     reach = [str(e).lower() for e in ((group or {}).get("reach", ["all"]) or [])]
-    if not (group or {}).get("peers", True) or [e for e in (group or {}).get("block") or [] if e != "internet"]:
+    if not (group or {}).get("peers", True) or (group or {}).get("block"):
         return False
     return "all" in reach or "nodes" in reach or other.name.lower() in reach or other.hostname.lower() in reach
 
@@ -208,8 +208,9 @@ def _in(address, subnet):
 def _counts(groups, address, inside):
     """The groups that count for an address, by `inside` (_in, _touches): an entry for that one device (`of`: what its groups give
     together, kiwimodules.modules.vpn_devices) stands for the ranges it is in, as at the masters."""
-    got = [g for g in (groups or {}).values() if not isinstance(g, dict) or (g.get("subnet") and inside(address, g["subnet"]))]
-    return [g for g in got if isinstance(g, dict) and "of" in g] or got
+    got = [(n, g) for n, g in (groups or {}).items() if not isinstance(g, dict) or (g.get("subnet") and inside(address, g["subnet"]))]
+    own = {n.partition("/")[0] for n, g in got if isinstance(g, dict) and "of" in g}
+    return [g for n, g in got if not isinstance(g, dict) or n.partition("/")[0] not in own or "of" in g or n.endswith("/isolated_subnet")]
 
 
 def may(groups, lan_groups, a, b):

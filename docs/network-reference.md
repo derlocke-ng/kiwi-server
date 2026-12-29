@@ -492,7 +492,9 @@ kiwi-server access ~/kiwi/fleet.yaml careful --block nothing         # no block
 - The device's VPN address and config stay as they are. The groups are in the fleet file as
   `vpn-server.member_of: {phone: [family, staff]}`. A device without an entry is in the group whose subnet its
   address is in.
-- The change counts after the next apply. Until then `device list`, the page and Kiwi Server say that it waits.
+- Until all affected masters and nodes have applied the change, **Waits for Apply** on the page, in Kiwi Server and
+  in `device list` tells you what access the old rules may still give or block. Apply on the machines listed at the device.
+- Keep at least one group and one device that can open the admin services and the control page.
 - Two groups that name different exits: the first one in the device's list counts.
 - A linked network's rules for one of your groups (`from`) go by the group's subnet, not by `member_of`.
 
@@ -575,8 +577,13 @@ drops the rest. All services of a node share one address and port, so the node's
 reverse proxy does the rest: it refuses a group the services it was not given,
 and the admin services when it has not the switch.
 
-On the control page and in Kiwi Server this is the area *Access rules*: a tick per
-machine and service.
+Open **Access rules** on the control page or in Kiwi Server. Expand a machine to choose **Allowed**,
+**Not allowed** or **Blocked** for each app. The same choices apply to **Reach other devices**,
+**Internet egress** and **Admin services**. The default **Not allowed** leaves other groups free to allow it.
+**Blocked** overrides every grant, including **Every app** and **All VPN**.
+
+In **Ports, linked networks**, type `papaya:22 kiwi2` to allow both or `!papaya:22 !kiwi2` to block both.
+You can mix the two forms. On the command line put the entries to block after `--block` without the exclamation marks.
 
 To see that the rules hold, with one real device per group:
 

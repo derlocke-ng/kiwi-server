@@ -40,11 +40,11 @@ services:
 {% endif %}
 {# nginx lives in this namespace, so a public reverse proxy's ports are published here #}
 {% if public_names or (exposed or {}).get('names') %}
-      - "{{ public_ip ~ ':' if public_ip else '' }}80:80/tcp"
-      - "{{ public_ip ~ ':' if public_ip else '' }}443:443/tcp"
+      - "{{ public_ip ~ ':' if public_ip else '' }}80:{{ 10080 if runtime == 'docker' else 80 }}/tcp"
+      - "{{ public_ip ~ ':' if public_ip else '' }}443:{{ 10443 if runtime == 'docker' else 443 }}/tcp"
 {% endif %}
 {# and what it hands on to a node besides web sites #}
-{% for p in (exposed or {}).get('ports', []) %}
+{% for p in (exposed or {}).get('ports') or [] %}
       - "{{ public_ip ~ ':' if public_ip else '' }}{{ p.port }}:{{ p.port }}/{{ p.proto or 'tcp' }}"
 {% endfor %}
 {% if has_dns and running.get('dns', {}).get('network_mode') == 'vpn-server' %}

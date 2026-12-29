@@ -1705,7 +1705,7 @@ class PlacesTest(unittest.TestCase):
         # changed, and not applied yet: said here, in Devices and on Overview, with the group that was taken away
         waits = {"machines": ["crumble", "papaya"], "less": ["admins"]}
         said = ui.vpn_group_place("tablet", dict(two, waits=waits), choices)["parts"][1]["rows"][0]
-        self.assertEqual((said["title"], said["sub"]), ("Waits for Apply", "Still has the access of admins until Apply on crumble, papaya"))
+        self.assertEqual((said["title"], said["sub"]), ("Waits for Apply", "It still has the access of admins. Apply on crumble, papaya."))
         self.assertEqual([b["do"] for b in said["buttons"]], ["apply:crumble", "apply:papaya"])
         self.assertEqual(ui.device_row(dict(two, name="tablet", waits=waits))["sub"], "Waits for Apply")
         # in none: what that means, for a new one and for one from before
@@ -1731,7 +1731,7 @@ class PlacesTest(unittest.TestCase):
                                for p in ui.home(dict(net, info=dict(net["info"], **info)))["parts"] if p.get("key") in ("waiting", "groups-wait")}
         machine = ("papaya", "Changed since its last apply", "/hosts/papaya")
         self.assertEqual(rows(), {"waiting": [machine]})
-        phone = lambda go: ("annas-phone", "Still has the access of admins", go)          # noqa: E731
+        phone = lambda go: ("annas-phone", "Waits for Apply. It still has the access of admins.", go)          # noqa: E731
         got = rows(groups_wait={"annas-phone": {"machines": ["papaya"], "less": ["admins"]}})
         self.assertEqual(got, {"waiting": [phone("/devices/annas-phone/group"), machine], "groups-wait": [phone("device-group:annas-phone")]})         # (Kiwi Server: its foot bar has the machines)
 

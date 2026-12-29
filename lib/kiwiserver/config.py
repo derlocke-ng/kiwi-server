@@ -1171,19 +1171,23 @@ class Fleet:
         """{device: its VPN address} for those of `names` that are on the VPN: from their WireGuard configs (secrets/devices), else
         as the first master's VPN server has them."""
         from . import access, wgplain
-        out, every = {}, self.masters()
-        if names and every:
-            try:
-                out = {c["name"]: c["address"] for c in json.loads(util.read_text(wgplain.state_path(self, every[0].name)))["clients"].values()
-                       if c.get("name") in names and c.get("address")}
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                out = {}
+        out, clients = {}, None
         for name in names:
+            access.check_device(name)
+            if name in self.hosts:
+                raise access.DeviceError("%s is a machine and cannot have device groups." % name)
             path = self.resolve_path("secrets/devices/%s.conf" % name)
-            if os.path.isfile(path):
-                a = access.device_address(util.read_text(path), self.vpn_subnet())
-                if a:
-                    out[str(name)] = a
+            try:
+                try:
+                    address = access.device_address(util.read_text(path), self.vpn_subnet())
+                except FileNotFoundError:
+                    if clients is None:
+                        state = wgplain.state_path(self, self.masters()[0].name)
+                        clients = {c["name"]: c["address"] for c in json.loads(util.read_text(state))["clients"].values()}
+                    address = clients[name]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+                raise access.DeviceError("The VPN address of %s could not be read." % name) from e
+            out[name] = access.checked_address(name, address)
         return out
 
     def fill_members(self, vs):
@@ -1193,6 +1197,9 @@ class Fleet:
         from . import access
         vs["no_group_subnet"] = access.closed_of(vs, self.vpn_subnet())
         named = vs.get("member_of") if isinstance(vs.get("member_of"), dict) else {}
+        problems = access.member_problems(vs.get("member_of"), vs.get("groups"))
+        if problems:
+            raise access.DeviceError(problems[0])
         ips = self.device_ips(named)
         vs["device_ips"] = {n: a for n, a in ips.items() if access.its_groups(vs.get("groups"), {}, n, a, vs["no_group_subnet"])
                             != access.its_groups(vs.get("groups"), named, n, a)}
@@ -1308,10 +1315,14 @@ class Fleet:
         every = self.masters()
         if len(every) < 2:
             return []
+        members = [((m.role_settings_raw or {}).get("vpn-server") or {}).get("member_of") or {} for m in every]
+        warnings = []
+        if any(m != members[0] for m in members):
+            warnings.append("The masters have different device groups. Put member_of in defaults.master.vpn-server.")
         own = [m for m in every if "groups" in (((m.overrides.get(m.role) or {}).get("vpn-server") or {}))]
         if not own or len(own) == len(every):
-            return []
-        return ["%s has VPN groups of its own, %s has not: put them in the defaults (defaults.master.vpn-server.groups), "
+            return warnings
+        return warnings + ["%s has VPN groups of its own, %s has not: put them in the defaults (defaults.master.vpn-server.groups), "
                 "so both masters keep them; kiwi-server access moves them there with its next change"
                 % (", ".join(m.name for m in own), ", ".join(m.name for m in every if m not in own))]
 

@@ -23659,11 +23659,11 @@ if args[:2] == ["device", "groups"]:
         self.assertEqual(self.ask("/devices/nobody/group")[0], 303)
         code, where = self.ask("/devices/annas-phone/group", {"in:family": "1", "in:admins": "1", "csrf": tok})
         self.assertEqual((code, where.split("?answer=")[0]), (303, "/devices/annas-phone/group"))
-        self.assertIn("annas-phone is in family, admins now, once Apply brought it to sorbet.", self.ask(where)[1])
+        self.assertIn("annas-phone — Waits for Apply. It still has the access of family.", self.ask(where)[1])
         self.assertEqual(changed()[-1], "device groups %s annas-phone family admins --porcelain" % self.c.fleet_path)
         self.assertEqual(util.read_text(os.path.join(ddir, "annas-phone.conf")), conf)
         code, where = self.ask("/devices/annas-phone/group", {"csrf": tok})
-        self.assertIn("annas-phone is in no group now: it reaches nothing", self.ask(where)[1])
+        self.assertIn("annas-phone — Waits for Apply. It still has the access of family.", self.ask(where)[1])
         # a desktop: on its Settings, back there with what happened
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"desk": {}}), 0o600)
@@ -23674,7 +23674,7 @@ if args[:2] == ["device", "groups"]:
         code, where = self.ask("/desktops/desk/group?tab=settings", {"in:exits": "1", "csrf": tok})
         self.assertEqual((code, where.split("&answer=")[0]), (303, "/desktops/desk?tab=settings"))
         self.assertEqual(changed()[-1], "device groups %s desk exits --porcelain" % self.c.fleet_path)
-        self.assertIn("desk is in exits now", self.ask(where + "&look=shared")[1])
+        self.assertIn("desk — Waits for Apply. It still has the access of family.", self.ask(where + "&look=shared")[1])
         # the API: {groups}, {split} or both; what it was asked wrong
         import urllib.request
         import urllib.error

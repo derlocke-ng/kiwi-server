@@ -149,11 +149,25 @@ def on_disk(*secrets):
     return sorted(names), bad
 
 
+def again(button):
+    """Open page again, while the login is waited for: the same page. (After a wrong password Kanidm forgets where the login came from.)"""
+    seen, launch = [], Browser.launch
+    Browser.launch = lambda self, *_: seen.append(self.page)
+    try:
+        there = button.get_visible()
+        button.emit("clicked")
+    finally:
+        Browser.launch = launch
+    say(there and seen == OPENED[-1:], "Open page again is there and opens the same page")
+
+
 def log_in(win, person):
     Browser.person = person
     n = len(OPENED)
-    win.get_content().get_child().log_in()
+    page = win.get_content().get_child()
+    page.log_in()
     yield from until("the browser", lambda: len(OPENED) > n)
+    again(page.anew)
     yield from until(person + "'s login", lambda: win.node_view is not None)
     yield from settled(1500)
 
@@ -247,6 +261,7 @@ def own(win):
     n = len(OPENED)
     dlg.join()
     yield from until("the browser (%s)" % dlg.note.get_label(), lambda: len(OPENED) > n or dlg.asking is None and dlg.note.get_label())
+    again(dlg.anew)
     yield from until("the network", lambda: win.doc.path and win.me.get("person"), 90000)
     yield from settled(2500)
     say(win.doc.path and win.me.get("person") == "omar" and win.me.get("kind") == "accounts", "it joined by his login, with a copy of the network (%s; %s)" % (
@@ -258,7 +273,10 @@ def own(win):
     yield from settled()
     say(win.covered == "lock" and "omar" in words(win.get_content()), "locked, with his name")
     yield from shot("26-own-locked", win)
-    win.get_content().get_child().with_account()
+    n, page = len(OPENED), win.get_content().get_child()
+    page.with_account()
+    yield from until("the browser", lambda: len(OPENED) > n)
+    again(page.anew)
     yield from until("his own login", lambda: win.covered != "lock")
     yield from settled(1500)
     say(win.node_view is None and win.doc.path is not None, "his login brings his own window back")

@@ -362,11 +362,20 @@ t_takeover() {  # the switch reaches the standby master; tarte goes, and its sta
     on medlar "ping -c2 -W2 -I kiwi-mesh-a 10.106.0.1" </dev/null >/dev/null; check $? "tarte's VPN address answers there"; ways gaps "take$RUN" "$t0"
     vh "$V start $N-tarte" >/dev/null; t=$SECONDS; wait_for 1500 eval '! at_strudel medlar && ! at_strudel quince && on medlar "ping -c2 -W2 -I kiwi-mesh-a 10.106.0.1"'; check $? "tarte is back, and the nodes are on it again ($((SECONDS - t)) s after its start)"; [ "$(running tarte)" = "$new" ]; check $? "tarte runs with the new key"; ways stop; }
 
+clocks() {      # after a pause of the VMs their clocks are behind, and a signed request from the past is refused
+    local n off; for n in ctl tarte crostata quince medlar; do off=$(($(on $n 'date +%s' </dev/null 2>/dev/null) - $(date +%s)))
+        [ "$off" -ge -3 ] && [ "$off" -le 3 ] || { on $n "date -s @$(date +%s) >/dev/null" </dev/null; say "  $n's clock was $off s off: set"; }; done; }
+fits() {        # the lab folder is shared, and at its limit every VM in it is paused: no case from 147 GB on
+    local g; g=$("$HOME/kiwi-dev/tools/lemroom.sh" 0 0 2>/dev/null | grep -oE 'folder [0-9]+' | tr -dc 0-9); say "  the lab folder: ${g:-?} GB"; [ "${g:-999}" -lt 147 ]; }
+undisturbed() { # SINCE: was no VM paused by the lab's guard since then? A case it hit does not count
+    vh "[ -z \"\$(journalctl --since @$1 -o cat -q --no-pager | grep 'suspended $N-')\" ]"; }
+
 t_status() { vh "$V list --all | grep -E 'Id|$N-'; du -sh $D; du -sh $D/* | sort -h | tail -8"; "$HOME/kiwi-dev/tools/lemroom.sh" 1 1; }
 
 case ${1:-} in
 vms|network|devices|standby|status|down) c=$1; shift; "t_$c" "$@" ;;
-case) c=$2; shift 2; "t_$c" "$@" ;;
+case) c=$2; shift 2; fits || { say "FAIL no room for a case"; exit 1; }; clocks; since=$(vh 'date +%s'); "t_$c" "$@"
+    undisturbed "$since"; check $? "no VM was paused meanwhile (else this run does not count)" ;;
 do) shift; "$@" ;;
 on) shift; on "$@"; exit ;;
 kiwi) shift; k "$@"; exit ;;

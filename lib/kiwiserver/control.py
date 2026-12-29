@@ -10322,12 +10322,14 @@ class Control:
         # A machine still off or left alone to carry the network had no try of its own.
         off = set(re.findall(r"^:: (\S+) is switched off: skipped", said, re.M))
         left = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
-        kept = off | left | waiting
+        # (nor one that sleeps by its window or runs on demand: nobody wakes it, its update comes when it is back)
+        asleep = set(re.findall(r"^(?:warning: |:: )(\S+) is asleep: skipped", said, re.M))
+        kept = off | left | asleep | waiting
         # ... nor had one the job stopped before
         stopped = {n for names in re.findall(r"Not touched: ([a-z0-9, -]+?)\.?\s*$", said, re.M) for n in re.split(r",\s*", names)}
         skips = set(re.findall(r"^:: (\S+) skips this maintenance window\.", said, re.M))
         kept |= stopped | skips
-        away = off | left | set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
+        away = off | left | asleep | set(re.findall(r"^(?:warning: |:: )(\S+) is unreachable: skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
@@ -10349,8 +10351,8 @@ class Control:
         for h in wanted:
             if h in done:
                 continue
-            # An automatic network update can find a machine off for the first time. A retry cancelled meanwhile stays cancelled.
-            if own and h not in data and (h not in off | left | waiting or h in self._retrying):
+            # An automatic network update can find a machine off or asleep for the first time. A retry cancelled meanwhile stays cancelled.
+            if own and h not in data and (h not in off | left | asleep | waiting or h in self._retrying):
                 continue
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
             persons = own and e.get("action") != "update" and e.get("user") != "control"

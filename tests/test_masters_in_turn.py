@@ -214,7 +214,7 @@ class TestUpdateTakesThemInTurn(Base):
         self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "gate": {"role": "master", "master": self.master()},
             "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
-        self.away, self.events, self.back, self.agent = set(), [], {}, None
+        self.away, self.events, self.back, self.agent, self.refuses = set(), [], {}, None, set()
         self.images = 0         # what the update of the container images returns
         self.answer = ""
         self.role_answer = ""
@@ -226,6 +226,8 @@ class TestUpdateTakesThemInTurn(Base):
 
         def run(tgt, text, data=None, runner=None, **kw):
             name = tgt.split("@")[-1].split(".")[0]
+            if name in self.refuses:
+                remote._fail(tgt, subprocess.CompletedProcess([], 255, b"", ("%s: Permission denied (publickey)." % tgt).encode()))
             if name in self.away:
                 remote._fail(tgt, subprocess.CompletedProcess([], 255, b"", ("ssh: connect to host %s port 22: Connection timed out" % name).encode()))
             if self.checking == "lost" and 'rm -f "$mark"' in text and "checking-images" in text:
@@ -904,6 +906,19 @@ class TestUpdateTakesThemInTurn(Base):
         self.assertIn("failed: pear", err)
         self.assertEqual(self.events, ["role pear", "role lime"])
         self.assertIn("lime", cli.fleet_state(f)["rendered"])
+
+    def test_on_demand_is_asleep_only_while_nothing_answers(self):
+        """One that answers and refuses the login is no sleeping machine: said as asleep it would be tried again for ever."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"desk": {"on_demand": True}, "pear": {}}})
+        self.away.add("desk")
+        rc, out, err = self.run_cli("apply", f.path, "--careful")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("desk is asleep: skipped, nothing changed there", out)
+        self.away, self.refuses = set(), {"desk"}
+        rc, out, err = self.run_cli("apply", f.path, "--careful")
+        self.assertEqual(rc, 1)
+        self.assertNotIn("is asleep", out)
+        self.assertIn("desk is unreachable: skipped, nothing changed there", err)
 
     def test_a_master_that_is_away_leaves_the_other_one_alone(self):
         """The machine that does not come back: nothing is changed on the master that carries everyone."""

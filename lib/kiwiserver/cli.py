@@ -7365,7 +7365,8 @@ def cmd_apply(args):
             except KiwiError as e:
                 if mine:
                     state[h.name] = "is unreachable"
-                if asleepmod.now_asleep(h) or h.cfg.get("on_demand"):
+                if isinstance(e, remote.Unreachable) and (asleepmod.now_asleep(h) or h.cfg.get("on_demand")):
+                    # (one that refuses the login is not asleep: the control node would try it again for ever)
                     # off as it should be (its sleep window, or it runs on demand): no failure of the update (research,
                     # 13 Dec 2026: one such machine made every update end "failed"); the control node brings it its
                     # update when it is back

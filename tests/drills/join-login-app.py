@@ -236,11 +236,11 @@ def own(win):
     dlg.everybody.set_active(False)
     n = len(OPENED)
     dlg.join()
-    yield from until("the browser", lambda: len(OPENED) > n)
+    yield from until("the browser (%s)" % dlg.note.get_label(), lambda: len(OPENED) > n or dlg.asking is None and dlg.note.get_label())
     yield from until("the network", lambda: win.doc.path and win.me.get("person"), 90000)
     yield from settled(2500)
     say(win.doc.path and win.me.get("person") == "omar" and win.me.get("kind") == "accounts", "it joined by his login, with a copy of the network (%s; %s)" % (
-        win.me, words(win.get_visible_dialog())[-300:] if win.get_visible_dialog() else ""))
+        win.me, dlg.note.get_label()))
     if not win.doc.path:
         return
     yield from shot("25-own", win)

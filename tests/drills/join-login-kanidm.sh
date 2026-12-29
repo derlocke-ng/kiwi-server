@@ -4,6 +4,7 @@
 # Playwright's image). Everything is made up and on 127.0.0.1 of the machine it runs on: a lab VM with podman (root), about 3 GB of images.
 #
 #   tests/drills/join-login-kanidm.sh [WORKDIR]      (the checkout is the folder it is run from; pictures in WORKDIR/join-*/shots)
+#   ONLY=app …                                       (Kiwi Server alone, a password is enough)
 #
 # join-login-kanidm.py walks: a password only (waits, a device of hers says yes), Not me, a new password, no role, a wrong id, a
 # request from another address, a shared computer's login, then the same with a second factor required (no yes needed), and "Log in on
@@ -64,8 +65,8 @@ while :; do
         echo "$rc" >"$b.rc"; mv "$b.tmp" "$b.out"
     done; sleep 0.2
 done & loop=$!
-podman run --rm --name "$run-walk" --memory 3g --ipc=host "${py[@]}" "$B" sh -c \
-  "pip install -q --break-system-packages --root-user-action=ignore playwright==1.55.0 2>&1 | grep -v notice; python3 tests/drills/join-login-kanidm.py walk" || { podman logs "$run-page" 2>&1 | tail -n 20; tail -n 5 loop.log; exit 1; }
+[ "${ONLY:-}" != app ] && podman run --rm --name "$run-walk" --memory 3g --ipc=host "${py[@]}" "$B" sh -c \
+  "pip install -q --break-system-packages --root-user-action=ignore playwright==1.55.0 2>&1 | grep -v notice; python3 tests/drills/join-login-kanidm.py walk" || [ "${ONLY:-}" = app ] || { podman logs "$run-page" 2>&1 | tail -n 20; tail -n 5 loop.log; exit 1; }
 A=${APP_IMAGE:-localhost/kiwi-suite:app}
 if podman image exists "$A"; then       # Kiwi Server, without a network but the control page's door
     cat /etc/ssl/certs/ca-certificates.crt page.crt > trust.pem 2>/dev/null || cp page.crt trust.pem

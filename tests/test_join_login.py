@@ -827,6 +827,16 @@ class TestElsewhere(Marked):
         self.assertEqual(self.send("/api/controllers/waiting")[0], 401)
         self.assertNotIn("pixel", dict(c.controllers()))
 
+    def test_the_right_here_and_the_accounts_role_both_count(self):
+        self.marked()
+        waiting = self.c.join_logins.waiting
+        self.assertEqual([w["name"] for w in waiting("laptop", True, "mira")], ["pixel"])
+        self.assertEqual(waiting("laptop", True, ""), [])                       # whose it is has to be known
+        with mock.patch.object(self.c, "role_of", return_value="operator"):     # who asks may less here than their account
+            self.assertEqual(waiting("laptop", True, "mira"), [])
+        with mock.patch.object(self.c, "account_role", return_value="operator"):
+            self.assertEqual(waiting("laptop", True, "mira"), [])
+
     def test_it_becomes_a_device_of_who_allows_it(self):
         ident = self.marked()
         self.c._roles_put({"mira": ["admins"], "omar": ["admins"]})

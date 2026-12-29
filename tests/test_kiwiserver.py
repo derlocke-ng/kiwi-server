@@ -26364,7 +26364,7 @@ class TestRotate(Base):
         h.role_settings_raw["vip"] = {"address": "192.168.10.1/24"}
         key = "192.168.10.1/vip/password"
         self.assertIn(key, self.rotate._kept_of(f, self.ms, [h]))
-        self.rotate.aside_of(f, self.ms, h)()
+        f.change_pins(lambda pins: self.rotate.aside(pins, self.rotate.aside_of(f, self.ms, h)))
         self.assertTrue(any(k.startswith("removed/") for k in f.pins()))
         self.assertFalse(any(k.endswith("/" + key) for k in f.pins()))
 

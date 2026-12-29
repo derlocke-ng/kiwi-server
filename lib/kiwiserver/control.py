@@ -37,7 +37,7 @@ import urllib.parse
 import yaml
 
 from . import targets as systems
-from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
+from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
 from . import shape as shapemod, updateskip
 from .util import KiwiError
 
@@ -1936,6 +1936,8 @@ class Control:
         if self.store is not None and self.store.swap_begun() and not self._finish_change():
             raise util.Unsaved("not-saved", self.NOT_SAVED % "a change of the keys still waits for the disk")
         if self.store is None or not self.store.is_open() or not self._pushed():
+            if leaving.waits(self.fleet_dir):       # (first, or what is added now under that name got the old keys)
+                self.save_fleet()
             return
         if self._waits():
             raise util.Unsaved("login-first", self._first(self.LOGIN_FIRST))
@@ -2026,8 +2028,9 @@ class Control:
             self.audit("control", "the changes that were not saved are saved now")
 
     def save_again(self):
-        """Each round of the loop, after a save that failed (a full disk): once more, when no job holds the network's data."""
-        if not self._unsaved or self.locked() or self._pushed() or not self.lock.acquire(blocking=False):
+        """Each round of the loop, after a save that failed (a full disk) or a removal that was cut off (leaving.py): once more, when no
+        job holds the network's data."""
+        if not (self._unsaved or leaving.waits(self.fleet_dir)) or self.locked() or self._pushed() or not self.lock.acquire(blocking=False):
             return
         try:
             with self._push_lock(0):        # (a push is under way: the next round)
@@ -2114,6 +2117,13 @@ class Control:
             self._saved[name] = hashlib.sha256(data).hexdigest()
             self._age[name] = hashlib.sha256(blob).hexdigest()      # (what was written, whatever lies there by now)
             self._note_files()
+        if leaving.waits(self.fleet_dir):       # (only now is a removed machine out of the file on the disk: what its name has goes)
+            try:
+                leaving.finish(self.fleet_path)
+            except util.LockBusy:
+                pass                            # (that removal is about to write the file)
+            except (KiwiError, OSError) as e:   # (tried again at the next save and each round of the loop: save_again)
+                util.warn("control: what a removed machine had by its name is still there: %s" % e)
 
     # ---- unlocking by itself: a ring on another machine ------------------------------
     # Opt-in (`unlock: { control: <ring> }` on the control node). After a login the key the

@@ -1507,13 +1507,14 @@ class Fleet:
         text = "/".join(("machine", host.name, host.hostname) + tuple(self.name_mark("machine", host.hostname)))
         return "%s %s" % (host.name, hmac.new(salt.encode(), text.encode(), hashlib.sha256).hexdigest()[:16])
 
-    def name_is_free(self, kind, name):
+    def name_is_free(self, kind, name, kept=None):
         """One of that name leaves the network: the next one derives others (name_mark), and the keys it had before a
         new seed count no more, nor a desktop's signing key and the one-time key of its enrolment code. A desktop's LUKS
-        passwords, the one of now and those from before, are set aside with the date, as a machine's are."""
+        passwords, the one of now (`kept`: clientagent.disk_kept, by the name mark it had) and those from before, are set aside with
+        the date, as a machine's are."""
         import secrets
         from . import clientagent
-        now = clientagent.disk_kept(self, name) if kind == "desktop" and self.has_seed() else {}      # (by the name mark it has yet)
+        now = kept if kept is not None else clientagent.disk_kept(self, name) if kind == "desktop" and self.has_seed() else {}
 
         def free(pins):
             for k, v in now.items():

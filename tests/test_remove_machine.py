@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from test_kiwiserver import Base, write  # noqa: E402
 from test_masters import FLEET  # noqa: E402
-from kiwiserver import cli, config, masters, remote, setup as setupmod, util, wgplain  # noqa: E402
+from kiwiserver import cli, clientagent, config, leaving, masters, remote, setup as setupmod, util, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -349,3 +349,105 @@ class TestCheckedFirst(RemoveBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCutOffAtTheFleetFile(RemoveBase):
+    """Backlog 722: the power went between the fleet file and the marks. The next one of that name got the old keys."""
+    NET = FLEET % "" + "  fig: {role: bare}\nclients:\n  desk: {}\n  anna-pc: {}\n"
+
+    def setUp(self):
+        super().setUp()
+        self.f = self.network(self.NET)
+        self.f.seed()
+        self.host = self.f.hosts["papaya"].hostname
+        self.db, self.cert = self.host + "/immich/db_password", self.f.resolve_path("secrets/ca/hosts/%s/privkey.pem" % self.host)
+        self.f.change_pins(lambda pins: pins.update({self.db: "old", ".signing-key/desktop/desk": "old"}))
+        write(self.cert, "old")
+        cli.record_applied(self.f, "papaya")
+
+    def cut(self, after, *args):
+        """The command, and the power gone at the write of the fleet file, before it or right `after`."""
+        save = util.write_text
+
+        def cut(path, *a, **kw):
+            if path != self.path or after:
+                save(path, *a, **kw)
+            if path == self.path:
+                raise Cut
+        with mock.patch.object(util, "write_text", cut), self.assertRaises(Cut):
+            self.cli(*args)
+        self.assertTrue(leaving.waits(self.tmp))
+
+    def left(self):
+        """What is there by the name papaya."""
+        pins = self.load().pins()
+        return [x for x, there in ((self.db, self.db in pins), ("report key", ".again/machine/" + self.host not in pins), ("onion keys", ".again/onion/papaya" not in pins),
+                                   ("certificate", os.path.exists(self.cert)), ("applied", "papaya" in cli.fleet_state(self.f).get("applied", {}))) if there]
+
+    def test_a_machine(self):
+        self.cut(True, "remove", self.path, "papaya", "--yes")
+        self.assertNotIn("papaya", self.load().hosts)
+        self.assertEqual(len(self.left()), 5)           # (the power was gone)
+        self.assertEqual(self.cli("list", self.path)[0], 0)
+        self.assertEqual(self.left(), [])
+        self.assertFalse(leaving.waits(self.tmp))
+        pins = self.load().pins()
+        self.assertEqual([v for k, v in pins.items() if k.startswith("removed/") and k.endswith("/" + self.db)], ["old"])
+        # and once only: one of its name that is added now keeps what it gets
+        self.cli("list", self.path)
+        self.assertEqual(self.load().pins(), pins)
+
+    def test_a_second_or_standby_master_leaves_no_key(self):
+        f = self.load()
+        files = masters.files_of(f, "crumble-b")
+        self.assertTrue(files)
+        self.cut(True, "remove", self.path, "crumble-b", "--yes")
+        self.assertEqual(self.cli("list", self.path)[0], 0)
+        self.assertEqual([p for p in files if os.path.exists(p)], [])
+
+    def test_a_desktop(self):
+        kept = clientagent.disk_kept(self.load(), "desk")
+        self.cut(True, "desktop", "remove", self.path, "desk")
+        self.assertNotIn(".again/desktop/desk", self.load().pins())
+        self.assertEqual(self.cli("list", self.path)[0], 0)
+        pins = self.load().pins()
+        self.assertIn(".again/desktop/desk", pins)
+        self.assertNotIn(".signing-key/desktop/desk", pins)
+        # the LUKS password its disk has is set aside, not one of the next desktop's
+        aside = {k.split("/", 2)[2]: v for k, v in pins.items() if k.startswith("removed/")}
+        self.assertEqual(aside, {k: clientagent._disk_text(v) for k, v in kept.items()})
+        self.assertNotIn(".again/desktop/anna-pc", pins)
+
+    def test_cut_off_before_it_changes_nothing_of_the_machine(self):
+        for args in (("remove", self.path, "papaya", "--yes"), ("desktop", "remove", self.path, "desk")):
+            self.cut(False, *args)
+            was = self.load().pins()
+            self.assertEqual(self.cli("list", self.path)[0], 0)
+            self.assertFalse(leaving.waits(self.tmp))
+            self.assertEqual(self.load().pins(), was)
+        self.assertEqual(len(self.left()), 5)
+
+    def test_a_removal_under_way_elsewhere_is_left_alone(self):
+        import threading
+        self.cut(True, "remove", self.path, "papaya", "--yes")
+        held, done = threading.Event(), threading.Event()
+
+        def other():
+            with util.dir_lock(self.f.resolve_path("secrets")):
+                held.set()
+                done.wait(60)
+        t = threading.Thread(target=other)
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(done.set)
+        held.wait(60)
+        self.assertEqual(self.cli("list", self.path)[0], 0)
+        self.assertTrue(leaving.waits(self.tmp))
+
+    def test_a_copy_of_the_control_nodes_data_waits_for_the_control_node(self):
+        """The marks are random: made here and there they would differ."""
+        self.cut(True, "remove", self.path, "papaya", "--yes")
+        with mock.patch.object(cli, "to_control_node", lambda _dir: True):
+            self.assertEqual(self.cli("list", self.path)[0], 0)
+        self.assertTrue(leaving.waits(self.tmp))
+        self.assertEqual(len(self.left()), 5)

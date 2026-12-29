@@ -46,7 +46,7 @@ On the control page, open **Backups** and press **Back up…** at *Backup to fil
 |---|---|
 | one file | open the app first: Nextcloud, Immich and others have a trash and older versions |
 | an app's data | **Backups**, **Restore…** at the machine, then choose the app and the day. What the app has now is replaced |
-| files, and their machine is off or gone | see what each backup holds: **Backups**, **Open…** at the machine, then **Open files…** at Nextcloud. Every person's files, read on the backup server. Admins only, and each folder opened is a line in **Activity**. Files that Nextcloud itself encrypts cannot be read there |
+| files, and their machine is off or gone | see what each backup holds: **Backups**, **Open…** at the machine, then **Open files…** at Nextcloud. A click on a file downloads it. Tick several files or folders to get them as one ZIP. Every person's files, read on the backup server. Admins only, and each folder opened and each download is a line in **Activity**. Files that Nextcloud itself encrypts cannot be read there |
 | a whole machine | install it again under the same name. It restores its data automatically unless its *Restore after rebuild* is *hold*: [Recovery](recovery.md#a-machine-is-lost-or-was-replaced) |
 | the backup server | install it again under the same name. With an offsite copy, its backups come back from there automatically |
 | the network itself | [Recovery](recovery.md#the-controller-or-control-node-with-the-network-data-is-lost) |

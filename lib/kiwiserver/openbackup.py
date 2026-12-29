@@ -14,6 +14,7 @@ small board: so many files of one folder come in one run over the whole folder w
 import concurrent.futures
 import contextlib
 import datetime
+import fcntl
 import hashlib
 import itertools
 import json
@@ -904,12 +905,15 @@ class Download:
     `length`: it broke off. It ends with close(), or on its own where nobody reads for STALLS seconds: a browser that stopped
     taking the bytes would hold restic, its lock and the only download of that backup server."""
     STALLS = 600
+    PIECE = 1 << 18         # bytes in the page's memory at a time: each piece goes through every layer of the page
     SILENT = 300            # seconds without a byte from the backup server (it says so itself after 60)
 
     def __init__(self, p, host, most, stop=None):
         self.p, self.used, self.shut = p, time.monotonic(), threading.Event()
         self.reading = threading.Lock()
         try:
+            with contextlib.suppress(OSError, AttributeError):          # (a pipe as large as a piece, where the system lets it)
+                fcntl.fcntl(p.stdout, fcntl.F_SETPIPE_SZ, self.PIECE)
             said, until = b"", time.monotonic() + most
             while not said.endswith(b"\n"):
                 if select.select([p.stdout], [], [], 0.5)[0]:
@@ -937,13 +941,13 @@ class Download:
                 self.close()
 
     def read(self):
-        """The next bytes, at most 64 KiB; b"" at the end, or where it broke off."""
+        """The next bytes, at most PIECE; b"" at the end, or where it broke off."""
         with self.reading:
             self.used = time.monotonic()
             try:
                 if self.shut.is_set() or not select.select([self.p.stdout], [], [], self.SILENT)[0]:
                     return b""
-                return os.read(self.p.stdout.fileno(), remote.PIECE)
+                return os.read(self.p.stdout.fileno(), self.PIECE)
             finally:
                 self.used = time.monotonic()
 

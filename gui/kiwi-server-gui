@@ -12757,6 +12757,8 @@ class Window(Adw.ApplicationWindow):
                 return lambda: self.control_page(do)
             if bits == ["controllers", "accounts"]:     # (it asks for a login of one's own there)
                 return lambda: self.on_page(do)
+            if bits in (["controllers", "lost"], ["controllers", "move"]):      # (Rotate keys; Rekey to hybrid…)
+                return self.ui_action("lost" if bits[1] == "lost" else "rekey")
             if bits[0] == "machines" and len(bits) == 1:
                 def machines():
                     self.m_filter.set_text(urllib.parse.unquote_plus(q.get("q", "")))

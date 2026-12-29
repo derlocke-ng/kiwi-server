@@ -537,6 +537,14 @@ class AppPlaces(unittest.TestCase):
             w.ui_action(path)()
             self.env["Gtk"].UriLauncher.new.assert_called_with(w.control_url() + path)
 
+    def test_rotate_keys_and_rekey_open_by_their_address(self):
+        """An offboarding's By hand and Compliance name them by address: their buttons did nothing here (backlog 721)."""
+        self.env["RotateDialog"] = mock.Mock()
+        self.w.ui_action("/controllers/lost")()
+        self.env["RotateDialog"].return_value.present.assert_called_once_with(self.w)
+        self.w.ui_action("/controllers/move")()
+        self.w.rekey.assert_called_once()
+
     def test_download_the_whole_network_ca(self):
         w = self.w
         pem = "first\nsecond\n"

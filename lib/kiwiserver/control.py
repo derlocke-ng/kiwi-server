@@ -108,7 +108,7 @@ ACTIONS = {
                                         # as it lists it (ai load --save; backlog 41, 18 Dec 2026)
     "card": ("card", True),             # a board's disk image onto the SD card in a reader of a machine (card.py, backlog 542):
                                         # hosts [the board, the machine]; at: the drive's by-id name; module: seen-MARK of what
-                                        # was shown, and typed-NAME for a drive that is not plainly an SD card
+                                        # was shown, and typed-NAME for a drive that is not empty or no SD card
 }
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)

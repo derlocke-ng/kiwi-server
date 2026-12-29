@@ -18,8 +18,8 @@ same file.
 
 | The drive | |
 |---|---|
-| an SD card in a reader (USB, or the board's own slot) | offered |
-| a USB stick or disk, a card over 256 GB | only with its name (`sdb`) typed |
+| an empty SD card in a reader (USB, or the board's own slot) | offered |
+| a card with something on it, a USB stick or disk, a card over 256 GB | only with its name (`sdb`) typed |
 | the system disk, a disk with mounts other than desktop automounts, an open LUKS volume, LVM, swap, a RAID member | never |
 | a disk the network knows: a data disk in a machine's settings or report | never |
 | write-protected, too small for the image, without a by-id name | never |
@@ -56,5 +56,5 @@ kiwi-server card ~/kiwi/fleet.yaml opi --on lime     # the card reader of the ma
 ```
 
 To write without a prompt, check the drive in the `--porcelain` output and
-pass its `seen` value with `--erase --seen MARK`. For a USB drive or a card
-over 256 GB, also give its name with `--typed NAME` (for example, `--typed sdb`).
+pass its `seen` value with `--erase --seen MARK`. For a card with something on it, a
+USB drive or a card over 256 GB, also give its name with `--typed NAME` (for example, `--typed sdb`).

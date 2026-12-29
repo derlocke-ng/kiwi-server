@@ -2927,7 +2927,7 @@ WRITE_CARD = "Write card…"
 CARD_NONE = "No card found"
 CARD_NONE_LINE = "Put it into a card reader of a machine."
 CARD_ASK_DESC = "%s. Everything on it is erased."
-CARD_ASK_INFO = "A drive that is not plainly an SD card is written only with its name typed, never by one click."
+CARD_ASK_INFO = "A drive with something on it, or that is not plainly an SD card, is written only with its name typed."
 CARD_INFO = "Read back after the write. A write that is cut off leaves no partition table."
 
 
@@ -2971,8 +2971,8 @@ def card_place(board, image, here=False, machines=None):
 
 
 def card_drive_place(board, on, d, image):
-    """One drive before it is written: what it is and what is on it, then Write (asked first), or for one that is not plainly an
-    SD card its name typed (card.allowed). `on`: the machine whose reader holds it ("": this computer)."""
+    """One drive before it is written: what it is and what is on it, then Write (asked first), or for one that is not empty or
+    not plainly an SD card its name typed (card.allowed). `on`: the machine whose reader holds it ("": this computer)."""
     what = "SD card" if d["kind"] == "card" else "USB drive"
     where = on or "this computer"
     do = "card:%s:%s:%s:%s" % (board, on, d["seen"], d["id"])

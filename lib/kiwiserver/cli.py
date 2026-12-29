@@ -15598,8 +15598,16 @@ def cmd_stick(args):
             fixed = stickmod.not_removable(objects, args.device)
             if fixed:
                 util.say("%s is not removable: %s" % (shown, fixed))
-            if input("Write %s to %s%s? EVERYTHING ON IT IS ERASED. [y/N]: " % (
-                    os.path.basename(args.file), shown, " (%s)" % what if what else "")).strip().lower() not in ("y", "yes"):
+            if args.sha256 is None and not stickmod.recorded(args.file):
+                util.warn("%s has no checksum here: nothing shows whether it is whole" % os.path.basename(args.file))
+            on, name = stickmod.on_it(objects, args.device), os.path.basename(shown)
+            question = "Write %s to %s%s? EVERYTHING ON IT IS ERASED" % (os.path.basename(args.file), shown, " (%s)" % what if what else "")
+            if on:
+                util.say("%s is not empty: %s" % (shown, ", ".join(on)))
+                go = input("%s. Type its name, %s: " % (question, name)).strip() == name
+            else:
+                go = input("%s. [y/N]: " % question).strip().lower() in ("y", "yes")
+            if not go:
                 util.say("nothing written")
                 return
             stickmod.verify(src, args.sha256)       # (the file can have changed while the question stood)
@@ -15692,7 +15700,7 @@ def cmd_card(args):
         cardmod.allowed(dict(d, ask=""), args.seen)       # (refused: said now, before any question)
         ident = d["id"]
         if d["ask"]:
-            util.say("%s is not plainly an SD card: %s" % (d["name"], d["ask"].lower()))
+            util.say("%s: %s" % (d["name"], d["ask"]))
             typed = input("Type its name, %s, to write %s's image onto it. EVERYTHING ON IT IS ERASED: " % (d["name"], board.name)).strip()
         elif input("Write %s's image onto it? EVERYTHING ON IT IS ERASED. [y/N]: " % board.name).strip().lower() not in ("y", "yes"):
             util.say("nothing written")
@@ -17167,7 +17175,7 @@ def build_parser():
     s.add_argument("--on", help="the machine of the network whose card reader holds it (else: this computer)")
     s.add_argument("--known-stdin", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--seen", help="the mark of the drive as it was shown (--porcelain's seen): another one is not written")
-    s.add_argument("--typed", help="its name as typed, for a drive that is not plainly an SD card")
+    s.add_argument("--typed", help="its name as typed, for a drive that is not empty or not plainly an SD card")
     s.add_argument("--erase", action="store_true", help="write without asking: everything on the card is erased")
     s.add_argument("--file", dest="image_file", help="the disk image (default: the board's built one)")
     s.add_argument("--sha256", help="the image's SHA-256 as its build named it: another file is not written")

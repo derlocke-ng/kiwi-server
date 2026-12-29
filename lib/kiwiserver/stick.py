@@ -194,9 +194,17 @@ def not_removable(objects, device):
     return "%d GB %s" % (round(int(b.get("Size") or 0) / 10 ** 9), model)
 
 
+def on_it(objects, device):
+    """What is on the drive, ["KIWI (vfat)", "sdb2 (ext4)", …]: its partitions, or a file system on the whole of it. [] is empty."""
+    path, b, _drive = _drive_of(objects, device)
+    found = [i[BLOCK] for _p, i in sorted(objects.items()) if BLOCK in i and (i.get(PART) or {}).get("Table") == path]
+    return ["%s (%s)" % (x.get("IdLabel") or os.path.basename(_text(x.get("Device"))), x.get("IdType") or "no file system")
+            for x in found or ([b] if b.get("IdUsage") else [])]
+
+
 def about(devices, bus=None):
-    """{/dev/sdX: (its stable name, its not_removable line, which drive it is)} of these devices, as UDisks2 has them now;
-    {} where it cannot say."""
+    """{/dev/sdX: (its stable name, its not_removable line, which drive it is, what is on it)} of these devices, as UDisks2 has
+    them now; {} where it cannot say."""
     try:
         objects = (bus or Bus()).objects()
     except KiwiError:
@@ -205,7 +213,7 @@ def about(devices, bus=None):
     for d in devices:
         try:
             drive, stable, _shown = pin(objects, d)
-            out[d] = (stable, not_removable(objects, d), drive)
+            out[d] = (stable, not_removable(objects, d), drive, on_it(objects, d))
         except KiwiError:
             pass
     return out
@@ -230,6 +238,11 @@ def _source(image, sha256=None):
     except BaseException:
         src.close()
         raise
+
+
+def recorded(image):
+    """Whether a build left the sum of this file beside it."""
+    return os.path.lexists(image + (".install" if image.endswith(".iso") else ".sha256"))
 
 
 def verify(src, sha256=None):

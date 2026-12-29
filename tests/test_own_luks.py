@@ -157,6 +157,18 @@ class TestOwnLuks(Base):
             luks.swap(h, "core@fig")
         self.assertEqual((disk.key, luks.current_key(h), self.left(h)), (OWN, OWN, ["fig.key"]))
 
+    def test_debian_passphrase_set_after_the_install_media_were_made(self):
+        h = self.machine()
+        once = luks.install_key(h)
+        h.cfg["debian"]["passphrase"] = OWN
+        disk = Disk(once)
+
+        def keep():
+            self.assertIn(disk.key, [util.read_text(os.path.join(os.path.dirname(luks.key_file(h)), f)) for f in self.left(h)])
+        with mock.patch.object(remote, "run", disk.run):
+            luks.swap(h, "core@fig", keep=keep)
+        self.assertEqual((disk.key, luks.current_key(h), self.left(h)), (OWN, OWN, ["fig.key"]))
+
     def test_debian_keeps_the_installers_password_until_that_disk_answers(self):
         h, old, supplied = self.machine(key="old disk"), Disk("old disk"), " new disk "
         h.cfg["debian"].update(passphrase=supplied, reencrypt=True)
@@ -347,6 +359,21 @@ class TestOwnLuks(Base):
         for entries in ([], [""], ["half"]):
             unlock.record_boot_key(h, entries)
         self.assertFalse(os.path.exists(unlock._known_hosts(h)))
+
+    def test_a_new_installations_boot_ssh_session_ends_too(self):
+        h = self.machine(once="image password", key="old disk")
+        for accepted in (False, True):
+            if accepted:
+                write(luks.install_boot_file(h), "[192.168.1.23]:2222 ssh-ed25519 NEW\n")
+            replies = [subprocess.CompletedProcess([], 255, b"", b"Host key verification failed")]
+            if accepted:
+                replies.append(subprocess.CompletedProcess([], 1, b"", b"cryptsetup failed"))
+            ssh = mock.Mock(side_effect=replies + [subprocess.TimeoutExpired("ssh", unlock.TYPED_TAKES)])
+            with mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(unlock, "_unlock_key", return_value="id"), \
+                    self.assertRaisesRegex(KiwiError, "within %d s" % unlock.TYPED_TAKES):
+                unlock.type_key(h, ways=[("192.168.1.23", 2222, None)], runner=ssh)
+            self.assertEqual([call.kwargs["timeout"] for call in ssh.call_args_list], [unlock.TYPED_TAKES] * (len(replies) + 1))
+            self.assertEqual(os.path.isfile(luks.install_boot_file(h)), accepted)
 
     def test_a_later_image_than_the_one_whose_boot_key_was_accepted(self):
         h = self.machine(key="old disk")

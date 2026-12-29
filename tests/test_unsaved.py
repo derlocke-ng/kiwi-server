@@ -495,17 +495,37 @@ class Restarted(WebBase):
         self.assertEqual(util.read_text(self.c.fleet_path), "changed")
         self.assertTrue(st.is_open())
 
-    def test_a_push_that_cannot_be_unpacked_leaves_both_files_open(self):
+    def test_a_push_that_cannot_be_unpacked_closes_and_keeps_both_files(self):
         st = self.c.store
+        _, good = self.c.export()
         util.write_bytes(st.file, storemod.encrypt_bytes(st.recipients, b"broken tar"), 0o600)
         util.write_text(self.c.fleet_path, "changed")
         util.write_text(os.path.join(st.link, "mine"), "mine")
+        before = storemod.snapshot(st.link)
         with self.assertRaisesRegex(util.KiwiError, "Cannot read the files"):
             self.c.reload_if_pushed()
-        self.assertTrue(st.is_open() and st.changed())
-        self.assertEqual(util.read_text(self.c.fleet_path), "changed")
-        self.assertEqual(util.read_text(os.path.join(st.link, "mine")), "mine")
+        self.assertTrue(self.c.locked())
+        self.assertFalse(os.path.lexists(self.c.fleet_path) or os.path.lexists(st.link))
+        for name, data in (("fleet.yaml", b"changed"), ("secrets", before)):
+            saved, = [f for f in os.listdir(self.c.dir) if f.startswith(name + ".age.unsaved-")]
+            self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)), data)
+        self.assertTrue(any("closed" in line and "Cannot read the files" in line for line in self.said()))
         self.assertFalse(any(n.startswith(".opening-") for n in os.listdir(self.run_dir)))
+        self.assertTrue(self.c.replace(self.c.export()[0], good, "lime"))
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+
+    def test_a_broken_push_keeps_even_an_unchanged_store(self):
+        st = self.c.store
+        before = storemod.snapshot(st.link)
+        util.write_bytes(st.file, storemod.encrypt_bytes(st.recipients, b"broken tar"), 0o600)
+        with mock.patch.object(st, "keep", side_effect=OSError("full")), self.assertRaisesRegex(OSError, "full"):
+            self.c.reload_if_pushed()
+        self.assertEqual(storemod.snapshot(st.link), before)
+        with self.assertRaisesRegex(util.KiwiError, "Cannot read the files"):
+            self.c.reload_if_pushed()
+        self.assertTrue(self.c.locked())
+        saved, = [f for f in os.listdir(self.c.dir) if f.startswith("secrets.age.unsaved-")]
+        self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)), before)
 
     def test_the_push_opens_only_the_secret_store(self):
         c, st = self.c, self.c.store

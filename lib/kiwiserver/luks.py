@@ -212,7 +212,10 @@ def supplied_key(host):
 def on_media(host):
     """(one-time password, the one set in the settings): what the newest install media have, one of the two. Apply and Unlock go by this."""
     once = one_time_key(host) if uses_one_time_key(host) else ""
-    return once, "" if once else supplied_key(host)
+    supplied = "" if once else supplied_key(host)
+    if not once and not supplied and host.target == "debian" and atrest.written(host):
+        once = one_time_key(host)      # a password set after the install media were made is not on them
+    return once, supplied
 
 
 def install_boot_file(host):
@@ -413,16 +416,16 @@ def choose(host, password):
 
 
 def _set_in_the_settings(host, new):
-    """armbian.passphrase of a board whose image a builder made: the disk just took `new` in place of the one-time password, and
+    """Debian or a board whose image a builder made: the disk just took `new` in place of the one-time password, and
     the one that is set goes in after it, as one a person chose (the owner, 28 Dec 2026: who set it relies on it). In two steps:
     the installed card may have that very password while the image waits, and the first step tells the two cards apart. One typed
     since (LUKS password… in the menu) is the newer word."""
-    typed = str((host.cfg.get("armbian") or {}).get("passphrase") or "") if host.target == "armbian" and uses_one_time_key(host) else ""
+    typed = str((host.cfg.get(host.target) or {}).get("passphrase") or "")
     if not typed or typed == new or chosen(host):
         return
     why = untypable(typed)
     if why:
-        util.warn("%s: armbian.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, why))
+        util.warn("%s: %s.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, host.target, why))
         return
     _make(own_file(host), 0, typed)
 

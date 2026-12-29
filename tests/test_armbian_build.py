@@ -38,6 +38,21 @@ class TestBoardBuild(unittest.TestCase):
         self.cfg.update(build_ref="main", kernel_build="false")
         self.assertIn("armbian.kernel_build", " ".join(self.host.validate(None)))
 
+    def test_build_folder(self):
+        for folder, reason in (("/", "root"), ("///", "root"), ("/tmp/..", "root"), ("build", "absolute"), ("/tmp/a:b", ":")):
+            with self.subTest(folder=folder), mock.patch.object(subprocess, "Popen") as run:
+                self.cfg["builder_dir"] = folder
+                self.assertEqual(self.host.validate(None), [])
+                warning, = [w for w in self.host.warnings if "armbian.builder_dir" in w]
+                self.assertIn(reason, warning)
+                with self.assertRaises(util.KiwiError) as caught:
+                    armbian_build.image(self.host, self.d + "/opi.img.xz")
+                self.assertIn(warning, str(caught.exception))
+                run.assert_not_called()
+        self.cfg["builder_dir"] = "/var/tmp/my builds/"
+        self.assertEqual(self.host.validate(None), [])
+        self.assertFalse(any("armbian.builder_dir" in w for w in self.host.warnings))
+
     def met(self):
         """The board was set up: its SSH host key is on record."""
         util.write_text(self.host.fleet.resolve_path("secrets/known_hosts"), "10.0.0.9 ssh-ed25519 AAAA\n%s ssh-ed25519 AAAA\n"

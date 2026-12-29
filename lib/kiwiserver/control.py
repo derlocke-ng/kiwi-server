@@ -3694,9 +3694,16 @@ class Control:
                 self._say_replaced(lost)
                 return "locked"
             except (KiwiError, OSError) as e:
-                # The new store is open and a fleet file beside it is not (a full RAM, a damaged file): every job would find no network.
-                if any(os.path.islink(p) and not os.path.exists(p) for p in map(self._fleet_file, FLEET_FILES)):
+                # A broken archive leaves the old store open. Even without edits it may be the last good copy.
+                broken = isinstance(e, storemod.BrokenArchive)
+                if broken or any(os.path.islink(p) and not os.path.exists(p) for p in map(self._fleet_file, FLEET_FILES)):
                     self.answers.keep_own()
+                    if broken:
+                        if kept is None:
+                            kept = storemod.snapshot(self.store.link)
+                            path = self.store.keep("secrets", kept, identity=self._identity)
+                            self.audit("control", "The previous secret store is kept in %s" % path)
+                        self.store.close_kept(kept)
                     self._close(rescued=True)
                     self.audit("control", "closed: the network data that came in does not open: %s" % (str(e).splitlines() or ["?"])[0][:160])
                     self._say_replaced(lost)

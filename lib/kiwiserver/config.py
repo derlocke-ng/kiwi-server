@@ -332,6 +332,18 @@ _USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-", "sk-ssh-ed25519@", "sk-ecdsa-sha2-")
 
 
+def armbian_builder_problem(folder):
+    if folder:
+        path = str(folder)
+        if not os.path.isabs(path):
+            return "armbian.builder_dir needs an absolute path on the builder"
+        if not os.path.normpath(path).strip("/"):
+            return "armbian.builder_dir cannot be the root folder (/)"
+        if ":" in path:
+            return "armbian.builder_dir cannot contain ':' because it separates the folders in a container mount"
+    return ""
+
+
 def armbian_build_ref(ref):
     """One name for git fetch, never an option or a refspec. A short commit id cannot be fetched by id."""
     if not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./+-]*", ref):
@@ -743,6 +755,9 @@ class Host:
         if self.target == "armbian" and not isinstance(ab, dict):
             errs.append("armbian must be a mapping with the board's settings")
         elif self.target == "armbian":
+            why = armbian_builder_problem(ab.get("builder_dir"))
+            if why:
+                self.warnings.append(why)
             if not (ab.get("board") or ab.get("image_url")):
                 errs.append("armbian.board is missing (its name at dl.armbian.com, e.g. odroidn2 or odroidm1)")
             if ab.get("variant") not in ("minimal", "server"):

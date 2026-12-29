@@ -2825,6 +2825,14 @@ def _last_words(r, sent=""):
     return lines[-1] if lines else "no message"
 
 
+def _send_password(host, runner, argv, key):
+    try:
+        return runner(argv, input=key.encode(), capture_output=True, timeout=TYPED_TAKES)
+    except subprocess.TimeoutExpired:
+        raise KiwiError("%s: its boot system took the connection and did not open the disk within %d s: type the LUKS "
+                        "password at its console, then update it" % (host.name, TYPED_TAKES))
+
+
 def _as_new_installation(host, address, port, runner):
     """Only a one-time password may go to an unknown boot system. A supplied password stays on the new disk,
     so its boot system must prove it holds the key the person accepted for that install.
@@ -2844,7 +2852,7 @@ def _as_new_installation(host, address, port, runner):
                      "-o", "StrictHostKeyChecking=%s" % ("yes" if path else "accept-new"), "-o", "GlobalKnownHostsFile=/dev/null",
                      "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + remote.ssh_opts(identities=False)
                     + ["-p", str(port), "root@%s" % address, "unlock"])
-            return runner(argv, input=words.encode(), capture_output=True)
+            return _send_password(host, runner, argv, words)
         r = send(key, pinned) if accepted else None
         if r is None or not supplied and _key_not_on_record(r):     # (or a later image than the one whose key was accepted)
             accepted = False
@@ -3014,12 +3022,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 continue
             if via and _not_sure(host, a, sshport, doubts, clock):
                 continue
-            try:
-                r = runner(_initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via), input=key.encode(),
-                           capture_output=True, timeout=TYPED_TAKES)
-            except subprocess.TimeoutExpired:
-                raise KiwiError("%s: its boot system took the connection and did not open the disk within %d s: type the LUKS "
-                                "password at its console, then update it" % (host.name, TYPED_TAKES))
+            r = _send_password(host, runner, _initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via), key)
             if _key_not_on_record(r):
                 # (through a tunnel only the boot key on record: a stranger there gets nothing, not even the one-time key)
                 wrong[(a, sshport)] = via or a

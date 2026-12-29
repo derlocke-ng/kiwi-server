@@ -23,6 +23,75 @@ LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib")
 
 
 class Making(tk.StoreBase):
+    def cut_init(self, when):
+        code = """from kiwiserver import cli, store
+import os, shutil, sys
+folder, when = sys.argv[1:]
+st = store.Store(folder)
+if when != "linked":
+    store.keyring_read = lambda sid: (None, False)
+def stop(fn, at, path):
+    def call(*args, **kw):
+        result = fn(*args, **kw)
+        if when == at and args[1] == path:
+            os._exit(17)
+        return result
+    return call
+os.link = stop(os.link, "published", st.file)
+os.rename = stop(os.rename, "moved", st.link + ".replaced")
+os.symlink = stop(os.symlink, "linked", st.link)
+remove = shutil.rmtree
+def cut(path, *args, **kw):
+    if path == st.link + ".replaced" and when == "removing":
+        os.remove(os.path.join(path, "seed"))
+        os._exit(17)
+    return remove(path, *args, **kw)
+shutil.rmtree = cut
+cli.main(["secrets", "init", os.path.join(folder, "fleet.yaml"), "--classic-keys"])
+"""
+        child = subprocess.run([sys.executable, "-c", code, self.tmp, when], env=dict(os.environ, PYTHONPATH=LIB),
+                               capture_output=True, text=True, timeout=15)
+        self.assertEqual(child.returncode, 17, child.stderr)
+        return [word for word in child.stdout.split() if store.is_identity(word)]
+
+    def test_a_cut_before_the_recovery_key_was_shown(self):
+        for when in ("published", "moved", "linked"):
+            with self.subTest(when):
+                self.assertEqual(self.cut_init(when), [])
+                rc, out, err = self.run_cli("secrets", "status", self.f.path, "--porcelain")
+                self.assertEqual(rc, 0, err)
+                self.assertFalse(json.loads(out)["store"])
+                self.assertIn("interrupted", err)
+                self.assertFalse(os.path.lexists(self.secrets + ".replaced") or os.path.islink(self.secrets))
+                self.assertEqual(util.read_text(os.path.join(self.secrets, "deep/key")), "private")
+        self.assertIn(b"private", store.decrypt_file(self.init(), store.Store(self.tmp).file))
+
+    def test_restart_after_the_link_before_the_key_was_shown(self):
+        self.assertEqual(self.cut_init("linked"), [])
+        st = store.Store(self.tmp)
+        sid = st.store_id()
+        self.assertTrue(store.keyring_get(sid))
+        shutil.rmtree(st.runtime())
+        with mock.patch.dict(os.environ, XDG_RUNTIME_DIR=os.path.join(self.tmp, "new-session")):
+            st.recover_move()
+        self.assertFalse(st.exists() or os.path.lexists(st.link + ".replaced"))
+        self.assertEqual(util.read_text(os.path.join(st.link, "deep/key")), "private")
+        self.assertIsNone(store.keyring_get(sid))
+
+    def test_a_cut_removing_the_plain_folder(self):
+        key, = self.cut_init("removing")
+        st = store.Store(self.tmp)
+        tk.write(os.path.join(st.link + ".replaced", "deep/key"), "a later edit")
+        rc, out, err = self.run_cli("secrets", "status", self.f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(json.loads(out)["store"])
+        self.assertFalse(os.path.lexists(st.link + ".replaced"))
+        self.assertIn(b"private", store.decrypt_file(key, st.file))
+        where = os.path.join(self.tmp, "control")
+        saved, = [f for f in os.listdir(where) if f.startswith("secrets.age.unsaved-")]
+        self.assertIn(b"a later edit", store.decrypt_file(key, os.path.join(where, saved)))
+        self.assertIn(saved, err)
+
     def test_no_lease(self):
         st = store.Store(self.tmp)
         with mock.patch.object(fcntl, "fcntl", side_effect=OSError(errno.EOPNOTSUPP, "no leases")):
@@ -80,10 +149,15 @@ st.init()
         child = subprocess.run([sys.executable, "-c", code, self.tmp], env=dict(os.environ, PYTHONPATH=LIB), timeout=10)
         self.assertEqual(child.returncode, 17)
         st = store.Store(self.tmp)
-        with self.assertRaisesRegex(KiwiError, "starting"):
-            st.exists()
+        copy = util.read_bytes(os.path.join(st.file + ".starting", "copy"))
+        with mock.patch.object(util, "warn") as warned:
+            self.assertFalse(st.exists())
         self.assertEqual(util.read_text(os.path.join(st.link, "deep/key")), "private")
-        self.assertTrue(util.read_bytes(os.path.join(st.file + ".starting", "copy")))
+        kept, = [name for name in os.listdir(st.dir) if name.startswith("before-save-")]
+        self.assertIn(kept, str(warned.call_args_list))
+        self.assertTrue(copy)
+        self.assertEqual(util.read_bytes(os.path.join(st.dir, kept, "secrets.age.starting", "copy")), copy)
+        self.assertIn(b"private", store.decrypt_file(st.init()[0], st.file))
 
     def test_the_first_copy_stops_before_fdopen(self):
         st, opened = store.Store(self.tmp), os.fdopen

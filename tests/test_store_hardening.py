@@ -484,11 +484,14 @@ class TestChangingWhoCanOpen(StoreBase):
         self.assertFalse(st.swap_begun())
 
     def test_the_new_recovery_key_must_give_back_the_open_tree(self):
-        self.init()
+        old = self.init()
         st = self.st
-        decrypt = st._decrypt
-        with mock.patch.object(st, "_decrypt", lambda key: decrypt(key)[:-1]), self.assertRaisesRegex(KiwiError, "keep the old"):
-            st.new_recovery()
+        decrypt, new = st._decrypt, store.keygen(st.pq())[0]
+        with mock.patch.object(st, "_decrypt", lambda key: decrypt(key)[:-1]), self.assertRaisesRegex(KiwiError, "new recovery key.*both"):
+            st.new_recovery(secret=new)
+        self.assertEqual(decrypt(new), store.snapshot(st.link))
+        with self.assertRaises(KiwiError):
+            decrypt(old)
 
     def test_recovery_checks_for_a_closed_store_before_and_after_keeping_the_key(self):
         recovery = self.init()

@@ -835,7 +835,7 @@ def confirms(n, by, mine="yes"):
     if mine == "yes":
         say("Not confirmed yet" not in text(pg), "nothing is left to confirm")
     else:
-        say("Denied." in text(pg), "it is denied")
+        say("That login ended" in text(pg), "it is denied")
         other = n.seat("emergency")
         page = other.new_page()
         page.goto(SITE + "/")

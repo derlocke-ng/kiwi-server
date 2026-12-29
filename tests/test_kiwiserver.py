@@ -10120,6 +10120,37 @@ class TestJoinOverVpn(Base):
         self.assertIn("systemd-run", joinmod.OFF)                           # detached: the session may run over it
         self.assertEqual(dropped, ["nashi"])
 
+    def test_the_join_key_goes_before_the_detached_teardown(self):
+        conf = os.path.join(self.tmp, "kiwi-join.conf")
+        write(conf, self.WG)
+        tools = {
+            "systemctl": '[ "$1" != disable ] || { [ -f "$CONF" ] && exit "$DISABLE"; exit 2; }',
+            "systemd-run": '''[ ! -e "$CONF" ] || exit 3
+                while [[ $1 == --* ]]; do shift; done
+                exec "$@"''',
+            "ip": "exit 0",
+            "nft": "exit 0",
+        }
+        for name, body in tools.items():
+            path = os.path.join(self.tmp, "bin", name)
+            write(path, '#!/bin/bash\necho "${0##*/} $*" >> calls\n' + body + '\n')
+            os.chmod(path, 0o755)
+        for code in (1, 0):
+            env = dict(os.environ, PATH=self.tmp + "/bin:" + os.environ["PATH"], CONF=conf, DISABLE=str(code))
+            write(os.path.join(self.tmp, "calls"), "")
+            r = subprocess.run(["bash", "-c", joinmod.OFF.replace(joinmod.CONF, conf)], cwd=self.tmp, env=env, capture_output=True)
+            calls = util.read_text(os.path.join(self.tmp, "calls")).splitlines()
+            self.assertEqual(r.returncode, code, calls)
+            self.assertEqual(calls[0], "systemctl disable wg-quick@kiwi-join.service")
+            if code:
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(util.read_text(conf), self.WG)
+            else:
+                self.assertFalse(os.path.exists(conf))
+                self.assertTrue(calls[1].startswith("systemd-run "))
+                self.assertEqual(calls[2:], ["systemctl stop wg-quick@kiwi-join.service", "ip link del kiwi-join",
+                                             "ip -4 rule del priority 4242 table 4242", "nft flush set inet kiwi_mesh join"])
+
     def test_only_for_installed_systems(self):
         data = {"defaults": self.base_defaults(), "hosts": {
             "gate": {"role": "master", "target": "coreos-ram", "install": {"over_vpn": True}, "master": self.master()}}}
@@ -26124,10 +26155,45 @@ class TestRotate(Base):
         run(self.rotate._ADD, new)
         run(self.rotate._ADD, new)                 # a retry before the old key went
         self.assertEqual(self.keys_on("a").count(self.new()), 1)
-        run(self.rotate._DROP)
+        run(self.rotate._DROP, new)
         self.assertNotIn(self.old, self.keys_on("a"))
         self.assertEqual(util.read_text(unrelated), KEY + "\n")
         self.assertEqual(os.stat(unrelated).st_mtime, 100)
+
+    def test_the_old_login_stays_if_the_new_key_disappears_after_the_probe(self):
+        self.rotate.begin(self.f)
+        f = os.path.join(self.home("a"), ".ssh", "authorized_keys")
+        os.rename(f + ".d/ignition", f)
+        os.chmod(f, 0o600)
+        before = util.read_text(f)
+        new = util.read_text(self.key + ".pub").strip()
+        env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], FAKE_HOME=self.home("a"))
+
+        def run(body, replacement=new):
+            script = self.rotate._script(body, self.user, self.old, replacement)
+            return subprocess.run(["bash", "-c", script], env=env, capture_output=True)
+
+        self.assertEqual(run(self.rotate._ADD).returncode, 0)
+        both = before + "\n" + new + "\n"
+        self.assertEqual(util.read_text(f), both)
+        self.assertNotEqual(run(self.rotate._DROP, "").returncode, 0)
+        self.assertEqual(util.read_text(f), both)
+        write(f, before)
+        self.assertNotEqual(run(self.rotate._DROP).returncode, 0)
+        self.assertEqual(util.read_text(f), before)
+        write(f, both)
+        # A partial filter result can contain the new key. The final write can fail too.
+        for fault in ({"grep": 'if [ "$1" = -vF ]; then tail -1 "${!#}"; exit 2; fi\nexec /bin/grep "$@"'},
+                      {"cat": "exit 1", "mv": "exit 1"}):
+            for name, body in fault.items():
+                util.write_text(os.path.join(self.bin, name), "#!/bin/bash\n" + body + "\n", 0o755)
+            self.assertNotEqual(run(self.rotate._DROP).returncode, 0)
+            self.assertEqual(util.read_text(f), both)
+            for name in fault:
+                os.remove(os.path.join(self.bin, name))
+        self.assertEqual(run(self.rotate._DROP).returncode, 0)
+        self.assertEqual(util.read_text(f), KEY + "\n" + new + "\n")
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
 
     def test_a_missing_ssh_directory_is_made_private(self):
         path = os.path.join(self.home("a"), ".ssh")

@@ -245,12 +245,15 @@ _DROP = r'''
 set -eu
 U=$1; old=$2
 H=$(getent passwd "$U" | cut -d: -f6)
+blob=$(printf '%s' "$3" | cut -d' ' -f2)
+[ -n "$H" ] && [ -n "$blob" ] || exit 1
 for f in "$H/.ssh/authorized_keys" "$H"/.ssh/authorized_keys.d/*; do
     [ -f "$f" ] || continue
     grep -qF -- "$old" "$f" || continue
-    grep -vF -- "$old" "$f" > "$f.kiwi" || true
-    cat "$f.kiwi" > "$f"
-    rm -f "$f.kiwi"
+    # The login probe was a separate connection. Check what will remain before replacing the file.
+    t=$(mktemp "${f%/*}/.kiwi.XXXXXX")
+    grep -vF -- "$old" "$f" > "$t" && grep -qF -- "$blob" "$t" &&
+        cp --attributes-only --preserve=mode,ownership "$f" "$t" && mv -fT "$t" "$f" || { rm -f "$t"; exit 1; }
 done
 '''
 
@@ -277,7 +280,7 @@ def host(fleet, h, tgt, state, runner=subprocess.run):
         remote.run(tgt, _script(_ADD, user, old, new), runner=runner)
         if not _opens(tgt, priv, runner):
             raise KiwiError("%s: the new SSH key does not open it: the old one stays" % h.name)
-        remote.run(tgt, _script(_DROP, user, old), runner=runner)
+        remote.run(tgt, _script(_DROP, user, old, new), runner=runner)
     if state["ssh"].get("ca") and sshca.exists(fleet):
         sshca.install(fleet, h, tgt)
 

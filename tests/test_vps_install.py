@@ -799,6 +799,19 @@ class TestInstall(unittest.TestCase):
         rc, said = run(client, "vps", "restart", self.path, "gate")
         self.assertEqual(rc, 0, said)
 
+    def test_a_ram_restart_refuses_an_image_for_another_server_or_disk(self):
+        util.write_text(self.path, util.read_text(self.path).replace("ucore", "coreos-ram"))
+        h = config.Fleet.load(self.path).hosts["gate"]
+        image = dict(installmod.disks(h), ref="7", key="gate.iso", pending=False, media="old")
+        client = provider()
+        client.attached_iso.return_value = image["key"]
+        for field, value in (("ref", "west"), ("disk", "/dev/vdz")):
+            with self.subTest(field=field):
+                old = dict(image, **{field: value})
+                cli.change_state(self.f, lambda s: s.update(server_installs={"netcup:7": old}))
+                with self.assertRaisesRegex(util.KiwiError, "gate.iso no longer matches"):
+                    installmod.check_attached(h.fleet, client, 7, restart=True)
+
     def test_a_change_during_upload_stops_before_power_off(self):
         client = provider()
         client.upload_iso.side_effect = lambda *a, **kw: util.write_text(self.path, util.read_text(self.path).replace("server: 7", "server: 8"))

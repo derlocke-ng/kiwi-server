@@ -231,6 +231,7 @@ def walk():
         say("Added" in text(pg), "its page says so")
         shot(pg, "4-added")
         big.goto(SITE + "/controllers")
+        big.locator("text=New devices").scroll_into_view_if_needed()
         shot(big, "5-new-devices")
         ctx.close()
 

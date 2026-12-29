@@ -735,7 +735,7 @@ def home(net):
         parts.append(reset_part(net["reset"], net.get("side")))
     if net.get("emergency_logins"):
         parts.append(emergency_part(net["emergency_logins"], net.get("mode") == "accounts"))
-    parts += joining_parts(net.get("joining"), overview=True)
+    parts += waiting_devices(net.get("joining"), overview=True) + new_devices(net.get("joining"), overview=True)
     # what waits for a person first, then the counts (521 B1: "Only the problems maybe could move up")
     waiting = {m["name"] for m in ms if machtable.state(m) == "unlock"}
     attention = [(name, p) for name, p in n["attention"] if name not in waiting]     # (listed with its Unlock disk)
@@ -902,36 +902,42 @@ def emergency_part(logins, accounts_mode=False):
 JOIN_ANSWERS = ("allow", "refuse", "not-me", "again")
 
 
-def joining_parts(j, overview=False):
-    """The devices that wait for a yes, with whose they are, their fingerprint and from where; those that joined by a login lately,
-    with Not me; and the accounts whose logins let no device in after it (joinlogin.py). `j`: {waiting, joined, stopped} as the
-    control node says them to who looks (GET /api/controllers/waiting). `overview`: only what this person can answer."""
-    j, parts = j or {}, []
+def _joins(r):
+    """Whose a device that joins is, what it is and from where."""
+    return " · ".join(x for x in ("Tried a second time" if r.get("again") else "", r.get("person") or "", r.get("kind") or "",
+                                  "from %s" % r["from"] if r.get("from") else "") if x)
 
-    def about(r):
-        return " · ".join(x for x in ("Tried a second time" if r.get("again") else "", r.get("person") or "", r.get("kind") or "",
-                                      "from %s" % r["from"] if r.get("from") else "") if x)
-    waiting = []
+
+def waiting_devices(j, overview=False):
+    """The devices that wait for a yes, with whose they are, their fingerprint and from where (joinlogin.py). `j`: {waiting,
+    joined, stopped} as the control node says them to who looks (GET /api/controllers/waiting). `overview`: only what this person
+    can answer."""
+    j, waiting = j or {}, []
     for r in j.get("waiting") or []:
         at = "%s:%s" % (r["name"], r["fingerprint"])
         gets = "It gets the role of %s." % r["person"] if r.get("person") else "It becomes a controller."
         buttons = {"allow": button("Allow", "join-allow:" + at, "suggested", ["Allow %s?" % r["name"], "Its screen shows %s? %s" % (r["fingerprint"], gets), "Allow"]),
                    "refuse": button("Refuse", "join-refuse:" + at)}
         if r["can"] or not overview:
-            waiting.append(row(r["name"], "%s\n%s" % (about(r), r["fingerprint"]), dot="warn", lines=2, buttons=[buttons[w] for w in ("allow", "refuse") if w in r["can"]]))
-    if waiting:
-        parts.append(group("Waiting devices", waiting, info="Compare the fingerprint with the one on the device's screen. Without an answer the request ends after 15 minutes.",
-                           key="joining"))
-    joined = [row(r["name"], "%s\n%s" % (about(r), util.at(r["at"], "%d %b %H:%M")), lines=2, buttons=[
-        button("Not me" if r["mine"] else "Not theirs", "join-not-me:" + r["name"], "destructive",
+            waiting.append(row(r["name"], "%s\n%s" % (_joins(r), r["fingerprint"]), dot="warn", lines=2, buttons=[buttons[w] for w in ("allow", "refuse") if w in r["can"]]))
+    return [group("Waiting devices", waiting, info="Compare the fingerprint with the one on the device's screen. Without an answer the request ends after 15 minutes.",
+                  key="joining")] if waiting else []
+
+
+def new_devices(j, overview=False):
+    """What joined by a login lately, with Not me, and the accounts whose logins add no device after it. `overview`: only this
+    person's own, for a day."""
+    j, parts = j or {}, []
+    joined = [row(r["name"], "%s\n%s" % (_joins(r), util.at(r["at"], "%d %b %H:%M")), lines=2, buttons=[
+        button("Not me…" if r["mine"] else "Not theirs…", "join-not-me:" + r["name"], "",
                ["Put %s out?" % r["name"], "No other device joins by the login of %s until the password is changed." % r["person"], "Put out"])])
-        for r in j.get("joined") or [] if r["mine"] or not overview]
+        for r in j.get("joined") or [] if not overview or (r["mine"] and time.time() - r["at"] < 86400)]
     if joined:
         parts.append(group("New devices", joined, info="Joined by a login in the last seven days. Not me puts the device out.", key="joined"))
     stopped = [row(s["name"], "Since %s, until the password is changed" % util.at(s["at"], "%d %b %H:%M"), dot="bad", buttons=[
         button("Allow again", "join-again:" + s["name"], "", ["Allow joins again?", "Whoever knows the password of %s can log in a new device again." % s["name"], "Allow"])]
         if s["can"] else []) for s in j.get("stopped") or []]
-    if stopped:
+    if stopped and not overview:
         parts.append(group("Joins stopped", stopped, info="Somebody said Not me. A new password or another admin lets this account add devices again.", key="joins-stopped"))
     return parts
 
@@ -5672,11 +5678,12 @@ def controllers(net):
     parts = []
     if not accounts and (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
-    parts += joining_parts(net.get("joining"))          # (what waits for a person first)
+    parts += waiting_devices(net.get("joining"))        # (what waits for a person first)
     if "admins" in net:
         parts.append(admins_group(net["admins"] or {}))
     parts.append(group("Controllers", rows, info=CONTROLLERS_INFO,
                        buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")]))
+    parts += new_devices(net.get("joining"))
     inv = net.get("invites")
     if inv:
         parts.append(group("Controller invites", [

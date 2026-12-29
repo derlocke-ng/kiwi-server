@@ -138,16 +138,17 @@ class CredentialReset:
         """`key`: the controller's own secret key, for a closed store only (finish): the notification settings are in it, and
         who closed it first and asked then would be told of nowhere."""
         self.look()
-        c, mine = self.control, self._admin(name)
-        if c.network_mode() != "password":
-            raise KiwiError("This network has no password to reset.")
-        if c.locked():
-            self._its_key(mine, key)
-            try:
-                self._read = self._channels(key)
-            except (OSError, ValueError, tarfile.TarError) as e:        # (the controllers are told all the same)
-                util.warn("control: the notification settings could not be read: %s" % e)
-        r = self.wait.ask(name, mine)
+        with self._alone():
+            c, mine = self.control, self._admin(name)
+            if c.network_mode() != "password":
+                raise KiwiError("This network has no password to reset.")
+            if c.locked():
+                self._its_key(mine, key)
+                try:
+                    self._read = self._channels(key)
+                except (OSError, ValueError, tarfile.TarError) as e:        # (the controllers are told all the same)
+                    util.warn("control: the notification settings could not be read: %s" % e)
+            r = self.wait.ask(name, mine)
         self.audit(name, "asked for a credential reset", address=address)
         self._tell(self._asked(r))
 
@@ -300,8 +301,6 @@ class CredentialReset:
         from . import control as controlmod
         c, st, password = self.control, self.control.store, (password or "").strip()
         self.look()
-        if c.network_mode() != "password":
-            raise KiwiError("This network has no password to reset.")
         if len(password) < controlmod.MIN_PASSWORD:
             raise KiwiError("the network password needs %d characters at least: it guards every secret of the network" % controlmod.MIN_PASSWORD)
         if not storemod.is_public(recovery) or not re.fullmatch(r"[0-9a-f]{64}", str(copy_key or "")):
@@ -312,6 +311,8 @@ class CredentialReset:
         # (a stop comes before this, or finds nothing to stop; a desktop's report waits: with the store open and its signing
         # pair not, a new pair would be made, answers.ready)
         with self._alone(), c.answers.steady(), self.wait.lock:
+            if c.network_mode() != "password":
+                raise KiwiError("This network has no password to reset.")
             if st.swap_begun():         # (no other password on top of it: these two count)
                 raise util.NamedError("swap-begun", "both are new already, and the disk failed in the last step")
             mine, r = self._admin(name), self.wait.request

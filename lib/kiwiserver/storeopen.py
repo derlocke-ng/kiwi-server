@@ -28,14 +28,30 @@ def record(path):
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return None
-        got = json.loads(util.read_text(path))
+        return _record(util.read_bytes(path))
     except FileNotFoundError:
         raise
-    except (OSError, ValueError):
+    except OSError:
+        return None
+
+
+def _record(data):
+    try:
+        got = json.loads(data)
+    except ValueError:
         return None
     ok = isinstance(got, dict) and (got.get("roles") is None or isinstance(got["roles"], bool)) and isinstance(got.get("controllers"), dict) \
         and all(isinstance(e, dict) for e in got["controllers"].values())
     return got if ok and got.get("mode", "password") in ("accounts", "password") else None
+
+
+def tree_mode(tree):
+    """A controller has only the record in the decrypted store."""
+    name = "secrets/controllers.json"
+    got = _record(tree[name]) if name in tree else {}
+    if got is None:
+        raise Damaged(name)
+    return got.get("mode", "password")
 
 
 def mode(st, *, copy=False):

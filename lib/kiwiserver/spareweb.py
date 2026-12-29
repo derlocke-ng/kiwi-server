@@ -16,7 +16,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import VERSION, bodylimit, charge as chargemod, spare, takeover, util, web
+from . import VERSION, bodylimit, charge as chargemod, spare, storeopen, takeover, util, web
 from .util import KiwiError
 
 SCREEN = """{% extends "base.html" %}{% block title %}Spare control node · Kiwi{% endblock %}{% block main %}
@@ -206,6 +206,10 @@ def make_app(fleet_path, clock=time.time, taker=None):
             body = None
         body = body if isinstance(body, dict) else {}
         anyway = body.get("anyway") is True
+        if not isinstance(body.get("password"), str):
+            got = await run_in_threadpool(spare.received, fleet_dir)
+            if not got or not os.path.isfile(os.path.join(got["dir"], storeopen.FILE)):
+                return JSONResponse({"error": "a JSON object: {password, anyway}"}, status_code=400)
         try:
             if isinstance(body.get("password"), str):
                 await run_in_threadpool(take, request, body["password"], anyway)

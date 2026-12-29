@@ -905,6 +905,14 @@ class LoginTest(WebBase):
         self.assertIn("Wrong password", other)
         self.assertIn("log in with your account", answers[0])
 
+    def test_store_open_needs_a_controller_login(self):
+        expired = self.c._controller_token("phone", "phone|1|old")
+        for path in ("/api/store/open", "/api/v1/store/open"):
+            for headers in ({}, {"Authorization": "Bearer " + expired}, {"X-Real-IP": "192.168.2.42"}):
+                with self.subTest(path=path, headers=headers):
+                    self.assertEqual(self.send(path, {"password": self.PW}, **headers)[:2], (401, {"error": "who?"}))
+        self.assertFalse(self.c.failures.get("127.0.0.1"))
+
     def test_store_open_looks_once(self):
         self.c.lock_store()
         self.c.look.reset_mock()

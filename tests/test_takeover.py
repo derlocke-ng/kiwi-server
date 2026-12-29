@@ -1691,6 +1691,9 @@ class TestTheSparesPage(unittest.TestCase):
         return r.status, r.read().decode()
 
     def test_over_the_api(self):
+        for body in ({"recovery": "x"}, {"gen": "y", "key": "z"}):
+            code, text = self.ask("POST", "/api/spare/take", json.dumps(body))
+            self.assertEqual((code, json.loads(text)), (400, {"error": "a JSON object: {password, anyway}"}))
         for wrong in ("x", "[]", "{}", json.dumps({"password": 5})):
             self.assertEqual(self.ask("POST", "/api/spare/take", wrong)[0], 400, wrong)
         for name, status in (("wrong-password", 403), ("too-many-tries", 429), ("taking-over", 409)):

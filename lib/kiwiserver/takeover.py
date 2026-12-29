@@ -13,7 +13,9 @@ On the spare, in this order:
    the higher number from here or from a master (charge.py) and becomes the spare.
 5. The files go to their place; the one before is told, when it answers; this process starts anew as the control node.
 """
+import base64
 import contextlib
+import hmac
 import io
 import json
 import os
@@ -131,7 +133,7 @@ def settle(fleet_dir):
         except OSError:
             listed = None           # (moved in already: only the folder is left)
         if listed is not None:
-            olds = list(controlsync.ON_NODE) + [n[:-4] for n in controlsync.ON_NODE if n.endswith(".yaml.age")]
+            olds = list(spare.NETWORK + controlsync.PLAIN)
             if any(spare.travels(n) for n in listed):
                 olds += spare.state_names(fleet_dir)
             for name in olds:
@@ -183,6 +185,8 @@ def keep_unsent(fleet_dir, work, acked, now=None):
     digest = spare.net_digest(fleet_dir)
     try:
         files, _all = spare.bundle(fleet_dir, work, now)
+        if files.pop(storeopen.FILE, None):
+            files[spare.SUMS] = spare._sums(files)
     except KiwiError:
         return ""
     folder = os.path.join(fleet_dir, UNSENT)
@@ -222,7 +226,7 @@ def hand(host, tgt, out, force, run, spare_at=()):
     when it said nothing at all. `spare_at`: where it asks this spare while it waits (asked_at)."""
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "back": BACK, "force": 1 if force else 0,
              "soon": shlex.quote(SOON), "spare": " ".join(shlex.quote(x) for x in spare_at),
-             "files": " ".join(controlsync.ON_NODE + spare.KNOWN), "stays": "|".join(n.replace(".", "[.]") for n in spare.STAYS)}
+             "files": " ".join(spare.NETWORK + spare.KNOWN), "stays": "|".join(n.replace(".", "[.]") for n in spare.STAYS)}
     heard = []
 
     def runner(argv, **k):          # (what came before the connection broke)
@@ -255,7 +259,7 @@ def unpack(data, out):
     """A tar of the control node's files into `out`: the network data and what goes along (spare.travels), nothing else."""
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         for info in tar:
-            if info.isfile() and (info.name in controlsync.ON_NODE or spare.travels(info.name)):
+            if info.isfile() and (info.name in spare.NETWORK or spare.travels(info.name)):
                 path = os.path.join(out, info.name)
                 os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
                 util.write_bytes(path, tar.extractfile(info).read(), 0o600)
@@ -271,7 +275,7 @@ class Taker:
         self.kiwi = kiwi or [sys.executable, "-m", "kiwiserver"]
         self.again = again or (lambda: os.execv(sys.executable, [sys.executable, "-m", "kiwiserver"] + sys.argv[1:]))
         self.failures = {}
-        self.tokens, self.login_lock = {}, threading.Lock()
+        self._session_key = secrets.token_bytes(32)
         self.step, self.error, self.busy, self.done = "", "", "", False
         self.lock = threading.Lock()
 
@@ -287,20 +291,24 @@ class Taker:
         public = dict(storemod.Store(got["dir"]).ways()).get(name)
         if not public:
             return None
-        token = secrets.token_urlsafe(32)
-        with self.login_lock:
-            self.tokens = {t: v for t, v in self.tokens.items() if v[0] > self.clock()}
-            if len(self.tokens) >= 1024:
-                return None
-            self.tokens[token] = self.clock() + 600, got["digest"], name, public
-        return storemod.encrypt_to(public, token.encode())
+        body = "%s|%d|%s" % (name, int(self.clock()) + 600, secrets.token_hex(16))
+        return storemod.encrypt_to(public, self._token(body, got, public))
+
+    def _token(self, body, got, public):
+        data = ("%s|%s|%s" % (body, got["digest"], public)).encode()
+        return base64.urlsafe_b64encode(body.encode() + hmac.digest(self._session_key, data, "sha256")).rstrip(b"=")
 
     def _device(self, token, got):
-        with self.login_lock:
-            entry = self.tokens.get(token)
-        if not entry or entry[0] <= self.clock() or not got or got["wrong"] or got["digest"] != entry[1]:
-            raise KiwiError("Log in with the device again.")
-        return entry[2], entry[3], storeopen.read(got["dir"])
+        if got and not got["wrong"] and isinstance(token, str):
+            try:
+                body = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))[:-32].decode()
+                name, end, _nonce = body.split("|")
+                public = dict(storemod.Store(got["dir"]).ways()).get(name)
+                if public and int(end) > self.clock() and hmac.compare_digest(self._token(body, got, public), token.encode()):
+                    return name, public, storeopen.read(got["dir"])
+            except ValueError:
+                pass
+        raise KiwiError("Log in with the device again.")
 
     def blob(self, token):
         try:
@@ -328,7 +336,7 @@ class Taker:
                 raise KiwiError("no network data came here yet")
             if got["wrong"]:
                 raise KiwiError("the network data here cannot be used: %s" % got["wrong"])
-            files = {n: util.read_bytes(os.path.join(got["dir"], n)) for n in controlsync.ON_NODE + (spare.STATE_FILE,)
+            files = {n: util.read_bytes(os.path.join(got["dir"], n)) for n in spare.NETWORK + (spare.STATE_FILE,)
                      if os.path.isfile(os.path.join(got["dir"], n))}
             identity = device = None
             try:
@@ -426,12 +434,13 @@ class Taker:
         """The store in its place, open in RAM, as after a login: the process that follows finds it open."""
         from . import control
         c = control.Control(self.path)
-        c.store.recover_move()
-        c._open(identity)
-        if c.network_mode() == "accounts":
-            c._arm_after_open()
-        elif c._identity:
-            c._arm_disk()
+        with c.lock.anyway():
+            c.store.recover_move()
+            c._open(identity)
+            if c.network_mode() == "accounts":
+                c._arm_after_open()
+            elif c._identity:
+                c._arm_disk(identity)
         c.audit(device[0] if device else "admin" if c._identity == identity else "recovery", "this spare control node took over")
         c.say_cut_before()
 

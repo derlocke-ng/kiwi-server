@@ -576,7 +576,7 @@ class Control:
         self.store = storemod.Store(self.fleet_dir)
         try:
             self.store.finish_swap()          # (a credential reset a power cut stopped in its last step: before anything reads)
-        except KiwiError as e:                # (the page has to come up all the same. Opening the store tries it again)
+        except (KiwiError, OSError) as e:     # (the page has to come up all the same. Opening the store tries it again)
             util.warn("control: a change of the keys is still to be finished: %s" % e)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
         # the newest kiwi-server release of this one's major: Update network brings it here first. And the newest there
@@ -1101,7 +1101,7 @@ class Control:
     FLEET_FILE_MAX = 1 << 20
 
     def restore_run(self, code, password, archive, key, address="?", unsigned=False, controller=None):
-        """A network from its copy, with a new password for this page. Returns (recovery key, session token).
+        """A network from its copy, with a new password if it uses one. Returns (recovery key, session token).
         `key` opens the copy: the recovery key, or for the older kind (backup.kind "passphrase") its backup
         passphrase. That kind has no secret store: this node makes one from its secrets/, as a first run does,
         and the recovery key returned is the new store's, shown once; None for a copy that has its store.
@@ -1118,16 +1118,17 @@ class Control:
             if not self.setup_code_ok(code, address):
                 raise KiwiError("that is not the setup code")
             password = (password or "").strip()
-            if len(password) < MIN_PASSWORD:
-                raise KiwiError("the password needs %d characters at least: it guards every secret of the network" % MIN_PASSWORD)
             kind = backupmod.kind(archive or b"")
+            if kind != "store":
+                self._restore_password(password)
             if kind is None:
                 raise util.NamedError("copy", "that file is not a network backup")
+            identity = recovery = None
             try:
                 if kind == "passphrase":
                     recovery, left = self._restore_older(archive, key or "", password, address, controller)
                 else:
-                    recovery, left = None, self._restore_copy(archive, key, password, address, unsigned, controller)
+                    left, identity = self._restore_copy(archive, key, password, address, unsigned, controller)
             except (OSError, ValueError) as e:      # a full RAM folder or disk, say: said on the page, not a wrong try
                 raise KiwiError("the network backup was not restored: %s" % (getattr(e, "strerror", None) or e))
             self.store = storemod.Store(self.fleet_dir)
@@ -1137,10 +1138,16 @@ class Control:
             how = (" of the older kind (its backup passphrase opened it; this node made its secret store, with a new recovery key)"
                    if recovery else " without a signature" if unsigned and "signature" not in backupmod.read_copy(archive)[0] else "")
             phone = next((n for n, k in self.controllers() if controller and k and k in [str(x or "").strip() for x in controller[1:]]), "")
-            self.audit("admin", "the network was restored from a network backup%s on this machine's page%s%s" % (
+            self.audit("admin", "the network was restored from a network backup%s on this machine's page%s%s%s" % (
                 how, "; %d of its files have no place on a control node and were left out" % len(left) if left else "",
-                "; %s asked for it and is a controller" % phone if phone else ""), address=address)
-            session = self.login(password, address)
+                "; %s asked for it and is a controller" % phone if phone else "",
+                ". This network uses accounts. No network password was needed or set" if identity else ""), address=address)
+            if identity:
+                with self.lock.anyway():
+                    self._open(identity)
+                self._arm_after_open()
+            else:
+                session = self.login(password, address)
             if str(session or "").startswith(emergencylogin.PENDING):       # (Emergency only came with the backup: the login page asks who)
                 session = None
         except Exception as e:      # noqa: BLE001 - a full disk, say: logging in on the page works later
@@ -1214,7 +1221,7 @@ class Control:
         return recovery_new, session
 
     def _restore_copy(self, archive, recovery, password, address, unsigned, controller=None):
-        """restore_run for a copy with its secret store, opened with the recovery key. The names left out."""
+        """restore_run for a copy with its secret store, opened with the recovery key. The names left out and the new accounts control key, if any."""
         from . import backup as backupmod
         recovery = "".join((recovery or "").split()).upper()
         if not recovery.startswith("AGE-SECRET-KEY-"):
@@ -1245,13 +1252,13 @@ class Control:
             util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain[fleet_name], 0o600)
             st.unlock(recovery)
             twice = st.one_key_each(recovery=storemod.public_of(recovery))
-            self._keep_restored(tmp, st, password, {names[n]: plain[n] for n in names if n in plain}, plain.get(state_name),
-                                backupmod.made_at(archive), controller)
+            identity = self._keep_restored(tmp, st, password, {names[n]: plain[n] for n in names if n in plain}, plain.get(state_name),
+                                           backupmod.made_at(archive), controller)
             for n in twice:
                 self.audit("admin", "the network backup had two keys for %s: one is left" % n)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        return left
+        return left, identity
 
     def _restore_older(self, archive, passphrase, password, address, controller=None):
         """restore_run for a network backup of the older kind: a gzipped tar of the fleet file and secrets/ in the clear,
@@ -1381,12 +1388,20 @@ class Control:
             raise util.NamedError("controller-name", "the network has a controller named %s already: take another name" % name)
         st.add(name, key)
 
+    @staticmethod
+    def _restore_password(password):
+        if len(password) < MIN_PASSWORD:
+            raise util.NamedError("password", "the password needs %d characters at least: it guards every secret of the network" % MIN_PASSWORD)
+
     def _keep_restored(self, tmp, st, password, plain, state=None, made=None, controller=None):
         """What a restore opened in RAM (`tmp`: the store, open, and its fleet.yaml) onto this node's disk, encrypted:
         the page's new password as a way into the store, the keyring's way gone. `plain`: {"fleet.yaml": bytes, and
         "federation.yaml" when there is one}; `state`: the fleet's .kiwi-state.json; `made`: when the network backup was made. Nothing reaches the machines until
         a person publishes it (restored)."""
         from . import backup as backupmod
+        accounts = storeopen.mode(st) == "accounts"
+        if not accounts:
+            self._restore_password(password)
         marker = os.path.join(self.dir, self.RESTORED)
         staging = os.path.join(self.fleet_dir, self.STAGING)
         # first: should even the undoing below fail, what is left is paused (fails closed)
@@ -1395,12 +1410,17 @@ class Control:
             shutil.rmtree(staging, ignore_errors=True)      # (one a power cut left: encrypted files only)
             os.makedirs(staging, mode=0o700)
             made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
-            made.set_password(password)     # in place of an older network password
+            if not accounts:
+                made.set_password(password)     # in place of an older network password
             roles = backupmod.roles_restored(os.path.join(tmp, "fleet.yaml"), st)
             if any(name == "desktop" for name, _key in st.ways()):
                 st.remove("desktop")        # a keyring's way: there is no keyring on a node
             if controller is not None:      # (before the files are encrypted: it opens them too)
                 self._restoring_controller(made, st, controller)
+            identity = None
+            if accounts:
+                made._account_keys(made._whose(), groups=self.role_groups(), rotate=True)
+                identity = made._identity
             st.lock()
             # everything into the staging folder, on the disk it goes to; then each moved into its place (a rename on
             # one filesystem: whole or not at all), the store last
@@ -1410,8 +1430,12 @@ class Control:
             if state is not None:           # what was set up and applied (names and times): moves and Rebuild need it
                 util.write_bytes(os.path.join(staging, ".kiwi-state.json"), state, 0o600)
                 places.append((".kiwi-state.json", os.path.join(self.fleet_dir, ".kiwi-state.json")))
-            shutil.copyfile(made.salt_file, os.path.join(staging, "salt"))
-            places.append(("salt", self.salt_file))
+            paths = ((made.open_file, self.open_file), (made._persons_file(), self._persons_file())) if accounts else (
+                (made.salt_file, self.salt_file),)
+            for path, dest in paths:
+                name = os.path.basename(path)
+                shutil.copyfile(path, os.path.join(staging, name))
+                places.append((name, dest))
             for name, blob in plain.items():
                 util.write_bytes(os.path.join(staging, name + ".age"), storemod.encrypt_bytes(st.recipients, blob), 0o600)
                 places.append((name + ".age", self._fleet_file(name) + ".age"))
@@ -1440,6 +1464,7 @@ class Control:
             os.rmdir(staging)
         if roles == "again":
             self.audit("admin", "the restored network knows no controller's person: set them again")
+        return identity
 
     @staticmethod
     def _lost(fleet_path, state):
@@ -1553,6 +1578,8 @@ class Control:
     def _open(self, identity, kept=None):
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there. Both or none: a change of the
         password cut off between the two leaves files that this key does not open, and the recovery key opens both."""
+        if not identity:                     # a push replaced the control key
+            raise storemod.WrongKey("that key does not open this secret store")
         was_locked = self.locked()
         self.store.unlock(identity, kept=kept)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
@@ -1589,12 +1616,19 @@ class Control:
         self._note_files()
         # (the folder in memory is a new one: the key into it again. Another key that opened it, the recovery key or a
         # controller's own in a credential reset, is not the control node's)
-        self._identity = identity if storemod.public_of(identity) == self._control_key() else self._ident
+        self._identity = self._current(identity) or self._identity
         if os.path.exists(self._keys_note):
             try:
                 self._for_the_keys_now()
             except (KiwiError, OSError) as e:       # (a full disk: open all the same, and the note stays)
                 util.warn("control: the network's files are not encrypted for the store's new keys yet: %s" % e)
+        # With roles off a password node takes encrypted pushes even while closed. Only now can it
+        # check their record. Such a push cannot turn the password into an accounts login.
+        if accounts and os.path.isfile(self.salt_file) and not os.path.lexists(self.open_file):
+            prior = self._whose_read(self._persons_file()) if os.path.isfile(self._persons_file()) else None
+            if prior and not self.roles_on(prior) and prior.get("mode", "password") == "password":
+                self._whose_put(lambda record: record.update(mode="password"))
+                accounts = False
         if accounts and os.path.lexists(self.salt_file):
             try:
                 os.remove(self.salt_file)
@@ -1674,9 +1708,16 @@ class Control:
     def _ram_key(self):
         return os.path.join(self.store.runtime(), "fleet", self.KEY)
 
+    def _current(self, identity):
+        if identity:
+            with contextlib.suppress(KiwiError):
+                if storemod.public_of(identity) == self._control_key():
+                    return identity
+        return None
+
     @property
     def _identity(self):
-        return self._ident
+        return self._current(self._ident)
 
     @_identity.setter
     def _identity(self, identity):
@@ -1697,17 +1738,17 @@ class Control:
     def _key(self):
         """The key that opens what a controller pushed: the login's, or after a restart of the container the one beside the
         open store, or on this machine's own encrypted disk. None: the next login."""
-        for path in () if self._identity else ([self._ram_key()] if self.store.is_open() else []) + [self.disk_key_file]:
+        identity = self._identity
+        if identity:
+            return identity
+        for path in ([self._ram_key()] if self.store.is_open() else []) + [self.disk_key_file]:
             if not os.path.isfile(path):
                 continue
-            identity = util.read_text(path).strip()
-            try:
-                if storemod.public_of(identity) == self._control_key():
-                    self._identity = identity
-                    break
-            except KiwiError:
-                pass
-        return self._identity
+            identity = self._current(util.read_text(path).strip())
+            if identity:
+                self._identity = identity
+                return self._identity
+        return None
 
     LOGIN_FIRST = "log in on the control page with the network password first: a controller's network data waits to be opened. " \
                   "Nothing was changed"
@@ -1937,10 +1978,10 @@ class Control:
         with self._arming:
             return self._arm_auto()
 
-    def _arm_disk(self):
+    def _arm_disk(self, identity):
         """Its key on its own disk while that disk is encrypted, and never on one that is not."""
         if self._disk_encrypted():
-            util.write_text(self.disk_key_file, self._identity + "\n", 0o600)
+            util.write_text(self.disk_key_file, identity + "\n", 0o600)
             return True
         if os.path.exists(self.disk_key_file):
             os.remove(self.disk_key_file)
@@ -1953,10 +1994,11 @@ class Control:
             self.audit("control", "the secret store's Clevis binding was not set up: %s" % why)
 
     def _arm_auto(self):
-        if self.locked() or not self._identity:
+        identity = self._identity
+        if self.locked() or not identity:
             return None
-        self._arm_disk()
-        return self._bind_auto(self._identity)
+        self._arm_disk(identity)
+        return self._bind_auto(identity)
 
     def _bind_auto(self, identity, writes=None):
         r = subprocess.run(list(self.kiwi) + ["control", "ring", self.fleet_path], capture_output=True, text=True,
@@ -2008,6 +2050,11 @@ class Control:
     def try_auto(self):
         """Locked, and its own encrypted disk or a ring may open it: its key from the disk, else ask the ring. True when
         it opened. Not after a person pressed Lock (until a login or a restart of the control node)."""
+        with self.lock.anyway():
+            self.store.recover_move()
+            return self._try_auto()
+
+    def _try_auto(self):
         if not self.locked() or not self.ready() or self._held_closed:
             return False
         if os.path.isfile(self.disk_key_file):
@@ -2017,21 +2064,16 @@ class Control:
             else:
                 identity = util.read_text(self.disk_key_file).strip()
                 try:
-                    self.store.recover_move()
-                    with self.lock.anyway():
-                        if not self.locked() or self._held_closed:
-                            return False
-                        if self.network_mode() == "accounts" and storemod.public_of(identity) != self._control_key():
-                            raise KiwiError("The key on disk is out of date.")
-                        self._open(identity)
-                        self._note_copy_login()
+                    if self.network_mode() == "accounts" and not self._current(identity):
+                        raise KiwiError("The key on disk is out of date.")
+                    self._open(identity)
+                    self._note_copy_login()
                     self.audit("control", "secret store opened by itself: its key is on its own encrypted disk")
                     return True
                 except KiwiError:
                     pass                        # an older password's key: the ring, or the next login
         if not os.path.isfile(self.auto_file):
             return False
-        self.store.recover_move()
         try:
             c = subprocess.run(["clevis", "decrypt"], input=util.read_bytes(self.auto_file), capture_output=True, timeout=45)
         except (OSError, subprocess.TimeoutExpired):
@@ -2040,13 +2082,10 @@ class Control:
         if c.returncode != 0 or not identity.startswith("AGE-SECRET-KEY-"):
             return False
         try:
-            with self.lock.anyway():
-                if not self.locked() or self._held_closed:
-                    return False
-                if self.network_mode() == "accounts" and storemod.public_of(identity) != self._control_key():
-                    return False
-                self._open(identity)
-                self._note_copy_login()
+            if self.network_mode() == "accounts" and not self._current(identity):
+                return False
+            self._open(identity)
+            self._note_copy_login()
         except KiwiError:
             return False                         # an older password's key: the next login makes a new one
         self.audit("control", "secret store opened by the Tang server %s" % ((self.auto_state() or {}).get("ring") or "?"))
@@ -2192,10 +2231,11 @@ class Control:
         if self.network_mode() != "accounts":
             return
         devices = self._open_devices()
-        if not self._identity or any(self._follow_due()) or set(dict(self.store.ways())) - self._account_recipients(devices):
+        identity = self._identity
+        if not identity or any(self._follow_due()) or set(dict(self.store.ways())) - self._account_recipients(devices):
             self._account_keys(self._whose(), rotate=True)
             return
-        data = storeopen.make(self.store.store_id(), self._identity, devices)
+        data = storeopen.make(self.store.store_id(), identity, devices)
         with self.store.alone():
             self.store.swap({self.open_file: (data, 0o600)})
 
@@ -2295,6 +2335,10 @@ class Control:
     def set_password(self, password):
         """On the operator's computer, the store open: the password becomes one more way to
         open it. `control push` takes the result to the node."""
+        with self.lock.anyway():
+            self._set_password(password)
+
+    def _set_password(self, password):
         password = password.strip()         # a phone's keyboard likes to add a space
         if len(password) < MIN_PASSWORD:
             raise KiwiError("the network password needs %d characters at least: it guards every secret of the network" % MIN_PASSWORD)
@@ -2381,8 +2425,8 @@ class Control:
         end, all of them: who changed it on the `page` gets a new one (again_token)."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        identity = self._password_key(old)
         with self.lock.anyway():
+            identity = self._password_key(old)
             # The password may have changed while we waited. The right key can open a waiting push, so give it
             # to the gate before it reads that push.
             if self.locked() or storemod.public_of(identity) != self._control_key():
@@ -2391,7 +2435,7 @@ class Control:
             self._change_begins()
             self._tidy_salt(old)
             util.write_text(self._keys_note, "", 0o600)
-            self.set_password(new)
+            self._set_password(new)
             key = self._password_key(new)
             with self._key_lock:                # (a login checked before the change puts no old key here after it)
                 self._identity = key
@@ -2428,22 +2472,21 @@ class Control:
         page = user is None                  # a controller itself may be called admin
         if page:
             user = "admin"
-        now = self.clock()
-        recent = self._tries(address, now)
-        if len(recent) >= 5 or not self.ready() or self.network_mode() != "password":
-            return None
-        recovery = "".join((recovery or "").split()).upper()
-        try:
-            if not self.store.is_recovery(recovery):
-                raise KiwiError("not the recovery key")
-        except KiwiError:
-            self._failed(address)
-            self.audit(user, "recovery failed", address=address)
-            return None
-        once = page and new is None
-        if not once and len((new or "").strip()) < MIN_PASSWORD:
-            raise KiwiError("the password needs %d characters at least" % MIN_PASSWORD)
         with self.lock.anyway():
+            self.store.recover_move()
+            if len(self._tries(address, self.clock())) >= 5 or not self.ready() or self.network_mode() != "password":
+                return None
+            recovery = "".join((recovery or "").split()).upper()
+            try:
+                if not self.store.is_recovery(recovery):
+                    raise KiwiError("not the recovery key")
+            except KiwiError:
+                self._failed(address)
+                self.audit(user, "recovery failed", address=address)
+                return None
+            once = page and new is None
+            if not once and len((new or "").strip()) < MIN_PASSWORD:
+                raise KiwiError("the password needs %d characters at least" % MIN_PASSWORD)
             if self.locked() or self._pushed():
                 self._open(recovery)
             if once:
@@ -2451,7 +2494,7 @@ class Control:
                 self.cred_reset().proved(user)
                 return True
             util.write_text(self._keys_note, "", 0o600)
-            self.set_password(new)
+            self._set_password(new)
             key = self._password_key(new)
             with self._key_lock:
                 self._identity = key
@@ -2608,11 +2651,11 @@ class Control:
         recent = self._tries(address, now)
         if len(recent) >= 5:
             raise KiwiError("five wrong passwords in ten minutes: wait a while")
-        if storemod.public_of(self._password_key(password)) != self._control_key():
-            self._failed(address)
-            self.audit(user, "a new recovery key refused: the password is not right", address=address)
-            raise KiwiError("the password is not right: nothing changed")
         with self.lock:
+            if storemod.public_of(self._password_key(password)) != self._control_key():
+                self._failed(address)
+                self.audit(user, "a new recovery key refused: the password is not right", address=address)
+                raise KiwiError("the password is not right: nothing changed")
             if self._pushed():
                 raise KiwiError("the network data was just pushed: try again")
             util.write_text(self._keys_note, "", 0o600)
@@ -2776,17 +2819,17 @@ class Control:
         recent = self._tries(address, now)
         if len(recent) >= 5:
             raise KiwiError("five wrong passwords in ten minutes: wait a while")
-        if storemod.public_of(self._password_key(password)) != self._control_key():
-            self._failed(address)
-            self.audit(user, "rekeying to hybrid keys refused: the password is not right", address=address)
-            raise KiwiError("the password is not right: nothing changed")
-        salt = pysecrets.token_hex(16)
-        key = storemod.password_identity(password.strip(), salt, pq=True)
         # after the running task, but not for long: an answer that does not come leaves the computer
         # that asked not knowing which key it holds
         if not self.lock.acquire(timeout=self.MOVE_WAIT):
             raise util.NamedError("move-busy", "a job is running on the control node: try again when it has ended. Nothing changed")
         try:
+            if storemod.public_of(self._password_key(password)) != self._control_key():
+                self._failed(address)
+                self.audit(user, "rekeying to hybrid keys refused: the password is not right", address=address)
+                raise KiwiError("the password is not right: nothing changed")
+            salt = pysecrets.token_hex(16)
+            key = storemod.password_identity(password.strip(), salt, pq=True)
             from . import controlsync
             with controlsync.one_sync(self.fleet_dir), self.store.alone():
                 if self._pushed():
@@ -3670,23 +3713,25 @@ class Control:
         self._login_why.set("")
         now = self.clock()
         recent = self._tries(address, now)
-        if len(recent) >= 5 or not self.ready() or self.network_mode() != "password":
+        if len(recent) >= 5:
             return None
-        self.store.recover_move()           # a move cut off: finished or undone before the salt is read
-        identity = self._password_key(password)
+        # A login to an open store need not wait for a job. Only the locked path may open or repair it.
+        opening = self.locked() or self.store.swap_begun() or os.path.isfile(os.path.join(self.fleet_dir, storemod.JOURNAL))
         opened = False
         try:
-            if self.locked():
-                with self.lock.anyway():
-                    # Another login may have opened it while this one waited. Only the first starts a status check.
-                    if self.locked():
-                        self._open(identity)
-                        opened = True
-                        if storemod.public_of(identity) != self._control_key():
-                            # a change of the password was cut off after its new key was listed and before the store was
-                            # encrypted for it: this password opened the store, so it stays the one
-                            self.store.replace("control", storemod.public_of(identity))
-                            self._for_the_keys_now()
+            with self.lock.anyway() if opening else contextlib.nullcontext():
+                if opening:
+                    self.store.recover_move()
+                if not self.ready() or self.network_mode() != "password":
+                    return None
+                identity = self._password_key(password)
+                if opening and self.locked():       # another login may have opened it while this one waited
+                    self._open(identity)
+                    opened = True
+                    if not self._current(identity):
+                        # A password change stopped after listing its new key. Keep the one that actually opened the store.
+                        self.store.replace("control", storemod.public_of(identity))
+                        self._for_the_keys_now()
             if opened:
                 self.audit(who, "opened the secret store", address=address)
             elif storemod.public_of(identity) != self._control_key():
@@ -3713,7 +3758,8 @@ class Control:
             return None
         if os.path.isfile(self.salt_file + ".next") and self.lock.acquire(blocking=False):
             try:
-                self._tidy_salt(password)
+                if self._current(identity):
+                    self._tidy_salt(password)
             finally:
                 self.lock.release()
         self.reload_if_pushed(wait=False)
@@ -3739,7 +3785,7 @@ class Control:
         if storemod.public_of(identity) != self._control_key():     # (looked at after the token: a change ends the tokens before it)
             self._login_why.set("The network password was just changed. Log in with the new one.")
             return None
-        self._note_copy_login(password)
+        self._login_copy(password, identity)
         if not emergency:
             self.audit(who, "login", address=address)
         if look and opened:
@@ -3811,6 +3857,7 @@ class Control:
         with self.lock.anyway():
             if len(self._tries(address, self.clock())) >= 5:
                 return None
+            self.store.recover_move()
             if self.network_mode() == "accounts":
                 try:
                     if who in self._open_devices():
@@ -3828,6 +3875,7 @@ class Control:
             if len(self._tries(address, self.clock())) >= 5:
                 return False
             try:
+                self.store.recover_move()
                 if self.network_mode() != "accounts" or who not in self._open_devices():
                     raise KiwiError("This device cannot open the store.")
                 got = storeopen.read(self.fleet_dir)
@@ -3840,15 +3888,15 @@ class Control:
                     if asked <= opened and current == got["gen"] and proof == previous:
                         return True             # another device answered while this one waited
                 identity = storeopen.unseal(got, gen, key, self._control_key())
+                if not self.locked():
+                    return True
+                self._open(identity)
             except storeopen.Damaged:
                 raise
             except KiwiError:
                 self._failed(address)
                 self.audit(who, "login failed", address=address)
                 return False
-            if not self.locked():
-                return True
-            self._open(identity)
             self._last_open = None if self._renew_due else (time.monotonic(), storeopen.read(self.fleet_dir)["gen"], proof)
             self._note_open(who, address)
         self._arm_after_open()
@@ -3877,17 +3925,20 @@ class Control:
             if len(self._tries(address, self.clock())) >= 5:
                 return False
             try:
-                good = self.store.is_recovery(key)
+                self.store.recover_move()
+                if not self.store.is_recovery(key):
+                    raise KiwiError("not the recovery key")
+                if self.locked():
+                    self._open(key)
+                    self._note_open("recovery", address)
+            except storeopen.Damaged:
+                raise
             except KiwiError:
-                good = False
-            if not good:
                 self._failed(address)
                 self.audit("recovery", "recovery failed", address=address)
                 return False
-            if self.locked():
-                self._open(key)
-                self._note_open("recovery", address)
-        if self.network_mode() == "accounts":
+            accounts = self.network_mode() == "accounts"
+        if accounts:
             self._arm_after_open()
         return True
 
@@ -3896,15 +3947,22 @@ class Control:
         login's checks and its waiting after five wrong ones. True when it is open (already, or now)."""
         return self._open_store(password, who, address)[0]
 
-    def _open_store(self, password, who, address):
-        if self.network_mode() != "password":
-            return False, False
-        if not self.locked():
-            try:            # open already: nothing depends on the password, but the right one is worth a note (copylogin.py)
-                if password and storemod.public_of(self._password_key(password)) == self._control_key():
+    def _login_copy(self, password, identity):
+        # A switch while the login was being checked must not put a password back in the copy.
+        if self.lock.acquire(blocking=False):
+            try:
+                if self._current(identity):
                     self._note_copy_login(password)
-            except (KiwiError, OSError):
-                pass
+            finally:
+                self.lock.release()
+
+    def _open_store(self, password, who, address):
+        if not self.locked():
+            if self.network_mode() != "password":
+                return False, False
+            if password:           # already open, but the right password is worth a note (copylogin.py)
+                with contextlib.suppress(KiwiError, OSError):
+                    self._login_copy(password, self._password_key(password))
             return True, False
         result = self._login(password, address, who, look=True, controller=True)
         if not result:
@@ -4208,7 +4266,7 @@ class Control:
         `timeout`: seconds to wait for it at most. "busy": a push over SSH did not end in what was left of them, or in PUSH_WAIT
         (every change here waits meanwhile), and nothing was opened."""
         end = None if timeout is None else time.monotonic() + timeout
-        if self.locked() or not self._key():
+        if self.locked() or not self._key() and not self._ident:  # an obsolete key still needs the close in _reload_held
             return None
         if not self._pushed():
             return None
@@ -4815,13 +4873,13 @@ class Control:
     def set_roles(self, on, user="admin", by_controller=False):
         """The controllers' roles on or off. Off: every controller is an admin, whoever's it is; the persons stay, for the
         audit log. `by_controller`: `user` is a controller, which must stay an admin by it."""
-        if not on and self.network_mode() == "accounts":
-            raise KiwiError("Keep controller roles on when admins use accounts.")
         if on and not self.has_accounts():
             raise KiwiError("roles need the Accounts app: an account's groups give them")
         if on:
             self._roles_known()
         with self._changing_controllers(), self.lock:
+            if not on and self.network_mode() == "accounts":
+                raise KiwiError("Keep controller roles on when admins use accounts.")
             whose = self._whose()
             if whose is not None and whose.get("roles") is bool(on):
                 return
@@ -5523,10 +5581,10 @@ class Control:
             persons, roles, here = self.controller_persons(), self.roles_on(), self.admin_here()
             joined, gone = self._push_checked(files["secrets.recipients"])
             if self.network_mode() == "accounts":
-                if joined or gone or "control/salt" in files or files.get(storeopen.FILE) != storeopen.read(self.fleet_dir, raw=True):
+                if "control/salt" in files:
                     raise KiwiError("Change the store keys on the control node.")
-            elif storeopen.FILE in files:
-                raise KiwiError("This network uses a password.")
+            elif os.path.isfile(self.salt_file) and files.get("control/salt") != util.read_bytes(self.salt_file):
+                raise KiwiError("Change the store keys on the control node.")
             self._push_persons(files, name, persons, joined, gone)
             with self.store.alone():        # (no other command here saves the open store over it)
                 notes = []
@@ -5578,7 +5636,7 @@ class Control:
         if same:
             return
         if self.locked():
-            if self.roles_on():             # (the same kept answer as at login, also when the record cannot be read)
+            if self.roles_on() or self.network_mode() == "accounts":
                 raise util.NamedError("push-closed", "Open the secret store on the control node, then send the changes again.")
             return
         before = self._whose()
@@ -5593,7 +5651,7 @@ class Control:
             raise KiwiError("The control node could not read the secret store. Nothing was taken.") from e
         if before is None or after is None or before.get("roles") != after.get("roles"):
             raise KiwiError("Set Controller roles on the control page. Nothing was taken.")
-        if before.get("mode", "password") != after.get("mode", "password") or before.get("mode") == "accounts" and before != after:
+        if before.get("mode", "password") != after.get("mode", "password") or "mode" in before and "mode" not in after:
             raise KiwiError("Change the controllers and their roles on the control node.")
         ways = dict(storemod.list_ways(files["secrets.recipients"].decode())) if rekey else {}
         for n in mine.difference(gone):     # (a lost one of the same person may be taken out: Control.remove allows it too)
@@ -5665,14 +5723,16 @@ class Control:
         who was an admin and is none now are void: what joined with one would be a controller with everything."""
         from . import may
         groups = {n: sorted(set(gs)) for n, gs in groups.items() if gs}
-        accounts = getattr(self, "store", None) is not None and self.store.exists() and self.network_mode() == "accounts"
+        stored = getattr(self, "store", None) is not None and self.store.exists()
         # Always take the gate before the roles lock. A running job can delay the keys, never a demotion.
         with contextlib.ExitStack() as locks:
-            free = accounts and self.lock.acquire(blocking=False)
+            free = stored and self.lock.acquire(blocking=False)
             if free:
                 locks.callback(self.lock.release)
-                if not self.locked() and not self._pushed():
-                    self._renew_if_due()
+            # While a job or a switch holds the gate, defer the decision to _renew_open.
+            accounts = stored and (not free or self.network_mode() == "accounts")
+            if free and accounts and not self.locked() and not self._pushed():
+                self._renew_if_due()
             locks.enter_context(self._roles_lock)
             admins = {n for n, gs in self.role_groups().items() if may.role_of_groups(gs) == "admin"}
             now = self.clock()
@@ -7875,9 +7935,8 @@ class Control:
 
     def _rev_disk(self, also=()):
         """The encrypted network data on this disk, and the files `also`, by time and size."""
-        from . import controlsync
         out = []
-        for name in controlsync.ON_NODE + tuple(also):
+        for name in spare.NETWORK + tuple(also):
             try:
                 st = os.stat(os.path.join(self.fleet_dir, name))
                 out.append((st.st_mtime_ns, st.st_size))
@@ -8828,11 +8887,12 @@ class Control:
             return False
 
     def set_password_emergency(self, on, user="admin"):
-        if self.locked():
-            raise KiwiError("the secret store is closed: log in")
-        if self.network_mode() != "password":
-            raise KiwiError("This network has no password.")
-        self._password_put(lambda kept, been: kept.update(emergency_only=bool(on)))
+        with self.lock.anyway():
+            if self.locked():
+                raise KiwiError("the secret store is closed: log in")
+            if self.network_mode() != "password":
+                raise KiwiError("This network has no password.")
+            self._password_put(lambda kept, been: kept.update(emergency_only=bool(on)))
         self._why_kept = (0, "")
         self.audit(user, "network password: %s" % ("emergency only" if on else "daily login"))
 

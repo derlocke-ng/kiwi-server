@@ -249,15 +249,79 @@ class Accounts(tk.StoreBase):
                 self.assertEqual(len(swap.call_args_list), 2)
                 self.assertEqual(list(swap.call_args_list[0].args[0]), [c.open_file])
 
-    def test_a_written_swap_still_raises(self):
+    def test_a_written_swap_finishes_at_the_next_opening(self):
         c = self.c
         c.switch_to_accounts()
         c.lock_store()
-        with mock.patch.object(c.store, "_swap_in", side_effect=OSError("disk full")), self.assertRaises(util.KiwiError):
-            c.open_with_recovery(self.recovery)
+        with mock.patch.object(c.store, "_swap_in", side_effect=OSError("disk full")):
+            self.assertFalse(c.open_with_recovery(self.recovery))
         self.assertTrue(c.store.swap_begun())
-        self.assertTrue(c.store.finish_swap())
         self.assertTrue(c.open_with_recovery(self.recovery))
+        self.assertFalse(c.store.swap_begun())
+
+    def test_recover_before_reading(self):
+        c = self.c
+        c.switch_to_accounts()
+        request = self.request_key(c)
+        c.lock_store()
+        for ask in (lambda: c.open_blob("pixel"), lambda: c.open_with_key("pixel", **request),
+                    lambda: c.open_with_recovery(self.recovery), c.try_auto):
+            with self.subTest(ask=ask), mock.patch.object(c.store, "recover_move", side_effect=Cut), \
+                    mock.patch.object(c, "network_mode", side_effect=AssertionError("read before recovery")), \
+                    mock.patch.object(c.store, "is_recovery", side_effect=AssertionError("read before recovery")):
+                with self.assertRaises(Cut):
+                    ask()
+        with mock.patch.object(store.Store, "finish_swap", side_effect=OSError("disk full")), mock.patch.object(util, "warn") as warn:
+            self.node(self.tmp)
+            self.assertIn("disk full", str(warn.call_args_list))
+
+    def test_open_refused(self):
+        c = self.c
+        c.switch_to_accounts()
+        request = self.request_key(c)
+        c.lock_store()
+        for error in (store.WrongKey, util.KiwiError):
+            with mock.patch.object(c, "_open", side_effect=error("not this one")):
+                self.assertFalse(c.open_with_key("pixel", **request))
+                self.assertFalse(c.open_with_recovery(self.recovery))
+        self.assertEqual(len(c.failures["?"]), 4)
+        self.assertTrue(c.open_with_recovery(self.recovery))
+
+    def test_old_key_in_memory(self):
+        c = self.c
+        old = c._key()
+        c.switch_to_accounts()
+        c.lock_store()
+        c._ident = old
+        with mock.patch.object(c, "_bind_auto") as bind, mock.patch.object(control.Control, "arm_auto", self.arm_auto):
+            self.assertTrue(c.open_with_recovery(self.recovery))
+            self.assertEqual(store.public_of(bind.call_args.args[0]), c._control_key())
+        c._ident = old
+        c.renew_open()
+        c.lock_store()
+        self.assertTrue(c.open_with_key("pixel", **self.request_key(c)))
+
+    def test_kind_decided_under_lock(self):
+        c = self.c
+        mode = c.network_mode
+
+        def locked():
+            self.assertTrue(c.lock.locked())
+            return mode()
+        with mock.patch.object(c, "network_mode", locked):
+            c._roles_put(c.role_groups())
+            c.set_password_emergency(False)
+            c.switch_to_accounts()
+            public = store.public_of(self.recovery)
+            ck = store.copy_key_from(self.recovery)
+            for change in (lambda: c.set_roles(False), lambda: c.set_password(NEW), lambda: c.change_password(OLD, NEW),
+                           lambda: c.recovery_take(OLD, public, ck), lambda: c._keys_move(OLD, "admin", "?", None, public, ck, {}),
+                           lambda: c.cred_reset().ask("pixel"), lambda: c.cred_reset().finish("pixel", NEW, public, ck)):
+                with self.subTest(change=change), self.assertRaises(util.KiwiError):
+                    change()
+            self.assertIsNone(c.reset_password(self.recovery, NEW))
+            c.lock_store()
+            self.assertIsNone(c.login(OLD))
 
     def test_the_role_counts_while_the_keys_wait(self):
         c = self.c
@@ -437,6 +501,9 @@ class Accounts(tk.StoreBase):
         self.assertNotIn(b"control/open.json", archive)
         rev, files = c.export()
         self.assertNotIn("control/salt", files)
+        self.assertNotIn(storeopen.FILE, files)
+        self.assertEqual(set(c.open_blob("pixel")), {"gen", "blob"})
+        self.assertEqual(c.replace(rev, files, "pixel"), rev)
         with self.assertRaises(util.KiwiError):
             c.replace(rev, dict(files, **{storeopen.FILE: b"{}"}), "pixel")
         self.assertEqual(c.export(), (rev, files))
@@ -444,12 +511,210 @@ class Accounts(tk.StoreBase):
             local = store.Store(folder, ram=folder)
             controlsync._take(folder, "fleet.yaml", local, files, self.keys["pixel"])
             self.assertEqual(storeopen.mode(local), "accounts")
-            self.assertEqual(storeopen.read(folder), storeopen.read(self.tmp))
+            self.assertFalse(os.path.exists(os.path.join(folder, storeopen.FILE)))
+            self.assertEqual(controlsync._store(folder).store_id(), self.network)
             c.switch_to_password(NEW)
             controlsync._take(folder, "fleet.yaml", local, c.export()[1], self.keys["pixel"], force=True)
             self.assertEqual(storeopen.mode(local), "password")
             self.assertFalse(os.path.exists(os.path.join(folder, storeopen.FILE)))
+            c.switch_to_accounts()
+            controlsync._take(folder, "fleet.yaml", local, c.export()[1], self.keys["pixel"], force=True)
+            self.assertFalse(os.path.exists(os.path.join(folder, "control/salt")))
+            self.assertEqual(controlsync._store(folder).store_id(), self.network)
             local.lock()
+
+    def test_only_the_spare_gets_the_box(self):
+        c = self.c
+        c.switch_to_accounts()
+        here, there = controlsync.here_digest(self.tmp, "fleet.yaml"), c.revision()
+        before = spare.net_digest(self.tmp)
+        c.renew_open()
+        self.assertNotEqual(before, spare.net_digest(self.tmp))
+        self.assertEqual((here, there), (controlsync.here_digest(self.tmp, "fleet.yaml"), c.revision()))
+        work = os.path.join(self.tmp, "work")
+        name = takeover.keep_unsent(self.tmp, work, "")
+        kept = os.path.join(self.tmp, takeover.UNSENT, name)
+        self.assertFalse(os.path.exists(os.path.join(kept, storeopen.FILE)))
+        self.assertNotIn(storeopen.FILE, util.read_text(os.path.join(kept, spare.SUMS)))
+        folder = os.path.join(self.tmp, "folder")
+        controlsync.push_dir(self.tmp, "fleet.yaml", folder, key=self.keys["pixel"])
+        self.assertFalse(os.path.exists(os.path.join(folder, storeopen.FILE)))
+        self.assertNotIn(storeopen.FILE, util.read_text(os.path.join(folder, controlsync.MANIFEST)))
+        self.f.defaults["backup"] = {"extra": ["control"]}
+        util.write_text(c.disk_key_file, c._key(), 0o600)
+        os.symlink(c.open_file, os.path.join(c.dir, "link"))
+        for listing in (backup.fleet_files, backup.copy_files):
+            self.assertFalse({storeopen.FILE, "control/auto.key", "control/link"} & {n for _, n in listing(self.f)})
+        out = os.path.join(self.tmp, "handover")
+        takeover.unpack(controlsync.pack(spare.net_files(self.tmp)), out)
+        self.assertEqual(storeopen.read(out), storeopen.read(self.tmp))
+        takeover.lay_out(out, {"control/salt": b"password"})
+        with mock.patch.object(takeover.chargemod, "read", return_value={"role": takeover.chargemod.ACTING}):
+            takeover.settle(out)
+        self.assertFalse(os.path.exists(os.path.join(out, storeopen.FILE)))
+
+    def test_push_cannot_switch_kind(self):
+        c = self.c
+        c.switch_to_accounts()
+        rev, files = c.export()
+        files.pop(storeopen.FILE, None)
+        before = storeopen.read(self.tmp)
+        with tempfile.TemporaryDirectory(dir=self.tmp) as tree:
+            store.extract(store.snapshot(c.store.link), tree)
+            path = os.path.join(tree, c.WHOSE)
+            for kind in ("password", None):
+                record = c._whose()
+                record["mode"] = kind
+                if not kind:
+                    del record["mode"]
+                util.write_bytes(path, storeopen.encode(record))
+                files[store.FILE] = store.encrypt_bytes(c.store.recipients, store.snapshot(tree))
+                with self.assertRaises(util.KiwiError):
+                    c.replace(rev, files, "pixel")
+            record["mode"] = "accounts"
+            record["controllers"]["laptop"]["person"] = "mira"
+            util.write_bytes(path, storeopen.encode(record))
+            files[store.FILE] = store.encrypt_bytes(c.store.recipients, store.snapshot(tree))
+            self.assertTrue(c.replace(rev, files, "pixel"))
+        self.assertEqual(c.controller_persons()["laptop"], "mira")
+        self.assertEqual(storeopen.read(self.tmp), before)
+        c.switch_to_password(NEW)
+        rev, files = c.export()
+        files.pop("control/salt")
+        with self.assertRaises(util.KiwiError):
+            c.replace(rev, files, "pixel")
+        self.assertTrue(c.login(NEW))
+
+    def test_closed_push_cannot_switch_kind(self):
+        c = self.c
+        c.set_roles(False)
+        rev, files = c.export()
+        with tempfile.TemporaryDirectory(dir=self.tmp) as tree:
+            store.extract(store.snapshot(c.store.link), tree)
+            util.write_bytes(os.path.join(tree, c.WHOSE), storeopen.encode(dict(c._whose(), mode="accounts")))
+            files[store.FILE] = store.encrypt_bytes(c.store.recipients, store.snapshot(tree))
+        c.lock_store()
+        self.assertTrue(c.replace(rev, files, "pixel"))
+        self.assertTrue(c.login(OLD))
+        self.assertEqual(c.network_mode(), "password")
+        self.assertFalse(os.path.exists(c.open_file))
+
+    def test_ssh_leaves_the_box_alone(self):
+        c = self.c
+        c.switch_to_accounts()
+        there = os.path.join(self.tmp, "remote")
+        os.makedirs(os.path.join(there, "control"))
+        for name, blob in spare.net_files(self.tmp).items():
+            util.write_bytes(os.path.join(there, name), blob, 0o600)
+        before = storeopen.read(there)
+        c.renew_open()
+
+        def run(_target, script, data=None):
+            self.assertNotIn(storeopen.FILE, script)
+            return subprocess.run(["sh", "-c", script], input=data, capture_output=True, check=True).stdout
+
+        with mock.patch.object(controlsync, "remote_dir", return_value=there), mock.patch.object(controlsync.remote, "run", run):
+            self.assertNotIn(storeopen.FILE, controlsync._fetch(None, there))
+            controlsync.push(self.f, None, None, force=True)
+            self.assertEqual(storeopen.read(there), before)
+            self.assertEqual(controlsync.remote_state(None, there)[0], controlsync.node_digest(there))
+            wrong = store.public_of(self.keys["laptop"]).encode()
+            files = c.export()[1]
+            files[store.RECIPIENTS] = files[store.RECIPIENTS].replace(c._control_key().encode(), wrong)
+            with mock.patch.object(controlsync, "_blobs", return_value=files), self.assertRaises(subprocess.CalledProcessError):
+                controlsync.push(self.f, None, None, force=True)
+
+    def test_accounts_restore(self):
+        from kiwiserver import offsite
+        c = self.c
+        c.answers.ready(self.f)
+        held = c.answers.held()
+        c.switch_to_accounts()
+        archive, old = backup.create_copy(self.f), c._control_key()
+        c.lock_store()
+        for via in ("file", "machine", "offsite", "cli"):
+            with self.subTest(via=via), tempfile.TemporaryDirectory(dir=self.tmp) as folder:
+                if via == "cli":
+                    path = os.path.join(self.tmp, "backup.tar")
+                    util.write_bytes(path, archive)
+                    with mock.patch.dict(os.environ, KIWI_RECOVERY_KEY=self.recovery):
+                        rc, _, err = self.run_cli("restore", path, "--into", folder)
+                    self.assertEqual(rc, 0, err)
+                    local = controlsync._store(folder)
+                    self.assertEqual(storeopen.mode(local), "accounts")
+                    self.assertFalse(os.path.exists(os.path.join(folder, storeopen.FILE)))
+                    local.lock()
+                    continue
+                new = self.node(folder)
+                code = new.setup_code()
+                if via == "file":
+                    result = new.restore_run(code, "", archive, self.recovery)
+                elif via == "machine":
+                    new._roles_put({"anna": ["admins"]})
+                    with mock.patch.object(copylogin, "fetch", return_value=archive):
+                        result = new.restore_from(code, None, "papaya", self.recovery)
+                else:
+                    with mock.patch.object(offsite, "network_backup", return_value=("copy", archive)):
+                        result = new.restore_offsite(code, NEW, "https://example.org", "user", "offsite", self.recovery)
+                self.assertEqual(result, (None, None))
+                self.assertIn("No network password was needed or set", str(new.audit_tail(5)))
+                self.assertNotEqual(new._control_key(), old)
+                self.assertEqual(new.network_mode(), "accounts")
+                self.assertFalse(os.path.exists(new.salt_file))
+                self.assertEqual(set(storeopen.read(folder)["for"]), {"laptop"} if via == "machine" else set())
+                new.lock_store()
+                self.assertFalse(new.login(NEW))
+                self.assertTrue(new.open_with_recovery(self.recovery))
+                self.assertEqual(new.answers.held(), held)
+                self.assertEqual(util.read_bytes(new._persons_file()), util.read_bytes(new._whose_file()))
+                new._roles_put({"mira": ["admins"], "anna": ["operators"]})
+                new.lock_store()
+                self.assertEqual(set(storeopen.read(folder)["for"]), {"pixel"})
+                self.assertTrue(new.open_with_key("pixel", **self.request_key(new)))
+                new.lock_store()
+
+    @unittest.skipUnless(tk._have_web(), "no web server")
+    def test_accounts_restore_forms(self):
+        from kiwiserver import offsite, web
+        self.c.switch_to_accounts()
+        archive = backup.create_copy(self.f)
+        public = store.keygen(self.c.store.pq())[1]
+        self.c.lock_store()
+        for via in ("restore", "fetch", "offsite"):
+            with self.subTest(via=via):
+                new = self.node(os.path.join(self.tmp, via))
+                _, port = tk.serve_app(self, web.make_app(new), log_level="error")
+                self.url = "http://127.0.0.1:%d" % port
+                form = dict(code=new.setup_code(), recovery=self.recovery, controller_name="phone", controller_key=public)
+                if via == "restore":
+                    status, reply, _ = tk.TestFirstRunPage.send(self, "/setup/restore", dict(form, password="unused"),
+                                                               {"copy": ("fleet.tar", archive)})
+                else:
+                    with mock.patch.object(copylogin, "fetch", return_value=archive), \
+                            mock.patch.object(offsite, "network_backup", return_value=("copy", archive)):
+                        status, reply = controlsync.Api(self.url).call("POST", "/api/setup/" + via,
+                                                                      dict(form, machine="papaya", url="https://example.org"))
+                self.assertIn(status, (200, 303), reply)
+                self.assertFalse(new.fresh())
+                self.assertEqual(new.network_mode(), "accounts")
+                new.lock_store()
+
+    def test_accounts_restore_undo(self):
+        self.c.switch_to_accounts()
+        archive = backup.create_copy(self.f)
+        self.c.lock_store()
+        new = self.node(os.path.join(self.tmp, "restore"))
+        settle = util.settle
+
+        def cut(tmp, dest):
+            settle(tmp, dest)
+            if dest == new.store.file:
+                raise Cut
+        with mock.patch.object(util, "settle", cut), self.assertRaises(Cut):
+            new.restore_run(new.setup_code(), NEW, archive, self.recovery)
+        self.assertTrue(new.fresh())
+        for name in (new.open_file, new.salt_file, new._persons_file(), new.store.file, new.store.recipients):
+            self.assertFalse(os.path.exists(name), name)
 
     def test_auto_open_renews_and_rotation_rearms(self):
         c = self.c
@@ -555,6 +820,9 @@ class Accounts(tk.StoreBase):
                         self.assertEqual(api.call("GET", "/api/spare/take")[0], 403)
                         if not accounts:
                             self.assertEqual(api.call("POST", "/api/spare/hello", {"name": "pixel"})[0], 404)
+                            for body in ({"recovery": self.recovery}, {"gen": "y", "key": "z"}):
+                                self.assertEqual(api.call("POST", "/api/spare/take", body),
+                                                 (400, {"error": "a JSON object: {password, anyway}"}))
                             self.assertFalse(t.done)
                             continue
                         api.login("pixel", self.keys["pixel"], self.tmp, spare=True)
@@ -610,6 +878,26 @@ class Accounts(tk.StoreBase):
         self.assertFalse(t.done)
         self.assertIn("newest", t.error)
         self.assertFalse(os.path.exists(os.path.join(folder, store.FILE)))
+
+    def test_spare_tokens(self):
+        c = self.c
+        c.switch_to_accounts()
+        got = {"dir": self.tmp, "digest": spare.net_digest(self.tmp), "wrong": ""}
+        t = takeover.Taker(c.fleet_path, "spare", clock=lambda: 1)
+        with mock.patch.object(spare, "received", return_value=got):
+            token = store._decrypt_blob(self.keys["pixel"], t.challenge("pixel")).decode()
+            self.assertRegex(token, "^[a-zA-Z0-9_-]+$")
+            self.assertEqual(t.blob(token), c.open_blob("pixel"))
+            self.assertFalse(getattr(t, "tokens", {}))
+            self.assertIsNone(t.blob(token + "A"))
+            self.assertIsNone(t.blob("invalid"))
+            self.assertIsNone(takeover.Taker(c.fleet_path, "spare", clock=t.clock).blob(token))
+            with mock.patch.dict(got, digest="another"):
+                self.assertIsNone(t.blob(token))
+            with mock.patch.object(store.Store, "ways", return_value=[("pixel", store.public_of(self.keys["laptop"]))]):
+                self.assertIsNone(t.blob(token))
+            t.clock = lambda: 601
+            self.assertIsNone(t.blob(token))
 
     def test_one_commit_at_every_cut(self):
         c = self.c

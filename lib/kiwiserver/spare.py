@@ -30,6 +30,7 @@ FOLDER = "spare"
 ABOUT = "about.json"
 SUMS = "SUMS"
 STATE_FILE = "state.age"
+NETWORK = controlsync.ON_NODE + (storeopen.FILE,)
 # What the control node knows besides the network's settings (who did what, what waits, who is refused) goes along: these two and
 # every file in its folder control/ and the folders there, also one that only a later release writes. But not these, because:
 KNOWN = (".kiwi-state.json", ".kiwi-state-times.json", storemod.CHANGING)
@@ -60,7 +61,7 @@ def travels(name):
     """Does the file `name` (its path in the network folder) go along beside the network data?"""
     folder, *path = name.split("/")
     return name in KNOWN or (folder == "control" and bool(path) and all(PLAIN_NAME.fullmatch(x) for x in path)
-                             and not name.endswith((".tmp", ".new")) and path[0] not in STAYS and name not in controlsync.ON_NODE)
+                             and not name.endswith((".tmp", ".new")) and path[0] not in STAYS and name not in NETWORK)
 
 
 def _along(folder, get):
@@ -155,9 +156,10 @@ def _tar(files):
     return buf.getvalue()
 
 
-def _read(folder, names):
+def net_files(folder):
+    """The encrypted network data and the control node's sealed key for takeover."""
     out = {}
-    for name in names:
+    for name in NETWORK:
         path = os.path.join(folder, name)
         if os.path.isfile(path):
             out[name] = storeopen.read(folder, raw=True) if name == storeopen.FILE else util.read_bytes(path)
@@ -187,11 +189,6 @@ def state_blob(fleet_dir, recipients, work, fresh=False, now=None):
     util.write_bytes(kept, blob, 0o600)
     util.write_text(note, json.dumps({"keys": keys, "sha256": is_now, "quick": quick, "at": now}) + "\n", 0o600)
     return blob
-
-
-def net_files(folder):
-    """{name: bytes} of the network data in `folder`, encrypted as it lies there."""
-    return _read(folder, controlsync.ON_NODE)
 
 
 def needed(files):
@@ -270,7 +267,7 @@ def stage(fleet_dir, work, identity=None, now=None, files=None):
 def net_digest(folder):
     """What the network data in `folder` is, without the audit log and what else changes all the time: to tell whether the
     spare has the last change."""
-    return hashlib.sha256(_sums(_read(folder, controlsync.ON_NODE))).hexdigest()
+    return hashlib.sha256(_sums(net_files(folder))).hexdigest()
 
 
 def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0, page="", mark=""):

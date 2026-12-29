@@ -636,8 +636,8 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 {% if back_password %}<label for="f-pw">Last network password</label>
 <input id="f-pw" type="password" name="password" autocomplete="current-password" required>
 {% else %}<label for="f-new">New network password</label><p class="muted" style="margin:0 0 4px">Choose at least 12 characters for this page.</p>
-<input id="f-new" type="password" name="new_password" autocomplete="new-password" required>
-<label for="f-again">The password again</label><input id="f-again" type="password" name="again" autocomplete="new-password" required>
+<input id="f-new" type="password" name="new_password" autocomplete="new-password">
+<label for="f-again">The password again</label><input id="f-again" type="password" name="again" autocomplete="new-password">
 {% endif %}
 <label for="f-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="f-code" name="code" value="{{ back_code }}" required>
@@ -672,8 +672,8 @@ This machine then makes a new recovery key.</p>
 <input id="b-code" name="code" value="{{ back_code }}" required>
 <label for="b-pw">New network password</label><p class="muted" style="margin:0 0 4px">12 characters at least.
 The network password from before stops working.</p>
-<input id="b-pw" type="password" name="password" autocomplete="new-password" required>
-<label for="b-pw2">The password again</label><input id="b-pw2" type="password" name="again" autocomplete="new-password" required>
+<input id="b-pw" type="password" name="password" autocomplete="new-password">
+<label for="b-pw2">The password again</label><input id="b-pw2" type="password" name="again" autocomplete="new-password">
 <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" name="unsigned" value="1" style="width:auto;margin-top:3px">
 <span>Open it without a signature{{ info("Only for a network backup made before 2.170.0: nobody can tell whether it was changed.") }}</span></label>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
@@ -698,8 +698,8 @@ Is it the one its provider shows? Then send again: the password goes to that ser
 <label for="o-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="o-code" name="code" value="{{ back_code }}" required>
 <label for="o-npw">New network password</label><p class="muted" style="margin:0 0 4px">12 characters at least.</p>
-<input id="o-npw" type="password" name="password" autocomplete="new-password" required>
-<label for="o-npw2">The password again</label><input id="o-npw2" type="password" name="again" autocomplete="new-password" required>
+<input id="o-npw" type="password" name="password" autocomplete="new-password">
+<label for="o-npw2">The password again</label><input id="o-npw2" type="password" name="again" autocomplete="new-password">
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form></details></details>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -3293,10 +3293,13 @@ def make_app(control: Control):
             token = auth.startswith("Bearer ")
             if not independent and not (path in LAN_SIGNED and "x-kiwi-sign" in request.headers) and not bearer(request):
                 # (an open route answers an old token as it answers none: the login itself, controller/hello, is one)
-                if token and path == "/api/store/open":
+                if path == "/api/store/open" and (token or request.method == "POST"):
                     try:
                         if control.network_mode() == "accounts":
-                            control._failed(address(request))
+                            if token:
+                                control._failed(address(request))
+                        else:
+                            return JSONResponse({"error": "who?"}, status_code=401)
                     except storeopen.Damaged as e:       # outside the route exception handlers
                         return await damaged(request, e)
                 if token and path and path not in LAN_OPEN and path != "/recover" and not path.startswith(("/login", "/setup", "/api/setup")):
@@ -4833,6 +4836,8 @@ def make_app(control: Control):
         if not control.setup_code_ok(sent.get("code", "").strip(), address(request)):
             await asyncio.sleep(1)
             return None, not_back(request, wrong_code, "code")
+        if any(k in body and k not in sent for k in ("password", "new_password")):
+            return None, not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
         return sent, None
 
     async def tried(request, run, *args, offsite=True):
@@ -4843,6 +4848,8 @@ def make_app(control: Control):
             closed = first_run_closed()     # (another restore was done first)
             if closed:
                 return None, closed
+            if getattr(e, "name", "") == "password":
+                return None, not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
             await asyncio.sleep(1)
             return None, not_back(request, *not_fetched(e, offsite))
 
@@ -4865,7 +4872,8 @@ def make_app(control: Control):
         sent, no = await asked_by_phone(request)
         if no:
             return no
-        if len((sent.get("password") or sent.get("new_password", "")).strip()) < MIN_PASSWORD:
+        pw = sent.get("password") or sent.get("new_password", "")
+        if pw and len(pw.strip()) < MIN_PASSWORD:
             return not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
         run = functools.partial(control.restore_from, new_password=sent.get("new_password"))
         return await brought_back(request, sent, run, sent["code"].strip(), sent.get("password"),
@@ -4894,7 +4902,7 @@ def make_app(control: Control):
                                 "offsite-confirm", fingerprints=keys)
         if no:
             return no
-        if len(pw) < MIN_PASSWORD:
+        if pw and len(pw) < MIN_PASSWORD:
             return not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
         if pw != sent.get("again", "").strip():
             return not_back(request, "The two passwords are not the same.", "password")
@@ -4950,15 +4958,16 @@ def make_app(control: Control):
             return await again("Choose the network backup: a file named fleet-….tar or fleet-….tar.enc.", code, 200, "copy")
         if len(files["copy"]) > COPY_MAX:
             return await again(large, code, 413, "large")
-        if len(pw) < 12:
-            return await again("The password needs 12 characters at least.", code, 200, "password")
-        if pw != fields.get("again", "").strip():
-            return await again("The two passwords are not the same.", code, 200, "password")
+        # Only the opened store tells whether a password is needed. Never set an unconfirmed one.
+        same = pw == fields.get("again", "").strip()
         who = tuple(fields.get(k, "").strip() for k in PHONE) if phone else None
         try:            # (the field takes the recovery key, or an older network backup's backup passphrase)
-            recovery, token = await run_in_threadpool(control.restore_run, code, pw, files["copy"], fields.get("recovery", ""),
+            recovery, token = await run_in_threadpool(control.restore_run, code, pw if same else "", files["copy"], fields.get("recovery", ""),
                                                       address(request), fields.get("unsigned") == "1", who)
         except KiwiError as e:
+            if util.named(e, "password"):
+                why = "The password needs 12 characters at least." if len(pw) < MIN_PASSWORD else "The two passwords are not the same."
+                return await again(why, code, 200, "password")
             await asyncio.sleep(1)
             said = str(e)
             return await again(said[:1].upper() + said[1:] + ("" if said.endswith(".") else "."), code, 200, getattr(e, "name", ""))
@@ -10945,7 +10954,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
             body = await request.json()
-            control.set_password_emergency(bool((body or {}).get("emergency_only")), who)
+            await run_in_threadpool(control.set_password_emergency, bool((body or {}).get("emergency_only")), who)
         except (ValueError, KiwiError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"emergency_only": control.password_emergency()}

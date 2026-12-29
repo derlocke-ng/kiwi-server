@@ -145,16 +145,19 @@ def _below(fleet, roots, skip):
         if rel.startswith(".."):        # outside the fleet directory: kept under outside/<path>
             rel = os.path.join("outside", os.path.abspath(path).lstrip("/"))
         return rel
+
+    # Even backup.extra may name the control directory, a spare copy, or a link into either.
+    private = ("/" + storeopen.FILE, "/control/auto.key", "/control/auto.jwe")
     for f in files:
         real = os.path.realpath(f)
-        if real not in seen and not skip(name(f), real):
+        if not (f.endswith(private) or real.endswith(private)) and real not in seen and not skip(name(f), real):
             seen.add(real)
             out.append((f, name(f)))
     taken = tuple(os.path.realpath(r) + os.sep for r in roots)
     for p in left:
         there = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
         folder = os.path.islink(p) and os.path.isdir(p) and (os.path.realpath(p) + os.sep).startswith(taken)     # (taken by its own name)
-        if not folder and name(p) not in without and not skip(name(p), there):
+        if not folder and not there.endswith(private) and name(p) not in without and not skip(name(p), there):
             without.append(name(p))
     return out, sorted(without)
 
@@ -384,7 +387,6 @@ def _copy_files(fleet):
     from . import federation
     st = storemod.Store.for_fleet(fleet.path)
     inside, own = os.path.realpath(st.link) + os.sep, {os.path.realpath(st.file), os.path.realpath(st.recipients)}
-    own.add(os.path.realpath(os.path.join(fleet.dir, storeopen.FILE)))
     cfg = fleet.defaults.get("backup") or {}
     tls = fleet.defaults.get("tls") or {}
     # (and the fleet's state: what was set up and applied, names and times; a control node restored from the copy

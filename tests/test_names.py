@@ -204,6 +204,10 @@ class TestNames(unittest.TestCase):
             self.assertEqual(self.raised(c.offsite_host_keys, "0000-0000", "sftp://sftp.example.org/kiwi"), "code")
             self.assertEqual(self.raised(c.restore_offsite, "0000-0000", "a long password", "https://dav.example.org/kiwi", "me", "pw", "key"), "code")
 
+    def test_password(self):
+        """A password restore still needs the page's password after the backup opens."""
+        self.assertEqual(self.raised(controlmod.Control._restore_password, ""), "password")
+
     def test_offsite_address(self):
         """The Kiwi app's restore from an offsite host gives this name too where urllib refuses the address (web.py, tried)."""
         from kiwiserver import offsite

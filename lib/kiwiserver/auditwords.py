@@ -194,6 +194,7 @@ WORDS = (
     (r"forwarded a Tang server to (\S+): .*", "{0} unlocked", "By a forwarded Tang server"),
     (r"signing in at the hosting provider (.+)", "Provider login started", "{0}"),
     (r"gave up applying (\S+) by itself: (\d+) tries .*", "{0} not applied", "Given up after {1} tries"),
+    (r"answered the apply of (\S+): (.+)", "Apply of {0} answered", "{1}"),
     (r"asked (?:Kiwi Agent|the machine agent) on (\S+) to (.+)", "Order to {0}", "{1}"),
     (r"(\S+)'s (?:Kiwi Agent|machine agent): (.+?) (done|failed|not taken)(?:: (.*))?", "Order {2}", "{0}: {1}"),
     (r"has it: (.+)", "Incident acknowledged", "{0}"),

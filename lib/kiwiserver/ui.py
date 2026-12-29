@@ -63,7 +63,7 @@ import urllib.parse
 from collections import Counter
 
 from . import targets as systems
-from . import addflow, addone, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util
+from . import addflow, addone, applyask, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -798,6 +798,31 @@ def standby_app_rows(m, move=True):
         rows.append(row("Newest backup", "From %s, for every app" % partstandby.clock_words(at) if at else "None known",
                         buttons=[button("Move…", "move-gone:" + name, "flat")] if at and move else []))
     return rows
+
+
+def which_data_place(name, asks):
+    """Choose data…: the data each runtime has for an app, as the apply that stopped said it, the runtime the app is on first. One
+    app: a button for each. Several: one form, since the next apply wants to know it of all of them."""
+    data = (asks or {}).get("data") or []
+    had = applyask.parse(asks["had"]) if data else None
+    also = " As in the last apply: %s." % applyask.said(had) if data and applyask.spec(had) else ""
+    parts = []
+    for d in data:
+        rows = []
+        for rt in sorted(applyask.RUNTIMES, key=lambda rt: rt != d["now"]):
+            has, other = d["sides"][rt], next(x for x in applyask.RUNTIMES if x != rt).capitalize()
+            answer = applyask.spec(applyask.full(asks, dict(applyask.none(), data_from={d["app"]: rt})))
+            ask = ["Go on with the data of %s?" % rt.capitalize(), "%s on %s starts with it. The data of %s is kept.%s" % (d["app"], name, other, also), "Apply"]
+            rows.append(row(rt.capitalize(), "%s, last written %s UTC" % (has["size"], has["last"]) if has else "No data", mark=("runtime", rt),
+                            buttons=[button("Use this data", "answer:%s:%s" % (answer, name), "", ask)] if len(data) == 1 else []))
+        parts.append(group(d["app"], rows, desc="It runs on %s now" % d["now"].capitalize(), info="What you do not choose is kept." if d is data[0] else ""))
+    if len(data) > 1:
+        parts.append({"kind": "form", "title": "Go on with", "key": "which-data", "do": "answer-data:" + name, "desc": also.strip(),
+                      "submit": button("Apply", "answer-data:" + name, "suggested"),
+                      "fields": [{"name": "data-from:" + d["app"], "label": d["app"], "kind": "choice", "value": d["now"],
+                                  "options": [(rt, rt.capitalize()) for rt in sorted(applyask.RUNTIMES, key=lambda rt, d=d: rt != d["now"])]} for d in data]})
+    return {"key": "which-data", "title": name, "sub": "Choose data", "back": {"to": "/hosts/" + name, "label": name}, "parts": parts or [
+        {"kind": "status", "icon": "emblem-ok-symbolic", "title": "Nothing to choose", "desc": "%s does not ask this any more." % name}]}
 
 
 CUT_OFF_WHY = "It was begun and did not come to its end. A control node tries it again automatically, three times."

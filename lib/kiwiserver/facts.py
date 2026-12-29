@@ -10,7 +10,7 @@ import ipaddress
 import json
 import re
 import time
-from . import atrest, bootopen, card, diskhealth, firmware, osimage, selfunlock, util
+from . import applyask, atrest, bootopen, card, diskhealth, firmware, osimage, selfunlock, util
 
 MARK = "--- kiwi-facts ---"
 MARK_LINE = "^" + MARK + r"(?:\r?\n|\Z)"
@@ -92,6 +92,8 @@ kv applied "$(cat /var/lib/kiwi-server/role.done 2>/dev/null)"
 if [ -f /var/lib/kiwi-server/role.failed ]; then
     kv role_failed "$(head -n 3 /var/lib/kiwi-server/role.failed | tr '\n' ' ' | cut -c1-300)"
 fi
+# what its last apply asked a person (applyask.py)
+""" + applyask.SAYS + r"""apply_asks
 (. /etc/os-release 2>/dev/null; kv os "${PRETTY_NAME:-}")
 # the box, summed as the network's clients sum theirs (docs/design/clients.md): a person's system
 # booted on this hardware (a pentest SSD) is shown on it. Only with the agent's salt: x86 boards
@@ -828,6 +830,7 @@ def parse(data, local_now=None):
     vpn_firewall = {}               # a master whose VPN server's rules were refused: {closed, groups, links, without, at} (kiwi-modules' start.sh)
     masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
     handshakes, addresses = [], []
+    asked = []                      # what its last apply asked a person (applyask.py)
     here_now = int(local_now if local_now is not None else time.time())
     for line in directives(data).splitlines():
         key, sep, value = line.partition("=")
@@ -837,7 +840,9 @@ def parse(data, local_now=None):
                 if len(words) == 4 and words[3] in ("direct", "master"):
                     near[words[2][:63]] = words[3]
             continue
-        if key == "vpn_handshake":
+        if key in ("apply_ask", "backup_waits"):
+            asked.append(line)
+        elif key == "vpn_handshake":
             handshakes.append(value)
         elif key == "vpn_ips":
             addresses.append(value)
@@ -1005,6 +1010,7 @@ def parse(data, local_now=None):
     out = {
         "applied": raw.get("applied", ""),
         "role_failed": raw.get("role_failed", ""),
+        "asks": applyask.raw_read("\n".join(asked + ["apply_asks_by=" + raw.get("apply_asks_by", "")])),
         "os": raw.get("os", ""),
         "box": raw.get("box", ""),
         "mac": raw.get("mac", ""),
@@ -1200,6 +1206,8 @@ HINTS = {
     "new-addresses": "Its key is used at several addresses at once: its disk may have been copied. Allow none that you cannot place.",
     "elsewhere": "A machine of its place is on the VPN from another address: it was taken away, or that machine stands elsewhere.",
     "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
+    "backup-waits": "It stays on the version it runs. Repair the backup and apply again, or update without one.",
+    "which-data": "The container runtime changes, and the new one has data of the same apps. What you do not choose is kept.",
     "role-failed": "The output of its last apply says where it stopped (its Details). Apply it again.",
     "not-applied": "Apply it.",
     "one-admin-device": "Once it is lost, only the recovery key opens the closed secret store. A second phone or computer opens it too.",
@@ -1343,6 +1351,11 @@ ACTIONS = {
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
     "not-applied": [{"label": "Apply", "run": "apply"}],
+    # what an apply asked (applyask.py; {target}: the whole answer): one for one apply, asked first
+    "backup-waits": [{"label": "Update without backup…", "do": "answer:{target}:{host}",
+                      "ask": ["Update {who} without a backup?", "{who} on {host} gets its new version now. Its data has no copy from right before.",
+                              "Update"]}],
+    "which-data": [{"label": "Choose data…", "do": "choose-data:{host}"}],
     "one-admin-device": [{"label": "Controllers", "page": "/controllers", "app": "controllers"}],
     "tunnel": [{"label": "Apply", "run": "apply"}],
     "clock": [{"label": "Apply", "run": "apply"}],
@@ -1393,6 +1406,8 @@ WORDS = {
     "new-addresses": ("Several addresses", "Its disk may have been copied"),
     "elsewhere": ("Unknown address", "It waits for unlock, not at its site's address"),
     "role-failed": ("Apply failed", "Its last apply stopped half way"),
+    "backup-waits": ("{who} not updated", "The backup before its new version failed"),
+    "which-data": ("Apply stopped", "Docker and Podman both have data of {who}"),
     "vpn-peers": ("VPN peer check failed", "Check the VPN server"),
     "not-applied": ("Not applied yet", "Apply sets it up"),
     "one-admin-device": ("One admin device", "Add a second phone or computer"),
@@ -1521,6 +1536,24 @@ def listed(names, most=50):
     return str(len(names)) if names else ""
 
 
+def asked_of(asks):
+    """What the last apply asked a person, as problems with their answer (applyask.py)."""
+    out = []
+    for b in (asks or {}).get("backup") or []:
+        app, had = b["app"], applyask.parse(asks["had"])
+        p = dict(problem("bad" if b["stops"] else "warn", "%s: the backup before its new version failed%s" % (
+            app, ": " + b["why"] if b["why"] else ", and the apply stopped"), "backup-waits", who=app), who=app)
+        p["target"] = applyask.spec(applyask.full(asks, dict(applyask.none(), without_backup=[app])))
+        if b["stops"] and applyask.spec(had):         # (that apply had answers already: the next one stops there without them)
+            title, body, yes = p["actions"][0]["ask"]
+            p["actions"][0]["ask"] = [title, "%s As in the last apply: %s." % (body, applyask.said(had)), yes]
+        out.append(p)
+    if (asks or {}).get("data"):
+        who = applyask.names([d["app"] for d in asks["data"]])
+        out.append(dict(problem("bad", applyask.which_data(asks["data"]), "which-data", WORDS["which-data"][1].format(who=who)), who=who))
+    return out
+
+
 def assess(f, quiet=(), now=None):
     """(state, problems, notes). state: ok, warn or bad; a problem is problem()'s, a note a Note.
     `quiet`: the keys of warnings this machine leaves out (QUIETABLE): they become notes."""
@@ -1534,6 +1567,7 @@ def assess(f, quiet=(), now=None):
         problems.append(bad("the role failed: %s" % f["role_failed"], "role-failed"))
     elif not f.get("applied"):
         problems.append(warn("no role has been applied here yet", "not-applied"))
+    problems += asked_of(f.get("asks"))
     waiting = {c: g for g in f.get("gate") or [] if g["waits"] for c in g["containers"]}
     for g in f.get("gate") or []:       # (the word comes within the first minute, normally)
         if g.get("runs_on"):

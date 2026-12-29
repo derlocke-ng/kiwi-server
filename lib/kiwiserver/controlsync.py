@@ -2506,7 +2506,7 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         jid, api = handed_over(fleet_dir, first, api, key=key, write=write, wait=wait, replaced=jid)
         state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
     if state is None:                           # the page is back without the job: it ended with the page
-        if action == "apply" and again:
+        if action == "apply" and again and not module:      # (with a person's answer: that was for one apply)
             util.say("the control page is back; job %s ended with it. Running it once more: an apply that "
                      "has nothing left to do ends at once" % jid)
             return run_api(fleet_dir, fleet_name, action, hosts, key=key, write=write, wait=wait, again=False,

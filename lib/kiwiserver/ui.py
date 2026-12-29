@@ -4245,10 +4245,10 @@ def _stays_rows(q, leave=(), kept=None):
     return rows + [x for n, disks in kept.items() if n not in leave for x in kept_rows(disks, n)]
 
 
-def _copies_of(q):
-    """{machine: "stays" or "unknown"} of the machines erased already whose network backup stays on the boot partition (netdelete.look's
-    rows, from the erase's record)."""
-    return {r["host"]: r["copy"] for r in q["rows"] if r["erased"] and r.get("copy")}
+def _left_of(q, what):
+    """{machine: what} of the machines erased already, from the erase's record (netdelete.look's rows): `what` "copy", "stays" or "unknown"
+    of its network backup on the boot partition; "isos", the ones its hosting provider still has."""
+    return {r["host"]: r[what] for r in q["rows"] if r["erased"] and r.get(what)}
 
 
 def delete_place(q):
@@ -4260,8 +4260,8 @@ def delete_place(q):
         parts.append({"kind": "note", "text": "This network is deleted. Its folder is still on this controller.", "links": []})
         if began.get("kept"):
             parts.append(group("Not erased", [x for n, disks in sorted(began["kept"].items()) for x in kept_rows(disks, n)]))
-        if copy_rows(began.get("copies")):
-            parts.append(group("Left", copy_rows(began["copies"])))
+        if copy_rows(began.get("copies")) + iso_rows(began.get("isos")):
+            parts.append(group("Left", copy_rows(began.get("copies")) + iso_rows(began.get("isos"))))
         return place
     if began:
         parts.append({"kind": "banner", "title": "Deletion not finished", "level": "warn", "button": button("Keep the rest", "keep-rest:", ask=[
@@ -4291,7 +4291,9 @@ def delete_place(q):
     parts.append({"kind": "note", "text": DELETE_OWN, "links": []})
     if q["outside"]:
         parts.append({"kind": "note", "text": DELETE_OUTSIDE, "links": []})
-    stays = _stays_rows(q, kept=began.get("kept")) + copy_rows(dict(_copies_of(q), **(began.get("copies") or {})))   # (with the ones that went before a cut)
+    # (with the ones that went before a cut)
+    stays = _stays_rows(q, kept=began.get("kept")) + copy_rows(dict(_left_of(q, "copy"), **(began.get("copies") or {}))) + iso_rows(
+        dict(_left_of(q, "isos"), **(began.get("isos") or {})))
     if stays:
         parts.append(group("Not erased", stays))
     if q["desktops"]:
@@ -4357,7 +4359,7 @@ def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=Fals
     its erase did not take} (the deletion's record, wipe.kept); `copies`: {machine: what stays of its network backup on the boot partition}
     (the deletion's record, copy_rows); `isos`: {machine: [its ISOs that its hosting provider still has]} (the same, iso_rows)."""
     stayed = stayed or {}
-    beside = copy_rows(dict(_copies_of(q), **(copies or {}))) + iso_rows(isos)
+    beside = copy_rows(dict(_left_of(q, "copy"), **(copies or {}))) + iso_rows(dict(_left_of(q, "isos"), **(isos or {})))
     left = {r["host"]: ("unsure" if r.get("unsure") else "stays") if r["host"] in leave else ("kept" if r.get("kept") else "done") if r["erased"] else "waits"
             for r in q["rows"]}
     now = {n: states.get(n, s) for n, s in left.items()}

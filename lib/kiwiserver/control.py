@@ -3402,9 +3402,14 @@ class Control:
                 sw = [] if row["runs_new"] else rotatemod.switch_waits(
                     fleet, master, self.reports_dir, self._seen_path(), self._phones_path(), now)
                 row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
-                if e.get("switch") == "window" and not sw:
+                # (one by hand that was cut off ends by itself too, once its own job is over and a person had the time to choose Use old key;
+                # not what Cancel found on the master)
+                ends = row["runs_new"] and not e["put"].get("found")
+                if (e.get("switch") == "window" or ends) and not sw:
                     # (one that did not end goes on at once: the master may have the new key already)
                     earliest = now if e.get("put") else self.skips.current(now).get(master, {}).get("until", now)
+                    if e.get("switch") != "window":
+                        earliest = rotatemod.put_at(e) + rotatemod.HAND_WAITS
                     row["switches"] = earliest if window == "-" or e.get("put") else pieces.window_next(
                         window, earliest, h.cfg.get("timezone") or "UTC")
             else:
@@ -3908,6 +3913,14 @@ class Control:
                     selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
             raise
         return jid
+
+    def _switch_unsure(self, master):
+        """rotate.switch_unsure of this master's key, by its last report."""
+        from . import clientagent, rotate as rotatemod
+        path, text, came = os.path.join(self.reports_dir, master + ".txt"), "", 0
+        with contextlib.suppress(OSError):
+            text, came = clientagent.read_report(path), os.path.getmtime(path)
+        return rotatemod.switch_unsure((self.rotation_state().get("wireguard") or {}).get(master) or {}, text, came)
 
     def rotation_tick(self, now=None):
         """The steps of a rotation the control node takes by itself (rotation_steps), as jobs of the user "control": a
@@ -6735,7 +6748,7 @@ class Control:
                     raise KiwiError("Cannot switch. Check the rotation and the list of devices.")
                 waits = [(w["name"], w["why"]) for w in row["switch_waits"]]
                 named = asked.split(",") if asked else [n for n, _why in waits] if at == "switch-anyway" else []
-                if any(n not in named for n, _why in waits):
+                if any(n not in named for n, _why in waits) and not (at == "switch" and self._switch_unsure(module)):
                     raise rotatemod.not_fetched(module, waits)
                 return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module, "--switch"] + (
                     ["--named=" + ",".join(named)] if named else []) + auto
@@ -9255,8 +9268,7 @@ class Control:
                 self._boot_keys_at = self.clock() + self.BOOT_KEYS_AFTER
                 if public is None:
                     still = self._boot_key_still(fleet, name)
-                    if still:
-                        unlock.boot_keys_named(fleet, name, still)
+                    unlock.boot_keys_named(fleet, still, name)
                 self._sync_store()
         if changed:
             self.audit(user or name, "unlock key of the controller %s %s" % (name, "removed" if public is None else "set"))
@@ -9284,7 +9296,8 @@ class Control:
     def boot_keys_tick(self, now=None):
         """Every boot system has the controllers' SSH keys of now, as soon as its machine answers: a job for one machine at a time,
         first those that still have a key that went. Which are due says the record of what each has, so a restart forgets none. One
-        that is off, asleep or waits at boot is left alone: no job, no failure. The job, or None."""
+        that is off, asleep or waits at boot is left alone: no job, no failure. One that still has a key that went, and is away or had its
+        job already, is named in the audit log once, and again when the key is out. The job, or None."""
         from . import config, unlock
         if self.locked() or self.restored() is not None:
             return None
@@ -9297,22 +9310,28 @@ class Control:
                 stamp.append(None)
         if stamp == self.__dict__.get("_boot_keys_done"):       # (nothing was due, and nothing changed since: every minute)
             return None
+        # (before the record is read: a job that ends right after it leaves nobody named wrongly)
+        runs = (self.job(self.__dict__.get("_boot_keys_job") or "-") or {}).get("state") in ("waiting", "running")
         fleet = config.Fleet.load(self.fleet_path)
+        tried, left, here = self.__dict__.setdefault("_boot_keys_tried", {}), self._boot_keys_left(fleet), self._answering()
         if stamp[2] and self.lock.acquire(blocking=False):
             try:
                 out = unlock.boot_keys_out(fleet)
-                if out:
+                still = unlock.boot_keys_named(fleet, [n for n, what in left.items() if n not in here or not runs and n in tried and tried[n][2] == what]
+                                               ) if self.status() else []           # (no look yet: nobody knows who is away)
+                if out or still:
                     self._sync_store()
             finally:
                 self.lock.release()
             for who, machine in out:
                 self.audit("control", "the unlock key of %s is out of %s's boot system" % (who, machine), hosts=[machine])
-        tried, left, here = self.__dict__.setdefault("_boot_keys_tried", {}), self._boot_keys_left(fleet), self._answering()
+            for who, machine in still:
+                self.audit("control", "the unlock key of %s is still in %s's boot system" % (who, machine), hosts=[machine])
         for name in [n for n in tried if n not in left or n not in here]:       # (one that is back gets it at once)
             del tried[name]
         if not left and not unlock._json_at(fleet, unlock.CONTROLLER_KEYS_GONE):
             self._boot_keys_done = stamp
-        if now < self._boot_keys_at or (self.job(self.__dict__.get("_boot_keys_job") or "-") or {}).get("state") in ("waiting", "running"):
+        if now < self._boot_keys_at or runs:
             return None
         for name, what in sorted(left.items(), key=lambda x: (not x[1]["go"], x[0])):
             at, times, was = tried.get(name, (-1e12, 0, what))
@@ -15037,12 +15056,16 @@ class Control:
             self.save_fleet()
         if r.returncode != 0:
             raise util.failed(r.stderr or r.stdout, "the master did not remove the device")
-        with self.lock:
-            self._own_put(name, key=None, until=0)      # (a controller's own phone: its place is gone, what an admin said of it stays)
         from . import config, unlock
         still = ""
-        with contextlib.suppress(KiwiError, OSError, ValueError):       # (the phone was a controller too; the device is gone already)
-            still = unlock.still_in(self._boot_key_still(config.Fleet.load(self.fleet_path), name))
+        with self.lock:
+            self._own_put(name, key=None, until=0)      # (a controller's own phone: its place is gone, what an admin said of it stays)
+            with contextlib.suppress(KiwiError, OSError, ValueError):       # (the phone was a controller too; the device is gone already)
+                fleet = config.Fleet.load(self.fleet_path)
+                has = self._boot_key_still(fleet, name)
+                still = unlock.still_in(has)
+                if has and unlock.boot_keys_named(fleet, has, name):
+                    self._sync_store()
         self.audit(user, "removed the device %s%s" % (name, ": " + still[:1].lower() + still[1:] if still else ""))
         return " ".join([ln[len("warning: "):].rstrip(".") + "." for ln in util.said(r.stderr).splitlines() if ln.startswith("warning: ")] +
                         ([still + "."] if still else []))

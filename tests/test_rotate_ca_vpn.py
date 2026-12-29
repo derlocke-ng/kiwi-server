@@ -294,7 +294,7 @@ class TestWireguardRotation(Base):
 
     def test_cancel_before_the_switch_and_refusals(self):
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
-        rotate.wireguard(self.f, "gate", cancel=True, say=lambda *a: None)
+        self.rotate(cancel=True)
         self.assertEqual(rotate.next_lines(self.f), "")
         with self.assertRaisesRegex(KiwiError, "announce the new WireGuard key first"):
             rotate.wireguard(self.f, "gate", switch=True)
@@ -330,8 +330,48 @@ class TestWireguardRotation(Base):
         self.assertEqual(util.read_bytes(path), announced)
         with self.assertRaisesRegex(KiwiError, "nothing to go back from"):
             rotate.wireguard(self.f, "gate", back=True)
-        rotate.wireguard(self.f, "gate", cancel=True, say=said.append)
+        self.rotate(cancel=True, say=said.append)
         self.assertFalse(os.path.exists(path))
+
+    def test_cancel_asks_which_key_is_on_the_master(self):
+        self.rotate()
+        new = self.entry()["new"]
+        self.gate.away = True
+        with self.assertRaisesRegex(KiwiError, "gate"):
+            self.rotate(cancel=True)
+        self.gate.away = False
+        write(os.path.join(self.gate.dir, "key"), new + "\n")       # changed by hand, only on the running interface
+        with self.assertRaisesRegex(KiwiError, "old"):
+            self.rotate(cancel=True)
+        self.assertEqual(self.gate.keys(), (new, self.old))
+        self.assertTrue(self.entry()["put"])
+        self.rotate(back=True)
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+        self.rotate(cancel=True)
+
+    def test_a_switch_that_stops_before_the_push_remembers_the_new_key_on_disk(self):
+        self.rotate()
+        private = util.read_text(self.f.resolve_path("secrets/wg-easy/gate.next.key")).strip()
+        write(self.gate.conf, self.gate.text().replace(self.old_private, private))
+        with self.assertRaises(OSError):
+            self.rotate(switch=True, keep=mock.Mock(side_effect=OSError("the disk is full")))
+        self.assertEqual(self.gate.keys(), (self.old, self.entry()["new"]))
+        self.assertTrue(self.entry().get("put"))
+        with self.assertRaises(KiwiError):
+            self.rotate(cancel=True)
+        self.rotate(back=True)
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+
+    def test_a_damaged_private_key_does_not_hide_the_rotations_copy(self):
+        self.rotate()
+        self.rotate(switch=True)
+        path = self.f.resolve_path("secrets/wg-easy/gate.json")
+        state = json.loads(util.read_text(path))
+        state["server"]["privateKey"] = {"broken": True}
+        write(path, json.dumps(state))
+        self.rotate(back=True)
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+        self.assertEqual(json.loads(util.read_text(path))["clients"], state["clients"])
 
     def test_a_switched_key_is_neither_switched_twice_nor_cancelled(self):
         self.rotate()
@@ -932,6 +972,47 @@ class TestWhoARotationWaitsFor(_Rotations):
     """Finish is refused while a machine or desktop is behind (an agent before agent 2, one that has not reported the
     new CA or key, a standby master not switched), and the message names them."""
 
+    def test_finish_needs_an_answer_from_the_control_node(self):
+        from kiwiserver import cli, controlsync
+        args = mock.Mock(fleet=self.f.path, waive=["off"])
+        with mock.patch.dict(os.environ), mock.patch.object(controlsync, "remote_of", return_value="ctl"), \
+                mock.patch.object(controlsync, "rotation_api") as answer:
+            os.environ.pop("KIWI_AGENT_REPORTS", None)
+            for kind in ("ca", "wireguard"):
+                for row in (None, {}, {"waits": None}, {"waits": {}}, {"waits": [{}]}):
+                    with self.subTest(kind=kind, row=row):
+                        answer.return_value = {"ca": row, "wireguard": [{"name": "other", "waits": []}] +
+                                               ([dict(row, name="gate")] if row is not None else [])}
+                        with self.assertRaisesRegex(KiwiError, "finish"):
+                            cli._rotation_waits(args, self.f, kind, "gate")
+                waits = []
+                answer.return_value = {"ca": {"waits": waits}, "wireguard": [{"name": "gate", "waits": waits}]}
+                self.assertEqual(cli._rotation_waits(args, self.f, kind, "gate"), [])
+                waits.extend([{"name": "off", "why": "away"}, {"name": "ctl", "why": "old"}])
+                self.assertEqual(cli._rotation_waits(args, self.f, kind, "gate"), [("ctl", "old")])
+
+    def test_finish_and_switch_need_the_lists_of_machines_and_desktops(self):
+        from kiwiserver import cli
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.reports):
+            for state, clients, why in (("{", {}, "state"), ('{"applied": []}', {}, "state"), ("{}", ["bad"], "clients")):
+                write(os.path.join(self.tmp, ".kiwi-state.json"), state)
+                self.f.raw["clients"] = clients
+                for kind in ("ca", "wireguard"):
+                    with self.subTest(kind=kind, why=why), self.assertRaisesRegex(KiwiError, why):
+                        cli._rotation_waits(mock.Mock(fleet=self.f.path, waive=[]), self.f, kind, "gate")
+                with self.assertRaisesRegex(KiwiError, why):
+                    cli._switch_waits(self.f, "gate")
+
+    def test_the_control_node_has_the_step_when_machine_key_is_cut_off(self):
+        from kiwiserver import cli, machinekey
+        with mock.patch.object(cli, "forward_to_control", return_value=False), mock.patch.object(cli, "spread") as spread, \
+                mock.patch.object(machinekey, "tunnels", return_value=[self.f.hosts["gate"]]), \
+                mock.patch.object(machinekey.Rotation, "one", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.cli("rotate", self.f.path, "machine-key", "deb2"), 130)
+        spread.assert_called_once_with(self.f.path)
+        self.assertIn("deb2", machinekey.pending(self.f, rotate.load(self.f)))
+
     def test_finishing_the_ca_waits_for_every_agent_and_names_them(self):
         self.assertNotEqual(self.old_ca, self.new_ca)
         self.report("ctl", "kiwi-engine agent 1")
@@ -1207,6 +1288,48 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         for n in ("ctl", "deb2", "gate", "gateb", "off"):
             self.report(n, "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca))
         self.report("desk1", "agent 20", self.ca_line(self.new_ca, desktop=True), desktop=True)
+
+    def test_the_page_cannot_finish_without_the_rotation_steps(self):
+        self.all_have_the_new_ca()
+        for path in (self.f.path, self.f.resolve_path(rotate.STATE), self.f.resolve_path(".kiwi-state.json")):
+            good = util.read_text(path)
+            write(path, "{")
+            for action, master in (("rotate-ca", ""), ("rotate-wireguard", "gate")):
+                with self.subTest(action=action, path=path), self.assertRaisesRegex(KiwiError, "finish"):
+                    self.c.argv(action, [], "finish", master)
+            self.assertEqual(self.c.rotation_tick(), [])
+            write(path, good)
+        self.assertIn("--finish", self.c.argv("rotate-ca", [], "finish", ""))
+
+    def test_a_bad_phone_list_is_kept_before_either_writer_replaces_it(self):
+        path = self.c._phones_path()
+        write(self.f.resolve_path("secrets/devices/tablet.conf"), "[Peer]\nPublicKey = %s\n" % self.old)
+        for bad, change in (("{", lambda: self.c.note_phone("pixel", [])), ('{"pixel": 2}', lambda: self.c._keep_lists(self.now))):
+            write(path, bad)
+            with mock.patch.object(util, "warn") as warn:
+                change()
+            self.assertIn("tablet", json.loads(util.read_text(path)))
+            copies = [os.path.join(self.c.dir, f) for f in os.listdir(self.c.dir) if f.startswith(self.c.PHONES + ".unreadable-")]
+            self.assertIn(bad, [util.read_text(p) for p in copies])
+            self.assertIn(self.c.PHONES, str(warn.call_args))
+
+    def test_a_bad_phone_list_is_never_written_as_empty(self):
+        path = self.c._phones_path()
+        write(path, "{")
+        with mock.patch.object(util, "warn") as warn:
+            self.c._keep_lists(self.now)
+            self.c._keep_lists(self.now)
+        self.assertEqual(util.read_text(path), "{")
+        self.assertEqual(warn.call_count, 1)
+        self.assertEqual(len([f for f in os.listdir(self.c.dir) if f.startswith(self.c.PHONES + ".unreadable-")]), 1)
+
+    def test_a_full_disk_keeps_the_bad_phone_list_in_place(self):
+        path = self.c._phones_path()
+        write(path, "{")
+        with mock.patch.object(util, "write_bytes", side_effect=OSError("disk full")), mock.patch.object(util, "warn") as warn:
+            self.c.note_phone("pixel", [])
+        self.assertEqual(util.read_text(path), "{")
+        self.assertIn("disk full", str(warn.call_args))
 
     def test_a_way_back_of_the_ca_that_was_cut_off_goes_on_by_itself(self):
         """The control node's own finish was refused every half hour ("undo it again") until a person did."""

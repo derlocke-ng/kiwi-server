@@ -1287,7 +1287,7 @@ def _private(fleet, master, entry, which):
     for private in (wgplain.Peers(fleet, fleet.hosts[master]).state["server"].get("privateKey"),
                     util.read_text(at).strip() if util.there(at) else ""):
         try:
-            if private and wgconf.public_key(private) == entry[which]:
+            if isinstance(private, str) and private and wgconf.public_key(private) == entry[which]:
                 return private
         except (KiwiError, ValueError):
             continue
@@ -1358,9 +1358,11 @@ def _change_key(fleet, state, entry, h, to, reach, runner, say, keep):
         if keep:
             try:
                 keep()
-            except BaseException:           # not on the disk: the master is left alone
-                entry.update({"switch": hand}, put=was or None)
-                _save(fleet, state)
+            except BaseException:
+                # We have not touched the master, but somebody may have put the new key there by hand.
+                if was or to != "new" or entry["new"] not in (running, saved):
+                    entry.update({"switch": hand}, put=was or None)
+                    _save(fleet, state)
                 raise
         with wgplain.vpn_lock(fleet):       # (nobody's peer is added or taken out between the look at them and the push)
             now = wgplain.Peers(fleet, h).state
@@ -1453,6 +1455,19 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
             raise util.Worded("%s: put the old one back first (--back)" % says, "%s: Use old key first" % says)
         if entry.get("switched"):
             raise KiwiError("%s has its new WireGuard key already: --back puts the old one on it again" % master)
+        if master not in skip:
+            try:
+                running, saved, number = wgplain.ask(h, reach(h))
+            except KiwiError as e:
+                raise KiwiError("Cannot cancel. %s did not say which WireGuard key it has (%s)" % (master, e))
+            if entry["new"] in (running, saved):
+                entry["put"] = {"to": "new", "number": number, "at": _stamp()}
+                entry["switch"] = "hand"
+                _save(fleet, state)
+                raise util.Worded("%s has its new WireGuard key. Put the old one back first (--back)" % master,
+                                  "%s has its new WireGuard key. Use old key first" % master)
+            if not saved:
+                raise KiwiError("Cannot cancel. Check the WireGuard config on %s first" % master)
         left = _standbys_take(fleet, state, entry, h, reach, runner, say, skip) if entry.get("standbys") else []
         if left:
             raise KiwiError("the new WireGuard key of %s is not forgotten: %s may still have it" % (master, ", ".join(left)))
@@ -1640,7 +1655,7 @@ def desk_told(text):
     return out
 
 
-def agent_reports(fleet, reports_dir, seen=()):
+def agent_reports(fleet, reports_dir, seen=(), sure=False):
     """({machine: its last report or None}, {desktop: its last report or None}): those whose agents must have what a
     rotation brings. A machine that was applied once, or that reported; a desktop that reported (now, or once:
     `seen`, the names the control node keeps on its disk; the reports themselves are in its memory)."""
@@ -1652,8 +1667,10 @@ def agent_reports(fleet, reports_dir, seen=()):
         except OSError:
             return None
     try:
-        applied = fleetstate.read(os.path.dirname(os.path.abspath(fleet.path))).get("applied") or {}
-    except (OSError, ValueError, AttributeError):
+        applied = fleetstate.read(os.path.dirname(os.path.abspath(fleet.path)), strict=sure).get("applied") or {}
+    except (OSError, ValueError, AttributeError) as e:
+        if sure:
+            raise KiwiError("Cannot read the network's state (%s)" % e)
         applied = {}
     machines = {}
     for n in sorted(fleet.hosts):
@@ -1664,6 +1681,8 @@ def agent_reports(fleet, reports_dir, seen=()):
     try:
         names = sorted(clientagent.names(fleet))
     except KiwiError:
+        if sure:
+            raise
         names = []
     for n in names:
         text = read(clientagent.report_path(reports_dir, n)) if reports_dir else None
@@ -1766,7 +1785,7 @@ def switch_waits(fleet, master, reports_dir, seen, phones, now=None):
                  if any(_peer_key(util.read_text(p), k, k) for k in (e["old"], e["new"]))}
         hosts = {h.hostname: n for n, h in fleet.hosts.items()}
         return [(n, "no control node tells it the new WireGuard key") for n in sorted(hosts.get(n, n) for n in names)]
-    machines, desktops = agent_reports(fleet, reports_dir, agents_seen(seen, fleet, now))
+    machines, desktops = agent_reports(fleet, reports_dir, agents_seen(seen, fleet, now), sure=True)
     return wireguard_waits(fleet, master, machines, desktops, step="switch") + phone_waits(
         fleet, phones_kept(phones, fleet, now), e["old"], e["new"], now)
 
@@ -1869,6 +1888,15 @@ def wireguard_waits(fleet, master, machines, desktops, skip=(), step="finish"):
             elif step == "finish" and old in keys:
                 out.append((n, "its tunnel to %s still names the old WireGuard key" % master))
     return out
+
+
+def finish_waits(row):
+    """Only an empty list says that Finish waits for nobody. A missing answer tells us nothing."""
+    waits = row.get("waits") if isinstance(row, dict) else None
+    if not isinstance(waits, list) or not all(isinstance(w, dict) and all(isinstance(w.get(k), str) and w[k] for k in ("name", "why"))
+                                             for w in waits):
+        raise KiwiError("Cannot finish. The control node could not tell who the rotation waits for.")
+    return [(w["name"], w["why"]) for w in waits]
 
 
 def waits_words(waits):

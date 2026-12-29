@@ -2700,18 +2700,14 @@ class Control:
     def _keep_lists(self, now):
         """The two lists of who has to hear of a master's new key (rotate.seen_agents, phones_kept), at every round and not only while
         one is announced: who reports now, and a list that was lost written anew, so that its guesses end."""
-        from . import clientagent, config, rotate as rotatemod
+        from . import clientagent
         names = set()
         for d in (self.reports_dir, os.path.dirname(clientagent.report_path(self.reports_dir, "x"))):
             with contextlib.suppress(OSError):
                 names |= {f[:-len(".txt")] for f in os.listdir(d) if f.endswith(".txt") and HOST.match(f[:-len(".txt")])}
         try:
             self._note_seen(names, now)
-            with self._phones_lock:
-                # (a network that cannot be read now: nothing is written, a lost list is not an empty one)
-                kept = rotatemod.phones_kept(self._phones_path(), lambda: config.Fleet.load(self.fleet_path), now)
-                if kept != rotatemod._said(self._phones_path()):
-                    util.write_text(self._phones_path(), json.dumps(kept) + "\n", 0o600)
+            self._phone_put(None, now=now)
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: who has to hear of a new WireGuard key was not noted: %s" % e)
 
@@ -2733,16 +2729,15 @@ class Control:
             return {}
         now = self.clock() if now is None else now
         if state is None:
-            try:
-                state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
-            except (OSError, ValueError):
-                state = {}
+            state = self.rotation_state()
+        if not state:
+            return {}
         try:
             fleet = config.Fleet.load(self.fleet_path)
+            machines, desktops = rotatemod.agent_reports(fleet, self.reports_dir, self.agents_seen(), sure=True)
+            counted = rotatemod.agent_reports(fleet, self.reports_dir, rotatemod.agents_seen(self._seen_path(), fleet, now), sure=True)
         except (KiwiError, OSError, ValueError):
             return {}
-        machines, desktops = rotatemod.agent_reports(fleet, self.reports_dir, self.agents_seen())
-        counted = rotatemod.agent_reports(fleet, self.reports_dir, rotatemod.agents_seen(self._seen_path(), fleet, now))
         mem, out = self._rotation_memory(), {}
 
         def when(t):
@@ -3271,10 +3266,7 @@ class Control:
         most every half hour (a step that failed is tried again). Returns the jobs started."""
         if self.locked() or self.restored() is not None:       # (a restored network: not before it is published)
             return []
-        try:
-            state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
-        except (OSError, ValueError):
-            state = {}
+        state = self.rotation_state()
         self._keep_lists(self.clock() if now is None else now)
         started = self._machine_keys_tick(state, self.clock() if now is None else now)
         ca_on = os.path.isfile(os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.cross.pem")) or (state.get("ca") or {}).get("undo")
@@ -5523,9 +5515,10 @@ class Control:
             if at not in ("", "finish", "undo") or (module and module not in ("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519")):
                 raise KiwiError("begin, finish or undo, and which kind of key?")
             if at == "finish":              # refused while a machine or desktop does not trust the new CA yet: it would be cut off
-                waits = (self.rotation_steps().get("ca") or {}).get("waits")
+                from . import rotate as rotatemod
+                waits = rotatemod.finish_waits(self.rotation_steps().get("ca"))
                 if waits:
-                    raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
+                    raise KiwiError("Finish waits for %s" % rotatemod.waits_words(waits))
             return list(self.kiwi) + ["rotate", self.fleet_path, "ca"] + (["--" + at] if at else []) + (
                 ["--key-type", module] if module and not at else []) + auto
         if action == "rotate-wireguard":    # module: the master; at: "" (announce), switch, switch-anyway, finish, back, cancel
@@ -5543,9 +5536,10 @@ class Control:
                 return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module, "--switch"] + (
                     ["--named=" + ",".join(named)] if named else []) + auto
             if at == "finish":              # refused while a machine, desktop or standby master is on the old key
-                waits = ((self.rotation_steps().get("wireguard") or {}).get(module) or {}).get("waits")
+                from . import rotate as rotatemod
+                waits = rotatemod.finish_waits((self.rotation_steps().get("wireguard") or {}).get(module))
                 if waits:
-                    raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
+                    raise KiwiError("Finish waits for %s" % rotatemod.waits_words(waits))
             return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else []) + auto
         if action == "rotate-machine-key":  # hosts: these (none: all that wait, else all); at "skip": they stay as they are
             if at not in ("", "skip") or at and not hosts:
@@ -13132,17 +13126,43 @@ class Control:
         except (KiwiError, OSError, ValueError):
             return {}
 
-    def _phone_put(self, name, **what):
-        """This of a phone, beside what is kept of it. Never a secret: the file is on this machine's disk."""
+    def _phone_put(self, name, now=None, **what):
+        """This of a phone, beside what is kept of it. Without a name, only put back a lost list."""
         from . import config, rotate as rotatemod
+        path = self._phones_path()
+        lost = False
+
+        def fleet():
+            nonlocal lost
+            lost = True         # only a lost list needs the network's devices
+            return config.Fleet.load(self.fleet_path)
+
         with self._phones_lock:
             try:
-                got = rotatemod.phones_kept(self._phones_path(), lambda: config.Fleet.load(self.fleet_path), self.clock())
+                got = rotatemod.phones_kept(path, fleet, self.clock() if now is None else now)
+                if lost:
+                    try:
+                        data = util.read_bytes(path)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        # With no devices to put back, the next round sees the same file.
+                        saved = path + ".unreadable-" + hashlib.sha256(data).hexdigest()[:16]
+                        if not os.path.lexists(saved):
+                            util.write_bytes(saved, data, 0o600)
+                            util.warn("Cannot read %s. Kept a copy in %s." % (path, saved))
+                        elif util.read_bytes(saved) != data:
+                            raise KiwiError("Cannot keep a copy of %s. Check %s." % (path, saved))
+                if name is None and (not lost or not got):
+                    return
             except (KiwiError, OSError, ValueError) as e:       # (a list with this phone alone would say that there is no other)
+                if name is None:
+                    raise
                 util.warn("control: %s asked, which is not noted: %s" % (name, e))
                 return
-            got[name] = dict({k: v for k, v in (got.get(name) or {}).items() if k != "unsure"}, **what)
-            util.write_text(self._phones_path(), json.dumps(got) + "\n", 0o600)
+            if name is not None:
+                got[name] = dict({k: v for k, v in (got.get(name) or {}).items() if k != "unsure"}, **what)
+            util.write_text(path, json.dumps(got) + "\n", 0o600)
 
     def kiwi_phones(self, now=None):
         """{name: [the new keys it was told]}: the devices Kiwi carries or may carry, that count now and are still on the VPN."""

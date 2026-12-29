@@ -11241,7 +11241,7 @@ def _rotation_waits(args, fleet, what, master=None):
     if reports is not None:
         seen = os.environ.get("KIWI_AGENTS_SEEN") or ""
         machines, desktops = rotate.agent_reports(fleet, reports, rotate.reported(seen) if what == "ca" else
-                                                  rotate.agents_seen(seen, fleet, time.time()))
+                                                  rotate.agents_seen(seen, fleet, time.time()), sure=True)
         # (the apps each machine's containers are of: the pieces' sums beside the reports, in the control node's memory)
         parts = {n: (piecesmod.read_sums(os.path.join(os.path.dirname(reports), "pieces"), n) or {}).get("parts") or {}
                  for n in machines}
@@ -11250,9 +11250,10 @@ def _rotation_waits(args, fleet, what, master=None):
                rotate.wireguard_waits(fleet, master, machines, desktops, step="finish"))
     elif controlsync.remote_of(fleet_dir):
         rot = controlsync.rotation_api(fleet_dir)
-        row = (rot.get("ca") or {}) if what == "ca" else next(
-            (m for m in rot.get("wireguard") or [] if m.get("name") == master), {})
-        got = [(str(w.get("name")), str(w.get("why"))) for w in row.get("waits") or []]
+        row = rot.get(what)
+        if what == "wireguard":
+            row = next((m for m in row if isinstance(m, dict) and m.get("name") == master), None) if isinstance(row, list) else None
+        got = rotate.finish_waits(row)
     elif agentmod.control_host(fleet) is not None:
         raise KiwiError("only the control node knows what its machines and desktops have: finish it on its control page")
     else:
@@ -11480,7 +11481,7 @@ def cmd_rotate(args):
         ssh_configure(fleet)
         st = store.Store.for_fleet(fleet.path)
         left = machinekey.rotate(fleet, lambda name: main(["apply", args.fleet, name]), args.hosts, args.waive or (),
-                                 args.why or "", keep=lambda: st.exists() and st.sync())
+                                 args.why or "", keep=shared_too(args.fleet, lambda: st.exists() and st.sync()))
         if spread(args.fleet):
             util.say("the other controllers and the control node have the result")
         if left:

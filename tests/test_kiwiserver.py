@@ -6605,7 +6605,7 @@ class TestSetup(Base):
 
     def test_a_wrong_answer_is_asked_again_and_nothing_is_lost(self):
         with mock.patch("getpass.getpass", return_value="pw"):
-            a, said = self.ask(["7", "2",                       # no such choice, then: a rented server elsewhere
+            a, said = self.ask(["12", "7",                      # no such choice, then: a rented server elsewhere
                                 "192.168.1.9", "vpn", "vpn.example.org",    # an address at home, no name, a name
                                 "",
                                 "", "3", "", "192.168.1.1", "10.0.0.5", "-",    # a gateway: the router's address, another network, none
@@ -6615,7 +6615,7 @@ class TestSetup(Base):
         self.assertIn("It starts with sftp:// or https://", said)
         self.assertEqual((a["backup"], a["backup_url"], a["backup_user"], a["backup_password"]),
                          ("outside", "sftp://box.example.org/kiwi", "u1", "pw"))
-        self.assertIn("A number from 1 to 4", said)
+        self.assertIn("A number from 1 to 9", said)
         self.assertIn("inside a local network", said)
         self.assertIn("neither an address", said)
         self.assertIn("is the default gateway", said)
@@ -6625,7 +6625,7 @@ class TestSetup(Base):
 
     def test_everything_is_asked_on_request_and_no_machine_at_home_is_said(self):
         a, said = self.ask(["", "", "", "internal", "", "", "", "",      # the basics, the name ending changed
-                            "3", "home.example.org", "", "parfait", "/dev/sda",
+                            "8", "home.example.org", "", "parfait", "/dev/sda",
                             "n", "", ""], everything=True)                 # (Enter: At boot and the admin account as suggested)
         self.assertEqual((a["domain"], a["master_name"], a["master_disk"], a["nodes"]), ("internal", "parfait", "/dev/sda", []))
         self.assertEqual(a["at_boot"], "automatic")
@@ -6676,7 +6676,7 @@ class TestSetup(Base):
         made = yaml.safe_load(util.read_text(dest))["hosts"]["trifle"]
         self.assertEqual(made["vps"], {"provider": "netcup", "server": 7})    # the install knows where and which
         from kiwiserver import providers
-        self.assertEqual(list(providers.PROVIDERS), ["netcup"])               # the first; another is a class there
+        self.assertEqual(next(iter(providers.PROVIDERS)), "netcup")           # the first; the others are plug-ins
         with self.assertRaisesRegex(KiwiError, "is no hosting provider kiwi-server knows"):
             providers.get("elsewhere")
 
@@ -27609,7 +27609,7 @@ class TestFirstRunPage(StoreBase):
                 with e:
                     return e.code, json.loads(e.read())
         body = self.ask("/setup")[1]
-        self.assertIn('class="q lookup" data-when="master_where in netcup"', body)
+        self.assertIn('class="q lookup" data-when="master_where in netcup,aws,contabo,digitalocean,hetzner,ionos"', body)
         self.assertIn(">Log in, pick</button>", body)
         self.assertEqual(post({"provider": "netcup", "code": self.c.setup_code()}, kind="text/plain")[0], 415)
         st, out = post({"provider": "netcup", "code": "0000-0000"})

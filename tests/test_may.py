@@ -698,7 +698,8 @@ class WhoHasWhichRoleTest(WebBase):
         if cookie:
             headers["Cookie"] = cookie
         status, got = self.get("/api/me", headers)      # (without what an app's login screen needs: test_emergency_login)
-        return status, {k: v for k, v in got.items() if k not in ("login", "account_login", "password", "lock_after")}
+        self.assertEqual("csrf" in got, status == 200 and not who)      # (what the page's forms send: for the page's own login, never a controller)
+        return status, {k: v for k, v in got.items() if k not in ("login", "account_login", "password", "lock_after", "csrf")}
 
     def get(self, path, headers, method="GET", body=None):
         req = urllib.request.Request(self.url + path, headers=dict(headers, **({"Content-Type": "application/json"} if body is not None else {})),

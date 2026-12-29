@@ -30,7 +30,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
 from . import targets as systems
-from . import addflow, addone, adminlogin, adopt, freshlogin
+from . import addflow, addone, adminlogin, adopt, applyask, freshlogin
 from .access import DeviceError
 from . import areas as areasmod
 from .areas import ICONS, NAV
@@ -1420,6 +1420,8 @@ while, and when it is OK again. What everyone on your network sees without a log
 <form class="inline" method="post" action="/jobs/{{ job.id }}/again"{% if retry.ask %} onsubmit="return confirm({{ retry.ask | tojson | forceescape }})"{% endif %}>{{ tok }}<button class="primary">Retry</button></form>
 {% if retry.skip %}<form class="inline" method="post" action="/jobs/{{ job.id }}/again">{{ tok }}<input type="hidden" name="skip" value="1"><button>Skip {{ steps | selectattr("state", "equalto", "failed") | map(attribute="name") | join(", ") }}</button></form>{% endif %}
 </div>{% endif %}
+{#- what its apply asked a person, with the answers (applyask.py) -#}
+{{ asked | default("") }}
 {#- Power on that came up waiting for unlock: Unlock disk is its next step (backlog 459) -#}
 {% if woke and woke.do %}<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="unlock"><input type="hidden" name="host" value="{{ woke.host }}"><button class="primary">{{ woke.label }}</button></form></div>{% endif %}
 {% if write_mtu %}<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="{{ job.hosts[0] }}"><button class="primary">Write MTU</button></form></div>{% endif %}
@@ -3205,9 +3207,9 @@ def make_app(control: Control):
     class Frozen(Exception):
         """A change that is refused while a credential reset is under way (may.frozen)."""
 
-    def need_job(request, action, at=""):
+    def need_job(request, action, at="", module=""):
         """Refuses the start of a job its role may not start (may.JOBS). An action that is none: the route says so."""
-        word = maymod.job_needs(action, at)
+        word = maymod.job_needs(action, at, module)
         if word:
             need(request, word)
             if word in maymod.FROZEN and control.cred_reset().waits():
@@ -3572,7 +3574,7 @@ def make_app(control: Control):
 
     # These API changes take the page's login too. The others ask for their own token or proof.
     PAGE_WRITES = ("/api/controllers/accounts", "/api/controllers/waiting/{name}", "/api/controllers/joined/{name}", "/api/controllers/stopped/{person}",
-                   "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}", "/api/unlock/group")
+                   "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}", "/api/unlock/group", "/api/answer")
 
     @app.middleware("http")
     async def own_pages_only(request: Request, call_next):
@@ -7886,7 +7888,7 @@ def make_app(control: Control):
         if action not in ACTIONS:
             return went(request, from_page, error="unknown action")
         at, module = at.strip(), module.strip()         # (once, before the role is asked: " self" is "self" to the job)
-        need_job(request, action, at)
+        need_job(request, action, at, module)
         if action == "peer-remove" and peer_confirmed != "1":
             return went(request, from_page, error="Confirm removal of this VPN peer first.")
         if len(hosts) > 1 and action not in MANY:       # (the last one was taken alone, without a word: Kiwi's session, 20 Dec 2026)
@@ -7970,6 +7972,42 @@ def make_app(control: Control):
         if not u:
             return login_page()
         return order_and_back(request, name, "again", u)
+
+    @app.post("/hosts/{name}/answer")
+    @in_a_thread
+    async def host_answer(request: Request, name: str):
+        """What the last apply of a machine asked, answered (Control.answer_apply): `answer`, or a field data-from:APP for each app."""
+        form = await request.form()
+        u = posted(request, str(form.get("csrf") or ""))
+        if not u:
+            return login_page()
+        back = "/hosts/" + name if HOST.fullmatch(name) else "/machines"
+        said = [str(form.get("answer") or "")] + ["%s:%s" % (k, v) for k, v in form.multi_items() if k.startswith("data-from:")]
+        try:
+            done = control.answer_apply(name, ",".join(x for x in said if x), user=u)
+        except KiwiError as e:
+            return went(request, back, error=e)
+        if done.get("job"):
+            return RedirectResponse("/jobs/" + done["job"], status_code=303)
+        return went(request, back, "%s applies it again with your answer, within a minute." % name)
+
+    @app.post("/api/answer")
+    async def api_answer(request: Request):
+        """{host, without_backup: [app], data_from: {app: docker | podman}}: what the last apply of a machine asked, answered for one
+        apply of it. {job} or, where its machine agent's own apply asked, {order}."""
+        who = user(request) or bearer(request)
+        if not who:
+            return JSONResponse({"error": "Log in."}, status_code=401)
+        body = await api_body(request) or {}
+        without, data = body.get("without_backup", []), body.get("data_from", {})
+        if (set(body) - {"host", "without_backup", "data_from"} or not isinstance(body.get("host"), str) or not isinstance(data, dict)
+                or not isinstance(without, list) or not all(isinstance(x, str) for x in [*without, *data.values()])):
+            return JSONResponse({"error": "Give host, and without_backup (a list of apps) or data_from (docker or podman for each app)."}, status_code=400)
+        try:
+            spec = applyask.spec(applyask.of_options(without, ["%s:%s" % x for x in data.items()]))
+            return await run_in_threadpool(control.answer_apply, body["host"], spec, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     ORDERED_MANY = {"desk-update": "Within a minute, the OS is updated on %s.", "desk-profile": "Within a minute, the profile is applied on %s.",
                     "desk-restart": "Within a minute, or 5 minutes after a warning if somebody is logged in: a restart of %s."}
@@ -8183,7 +8221,12 @@ def make_app(control: Control):
                 else "/accounts" if j["action"] in ("erase", "export")
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
-        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
+        asked = ""
+        if j["action"] in ("apply", "update", "setup") and j["state"] not in ("waiting", "running") and allowed(request, "settings"):
+            items = [(h, p) for h in j.get("hosts") or [] for p in facts.asked_of(control.asked_by(h))]
+            if items:
+                asked = markupsafe.Markup(uihtml.draw([uimod.group("", uimod.problem_rows(items, True))], PageCtx(request, page_net()[0], {}, "/jobs/" + j["id"], None)))
+        return page("job.html", request, "/activity", asked=asked, job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
                     retry=retry, may_log=may_log, archive=archive, adoption=adoption)
 
     def may_retry(request, j):
@@ -8271,7 +8314,7 @@ def make_app(control: Control):
         if action not in ACTIONS:
             return JSONResponse({"error": "unknown action"}, status_code=400)
         at, module = str(body.get("at") or "").strip(), str(body.get("module") or "").strip()     # (before the role is asked, as in /run)
-        need_job(request, action, at)
+        need_job(request, action, at, module)
         if action == "peer-remove" and body.get("confirmed") is not True:
             return JSONResponse({"error": "Confirm removal of this VPN peer first."}, status_code=400)
         if action in ("adopt-debian", "router"):        # only their own routes carry a login password
@@ -8659,9 +8702,12 @@ def make_app(control: Control):
             body = None
         if not isinstance(body, dict):
             return JSONResponse({"error": "a JSON object: {host, what, target}"}, status_code=400)
-        need(request, maymod.order_needs(str(body.get("what") or "")) or "jobs")
+        word = maymod.order_needs(str(body.get("what") or "")) or "jobs"
+        need(request, word)
+        if word in maymod.FROZEN and control.cred_reset().waits():
+            raise Frozen()
         try:
-            o = control.order(str(body.get("host") or ""), str(body.get("what") or ""), str(body.get("target") or ""), user=who)
+            o = await run_in_threadpool(control.order, str(body.get("host") or ""), str(body.get("what") or ""), str(body.get("target") or ""), user=who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return o
@@ -10385,6 +10431,15 @@ def make_app(control: Control):
             seen = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
         return shared_place(request, "/machines", uimod.boot_key_place(name, seen))
 
+    @app.get("/hosts/{name}/data")
+    def which_data_page(request: Request, name: str):
+        """Choose data…: both runtimes have data of an app, and the last apply asked which (ui.which_data_place)."""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name):
+            return RedirectResponse("/machines", status_code=303)
+        return shared_place(request, "/machines", uimod.which_data_place(name, control.asked_by(name)))
+
     @app.get("/hosts/{name}/new-address")
     def new_address_page(request: Request, name: str):
         """A machine that waits at boot and dials from an address its masters do not know (ui.new_address_place): Allow once."""
@@ -11605,6 +11660,8 @@ def make_app(control: Control):
                 else {"post": "/devices/%s/group" % host},
                 "device-remove": {"post": "/devices/remove", "fields": {"name": host}},
                 "desk-order": {"post": "/devices/computer-" + rest.split(":")[0], "fields": {"name": host}},
+                "answer": {"post": "/hosts/%s/answer" % host, "fields": {"answer": rest.rpartition(":")[0]}},
+                "answer-data": {"post": "/hosts/%s/answer" % host}, "choose-data": {"href": "/hosts/%s/data" % host},
                 "held-now": {"post": "/hosts/%s/now" % host}, "again": {"post": "/hosts/%s/again" % host},
                 # the site it reports from into its settings (take-site:SITE:MACHINE): the settings form's own path
                 "take-site": {"post": "/hosts/%s/settings" % host, "fields": {"f:network.site": rest.rpartition(":")[0]}},

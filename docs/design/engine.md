@@ -94,6 +94,21 @@ starts its apps from what is on its disk, so it starts without the control node.
 - **Backup servers:** a backup server's bundle changes when it gets a backup client, and it
   follows like any machine.
 
+## A question
+
+Built 29 December 2026 (backlog 724). An apply can stop with a question only a person can answer
+(a backup that failed before a new version, data in both container runtimes). `applyask.py`
+reads it and says what an answer is.
+
+- The machine says the question in its report: `backup_waits=` from kiwi-stack's own list, `apply_ask=` from the newest apply in the role's log. When the agent's own
+  apply asked, it keeps the question (`engine/asks`) before it goes back to the bundles it ran before.
+- The answer goes by SSH, as two variables for the role script, or as the order `answer`. The order's target is the
+  answer, so its signature covers it. An older agent refuses the order's name: an answer in a field beside `again` would have made it apply without it.
+- The agent ties the answer to the two checksums that failed, deletes it before the apply begins and drops it after 15 minutes. Other bundles never get it.
+- With an answer nothing is held for the maintenance window: `kiwi-stack held` would want the backup again.
+- When an apply with an answer stops at the next question, the agent waits. Tried again without the answer, it would ask the first
+  question again. The next answer brings the earlier one along, and the question says so.
+
 ## A new machine
 
 Install media stay as they are: the OS, the machine's WireGuard config for the VPN, the

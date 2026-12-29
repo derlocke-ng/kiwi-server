@@ -38,7 +38,7 @@ import yaml
 
 from . import targets as systems
 from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
-from . import shape as shapemod, updateskip
+from . import applyask, shape as shapemod, updateskip
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -124,7 +124,7 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
 WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
            "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "peer-remove", "ai-load", "remove-erase", "card", "erase", "export"}
-WITH_MODULE = {"at-boot", "remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
+WITH_MODULE = {"apply", "at-boot", "remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
                "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export"}
 WHOLE = {"backup", "check", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
          "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
@@ -167,6 +167,11 @@ def not_taken(action, hosts, at="", module="", only=False, again=False):
                         ("again", again and action != "setup")):
         if given:
             return "%s takes no \"%s\"" % (action, what)
+    if action == "apply" and module:        # what a person answered to the apply before (applyask.py), nothing else
+        try:
+            applyask.parse(module)
+        except KiwiError:
+            return "apply takes no \"module\" but an answer to what the last apply asked: without-backup:APP, data-from:APP:docker or data-from:APP:podman"
     if again and only:
         return "setup: \"only\" installs nothing and \"again\" installs it again: one of them"
     if again and at:
@@ -6935,7 +6940,8 @@ class Control:
             h = next((x for x in (self.fleet_info() or {}).get("hosts") or [] if x.get("name") == hosts[0]), None)
             if h is None:
                 raise KiwiError("no such machine: %s" % hosts[0])
-            return list(self.kiwi) + ["apply", self.fleet_path, hosts[0], "--ssh", "%s@%s" % (h.get("admin_user") or "core", at)]
+            return list(self.kiwi) + ["apply", self.fleet_path, hosts[0], "--ssh", "%s@%s" % (h.get("admin_user") or "core", at)] + (
+                applyask.options(self._answers_of(hosts, module)) if module else [])
         if action == "setup":               # a machine's next step, as `kiwi-server next` takes it
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -7124,6 +7130,8 @@ class Control:
         argv = list(self.kiwi) + [cmd, self.fleet_path]
         if takes_hosts:
             argv += list(hosts)
+        if action == "apply" and module:    # what a person answered to the apply before (applyask.py)
+            argv += applyask.options(self._answers_of(hosts, module))
         if action == "watch":
             argv.append("--once")
         return argv
@@ -7286,6 +7294,8 @@ class Control:
         action, hosts, user, jid = meta["action"], meta["hosts"], meta["user"], meta["id"]
         if action in CHANGES:
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
+            if action == "apply" and module.strip():        # what a person answered to the apply before
+                more = {"part": applyask.said(applyask.parse(module.strip()))}
             if action == "ai-load":         # which model (a name, no secret)
                 more = {"part": "ai: %s" % at.strip()}
             if action == "address-allow":   # which address got past the masters' gate
@@ -7429,7 +7439,8 @@ class Control:
         """Why a job that waited is not begun: who asked for it may not start it any more (another role, a deleted or
         disabled account). "" when it goes on. What this node does by itself asks nobody."""
         from . import may
-        who, needs = str(meta.get("user") or ""), may.job_needs(meta["action"], (meta.get("ask") or {}).get("at") or "")
+        who, needs = str(meta.get("user") or ""), may.job_needs(
+            meta["action"], (meta.get("ask") or {}).get("at") or "", (meta.get("ask") or {}).get("module") or "")
         # (a click on the game page: play_start asked for its group; a step of an offboarding goes on without who began it)
         if who in self.OWN or who in self.AUTOMATIC or who.startswith("play:") or meta.get("step"):
             return ""
@@ -11175,6 +11186,8 @@ class Control:
         """What else a job was asked for, for its Retry: {at, module, only}. A restore to the newest backup means the newest
         there was then: a backup made since holds what the person wanted replaced."""
         ask, asked = dict(job.get("ask") or {}), job.get("asked") or job.get("started")
+        if job.get("action") == "apply":    # (an answer was for that one apply: the machine asks again where it has to)
+            ask.pop("module", None)
         if job.get("action") == "restore" and not ask.get("at") and asked:
             ask["at"] = "before:" + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(asked))
         return ask
@@ -11872,6 +11885,7 @@ class Control:
                 told = dict(told, held=[])
             st = pieces.state(pieces.read_sums(self.pieces_dir, name), told)
             if st:
+                st["said"] = applyask.plain(st["said"])
                 if name in self._pieces_missing:
                     st.update(state="failed", said="its bundle could not be made")
                 # one that has not reported for a while follows only once it is back (the research of 13 Dec 2026:
@@ -13459,7 +13473,13 @@ class Control:
         if client and what == "enforce" and not self.desk_settings_now(host)["settings"]["managed"]:
             raise KiwiError("%s is no managed desktop: its kill switch is its person's" % host)
         target = "-" if client or what in ("update", "held", "again") else str(target or "")
-        if target != "-" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$", target):
+        if what == "answer":            # to what its pieces stopped with (applyask.py): one form, and its own apps alone
+            target = applyask.spec(self._answers_of([host], target))
+            if not target:
+                raise KiwiError("which answer? without-backup:APP, data-from:APP:docker or data-from:APP:podman")
+            if not applyask.fits(self.asked_by(host), applyask.parse(target)):
+                raise KiwiError("%s does not ask this any more." % host)
+        elif target != "-" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$", target):
             raise KiwiError("which container? (one of the machine's, like kn-vault)")
         if not client and what in ("start", "restart"):         # (as `kiwi-server service` refuses it)
             from . import fleetstate, partstandby
@@ -13472,8 +13492,47 @@ class Control:
             o["client"] = True
         with self._orders_lock:
             self._keep_orders(self._orders(strict=True) + [o])
+        if what == "answer":
+            self.audit(user, "answered the apply of %s: %s" % (host, applyask.said(applyask.parse(target))), host=host)
+            return o
         self.audit(user, "asked %s on %s to %s%s" % ("Kiwi Agent" if client else "the machine agent", host, what, "" if target == "-" else " " + target), host=host)
         return o
+
+    def _answers_of(self, hosts, spec):
+        """The answers in `spec` (applyask.py), each of an app that one of these machines has, and one alone."""
+        given = applyask.parse(spec)
+        if applyask.apps(given):
+            modules = {h["name"]: h.get("modules") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") in hosts}
+            for name in hosts:
+                if name not in modules:
+                    raise KiwiError("no such machine: %s" % name)
+            applyask.shared_out(given, modules)
+        return given
+
+    def asked_by(self, host):
+        """What the last apply of a machine asked (applyask.read), as its last report says it; None for nothing. The last look counts
+        where no agent reports, or one from before 13, which does not say it: an apply that stopped did not bring the new one."""
+        asks = None
+        with contextlib.suppress(OSError, ValueError):
+            text = util.read_text(os.path.join(self.reports_dir, host + ".txt"))
+            asks = applyask.raw_read(text)
+            if any(int(n) >= 13 for n in re.findall(r"^kiwi-engine agent (\d{1,4})$", text, re.M)):
+                return asks
+        row = next((h for h in (self.status() or {}).get("hosts") or [] if h.get("host") == host), None) or {}
+        return asks or (row.get("facts") or {}).get("asks")
+
+    def answer_apply(self, host, spec, user="admin"):
+        """A person's answer to what the last apply of `host` asked: one more apply with it, for this machine alone. {order} where
+        its machine agent's own apply asked, else {job}."""
+        if not HOST.match(host or ""):
+            raise KiwiError("no such machine: %s" % host)
+        given, asks = applyask.parse(spec), self.asked_by(host)
+        if not applyask.fits(asks, given):
+            raise KiwiError("%s does not ask this any more." % host)
+        spec = applyask.spec(applyask.full(asks, given))
+        if asks["by"] == "agent":
+            return {"order": self.order(host, "answer", spec, user=user)["id"]}
+        return {"job": self.start("apply", [host], user=user, module=spec)}
 
     def orders(self, host=None):
         """The orders of the last hours, newest last; of one machine when `host` is given. One that

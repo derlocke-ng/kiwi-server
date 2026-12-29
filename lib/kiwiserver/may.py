@@ -101,14 +101,16 @@ JOBS = {
 }
 
 # ---- orders for a machine's agent and for Kiwi Agent (machineagent.ORDERS, clientagent.ORDERS) ------------------------
-ORDERS = {"restart": "jobs", "start": "jobs", "stop": "jobs", "again": "jobs", "profile": "jobs", "enforce": "settings",
+ORDERS = {"restart": "jobs", "start": "jobs", "stop": "jobs", "again": "jobs", "answer": "settings", "profile": "jobs", "enforce": "settings",
           "update": "updates", "held": "updates"}
 
 
-def job_needs(action, at=""):
+def job_needs(action, at="", module=""):
     """The word of MAY a job takes; None for an action that is none (the route says so itself)."""
     if action == "admin-login":       # internal job, never launched through /run
         return "controllers"
+    if action == "apply" and module:    # with a person's answer (applyask.py): without a backup, or on the data of one runtime
+        return "settings"
     rule = JOBS.get(action)
     if isinstance(rule, dict):
         at = str(at or "")
@@ -217,6 +219,8 @@ ROUTES.update(_routes(
 ROUTES.update(_routes("updates", "POST:/hosts/{name}/now POST:/updates/skip POST:/api/updates/skip"))
 ROUTES.update(_routes(
     "settings",
+    # what an apply asked a person (applyask.py): which data an app goes on with, and the answer
+    "GET:/hosts/{name}/data POST:/hosts/{name}/answer POST:/api/answer",
     # settings: the forms and their saves (a form shows what is written free-form, which may be a secret)
     "GET:/settings POST:/settings GET:/hosts/{name}/settings POST:/hosts/{name}/settings GET:/api/settings POST:/api/settings",
     "POST:/api/secrets/keep POST:/hosts/{name}/quiet POST:/hosts/{name}/unquiet POST:/api/hosts/{name}/quiet GET:/modules POST:/modules/{what}",
@@ -358,7 +362,7 @@ def takes(method, path, params=None, fields=None, query=None, mark="", job=""):
         action = str(fields.get("action") or job or "")
         if action in ("desk-update", "desk-profile", "desk-restart"):       # (the ticked desktops: /run-many)
             return order_needs(action.split("-", 1)[1]) or WORDS[-1]
-        return job_needs(action, fields.get("at")) or "jobs"
+        return job_needs(action, fields.get("at"), fields.get("module")) or "jobs"
     if rule == ORDER:
         return order_needs(str(fields.get("what") or "")) or "jobs"
     if rule in (OPEN, SELF):

@@ -4772,7 +4772,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, install as installmod, jobsummary, machtable, partstandby, providers as providersmod, targets as systems, wgconf  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, applyask, areas as areasmod, clientagent, firmware as firmwaremod, install as installmod, jobsummary, machtable, partstandby, providers as providersmod, targets as systems, wgconf  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, machtable, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
@@ -8652,6 +8652,7 @@ class Window(Adw.ApplicationWindow):
                          ("connect", self.connect_dialog),
                          ("recovery", lambda: self.doc.path and self.select_scope(":recovery")),
                          ("backups", lambda: self.doc.path and self.select_scope(":backups")),
+                         ("controllers", lambda: self.doc.path and self.select_scope(":controllers")),
                          ("delete-network", self.delete_network_dialog),
                          ("unlock-picture", lambda: self.doc.path and self.select_scope(":unlock")),
                          ("rebuild-host", lambda: self.is_host() and RebuildDialog(self, self.current_scope).present(self))):
@@ -12188,6 +12189,38 @@ class Window(Adw.ApplicationWindow):
             return self.backups_parts_classic()
         return self.ui_long(self, uimod.backups(self.ui_net()), "/backups", lambda: self.area_columns["backups"].show(self.backups_parts()))
 
+    def apply_asks(self, name):
+        """What the last apply of a machine asked, as its last look said it (applyask.read)."""
+        return next((m["facts"].get("asks") for m in self.ui_net()["machines"] if m["name"] == name and m.get("facts")), None)
+
+    def answer_apply(self, name, spec):
+        """One more apply with a person's answer, as the control page's: by its machine agent where that one's apply asked."""
+        asks = self.apply_asks(name) or {}
+        if asks.get("by") == "agent":
+            self.spawn(["control", "order", self.doc.path, name, "answer", spec], "Applying %s…" % name)
+        else:
+            self.spawn(["apply", self.doc.path, name] + applyask.options(applyask.parse(spec)), "Applying %s…" % name)
+
+    def choose_data(self, name):
+        """Choose data…: both runtimes have data of an app (kiwiserver.ui.which_data_place, the control page's /hosts/NAME/data)."""
+        asks = self.apply_asks(name)
+        place, col = uimod.which_data_place(name, asks), Column()
+        dlg = Adw.Dialog(title="%s: %s" % (name, place["sub"].lower()), content_width=560, content_height=520)
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(Adw.HeaderBar())
+
+        def one(rest):
+            dlg.close()
+            self.answer_apply(name, rest.rpartition(":")[0])
+
+        def all_of_them(_rest, typed=None):
+            dlg.close()
+            chosen = dict(applyask.none(), data_from={k.partition(":")[2]: v for k, v in (typed or {}).items() if k.startswith("data-from:")})
+            self.answer_apply(name, applyask.spec(applyask.full(asks, chosen)))
+        col.show(self.ui_draw(place["parts"], local={"answer": one, "answer-data": all_of_them}))
+        dlg.set_child(tb)
+        dlg.present(self)
+
     def back_up_to(self, name):
         """Back up to… of a machine's ⋮: every machine it could back up to, with the search of the long lists."""
         place, col = uimod.backup_to_place(self.ui_net(), name), Column()
@@ -12794,6 +12827,8 @@ class Window(Adw.ApplicationWindow):
                 return lambda: self.open_settings("defaults", "base:Documents")
             if bits[0] == "backups" and len(bits) == 3:         # (/backups/NAME/to)
                 return lambda: self.back_up_to(bits[1])
+            if bits[0] == "hosts" and len(bits) == 3 and bits[2] == "data":
+                return lambda: self.choose_data(bits[1])
             if bits == ["status"] or bits[0] == "jobs" and len(bits) == 2:
                 return lambda: self.control_page(do)
             if bits == ["controllers", "accounts"]:     # (it asks for a login of one's own there)
@@ -12881,6 +12916,7 @@ class Window(Adw.ApplicationWindow):
                                               "Changing the next update on %s…" % host),
             "held-now": lambda: self.spawn(["control", "order", path, host, "held"], "Restarting what waits on %s…" % host),
             "again": lambda: self.spawn(["control", "order", path, host, "again"], "Trying again on %s…" % host),
+            "answer": lambda: self.answer_apply(host, rest.rpartition(":")[0]), "choose-data": lambda: self.choose_data(host),
             "settings-apply": lambda: self.save_and_apply(host),
             "add": {"machine": self.add_machine_flow, "device": self.add_one_flow, "app": self.add_app,
                     "desktop": lambda: self.add_one_flow("desktop")}.get(rest),
@@ -16456,6 +16492,12 @@ class Window(Adw.ApplicationWindow):
             return ["control", "run", self.doc.path, "switch-gone" if gone else "switch", args[3], "--part", args[2]]
         hosts = [a for a in args[2:] if not a.startswith("-")]
         flags = {a for a in args[2:] if a.startswith("-")}
+        answers = [a for a in args[2:] if a.startswith(("--without-backup=", "--data-from="))]
+        if answers:                 # (a person's answer to the apply before: one machine, nothing else)
+            if len(hosts) != 1 or flags - set(answers):
+                return None
+            return ["control", "run", self.doc.path, "apply"] + hosts + ["--part", applyask.spec(applyask.of_options(
+                [a.partition("=")[2] for a in answers if a.startswith("--without")], [a.partition("=")[2] for a in answers if a.startswith("--data")]))]
         if flags - {"--changed", "--update", "--network-update", "--careful", "--reboot"}:
             return None
         if "--changed" in flags:

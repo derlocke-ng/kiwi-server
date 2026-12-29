@@ -116,7 +116,11 @@ The kernel option `kiwi.reinstall` skips this check.
 - Remove a module from the machine's block, `apply`: its container is stopped
   and gone from `podman ps`, its ports free.
 - Set `runtime: docker` (or back), `apply`: the old stack stops before the new
-  one starts; no port conflict.
+  one starts; no port conflict. The named volumes go along: something written
+  in an app before the change is there after it, and what is written after it
+  is there after the change back. `kiwi-stack backup` and `kiwi-stack update`
+  end with 0. The apply copies the data, which needs that much room, and says
+  where the old copy stays.
 - Change `wg_mtu` on a running master and apply it. When the VPN server is
   recreated, check that Pi-hole, Tor and nginx restart with it. They share
   its network namespace. Existing WireGuard configs keep their old MTU.

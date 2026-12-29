@@ -26,7 +26,7 @@ from . import targets as systems
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgconf, wgplain
 from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, machtable, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
-from . import careful as carefulmod, install as installmod, jobsummary, linkinfo, seedline as seedlinemod
+from . import applyask, careful as carefulmod, install as installmod, jobsummary, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from . import osimage as osimagemod, renew as renewmod, selfunlock, leaving
 from .areas import NOT_REMOVED
@@ -6865,6 +6865,16 @@ def refuse_older_copy(fleet, h, tgt):
         remote.run(tgt, partstandby.CLEAR % {"dir": partstandby.DIR, "unit": partstandby.UNIT, "over": " ".join(over)})
 
 
+def asked_there(h, tgt):
+    """What the apply that just ended on the machine asks, in sentences that say how to answer (applyask.py), and whether that ended
+    it; an app can also just wait for its backup. ([], False) for nothing."""
+    try:
+        asks = applyask.raw_read(remote.run(tgt, applyask.SAYS + "apply_asks"))
+    except KiwiError:
+        return [], False
+    return (applyask.sentences(asks, h.name, util.from_an_app()), bool(asks["data"] or any(b["stops"] for b in asks["backup"]))) if asks else ([], False)
+
+
 def cmd_apply(args):
     """Re-render a host and run the role script on it: settings changed, a
     certificate renewed, a module added — without a reinstall."""
@@ -6900,6 +6910,12 @@ def cmd_apply(args):
                                "kiwi-server control pull %s" % typed_path(fleet.path) if to_control_node(fleet.dir) else
                                "kiwi-server switchover %s %s --gone --yes goes on with it" % (typed_path(fleet.path), part)))
     check(fleet, roles, ms, hosts)
+    # what a person answered to a question of the apply before: each for its one machine, for this apply (applyask.py)
+    given = applyask.of_options(getattr(args, "without_backup", None), getattr(args, "data_from", None))
+    # (those that were named: a standby master comes along with its master and has the same apps)
+    given = applyask.shared_out(given, {h.name: h.modules for h in hosts if h.name in (args.hosts or [])} or {h.name: h.modules for h in hosts})
+    if given and args.no_run:
+        raise KiwiError("--without-backup and --data-from are for an apply that runs now: leave out --no-run")
     if not args.no_run:
         own_keys_again(args, fleet, hosts, roles, ms)
     newer_secrets(args, fleet, hosts)
@@ -7190,11 +7206,12 @@ def cmd_apply(args):
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
                 at_home = addressmod.wanted(h)
                 address = at_home if at_home and at_home[1] else None
+                own_role = applyask.shell(given.pop(h.name, applyask.none())) + run_role()
                 if update:
                     # An earlier apply may have no update at all. Follow only the unit we start, by its own log and exit.
                     out = remote.run(tgt, "if systemctl is-active -q kiwi-self-apply.service; then echo 'kiwi-self-apply: running'; else systemctl reset-failed kiwi-self-apply 2>/dev/null || true; fi").decode()
                 else:
-                    out = remote.run(tgt, self_apply(update, address=address)).decode(errors="replace")
+                    out = remote.run(tgt, self_apply(update, role=own_role, address=address)).decode(errors="replace")
                 if "kiwi-self-apply: running" in out:
                     if update:
                         skipped.append(h.name)
@@ -7206,7 +7223,7 @@ def cmd_apply(args):
                 if update:
                     lines = []
                     util.say("%s: applying itself and updating its container images" % h.name)
-                    rc, tgt = remote.run_apart(tgt, self_apply(True, address=address, follow=True), prefix=prefix,
+                    rc, tgt = remote.run_apart(tgt, self_apply(True, role=own_role, address=address, follow=True), prefix=prefix,
                                                again=lambda: remote.reach(h), images=lines, unit="kiwi-self-apply")
                     image_result(h.name, rc, lines, after_boot)
                     if rc not in (0, 75):
@@ -7233,7 +7250,8 @@ def cmd_apply(args):
             # 2026: "we don't need to update the whole machine")
             only = not update and stack_only(fleet, h.name, script)
             util.say("%s: applying%s (the output below is the machine's)" % (h.name, ": only its stack changed" if only else ""))
-            times = "KS_TIMES=1 " if os.environ.get("KIWI_APPLY_TIMES") == "1" else ""     # each step of the role with its time
+            times = "export KS_TIMES=1; " if os.environ.get("KIWI_APPLY_TIMES") == "1" else ""     # each step of the role with its time
+            told = applyask.shell(given.pop(h.name, applyask.none()))       # (this one run of its role: not the one after a restart)
             # a unit of its own there: an apply may restart the VPN its own connection runs through
             def anew():
                 return remote.reach(h, args.ssh)
@@ -7241,15 +7259,22 @@ def cmd_apply(args):
                 # The role can finish and say ready even when its reply never reaches us.
                 change_state(fleet, lambda state: ((state.get(renewmod.KEY) or {}).get(h.name) or {}).update(images_left=True))
             lines = []
-            rc, tgt = remote.run_apart(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix, again=anew, images=lines)
+            rc, tgt = remote.run_apart(tgt, times + told + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix, again=anew, images=lines)
             if rc == NOT_UP:
                 missing = jobsummary.image_waits(lines[-1] if lines else "", 95)
                 why = missing[0] if len(missing) == 1 else "Some container images still wait" if missing else "Some apps still wait"
                 util.say("%s: applied. %s. The machine tries again." % (h.name, why))
+                for said in asked_there(h, tgt)[0]:
+                    util.warn("%s: %s" % (h.name, said))
                 if len(missing) > 1:
                     for what in jobsummary.image_waits(lines[-1]):
                         util.say("%s: image waits: %s" % (h.name, what))
             elif rc != 0:
+                asked, ended = asked_there(h, tgt)
+                if ended:
+                    raise KiwiError("; ".join(asked))
+                for said in asked:              # (an app waits, and the apply failed for another reason)
+                    util.warn("%s: %s" % (h.name, said))
                 raise KiwiError("the role script exited with %d — %s"
                                 % (rc, util.do("kiwi-role's log on its page says why", "journalctl -u kiwi-role on the machine")))
             image_rc = 0
@@ -8690,7 +8715,7 @@ def cmd_control(args):
             return
         what = (args.more or [""])[0]
         if not args.link or not what:
-            raise KiwiError("kiwi-server control order NETWORK MACHINE restart|start|stop CONTAINER, or MACHINE update|held|again; for a desktop update, profile, restart or enforce")
+            raise KiwiError("kiwi-server control order NETWORK MACHINE restart|start|stop CONTAINER, MACHINE update|held|again, or MACHINE answer without-backup:APP|data-from:APP:docker; for a desktop update, profile, restart or enforce")
         o = controlsync.order_api(fleet_dir, args.link, what, (args.more + [""])[1], key)
         util.say("%s's machine agent takes it with its next report, within a minute (job %s)" % (args.link, o["id"]))
         for _ in range(36):                 # its report comes every minute; what came of it, the one after
@@ -17388,6 +17413,10 @@ def build_parser():
     s.add_argument("--careful", action="store_true",
                    help="one machine at a time, least important first; checks its services after each, stops at the first failure. For untried changes")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one machine given, instead of admin@hostname")
+    s.add_argument("--without-backup", action="append", metavar="APP",
+                   help="this apply only: APP gets its new version although the backup before it failed (several: once each)")
+    s.add_argument("--data-from", action="append", metavar="APP:docker|podman",
+                   help="this apply only: which data APP goes on with when Docker and Podman both have some (several: once each)")
     s.add_argument("--no-run", action="store_true", help="only put the script in place")
     s.add_argument("--new-host-key", action="store_true",
                    help="with --ssh: the machine was installed anew, forget the SSH host key it showed before")

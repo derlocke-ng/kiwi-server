@@ -93,7 +93,12 @@ domain, the VPN subnet and the masters each lead to where they are set.
 While a job of this window runs, a bar under the header bar says what it does and how far it is (*Applying ·
 6 of 9 · 1 failed*); **Open job** shows its output. A failed job stays red until opened, for at most a day. After a Save,
 while the machines fetch the change, the bar shows how many have it.
-The *Network map* draws the network as a family tree. The masters stand on
+A list with more than eight rows has a search above it, and what needs somebody stands on top. It shows 50 rows;
+**Show 50 more** adds the next. The control page does the same. The search looks in a row's name, its line and its state.
+
+The *Network map* draws the network as a family tree. With more than 30 machines it shows a box per site instead: how many
+machines stand there and how many of them have a problem. A click on a box shows that site's machines beside the others, a
+second click closes them; a site with more than 30 machines opens in Machines. The masters stand on
 top: this network's master, its standby master beside it (dashed) and every
 network linked to it (dotted, named with its master). Under them the machines
 stand in a zone per site: at home, and every other site (a site is where a

@@ -39,6 +39,11 @@ the new thing is.
 - Actions on a row go into its **⋮**; Remove and Delete last, apart.
 - An action people look for (Update network, Add machine) is never only in a ⋮, at any width; only rare ones are.
 - On a phone a table becomes rows.
+- A long list is the same everywhere (the owner, 29 December 2026): from nine rows on it has a search (Services: from nine
+  machines on) and what needs somebody stands on top; it shows 50 rows, then **Show 50 more**. A shorter list has neither.
+  Overview's lists have no search. Machines keeps its sites and its filter; a site with a problem comes first once the list
+  is cut. One rule for the page and Kiwi Server: `ui.long_lists`.
+- The network map draws each machine up to 30 of them, then a box per site with its count, which opens to its machines.
 
 ## States and words
 

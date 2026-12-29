@@ -7,7 +7,7 @@ from unittest import mock
 
 import test_page_lock as locks
 from test_kiwiserver import eventually, have
-from kiwiserver import control as controlmod, controlsync, joinlogin, store as storemod, util
+from kiwiserver import controlsync, joinlogin, store as storemod, util
 
 AGE = have("age") and have("age-keygen")
 ID = "Zk3-" * 10
@@ -420,7 +420,7 @@ class TestJoins(Joins):
         self.assertIn("New devices", self.send("/", cookie=mira)[1])
         self.assertNotIn("New devices", self.send("/", cookie=omar)[1])         # (it is hers: his is on Controllers)
         self.assertIn("Not theirs", self.send("/controllers", cookie=omar)[1])
-        self.assertIn("pixel is out. Change the password now, then rotate the keys.", presses(mira, "not-me", "pixel", back="/"))
+        self.assertIn("pixel is out: change the password now, then rotate the keys.", presses(mira, "not-me", "pixel", back="/"))
         self.assertIn("Joins stopped", self.send("/controllers", cookie=omar)[1])
         self.assertIn("Logins of mira can add devices again.", presses(omar, "again", "mira"))
         self.assertIn("Nothing was done.", presses(omar, "else", "mira"))
@@ -446,6 +446,10 @@ class TestJoins(Joins):
         self.assertNotIn("desk", self.c.join_logins.by(self.c.join_logins.asked("pixel")))
         status, got = self.send("/api/controllers/waiting/pixel", body={"allow": True}, who="desk", **{"X-Kiwi-Person": "mira"})[:2]
         self.assertEqual(status, 404, got)
+        # with "Admin here" too: whoever sits there names the account that asks. Another admin's name is another admin's yes
+        self.c.set_admin_here("desk", True, user="omar")
+        for says, answer in (("mira", 404), ("", 404), ("omar", 200)):
+            self.assertEqual(self.send("/api/controllers/waiting/pixel", body={"allow": True}, who="desk", **{"X-Kiwi-Person": says})[0], answer, says)
 
     def test_a_no(self):
         ident = self.waits()
@@ -459,8 +463,7 @@ class TestJoins(Joins):
     def test_the_recovery_key_is_a_yes(self):
         ident = self.waits()
         path = "/api/join/%s/recovery" % ident
-        with mock.patch.object(controlmod.time, "sleep"):
-            status, got = self.send(path, body={"recovery": storemod.keygen(False)[0]}, **{"X-Real-IP": PHONE})[:2]
+        status, got = self.send(path, body={"recovery": storemod.keygen(False)[0]}, **{"X-Real-IP": PHONE})[:2]
         self.assertEqual(status, 400)
         self.assertEqual(self.state(ident)["state"], "yes")
         self.assertEqual(self.send(path, body={"recovery": self.recovery}, **{"X-Real-IP": PHONE})[:2], (200, {"good": True}))
@@ -501,7 +504,10 @@ class TestJoins(Joins):
         ident = self.waits()
         self.c.lock_store("mira")
         self.assertEqual(self.state(ident)["state"], "closed")
-        self.assertEqual(self.says("waiting/pixel", {"allow": True}, who="laptop")[0], 400)
+        status, got = self.says("waiting/pixel", {"allow": True}, who="laptop")
+        self.assertEqual((status, "the secret store is closed" in got["error"]), (400, True), got)
+        with self.assertRaisesRegex(util.KiwiError, "the secret store is closed"):      # also where the route let it through
+            self.c.join_logins.answer("pixel", True, "laptop", True, "mira")
         self.assertTrue(self.c.locked())
         self.assertNotIn("pixel", dict(self.c.controllers()))
         self.assertEqual(self.send("/join/%s/password" % ident, form={"password": self.PW}, **{"X-Real-IP": PHONE})[0], 404)
@@ -694,8 +700,7 @@ class TestSession(Joins):
 @unittest.skipUnless(AGE, "age not installed")
 class TestOnePassword(Joins):
     def allow(self, ident, password=None):
-        with mock.patch.object(controlmod.time, "sleep"):
-            return self.send("/join/%s/password" % ident, form={"password": password or self.PW}, **{"X-Real-IP": PHONE})[1]
+        return self.send("/join/%s/password" % ident, form={"password": password or self.PW}, **{"X-Real-IP": PHONE})[1]
 
     def test_without_accounts_the_network_password_is_the_login(self):
         ident = self.ident()

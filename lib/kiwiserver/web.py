@@ -12401,7 +12401,7 @@ def make_app(control: Control):
         except KiwiError as e:
             return went(request, back, error=e)
         return went(request, back, {"allow": "%s is in." % name, "refuse": "%s is refused." % name, "again": "Logins of %s can add devices again." % name,
-                                    "not-me": "%s is out. Change the password now, then rotate the keys." % name}[what])
+                                    "not-me": "%s is out: change the password now, then rotate the keys." % name}[what])
 
     def waiting_now():
         """The machines that wait for their unlock now, with since when (control.waiting_since)."""

@@ -18,7 +18,8 @@ from kiwiserver.util import KiwiError                                           
 from test_kiwiserver import _have_web, have  # noqa: E402
 
 # the forms whose way on is their answer: a login, the page's lock (its script reads the status), a first run's next page, the game page (its own log and its own words)
-OWN = {"/login", "/login/who", "/logout", "/page-used", "/lock-page", "/unlock-page", "/lock", "/setup", "/setup/fetch", "/setup/offsite", "/setup/restore", "/setup/hoster", "/recover", "/recovery/try", "/machines/hoster", "/play/do", "/play/out"}
+OWN = {"/login", "/login/who", "/logout", "/page-used", "/lock-page", "/unlock-page", "/lock", "/setup", "/setup/fetch", "/setup/offsite", "/setup/restore", "/setup/hoster", "/recover", "/recovery/try", "/machines/hoster", "/play/do", "/play/out",
+       "/join/{ident}/add", "/join/{ident}/password"}
 # what a page is given that it shows as the answer: words, or something shown once
 SHOWN = {"say", "said", "error", "card_error", "join", "own", "config", "key", "made", "shown", "ca_made", "cert", "changed", "done", "invite", "rows"}
 # pages that are an answer themselves

@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
-from kiwiserver import certs, cli, config, control as controlmod, controlsync, federation, leaving, linkinfo, machineagent, rotate, ui, uihtml, util, zone  # noqa: E402
+from kiwiserver import certs, cli, config, control as controlmod, controlsync, federation, leaving, linkinfo, machineagent, partmove, rotate, ui, uihtml, util, zone  # noqa: E402
 from kiwiserver import roles as roles_mod  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, write  # noqa: E402
@@ -234,6 +234,35 @@ class TestThisSide(Base):
         os.remove(os.path.join(self.tmp, "federation.yaml"))
         os.remove(os.path.join(reports, "papaya.txt"))
         self.assertEqual(servers(reports), ([], ""))                    # without a linked network: as it was
+
+    def test_an_app_that_moved_leaves_no_link_in_force_behind(self):
+        """What the links fill in is the machines' and never the fleet file's: a move wrote it there, and with the last link ended the
+        master would have kept its door open for that network."""
+        data = yaml.safe_load(util.read_text(self.path))
+        data["hosts"]["papaya"]["node"]["modules"] = ["paste", "reverse-proxy", "vpn-client"]
+        data["hosts"]["lychee"] = {"role": "node", "node": {"vpn_ip": "10.9.0.12", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}}
+        write(self.path, yaml.safe_dump(data))
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=self.path, roles_dir=None))
+        self.assertIn("federation", fleet.hosts["papaya"].cfg["node"]["reverse-proxy"])
+        moved = partmove.plan(fleet, roles, ms, "paste", "papaya", "lychee")["data"]
+        partmove.write_fleet(fleet, moved)
+        said = yaml.safe_load(util.read_text(self.path))
+        self.assertIn("paste", said["hosts"]["lychee"]["node"]["modules"])
+        self.assertNotIn("federation", str(said))
+        self.assertIn("corp", config.Fleet.load(self.path).hosts["gate"].cfg["master"]["vpn-server"]["federation"])
+        # written there by a release before this one
+        said["hosts"]["gate"]["master"].setdefault("vpn-server", {})["federation"] = {"corp": entry(2)}
+        said["hosts"]["papaya"]["node"]["reverse-proxy"] = {"public": False, "federation": {"names": {"web.papaya.home": {"allow": ["10.22.0.0/16"]}}}}
+        write(self.path, yaml.safe_dump(said))
+        os.remove(os.path.join(self.tmp, "federation.yaml"))
+        hosts = config.Fleet.load(self.path).hosts
+        self.assertNotIn("federation", hosts["gate"].cfg["master"]["vpn-server"])
+        self.assertEqual(hosts["papaya"].cfg["node"]["reverse-proxy"], {"public": False})
+
+    def test_no_change_is_written_from_the_filled_in_data(self):
+        for name in ("cli.py", "partmove.py"):
+            text = util.read_text(os.path.join(HERE, "..", "lib", "kiwiserver", name))
+            self.assertNotRegex(text, r"(changed_data|chosen|swapped)\((fleet|f)\.raw\b")
 
     def test_a_block_that_is_a_word_or_a_machine_too_stays(self):
         text = yaml.safe_dump({"hosts": {"papaya": {}}, "defaults": {"master": {"vpn-server": {"groups": {

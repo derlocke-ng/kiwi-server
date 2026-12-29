@@ -8062,8 +8062,8 @@ def control_spare(args, fleet_dir, key):
             if want != (now.name if now else ""):
                 if want and sparemod.MODULE not in ms.modules:
                     raise KiwiError("these modules have no control-spare")
-                data = sparemod.chosen(fleet.raw, fleet, want)
-                namesmod.assign(config.Fleet(fleet.path, copy.deepcopy(data)), ms)       # (refuses what does not go)
+                data = sparemod.chosen(fleet.as_file, fleet, want)
+                namesmod.assign(config.Fleet.of(fleet.path, copy.deepcopy(data)), ms)       # (refuses what does not go)
                 partmove.write_fleet(fleet, data)
         got = {"machine": want if want is not None else now.name if now else "", "choices": may}
     if args.porcelain:
@@ -8286,8 +8286,8 @@ def control_charge(args, fleet_dir):
         me = fleet.hosts[args.name]
         if old is not None and old.name == me.name:
             return {"changed": False}
-        data = sparemod.swapped(fleet.raw, fleet, old.name if old else "", me.name)
-        namesmod.assign(config.Fleet(fleet.path, copy.deepcopy(data)), ms)
+        data = sparemod.swapped(fleet.as_file, fleet, old.name if old else "", me.name)
+        namesmod.assign(config.Fleet.of(fleet.path, copy.deepcopy(data)), ms)
         accounts = os.path.join(fleet_dir, "secrets", "accounts")
         for part in ("control", "control-page"):        # its page's clients at the network's accounts: the name is the same
             src, dst = (os.path.join(accounts, "%s-%s.json" % (n, part)) for n in (old.name if old else "", me.name))

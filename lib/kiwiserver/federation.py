@@ -532,9 +532,18 @@ def admin_rules(rules, found, host, admin, domain, words=None):
 
 
 def inject(fleet_dir, data):
-    """Fill the settings in from federation.yaml before the fleet's hosts are made."""
+    """Fill the settings in from federation.yaml before the fleet's hosts are made. It alone says them: what a release before 2.451.0
+    left of them in the fleet file, with an app that moved, is of a link that may have ended since."""
     found = partners(fleet_dir)
-    if not found or not isinstance(data, dict):
+    if not isinstance(data, dict):
+        return
+    for cfg in (data.get("hosts") or {}).values() if isinstance(data.get("hosts"), dict) else ():
+        for role, app in (("master", "vpn-server"), ("node", "reverse-proxy")):
+            block = cfg.get(role) if isinstance(cfg, dict) else None
+            there = block.get(app) if isinstance(block, dict) else None
+            if isinstance(there, dict) and "federation" in there:
+                block[app] = {k: v for k, v in there.items() if k != "federation"}
+    if not found:
         return
     for p in found.values():                # the partner's CA is for this network's devices, not its machines
         for k in ("ca", "ca_was", "ca_since", "ended"):

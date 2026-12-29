@@ -10,6 +10,7 @@ the role (`node-cloud:`, `master:`) and is described by that role's role.yaml â€
 this module only merges those blocks; roles.py validates them.
 """
 import contextlib
+import copy
 import hashlib
 import ipaddress
 import difflib
@@ -943,7 +944,7 @@ class Fleet:
             raise KiwiError("%s: top level must be a mapping with defaults: and hosts:" % path)
         self.path = os.path.abspath(path)
         self.dir = os.path.dirname(self.path)
-        self.raw = data
+        self.raw = self.as_file = data      # (as_file: without what the links fill in, see `of`; the one that may be written back)
         if not isinstance(data.get("defaults") or {}, dict):
             raise KiwiError("%s: defaults: must be a mapping" % path)
         self.defaults = deep_merge(DEFAULTS, _sections(data.get("defaults") or {}, "defaults"))
@@ -1390,10 +1391,20 @@ class Fleet:
             data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))     # libyaml: 10x
         except yaml.YAMLError as e:
             raise KiwiError("%s: not valid YAML: %s" % (path, e))
-        from . import federation
-        federation.inject(os.path.dirname(os.path.abspath(path)), data)
-        fleet = cls(path, data)
+        fleet = cls.of(path, data)
         fleet.text_sum = hashlib.sha256(text.encode()).hexdigest()      # of the file as it was read (cli._inputs_now)
+        return fleet
+
+    @classmethod
+    def of(cls, path, data):
+        """The network as this data has it: `load` with the file read. What federation.yaml says goes into a copy and never into `data`,
+        which may be written: an app moved, and the link's rules stood in the fleet file, in force after the link had ended."""
+        from . import federation
+        there = os.path.dirname(os.path.abspath(path))
+        full = copy.deepcopy(data) if os.path.isfile(os.path.join(there, federation.FILE)) else data
+        federation.inject(there, full)
+        fleet = cls(path, full)
+        fleet.as_file = data
         return fleet
 
     def resolve_path(self, p):

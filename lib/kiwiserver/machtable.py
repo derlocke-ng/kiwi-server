@@ -635,7 +635,11 @@ def device_rows(folder, names, info):
     import json
     import os
     from . import util, wgconf
+    from . import access
     groups = (info or {}).get("groups") or {}
+    member_of, closed = (info or {}).get("member_of") or {}, (info or {}).get("no_group") or ""
+    admin, never = set((info or {}).get("admin_groups") or []), set((info or {}).get("admin_blocked") or [])
+    waits = (info or {}).get("groups_wait") or {}
     two = masters_in_use(info)
     # the master a device connects to (its Endpoint) and that master's site
     masters = {str(h.get("wg_host")): (h["name"], h.get("site") or "home") for h in (info or {}).get("hosts") or [] if h.get("wg_host")}
@@ -671,7 +675,12 @@ def device_rows(folder, names, info):
                 continue
             if group:
                 break
-        row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
+        # its groups: the ones named for it, else the one of its address's range; in none it reaches nothing, or, from before, everything
+        mine, reaches = ([group], "") if group and n not in member_of else access.its_groups({}, member_of, n, addr, closed)
+        wait = waits.get(n)
+        row = {"name": n, "address": addr, "group": ", ".join(mine), "groups": mine, "reaches": reaches,
+               "admin": reaches == "everything" or bool(admin & set(mine) and not never & set(mine)),
+               "waits": {"machines": wait["machines"], "less": [g for g in wait["was"] if g not in mine]} if wait else None, "master": at[0], "site": at[1],
                "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
                "tunnel_choice": own.get(n),
                "own_key": wgconf.own_key(text)}         # its key made on the phone: nothing here to scan
@@ -686,6 +695,11 @@ def device_rows(folder, names, info):
                        internet=internet_of(configs, two, groups, (info or {}).get("exits")))
         out.append(row)
     return out
+
+
+def device_groups(d):
+    """The VPN groups in a device's row, the first one first."""
+    return list(d["groups"] if d.get("groups") is not None else [d["group"]] if d.get("group") else [])
 
 
 def device_table(rows, q=""):
@@ -707,19 +721,19 @@ def device_table(rows, q=""):
             words.append(word.lower())
 
     def ok(d):
-        if wanted and (d.get("group") or "").lower() not in wanted:
+        if wanted and not {g.lower() for g in device_groups(d)} & set(wanted):
             return False
         if sites and slug(d.get("site") or "") not in sites:
             return False
         mine = [d.get("address") or ""] + [x.get("address") or "" for x in d.get("places") or []]     # (a place it has not yet is empty)
         return all(w in d["name"].lower() or any(a.startswith(w) for a in mine if a) for w in words)
     shown = sorted((d for d in rows if ok(d)), key=lambda d: ((d.get("group") or "~"), d["name"]))
-    names = sorted({d.get("group") or "" for d in rows})
+    names = sorted({g for d in rows for g in device_groups(d)})
     by = {}
     for d in shown:
         by.setdefault(d.get("site") or "", []).append(d)
     return {"all": len(rows), "shown": len(shown), "q": " ".join(str(q or "").split()), "filtered": len(shown) != len(rows),
-            "devices": shown, "groups": [{"group": g, "n": sum(1 for d in rows if (d.get("group") or "") == g)} for g in names if g],
+            "devices": shown, "groups": [{"group": g, "n": sum(1 for d in rows if g in device_groups(d))} for g in names if g],
             "sites": [{"site": s, "slug": slug(s), "devices": by[s]} for s in sorted(by, key=lambda s: (s == "", s.lower()))],
             "site_names": sorted({d.get("site") for d in rows if d.get("site")}, key=str.lower)}
 

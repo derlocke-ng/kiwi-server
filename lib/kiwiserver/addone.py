@@ -147,7 +147,7 @@ def groups(rows, names, default=""):
     for n in sorted(names or by):
         r = by.get(n)
         out.append({"name": n, "says": access.group_words(r) if r else "", "admin": bool(r.get("admin")) if r else None,
-                    "default": n == default})
+                    "no_admin": bool({"admin", "all"} & set((r or {}).get("block") or [])), "default": n == default})
     return out
 
 
@@ -159,10 +159,16 @@ def opens_admin(choices, group):
 
 
 def manage_refused(choices, group):
-    """Why a device in `group` cannot be a controller, or "": over the VPN it reaches the control page only in
-    a group that opens the admin pages. Not known (the rules could not be read): refused. A network without groups:
+    """Why a device in `group` (several: a list, or with commas) cannot be a controller, or "": over the VPN it reaches the control
+    page only in a group that opens the admin pages, and in none that blocks them. Not known (the rules could not be read): refused. A network without groups:
     a device in none reaches what the plain mesh reaches, the admin pages among them."""
-    got = next((c for c in choices or [] if c["name"] == group), None)
+    names = [g for g in (group.split(",") if isinstance(group, str) else group or []) if g]
+    mine = [c for c in choices or [] if c["name"] in names]
+    shut = next((c["name"] for c in mine if c.get("no_admin")), "")
+    if shut:
+        return "the group %s blocks the admin services, and the control page is one: a controller could not reach it over the VPN" % shut
+    got = next((c for c in mine if c["admin"] is True), None) or next((c for c in mine if c["admin"] is None), None) or (mine or [None])[0]
+    group = ", ".join(names)
     if not choices or (got is not None and got["admin"] is True):
         return ""
     if got is not None and got["admin"] is None:

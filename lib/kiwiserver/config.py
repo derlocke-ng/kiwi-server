@@ -981,7 +981,8 @@ class Fleet:
             adv = domain_advice(d)
             if adv:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
-        self.errors += self._masters_problems() + self._exits_problems() + self._boot_range_problems() + self._address_problems()
+        self.errors += self._masters_problems() + self._exits_problems() + self._boot_range_problems() + self._address_problems() \
+            + self._member_problems()
         self.warnings += self._groups_on_one()
         if data.get("clients"):         # (desktops: what the network has more of than their kill switch takes in its file)
             from . import clientagent
@@ -1092,6 +1093,11 @@ class Fleet:
     def mesh_default(self):
         return str(((self.defaults.get("master") or {}).get("mesh_subnet")) or "10.8.0.0/16")
 
+    def vpn_subnet(self):
+        """The network's one VPN subnet: its first master's."""
+        every = self.masters()
+        return self.mesh_of(every[0]) if every else self.mesh_default()
+
     def mesh_of(self, master):
         """A master's mesh range: its own `master.mesh_subnet`, else the network's."""
         return str(((getattr(master, "role_settings_raw", None) or {}).get("mesh_subnet")) or self.mesh_default())
@@ -1155,6 +1161,51 @@ class Fleet:
         groups = ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("groups") if every else None
         return groups if isinstance(groups, dict) else {}
 
+    def member_of(self):
+        """The groups of single devices (vpn-server.member_of), as the file gives them to the network's first master."""
+        every = self.masters()
+        got = ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("member_of") if every else None
+        return got if isinstance(got, dict) else {}
+
+    def device_ips(self, names):
+        """{device: its VPN address} for those of `names` that are on the VPN: from their WireGuard configs (secrets/devices), else
+        as the first master's VPN server has them."""
+        from . import access, wgplain
+        out, every = {}, self.masters()
+        if names and every:
+            try:
+                out = {c["name"]: c["address"] for c in json.loads(util.read_text(wgplain.state_path(self, every[0].name)))["clients"].values()
+                       if c.get("name") in names and c.get("address")}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                out = {}
+        for name in names:
+            path = self.resolve_path("secrets/devices/%s.conf" % name)
+            if os.path.isfile(path):
+                a = access.device_address(util.read_text(path), self.vpn_subnet())
+                if a:
+                    out[str(name)] = a
+        return out
+
+    def fill_members(self, vs):
+        """What a master's vpn-server settings need for the devices with groups of their own, and for those in none: the devices'
+        addresses, and the range that is closed (access.closed_range). A device whose address says the same as its entry is left out:
+        in the closed range and in no group, or in the one group its range is of. Its rules are there already."""
+        from . import access
+        vs["no_group_subnet"] = access.closed_of(vs, self.vpn_subnet())
+        named = vs.get("member_of") if isinstance(vs.get("member_of"), dict) else {}
+        ips = self.device_ips(named)
+        vs["device_ips"] = {n: a for n, a in ips.items() if access.its_groups(vs.get("groups"), {}, n, a, vs["no_group_subnet"])
+                            != access.its_groups(vs.get("groups"), named, n, a)}
+
+    def _member_problems(self):
+        from . import access
+        out = []
+        for m in self.masters():
+            vs = (m.role_settings_raw or {}).get("vpn-server") or {}
+            groups = vs.get("groups")
+            out += [x for x in access.member_problems(vs.get("member_of"), groups if isinstance(groups, dict) else None) if x not in out]
+        return out
+
     def ranges_in_use(self):
         """Every address range the network uses besides its sites' LANs, each with what it is in the words a sentence
         says it with: [(what, ip_network)], the most particular first. A LAN group keeps out of all of them
@@ -1216,10 +1267,18 @@ class Fleet:
         add("podman's default network", "10.88.0.0/16")
         return out
 
-    def exit_of(self, address):
+    def exit_of(self, address, name=""):
         """The master a peer's Internet goes through (docs/design/two-masters.md): the one its group names
-        (vpn-server.groups.NAME.exit), by the peer's address on the network's first master; else the first master."""
+        (vpn-server.groups.NAME.exit), by the peer's address on the network's first master; else the first master.
+        A device (`name`) in several groups: the first of them that names one."""
         every = self.masters()
+        named = self.member_of().get(name) if name else None
+        if len(every) > 1 and isinstance(named, list):
+            from . import access
+            groups = self.vpn_groups()
+            g = access.exit_group(groups, named, ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("federation"))
+            to = str((groups.get(g) or {}).get("exit") or "")
+            return next((m for m in every if m.name == to), every[0])
         if len(every) < 2 or not address:
             return every[0] if every else None
         try:
@@ -1237,10 +1296,10 @@ class Fleet:
                 return next((m for m in every if m.name == str(g["exit"])), every[0])
         return every[0]
 
-    def exit_order(self, address):
+    def exit_order(self, address, name=""):
         """The masters in use, the one a peer's Internet goes through first (exit_of), then the others."""
         every = self.masters()
-        first = self.exit_of(address)
+        first = self.exit_of(address, name)
         return [m for m in every if m is first] + [m for m in every if m is not first]
 
     def _groups_on_one(self):

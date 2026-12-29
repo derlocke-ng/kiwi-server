@@ -623,6 +623,8 @@ class Renderer:
             # its own copy: resolved values can be a module's default or the fleet file's block itself,
             # and a render writes into them (access rules), which then leaked into every later machine
             host.module_settings = copy.deepcopy(dict(host.module_settings))
+            if "vpn-server" in (host.modules or []) and isinstance(host.module_settings.get("vpn-server"), dict):
+                self.fleet.fill_members(host.module_settings["vpn-server"])     # the devices with groups of their own, and in none
         reachmod.watch(host, self.ms.modules)     # what another machine's render reads of its parts is written down
         p = tls_problem(host)
         if p:
@@ -735,7 +737,8 @@ class Renderer:
                         self._status_page = "https://%s/" % (c.get("status_hostname") or "status." + h.hostname)
                 if role.node_type == "master" and not master_ip:
                     master_ip = spec.vpn_ip   # the nodes' DNS upstream and the mesh route's far end
-                    self._groups = (h.module_settings.get("vpn-server") or {}).get("groups") or {}
+                    vs = h.module_settings.get("vpn-server") or {}
+                    self._groups = modmod.vpn_devices(vs.get("groups"), vs.get("member_of"), vs.get("device_ips"), None, vs.get("no_group_subnet") or "")
                     self._partners = (h.module_settings.get("vpn-server") or {}).get("federation") or {}
                     if "turn" in h.modules:
                         t = h.module_settings["turn"]
@@ -1093,9 +1096,12 @@ class Renderer:
             # a ring here (away): the VPN server publishes it, to the home's addresses only
             host.module_settings["vpn-server"]["local_rings"] = dict(host.module_settings["tang"].get("rings") or {})
         everyone = dict(self._groups, **{"lan:" + k: v for k, v in self._lan.items()})      # the VPN's groups and the home's
-        if "reverse-proxy" in host.modules and accessmod.admin_ranges(everyone):
+        its_ip = "" if role.node_type == "master" else next((ip for ip, n in self.dns_records() if n == host.hostname), "")
+        areas = accessmod.admin_ranges(everyone, "" if role.node_type == "master" else host.name, host.hostname, its_ip) \
+            if "reverse-proxy" in host.modules else []
+        if areas:
             # the admin areas inside a site (a master's too): not for the groups without the admin pages
-            host.module_settings["reverse-proxy"].setdefault("access", {})["admin"] = accessmod.admin_ranges(everyone)
+            host.module_settings["reverse-proxy"].setdefault("access", {})["admin"] = areas
         if "vip" in host.modules:
             self.fill_vip(host)     # the site's moving address: its pair, password, checks (basics-twice.md)
         if "ai" in host.modules:
@@ -1113,7 +1119,7 @@ class Renderer:
             # a VPN group that reaches this node for some services only: refused at its other names
             pages = self._admin.get(host.hostname) or []
             words = self._words.get(host.hostname) or {}
-            rules = accessmod.node_rules(everyone, host.name, host.hostname, pages, words)
+            rules = accessmod.node_rules(everyone, host.name, host.hostname, pages, words, its_ip)
             if rules:
                 host.module_settings["reverse-proxy"]["access"] = dict(rules, **{
                     k: v for k, v in (host.module_settings["reverse-proxy"].get("access") or {}).items() if k == "admin"})
@@ -2694,6 +2700,7 @@ def cmd_list(args):
     if args.porcelain:
         admin_groups = []                   # the groups that open the admin pages, the control page among them
         groups, default_group = {}, None     # the master's client groups: where a new device may go
+        member_of, no_group, admin_blocked = {}, "", []     # the devices with groups of their own; the range of those in none
         exits = {}                          # two masters: the one a group's Internet goes through, where it names one
         closed = ""                         # a group that reaches nothing: a machine's one-time VPN key goes there (join.its_group)
         for h in fleet.masters() + list(fleet.hosts.values()):      # the network's first master's, with two
@@ -2705,6 +2712,8 @@ def cmd_list(args):
                                       and (v or {}).get("admin", accessmod.FLAG_DEFAULT["admin"]))
                 exits = {g: str(v["exit"]) for g, v in full.items() if isinstance(v, dict) and v.get("exit")}
                 closed = joinmod.closed_group(full)
+                member_of, no_group = fleet.member_of(), accessmod.closed_of((h.module_settings or {}).get("vpn-server") or {}, fleet.vpn_subnet())
+                admin_blocked = sorted(g for g, v in full.items() if accessmod._blocks(v or {}) & {"admin", "all"})
         play = None             # the game page, where a control node has it: its name and who may use it
         for h in fleet.hosts.values():
             c = (h.module_settings or {}).get("control") or {}
@@ -2723,7 +2732,8 @@ def cmd_list(args):
         if changed is None:
             changed, newer = since_apply(fleet, roles, r)
         print(json.dumps({"fleet": fleet.path, "judged": judged, "output_dir": out_dir, "domain": domain, "mesh": mesh,
-                          "default_group": default_group, "admin_groups": admin_groups, "play": play, "accounts_at": accounts_at,
+                          "default_group": default_group, "admin_groups": admin_groups, "admin_blocked": admin_blocked,
+                          "member_of": member_of, "no_group": no_group, "groups_wait": groups_waiting(fleet, changed), "play": play, "accounts_at": accounts_at,
                           # machines with changes not applied yet (what the network says for them is another now),
                           # and the ones this release has only newer steps for (Update everything brings them)
                           "changed": changed, "newer_release": newer, "release": release,
@@ -10076,7 +10086,7 @@ def _enroll_one(args):
             # that master's peer comes first in its config
             texts = {m.name: util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, m, args.name)))
                      for m in every}
-            order = fleet.exit_order(accessmod.device_address(texts[every[0].name], fleet.mesh_of(every[0])))
+            order = config.Fleet.load(fleet.path).exit_order(accessmod.device_address(texts[every[0].name], fleet.mesh_of(every[0])), args.name)
             text = wgconf.join_configs([(texts[m.name], fleet.mesh_of(m)) for m in order])
             dest = fleet.resolve_path("secrets/devices/%s.conf" % args.name)
             if had:             # (with another key of its own, what it scanned before works nowhere)
@@ -10111,12 +10121,29 @@ def _enroll_one(args):
             if has and (args.group or (args.address and args.address != has)):
                 raise KiwiError("%s has the VPN address %s on every master: without --master it gets another one on each" % (name, has))
             args.address = has or args.address
-    if args.group and args.group not in groups:
-        raise KiwiError("no VPN group %r on %s (have: %s)" % (args.group, master.name, ", ".join(groups) or "none"))
+    wanted = [] if args.group == accessmod.NONE else [g for g in str(args.group or "").split(",") if g]
+    gone = [g for g in wanted if g not in groups]
+    if gone:
+        raise KiwiError("no VPN group %r on %s (have: %s)" % (", ".join(gone), master.name, ", ".join(groups) or "none"))
+    if host is not None and args.group and len(wanted) != 1:
+        raise KiwiError("%s is a machine: it has one VPN group" % name)
+    if len(set(wanted)) != len(wanted) or (len(wanted) > 1 and accessmod.JOIN_GROUP in wanted):
+        raise KiwiError("--group %s: each group once, and %s alone" % (args.group, accessmod.JOIN_GROUP))
     if host is None and not args.group and not args.address and not args.existing and accessmod.default_group(groups):
         # a new device: in a group without the admin pages, unless one is chosen
         args.group = accessmod.default_group(groups)
+        wanted = [args.group]
         util.say("%s: group %s (the default for a new device; --group chooses another)" % (name, args.group))
+    closed = accessmod.closed_of(vs, fleet.vpn_subnet())
+    if host is None and not args.remove and not args.group and not args.address and not args.existing:
+        # no group that a device could get without being asked for: never everything
+        if not [g for g in groups if g != accessmod.JOIN_GROUP]:
+            raise KiwiError("this network has no VPN group, and a new device without one reaches nothing. Make a group first: kiwi-server "
+                            "access %s devices --new all --admin yes" % typed_path(fleet.path))
+        raise KiwiError("which VPN group? --group %s (they open the admin services), or --group none: it reaches nothing"
+                        % "|".join(sorted(g for g in groups if g != accessmod.JOIN_GROUP)))
+    if host is None and args.group and not wanted and not closed:
+        raise KiwiError("%s is too small a VPN subnet for a device without a group: name a group" % fleet.vpn_subnet())
     mesh = fleet.mesh_of(master)        # what a split tunnel sends to it: a second master's is its range for phones
     wg_mtu = int(vs.get("wg_mtu") or 1420)
     if args.mtu and not 1280 <= args.mtu <= wg_mtu:     # said before the master is touched
@@ -10156,7 +10183,11 @@ def _enroll_one(args):
         ends = fleet.resolve_path("secrets/devices/%s.ends" % name)
         left = [f for f in os.listdir(os.path.dirname(dest)) if f == name + ".conf" or (f.startswith(name + "@") and f.endswith(".conf"))] \
             if os.path.isdir(os.path.dirname(dest)) else []
-        if not left:       # off every master: its end goes too
+        if not left:       # off every master: its groups and its end go too
+            now = config.Fleet.load(fleet.path)
+            if name in now.member_of():
+                hold_address(fleet, (c or {}).get("address"))
+                save_members(fleet, master, {n: v for n, v in now.member_of().items() if n != name})
             from . import control
             try:
                 control.Control.device_removed(fleet, name)
@@ -10176,6 +10207,14 @@ def _enroll_one(args):
     if own and any(x.get("publicKey") == own and x.get("name") != client_name for x in peers.clients()):
         raise KiwiError("something else on the VPN of %s has this WireGuard key: a phone makes a key of its own" % master.name)
     made = c is None
+    if host is None and master is every[0] and not getattr(args, "ends", None) and (made or args.existing) and (made or args.group or args.address):
+        # its groups before its place on the VPN: a cut in between leaves nothing that gives too much
+        named = fleet.member_of()
+        several = {name: wanted} if args.group and len(wanted) != 1 else {}
+        if name in named or several:
+            if name in named and c is not None:
+                hold_address(fleet, c.get("address"))       # (it gets another one)
+            save_members(fleet, master, dict({n: v for n, v in named.items() if n != name}, **several), coming=name)
     if made:
         util.say("putting %s on the VPN of %s" % (client_name, master.name))
         c = peers.create(client_name)
@@ -10184,13 +10223,15 @@ def _enroll_one(args):
     group = args.group
     # This master may not know every peer on the others. Leave their addresses and the masters' own free.
     reserved = [master_address(fleet, m) for m in fleet.masters()] \
-        + [a for a, who in mastersmod.addresses(fleet).items() if who != [name]]
+        + [a for a, who in mastersmod.addresses(fleet).items() if who != [name]] + held_addresses(fleet)
     address = args.address
     if made and not (address or group) and c.get("address") in reserved:
         address = wgconf.next_address(str(vs.get("wg_subnet") or "10.8.0.0/24"),
                                       [x.get("address") for x in peers.clients()] + reserved)
     if address or group:
-        addr = address or wgconf.next_address(groups[group]["subnet"], [x.get("address") for x in peers.clients()] + reserved,
+        # in no group, or in one that blocks something: where everything is closed until the masters have its rules
+        shut = closed and (not wanted or (len(wanted) > 1 and any((groups[g] or {}).get("block") for g in wanted)))
+        addr = address or wgconf.next_address(closed if shut else groups[wanted[0]]["subnet"], [x.get("address") for x in peers.clients()] + reserved,
                                              exclude=[c.get("address")])
         if addr != c.get("address"):
             util.say("VPN address %s (group %s)" % (addr, group or "given"))
@@ -11752,7 +11793,7 @@ def _access_facts(args):
         # NAME@MASTER.conf: the same device's place on another master in use
         if f.endswith(".conf") and not f.startswith(".") and "@" not in f:
             a = accessmod.device_address(util.read_text(os.path.join(ddir, f)), fleet.mesh_of(master))
-            if a:
+            if a and not f.endswith("-join.conf"):
                 devices[f[:-5]] = a
     partners = fedmod.partners(os.path.dirname(fleet.path))
     return fleet, master, groups, partners, found, domain, mesh, devices
@@ -11820,8 +11861,9 @@ def cmd_access(args):
     yes = {"yes": True, "no": False, None: None}
     flags = {k: yes[getattr(args, k)] for k in accessmod.FLAGS}
     exit_to = getattr(args, "exit", None)
+    block = getattr(args, "block", None)
     changing = args.who and (args.what or args.new or args.add or args.remove or any(v is not None for v in flags.values())
-                             or exit_to is not None)
+                             or exit_to is not None or block is not None)
     fleet, master, groups, partners, found, domain, mesh, devices = _access_facts(args)
     if changing and to_control_node(fleet.dir):
         # the change goes to the control node, worked out from what it has: this copy goes there first, and is read
@@ -11831,14 +11873,18 @@ def cmd_access(args):
     lan = _lan_groups(fleet)
     # the masters in use, the network's first first: with two, each group's Internet goes through one of them
     in_use = [m.name for m in fleet.masters()] or [master.name]
+    vs = master.module_settings.get("vpn-server") or {}
+    member_of, closed = fleet.member_of(), accessmod.closed_of(vs, mesh)
     if not changing:
-        rows = accessmod.view(groups, partners, found, domain, devices) + accessmod.lan_view(lan, found, domain)
+        rows = accessmod.view(groups, partners, found, domain, devices, member_of) + accessmod.lan_view(lan, found, domain)
         if args.who:
             rows = [x for x in rows if x["name"] == args.who]
             if not rows:
                 raise KiwiError("no group or linked network called %s" % args.who)
         if args.porcelain:
-            print(json.dumps({"master": master.name, "masters": in_use, "who": rows, "machines": found}, indent=2))
+            print(json.dumps({"master": master.name, "masters": in_use, "who": rows, "machines": found, "no_group": closed,
+                              "devices": {n: device_groups_row(fleet, groups, member_of, partners, n, a, closed, in_use)
+                                          for n, a in sorted(devices.items())}}, indent=2))
             return
         for x in rows:
             more = ""
@@ -11851,14 +11897,18 @@ def cmd_access(args):
             elif x["kind"] == "lan":
                 more = "   (LAN group; admin services: %s)" % ("yes" if x["admin"] else "no")
             print("%-10s %-15s %s%s" % (x["name"], x["range"] if x["kind"] in ("group", "lan") else "linked network", x["says"], more))
+            if x.get("blocks"):
+                print("%-10s %-15s blocked: %s" % ("", "", x["blocks"]))
             if x["devices"]:
                 print("%-10s %-15s devices: %s" % ("", "", ", ".join(x["devices"])))
         for h, s, a, c, _site in _hidden(fleet, rolesmod.discover(), modset(fleet)) if not args.who else []:
             print("%-10s %-15s %s.%s  (%s)" % ("Tor", "onion service", s, h.name, ("client authorization: " + ", ".join(c)) if c else "anyone with the onion address"))
         grouped = {d for x in rows for d in x["devices"]}
-        loose = sorted(d for d in devices if d not in grouped)
-        if loose and not args.who:
-            print("%-10s %-15s everything\n%-10s %-15s devices: %s" % ("(no group)", "", "", "", ", ".join(loose)))
+        for reaches in ("everything", "nothing"):       # (a device from before it had to have a group; and a new one)
+            loose = sorted(d for d, a in devices.items() if d not in grouped
+                           and accessmod.its_groups(groups, member_of, d, a, closed)[1] == reaches)
+            if loose and not args.who:
+                print("%-10s %-15s %s\n%-10s %-15s devices: %s" % ("(no group)", "", reaches, "", "", ", ".join(loose)))
         pages = ["%s.%s" % (s, m["name"]) for m in found for s in m["admin"]]
         if pages and not args.who:
             print("\nadmin services (only with \"admin services: yes\", or named): %s" % ", ".join(pages))
@@ -11876,7 +11926,7 @@ def cmd_access(args):
     if args.lan:
         raise KiwiError("--lan goes with --new: kiwi-server access NETWORK <name> --new --lan 192.168.20.0/24 <what…>")
     if args.who in partners:
-        if args.new or any(v is not None for v in flags.values()) or exit_to is not None:
+        if args.new or any(v is not None for v in flags.values()) or exit_to is not None or block is not None:
             raise KiwiError("%s is a linked network: it is given machines and services, nothing else" % args.who)
         have = [] if not (args.add or args.remove) else list(partners[args.who]["share"])
         gone = [accessmod.canon(e, found, domain, False) for e in what] if args.remove else []
@@ -11894,10 +11944,11 @@ def cmd_access(args):
         fedmod.set_share(os.path.dirname(os.path.realpath(fleet.path)), args.who, have)
         util.say("%s (linked network) may reach: %s" % (args.who, accessmod.words(have)))
     else:
-        only_exit = exit_to is not None and not (what or args.new or args.add or args.remove)
+        only_exit = (exit_to is not None or block is not None) and not (args.what or args.new or args.add or args.remove)
         new = accessmod.change(groups, args.who, found, domain, mesh, reach=None if (args.add or args.remove or only_exit) else what,
                                add=what if args.add else (), remove=what if args.remove else (), new=args.new, flags=flags,
                                partners=list(partners), exit=exit_to, masters=in_use,
+                               block=None if block is None else [w for w in block if w != "nothing"],
                                reserved=[(m.module_settings.get("vpn-server") or {}).get(k) for m in fleet.masters()
                                          for k in ("wg_subnet", "isolated_subnet")])
         made = flags if args.new and args.who not in groups else None       # (--new of a group there is: a change of it)
@@ -11905,10 +11956,7 @@ def cmd_access(args):
             if made is not None:
                 util.say("a device is added to it with: kiwi-server device add %s <device> --group %s" % (typed_path(fleet.path), args.who))
             return
-        pages = lambda m: ["%s.%s" % (s, m["hostname"]) for s in m["admin"]]      # noqa: E731
-        touched = {m["name"] for m in found if not m["master"] and
-                   accessmod.node_rules(groups, m["name"], m["hostname"], pages(m))
-                   != accessmod.node_rules(new, m["name"], m["hostname"], pages(m))}
+        touched = _nodes_touched(found, (groups, member_of), (new, member_of), devices, closed)
         path = os.path.realpath(fleet.path)
         before = util.read_text(path)
         text, kept = accessmod.rewrite(before, master.name, master.role, new, everywhere=len(in_use) > 1)
@@ -11918,10 +11966,12 @@ def cmd_access(args):
             util.write_text(path, before, 0o600)
             raise KiwiError(errs[0])
         g = new[args.who]
-        util.say("%s (%s) may reach: %s" % (args.who, g["subnet"], accessmod.words(g["reach"])))
+        util.say("%s (%s) may reach: %s%s" % (args.who, g["subnet"], accessmod.words(g["reach"]),
+                                              "; blocked: %s" % accessmod.block_words(g["block"]) if g.get("block") else ""))
         if (g.get("exit") or "") != ((groups.get(args.who) or {}).get("exit") or "") and len(in_use) > 1:
             util.say("%s: the Internet goes through %s" % (args.who, g.get("exit") or in_use[0]))
-            _exit_moved(config.Fleet.load(fleet.path), args.who, g)
+            _exit_moved(config.Fleet.load(fleet.path), {n for n, a in devices.items() if args.who in
+                                                        accessmod.its_groups(new, member_of, n, a, closed)[0]})
         if args.new:
             util.say("a device is added to it with: kiwi-server device add %s <device> --group %s" % (typed_path(fleet.path), args.who))
         if not kept and any(x.lstrip().startswith("#") for x in before.splitlines()[2:]):
@@ -11933,26 +11983,207 @@ def cmd_access(args):
                                                                     " ".join(in_use + sorted(touched - set(in_use)))))
 
 
-def _exit_moved(fleet, name, group):
-    """A group's exit changed (docs/design/two-masters.md): each phone and device of it gets its one config with
+def _nodes_touched(found, before, after, devices, closed):
+    """The nodes whose own web server refuses something else from now on. `before`, `after`: (the groups, member_of)."""
+    def rules(state, m):
+        groups, member_of = state
+        ips = {n: devices[n] for n in member_of if n in devices
+               and accessmod.its_groups(groups, {}, n, devices[n], closed) != accessmod.its_groups(groups, member_of, n, devices[n])}
+        full = modmod.vpn_devices(groups, member_of, ips, None, closed)
+        pages = ["%s.%s" % (s, m["hostname"]) for s in m["admin"]]
+        return accessmod.node_rules(full, m["name"], m["hostname"], pages, None, m["ip"]), \
+            accessmod.admin_ranges(full, m["name"], m["hostname"], m["ip"])
+    return {m["name"] for m in found if not m["master"] and rules(before, m) != rules(after, m)}
+
+
+def device_groups_row(fleet, groups, member_of, partners, name, address, closed, in_use):
+    """One device with its groups, as `access --porcelain` and `device groups` say it: {groups, reaches ("" with a group, "nothing" or
+    "everything"), address, exit, exit_from}: with two masters or a linked network's exit, where its Internet goes and which group says so."""
+    names, reaches = accessmod.its_groups(groups, member_of, name, address, closed)
+    says = accessmod.exit_group(groups, names, partners)
+    linked = next((n for n, p in (partners or {}).items() if isinstance(p.get("exit"), list) and says in p["exit"]), "") if says else ""
+    exits = {accessmod.exit_group(groups, [g], partners) for g in names} - {""}
+    to = linked or (groups.get(says) or {}).get("exit") or (in_use[0] if len(in_use) > 1 else "")
+    return {"groups": names, "reaches": reaches, "address": address, "exit": to, "exit_from": says if len(exits) > 1 else ""}
+
+
+def device_groups(args):
+    """`device groups NETWORK NAME [GROUP...]`: the VPN groups of a device, shown or changed. Its address stays; the rules reach
+    the masters, and the nodes whose web server refuses something else, with their next apply."""
+    from . import controlsync
+    name = args.name.strip().lower()
+    asked = [w for a in args.more for w in str(a).split(",") if w]
+    none = asked == [accessmod.NONE]
+    if none:
+        asked = []
+
+    def facts():
+        fleet, master, groups, partners, found, _domain, mesh, devices = _access_facts(args)
+        if name in fleet.hosts:
+            raise KiwiError("%s is a machine: it has one group, the one of its VPN address" % name)
+        if name not in devices:
+            raise KiwiError("there is no device called %s on the VPN" % name)
+        return fleet, master, groups, partners, found, mesh, devices
+    fleet, master, groups, partners, found, mesh, devices = facts()
+    if (asked or none) and to_control_node(fleet.dir):
+        controlsync.push_api(fleet.dir, os.path.basename(fleet.path))
+        fleet, master, groups, partners, found, mesh, devices = facts()
+    in_use = [m.name for m in fleet.masters()] or [master.name]
+    vs = master.module_settings.get("vpn-server") or {}
+    member_of, closed = fleet.member_of(), accessmod.closed_of(vs, mesh)
+    row = lambda members: device_groups_row(fleet, groups, members, partners, name, devices[name], closed, in_use)   # noqa: E731
+    now = row(member_of)
+    if not asked and not none:
+        if args.porcelain:
+            print(json.dumps(dict(now, name=name)))
+        else:
+            util.say(_device_groups_words(name, now))
+        return 0
+    gone = [g for g in asked if g not in groups or g == accessmod.JOIN_GROUP]
+    if gone:
+        raise KiwiError("no VPN group %s (there is: %s)" % (", ".join(gone), ", ".join(g for g in groups if g != accessmod.JOIN_GROUP) or "none"))
+    want = [g for g in now["groups"] if g not in asked] if args.remove else list(dict.fromkeys((now["groups"] if args.add else []) + asked))
+    if want == now["groups"] and now["reaches"] != "everything":
+        if args.porcelain:
+            print(json.dumps(dict(now, name=name, changed=False, machines=[])))
+        else:
+            util.say("%s: nothing changes" % _device_groups_words(name, now))
+        return 0
+    refuse_last_admin(groups, member_of, devices, closed, name, want)
+    if to_control_node(fleet.dir):
+        controlsync.on_node(fleet.dir, os.path.basename(fleet.path),
+                            lambda: controlsync.access_api(fleet.dir, {"who": {}, "devices": {name: want}}),
+                            lambda _out: util.say("%s (saved on the control node; Apply there brings it to the machines)"
+                                                  % _device_groups_words(name, row(dict(member_of, **{name: want})))), push=False)
+        return 0
+    after = save_members(fleet, master, dict(member_of, **{name: want}))
+    touched = in_use + sorted(_nodes_touched(found, (groups, member_of), (groups, after), devices, closed) - set(in_use))
+    then = row(after)
+    note_groups_wait(fleet, name, now["groups"], then["groups"], touched)
+    if now["exit"] != then["exit"] and len(in_use) > 1:
+        _exit_moved(config.Fleet.load(fleet.path), {name})
+    if args.porcelain:
+        print(json.dumps(dict(then, name=name, changed=True, machines=touched)))
+        return 0
+    util.say(_device_groups_words(name, then))
+    util.say("bring it to the machines: kiwi-server apply %s %s" % (typed_path(fleet.path), " ".join(touched)))
+    return 0
+
+
+def _device_groups_words(name, row):
+    said = "%s (%s): %s" % (name, row["address"], ", ".join(row["groups"]) or "no group, reaches %s" % row["reaches"])
+    if row["exit"]:
+        said += "; its Internet goes through %s%s" % (row["exit"], " (the exit of %s)" % row["exit_from"] if row["exit_from"] else "")
+    return said
+
+
+def refuse_last_admin(groups, member_of, devices, closed, name, want):
+    """No change of a device's groups takes the admin services from the last device that has them: nobody could open the control page."""
+    def admins(members):
+        out = set()
+        for n, a in devices.items():
+            names, reaches = accessmod.its_groups(groups, members, n, a, closed)
+            if reaches == "everything" or accessmod.opens_admin(groups, names):
+                out.add(n)
+        return out
+    if admins(member_of) == {name} and not admins(dict(member_of, **{name: want})):
+        raise KiwiError("%s is the last device that opens the admin services, the control page among them: put another device into a group "
+                        "with admin services first" % name)
+
+
+def save_members(fleet, master, member_of, coming=""):
+    """vpn-server.member_of written into the fleet file; returned as it is there. The entries of devices that are gone go with it
+    (`coming`: one that gets its place on the VPN now)."""
+    vs = master.module_settings.get("vpn-server") or {}
+    ips = fleet.device_ips(member_of)
+    keep = {n: list(v) for n, v in sorted(member_of.items()) if n == coming or n in ips and
+            (not v or accessmod.its_groups(vs.get("groups"), {}, n, ips[n])[0] != list(v))}    # (its address says so by itself)
+    path, everywhere = os.path.realpath(fleet.path), len(fleet.masters()) > 1
+    before = util.read_text(path)
+    text, kept = accessmod.rewrite_members(before, master.name, master.role, keep, everywhere=everywhere)
+    if text == before:
+        return keep
+    util.write_text(path, text, 0o600)
+    errs = [e for e in config.Fleet.load(fleet.path).errors if e not in fleet.errors]
+    if errs:
+        util.write_text(path, before, 0o600)
+        raise KiwiError(errs[0])
+    if not kept and any(x.lstrip().startswith("#") for x in before.splitlines()[2:]):
+        util.say("%s was written anew: the comments in it are not kept" % os.path.basename(fleet.path))
+    return keep
+
+
+WAITS = "secrets/devices/groups-wait.json"      # {device: {was: its groups before, machines: {name: the fingerprint of its last apply then}}}
+
+
+def _groups_wait(fleet):
+    try:
+        got = json.loads(util.read_text(fleet.resolve_path(WAITS)))
+        return {n: e for n, e in got.items() if isinstance(e, dict) and isinstance(e.get("machines"), dict)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def groups_waiting(fleet, changed):
+    """The devices whose groups the machines do not have yet: {device: {machines, was}}, until each of those was applied since."""
+    told, out = fleet_state(fleet).get("rendered") or {}, {}
+    for name, e in _groups_wait(fleet).items():
+        left = sorted(m for m, was in e["machines"].items() if m in (changed or []) and told.get(m, was) == was)
+        if left:
+            out[name] = {"machines": left, "was": list(e.get("was") or [])}
+    return out
+
+
+def note_groups_wait(fleet, name, was, now, machines):
+    """The groups of a device changed: these machines need an apply for it. Back to what they have: nothing waits."""
+    waits, told = _groups_wait(fleet), fleet_state(fleet).get("rendered") or {}
+    had = waits.get(name) or {}
+    current = {m for m, print_ in (had.get("machines") or {}).items() if told.get(m, print_) == print_}
+    if current:
+        was = had.get("was") if had.get("was") is not None else was
+    waits.pop(name, None)
+    if was != now:
+        waits[name] = {"was": was, "machines": {m: told.get(m, "") for m in sorted(set(machines) | current)}}
+    util.write_text(fleet.resolve_path(WAITS), json.dumps(waits, sort_keys=True) + "\n", 0o600)
+
+
+HELD = "secrets/devices/held.json"      # VPN addresses that no other device gets: a master could still treat them as the device before
+
+
+def held_addresses(fleet):
+    try:
+        got = json.loads(util.read_text(fleet.resolve_path(HELD)))
+        return [str(a) for a in got] if isinstance(got, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def hold_address(fleet, address):
+    """The address of a device with groups of its own is not given again: its rules stay on the masters and nodes until their next apply."""
+    have = held_addresses(fleet)
+    if address and address not in have:
+        util.write_text(fleet.resolve_path(HELD), json.dumps(have + [address]) + "\n", 0o600)
+
+
+def _exit_moved(fleet, names):
+    """The exit of these devices may be another one (docs/design/two-masters.md): each phone and device of them gets its one config with
     the exit's peer first, here (no master is asked). A computer of the network follows by its profile."""
     every = fleet.masters()
-    if len(every) < 2 or not group.get("subnet"):
+    if len(every) < 2:
         return
-    to = next((m for m in every if m.name == group.get("exit")), every[0])
-    first, meshes = fleet.mesh_of(to), [fleet.mesh_of(m) for m in every]
+    meshes = [fleet.mesh_of(m) for m in every]
     ddir = fleet.resolve_path("secrets/devices")
-    net = ipaddress.ip_network(str(group["subnet"]), strict=False)
     for f in sorted(os.listdir(ddir)) if os.path.isdir(ddir) else []:
         if not f.endswith(".conf") or f.startswith(".") or "@" in f:
             continue
         path = os.path.join(ddir, f)
         text = util.read_text(path)
         a = accessmod.device_address(text, meshes[0])
+        if not a or f[:-5] not in names:
+            continue
+        to = fleet.exit_of(a, f[:-5])
         try:
-            if not a or ipaddress.ip_address(a) not in net:
-                continue
-            fresh = wgconf.exit_first(text, meshes, first)
+            fresh = wgconf.exit_first(text, meshes, fleet.mesh_of(to))
         except (ValueError, KiwiError) as e:
             util.warn("%s: its WireGuard config was left as it is (%s): kiwi-server device add %s %s --reuse-peer makes it anew"
                       % (f[:-5], e, typed_path(fleet.path), f[:-5]))
@@ -16140,6 +16371,10 @@ def cmd_device(args):
         return cmd_qr(args)
     if args.action == "list":
         return device_list(args)
+    if args.more and args.action != "groups":
+        raise KiwiError("device %s takes one name: %s is too much" % (args.action, " ".join(args.more)))
+    if args.action == "groups" and args.name:
+        return device_groups(args)
     if not args.name:
         raise KiwiError("which device? kiwi-server device %s <network> <name>" % args.action)
     args.remove = args.action == "remove"
@@ -16229,6 +16464,8 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server device add|remove <network> <name> [--group G] [--split] [--public-key KEY] [--qr]
                                                 a device (a phone, tablet, laptop or router) on the VPN
                                                 a node's WireGuard config goes to secrets/ (old name: enroll)
+  kiwi-server device groups <network> <name> [group...]
+                                                its VPN groups: what they give is added up, a block wins; none: nothing
   kiwi-server device list <network>             the devices on the VPN: VPN group, VPN address, split or full tunnel
   kiwi-server device seen <network> <name>      when a device last shook hands with each master's VPN server
   kiwi-server device qr <file> [--png|--svg]    a device's WireGuard config as a QR code, for the Kiwi app or the
@@ -16812,7 +17049,8 @@ def build_parser():
     s.add_argument("--no-trust", action="store_true", help="leave the browsers' certificate stores alone")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
     def peer_options(s, device):
-        s.add_argument("--group", help="its VPN group on the master (its VPN subnet decides the VPN address)")
+        s.add_argument("--group", help="its VPN group on the master (its VPN subnet decides the VPN address); a device: several with "
+                                       "commas (family,staff), or none: it reaches nothing")
         s.add_argument("--address", help="the VPN address to give it")
         s.add_argument("--split", action="store_true",
                        help="split tunnel: only the network through the VPN (devices that keep their own Internet); without: full tunnel")
@@ -16831,14 +17069,18 @@ def build_parser():
                        help="print the WireGuard config as a QR code, for the Kiwi app (or the WireGuard app on a device without it)")
 
     s = sub("device", cmd_device)
-    s.add_argument("action", choices=["add", "remove", "list", "qr", "seen", "cut"],
-                   help="add, remove: a device on the VPN (old name: enroll, enroll --remove); list: the devices on the VPN; "
+    s.add_argument("action", choices=["add", "remove", "groups", "list", "qr", "seen", "cut"],
+                   help="groups: the VPN groups of a device, its VPN address stays; add, remove: a device on the VPN (old name: enroll, enroll --remove); list: the devices on the VPN; "
                         "qr: a WireGuard config as a QR code (old name: qr); "
                         "seen: when it last shook hands with each master's VPN server; cut: off the VPN servers now, "
                         "and not loaded there again, before remove takes it out of the network's data")
     s.add_argument("fleet", metavar="network", help="the fleet file; qr: the device's WireGuard config")
     s.add_argument("name", nargs="?", help="add, remove: a machine of the network, or a device's name")
+    s.add_argument("more", nargs="*", metavar="group", help="groups: its VPN groups, all of them; none: no group, it reaches nothing. "
+                   "Without a group: what it has")
     peer_options(s, True)
+    s.add_argument("--add", action="store_true", help="groups: these too, and the ones it has")
+    s.add_argument("--remove", action="store_true", help="groups: not these any more, and the others stay")
     s.add_argument("--png", action="store_true", help="qr: a PNG image on standard output")
     s.add_argument("--svg", action="store_true", help="qr: an SVG image on standard output")
     s.add_argument("--undo", action="store_true", help="cut: the device stays: its key works again")
@@ -17044,6 +17286,8 @@ def build_parser():
     s.add_argument("--internet", choices=["yes", "no"], help="may the group go out to the Internet through the VPN")
     s.add_argument("--admin", choices=["yes", "no"], help="may the group open the admin services: the control page, Portainer, Pi-hole and the like")
     s.add_argument("--lan", metavar="SUBNET", help="with --new: a LAN group, this subnet at a site (a guest Wi-Fi, a VLAN)")
+    s.add_argument("--block", nargs="+", metavar="WHAT", help="what the group blocks, all of it: the words of what, and internet, peers, "
+                   "admin; nothing: no block. A block wins over what another group of the same device gives")
     s.add_argument("--exit", metavar="MASTER", help="exit: with two masters in use, the master the group goes out to the Internet through "
                                                    "(without it: the network's first master)")
     s = sub("power", cmd_power); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine", nargs="+")

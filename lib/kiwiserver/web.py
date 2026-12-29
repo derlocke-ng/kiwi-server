@@ -9823,8 +9823,9 @@ def make_app(control: Control):
 
     @app.post("/api/access")
     async def api_access_do(request: Request):
-        """{who: {name: {reach, peers, internet, admin, exit, subnet}}, new, new_as, new_lan} -> {saved: [names]}. What a
-        name leaves out stays as it is; `reach` is a list (machines, services like cloud.papaya,
+        """{who: {name: {reach, peers, internet, admin, exit, subnet, block}}, new, new_as, new_lan, devices} -> {saved: [names]}. What a
+        name leaves out stays as it is; `block`: what a VPN group refuses, in the words of `reach` and internet, peers, admin;
+        `devices`: {name: [its VPN groups]}, [] for none; `reach` is a list (machines, services like cloud.papaya,
         ports like papaya:22, "apps", "all"); `exit`: with two masters in use, the one a group's Internet
         goes through; `subnet`: a LAN group's subnet on site; `new` makes a group starting with `new_as` (nothing, apps,
         all), or with its own rules when `who` names it too (what it reaches, the switches named: `access --new`); with
@@ -9844,7 +9845,14 @@ def make_app(control: Control):
             made = made.strip().lower()
             new_lan = str(body.get("new_lan") or "").strip()
             changes = accessmod.api_changes(control.access(), body.get("who") or {}, made, new_lan)
-            done = await run_in_threadpool(control.save_access, changes, made, str(body.get("new_as") or "nothing"), who, new_lan)
+            devices = body.get("devices") or {}
+            if not isinstance(devices, dict) or not all(isinstance(v, list) and all(isinstance(g, str) for g in v) for v in devices.values()):
+                raise KiwiError("devices: {name: [its VPN groups]}")
+            done = await run_in_threadpool(control.save_access, changes, made, str(body.get("new_as") or "nothing"), who, new_lan) \
+                if changes or made or not devices else []
+            for name, groups in devices.items():
+                if (await run_in_threadpool(control.set_device_groups, str(name).strip().lower(), groups, who)).get("changed"):
+                    done = list(done or []) + [name]
         except KiwiError as e:
             return JSONResponse(dict({"error": str(e)}, **({"wrong": e.wrong} if getattr(e, "wrong", None) else {})),
                                 status_code=400)

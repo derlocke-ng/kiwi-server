@@ -13422,7 +13422,8 @@ class Control:
             said = 0
         return self._read_once("devices", read, also=(tuple(names), changed, said, tuple(sorted(groups.items())),
                                                       tuple(sorted(masters.items())), json.dumps(two, sort_keys=True),
-                                                      json.dumps(info.get("exits") or {}, sort_keys=True)))
+                                                      json.dumps([info.get(k) for k in ("exits", "member_of", "no_group", "groups_wait", "admin_groups",
+                                                                                        "admin_blocked")], sort_keys=True)))
 
     def device_config(self, name):
         """A device's WireGuard config (from the open store), or None."""
@@ -13510,7 +13511,7 @@ class Control:
         admin = info.get("admin_groups")
         if admin is None:
             return {"ok": True, "waiting": []}
-        may = [r["name"] for r in self.device_rows() if not r["name"].endswith("-join") and (not r["group"] or r["group"] in admin)]
+        may = [r["name"] for r in self.device_rows() if not r["name"].endswith("-join") and r["admin"]]
         for n in may[:8]:
             if (self.device_seen(n) or {}).get("seen"):
                 return {"ok": True, "waiting": []}
@@ -13676,37 +13677,42 @@ class Control:
         self.audit(user, "%s: traffic through the VPN: %s" % (name, "split tunnel" if split else "full tunnel"))
         return self.device_config(name)
 
-    def set_device_group(self, name, group, user="admin"):
-        """A device or a desktop with a place on the VPN into another VPN group (Access rules decide what each group
-        reaches; the owner, 18 Dec 2026): every master in use gives it an address in the group's range and keeps its key
-        (`enroll --existing --group`), split or full tunnel as it was. The config it has stops working: a phone needs
-        the new one, a desktop takes it with its next profile. Returns its config; KiwiError says why not."""
+    def set_device_groups(self, name, groups, user="admin"):
+        """The VPN groups of a device or a desktop with a place on the VPN (Access rules decide what each group reaches; the owner,
+        18 and 29 Dec 2026): what they give is added up, what one blocks is blocked, and in none ([]) it reaches nothing. Its VPN
+        address and its WireGuard config stay; the rules come to the masters and nodes with their next apply (`device groups`).
+        {groups, reaches, address, exit, exit_from, changed, machines: those that need the apply}; KiwiError says why not."""
         from . import access as accessmod
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if name not in self.devices():
             raise util.NamedError("no-such-device", "there is no device called %s" % name)
-        groups = sorted(g for g in (self.fleet_info() or {}).get("groups") or {} if g != accessmod.JOIN_GROUP)
-        if group not in groups:
-            raise KiwiError("there is no VPN group called %s (there are: %s)" % (group or '""', ", ".join(groups) or "none"))
+        groups = list(dict.fromkeys(str(g).strip() for g in groups))
+        have = sorted(g for g in (self.fleet_info() or {}).get("groups") or {} if g != accessmod.JOIN_GROUP)
+        gone = [g for g in groups if g not in have]
+        if gone:
+            raise KiwiError("there is no VPN group called %s (there are: %s)" % (", ".join(gone) or '""', ", ".join(have) or "none"))
         if name.endswith("-join"):          # a phone's one-time place reaches this page only, until it ends
             raise KiwiError("%s is a phone's one-time VPN key: it stays in its group until it ends" % name)
-        if name in dict(self.controllers()):    # a controller's own phone: never into a group that cuts it off (as Add)
+        if name in dict(self.controllers()):    # a controller's own phone: never into groups that cut it off (as Add)
             from . import addone
-            why = addone.manage_refused(self.group_choices(), group)
+            why = addone.manage_refused(self.group_choices(), groups)
             if why:
                 raise util.NamedError("group-no-admin", why)
-        row = next((d for d in self.device_rows() if d["name"] == name), {})
-        if row.get("group") == group:
-            return self.device_config(name)
-        argv = list(self.kiwi) + ["enroll", self.fleet_path, name, "--existing", "--group", group] + (["--split"] if row.get("split") else [])
+        argv = list(self.kiwi) + ["device", "groups", self.fleet_path, name] + (groups or [accessmod.NONE]) + ["--porcelain"]
         with self.lock:
             r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
             self.save_fleet()
-        if r.returncode != 0:
-            raise util.failed(r.stderr or r.stdout, "the master did not move it to the VPN group %s" % group)
-        self.audit(user, "%s: VPN group %s" % (name, group))
-        return self.device_config(name)
+        try:
+            got = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 else None
+        except (ValueError, IndexError):
+            got = None
+        if not isinstance(got, dict):
+            raise util.failed(r.stderr or r.stdout, "the VPN groups of %s were not changed" % name)
+        if got.get("changed"):
+            self.audit(user, "%s: VPN groups %s" % (name, ", ".join(got.get("groups") or []) or "none"))
+            self.fleet_info(fresh=True)
+        return got
 
     def remove_device(self, name, user="admin"):
         """A device off the VPN (a lost phone): the master forgets its key. What the command warned of comes back, a machine that takes the

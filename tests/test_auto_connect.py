@@ -63,7 +63,7 @@ class Fleet:
     def mesh_of(self, m):
         return m.role_settings_raw.get("mesh_subnet") or "10.10.0.0/16"
 
-    def exit_order(self, address):
+    def exit_order(self, address, name=""):
         return self.masters()
 
     def resolve_path(self, rel):

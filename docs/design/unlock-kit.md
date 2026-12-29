@@ -83,6 +83,10 @@ masters itself (`lib/kiwiserver/bootrelay.py`):
   tunnel that is open, is shown as *Several addresses*: its disk may have been copied. Several
   addresses of one range (the same /16) alone are shown as a changing address: a provider with a
   carrier NAT gives each connection another one.
+  One machine that a master in its LAN sees at its LAN address and a master on the Internet at its router's
+  is one machine; two addresses at the same master are two. When a router gets another address, the master
+  still holds the dead tunnel from the one before for a minute: until then nothing is allowed and nothing is
+  called a copy.
 - **What to compare it with.** The public IPv4 address of the machine's site: any page that shows
   the visitor's address, opened there. The router shows it too, except behind a carrier NAT or
   DS-Lite, where it has none of its own. Whoever is away asks somebody there, or sees that other
@@ -204,7 +208,7 @@ that it has it when the control node is not.
   address no master knows (`machine`, `address`, `was`: the addresses before, `near`: `same`, `range` or
   empty, `site`: `machine` and `address` of those of the same place that are on the VPN from elsewhere,
   `wait`: `machine`, `address` and `until` of one that was until a moment ago, `here`: another machine of
-  its place is on the VPN from this address, `beside`: those that wait at it too, `others`: its other
+  its place is on the VPN from this address or this LAN, `beside`: those that wait at it too, `others`: its other
   addresses at the same time, `more`: how many are not named, `copied`: they are of several ranges,
   `changes`: of one, `let`: the masters that let it in from there already, `masters`: those that do
   not, `first`, `last`), `allowed` (`machine`, `address`, `until`,

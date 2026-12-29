@@ -216,7 +216,7 @@ def _clean(got):
     out = {"ca": text(got.get("ca"), cert), "cross": text(got.get("cross"), cert), "chain": text(got.get("chain"), cert),
            "trusts": str(got.get("trusts") or "")[:64], "signed": table(got.get("signed"), cert),
            "requests": table(got.get("requests"), request), "has": marks(got.get("has")), "serves": marks(got.get("serves")),
-           "machines": names(got.get("machines"))}
+           "machines": names(got.get("machines")), "ended": got.get("ended") is True}
     return out
 
 
@@ -327,6 +327,14 @@ def take(fleet, name, got, now=None):
     if entry is None or not got:
         return done, refused
     now = time.time() if now is None else now
+    if got["ended"]:        # (its last words, link_goodbye: kept, since nothing says it again. The link here is its admin's to end)
+        if not entry.get("ended"):
+            federation.set_ended(fleet.dir, name, util.at(now, "%Y-%m-%d"))
+            done.append("%s ended the link" % name)
+        return done, refused
+    if entry.get("ended"):
+        federation.set_ended(fleet.dir, name, "")
+        done.append("%s linked this network again" % name)
     ca = entry.get("ca")
     if ca and got["ca"]:
         try:
@@ -377,13 +385,54 @@ def take(fleet, name, got, now=None):
 
 
 def forget(fleet):
-    """What was signed for a network that is linked no more goes. Its names."""
+    """What was signed for a network that is linked no more goes, and what its CA signed for the machines here, and that a rotation
+    does not wait for it: another network linked under its name would get them. The names of the first."""
+    import glob
     import shutil
+    from . import rotate
     folder, there = os.path.join(ca_dir(fleet), FOLDER), federation.partners(fleet.dir)
     gone = [n for n in (sorted(os.listdir(folder)) if os.path.isdir(folder) else []) if n not in there]
     for n in gone:
         shutil.rmtree(os.path.join(folder, n), ignore_errors=True)
+    for path in glob.glob(os.path.join(glob.escape(ca_dir(fleet)), "hosts", "*", "alias-*.pem")):
+        if os.path.basename(path)[len("alias-"):-len(".pem")] not in there:
+            os.remove(path)
+    rotate.ca_forget_skipped(fleet, there)
     return gone
+
+
+# ---- the last words over a link that ends ---------------------------------------------------------
+# Part of a master's role and of every machine's agent (each applies a stack, roles.goodbye_lines, machineagent.run_pieces). The stack
+# that goes on next has no peer for a linked network that the running one has: that network's master is told once, while the link is
+# still there. It asks every minute (facts.py), so the running fed-link answers it for a little longer than that. One that has not
+# shaken hands for three minutes is away or never joined: nobody waits for it.
+GOODBYE = r'''
+link_goodbye() { # DIR PREFIX RUNTIME < the next stack's fed-link.json (nothing: it has no linked network)
+    local at=$1/$2-vpn-server/fed-link/fed-link.json said mesh now wait=''
+    [ -s "$at" ] || return 0
+    said=$(timeout 20 "$3" exec -i "$2-fed-link" python3 -c '
+import ipaddress, json, sys
+def mesh(r):
+    return str(ipaddress.ip_network(r["mesh"], strict=False))
+rows, new = json.load(open("/app/fed-link.json")), json.loads(sys.stdin.read().strip() or "[]")
+gone = [r for r in rows if mesh(r) not in [mesh(x) for x in new]]
+for r in gone:
+    r["tell"] = {"ended": True}
+if gone:
+    print(" ".join(mesh(r) for r in gone))
+    print(json.dumps(rows))' 2>/dev/null) || return 0
+    [ -n "$said" ] || return 0
+    now=$(date +%s)
+    for mesh in ${said%%$'\n'*}; do
+        timeout 10 "$3" exec "$2-vpn-server" sh -c 'wg show wg-fed allowed-ips; wg show wg-fed latest-handshakes' 2>/dev/null </dev/null \
+            | awk -v m="$mesh" -v now="$now" '{for (i = 2; i <= NF; i++) if ($i == m) k=$1} $1 == k && $2 ~ /^[0-9]+$/ && now - $2 < 180 {f=1} END {exit !f}' && wait=1
+    done
+    [ -n "$wait" ] || return 0
+    { printf '%s\n' "${said#*$'\n'}" > "$at.new" && chmod 0644 "$at.new" && mv -f "$at.new" "$at"; } || return 0
+    echo ":: a link to another network ends: its master is told"
+    sleep "${KIWI_GOODBYE:-75}"
+}
+'''
 
 
 # ---- who a rotation of this network's CA waits for -------------------------------------------------
@@ -395,7 +444,7 @@ def waits(fleet, folder):
     out, new = [], mark(util.read_text(os.path.join(ca_dir(fleet), "kiwiCA.pem")))
     skip = (rotate.load(fleet).get("ca") or {}).get("skip") or []
     for name, entry in sorted(federation.partners(fleet.dir).items()):
-        if name in skip:
+        if name in skip or entry.get("ended"):
             continue
         got = heard(folder, name)
         if got is None:

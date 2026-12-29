@@ -1,14 +1,19 @@
 """What a machine or a desktop that leaves the network has by its name: its kept secrets, the mark its keys are made with, its
 certificates, what the network remembers of it. The next one of that name would get them. They go once the fleet file is written
 without it; a note in the secret store, written before that file and gone with the last step, has the next command, or the control
-node when it saves, finish a removal that was cut off between the two (backlog 722, 29 Dec 2026)."""
+node when it saves, finish a removal that was cut off between the two (backlog 722, 29 Dec 2026).
+
+A linked network whose link ends here (backlog 698) goes the same way, with one difference: its entry in federation.yaml and its name
+in the groups' rules are two files. So the note is what decides: once it is in the store, the link ends, however often it is cut."""
 import json
 import os
 import shutil
 
-from . import config, store, util
+import yaml
 
-NOTE = os.path.join("secrets", "leaving.json")      # {"machine/quince": what finish needs of it}
+from . import config, federation, fleettext, store, util
+
+NOTE = os.path.join("secrets", "leaving.json")      # {"machine/quince": what finish needs of it, "network/kiwi2": {}}
 
 
 def waits(fleet_dir):
@@ -33,15 +38,58 @@ def take_out(fleet, key, what, text):
             st.sync()
 
 
+def end_link(fleet, name):
+    """The link with the network `name` ends on this side: out of federation.yaml and of the groups' rules, then what this network kept
+    of it. The machines let go of it with their next apply."""
+    if name not in federation.partners(fleet.dir):
+        raise util.KiwiError("no linked network called %s" % name)
+    st, path = store.Store.for_fleet(fleet.path), fleet.resolve_path(NOTE)
+    with util.dir_lock(os.path.dirname(path)):
+        util.write_text(path, json.dumps(dict(_read(path), **{"network/" + name: {}})), 0o600)
+        st.sync()
+        links(fleet.path)
+        if not by_page():
+            finish(fleet.path)
+            st.sync()
+
+
+def links(path):
+    """The two files without each linked network that `end_link` noted. May be done twice: what is out already stays out."""
+    note = os.path.join(os.path.dirname(os.path.abspath(path)), NOTE)
+    for name in [key.split("/", 1)[1] for key in _read(note) if key.startswith("network/")]:
+        fleet = config.Fleet.load(path)
+        rules = before = util.read_text(path)
+        for at, value in federation.named_in(rules, name):
+            rules = fleettext.put(rules, at, value) or _anew(rules, at, value)
+        if rules != before:
+            util.write_text(path, rules, 0o600)
+        text = federation.without(fleet, name)
+        if text is not None:
+            util.write_text(os.path.join(fleet.dir, federation.FILE), text, 0o644)
+
+
+def _anew(text, at, value):
+    """The fleet file written anew with one value changed: for a layout fleettext.put does not follow (its comments go)."""
+    data = block = yaml.safe_load(text)
+    for k in at[:-1]:
+        block = block[k]
+    block[at[-1]] = value
+    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1000)
+
+
 def finish(path):
     """What `take_out` noted and did not do yet, for the fleet file as it is now. One still in it: cut off before that file was
     written, so it is a machine as before. Each step may be done twice. The caller syncs the store."""
-    from . import clientagent
+    from . import clientagent, linkinfo
     fleet = config.Fleet.load(path)
     note = fleet.resolve_path(NOTE)
     with util.dir_lock(os.path.dirname(note), timeout=0):
+        links(path)
         for key, what in _read(note).items():
             kind, name = key.split("/", 1)
+            if kind == "network":
+                linkinfo.forget(fleet)
+                continue
             if name in (fleet.hosts if kind == "machine" else clientagent.names(fleet)):
                 continue
             if kind == "machine":

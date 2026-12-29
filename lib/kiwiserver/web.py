@@ -2886,9 +2886,11 @@ class BackupFiles(Response):
     nothing piles up here. Where it breaks off, the connection ends short of the length it announced, and the browser says
     that the download failed. However it ends, what reads the backup ends too."""
 
-    def __init__(self, got, headers, broke):
+    CHECK = 20              # seconds, including while a read or a send is blocked
+
+    def __init__(self, got, headers, broke, valid):
         super().__init__(None, media_type=got.type, headers=dict(headers, **{"Content-Length": str(got.length)}))
-        self.got, self.broke = got, broke
+        self.got, self.broke, self.valid = got, broke, valid
         self.close = weakref.finalize(self, self._close, got)  # also if the response is dropped before __call__
 
     @staticmethod
@@ -2898,26 +2900,40 @@ class BackupFiles(Response):
         except RuntimeError:
             got.close()
 
+    @classmethod
+    async def wait(cls, work, left, valid=None):
+        """Wait for preparation or streaming, checking the login even while no bytes move."""
+        while True:
+            done, _ = await asyncio.wait({work, left}, timeout=cls.CHECK if valid else None, return_when=asyncio.FIRST_COMPLETED)
+            if done:
+                return True
+            if not await asyncio.to_thread(valid):
+                return False
+
     async def __call__(self, scope, receive, send):
-        got, sent, left = self.got, 0, asyncio.ensure_future(receive())     # (its body is read: what comes next is its end)
+        left = asyncio.ensure_future(receive())     # (its body is read: what comes next is its end)
+        sending = asyncio.create_task(self._send(send))
         try:
-            await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
-            while sent < got.length:
-                piece = asyncio.ensure_future(run_in_threadpool(got.read))
-                await asyncio.wait({piece, left}, return_when=asyncio.FIRST_COMPLETED)
-                if left.done():
-                    return
-                piece = await piece
-                sent += len(piece)
-                if not piece or sent > got.length:
-                    await run_in_threadpool(lambda: self.broke(got.pruned()))
-                    raise ConnectionError("a download from a backup broke off")
-                await send({"type": "http.response.body", "body": piece, "more_body": sent < got.length})
-            if not got.length:
-                await send({"type": "http.response.body", "body": b""})
+            if await self.wait(sending, left, self.valid) and sending.done():
+                await sending
         finally:
             left.cancel()
+            sending.cancel()
             self.close()
+            await asyncio.gather(sending, left, return_exceptions=True)
+
+    async def _send(self, send):
+        got, sent = self.got, 0
+        await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+        while sent < got.length:
+            piece = await asyncio.to_thread(got.read)    # outside the pages' AnyIO worker pool
+            sent += len(piece)
+            if not piece or sent > got.length:
+                await asyncio.to_thread(lambda: self.broke(got.pruned()))
+                raise ConnectionError("a download from a backup broke off")
+            await send({"type": "http.response.body", "body": piece, "more_body": sent < got.length})
+        if not got.length:
+            await send({"type": "http.response.body", "body": b""})
 
 
 def make_app(control: Control):
@@ -3124,9 +3140,17 @@ def make_app(control: Control):
         # (a route without a rule, which tests/test_may.py fails for: an admin's)
         need(request, rule or maymod.WORDS[-1], getattr(route, "path", "") in maymod.KEPT)
 
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            if not getattr(control, "public_only", False):
+                control.stop_downloads()    # before uvicorn raises the stop signal again
+
     # (openapi_url: the list of every route was served without a login, and outside the gate)
     app = FastAPI(title="Kiwi control node", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None,
-                  dependencies=[Depends(gate)])
+                  dependencies=[Depends(gate)], lifespan=lifespan)
 
     @app.exception_handler(Refused)
     async def refused(request: Request, exc):
@@ -3633,17 +3657,19 @@ def make_app(control: Control):
         return util.client_address(request)
 
     def posted(request, csrf):
+        return posted_login(request, csrf)[0]
+
+    def posted_login(request, csrf):
         """The user, when the form came from one of this session's own pages. Not by the
         Origin header: under the proxy's no-referrer policy browsers send `Origin: null` with
         a form, the same as a hostile page can. The session's token in the form is what another
         site cannot know, and the cookie is SameSite=Strict besides."""
-        if getattr(request.state, "lan_only", False):     # from a controller LAN: the token only (lan_token_only)
-            return bearer(request) if "authorization" in request.headers else None
-        u = control.session(request.cookies.get(COOKIE))
-        if u and util.same_mark(control.csrf(request.cookies.get(COOKIE)), csrf):
-            return u
+        if not getattr(request.state, "lan_only", False):     # from a controller LAN: the token only (lan_token_only)
+            u = control.session(request.cookies.get(COOKIE))
+            if u and util.same_mark(control.csrf(request.cookies.get(COOKIE)), csrf):
+                return u, False
         # a controller by its token: no browser sends that header by itself, so no other site can make it post
-        return bearer(request) if "authorization" in request.headers else None
+        return (bearer(request) if "authorization" in request.headers else None), True
 
     def login_page():
         return RedirectResponse("/login", status_code=303)
@@ -6474,11 +6500,22 @@ def make_app(control: Control):
             form = await request.form()
             picks, mark = [str(x) for x in form.getlist("pick")], str(form.get("mark") or "")
             raw, csrf = str(form.get("q") or "{}").encode("utf-8", "replace"), str(form.get("csrf") or "")
-        gone = threading.Event()
+        gone, login = threading.Event(), None
+
+        def valid():
+            """The login which made the POST must still count, even if the request had two."""
+            if control.locked() or control.charge.over is not None:
+                return False
+            who = asking(request)
+            return login in who and all(
+                (controller or not u.startswith("account:") or u[8:] not in control.barred()[1])
+                and maymod.allows(control.role_of(u, controller=controller), "secrets") for u, controller in who)
 
         def answer():
             """In one of the page's threads (and one context: who a shared controller names counts for the audit too)."""
-            u = posted(request, csrf)
+            nonlocal login
+            login = posted_login(request, csrf)
+            u = login[0]
             if not u:
                 return JSONResponse({"error": "log in"}, status_code=401) if program else login_page()
             got, error, status, asked = None, "", 200, {}
@@ -6517,10 +6554,16 @@ def make_app(control: Control):
                     if what == "download":
                         got = control.download_backup(name, asked, stop=gone)
                         try:
+                            if gone.is_set():
+                                got.close()
+                                return Response(status_code=499)
+                            if not valid():
+                                raise openbackup.Refused(403, "This download is no longer allowed.")
                             return attached(got, mark, lambda pruned: control.audit(u, "download from a backup " + (
                                 "stopped: the backups are being pruned" if pruned else "broke off"), **where))
                         except BaseException:
                             got.close()
+                            got = None
                             raise
                     got = control.open_backup(name, asked, stop=gone)
                 except (openbackup.Refused, KiwiError, OSError) as e:
@@ -6556,18 +6599,21 @@ def make_app(control: Control):
             def said(pruned):
                 with contextlib.suppress(OSError):
                     broke(pruned)
-            return BackupFiles(got, head, said)
+            return BackupFiles(got, head, said, valid)
         # Cancel, or a closed tab: restic on the backup server ends too. (The body is read, so the next message is the end of the
         # connection. request.is_disconnected() never sees it here: the middlewares between lose the message it peeks for)
         def discard(task):
             if not task.cancelled() and task.exception() is None and isinstance(task.result(), BackupFiles):
                 task.result().close()
 
-        look, left = asyncio.ensure_future(run_in_threadpool(answer)), asyncio.ensure_future(request.receive())
+        download = what == "download"
+        look = asyncio.ensure_future(asyncio.to_thread(answer) if download else run_in_threadpool(answer))
+        left = asyncio.ensure_future(request.receive())
         try:
-            await asyncio.wait({look, left}, return_when=asyncio.FIRST_COMPLETED)
+            if not await BackupFiles.wait(look, left, valid if download else None):
+                return JSONResponse({"error": "This download is no longer allowed."}, status_code=403)
             if left.done():
-                return Response()
+                return Response(status_code=499)
             response = look.result()
             look = None                     # the caller now owns the response
             return response
@@ -12268,3 +12314,4 @@ def serve(control: Control, listen="127.0.0.1:8740", https=None, tls_dir=None):
                         proxy_headers=bool(util.proxies()), forwarded_allow_ips=util.forwarded_allow(), timeout_graceful_shutdown=STOP_WAIT)
     finally:
         stop.set()
+        control.stop_downloads()

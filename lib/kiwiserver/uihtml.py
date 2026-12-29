@@ -1040,6 +1040,8 @@ def files_js(url, q):
 
 
 FILES_JS = r"""(function(){var s=document.currentScript.dataset,on=null;if(!window.fetch||!window.DOMParser||!window.FormData)return;
+var pages=new Map(),seq=Date.now();
+function remember(u,q){pages.set(++seq,[u,q]);return {kiwi:seq}}
 function own(u){return /^\/api\/machines\/[a-z0-9-]+\/backups\/(open|ls)$/.test(u)}
 function go(u,q,push){var c=new AbortController(),t=Date.now(),b=new FormData(),k=document.querySelector('input[name=csrf]'),w=document.createElement('div');
 if(on)on.abort();on=c;b.append('csrf',k?k.value:'');b.append('q',q);
@@ -1051,7 +1053,7 @@ fetch(u,{method:'POST',body:b,signal:c.signal,credentials:'same-origin'}).then(f
 if(r.redirected){location.href=r.url;throw 0}return r.text()}).then(function(x){
 var d=new DOMParser().parseFromString(x,'text/html'),m=d.querySelector('main'),o=document.querySelector('main');if(!m)throw {page:1};
 [['main'],['header.hb']].forEach(function(p){var a=d.querySelector(p[0]),z=document.querySelector(p[0]);if(a&&z)z.innerHTML=a.innerHTML});
-document.title=d.title;draw();if(push)history.pushState({kiwi:[u,q]},'');o.scrollTop=0;scrollTo(0,0)}).catch(function(e){
+document.title=d.title;draw();if(push)history.pushState(remember(u,q),'');o.scrollTop=0;scrollTo(0,0)}).catch(function(e){
 if(e&&e.name!='AbortError'){var x=w.querySelector('b');if(x&&w.isConnected){x.textContent=e.page?'Not opened. Reload the page.':'The control node does not answer.';w.querySelector('span').textContent='';w.querySelector('button').textContent='Close';w.querySelector('button').onclick=function(){w.remove()};clearInterval(n);w=null}}
 }).then(function(){clearInterval(n);if(w)w.remove();if(on===c)on=null})}
 var at='',on2={},n2=0,T='input[type=checkbox][name=pick]';
@@ -1084,11 +1086,12 @@ var n=setInterval(function(){if(document.cookie.indexOf('kiwi-download='+m)>=0){
 w.querySelector('span').textContent=Math.round((Date.now()-t)/1000)+' s'},300);
 r.onload=function(){if(!on)return;var d,x;try{d=r.contentDocument;if(!d||d.URL=='about:blank')return;x=d.getElementById('said')}catch(e){}
 done();w.querySelector('b').textContent=x?x.textContent:'The download did not start. Log in again, then try again.';w.querySelector('span').textContent='';w.querySelector('button').textContent='Close'}}
-draw();addEventListener('DOMContentLoaded',draw);history.replaceState({kiwi:[s.url,s.q]},'');
+draw();addEventListener('DOMContentLoaded',draw);history.replaceState(remember(s.url,s.q),'');
 document.addEventListener('submit',function(e){var f=e.target,b=e.submitter,u=b&&b.getAttribute('formaction')||f.getAttribute('action')||'',q=b&&b.name=='q'?b.value:f.elements.q&&f.elements.q.value;
 if(/^\/api\/machines\/[a-z0-9-]+\/backups\/download$/.test(u)&&!e.defaultPrevented)return get(f,b.className=='go');
 if(!own(u)||!q||e.defaultPrevented)return;e.preventDefault();go(u,q,true)});
-addEventListener('popstate',function(e){var k=e.state&&e.state.kiwi;if(k)go(k[0],k[1],false)})})()"""
+addEventListener('popstate',function(e){if(!e.state||!e.state.kiwi)return;var k=pages.get(e.state.kiwi);
+if(k)go(k[0],k[1],false);else go(s.url.replace(/\/ls$/,'/open'),'{}',false)})})()"""
 
 
 def hero(h):

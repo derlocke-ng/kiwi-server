@@ -239,7 +239,7 @@ class TestWhoKeepsThem(Net):
 class TestWhichFolders(Net):
     def setUp(self):
         super().setUp()
-        self.folder(DATA, *[node(DATA + "/" + n, "dir") for n in ("anna", "ben k.", "appdata_oc1x", "updater-oc1x", "files_external", "__groupfolders", ".hidden")],
+        self.folder(DATA, *[node(DATA + "/" + n, "dir") for n in ("anna", "ben k.", "appdata_oc1x", "updater-oc1x", "files_external", "files_encryption", "__groupfolders", ".hidden")],
                     node(DATA + "/nextcloud.log"), node(DATA + "/odd", "symlink"))
         self.folder(DATA + "/anna", *[node(DATA + "/anna/" + n, "dir") for n in ("files", "files_versions", "files_trashbin", "files_encryption", "uploads", "cache")])
         self.folder(DATA + "/anna/files", node(DATA + "/anna/files/Photos", "dir"), node(DATA + "/anna/files/notes.txt"))
@@ -269,6 +269,7 @@ class TestWhichFolders(Net):
 
     def test_a_shared_folder_is_compared_as_the_machine_reads_it(self):
         host = unittest.mock.Mock(module_settings={"cloud": {"nextcloud_datadir": "/mnt/data/cloud", "shared_folders": {
+            "inside": "/home/user/docker/cloud",
             "a": "/mnt/x/../data/cloud/anna", "b": "//mnt/data", "c": "/mnt/data/family", "d": "mnt/data/none", "": "/mnt/films/"}}}, role_settings={"docker_dir": "/home/user/docker"})
         self.assertEqual(openbackup.cloud(host), [("/mnt/data/cloud", "", "people"), ("/mnt/films", "/mnt/films", "all"), ("/mnt/data/family", "c", "all")])
 
@@ -556,6 +557,10 @@ class TestDownload(Net):
             pass
 
         def __iter__(self):
+            if self.breaks == "busy":
+                e = util.KiwiError("busy")
+                e.status = 75
+                raise e
             out = self.out[:len(self.out) // 2] if self.breaks == "half" else self.out + b"x" if self.breaks == "more" else self.out
             for i in range(0, len(out), 700):
                 yield out[i:i + 700]
@@ -604,6 +609,12 @@ class TestDownload(Net):
         info = self.zipped.getinfo("a.jpg")
         self.assertEqual((info.date_time, info.external_attr >> 16), ((2026, 12, 25, 19, 42, 10), 0o100644))        # (the network's clock)
 
+    def test_refusal_before_a_folder_or_empty_file_header(self):
+        self.breaks = "busy"
+        for names in ((), ("Norway", "empty"), ("empty",)):
+            head, body, _ = self.get(*names, **{"as": "zip"})
+            self.assertEqual((head, body), ({"status": 429, "error": "pear is reading another backup. Try again when that is done."}, b""))
+
     def test_a_folder_alone_has_its_content_at_the_top(self):
         for got in (self.zip("Norway"), self.zip(path=("anna", "files", "Photos", "Norway"))):
             self.assertEqual(got[:2], ("Norway.zip", {"fjord.jpg": b"f" * 3000, "none/": b""}))
@@ -633,6 +644,17 @@ class TestDownload(Net):
             self.assertEqual((self.zip(*some)[1], self.asked[-1]["paths"]), (got, ["f%s/%s" % (PHOTOS, x) for x in some]))
         self.assertEqual(self.zip("n01", "n02")[2], ["f%s/%s" % (PHOTOS, x) for x in ("n01", "n02")])
         self.assertEqual(self.get("gone", *some)[0]["status"], 404)
+        self.fs[PHOTOS + "/link"] = "link"
+        self.assertEqual(self.get("link", *some)[0]["status"], 400)
+
+    def test_skip_at_most_256_mib(self):
+        chosen = unittest.mock.Mock(folder="/x", items=[(n, "/x/" + n) for n in "abcdef"])
+        source = unittest.mock.Mock()
+        for extra in (0, 1):
+            rows = [((), node("/x", "dir"))] + [((n,), node(p)) for n, p in chosen.items]
+            rows.append((("large",), node("/x/large", size=(256 << 20) + extra)))
+            source.tree.side_effect = [{"/x": rows}, {p: [((), node(p))] for n, p in chosen.items}]
+            self.assertEqual(len(openbackup.plan(source, A, chosen)), 6 if extra else 1)
 
     def test_names_that_would_be_a_path_or_the_same(self):
         """What is in a ZIP stays in the folder it is unpacked in, and nothing in it is there twice, on any system."""
@@ -651,6 +673,9 @@ class TestDownload(Net):
                            'q".html': "q_.html", "...": "___", "x" * 300 + ".jpg": "x" * 146 + ".jpg", "\u00e4" * 100 + ".jpg": "\u00e4" * 73 + ".jpg", "end. ": "end"}.items():
             self.assertEqual(openbackup.file_name(name), want)
         self.assertEqual(len(openbackup.file_name("x" * 300, ".zip")), 150)
+        self.assertEqual(openbackup.file_name(".LPT².log"), "_LPT².log")
+        self.assertEqual(openbackup.file_name("CONOUT$.txt"), "_CONOUT$.txt")
+        self.assertEqual(openbackup.file_name("CON" + " " * 150 + "x"), "_CON")
 
     def test_windows_names_keep_each_folders_files(self):
         import zipfile
@@ -672,6 +697,30 @@ class TestDownload(Net):
         with unittest.mock.patch.object(openbackup, "NAMES_MOST", 8), self.assertRaises(Refused) as refused:
             openbackup.packed(runs, False)
         self.assertEqual(refused.exception.status, 413)
+
+    def test_zip_path_limit_before_data(self):
+        self.fs[PHOTOS + "/" + "é" * 32768] = b"x"
+        head, body, runs = self.get()
+        self.assertEqual((head["status"], body, runs), (413, b"", None))
+
+    def test_the_tree_is_released_before_reading(self):
+        import weakref
+
+        class Rows(list):
+            pass
+
+        def plan(*args):
+            rows = Rows([(None, ("a.jpg",), node("/a.jpg"), True)])
+            self.listing = weakref.ref(rows)
+            return [("d" + PHOTOS, rows)]
+
+        q = dict(app="cloud", source="pear", id=A, root=1, path=["anna", "files", "Photos"], names=[], **{"as": "zip"})
+        found = [(unittest.mock.Mock(), [dict(app="cloud", id=A, kind="bulk", paths=ROOTS)])]
+        found[0][0].server.name = "pear"
+        with unittest.mock.patch.object(openbackup, "plan", plan):
+            _, pieces = openbackup.download(cli.load(unittest.mock.Mock(fleet=self.path, porcelain=True))[0].hosts["lime"], found, q)
+        self.assertIsNone(self.listing())
+        pieces.close()
 
     def test_a_link_is_said_and_never_followed(self):
         self.fs[PHOTOS + "/Norway/link"] = "link"
@@ -708,7 +757,7 @@ class TestDownload(Net):
 
     def test_same_leaf_and_size_in_different_folders(self):
         import tarfile
-        for self.tar_format in (tarfile.USTAR_FORMAT, tarfile.PAX_FORMAT):
+        for self.tar_format in (tarfile.USTAR_FORMAT, tarfile.PAX_FORMAT, tarfile.GNU_FORMAT):
             a, b = "A" * 100, "B" * 100
             self.fs = {PHOTOS: None}
             for folder in (a, b):
@@ -718,6 +767,16 @@ class TestDownload(Net):
             with unittest.mock.patch.object(self, "tar_name", lambda n: n.replace(a + "/", b + "/")):
                 head, body, _runs = self.get()
                 self.assertTrue(head.get("status") == 502 or len(body) < head["length"])
+
+    def test_gnu_long_links_and_binary_size(self):
+        import tarfile
+        m = tarfile.TarInfo("x" * 120 + "\udcff")
+        m.type, m.linkname = tarfile.SYMTYPE, "target" * 30
+        big = tarfile.TarInfo("large")
+        big.size = 9 << 30
+        r = openbackup.Reader([m.tobuf(tarfile.GNU_FORMAT), big.tobuf(tarfile.GNU_FORMAT)])
+        self.assertEqual(openbackup.tar_member(r), (False, "x" * 120 + "\ufffd", 0))
+        self.assertEqual(openbackup.tar_member(r), (True, "large", big.size))
 
     def test_a_file_shorter_than_listed_and_the_next_one_longer(self):
         """As many bytes as said, and yet not the files: the line after each path is not where it has to be."""
@@ -1004,6 +1063,10 @@ if "--open" not in sys.argv: print("{}"); sys.exit()
 asked = json.loads(sys.stdin.read())
 open(%(log)r, "a").write(json.dumps([sys.argv[1:], asked, os.getpid()]) + "\n")
 if os.path.exists(%(log)r + ".hang"): time.sleep(60)
+if os.path.exists(%(log)r + ".silent") and asked["what"] == "download":
+    print('{"answer":{"name":"x","type":"application/zip","length":2}}')
+    print('x', end='', flush=True)
+    time.sleep(60)
 if os.path.exists(%(log)r + ".bad"): print(open(%(log)r + ".bad").read()); sys.exit(1)
 import madeup
 madeup.send_backup(sys.argv[3], asked, sys.stdout, breaks=os.path.exists(%(log)r + ".breaks") and open(%(log)r + ".breaks").read() or "")
@@ -1233,6 +1296,59 @@ class TestRoutes(WebBase):
             _s, _h, _r = self.fetch(self.photo("VID_2069.mp4"), read=False)
             self.until(lambda: self.gone(self.ran()[0][2]))
 
+    def test_four_downloads_until_closed(self):
+        with open(self.log + ".silent", "w"):
+            pass
+        q = self.photo("IMG_2071.jpg")
+        for _ in range(4):
+            status, _, (c, r) = self.fetch(q, read=False)
+            self.assertEqual((status, r.read(1)), (200, b"x"))
+            self.addCleanup(r.close)
+        code, _, body = self.fetch(q)
+        self.assertEqual(code, 429)
+        self.assertIn("Four downloads", json.loads(body)["error"])
+        self.assertEqual(len(self.ran()), 4)
+        self.assertEqual(self.send("open", {})[0], 200)
+        r.close()
+        c.close()
+        self.until(lambda: len(self.c._downloads) == 3)
+        code, _, (c, r) = self.fetch(q, read=False)
+        r.close()
+        c.close()
+        self.assertEqual(code, 200)
+
+    def test_access_ends_even_while_waiting_for_data(self):
+        from kiwiserver import web
+        import http.client
+        q = self.photo("IMG_2071.jpg")
+        with open(self.log + ".silent", "w"):
+            pass
+        with unittest.mock.patch.object(web.BackupFiles, "CHECK", 0.1):
+            for change in ("role", "locked", "barred", "logout"):
+                form = {"q": json.dumps(q), "csrf": self.csrf} if change == "logout" else None
+                status, _, (_c, r) = self.fetch(q, form=form, read=False)
+                self.assertEqual((status, r.read(1)), (200, b"x"))
+                pid = self.ran()[-1][2]
+                with contextlib.ExitStack() as stack:
+                    if change == "logout":
+                        self.c.logout(self.cookie.split("=", 1)[1])
+                    else:
+                        attr, value = {"role": ("role_of", "viewer"), "locked": ("locked", True), "barred": ("barred", ({"pixel"}, set()))}[change]
+                        stack.enter_context(unittest.mock.patch.object(self.c, attr, return_value=value))
+                    self.until(lambda: self.gone(pid))
+                    with self.assertRaises(http.client.IncompleteRead):
+                        r.read()
+
+    def test_shutdown_ends_the_process_group(self):
+        with open(self.log + ".silent", "w"):
+            pass
+        got = self.c.download_backup("papaya", dict(self.photo("IMG_2071.jpg"), what="download"))
+        self.addCleanup(got.close)
+        self.server.should_exit = True
+        self.until(lambda: self.gone(got.p.pid))
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(got.p.pid, 0)
+
     def test_a_question_that_is_none_reaches_nothing(self):
         for body in (b"", b"[]", b"{", b"\xff\xfe", b'{"app": "vault"}', b'{"app": "cloud", "path": [".."]}', b'{"app": "cloud", "repo": "/mnt"}', b" " * 300000 + b"{}"):
             self.assertEqual(self.send("ls", body)[0], 400, body[:40])
@@ -1260,6 +1376,11 @@ class TestRoutes(WebBase):
         with open(self.log + ".bad", "w") as f:
             f.write(json.dumps({"error": "The backup disk of lychee is not mounted.", "status": 503}))
         self.assertEqual(self.send("ls", {"app": "cloud"})[:2], (503, {"error": "The backup disk of lychee is not mounted."}))
+        code, headers, body = self.fetch(None, {"q": json.dumps(self.photo("Scans")), "csrf": self.csrf, "mark": "0123456789abcdef"})
+        self.assertEqual(code, 503)
+        self.assertIn(b"The backup disk of lychee is not mounted.", body)
+        self.assertNotIn("kiwi-download", headers.get("Set-Cookie", ""))
+        self.assertFalse(self.c._downloads)
         page = self.ask("/api/machines/papaya/backups/ls", {"q": json.dumps({"app": "cloud"}), "csrf": self.csrf})
         self.assertEqual((page[0], "The backup disk of lychee is not mounted." in page[1]), (503, True))
         with open(self.log + ".bad", "w") as f:

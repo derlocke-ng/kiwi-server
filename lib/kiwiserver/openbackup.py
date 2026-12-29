@@ -39,7 +39,7 @@ NAMES_MOST = 32 << 20           # bytes of the names in one ZIP
 PATHS_MOST = 512 << 10          # ...and of the paths asked of the backup server at once (the script takes twice that)
 FEW = 5                         # so many come one by one, whatever else is in their folder
 SKIP = 60 << 20                 # bytes read for nothing that take as long as a run of restic (measured: 0.65 s, 230 MB/s; a disk is slower)
-SKIP_MOST = 4 << 30             # ...in one download: the browser hears nothing meanwhile
+SKIP_MOST = 256 << 20           # ...in one download: the browser hears nothing meanwhile
 LINE_MOST = 1 << 20             # of one record of restic's
 LIST_MOST = 32 << 20            # of its list of backups, and of the names in one folder
 PATH_MOST = 4096                # of a path in a backup (the script takes no more)
@@ -63,7 +63,7 @@ class Refused(KiwiError):
 
 # Nextcloud: under a person's name their files, the older versions and the deleted ones (as export.CLOUD_DIRS). Not beside them:
 # their encryption keys, uploads half done; nor beside the people: Nextcloud's own data (appdata_…), its log, its updater
-PERSON = re.compile(r"(?!appdata_|updater-|files_external$|__)[A-Za-z0-9_@'-][A-Za-z0-9 _.@'-]{0,63}")
+PERSON = re.compile(r"(?!appdata_|updater-|files_external$|files_encryption$|__)[A-Za-z0-9_@'-][A-Za-z0-9 _.@'-]{0,63}")
 PERSON_DIRS = ("files", "files_versions", "files_trashbin")
 TRASH_DIRS = ("files", "versions")          # (beside them the keys of deleted files that were encrypted)
 
@@ -81,7 +81,7 @@ def cloud(host):
     whole = lambda p: posixpath.normpath("/" + p.lstrip("/")).rstrip("/") + "/"      # noqa: E731
     for label, path in sorted(shared.items()):
         path = str(path).rstrip("/")
-        if path.startswith("/") and not any(whole(x).startswith(whole(path)) for x in (data, own)) and not whole(path).startswith(whole(data)):
+        if path.startswith("/") and not any(whole(x).startswith(whole(path)) or whole(path).startswith(whole(x)) for x in (data, own)):
             out.append((path, str(label) or path, "all"))
     return out
 
@@ -332,7 +332,7 @@ class Source:
         with contextlib.closing(self.nodes("tree", ident, "".join(p + "\0" for p in paths))) as nodes:
             for path, name, e in nodes:
                 read, size = read + 1, size + len(path.encode("utf-8", "replace"))
-                if read > ENTRIES + len(paths) or size > 8 * NAMES_MOST:
+                if read > ENTRIES + len(paths) or size > 2 * NAMES_MOST:
                     raise Refused(413, "More than %s files and folders: too many for one ZIP. Take a smaller folder." % format(ENTRIES, ","))
                 if path in asked:
                     at = path
@@ -573,9 +573,11 @@ def plan(source, ident, chosen):
                 raise
             every = []                      # (too many beside them: one by one)
         mine = {p[len(top) + 1:] for p in paths}
-        there = {steps[0] for steps, _e in every if len(steps) == 1}
-        if every and not mine <= there:
+        there = {steps[0]: e["type"] for steps, e in every if len(steps) == 1}
+        if every and not mine <= there.keys():
             raise Refused(404, "What was chosen is not in this backup.")
+        if every and any(there[name] not in ("dir", "file") for name in mine):
+            raise Refused(400, "A link is no file to download.")
         rest = sum(e["size"] or 0 for steps, e in every if steps and steps[0] not in mine)
         if every and rest <= min(SKIP * (len(paths) - 1), SKIP_MOST):
             return [("d" + top, [(None, steps, e, steps[0] in mine) for steps, e in every if steps])]
@@ -616,7 +618,10 @@ def packed(runs, single):
                     at, ahead = local(e["mtime"])
                     said = names.free(folder, key[-1], "/" if e["type"] == "dir" else "")
                     entry = zipstream.Entry(said, e["size"] if e["type"] == "file" else 0, at, ahead)
-                    bytes_ += len(said.encode("utf-8"))
+                    size = len(said.encode("utf-8"))
+                    if size > zipstream.NAME_MOST:
+                        raise Refused(413, "A path is too long for a ZIP. Take a smaller folder.")
+                    bytes_ += size
                     if e["type"] == "dir":
                         into[key] = said
                     entries.append(entry)
@@ -650,7 +655,11 @@ class Reader:
     """The bytes of an answer, as many as asked for."""
 
     def __init__(self, pieces):
-        self.it, self.have = iter(pieces), memoryview(b"")
+        # Even a ZIP starting with folders must wait for data (or the script's refusal) before its first header.
+        self.it = filter(None, pieces)
+        self.have = memoryview(next(self.it, b""))
+        if not self.have:
+            raise Broken("no data")
 
     def some(self, most):
         if not self.have:
@@ -684,7 +693,7 @@ class Reader:
 
 
 def tar_member(r):
-    """The next member of a tar as restic writes it (Go's archive/tar: ustar, with a pax record where that is too small):
+    """The next member of a tar as restic writes it (Go's archive/tar: ustar, pax or GNU):
     (is it a file, its relative path, its size), or None at the end. What follows its header is the caller's to read."""
     more = {}
     while True:
@@ -693,18 +702,25 @@ def tar_member(r):
             if any(r.exactly(512)):
                 raise Broken("a tar with a hole")
             return None
-        if h[257:262] != b"ustar" or h[124] & 0x80:
+        if h[257:262] != b"ustar":
             raise Broken("no tar")
         try:
-            size = int(h[124:136].strip(b"\0 ") or b"0", 8)
+            size = int.from_bytes(h[125:136], "big") if h[124] == 0x80 else int(h[124:136].strip(b"\0 ") or b"0", 8)
+            if not 0 <= size < 1 << 63:
+                raise ValueError
         except ValueError:
             raise Broken("no tar") from None
         kind = h[156:157]
-        if kind == b"x":
+        if kind in (b"x", b"L", b"K"):
             if size > 4 << 20:
                 raise Broken("a header too large")
-            text, more = r.exactly(size), {}
+            text = r.exactly(size)
             r.exactly(-size % 512)
+            if kind == b"L":
+                more[b"path"] = text.rstrip(b"\0")
+                continue
+            if kind == b"K":                # link targets are never followed
+                continue
             while text:
                 n, _sp, _rest = text.partition(b" ")
                 if not n.isdigit() or not len(n) + 1 < int(n) <= len(text):
@@ -712,10 +728,12 @@ def tar_member(r):
                 k, _eq, v = text[len(n) + 1:int(n) - 1].partition(b"=")
                 more[k], text = v, text[int(n):]
             continue
-        prefix = h[345:500].partition(b"\0")[0]
+        prefix = h[345:500].partition(b"\0")[0] if h[262] == 0 else b""   # GNU puts times here
         name = (prefix + b"/" if prefix else b"") + h[:100].partition(b"\0")[0]
         if b"size" in more:
             size = int(more[b"size"])
+            if not 0 <= size < 1 << 63:
+                raise Broken("bad pax size")
         return kind in (b"0", b"\0"), more.get(b"path", name).decode("utf-8", "replace"), size
 
 
@@ -724,12 +742,12 @@ def same(a, b):
     return a == b or re.sub("\ufffd+", "\ufffd", a) == re.sub("\ufffd+", "\ufffd", b)
 
 
-def bodies(r, runs, coming):
+def bodies(r, kinds, coming):
     """body(entry) and done() for zipstream.write: the files as they come from the script, each checked against what restic
     listed; what is not wanted is read and dropped. The ZIP gets the list at its end only after restic and ssh ended well."""
     def files():
-        for (path, _rows), wanted in zip(runs, coming):
-            if path[0] == "f":
+        for kind, wanted in zip(kinds, coming):
+            if kind == "f":
                 (_name, size, entry), = wanted
                 yield entry, size
             else:
@@ -753,7 +771,7 @@ def bodies(r, runs, coming):
                     raise Broken("a file is missing")
             r.ended()
         r.over()
-        for wanted in coming[len(runs):]:
+        for wanted in coming[len(kinds):]:
             for _name, text, entry in wanted:
                 yield entry, text
     each = files()
@@ -808,9 +826,10 @@ def download(host, found, q):
         head, make = {"name": file_name(chosen.label), "type": "application/octet-stream", "length": size}, one
     else:
         entries, coming = packed(runs, len(chosen.items) == 1 and not file)
+        kinds = [p[0] for p, _rows in runs]     # let the tree listing go before streaming
 
         def make(r):
-            yield from zipstream.write(entries, *bodies(r, runs, coming))
+            yield from zipstream.write(entries, *bodies(r, kinds, coming))
         head = {"name": file_name(chosen.label, ".zip"), "type": "application/zip", "length": zipstream.length(entries)}
 
     def pieces():
@@ -829,12 +848,13 @@ def download(host, found, q):
 def file_name(name, end=""):
     """A name out of a backup as the name of a file on the computer of who downloads it: no path, nothing hidden, nothing that Windows
     keeps for itself, 150 bytes at most with its ending kept."""
-    name = zipstream.clean(name).strip(" ").lstrip(".").rstrip(". ") or "file"
+    name = zipstream.clean(name or "file", visible=True)
+    if len((name + end).encode()) <= 150:
+        return name + end
     stem, dot, ext = name.rpartition(".")
     stem, ext = (stem, dot + ext) if stem and not end and len(ext) <= 16 else (name, "")
-    if re.fullmatch(r"(?i)con|prn|aux|nul|com[0-9]|lpt[0-9]", stem.partition(".")[0]):
-        stem = "_" + stem
-    return stem.encode()[:150 - len((ext + end).encode())].decode("utf-8", "ignore") + ext + end
+    stem = stem.encode()[:150 - len((ext + end).encode())].decode("utf-8", "ignore")
+    return zipstream.clean(stem, visible=True) + ext + end
 
 
 # ---- both --------------------------------------------------------------------------------------------------------------
@@ -937,8 +957,9 @@ class Download:
     PIECE = 1 << 18         # bytes in the page's memory at a time: each piece goes through every layer of the page
     SILENT = 300            # seconds without a byte from the backup server (it says so itself after 60)
 
-    def __init__(self, p, host, most, stop=None):
+    def __init__(self, p, host, most, stop=None, finished=None):
         self.p, self.used, self.shut = p, time.monotonic(), threading.Event()
+        self.finished = finished
         self.reading, self.closing = threading.Lock(), threading.Lock()
         try:
             with contextlib.suppress(OSError, AttributeError):          # (a pipe as large as a piece, where the system lets it)
@@ -960,6 +981,8 @@ class Download:
                 self.name, self.type, self.length = (said["answer"][k] for k in ("name", "type", "length"))
             except (ValueError, KeyError, TypeError):
                 raise Refused(502, "The backups of %s could not be read." % host) from None
+            if stop is not None and stop.is_set():
+                raise Refused(504, "Stopped.")
             threading.Thread(target=self._watch, daemon=True).start()
         except BaseException:
             self.close()
@@ -990,4 +1013,8 @@ class Download:
         with self.closing:
             if not self.shut.is_set():
                 self.shut.set()
-                end(self.p, self.reading)
+                try:
+                    end(self.p, self.reading)
+                finally:
+                    if self.finished:
+                        self.finished()

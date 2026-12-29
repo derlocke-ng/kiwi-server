@@ -881,6 +881,8 @@ else
         fi >> "$body"
         [ -s "$st/netboot.failed" ] && sed 's/^/kiwi-netboot failed /' "$st/netboot.failed" >> "$body"
     fi
+    # A large disk inventory must not push an otherwise complete report over the control node's limit.
+    if [ "$(wc -c < "$body")" -gt ''' + str(LIMIT) + r''' ]; then sed -i '/^disk_health=/d' "$body"; fi
     wait=20
 fi
 now=$(date +%s); asked=$(cut -d. -f1 /proc/uptime); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)

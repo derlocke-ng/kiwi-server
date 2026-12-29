@@ -1670,6 +1670,23 @@ def disk_fill(drive, filesystems):
     return (1024 * sum(u for u, _s in seen), 1024 * sum(s for _u, s in seen)) if seen else None      # (reported in KiB)
 
 
+def disk_health(h):
+    if not h:
+        return ""
+    words = ["Health OK" if h["state"] == "OK" else h["state"], h["reason"]]
+    worn = h.get("worn")
+    if worn is not None:
+        if h.get("emmc"):
+            words.append("Over 100 % worn" if worn == 100 else "%d–%d %% worn" % (worn, worn + 10))
+        else:
+            words.append("%d %% worn" % worn)
+    if h.get("reallocated"):
+        words.append(util.count(h["reallocated"], "reallocated sector"))
+    if h.get("temperature") is not None:
+        words.append("%d °C" % h["temperature"])
+    return " · ".join(x for x in words if x)
+
+
 def disks_group(drives, host="", filesystems=()):
     """A machine's Disks: each whole disk it reported by what it is for (System disk, Data disk NAME, not used), how full it is
     (`filesystems`: facts' disks), with its model, size and connection, and whether it is encrypted. USB sticks are not listed:
@@ -1687,7 +1704,7 @@ def disks_group(drives, host="", filesystems=()):
         locked = any(x.get("fstype") == "crypto_LUKS" for x in d.get("holds") or [])
         said = [d.get("model") or d.get("name") or "", size_word(d.get("size")) if d.get("size") else "",
                 TRAN.get(d.get("tran") or "", (d.get("tran") or "").upper()) if d.get("tran") not in (None, "", "usb") else "",
-                "encrypted" if locked else ""]
+                "encrypted" if locked else "", disk_health(d.get("health"))]
         rows.append(row(title, ("%s of %s used\n" % (size_word(fill[0]), size_word(fill[1])) if fill else "") + " · ".join(x for x in said if x),
             pills=[] if kind in ("system", "data") else [DISK_IS.get(kind) or (kind or "?", "dim")], lines=0,
             # (a data disk's mount is changed at Disks…: the setting Data disks' own button opens the same; 514 step 2)
@@ -1696,7 +1713,7 @@ def disks_group(drives, host="", filesystems=()):
             buttons=[button("Use for data…", "disks:" + host)] if host and kind in ("empty", "has-data") else
             [button("Disks…", "disks:" + host, "flat")] if host and kind == "data" else []))
     return group("Disks", rows or [row("No disk reported yet")],
-                 info="From the last status report. A data disk separates app data from the system.")
+                 info="From the last status report. A data disk separates app data from the system. Disk health needs smartmontools or nvme-cli (NVMe).")
 
 
 # a machine's Disks place (/hosts/NAME/disks) and its Use for data… (/hosts/NAME/disks/use), as data for a controller: the

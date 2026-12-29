@@ -391,7 +391,13 @@ def job_ended(what, ok, said=""):
             return what + ": " + jobsummary.untold_words(untold)
         kept = next((x[x.index(w):] for x in reversed(lines) for w in JOB_KEPT if w in x), "")
         return what + (": " + kept if kept else ": done")
-    why = jobsummary.reason(lines) or jobsummary.plain(lines[-1] if lines else "")
+    why = jobsummary.reason(lines)
+    if not why:
+        for line in lines:
+            name, held, reason = line.removeprefix(":: ").partition(": update held: ")
+            if held:
+                return "Update unfinished on %s: %s" % (name, reason)
+        why = jobsummary.plain(lines[-1] if lines else "")
     return what + ": failed" + (": " + why if why else "")
 
 
@@ -429,7 +435,8 @@ def bar_job(job):
             else timeline.FAILED.get(action) or "%s failed" % capital(action)
         title = title if len(title) <= TEXT_LIMITS["title"] else title[:TEXT_LIMITS["title"] - 1] + "…"
         count = "waiting" if job.get("state") == "waiting" else ""
-    if job.get("rc") == 75 and job.get("state") == "stopped":
+    if job.get("rc") == 75 and job.get("state") == "stopped" or (not running and not failed_n and any(
+            s.get("said") == "Update unfinished" for s in (job.get("summary") or {}).get("steps") or [])):
         title = "Update unfinished"
     return {"level": "run" if running else "bad", "title": title, "count": count,
             "failed": "%d failed" % failed_n if failed_n else "", "fraction": (done / total) if total and running else None,

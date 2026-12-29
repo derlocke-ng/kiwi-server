@@ -4471,8 +4471,8 @@ def renew_image(args, fleet, roles, ms, r, h, role, well, ready):
 
 def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
     """Update network, a master in RAM: a newer OS image than the one it runs from is made here, goes to its provider, and
-    the master starts from it (renew.py). True when it did; False when it runs the newest, or an image that did not
-    work there is not tried again unasked. NotNow: nothing was taken down. KiwiError: it is back on the one before."""
+    the master starts from it (renew.py). True when it did, False when there was no newer image to take, None when
+    the release is held. NotNow: nothing was taken down. KiwiError: it is back on the one before."""
     try:
         had = _renewal(fleet, h, None).look()[0]
         if not osimagemod.made(had):        # (never "update complete" for one nobody could look at)
@@ -4487,9 +4487,9 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
             return False
         until = renewmod.held(fleet_state(fleet), h.name, newest)
         if until and os.environ.get("KIWI_CONTROL_OWN") == "1":
-            util.say("%s: OS image %s did not work there before: not tried again unasked until %s. Update on its page tries it now"
+            util.say("%s: update held: OS image %s did not work there before: not tried again unasked until %s. Update on its page tries it now"
                      % (h.name, newest, util.at(until, "%Y-%m-%d")))
-            return False
+            return None
         client = _image_store(fleet, h)
         server = vps_server(client, fleet, h.name, None)
         if netcup.untouchable(server):
@@ -6129,6 +6129,23 @@ def cmd_secrets(args):
 
 # on the machine, after an apply: the containers whose image is newer than the one they run
 UPDATE_IMAGES = "if [ -x /usr/local/bin/kiwi-stack ]; then /usr/local/bin/kiwi-stack update; fi"
+# The role can change an image too. Keep the mark across a reboot, until the checks from here pass.
+# The apply lock alone ends with the command on the machine. An earlier job must not clear a later one's mark.
+IMAGE_CHECK = """set -e
+umask 077
+mark=/var/lib/kiwi-server/checking-images
+exec 8>>%s
+if command -v flock >/dev/null 2>&1; then flock -w 900 8; fi
+""" % agentmod.APPLY_LOCK
+CHECK_IMAGES = IMAGE_CHECK + """mkdir -p /var/lib/kiwi-server
+tmp=$(mktemp "$mark.XXXXXX")
+echo %s > "$tmp"
+mv -T "$tmp" "$mark"
+sync -f "$mark"
+"""
+IMAGES_CHECKED = IMAGE_CHECK + """[ "$(cat "$mark")" = %s ] || { echo "This update no longer has its mark on the machine" >&2; exit 1; }
+rm "$mark"
+"""
 # how an apply ends that did all it had to and found a container not up, or an image it could not pull (lib.sh's
 # ks_not_up). An update goes on then: a newer image may be what that container needs. Until 15 December 2026 one such
 # container kept every new image away from its machine, the control node's own among them, for as long as it stayed down
@@ -6734,6 +6751,8 @@ def cmd_apply(args):
     refuse_names_left_out(fleet, r, hosts)
     failed = []
     waiting = set()
+    unfinished = set()        # a release that failed before: no automatic retry at every status check
+    checking = os.urandom(16).hex()
     missed = {n for n, action in (remembered.get("apply_waiting") or {}).items() if action == "update"}
     # A setup over SSH and the watch that sends a blank master its role cannot do a careful update.
     catch_up = missed.intersection(h.name for h in hosts) if not (args.ssh or args.no_run or getattr(args, "watching", False)) else set()
@@ -6779,15 +6798,21 @@ def cmd_apply(args):
                 change_state(fleet, lambda state: state.setdefault("apply_waiting", {}).update({name: "update"}))
 
     def image_result(name, rc, lines):
-        for what in jobsummary.image_waits(lines[-1] if lines else ""):
+        missing = jobsummary.image_waits("\n".join(lines))
+        for what in missing:
             util.say("%s: image waits: %s" % (name, what))
         if rc == 75:
             waits(name, jobsummary.AGAIN)
         elif rc:
             util.warn("%s: the container images were not updated — %s"
                       % (name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
+        elif missing:
+            unfinished.add(name)
+            util.say("%s: update held: %s" % (name, missing[0]))
 
     def complete(name):
+        if name in unfinished:
+            return
         if name in catch_up:
             change_state(fleet, lambda state: (state.get("apply_waiting") or {}).pop(name, None))
         util.say("%s: update complete" % name)
@@ -6855,6 +6880,8 @@ def cmd_apply(args):
                     remote.run(tgt, zonemod.PUT, names)
                 except KiwiError as e:      # its agent fetches it; until then its Pi-hole answers the names it had
                     util.warn("%s: the network's names did not reach it with its role (%s)" % (h.name, str(e).splitlines()[-1][:100]))
+            if update and (careful or h.name in catch_up) and h.name != os.environ.get("KIWI_CONTROL_HOST"):
+                remote.run(tgt, CHECK_IMAGES % checking)
             util.say("%s: sending the role script to %s" % (h.name, tgt))
             remote.put(tgt, script.encode(), "/var/lib/kiwi-server/role.sh", "0700")
             if args.no_run:
@@ -6888,6 +6915,10 @@ def cmd_apply(args):
                 from . import runbook as runbookmod
                 had_book = h.name in (fleet_state(fleet).get("runbook_hosts") or [])
                 booked = runbookmod.after_apply(fleet, h, tgt, r.script, had_book)
+                if update and getattr(args, "reboot", False) and any(row[1] == "update-failed" for row in booked or []):
+                    if remote.run(tgt, "if [ -s /var/lib/kiwi-server/runbook/os.hold ]; then echo held; fi").strip() == b"held":
+                        unfinished.add(h.name)
+                        util.say("%s: update held: its runbook went back to the earlier OS image because some apps did not run" % h.name)
                 if booked is not None and bool(booked) != had_book:
                     def book_note(state, name=h.name, on=bool(booked)):
                         hosts = set(state.get("runbook_hosts") or [])
@@ -7042,14 +7073,14 @@ def cmd_apply(args):
                 why = missing[0] if len(missing) == 1 else "Some container images still wait" if missing else "Some apps still wait"
                 util.say("%s: applied. %s. The machine tries again." % (h.name, why))
                 if len(missing) > 1:
-                    image_result(h.name, 0, lines)
+                    for what in jobsummary.image_waits(lines[-1]):
+                        util.say("%s: image waits: %s" % (h.name, what))
             elif rc != 0:
                 raise KiwiError("the role script exited with %d — %s"
                                 % (rc, util.do("kiwi-role's log on its page says why", "journalctl -u kiwi-role on the machine")))
             image_rc = 0
             if update:      # an apply fetches newer images; this brings them into use (only what changed restarts)
                 util.say("%s: newer container images into use" % h.name)
-                lines = []
                 image_rc, tgt = remote.run_apart(tgt, UPDATE_IMAGES, prefix=prefix, again=anew, images=lines)
                 image_result(h.name, image_rc, lines)
             if unlock.wanted(h):
@@ -7256,7 +7287,10 @@ def cmd_apply(args):
                     looks.append(carefulmod.unwell(h, remote.reach(h), own))
                     return looks[-1]
                 try:
-                    if renew_image(args, fleet, roles, ms, r, h, send, well, lambda h=h: others_carry(h)):
+                    renewed = renew_image(args, fleet, roles, ms, r, h, send, well, lambda h=h: others_carry(h))
+                    if renewed is None:
+                        unfinished.add(h.name)
+                    if renewed:
                         began = time.time()
                         bad = [x for x in carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                                if carefulmod.which(x) not in [carefulmod.which(b) for b in looks[0]]]
@@ -7344,6 +7378,7 @@ def cmd_apply(args):
                 util.say("%s: its VPN server and its Pi-hole are back%s" % (
                     h.name, ", %s shook hands with it" % util.count(len(before[1]), "peer", "peers") if before[1] else ""))
             if (r.updating or h.name in catch_up) and h.name not in images and h.name not in waiting and h.name not in behind + postponed:
+                remote.run(remote.reach(h), IMAGES_CHECKED % checking)
                 complete(h.name)
     hosts_waves = []
     if not careful:
@@ -7412,8 +7447,8 @@ def cmd_apply(args):
                                   + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])
                                   + ([("not rebooted: %s" % ", ".join(postponed))] if postponed else [])
                                   + ([("not on the newest OS image: %s" % ", ".join(behind))] if behind else [])))
-    if waiting:
-        raise renewmod.ImagesWaiting(", ".join(sorted(waiting)))
+    if waiting or unfinished:
+        raise renewmod.ImagesWaiting(", ".join(sorted(waiting | unfinished)))
 
 
 def self_unlock_for_update(h, run=remote.run, reach=remote.reach):
@@ -8308,8 +8343,8 @@ def cmd_control(args):
         for _ in range(36):                 # its report comes every minute; what came of it, the one after
             time.sleep(5)
             got = next((x for x in controlsync.orders_api(fleet_dir, args.link, key) if x.get("id") == o["id"]), None)
-            if got and got.get("state") in ("ok", "failed", "gone"):
-                said = {"ok": "done", "failed": "failed (exit %s)" % got.get("rc"), "gone": "not taken"}[got["state"]]
+            if got and (got.get("state") in ("ok", "failed", "gone") or got.get("state") == "waiting" and "done" in got):
+                said = {"ok": "done", "failed": "failed (exit %s)" % got.get("rc"), "gone": "not taken", "waiting": "unfinished"}[got["state"]]
                 util.say("%s: %s %s: %s%s" % (args.link, what, o["target"], said, (" — " + got["said"]) if got.get("said") else ""))
                 if got["state"] != "ok":
                     sys.exit(1)

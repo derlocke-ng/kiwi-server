@@ -218,6 +218,19 @@ class TestDiskFull(MachineBase):
         self.tick(60)
         self.assertEqual(len(self.did()), 2)
 
+    def test_the_runbook_waits_for_the_checks_after_an_update(self):
+        self.put("pct", "93")
+        self.put("checking-images", "update")
+        self.tick()
+        self.assertEqual(self.did(), [])
+        self.assertIn("93 %", self.log())
+        os.unlink(os.path.join(self.net, "checking-images"))
+        with open(os.path.join(self.bin, "kiwi-stack"), "w") as fh:
+            fh.write('#!/bin/bash\necho "kiwi-stack $*" >> "$NET/did"\n')
+        self.tick(1)
+        self.assertEqual(self.did(), ["kiwi-stack old-images quiet"])
+        self.assertIn("the disk is still at 93 %: left to a person", self.log())
+
     def test_not_while_an_apply_runs(self):
         """An image the apply has just pulled looks old until its container is made: the next minute looks again."""
         self.put("pct", "93")

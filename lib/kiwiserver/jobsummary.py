@@ -36,27 +36,34 @@ _APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|update complete\s*$|applyi
 STEP = {"running": "applying", "rebooting": "rebooting"}
 
 
-_WAIT = re.compile(r"^([a-z0-9-]+): update waits: (.+)$")
+_WAIT = re.compile(r"^([a-z0-9-]+): update (?:waits|held): (.+)$")
 _IMAGE = re.compile(r"^([a-z0-9-]+): image waits: (.+)$")
 ROLE_WAIT = re.compile(r"^([a-z0-9-]+): (applied\. .+tries again.*)$")
 _DEFERRED = re.compile(r"^([a-z0-9-]+): (?:skipped: )?(its OS image .+)$")
 AGAIN = "The machine tries again in six hours."
 
 
-def image_waits(line, most=140):
-    """What still waits in kiwi-stack's last line. Compose can fetch an image without starting it."""
-    waits = []
-    if line.startswith("images: "):
+def image_waits(said, most=140):
+    """The last answer for each image. The role may have held one that kiwi-stack update does not fetch."""
+    waits, results = [], {}
+    for line in said.splitlines():
+        if not line.startswith("images: "):
+            continue
         for pair in line.split()[1:]:
             name, _, result = pair.partition("=")
-            if not name or not result or result in ("new", "current", "here", "held", "back"):
-                continue
-            why = {"network": "could not reach the image server", "rate-limit": "the image server limits downloads",
-                   "no-space": "needs more disk space", "unavailable": "the earlier image is unavailable",
-                   "backup": "waits for a backup"}.get(result.removeprefix("fetched-"), "could not fetch the image")
-            if result.startswith("fetched-"):
-                why = "downloaded but not in use (%s)" % why
-            waits.append("%s — %s" % (_one_line(name, most - 3 - len(why)), why))
+            if name and result:
+                results[name] = result
+    for name, result in results.items():
+        if result in ("new", "current", "here"):
+            continue
+        why = {"network": "could not reach the image server", "rate-limit": "the image server limits downloads",
+               "no-space": "needs more disk space", "unavailable": "the earlier image is unavailable",
+               "held": "kept the earlier image because the new one failed before",
+               "back": "went back because the new image failed",
+               "backup": "waits for a backup"}.get(result.removeprefix("fetched-"), "could not fetch the image")
+        if result.startswith("fetched-"):
+            why = "downloaded but not in use (%s)" % why
+        waits.append("%s — %s" % (_one_line(name, most - 3 - len(why)), why))
     return waits
 
 

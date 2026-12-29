@@ -1438,8 +1438,13 @@ class TestUpdateNetwork(tk.Base):
         self.log[:] = []
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1"}):
             rc, out, err = self.update("gate")
-        self.assertEqual((rc, self.log), (0, ["gate: role"]), err)
+        self.assertEqual((rc, self.log), (75, ["gate: role"]), err)
         self.assertIn("not tried again unasked until", out)
+        self.assertNotIn("update complete", out)
+        step = jobsummary.summarize(["gate"], out.splitlines(), "stopped")["steps"][0]
+        self.assertEqual(step["state"], "waiting")
+        self.assertIn(NEW, step["error"])
+        self.assertIn("did not work", step["error"])
         self.w["gate"].starts[NEW] = True
         rc, out, err = self.update("gate")
         self.assertEqual((rc, self.w["gate"].runs), (0, NEW), err)

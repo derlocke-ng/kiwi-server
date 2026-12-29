@@ -305,7 +305,7 @@ disk_full() {   # AT: the disk of the images at AT % or more: the stack's old im
     else where=/var/lib/docker; fi
     [ -d "$where" ] || where=/
     pct=$(df --output=pcent "$where" 2>/dev/null | tail -1 | tr -dc 0-9)
-    [ -n "$pct" ] && (( pct >= at )) || { rm -f "$run/disk.told"; return 0; }
+    [ -n "$pct" ] && (( pct >= at )) || { rm -f "$run/disk.told" "$run/disk.waiting"; return 0; }
     if [ "$act" != prune-images ]; then
         [ -e "$run/disk.told" ] || { say "the disk is at $pct %: left to a person"; touch "$run/disk.told"; }
         return 0
@@ -315,8 +315,16 @@ disk_full() {   # AT: the disk of the images at AT % or more: the stack's old im
     # (not while an apply runs: an image it has just pulled looks old until its container is made)
     stack=$(command -v kiwi-stack || echo /usr/local/bin/kiwi-stack)
     if [ -x "$stack" ]; then
-        if command -v flock >/dev/null 2>&1; then flock -n -E 75 "$lock" "$stack" old-images quiet >/dev/null 2>&1 </dev/null || rc=$?
-        else "$stack" old-images quiet >/dev/null 2>&1 </dev/null || rc=$?; fi
+        (
+            if command -v flock >/dev/null 2>&1; then exec 8>>"$lock" && flock -n 8 || exit 75; fi
+            # The update let go of the lock. Its services still have to answer the controller.
+            if [ -e "$keep/../checking-images" ]; then
+                [ -e "$run/disk.waiting" ] || { say "the disk is at $pct %: waiting for the update checks before removing old images"; touch "$run/disk.waiting"; }
+                exit 75
+            fi
+            rm -f "$run/disk.waiting"
+            "$stack" old-images quiet >/dev/null 2>&1 </dev/null
+        ) || rc=$?
         [ "$rc" != 75 ] || return 0
     fi
     echo "$now" > "$keep/disk.pruned"

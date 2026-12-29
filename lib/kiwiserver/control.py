@@ -11652,6 +11652,8 @@ class Control:
                         from . import jobsummary
                         if said.startswith("images: "):
                             said = ". ".join(jobsummary.image_waits(said))
+                            if rc == 0 and said:
+                                state = "waiting"
                         if rc == 75:
                             state = "waiting"
                             said = jobsummary.AGAIN + (" " + said if said else "")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The stand-in for a phone with Kiwi of tests/drills/key-switch-lab.sh, as root on the lab's ctl. It does what docs/design/phone-vpn.md
 says of Kiwi and nothing else: it joins with a controller invite, makes its own WireGuard key, fetches its config from the control node
-through its own tunnel while it is open, keeps `vpn_next`, and takes the other key when a master is silent for 150 s.
+through its own tunnel when it is opened, keeps `vpn_next`, and takes the other key when a master is silent for 150 s.
 
   ph.py join LINK, ph.py place   joins with a controller invite; makes its own key and gets its place on the VPN
   ph.py up | down             its network namespace `ph` with the tunnel, or none (the phone is off)
@@ -76,7 +76,7 @@ def names(host):
     return None
 
 
-def fetch(at=None):
+def fetch(at=None, whole=False):
     at = at or its_page(json.loads(read("remote"))["url"])
     if not at:
         raise OSError("no name server answers")
@@ -85,6 +85,13 @@ def fetch(at=None):
     if status != 200:
         raise OSError("%s %s" % (status, got))
     write("next", json.dumps(got.get("vpn_next") or []))
+    if whole and got.get("sum") != read("sum"):
+        private = field("PrivateKey", read("wg.conf"))[0]
+        was, conf = peers(read("wg.conf")), re.sub(r"(?m)^PrivateKey\s*=.*$", lambda m: "PrivateKey = " + private, got["config"])
+        write("wg.conf", conf)
+        write("sum", got["sum"])
+        if peers(conf) != was:
+            say("Kiwi: its config names another key: taken")
     return got.get("vpn_next") or []
 
 
@@ -115,12 +122,24 @@ def down():
     sh("ip", "netns", "del", "ph")
 
 
+def tunnel():
+    keep = "\n".join(y for y in read("wg.conf").splitlines() if not re.match(r"\s*(Address|DNS|MTU|Table|PostUp|PreDown)\b", y))
+    sh("ip", "netns", "exec", "ph", "wg", "syncconf", "phwg", "/dev/stdin", input=keep + "\n")
+
+
 def run():
-    silent = {}
+    """Opened, and every half hour while it is: its whole config (GET /api/devices/NAME, `sum`). In between only what is announced."""
+    silent, looked = {}, 0
     while True:
-        if os.path.exists(DIR + "/open"):
+        if not os.path.exists(DIR + "/open"):
+            looked = 0
+        else:
             try:
-                fetch()
+                before = read("wg.conf")
+                fetch(whole=time.time() - looked > 1800)
+                looked = looked if time.time() - looked <= 1800 else time.time()
+                if read("wg.conf") != before:
+                    tunnel()
             except Exception as e:      # noqa: BLE001 -- (a stand-in: whatever it is, the next look tries again)
                 say("Kiwi: the control node does not answer: %s" % str(e)[:160])
         conf, announced = read("wg.conf"), {x["address"]: x for x in json.loads(read("next", "[]"))}
@@ -136,8 +155,7 @@ def run():
             silent[address], other = time.time(), x["new"] if k == x["old"] else x["old"]
             conf = conf.replace(k, other)
             write("wg.conf", conf)
-            keep = "\n".join(y for y in conf.splitlines() if not re.match(r"\s*(Address|DNS|MTU|Table|PostUp|PreDown)\b", y))
-            sh("wg", "syncconf", "phwg", "/dev/stdin", input=keep + "\n")
+            tunnel()
             say("Kiwi: the master at %s was silent for %d s: its %s key now" % (address, SILENT, "new" if other == x["new"] else "old"))
         time.sleep(LOOK)
 
@@ -184,7 +202,8 @@ elif what == "fetch":
 elif what == "fetch-inside":
     print(json.dumps(fetch()))
 elif what == "home":
-    print(json.dumps(fetch(*more)))
+    print(json.dumps(fetch(more[0], whole=True)))
+    tunnel()
 elif what == "keys":
     print("\n".join(peers(read("wg.conf"))))
 elif what in ("up", "down", "run"):

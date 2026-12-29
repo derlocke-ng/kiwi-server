@@ -4457,7 +4457,10 @@ class LockDialog(Adw.Dialog):
 
     def move_keys(self):
         """Classic keys to combined ones: what happens, the new recovery key shown and typed back with the
-        passwords, then the move (`secrets move-pq`; the control node does it when there is one)."""
+        passwords, then the move (`secrets move-pq`; the control node does it when there is one). Where admins have accounts: on the
+        control page, as new_recovery."""
+        if self.win.me.get("kind") == "accounts":
+            return self.win.on_page("/controllers/move")
         path = self.win.doc.path
 
         def planned():
@@ -4575,7 +4578,10 @@ class LockDialog(Adw.Dialog):
         dlg.present(self)
 
     def new_recovery(self):
-        """Made, shown, typed back, and only then put in place of the old one."""
+        """Made, shown, typed back, and only then put in place of the old one. Where admins have accounts: on the control page, which
+        asks for a new login."""
+        if self.win.me.get("kind") == "accounts":
+            return self.win.on_page("/controllers/recovery")
         path = self.win.doc.path
 
         def made():
@@ -10740,6 +10746,13 @@ class Window(Adw.ApplicationWindow):
     def control_url(self):
         """The control page's address (https://control.home); "" without a control node."""
         return next((m["control_url"] for m in self.status.values() if m.get("control_url")), "")
+
+    def on_page(self, where):
+        """A place of the control page in the browser. Its address as this copy knows it, before the first look too."""
+        page = self.control_url() or (controlsync.remote_of(self.doc.dir) or {}).get("url") or ""
+        if not page:
+            return self.alert("Control page", "Its address is not known yet. Open it in your browser: Controllers.")
+        Gtk.UriLauncher.new(page.rstrip("/") + where).launch(self, None, None)
 
     def whats_next_group(self):
         """Every machine runs: what makes the network useful and safe, each with a button.

@@ -3156,7 +3156,7 @@ def make_app(control: Control):
 
     async def gate(request: Request):
         if request.method == "POST" and await password_route(request) and control.network_mode() == "accounts":
-            raise HTTPException(404)
+            raise HTTPException(404, storeopen.NO_PASSWORD)
         route = request.scope.get("route")
         rule = maymod.route_rule(request.method, getattr(route, "path", ""), request.path_params)
         if rule in (maymod.OPEN, maymod.SELF, maymod.JOB, maymod.ORDER):    # (a job, an order: the route, by what is asked)

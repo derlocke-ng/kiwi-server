@@ -5707,11 +5707,11 @@ def keys_plan(path, st, key=None, ask_node=False):
     fleet_dir = os.path.dirname(os.path.abspath(path))
     names = [n for n, _k in st.ways()]
     joined = bool(controlsync.remote_of(fleet_dir))
-    this = this_way(st, fleet_dir, key)
+    this, accounts = this_way(st, fleet_dir, key), controlsync.by_accounts(fleet_dir)
     plan = {"keys": "combined" if st.pq() else "classic", "can": True, "why": "",
             "through": "control node" if joined else "here", "this": this,
             "join_again": [n for n in names if n not in store.OWN_WAYS + (this,)],
-            "control_password": "control" in names or joined,
+            "control_password": ("control" in names or joined) and not accounts,
             "key_password": store.is_wrapped(store.keyring_get(st.store_id())),
             "sync": None if joined else "folder" if controlsync.folder_of(fleet_dir) else
             "control node" if "control" in names and os.path.isfile(os.path.join(fleet_dir, controlsync.STAMP)) else None,
@@ -5720,6 +5720,8 @@ def keys_plan(path, st, key=None, ask_node=False):
         plan.update(can=False, why="a rekey asked of the control node waits for its answer")
     elif st.pq():
         plan.update(can=False, why="this secret store's keys are hybrid already")
+    elif accounts:
+        plan.update(can=False, why=controlsync.ON_PAGE["move"])
     elif not store.pq_possible():
         plan.update(can=False, why=store.too_old_to_move())
     if ask_node and joined and not plan["pending"]:
@@ -6062,6 +6064,7 @@ def secrets_store(args):
     elif args.action == "recovery":
         # a new recovery key, when the old one is lost. It replaces the old one only once it is
         # kept: typed back here, or written to a file of the person's (never printed then)
+        controlsync.not_on_page(st.dir, "recovery")
         if args.make:                   # a new key on stdout for the app to show; nothing changes yet
             print(store.keygen(st.pq())[0])          # of the store's kind
             return
@@ -7934,6 +7937,7 @@ def control_new_password(fleet_dir, key):
     a line each on stdin (Kiwi Server): the control node checks the one and takes the other (POST /api/recover), with its
     secret store open or closed. A push does not change that password (Control._push_checked)."""
     from . import controlsync
+    controlsync.not_on_page(fleet_dir, "password")
     if sys.stdin.isatty():
         recovery, new, again = [getpass.getpass(q) for q in ("recovery key: ", "new network password (12 or more): ", "the same again: ")]
     else:
@@ -7943,6 +7947,7 @@ def control_new_password(fleet_dir, key):
         raise KiwiError("the two new passwords are not the same")
     api, _key = controlsync.api_for(fleet_dir, key, timeout=120)
     status, out = api.call("POST", "/api/recover", {"recovery": recovery, "new": new})
+    controlsync._page_only(status, out, "password")
     if status != 200:
         raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
     util.say("the new network password is set: log in on the control page with it")

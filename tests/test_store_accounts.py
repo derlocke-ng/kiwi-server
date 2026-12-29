@@ -1,7 +1,9 @@
 """Opening the control node without a network password, including a restart at every swap step."""
 import base64
 import concurrent.futures
+import contextlib
 import errno
+import io
 import json
 import os
 import shutil
@@ -13,7 +15,7 @@ import unittest
 from unittest import mock
 
 import test_kiwiserver as tk
-from kiwiserver import backup, control, controlsync, copylogin, may, spare, store, storeopen, takeover, util
+from kiwiserver import backup, cli, control, controlsync, copylogin, may, spare, store, storeopen, takeover, util
 
 OLD = "these words open it"
 NEW = "a different password"
@@ -490,6 +492,91 @@ class Accounts(tk.StoreBase):
         c.lock_store()
         self.assertEqual(api.call("POST", path, request)[0], 403)
         self.assertTrue(c.locked())
+
+    @unittest.skipUnless(tk._have_web(), "no web server")
+    def test_a_controller_makes_no_recovery_key_for_nothing(self):
+        """Where admins have accounts a new recovery key and the rekey are the control page's. A controller said "keep both recovery keys"
+        after a key was written down that opens nothing (the last review, 29 Dec 2026)."""
+        from kiwiserver import web
+        c = self.c
+        _, port = tk.serve_app(self, web.make_app(c), log_level="error")
+        api = controlsync.Api("http://127.0.0.1:%d" % port)
+        api.login("pixel", self.keys["pixel"], self.tmp)
+        secret, _public = store.keygen(c.store.pq())
+        before, path = dict(c.store.ways())["recovery"], c.fleet_path
+
+        def said(*args, given="", app=False):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch("sys.stdin", io.StringIO(given)), \
+                    mock.patch("getpass.getpass", side_effect=AssertionError("asked for a password")), \
+                    mock.patch.dict(os.environ, {"KIWI_FROM_APP": "1"} if app else {}):
+                return cli.main(list(args)), out.getvalue(), err.getvalue()
+
+        # one password: a key is made for the app, as ever, and the plan of a rekey asks for that password
+        self.assertRegex(said("secrets", "recovery", path, "--make")[1], "^AGE-SECRET-KEY-")
+        self.assertFalse(controlsync.by_accounts(self.tmp))
+        self.assertTrue(cli.keys_plan(path, c.store)["control_password"])
+        c.switch_to_accounts()
+        self.assertTrue(controlsync.by_accounts(self.tmp))
+        with mock.patch.object(controlsync, "api_for", return_value=(api, self.keys["pixel"])):
+            for args in (("--make",), ("--key-stdin",), ()):
+                for app in (False, True):
+                    rc, out, err = said("secrets", "recovery", path, *args, given=secret + "\n\n", app=app)
+                    self.assertEqual((rc, out), (1, ""), args)
+                    self.assertIn("control page: Controllers, Recovery key", err)
+            rc, _out, err = said("control", "new-password", path)
+            self.assertEqual(rc, 1)
+            self.assertIn("There is no network password", err)
+            with mock.patch.object(store.Store, "pq", return_value=False):
+                plan = cli.keys_plan(path, c.store)
+            self.assertEqual((plan["can"], plan["control_password"]), (False, False))
+            self.assertIn("control page: Controllers, Rekey", plan["why"])
+            # a copy from before the change asks the control node, and that says it. Nothing is left open
+            with mock.patch.object(controlsync, "by_accounts", return_value=False), self.assertRaises(util.KiwiError) as e:
+                controlsync.recovery_api(self.tmp, "fleet.yaml", OLD, secret)
+            self.assertEqual(util.error_name(e.exception), "on-the-page")
+            self.assertRegex(str(e.exception), "^Nothing changed.*control page")
+        self.assertEqual(dict(c.store.ways())["recovery"], before)
+
+    def test_a_new_recovery_key_opens_and_the_old_one_does_not(self):
+        c = self.c
+        c.switch_to_accounts()
+        secret, public = store.keygen(c.store.pq())
+        with mock.patch.object(c, "_second_look"):
+            c.recovery_take(None, public, store.copy_key_from(secret))
+        c.lock_store()
+        self.assertFalse(c.open_with_recovery(self.recovery, "a"))
+        self.assertTrue(c.open_with_key("pixel", **self.request_key(c)))
+        c.lock_store()
+        self.assertTrue(c.open_with_recovery(secret, "b"))
+        c.try_recovery(secret)
+        c.switch_to_password(NEW)
+        c.lock_store()
+        self.assertTrue(c.reset_password(secret, "yet another password"))
+        self.assertTrue(c.login("yet another password"))
+
+    def test_the_last_admin_goes_and_comes_back(self):
+        """Nobody has the admin role any more: only the recovery key opens. An admin made again opens with their device."""
+        self.c.switch_to_accounts()
+        for closed in (False, True):
+            with self.subTest(closed=closed):
+                c = self.c
+                if closed:
+                    c.lock_store()
+                c._roles_put({"max": ["operators"]})
+                if not closed:
+                    c.lock_store()
+                c = self.c = self.node(self.tmp)
+                self.assertIsNone(c.open_blob("pixel", "x"))
+                self.assertIsNone(c.open_blob("laptop", "y"))
+                token = c.emergency_logins.enter(c.open_with_recovery(self.recovery, "z", login=True), "mira", "z")
+                self.assertEqual(c.role_of(c.session(token)), "admin")
+                c._roles_put({"mira": ["admins"], "anna": ["admins"], "max": ["operators"]})
+                c.set_person("pixel", "mira")
+                c.set_person("laptop", "anna")
+                c.keys_follow()
+                c.lock_store()
+                self.assertTrue(c.open_with_key("pixel", **self.request_key(c)))
 
     def test_roles_and_removal(self):
         c = self.c

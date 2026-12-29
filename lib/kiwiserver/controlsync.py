@@ -1925,6 +1925,35 @@ def kind_here(fleet_dir):
         return "password"
 
 
+def by_accounts(fleet_dir):
+    """Do the admins of this copy's network log in with accounts? No network password then."""
+    if kind_here(fleet_dir) != "accounts":
+        return False
+    st = storemod.Store(fleet_dir)
+    try:
+        return not st.is_open() or storeopen.mode(st) == "accounts"
+    except KiwiError:
+        return True
+
+
+# what a network whose admins have accounts changes on the control page alone: it asks for a new login with the second factor there
+ON_PAGE = {"recovery": "Admins log in with accounts here. Make the new recovery key on the control page: Controllers, Recovery key, New….",
+           "move": "Admins log in with accounts here. Rekey on the control page: Controllers, Rekey to hybrid….",
+           "password": "Admins log in with accounts here. There is no network password. For a new login: the control page, Can't log in?"}
+
+
+def not_on_page(fleet_dir, what):
+    """Raises where `what` (of ON_PAGE) is the control page's: before a key is made or a password asked for."""
+    if by_accounts(fleet_dir):
+        raise util.NamedError("on-the-page", ON_PAGE[what])
+
+
+def _page_only(status, out, what):
+    """The same as the control node says it to a copy from before the change to accounts."""
+    if status == 404 and isinstance(out, dict) and out.get("detail") == storeopen.NO_PASSWORD:
+        raise util.NamedError("on-the-page", "Nothing changed. " + ON_PAGE[what])
+
+
 def me_kept(fleet_dir):
     """me_api without asking the control node: the person as it said last."""
     out = {"kind": kind_here(fleet_dir), "person": "", "role": "", "node": "none", "opens": False,
@@ -2101,6 +2130,7 @@ def move_api(fleet_dir, fleet_name, password, recovery, key_password=None):
         return _moved(fleet_dir, fleet_name, sid, secret, out.get("dropped"), recovery)
     if status in (400, 401, 403, 404, 405, 409):    # the node's no: nothing changed there
         _not_moved(fleet_dir, sid, move_id)
+        _page_only(status, out, "move")
         said = out.get("error") if isinstance(out, dict) else None
         if status in (404, 405) and not said:
             said = "the control node is older than this kiwi-server: bring it up to date first. Nothing changed"
@@ -2677,12 +2707,14 @@ def trade_state(fleet_dir, api):
 def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
     """A new recovery key through the control node: it gets the public half, the copy key and the network password, never the
     recovery key itself. Then this copy takes the node's. NamedError "recovery-not-sent": both keys are to be kept for now."""
+    not_on_page(fleet_dir, "recovery")
     api, key = api_for(fleet_dir, key)
     try:
         status, out = api.call("POST", "/api/store/recovery", {"password": password or "", "recovery": storemod.public_of(recovery),
                                                                 "copy_key": storemod.copy_key_from(recovery)})
     except (KiwiError, OSError) as e:       # (it may have the new one: only its answer is missing)
         raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node did not say whether it took the new one (%s)" % e)
+    _page_only(status, out, "recovery")
     if status != 200 and out.get("both"):
         raise util.NamedError("recovery-not-sent", str(out.get("error") or "keep both recovery keys"))
     if status != 200 and (status not in (400, 401, 403, 409, 423) or not out.get("error")):     # (a proxy's word, or a crash: not

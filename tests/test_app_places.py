@@ -188,6 +188,25 @@ class AppPlaces(unittest.TestCase):
             if me["kind"] == "password":
                 self.assertNotRegex(str(entries), "(?i)account|emergency|user")
 
+    def test_where_admins_have_accounts_the_keys_are_the_pages(self):
+        """No key is made or asked for in the app there: the control page opens, which asks for a new login (the last review, 29 Dec 2026)."""
+        for kind, asks, opened in (("accounts", 0, ["https://control.example.net/controllers/recovery", "https://control.example.net/controllers/move"]),
+                                   ("password", 2, [])):
+            with self.subTest(kind=kind):
+                ran, went = [], []
+                launcher = types.SimpleNamespace(new=lambda u: types.SimpleNamespace(launch=lambda *_: went.append(u)))
+                env = {"Gtk": types.SimpleNamespace(UriLauncher=launcher), "GLib": types.SimpleNamespace(idle_add=lambda f, *a: None),
+                       "controlsync": types.SimpleNamespace(remote_of=lambda d: {"url": "https://control.example.net/"}), "json": json, "re": __import__("re"),
+                       "run_cli": lambda *a, **k: ran.append(a[1][:2]) or (1, "", "no"),
+                       "threading": types.SimpleNamespace(Thread=lambda target, daemon: types.SimpleNamespace(start=target))}
+                win = types.SimpleNamespace(me={"kind": kind}, cli=[], status={}, doc=types.SimpleNamespace(path="/x/fleet.yaml", dir="/x"))
+                bind(win, env, "Window", "on_page", "control_url")
+                dlg = types.SimpleNamespace(win=win)
+                bind(dlg, env, "LockDialog", "new_recovery", "move_keys")
+                dlg.new_recovery()
+                dlg.move_keys()
+                self.assertEqual((len(ran), went), (asks, opened))
+
     def test_the_banner_opens_what_is_closed(self):
         ran = []
         w = types.SimpleNamespace(doc=types.SimpleNamespace(path="/n/fleet.yaml"), cli="cli", store_banner=mock.Mock(), locked=lambda: w.shut,

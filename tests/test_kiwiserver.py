@@ -13723,7 +13723,7 @@ class TestManage(Base):
         self.assertNotIn("10.9.", " ".join(got))            # the second master's range for phones is nothing a LAN is sent to
         self.assertEqual(got[-1], "192.168.40.0/24 drop")
         gw = b.files["kiwi/gw.sh"][0]
-        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.8.0.25 -p tcp --dport 443 -j RETURN", gw)
+        self.assertIn("\n-A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.8.0.25 -p tcp --dport 443 -j RETURN", gw)
         self.assertIn('declare -A MASTER=([a]="10.8.0.1" [b]="10.8.0.2")', gw)
         # the same gateway with vpn-client: the first master's addresses alone
         f = self.two_masters_gateway(["vpn-client", "gateway"], lan)
@@ -14152,7 +14152,7 @@ class TestManage(Base):
         f = self.manage_fleet()
         rc, out, err = self.run_cli("enroll", f.path, "../etc")
         self.assertEqual(rc, 1)
-        self.assertIn("neither a machine of the network nor a device name", err)
+        self.assertIn("'../etc' is not a device name", err)
         self.assertEqual(self.peers(f), {})
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
         rc, out, err = self.run_cli("enroll", f.path, "phone")
@@ -21694,9 +21694,9 @@ class TestWeb(WebBase):
         out = said["/api/devices"][1]
         self.assertEqual((out["devices"], out["groups"], out["default_group"]), (["annas-phone", "laptop"], ["devices", "guests"], "devices"))
         self.assertEqual(out["rows"], [
-            {"name": "annas-phone", "address": "10.8.3.2", "group": "devices", "master": "sorbet", "site": "hoster", "split": True,
+            {"name": "annas-phone", "address": "10.8.3.2", "group": "devices", "groups": ["devices"], "reaches": "", "exit_from": "", "waits": None, "master": "sorbet", "site": "hoster", "split": True,
              "places": [], "internet": "", "own_key": True, "tunnel_choice": None},
-            {"name": "laptop", "address": "10.8.4.7", "group": "guests", "master": "sorbet", "site": "hoster", "split": False,
+            {"name": "laptop", "address": "10.8.4.7", "group": "guests", "groups": ["guests"], "reaches": "", "exit_from": "", "waits": None, "master": "sorbet", "site": "hoster", "split": False,
              "places": [], "internet": "", "own_key": False, "tunnel_choice": None}])
         # the Machines table, as the page shows it: the masters, each site's machines with its desktops under them
         out = said["/api/machine-table"][1]

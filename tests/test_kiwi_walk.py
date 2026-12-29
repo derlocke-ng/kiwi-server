@@ -55,8 +55,7 @@ class ActivityTest(StoreBase):
         self.assertEqual({e["what"] for e in self.c.audit_tail(5)}, {"login", *timeline.ROUTINE})      # (offboarding reads it there)
 
     def test_a_binding_that_failed_is_said_while_the_store_is_open_only(self):
-        self.c._identity = "AGE-SECRET-KEY-1X"
-        with mock.patch.object(self.c, "_arm_disk"):
+        with mock.patch.object(controlmod.Control, "_identity", "AGE-SECRET-KEY-1X"), mock.patch.object(self.c, "_arm_disk"):
             with mock.patch.object(self.c, "locked", side_effect=[False, True]):        # closed while it asked
                 self.c.arm_auto()
             self.assertEqual(self.c.audit_tail(5), [])

@@ -394,7 +394,7 @@ def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_const
     want = [hostname, "*." + hostname] + [n for a in aliases for n in (a, "*." + a)] + names
     if _usable(ca_dir, key, full, crt) and set(cert_names(crt)) >= set(want):
         return key, full
-    os.makedirs(d, mode=0o700, exist_ok=True)
+    util.make_folder(d)
     util.say("issuing a certificate for %s and *.%s%s" % (hostname, hostname, "".join(" and %s" % a for a in list(aliases) + names)))
     # The key stays, so what a partner's CA signed for it (alias-*.pem, federation) still fits.
     _issue(ca_dir, key, full, crt, hostname, ["DNS:%s" % n for n in want], days, new_key=not os.path.isfile(key))
@@ -415,7 +415,7 @@ def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_
     if own:
         if not os.path.isfile(crt) and os.path.isfile(key) and kept(full) and loads(util.read_text(full), key) and set(cert_names(full)) == set(names):
             return key, full
-        os.makedirs(d, mode=0o700, exist_ok=True)
+        util.make_folder(d)
         util.say("making a certificate of its own for %s" % ", ".join(names))
         leaf = _openssl(["req", "-x509", "-newkey", "rsa:4096", "-nodes", "-days", str(max(days, 3650)), "-sha256",
                          "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % label,
@@ -429,7 +429,7 @@ def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_
     _ensure_ca(ca_dir, ca_days, name_constraints, key_type)
     if _usable(ca_dir, key, full, crt) and set(cert_names(crt)) == set(names):
         return key, full
-    os.makedirs(d, mode=0o700, exist_ok=True)
+    util.make_folder(d)
     util.say("issuing a certificate for %s" % ", ".join(names))
     _issue(ca_dir, key, full, crt, label, [_san(n) for n in names], days, new_key=True)
     return key, full

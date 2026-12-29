@@ -48,85 +48,103 @@ class PlaceOfTheLink(WebBase):
         super().setUp()
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         self.link = os.path.join(self.c.fleet_dir, "secrets")
-        self.seed = util.read_bytes(os.path.join(self.link, "seed")) if os.path.exists(os.path.join(self.link, "seed")) else None
 
-    def test_nothing_can_be_made_there(self):
+    def left(self):
+        return sorted(n for n in os.listdir(self.c.fleet_dir) if n.startswith("secrets.left-"))
+
+    def kept(self):
+        return sorted(n for n in os.listdir(os.path.join(self.c.fleet_dir, "control")) if n.startswith("secrets.age.unsaved-"))
+
+    def stray(self, **files):
+        """What such a write left, in the place of the closed store."""
         self.c.lock_store()
-        self.assertTrue(self.c.locked())
-        for path in ("", "luks", "ca/x"):
-            with self.subTest(path), self.assertRaises(OSError):
-                os.makedirs(os.path.join(self.link, path), exist_ok=True)
-        for make in (lambda: util.write_text(os.path.join(self.link, "a", "b"), "x", 0o600), lambda: util.make_folder(self.link),
-                     lambda: self.c.answers._put({"keys": [], "files": {}}, [self.c._control_key()])):
-            with self.assertRaisesRegex(KiwiError, "closed"):
-                make()
-        # who looked a moment earlier finds the store open, and writes after it closed
-        with mock.patch.object(storemod.Store, "is_open", return_value=True), self.assertRaisesRegex(KiwiError, "closed"):
-            config.Fleet.load(self.c.fleet_path).seed()
-        self.assertFalse(os.path.isdir(self.link))
+        self.assertFalse(os.path.lexists(self.link))
+        os.makedirs(os.path.join(self.link, "ca"))
+        for name, data in files.items():
+            util.write_bytes(os.path.join(self.link, name), data, 0o600)
+
+    def test_a_store_that_closes_between_the_look_and_the_write(self):
+        """The guard finds the store open, and it closes before the folder is made: at whichever step of the way."""
+        makes = {"a file": lambda: util.write_text(os.path.join(self.link, "luks", "new", "x.key"), "k", 0o600),
+                 "a lock": lambda: util.dir_lock(os.path.join(self.link, "luks", "new")).__enter__(),
+                 "a key": lambda: util.ssh_key(os.path.join(self.link, "luks", "new", "id"), "x"),
+                 "a folder": lambda: util.make_folder(os.path.join(self.link, "luks", "new"))}
+        real = os.mkdir
+        for what, make in makes.items():
+            for at in (0, 1):
+                with self.subTest(what, at=at):
+                    self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+                    shutil.rmtree(os.path.join(self.link, "luks"), ignore_errors=True)
+                    calls = []
+
+                    def mkdir(path, *a, **kw):
+                        if self.link in str(path):
+                            calls.append(path)
+                            if len(calls) == at + 1:
+                                with mock.patch.object(os, "mkdir", real):
+                                    self.c.lock_store()
+                        return real(path, *a, **kw)
+                    with mock.patch.object(os, "mkdir", mkdir), self.assertRaisesRegex(KiwiError, "closed"):
+                        make()
+                    self.assertTrue(calls and self.c.locked())
+                    self.assertFalse(os.path.lexists(self.link))
+        # the seed's own look at the store comes earlier still
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
-        self.assertFalse(self.c.locked())
+        fleet = config.Fleet.load(self.c.fleet_path)
+        self.c.lock_store()
+        with mock.patch.object(storemod.Store, "is_open", return_value=True), self.assertRaisesRegex(KiwiError, "closed"):
+            fleet.seed()
+        self.assertFalse(os.path.lexists(self.link))
 
-    def test_somebody_always_writes_while_it_closes(self):
-        stop, made = threading.Event(), []
-
-        def writer():
-            while not stop.is_set():
-                with contextlib.suppress(OSError):
-                    os.makedirs(os.path.join(self.link, "luks"), exist_ok=True)
-                    made.append(1)
-        others = [threading.Thread(target=writer) for _ in range(3)]
-        for t in others:
-            t.start()
-        try:
-            for _ in range(15):
-                self.c.lock_store()
-                self.assertFalse(os.path.isdir(self.link))
-                self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
-                self.assertTrue(os.path.islink(self.link))
-        finally:
-            stop.set()
-            for t in others:
-                t.join()
-        self.assertTrue(made)
-
-    def test_a_folder_that_stands_there_goes_into_the_store(self):
+    def test_a_plain_folder_there_keeps_no_key_out(self):
         secret, public = storemod.keygen(self.c.store.pq())
         self.c.store.add("lime", public)
-        for how in ("password", "another key"):
+        before = storemod.snapshot(self.link)
+        for n, how in enumerate(("password", "another key"), 1):
             with self.subTest(how):
-                self.c.lock_store()
-                os.remove(self.link)
-                util.write_bytes(os.path.join(self.c.fleet_dir, "made", "seed"), b"n" * 32, 0o600)
-                util.write_text(os.path.join(self.c.fleet_dir, "made", "ca", ".kiwi-lock"), "")
-                os.symlink("/etc/hostname", os.path.join(self.c.fleet_dir, "made", "ca", "elsewhere"))
-                os.rename(os.path.join(self.c.fleet_dir, "made"), self.link)
-                if how == "password":
-                    self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
-                else:
-                    self.c._open(secret)
+                self.stray(seed=b"%d" % n * 32)
+                self.assertTrue(self.c.login(self.PW, "10.0.0.9")) if how == "password" else self.c._open(secret)
                 self.assertTrue(os.path.islink(self.link))
-                left = [n for n in os.listdir(self.link) if n.startswith("left-")]
-                self.assertEqual(len(left), 1 if how == "password" else 2)
-                for n in left:
-                    self.assertEqual(sorted(os.listdir(os.path.join(self.link, n))), ["seed"])
-                    self.assertEqual(util.read_bytes(os.path.join(self.link, n, "seed")), b"n" * 32)
-                if self.seed is not None:
-                    self.assertEqual(util.read_bytes(os.path.join(self.link, "seed")), self.seed)
-                self.assertEqual([n for n in os.listdir(self.c.fleet_dir) if n.startswith("secrets.left-")], [])
-                self.assertFalse(self.c.store.changed())        # saved before it left the disk
-                self.assertIn("kept in secrets/left-", " ".join(e["what"] for e in self.c.audit_tail(5)))
-                time.sleep(1.1)                                 # (the next one has a name of its own)
-        self.c.lock_store()
-        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
-        self.assertEqual(len([n for n in os.listdir(self.link) if n.startswith("left-")]), 2)
+                self.assertEqual(storemod.snapshot(self.link), before)      # nothing of it came into the store
+                self.assertEqual(self.left(), [])                           # nor stays in the clear
+                self.assertEqual(len(self.kept()), n)
+                what = next(e["what"] for e in self.c.audit_tail(9) if "files stood where" in e["what"])
+                path = what.rsplit(" ", 1)[1]
+                into = os.path.join(self.tmp, "kept-%d" % n)
+                storemod.extract(storemod.decrypt_file(secret, path), into)
+                self.assertEqual(util.read_bytes(os.path.join(into, "seed")), b"%d" % n * 32)
 
-    def test_a_folder_without_files_just_goes(self):
-        self.c.lock_store()
-        os.remove(self.link)
-        os.makedirs(os.path.join(self.link, "ca"))
+    def test_what_is_not_in_the_copy_stays(self):
+        """Half-written files are in no snapshot, somebody may still write, a disk may be full: then the folder stays, named."""
+        def full(*_a, **_kw):
+            raise OSError(28, "No space left on device")
+        for what, name, patch in (("half", "key.123-123456789.tmp", contextlib.nullcontext()),
+                                  ("written", "seed", mock.patch.object(storemod, "_unused", return_value=False)),
+                                  ("full", "seed", mock.patch.object(storemod.Store, "keep", full))):
+            with self.subTest(what):
+                self.stray(**{name: b"mine"})
+                had = self.left()
+                with patch:
+                    self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+                now, = [n for n in self.left() if n not in had]
+                self.assertEqual(util.read_bytes(os.path.join(self.c.fleet_dir, now, name)), b"mine")
+                self.assertIn("kept, not encrypted, in ", " ".join(e["what"] for e in self.c.audit_tail(9)))
+
+    def test_nothing_else_is_touched(self):
+        os.makedirs(os.path.join(self.c.fleet_dir, "secrets.left-notes"))
+        self.stray()                                    # (folders without a file: they just go)
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
-        self.assertEqual([n for n in os.listdir(self.c.fleet_dir) + os.listdir(self.link) if "left-" in n], [])
+        self.assertEqual((self.left(), self.kept()), (["secrets.left-notes"], []))
+        self.c.lock_store()
+        util.write_text(self.link, "a file of somebody's\n")
+        with self.assertRaisesRegex(KiwiError, "not the secret store's link"):
+            self.c._open(self.c._password_key(self.PW))
+        self.assertEqual(util.read_text(self.link), "a file of somebody's\n")
+        os.remove(self.link)
+        self.stray(seed=b"n" * 32)                      # an audit log that cannot be written keeps nobody out either
+        with mock.patch.object(self.c, "audit", side_effect=OSError(28, "No space left on device")):
+            self.c._open(self.c._password_key(self.PW))
+        self.assertTrue(os.path.islink(self.link) and os.path.islink(self.c.fleet_path) or not os.path.isfile(self.c.fleet_path + ".age"))
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
@@ -381,7 +399,7 @@ class Restarted(WebBase):
             self.c.lock_store()
             self.assertLess(time.monotonic() - began, 30)
             self.assertTrue(self.c.locked())
-        self.assertFalse(os.path.exists(os.path.join(folder, "secrets")))
+        self.assertFalse(os.path.lexists(os.path.join(folder, "secrets")))
         self.assertEqual([util.read_bytes(os.path.join(folder, n)) for n in ("secrets.age", "fleet.yaml.age")], before)
         kept = sorted(n for n in set(os.listdir(control)) - had if ".unsaved-" in n)
         self.assertEqual([n.split(".age")[0] for n in kept], ["fleet.yaml", "secrets"] if changed else [])
@@ -651,7 +669,7 @@ class Restarted(WebBase):
         with self.assertRaisesRegex(util.KiwiError, "Cannot read the files"):
             self.c.reload_if_pushed()
         self.assertTrue(self.c.locked())
-        self.assertFalse(os.path.lexists(self.c.fleet_path) or os.path.exists(st.link))
+        self.assertFalse(os.path.lexists(self.c.fleet_path) or os.path.lexists(st.link))
         for name, data in (("fleet.yaml", b"changed"), ("secrets", before)):
             saved, = [f for f in os.listdir(self.c.dir) if f.startswith(name + ".age.unsaved-")]
             self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)), data)
@@ -724,7 +742,7 @@ class Restarted(WebBase):
         mine = storemod.snapshot(st.link)
         self.assertEqual(c.reload_if_pushed(), "locked")
         self.assertTrue(c.locked())
-        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.exists(st.link))
+        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.lexists(st.link))
         self.assertEqual(util.read_bytes(st.file), pushed)
         for name, data in (("fleet.yaml", b"changed"), ("secrets", mine)):
             saved, = [f for f in os.listdir(c.dir) if f.startswith(name + ".age.unsaved-")]
@@ -773,7 +791,7 @@ class Restarted(WebBase):
         with self.assertRaises(storemod.BrokenArchive):
             c.reload_if_pushed()
         self.assertTrue(c.locked())
-        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.exists(st.link))
+        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.lexists(st.link))
         saved, = [f for f in os.listdir(c.dir) if f.startswith("fleet.yaml.age.unsaved-")]
         self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(c.dir, saved)), b"changed")
         sentence, = [line for line in self.said() if line.startswith("closed: the network data that came in")]

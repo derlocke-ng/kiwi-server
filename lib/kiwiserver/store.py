@@ -46,7 +46,6 @@ def _tool(name):
     return path
 
 
-CLOSED = "/proc/kiwi-store-closed/secrets"      # where a closed store's link leads: nowhere, and nothing can be made there
 COPY_KEY = "copy-auth.key"     # in secrets/: what signs the network's copies (backup.py)
 COPY_KEY_FOR = "copy-auth.for"     # in secrets/ beside it: the recovery key it is for (key_sum), written with it by every writer
 EMERGENCY = "emergency"        # the emergency key's name on the list of keys: its parts are on paper (emergency.py)
@@ -550,6 +549,35 @@ def _extract(data, target):
                 with os.fdopen(fd, "wb") as out:
                     shutil.copyfileobj(tar.extractfile(m), out)
                 os.chmod(dest, m.mode & 0o777)
+
+
+def put_aside(st):
+    """A plain folder where the closed store's link belongs kept every key out, the recovery key too (util.make_folder: how one
+    came there until 2.449.0). It goes out of the way, so that the store opens. What it holds is encrypted beside, like the changes
+    that give way to a push (Store.keep), and only what is in that copy leaves the disk. (where it is now, encrypted?) or None."""
+    if not st.exists() or os.path.islink(st.link) or not os.path.isdir(st.link):
+        return None
+    aside = tempfile.mkdtemp(prefix="secrets.left-", dir=st.dir)
+    os.rename(st.link, aside)               # (onto the new, empty folder: in one step, over nothing)
+
+    def stop(e):
+        raise e
+    try:        # (every name there is: a snapshot leaves half-written files out)
+        found = [os.path.join(d, n) for d, _dirs, names in os.walk(aside, onerror=stop) for n in names if n != ".kiwi-lock"]
+        if not found:
+            shutil.rmtree(aside)
+            return None
+        data = snapshot(aside)
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            packed = {m.name for m in tar if m.isfile()}
+        path = st.keep("secrets", data)
+        if packed == {os.path.relpath(p, aside) for p in found} and _unused(aside, data):
+            shutil.rmtree(aside)
+            return path, True
+        return aside, False                 # (a half-written file, a link, somebody still writes: it stays, and is named)
+    except (KiwiError, OSError) as e:       # (a full disk: the store opens all the same)
+        util.warn("%s is not encrypted: %s" % (aside, e))
+        return aside, False
 
 
 def _unused(folder, original=None):
@@ -1869,7 +1897,7 @@ class Store:
             if data is None and self.changed() or data is not None and snapshot(self.link) != data:
                 raise util.NamedError("changed-here", "The secret store changed again. Your changes are still in %s. Try again" % self.link)
             ram = self.runtime()
-            self._point(CLOSED)
+            os.remove(self.link)
             self._discard(ram, data)
 
     def _unchanged_on_disk(self):
@@ -2238,6 +2266,8 @@ class Store:
 
     def _unlock(self, identity, kept=None):
         from . import answers
+        if os.path.exists(self.link) and not os.path.islink(self.link):     # (asked before anything is decrypted into RAM)
+            raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
         # the file read once: its sum is of the bytes decrypted. A save in between is newer than what is opened, and the next
         # save of this one is refused instead of going over it
         try:
@@ -2250,9 +2280,9 @@ class Store:
         home = self._open(data, kept)
         try:
             self._remember_file(hashlib.sha256(blob).hexdigest())
-            if os.path.isdir(self.link) and not os.path.islink(self.link):
-                os.rename(self.link, "%s.left-%s" % (self.link, time.strftime("%Y%m%d-%H%M%S")))
-            self._point(self._tree())
+            if os.path.islink(self.link):
+                os.remove(self.link)
+            os.symlink(self._tree(), self.link)
         except BaseException:           # a full RAM: no plaintext left beside a closed store, and the next open can try again
             if self._owns(home):
                 shutil.rmtree(home, ignore_errors=True)
@@ -2264,41 +2294,6 @@ class Store:
                     self._finish()
             except (KiwiError, OSError) as e:       # (a full disk: open all the same, the next time does it)
                 util.warn("the secret store is not encrypted for its new keys yet: %s" % e)
-            self._take_left()
-
-    def _point(self, target):
-        """The link in one step: nobody finds its place empty and makes a plain folder there."""
-        tmp = util.tmp_name(self.link)
-        os.symlink(target, tmp)
-        try:
-            os.replace(tmp, self.link)
-        except BaseException:
-            os.remove(tmp)
-            raise
-
-    def _take_left(self):
-        """A plain folder that stood in the place of the closed store's link (until 2.449.0 a write at the moment of closing
-        made one, and then no key opened the store any more; found 29 Dec 2026): its files go into the store, as
-        left-DATE/ in secrets/, and leave the disk once the store is saved. Nothing in it replaces a file of the store."""
-        for aside in sorted(glob.glob(glob.escape(self.link) + ".left-*")):
-            name = aside[len(self.link) + 1:]
-            paths = [os.path.join(d, f) for d, _dirs, names in os.walk(aside) for f in names if f != ".kiwi-lock"]
-            files = [os.path.relpath(p, aside) for p in paths if os.path.isfile(p) and not os.path.islink(p)]
-            try:
-                if files:
-                    for f in files:
-                        util.write_bytes(os.path.join(self._tree(), name, f), util.read_bytes(os.path.join(aside, f)), 0o600)
-                    self.sync()
-                    if self.changed():
-                        raise KiwiError("the store was not saved")
-                    util.warn("a plain folder stood where the secret store's link belongs. Its files are kept in secrets/%s: %s"
-                              % (name, ", ".join(sorted(files)[:20])))
-                    self.taken = name, sorted(files)
-                shutil.rmtree(aside)
-            except (KiwiError, OSError) as e:       # (open all the same; the next opening tries again)
-                util.warn("the files in %s are not in the secret store yet: %s" % (aside, e))
-
-    taken = None        # (what _take_left found: control.py writes it into the audit log)
 
     def sync(self):
         """Encrypt what changed. Needs only the public keys, so it works from any command.
@@ -2394,7 +2389,7 @@ class Store:
             if ram or not os.path.isdir(self._home_runtime()):
                 cancel_lock(self)
             if os.path.islink(self.link):
-                self._point(CLOSED)
+                os.remove(self.link)
             if ram:
                 self._discard(ram)
 

@@ -1543,6 +1543,17 @@ class Control:
         self.audit(user, "wrote the documents for audits", lang=lang)
         return compliance.archive_name(lang), r.stdout
 
+    def _stray_aside(self):
+        """A plain folder in the place of the closed store's link never keeps anybody out here (store.put_aside)."""
+        try:
+            with self.store.alone():
+                got = storemod.put_aside(self.store)
+            if got:
+                self.audit("control", ("files stood where the closed secret store belongs: they are kept encrypted in %s" if got[1] else
+                                       "files stood where the closed secret store belongs: they are kept, not encrypted, in %s") % got[0])
+        except (KiwiError, OSError) as e:       # (unlock says it then, or opens)
+            util.warn("the folder in the secret store's place: %s" % e)
+
     def _open(self, identity, kept=None):
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there. Both or none: a change of the
         password cut off between the two leaves files that this key does not open, and the recovery key opens both."""
@@ -1555,13 +1566,11 @@ class Control:
                 if os.path.isfile(path):
                     # (its sum first: a file that is replaced meanwhile is taken in once more, never saved over)
                     incoming[name] = util.sha256_file(path), storemod.decrypt_file(identity, path)
+        if was_locked:
+            self._stray_aside()
         self.store.unlock(identity, kept=kept)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
             self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
-        if self.store.taken:
-            self.audit("control", "files stood where the closed secret store belongs: they are kept in secrets/%s: %s"
-                       % (self.store.taken[0], ", ".join(self.store.taken[1][:20])))
-            self.store.taken = None
         try:
             ram = os.path.join(self.store.runtime(), "fleet")
             os.makedirs(ram, mode=0o700, exist_ok=True)

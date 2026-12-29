@@ -386,15 +386,19 @@ def _sync_parent(path):
         os.close(d)
 
 
+def _store_closed(d):
+    return NamedError("store-locked", "the secret store is closed: kiwi-server secrets open <network> "
+                      "(nothing was written to %s)" % d, page=STORE_CLOSED + " (nothing was written)")
+
+
 def guard_store_dir(d):
     """Never make the secret store's folder on disk: with the store locked its link is gone, and
     a write into secrets/ made a plain folder beside secrets.age (an apply that outlived the
     idle lock, 23 Nov 2026). Any folder still to be made whose name plus .age exists is it."""
     d = os.path.abspath(d)
-    while d and not os.path.exists(d):      # (the closed store's link is there and leads nowhere)
+    while d and not os.path.lexists(d):
         if os.path.exists(d + ".age"):
-            raise NamedError("store-locked", "the secret store is closed: kiwi-server secrets open <network> "
-                             "(nothing was written to %s)" % d, page=STORE_CLOSED + " (nothing was written)")
+            raise _store_closed(d)
         parent = os.path.dirname(d)
         if parent == d:
             break
@@ -402,13 +406,25 @@ def guard_store_dir(d):
 
 
 def make_folder(d, mode=0o700):
-    """The folder `d` and those above it, but never the closed secret store's (guard_store_dir)."""
+    """The folder `d` and those above it, as os.makedirs(exist_ok=True) makes them, but never the closed secret store's. Asked anew
+    before each one: the store may close after a first look, and a plain folder in the place of its link then kept every key
+    out, the recovery key too (2 of 7 runs of Kiwi's trial, 29 Dec 2026)."""
     guard_store_dir(d)
-    try:
-        os.makedirs(d, mode=mode, exist_ok=True)
-    except (FileExistsError, FileNotFoundError):
-        guard_store_dir(d)                  # closed since the look: its link leads nowhere, so nothing was made
-        raise
+    missing, at = [], os.path.abspath(d)
+    while not os.path.isdir(at) and os.path.dirname(at) != at:
+        missing.append(at)
+        at = os.path.dirname(at)
+    for at in reversed(missing):
+        if os.path.exists(at + ".age"):
+            raise _store_closed(d)
+        try:
+            os.mkdir(at, mode if at == missing[0] else 0o777)
+        except FileExistsError:
+            if not os.path.isdir(at):
+                raise
+        except FileNotFoundError:
+            guard_store_dir(d)              # (the link above it went away meanwhile)
+            raise
 
 
 def there(path):
@@ -430,7 +446,7 @@ def there(path):
 def ssh_key(path, comment):
     """The SSH key at path (path.pub beside it), made on first use. The path."""
     if not there(path):
-        make_folder(os.path.dirname(path))
+        make_folder(os.path.dirname(path))          # a closed store: no key in a folder on the disk
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path], check=True)
     return path
 

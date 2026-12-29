@@ -392,7 +392,8 @@ def _copy_files(fleet):
              os.path.join(fleet.dir, ".kiwi-state.json")]
     roots += [fleet.resolve_path(str(x)) for x in (cfg.get("extra") or [])]
     # (secrets/ is the store's place: nothing plain belongs there)
-    return _below(fleet, roots, lambda name, real: real in own or real.startswith(inside) or name.split("/")[0] == "secrets")
+    return _below(fleet, roots, lambda name, real: real in own or real.startswith(inside) or name.split("/")[0] == "secrets"
+                  or name.startswith("secrets.left-"))
 
 
 def copy_files(fleet):

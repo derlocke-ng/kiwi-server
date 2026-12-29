@@ -222,7 +222,7 @@ def _clean(got):
 
 def keep(folder, name, got, now):
     """What the linked network `name` said, kept for `take` and `waits` (the control node's memory)."""
-    os.makedirs(folder, mode=0o700, exist_ok=True)
+    util.make_folder(folder)
     util.write_text(os.path.join(folder, name + ".json"), json.dumps({"at": int(now), "said": got}) + "\n", 0o600)
 
 
@@ -309,7 +309,7 @@ def _sign(fleet, name, alias, asked, machines):
             except KiwiError as e:
                 bad.append((short, str(e).splitlines()[0][:160]))
                 continue
-            os.makedirs(folder, mode=0o700, exist_ok=True)
+            util.make_folder(folder)
             util.write_text(path, pem, 0o644)
             done.append(short)
         for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:

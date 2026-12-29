@@ -199,7 +199,7 @@ def keep(host, tgt, runner=subprocess.run):
     path = _kept_copy(host)
     if not out or (os.path.isfile(path) and util.read_bytes(path) == out):
         return False
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    util.make_folder(os.path.dirname(path))
     util.write_bytes(path, out, 0o600)
     return True
 

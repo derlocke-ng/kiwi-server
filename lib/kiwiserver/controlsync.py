@@ -1245,7 +1245,7 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
                 if was_open:
                     in_ram[dest] = (name, content)
                 dest, content = dest + ".age", got[name + ".age"]
-            os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+            util.make_folder(os.path.dirname(dest))
             files[os.path.realpath(dest) if os.path.islink(dest) else dest] = (content, 0o644 if name == "secrets.recipients" else 0o600)
         files[os.path.join(fleet_dir, way + UNFINISHED)] = (b"", 0o600)
         if came is not None:
@@ -1553,7 +1553,7 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         merge.put_tree(fleet_dir, fleet_name, PLAIN, merged, st=st)
         if "control/salt" in merged:
             dest = os.path.join(fleet_dir, "control/salt")
-            os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+            util.make_folder(os.path.dirname(dest))
             util.write_bytes(dest, merged["control/salt"], 0o600)
         if st.is_open():
             st.sync()               # (and what the note says)

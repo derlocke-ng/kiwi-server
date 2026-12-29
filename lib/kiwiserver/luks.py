@@ -124,7 +124,7 @@ def set_aside(fleet, name):
 def _aside(path, name):
     """Keep the original file, even when two moves have the same time. The newest passwords are tried first."""
     folder = os.path.join(os.path.dirname(path), "removed", name)
-    os.makedirs(folder, mode=0o700, exist_ok=True)
+    util.make_folder(folder)
     util._sync_parent(folder)
     util._sync_parent(os.path.dirname(folder))
     last = max((int(f[:20]) for f in os.listdir(folder) if re.match(r"[0-9]{20}\.", f)), default=0)

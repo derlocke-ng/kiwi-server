@@ -5925,7 +5925,7 @@ class Control:
                 if confirmed is not None:
                     install.check(plan, confirmed)
                 argv.append("--confirmed=" + install.confirmed(plan))
-            elif confirmed:
+            elif confirmed or (again and h and h.provider()):
                 raise KiwiError("The server changed. Check the install again.")
         if action == "self-unlock-on":
             with self._self_lock:
@@ -12021,7 +12021,7 @@ class Control:
                     news[me] = self._first_restarts.pop(me)
             for n, r in news.items():
                 try:
-                    self.audit("control", r.get("why", "restarted unasked"), hosts=[n], at=r["at"])
+                    self.audit("control", "Reboot on Tang loss" if "why" in r else "restarted unasked", hosts=[n], at=r["at"])
                 except OSError as e:
                     util.warn("control: could not write the restart of %s in the audit log: %s" % (n, e))
                 self._restart_news[n] = r

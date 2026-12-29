@@ -470,7 +470,7 @@ def verify_signature(tc, work, publisher, url, official, path=None):
     mounts = [work, util.parent(path)] if path else [work]
     r = tc.run(["gpgv", "--keyring", ring] + args, mounts=mounts, capture=True, check=False)
     if r.returncode in (126, 127):
-        raise KiwiError("Install gpgv or rebuild the kiwi-server toolchain")
+        raise KiwiError("gpgv is missing in the build tools. The signature cannot be checked")
     if r.returncode:
         raise KiwiError("The signature from %s did not check out. Fetch the image again" % address)
     if not path:

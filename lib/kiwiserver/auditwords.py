@@ -147,6 +147,7 @@ WORDS = (
     (r"(\S+) could not take (\S+)'s installer .*", "{1} reinstall failed", "{0} could not take its installer"),
     (r"(\S+)'s installer \(.*?\) is gone: .*", "{0} reinstall ended", "It did not boot from the network in time"),
     (r"this control node restarted before (\S+) fetched (\S+)'s installer .*", "{1} reinstall ended", "The control node restarted"),
+    (r"Reboot on Tang loss", "{host} restarted", "Reboot on Tang loss"),
     (r"(\S+) goes down: it (restarts|switches off|stops)(?: \((.*)\))?", "{0} {1}", "", "{2}"),
     (r"(\S+) is reachable again, after (.+?) away\..*", "{0} reachable again", "After {1}"),
     (r"rebooted (\S+) at its hosting provider: .*", "{0} rebooted", "At its hosting provider: it was unreachable"),

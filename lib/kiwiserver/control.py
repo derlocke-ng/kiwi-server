@@ -15054,7 +15054,8 @@ class Control:
         walk, 15 Dec 2026)."""
         info = self.fleet_info() or {}
         admin = info.get("admin_groups")
-        if admin is None:
+        hosts = info.get("hosts") or []
+        if admin is None or hosts and not any(h.get("role") == "master" for h in hosts):    # (no master: no VPN, it opens in the local network)
             return {"ok": True, "waiting": []}
         may = [r["name"] for r in self.device_rows() if not r["name"].endswith("-join") and r["admin"]]
         for n in may[:8]:

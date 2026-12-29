@@ -591,10 +591,11 @@ and installs it there by itself. <strong>{{ m.ram_boot or "Everything on that se
 {% elif m.phase == "install" and m.here %}{% if m.lost %}<p><strong>This machine takes the place of {{ m.name }}.</strong></p><p>{{ lost_words % m.name }}</p>
 {% else %}<p>It is the machine this page runs on: nothing is installed again. Setting it up
 takes a few minutes; it downloads what it runs.</p>{% endif %}
-<p><strong>The control page moves then.</strong> Like every service of your network it opens on your VPN only, at
+{% if no_vpn() %}{% for line in (moves_home % (m.control_url, m.name)).split("\\n") %}<p>{{ line }}</p>{% endfor %}
+{% else %}<p><strong>The control page moves then.</strong> Like every service of your network it opens on your VPN only, at
 <code>{{ m.control_url }}</code>: put the phone or PC you hold on the VPN first
-(<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>
-<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, m.control_url) }}{% else %}Set up {{ m.name }} now? The control page moves to {{ m.control_url }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
+(<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>{% endif %}
+<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, m.control_url) }}{% else %}{{ (home_ask if no_vpn() else vpn_ask) % (m.name, m.control_url) }}{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set up</button></form></div>
 {% elif m.phase == "install" %}{% if m.media and system(m.target).MEDIA == "board" %}{% set im = media_info(m.name) %}<p><strong>{{ board_words.ready }}</strong></p>
 <p>{{ im.file }} <span class="muted">{{ (m.media / 1048576) | round | int }} MB</span><br><span class="muted">SHA-256</span> <code style="word-break:break-all">{{ im.sha256 or "" }}</code></p>
@@ -8887,6 +8888,12 @@ def make_app(control: Control):
     REACH_ASK = ("Nothing on your VPN could open the control page then: it moves to %s, and nobody can log in from the local network "
                  "any more. Set it up anyway?")
 
+    VPN_ASK = "Set up %s now? The control page moves to %s, on your VPN."
+    # without a master (alone()): no VPN, and the names are the machine's own to answer
+    HOME_ASK = "Set up %s now? The control page moves to %s, in your local network."
+    MOVES_HOME = ("The control page moves then, to %s. It opens in your local network only.\n"
+                  "Your devices find that name when they ask %s for names. Set its address as the DNS server in your router first (Devices), and log in there again.")
+
     def without_media(m):
         if m.get("media_wrong"):
             return installmod.MAKE_AGAIN
@@ -8908,7 +8915,8 @@ def make_app(control: Control):
         if why:
             return "Its set-up stopped.", why, True
         return ("It sets itself up now. That takes about five minutes.",
-                "Then this page moves to %s. Open it there with the VPN on, and log in again." % m["control_url"], False)
+                ("Then this page moves to %s. Open it there in your local network, and log in again." if alone() else
+                 "Then this page moves to %s. Open it there with the VPN on, and log in again.") % m["control_url"], False)
 
     def adopt_href(m):
         """Add machine's form for a machine that runs Debian, with this one's name and address filled in."""
@@ -8925,7 +8933,7 @@ def make_app(control: Control):
     env.globals.update(replacement=installmod.REPLACEMENT, board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
                        board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
     env.globals.update(adopt_href=adopt_href, adopted_words=uimod.ADOPTED_WORDS, not_adopted_words=uimod.NOT_ADOPTED_WORDS, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=install_ask, without_media=without_media, moving_words=moving_words,
-                       media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
+                       media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, no_vpn=alone, moves_home=MOVES_HOME, home_ask=HOME_ASK, vpn_ask=VPN_ASK, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -8996,8 +9004,10 @@ def make_app(control: Control):
                     "your network it opens on your VPN only, at %s: put the phone or PC you hold on the VPN first "
                     "(Devices), and log in there again when the machine is set up." % to)
             acts = [{"label": "Set up", "job": job("setup", only=True),
-                     "confirm": "Set up %s now? The control page moves to %s, on your VPN." % (name, to)},
+                     "confirm": (HOME_ASK if alone() else VPN_ASK) % (name, to)},
                     {"label": "Devices", "href": "/devices"}]
+            if alone():
+                text = "Setting it up takes a few minutes; it downloads what it runs.\n" + MOVES_HOME % (to, name)
             if m.get("lost"):
                 title = "This machine takes the place of %s." % name
                 text = LOST_WORDS % name + "\n" + text.split("\n", 1)[1]

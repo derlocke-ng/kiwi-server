@@ -3041,8 +3041,10 @@ def cmd_next(args):
             tgt = adoptmod.run_coreos(h, "core@127.0.0.1", script, key=STARTER_KEY)
             os.environ["KIWI_CONTROL_HOST"] = h.name
             run("apply", path, h.name, "--ssh", tgt)
-            util.say("%s: this page moves. When the machine is set up, open %s from a device on your VPN "
-                     "and log in again" % (h.name, agentmod.url(fleet, ms)))
+            here = not any(roles[x.role].node_type == "master" for x in fleet.hosts.values() if x.role in roles)      # (no VPN)
+            util.say(("%s: this page moves. When the machine is set up, open %s in your local network and log in again" if here else
+                      "%s: this page moves. When the machine is set up, open %s from a device on your VPN and log in again")
+                     % (h.name, agentmod.url(fleet, ms)))
         return
     # Is the machine there already? A machine nobody has
     # met is not looked for by its name (that resolves on the VPN only): its fixed address at

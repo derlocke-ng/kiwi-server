@@ -615,11 +615,11 @@ TEMPLATES = {
 <option value="{{ o.value }}"{% if o.value == value %} selected{% endif %}>{{ o.short or o.label }}</option>{% endfor %}</optgroup>{% endfor %}</select>
 {% else %}<input id="f-{{ name }}" name="{{ name }}" value="{{ value }}"{% if q.secret %} type="password" autocomplete="off"{% endif %}>{% endif %}
 {% if err %}<p class="bad">{{ err }}</p>{% endif %}</div>{% endif %}{% endmacro %}
-{% macro lookup(q) %}<div class="q lookup" data-when="{{ q.when }}" data-names="{{ q.names | tojson | forceescape }}" data-by="{{ q.lookup }}">
+{% macro lookup(q) %}<div class="q lookup" data-when="{{ q.when }}" data-names="{{ q.names | tojson | forceescape }}" data-by="{{ q.lookup }}" data-keys="{{ (q["keys"] or {}) | tojson | forceescape }}">
 <label>{{ q.label }}</label><p class="muted" style="margin:0 0 4px">{{ q.help }}</p>
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
 <div class="hoster-ask"><label for="h-code">Setup code</label><p class="muted" style="margin:0 0 4px">The same as below: it
-proves that this is your machine.</p><input id="h-code" autocomplete="off">
+proves that this is your machine.</p><input id="h-code" autocomplete="off"><div class="hoster-keys"></div>
 <div class="actions"><button type="button" class="hoster-go">Log in, pick</button></div></div>
 <select class="hoster-list" style="display:none" aria-label="{{ q.label }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
@@ -778,6 +778,7 @@ the secret store after every reboot of this machine.</p>
     pick.querySelectorAll("input").forEach(function (b) { b.checked = start.apps.indexOf(b.value) >= 0; });
     pick.parentNode.querySelector(".apps-from").value = e.target.value;
   });
+{{ hoster_js }}
   document.querySelectorAll(".lookup").forEach(function (box) {      // sign in at the hoster, pick the server
     var go = box.querySelector(".hoster-go"), say = box.querySelector(".hoster-say"), list = box.querySelector(".hoster-list");
     var code = box.querySelector("#h-code"), main = document.getElementById("code"), names = JSON.parse(box.dataset.names || "{}");
@@ -788,11 +789,20 @@ the secret store after every reboot of this machine.</p>
     function failed(why) { say.textContent = "That did not work: " + why + ". Type the public IP address below instead."; go.disabled = false; }
     function take() {
       var r = JSON.parse(list.value); field("provider_server").value = r.id; field("master_address").value = r.address;
-      say.textContent = "Its public IP address is " + r.address + ".";
+      say.textContent = hosterSaid(r); hosterForget(box);
     }
     list.addEventListener("change", take);
-    function poll(handle, name, opened) {
+    var ask = JSON.parse(box.dataset.keys || "{}"), round = 0;
+    function other() {              // another provider: its own fields, and no pick of the one before
+      round += 1; field("hoster").value = ""; field("provider_server").value = ""; list.style.display = "none"; go.disabled = false;
+      box.querySelector(".hoster-ask").style.display = ""; say.textContent = ""; hosterKeys(box, ask[by()] || []);
+    }
+    document.querySelector('[name="' + box.dataset.by + '"]').addEventListener("change", other);
+    hosterKeys(box, ask[by()] || []);
+    function poll(handle, name, opened, at) {
+      if (at !== round) return;
       fetch("/setup/hoster/" + encodeURIComponent(handle), {cache: "no-store"}).then(function (r) { return r.json(); }).then(function (s) {
+        if (at !== round) return;
         if (s.error && !s.state) return failed(s.error);
         if (s.state === "failed") return failed(s.error || "no answer");
         if (s.url && !opened) {
@@ -800,18 +810,18 @@ the secret store after every reboot of this machine.</p>
           var a = document.createElement("a"); a.href = s.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "Log in to " + name;
           say.append(a, " in a new tab and confirm it there; setup continues automatically.");
         }
-        if (s.state !== "listed") return setTimeout(function () { poll(handle, name, opened); }, 2000);
+        if (s.state !== "listed") return setTimeout(function () { poll(handle, name, opened, at); }, 2000);
         list.innerHTML = "";
-        s.rows.forEach(function (r) { var o = document.createElement("option"); o.value = JSON.stringify({id: r.id, address: r.address}); o.textContent = r.label; list.appendChild(o); });
+        s.rows.forEach(function (r) { var o = document.createElement("option"); o.value = hosterValue(r); o.textContent = r.label; list.appendChild(o); });
         field("hoster").value = handle; list.style.display = ""; box.querySelector(".hoster-ask").style.display = "none"; take();
-      }).catch(function () { setTimeout(function () { poll(handle, name, opened); }, 4000); });
+      }).catch(function () { setTimeout(function () { poll(handle, name, opened, at); }, 4000); });
     }
     go.addEventListener("click", function () {
-      var p = by(), name = names[p] || p;
+      var p = by(), name = names[p] || p, at = round;
       go.disabled = true; say.textContent = "Asking " + name + "…";
-      fetch("/setup/hoster", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({provider: p, code: code.value})})
-        .then(function (r) { return r.json(); }).then(function (d) { if (d.error) return failed(d.error); poll(d.handle, name, false); })
-        .catch(function () { failed("this page did not answer"); });
+      fetch("/setup/hoster", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({provider: p, code: code.value, keys: hosterTyped(box)})})
+        .then(function (r) { return r.json(); }).then(function (d) { if (at !== round) return; if (d.error) return failed(d.error); poll(d.handle, name, false, at); })
+        .catch(function () { if (at === round) failed("this page did not answer"); });
     });
   });
   if ({{ guess | tojson }}) {       // the machine could not tell (a container): what this browser says
@@ -2223,20 +2233,37 @@ TEMPLATES["shared.html"] = """{% for n in linked if n.services %}<h2>Shared by {
 <td class="wide">{% if s.ms is not none %}{{ s.ms }} <span class="sm">ms</span>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% endfor %}"""
 
 
+# the login at a hosting provider, on the first-run page and under Add machine: the fields of one that asks for keys (no names: the
+# form around them never sends them), and what a picked server is said to be
+HOSTER_JS = """
+  function hosterKeys(box, fields) {
+    var at = box.querySelector(".hoster-keys"); at.textContent = "";
+    fields.forEach(function (f) { var l = document.createElement("label"), p = document.createElement("p"), i = document.createElement("input");
+      l.textContent = f.title; p.className = "muted"; p.style.margin = "0 0 4px"; p.textContent = f.help; i.dataset.key = f.key;
+      i.type = f.secret ? "password" : "text"; i.autocomplete = "off"; i.setAttribute("aria-label", f.title); at.append(l, p, i); });
+  }
+  function hosterTyped(box) { var out = {}; box.querySelectorAll(".hoster-keys input").forEach(function (i) { out[i.dataset.key] = i.value; }); return out; }
+  function hosterForget(box) { box.querySelectorAll(".hoster-keys input").forEach(function (i) { i.value = ""; }); }
+  function hosterSaid(r) { return (r.address ? "Its public IP address is " + r.address + "." : r.note || "It has no IP address yet.") +
+    (r.login && r.login !== "root" ? " Its login user is " + r.login + "." : ""); }
+  function hosterValue(r) { return JSON.stringify({id: r.id, address: r.address, note: r.note, login: r.login}); }
+"""
+
 # a master at a hosting provider (Add machine): the login there, then the server picked from the account's list. The slot
 # "hoster" of its form (ui.add_machine_place)
-TEMPLATES["hoster.html"] = """{% for p, pname in hosters.items() %}<div class="lookup-m card" data-provider="{{ p }}" data-name="{{ pname }}">
+TEMPLATES["hoster.html"] = """{% for p, pname in hosters.items() %}<div class="lookup-m card" data-provider="{{ p }}" data-name="{{ pname }}" data-keys="{{ (keys[p] or []) | tojson | forceescape }}">
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
-<div class="actions" style="margin-top:0"><button type="button" class="hoster-go">{{ pname }} login</button></div>
+<div class="hoster-keys"></div><div class="actions" style="margin-top:0"><button type="button" class="hoster-go">{{ pname }} login</button></div>
 <select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}
-<script>
+<script>""" + HOSTER_JS + """
 document.querySelectorAll(".lookup-m").forEach(function (box) {
+  hosterKeys(box, JSON.parse(box.dataset.keys));
   var go = box.querySelector(".hoster-go"), say = box.querySelector(".hoster-say"), list = box.querySelector(".hoster-list");
   var csrf = box.closest("form").querySelector('[name="csrf"]').value, name = box.dataset.name;
   function failed(why) { say.textContent = "That did not work: " + why + ". Type the public IP address instead."; go.disabled = false; }
   function take() { var r = JSON.parse(list.value); box.querySelector('[name="provider_server"]').value = r.id;
-    box.closest("form").elements.address.value = r.address; say.textContent = "Its public IP address is " + r.address + "."; }
+    box.closest("form").elements.address.value = r.address; say.textContent = hosterSaid(r); }
   list.addEventListener("change", take);
   function poll(handle, opened) {
     fetch("/machines/hoster/" + encodeURIComponent(handle), {cache: "no-store"}).then(function (r) { return r.json(); }).then(function (s) {
@@ -2245,14 +2272,14 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
         a.target = "_blank"; a.rel = "noopener"; a.textContent = "Log in to " + name; say.append(a, " in a new tab and confirm it there."); }
       if (s.state !== "listed") return setTimeout(function () { poll(handle, opened); }, 2000);
       list.innerHTML = ""; s.rows.forEach(function (r) { var o = document.createElement("option");
-        o.value = JSON.stringify({id: r.id, address: r.address}); o.textContent = r.label; list.appendChild(o); });
-      box.querySelector('[name="hoster"]').value = handle; list.style.display = ""; go.style.display = "none"; take();
+        o.value = hosterValue(r); o.textContent = r.label; list.appendChild(o); });
+      box.querySelector('[name="hoster"]').value = handle; list.style.display = ""; go.style.display = "none"; box.querySelector(".hoster-keys").style.display = "none"; hosterForget(box); take();
     }).catch(function () { setTimeout(function () { poll(handle, opened); }, 4000); });
   }
   go.addEventListener("click", function () {
     go.disabled = true; say.textContent = "Asking " + name + "…";
     fetch("/machines/hoster", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({provider: box.dataset.provider, csrf: csrf})}).then(function (r) { return r.json(); })
+      body: JSON.stringify({provider: box.dataset.provider, csrf: csrf, keys: hosterTyped(box)})}).then(function (r) { return r.json(); })
       .then(function (d) { if (d.error) return failed(d.error); poll(d.handle, false); }).catch(function () { failed("this page did not answer"); });
   });
 });
@@ -4222,7 +4249,7 @@ def make_app(control: Control):
         errors = errors or {}
         opened = [st["id"] for st in steps if any(q.get("advanced") and q["id"] in errors for q in st["questions"])]
         return page("setup.html", steps=steps, values=values, errors=errors, error=error, machines=machines,
-                    blank=blank, free=free, open=opened, guess=not values and found["timezone"] in ("UTC", "Etc/UTC"),
+                    blank=blank, free=free, open=opened, hoster_js=HOSTER_JS, guess=not values and found["timezone"] in ("UTC", "Etc/UTC"),
                     back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None,
                     back_offsite=back_offsite)
 
@@ -4292,7 +4319,7 @@ def make_app(control: Control):
             body = {}
         try:
             handle = await run_in_threadpool(control.hoster_start, str(body.get("provider") or ""),
-                                             str(body.get("code") or ""), address(request))
+                                             str(body.get("code") or ""), address(request), keys=body.get("keys"))
         except KiwiError as e:
             await asyncio.sleep(1)
             return JSONResponse({"error": str(e)}, status_code=403)
@@ -4532,7 +4559,7 @@ def make_app(control: Control):
 
     @app.post("/api/setup/hoster")
     async def api_setup_hoster(request: Request):
-        """{code, hoster} -> {handle, url, user_code, state, error}: the page's "Sign in and pick it", for the
+        """{code, hoster, keys (what the question's `keys` ask for)} -> {handle, url, user_code, state, error}: the page's "Sign in and pick it", for the
         Kiwi app, which opens `url` in a browser. Then GET /api/setup/hoster/{handle} lists the servers."""
         closed = first_run_closed()
         if closed:
@@ -4557,7 +4584,7 @@ def make_app(control: Control):
             why = "That is not the setup code. After five wrong tries, wait ten minutes."
             return JSONResponse({"error": why, "wrong": {"code": why}}, status_code=400)
         try:
-            handle = await run_in_threadpool(control.hoster_start, hoster, code, who)
+            handle = await run_in_threadpool(control.hoster_start, hoster, code, who, keys=body.get("keys"))
         except KiwiError as e:
             return JSONResponse({"error": str(e), "wrong": {}}, status_code=400)
         return await hoster_answer(handle)
@@ -4574,7 +4601,8 @@ def make_app(control: Control):
         if s is None:
             return JSONResponse({"error": "no such sign-in"}, status_code=404)
         return JSONResponse({"state": s["state"], "url": s["url"], "user_code": s["user_code"], "error": s["error"],
-                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"]}
+                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"],
+                                          **{k: r[k] for k in ("note", "login") if r.get(k)}}
                                          for r in s["rows"]]}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/join-me")
@@ -5400,7 +5428,7 @@ def make_app(control: Control):
         return shared_place(request, "/machines", uimod.add_machine_place(
             kind, w, not master, master, fields, schema.get("modules"), {k: q[k] for k in ("address", "name") if q.get(k)}),
             {"hoster": lambda p: slot_group(p, env.get_template("hoster.html").render(
-                hosters={w["key"]: w["title"]}))})
+                hosters={w["key"]: w["title"]}, keys={k: p.fields for k, p in providersmod.PROVIDERS.items() if k == w["key"]}))})
 
     def add_one_page(request, **kw):
         """Add device: a step of kiwiserver.ui.add_device_place (addone), or with `made` its QR code, shown once."""
@@ -5512,7 +5540,7 @@ def make_app(control: Control):
         if not u:
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            handle = await run_in_threadpool(control.hoster_start, str(body.get("provider") or ""), "", address(request), u)
+            handle = await run_in_threadpool(control.hoster_start, str(body.get("provider") or ""), "", address(request), u, body.get("keys"))
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=403)
         return JSONResponse({"handle": handle}, headers={"Cache-Control": "no-store"})
@@ -5815,7 +5843,8 @@ def make_app(control: Control):
         groups = control.group_choices()
         default_group = info.get("default_group") or ""
         kinds = [{"kind": k, "title": t, "text": x,
-                  "ways": [{"way": w["key"], "title": w["title"], "text": w["text"], "form": w["form"],
+                  "ways": [{"way": w["key"], "title": w["title"], "text": ("Untested. " if w.get("untested") else "") + w["text"],
+                            "untested": bool(w.get("untested")), "form": w["form"],
                             "fields": way_fields(k, w, router, presets, groups, default_group)}
                            for w in addflow.ways(k, not master, master)]} for k, t, x in addflow.KINDS]
         sites = sorted({str(m.get("site") or "home") for m in placed([])[0] if m.get("role") and m["role"] != "master"})
@@ -5889,7 +5918,8 @@ def make_app(control: Control):
     # a sign-in at a hosting provider, for a running network (the page's "Log in at netcup and pick it")
     @app.post("/api/hosters/{provider}/login")
     async def api_hoster_login(request: Request, provider: str):
-        """-> {handle, url, user_code, state, error}: a sign-in at the hosting provider started on the control node;
+        """{keys} (what the sign-in field's `keys` ask for) -> {handle, url, user_code, state, error}: a sign-in at the hosting
+        provider started on the control node;
         Kiwi opens `url`. GET /api/hosters/{provider}/login/{handle} then lists the account's servers."""
         who = bearer(request)
         if not who:
@@ -5897,14 +5927,18 @@ def make_app(control: Control):
         if not providersmod.supports(provider, "servers"):
             return JSONResponse({"error": "Kiwi Server signs in at %s." % " or ".join(providersmod.hosters())}, status_code=404)
         try:
-            handle = await run_in_threadpool(control.hoster_start, provider, "", address(request), who)
+            body = await request.json()
+        except ValueError:
+            body = {}
+        try:
+            handle = await run_in_threadpool(control.hoster_start, provider, "", address(request), who, body.get("keys") if isinstance(body, dict) else None)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return await hoster_answer(handle)
 
     @app.get("/api/hosters/{provider}/login/{handle}")
     def api_hoster_login_state(request: Request, provider: str, handle: str):
-        """{provider, state (starting, signing-in, listed, failed), url, user_code, error, servers: [{id, name, address}]}.
+        """{provider, state (starting, signing-in, listed, failed), url, user_code, error, servers: [{id, name, address, note, login}]}.
         To use a server: POST /api/machines/add {kind: rented, way, hoster: handle, provider_server: its id}."""
         if not (bearer(request) or user(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
@@ -5913,7 +5947,8 @@ def make_app(control: Control):
             return JSONResponse({"error": "no such sign-in"}, status_code=404)
         return JSONResponse({"provider": s["provider"], "state": s["state"], "url": s["url"], "user_code": s["user_code"],
                              "error": s["error"],
-                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"]}
+                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"],
+                                          **{k: r[k] for k in ("note", "login") if r.get(k)}}
                                          for r in s["rows"]]}, headers={"Cache-Control": "no-store"})
 
     # install media: a machine's ISO or disk image, a desktop's ISO

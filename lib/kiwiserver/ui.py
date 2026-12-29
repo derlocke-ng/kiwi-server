@@ -4982,7 +4982,7 @@ def add_rows(f, value=None):
 
 
 def add_choice(xs, where):
-    return [row(t, x, go=where + k) for k, t, x in xs]
+    return [row(t, x, go=where + k, pills=[("untested", "warn")] if more and more[0] else []) for k, t, x, *more in xs]
 
 
 def add_machine_place(kind="", way=None, alone=False, master="", fields=(), catalogue=(), given=None):
@@ -4995,7 +4995,7 @@ def add_machine_place(kind="", way=None, alone=False, master="", fields=(), cata
     here = "/machines/add?kind=" + kind
     if not way:
         return dict(place, back={"to": "/machines/add", "label": addflow.ASK["kind"]}, parts=[group(addflow.ASK["way"], add_choice(
-            [(w["key"], w["title"], w["text"]) for w in addflow.ways(kind, alone, master)], here + "&way="))])
+            [(w["key"], w["title"], w["text"], w.get("untested")) for w in addflow.ways(kind, alone, master)], here + "&way="))])
     form, given = way["form"], given or {}
     preset = next((f for f in fields if f["name"] == "preset"), None)
     own = [f for f in fields if f["type"] not in ("apps", "sign-in", "server") and f is not preset]
@@ -5003,6 +5003,8 @@ def add_machine_place(kind="", way=None, alone=False, master="", fields=(), cata
     if any(f["type"] == "sign-in" for f in fields):         # (a login in the browser, then the server picked: each side's own)
         desc = "Pick it after the login." + (" It is erased." if providers.installs(way["key"]) else "")
         parts.insert(0, {"kind": "slot", "name": "hoster", "title": "Your server", "desc": desc})
+        if way.get("untested"):
+            parts.insert(0, {"kind": "note", "text": "Untested: nobody has tried %s with an account yet." % way["title"]})
     if any(f.get("advanced") for f in own):
         parts.append(group("More settings", [add_rows(f, given.get(f["name"])) for f in own if f.get("advanced")]))
     if preset:

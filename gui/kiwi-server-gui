@@ -5793,42 +5793,86 @@ class AddMachineDialog(Adw.Dialog):
                 r = rows[names.get_selected()]
                 picked.update(provider=at, server=str(r["id"]), token=token)
                 set_address(str(r.get("address") or ""))
-                pick.set_subtitle("Installed for you later: everything on it is erased then" if providersmod.installs(at.id) else "ISO to upload")
+                pick.set_subtitle("Installed for you later: everything on it is erased then" if providersmod.installs(at.id) else
+                                  " · ".join(w for w in (r.get("note") or "", "Login user: %s" % r["login"] if r.get("login") not in (None, "", "root") else "",
+                                                         "ISO to upload") if w))
             names.connect("notify::selected", take)
             pick.remove(go)
             pick.add_suffix(names)
             take()
 
-        def work():
+        def work(token, keys):
+            rows, why = hoster_login(self.win.cli, at.id, token, keys,
+                                     lambda u: GLib.idle_add(lambda: (Gtk.UriLauncher.new(u).launch(self.win, None, None), False)[1]))
+            GLib.idle_add(lambda: (failed(why) if rows is None else listed(rows, token), False)[1])
+
+        def begin(keys):
+            pick.set_subtitle("Asking %s…" % at.name if keys else "Log in at %s on the page that opens in your browser" % at.name)
             # Going back and opening Add again can leave the first browser login running.
             token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-%s-%s.token" % (at.id, os.urandom(16).hex()))
-            try:
-                proc = subprocess.Popen([self.win.cli, "init", "--provider", at.id, "--provider-login", token],
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
-                for line in proc.stdout:
-                    if line.startswith("http"):
-                        url = line.strip()
-                        GLib.idle_add(lambda u=url: (Gtk.UriLauncher.new(u).launch(self.win, None, None), False)[1])
-                err = proc.stderr.read()
-                if proc.wait() != 0:
-                    return GLib.idle_add(lambda: (failed((err.strip().splitlines() or ["no answer"])[-1][:140]), False)[1])
-            except OSError as e:
-                return GLib.idle_add(lambda: (failed(str(e)), False)[1])
-            rc, out, err = run_cli(self.win.cli, ["init", "--provider", at.id, "--provider-servers", token], timeout=120)
-            try:
-                rows = json.loads(out) if rc == 0 else None
-            except ValueError:
-                rows = None
-            if rows is None:
-                return GLib.idle_add(lambda: (failed((err.strip().splitlines() or ["no answer"])[-1][:140]), False)[1])
-            GLib.idle_add(lambda: (listed(rows, token), False)[1])
+            threading.Thread(target=work, args=(token, keys), daemon=True).start()
 
         def sign_in(*_):
             go.set_sensitive(False)
-            pick.set_subtitle("Log in at %s on the page that opens in your browser" % at.name)
-            threading.Thread(target=work, daemon=True).start()
+            ask_hoster_keys(self.win, at.id, begin, lambda: go.set_sensitive(True))
         go.connect("clicked", sign_in)
         return g
+
+
+def hoster_login(cli, provider, token, keys, opened):
+    """The login at a hosting provider into the file `token`, then the account's servers: (rows, "") or (None, why). `keys`: what
+    was typed (ask_hoster_keys), on standard input; without, `opened(url)` gets the page to log in on. Runs in a thread."""
+    def last(err):
+        return (err.strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:200]
+    try:
+        proc = subprocess.Popen([cli, "init", "--provider", provider, "--provider-login", token], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, stdin=subprocess.PIPE if keys else subprocess.DEVNULL)
+        if keys:
+            try:
+                proc.stdin.write(json.dumps(keys))
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        for line in proc.stdout:
+            if line.startswith("http"):
+                opened(line.strip())
+        err = proc.stderr.read()
+        if proc.wait() != 0:
+            return None, last(err)
+    except OSError as e:
+        return None, str(e)
+    rc, out, err = run_cli(cli, ["init", "--provider", provider, "--provider-servers", token], timeout=120)
+    try:
+        rows = json.loads(out) if rc == 0 else None
+    except ValueError:
+        rows = None
+    return (None, last(err)) if rows is None else (rows, "")
+
+
+def ask_hoster_keys(parent, provider, then, gone):
+    """A provider that asks for keys: its fields in a dialog, then then({key: text}). One that opens a page: then(None) at once."""
+    at = providersmod.PROVIDERS.get(provider)
+    if at is None or not at.fields:
+        return then(None)
+    dlg = Adw.AlertDialog(heading="Log in at %s" % at.name, body="Untested: nobody has tried it with an account yet." if at.untested else "")
+    g, rows = Adw.PreferencesGroup(), {}
+    for f in at.fields:
+        rows[f["key"]] = (Adw.PasswordEntryRow if f["secret"] else Adw.EntryRow)(title=f["title"])
+        rows[f["key"]].set_tooltip_text(f["help"])
+        g.add(rows[f["key"]])
+    dlg.set_extra_child(g)
+    dlg.add_response("cancel", "Cancel")
+    dlg.add_response("go", "Log in")
+    dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+    dlg.set_default_response("go")
+
+    def answered(_d, response):
+        keys = {k: row.get_text() for k, row in rows.items()}
+        for row in rows.values():
+            row.set_text("")
+        then(keys) if response == "go" else gone()
+    dlg.connect("response", answered)
+    dlg.present(parent)
 
 
 class SetupWizard(Adw.Dialog):
@@ -6010,7 +6054,8 @@ class SetupWizard(Adw.Dialog):
                 picked.update(id=r["id"], token=token)
                 if "master_address" in self.entries:
                     self.entries["master_address"].set_text(r["address"])
-                row.set_subtitle("Its address is %s" % r["address"])
+                from kiwiserver import setup as setupmod
+                row.set_subtitle(setupmod.picked_words(r))
             names.connect("notify::selected", take)
             picked["names"] = names
             row.remove(btn)
@@ -6018,39 +6063,26 @@ class SetupWizard(Adw.Dialog):
             take()
             return False
 
-        def work(provider, name, token):
+        def work(provider, name, token, keys):
             # The browser can finish after a second login at the very same provider.
             def show(fn, *args):
                 GLib.idle_add(lambda: token == picked.get("attempt") and fn(*args))
-
-            try:
-                proc = subprocess.Popen([self.win.cli, "init", "--provider", provider, "--provider-login", token],
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
-                for line in proc.stdout:
-                    if line.startswith("http"):
-                        show(opened, line.strip(), name)
-                err = proc.stderr.read()
-                if proc.wait() != 0:
-                    return show(failed, (err.strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:140])
-            except OSError as e:
-                return show(failed, str(e))
-            rc, out, err = run_cli(self.win.cli, ["init", "--provider", provider, "--provider-servers", token], timeout=120)
-            try:
-                rows = json.loads(out) if rc == 0 else None
-            except ValueError:
-                rows = None
-            if rows is None:
-                return show(failed, (err.strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:140])
-            show(listed, rows, token, name)
+            rows, why = hoster_login(self.win.cli, provider, token, keys, lambda url: show(opened, url, name))
+            show(failed, why) if rows is None else show(listed, rows, token, name)
 
         def clicked(*_):
             provider = where()
-            token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-%s-%s.token" % (provider, os.urandom(16).hex()))
-            picked.update(provider=provider, attempt=token)
             name = (q.get("names") or {}).get(provider, provider)
+
+            def begin(keys):
+                if where() != provider:
+                    return btn.set_sensitive(True)
+                token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-%s-%s.token" % (provider, os.urandom(16).hex()))
+                picked.update(provider=provider, attempt=token)
+                row.set_subtitle("Asking %s…" % name)
+                threading.Thread(target=work, args=(provider, name, token, keys), daemon=True).start()
             btn.set_sensitive(False)
-            row.set_subtitle("Asking %s…" % name)
-            threading.Thread(target=work, args=(provider, name, token), daemon=True).start()
+            ask_hoster_keys(self.win, provider, begin, lambda: btn.set_sensitive(True))
         btn.connect("clicked", clicked)
         self.get["provider_token"] = lambda: picked.get("token", "")
         return row, lambda: picked.get("id", "")

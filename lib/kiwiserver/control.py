@@ -964,9 +964,10 @@ class Control:
     # The page's "Sign in and pick it": the device login runs here (the person confirms it at
     # the hoster, in their browser), then the account's servers are listed. The login lands in
     # RAM; first_run puts it into the new network's sealed secrets, as `init` does on a computer.
-    def hoster_start(self, provider, code, address="?", user=""):
+    def hoster_start(self, provider, code, address="?", user="", keys=None):
         """A sign-in at the hoster, started: its handle, for hoster_state. The setup code guards it on
-        a machine with nothing on it; `user`: someone logged in, adding a master to a network without one."""
+        a machine with nothing on it; `user`: someone logged in, adding a master to a network without one.
+        `keys`: what the person typed, for a provider that asks for keys instead of opening a page."""
         from . import providers
         if user:
             if self.locked():
@@ -976,6 +977,8 @@ class Control:
         elif not self.setup_code_ok(code, address):
             raise KiwiError("that is not the setup code. After five wrong tries, wait ten minutes")
         who = providers.require(provider, "list")
+        if who.fields:
+            keys = providers.typed(who, keys)       # (nothing typed: said at once, and an earlier login stays)
         handle = pysecrets.token_urlsafe(18)
         shutil.rmtree(os.path.join(self.run, "hoster"), ignore_errors=True)    # one sign-in at a time: an older one is dropped
         # a folder of its own: an older sign-in still finishing writes its login nowhere this one reads
@@ -988,7 +991,7 @@ class Control:
         def work():
             try:
                 p = providers.session(who, state["token"])
-                providers.login(p, lambda url: state.update(state="signing-in", url=url), code=lambda c: state.update(user_code=c))
+                providers.login(p, lambda url: state.update(state="signing-in", url=url), code=lambda c: state.update(user_code=c), keys=keys)
                 rows = providers.choices(p)
                 state.update(rows=rows, state="listed" if rows else "failed",
                              error="" if rows else "%s lists no server for this account" % who.name)

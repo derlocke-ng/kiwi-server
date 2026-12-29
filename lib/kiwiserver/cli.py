@@ -1772,7 +1772,8 @@ def cmd_init(args):
                                           "addresses": found["addresses"]}}, indent=2))
         return
     if args.provider_login:     # for the app: sign in through the browser; the page to open is printed
-        providers.login(providers.session(providers.get(args.provider), args.provider_login, args.api), lambda url: print(url, flush=True))
+        who = providers.get(args.provider)
+        providers.login(providers.session(who, args.provider_login, args.api), lambda url: print(url, flush=True), keys=provider_keys(who))
         return
     if args.provider_servers:   # for the app: the servers of the account that signed in
         print(json.dumps(providers.choices(providers.session(providers.require(args.provider, "list"), args.provider_servers, args.api))))
@@ -1801,7 +1802,7 @@ def cmd_init(args):
                 token = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm", "kiwi-%s-%d.token" % (who.id, os.getpid()))
                 p = providers.session(who, token, args.api)
                 providers.login(p, lambda url: show("   Open this page and log in to %s:\n     %s\n"
-                                                  "   Waiting until you have done that…" % (who.name, url)))
+                                                  "   Waiting until you have done that…" % (who.name, url)), keys=provider_keys(who))
                 return providers.choices(p), token
             try:
                 answers = setupmod.ask(everything=args.all, lookup=lookup)
@@ -4843,10 +4844,17 @@ def print_probe(p):
     print("%s (id %s)%s" % (p["name"], p["id"], "  %s" % p["nickname"] if p["nickname"] else ""))
     print("  state:      %s, %s, %s CPUs, %s MiB" % (p["state"], p["architecture"], p["cpus"], p["memory_mib"]))
     print("  addresses:  %s" % (", ".join(p["addresses"]) or "-"))
+    if p.get("login"):
+        print("  login:      %s" % p["login"])
+    if p.get("note"):
+        print("  note:       %s" % p["note"])
     print("  boot:       %s%s, ISO attached: %s, rescue: %s"
           % (" ".join(p["bootorder"] or []) or "-", " (UEFI)" if p["uefi"] else "", p["iso"] or "no", "on" if p["rescue"] else "off"))
     for d in p["disks"]:
-        print("  disk:       %s, %s MiB, %s  ->  disk: %s" % (d["name"], d["mib"], d["driver"], d["device"] or "(unknown driver)"))
+        if d.get("driver") or d.get("device"):
+            print("  disk:       %s, %s MiB, %s  ->  disk: %s" % (d["name"], d["mib"], d["driver"], d["device"] or "(unknown driver)"))
+        else:
+            print("  disk:       %s, %s MiB" % (d.get("name"), d.get("mib") or "?"))
 
 
 # what each of them means for the server, as --dry-run says it
@@ -4868,11 +4876,27 @@ def vps_only_say(args, label, provider=None):
     return True
 
 
+def provider_keys(who):
+    """The login of a provider that asks for keys: typed in a terminal, a secret one unseen; else one JSON object on standard
+    input ({key: text}), as Kiwi Server gives it. Never an argument or an environment variable. None: it opens a page."""
+    if not who.fields:
+        return None
+    if sys.stdin is None or not sys.stdin.isatty():
+        try:
+            got = json.loads(sys.stdin.read(65536)) if sys.stdin else None
+        except ValueError:
+            got = None
+        return got if isinstance(got, dict) else {}
+    import getpass
+    return {f["key"]: getpass.getpass("%s (%s): " % (f["title"], f["help"].rstrip("."))) if f["secret"] else
+            input("%s (%s): " % (f["title"], f["help"].rstrip("."))) for f in who.fields}
+
+
 def cmd_vps(args):
     fleet, _roles, _ms = load(args, need_roles=False)
     if fleet.errors:
         raise KiwiError(fleet.errors[0])
-    h = fleet.hosts.get(args.target) if args.action not in ("login", "list") else None
+    h = fleet.hosts.get(args.target) if args.action not in ("login", "list", "offers") else None
     requested = getattr(args, "provider", None)
     where = (h.provider() if h else requested) or providers.DEFAULT
     if requested and requested != where:
@@ -4880,19 +4904,33 @@ def cmd_vps(args):
     who = providers.require(where, args.action)
     client = providers.session(who, fleet.resolve_path(who.token_file()), args.api)
     if args.action == "login" and getattr(args, "dry_run", False):
-        util.say("vps login would open %s's login page and keep its token. Nothing done" % who.name)
+        util.say(("vps login would ask for %s and keep the login. Nothing done" % ", ".join(f["title"] for f in who.fields)) if who.fields else
+                 "vps login would open %s's login page and keep its token. Nothing done" % who.name)
     elif args.action == "login":
         def show(url):
             util.tell("sign-in-page")       # the app opens the link on the line after it
             print("Open this page and log in to %s:\n  %s" % (who.name, url), flush=True)
-        providers.login(client, show)
+        if who.untested:
+            util.warn("%s is untested: nobody has tried it with an account yet" % who.name)
+        providers.login(client, show, keys=provider_keys(who))
         util.say("logged in; the token is in %s%s" % (client.token_path, who.login_lasts))
     elif args.action == "list":
         rows = [providers.public_row(client, s, client.list_fields) for s in client.listed()]
         if args.porcelain:
             print(json.dumps(rows, indent=2))
         for s in [] if args.porcelain else rows:
-            print("%-10s %-22s %-30s %s" % (s["id"], s.get("name") or "-", s.get("hostname") or "-", s.get("nickname") or "-"))
+            if who.fields:
+                print("%-10s %-22s %-30s %s" % (s["id"], s.get("name") or "-", s.get("address") or "-", s.get("note") or ""))
+            else:
+                print("%-10s %-22s %-30s %s" % (s["id"], s.get("name") or "-", s.get("hostname") or "-", s.get("nickname") or "-"))
+    elif args.action == "offers":
+        rows = client.offers()
+        if args.porcelain:
+            print(json.dumps([providers.public_offer(client, o) for o in rows], indent=2))
+        for o in [] if args.porcelain else rows:
+            print("%-14s %-34s %-14s %-16s %s" % providers.offer_line(client, o))
+        if not args.porcelain:
+            print("As the API of %s gives it. Look at the price there before you order." % who.name if rows else "%s offers nothing now" % who.name)
     else:
         if not args.target:
             raise KiwiError("which server? kiwi-server vps %s <network> <machine or server>" % args.action)
@@ -4981,7 +5019,7 @@ def vps_snapshots(args, client, server, label, before):
                                        "online" if r.get("online") else "offline", r.get("description") or ""))
 
 
-def vps_restart(args, fleet, client, server, label, before):
+def vps_restart(args, fleet, client, server, label, before, entered=None):
     # Leaving rescue and the runbook can also boot an installer after a lost power-on reply.
     rescue = args.action == "rescue" and args.name.lower() == "on"
     with one_install(fleet, server, args.target, client.id):
@@ -4996,7 +5034,9 @@ def vps_restart(args, fleet, client, server, label, before):
         failure = None
         try:
             if rescue:
-                client.rescue_on(sid)
+                got = client.rescue_on(sid)
+                if entered:
+                    entered(got or {})
             elif args.action == "rescue":
                 client.rescue_off(sid)
         except (KiwiError, OSError, KeyboardInterrupt) as e:
@@ -5033,19 +5073,36 @@ def vps_rescue(args, fleet, client, server, label, before):
             raise KiwiError("this reboots %s into %s's rescue system: its services are away until it is off again. Add --yes" % (label, client.name))
         # netcup starts the rescue system only for a server that is off (it says so with a 400)
         util.say("%s: powering it off, then on into the rescue system" % label)
-        vps_restart(args, fleet, client, server, label, before)
-        password = (client.rescue(sid) or {}).get("password") or ""
-        if password:
-            util.make_folder(os.path.dirname(path))
-            util.write_text(path, password + "\n", 0o600)
+        told = {}
+
+        def entered(got):
+            # Some name the password only in this answer: it is kept before anything else can fail.
+            told.update(got)
+            if got.get("password"):
+                util.make_folder(os.path.dirname(path))
+                util.write_text(path, got["password"] + "\n", 0o600)
+        vps_restart(args, fleet, client, server, label, before, entered)
+        password, note = told.get("password") or "", told.get("note") or ""
+        if not told:
+            password = (client.rescue(sid) or {}).get("password") or ""
+            if password:
+                util.make_folder(os.path.dirname(path))
+                util.write_text(path, password + "\n", 0o600)
         if util.from_an_app():
             util.say("%s: in the rescue system in a minute or two: root@%s, its root password %s. The disk is untouched. "
-                     "Afterwards: Leave, on its Server snapshots" % (label, address, "under Show there" if password else "in %s's panel" % client.name))
+                     "Afterwards: Leave, on its Server snapshots" % (label, address, "under Show there" if password else "in %s's panel" % client.name)
+                     if password or not note else
+                     "%s: in the rescue system in a minute or two: root@%s. %s The disk is untouched. "
+                     "Afterwards: Leave, on its Server snapshots" % (label, address, note))
         else:
             util.say("%s: in the rescue system in a minute or two: ssh root@%s (a host key of its own: ssh asks once); "
                      "its root password is in %s. The disk is untouched; an encrypted one unlocks with "
                      "cryptsetup open and its LUKS password in secrets/luks/. Afterwards: kiwi-server vps rescue %s %s --name off"
-                     % (label, address, typed_path(path) if password else "%s's panel" % client.name, typed_path(fleet.path), args.target))
+                     % (label, address, typed_path(path) if password else "%s's panel" % client.name, typed_path(fleet.path), args.target)
+                     if password or not note else
+                     "%s: in the rescue system in a minute or two: ssh root@%s (a host key of its own: ssh asks once). %s The disk is "
+                     "untouched; an encrypted one unlocks with cryptsetup open and its LUKS password in secrets/luks/. Afterwards: "
+                     "kiwi-server vps rescue %s %s --name off" % (label, address, note, typed_path(fleet.path), args.target))
         return
     util.say("%s: powering it off, then on into its own system" % label)
     vps_restart(args, fleet, client, server, label, before)
@@ -16615,12 +16672,12 @@ def build_parser():
     s.add_argument("--write", action="store_true", help="a node's result: write wg_mtu into the fleet file")
     s = sub("vps", cmd_vps); s.add_argument("action", choices=list(providers.VPS))
     if len(providers.PROVIDERS) > 1:
-        s.add_argument("--provider", choices=list(providers.PROVIDERS), help="for login, list or a server named directly")
+        s.add_argument("--provider", choices=list(providers.PROVIDERS), help="for login, list, offers or a server named directly")
     s.add_argument("fleet", metavar="network")
     s.add_argument("--name", metavar="NAME", help="snapshot: its name (default kiwi-YYYYmmdd-HHMM); revert: the snapshot to go back to; rescue: on or off; detach: the ISO's name")
     s.add_argument("--delete", metavar="NAME", help="snapshots: remove this server snapshot")
     s.add_argument("target", nargs="?", help="a machine of the network, or a server's id, address, name or nickname")
-    s.add_argument("--server", help="the netcup server, when the machine does not say (vps.server in the fleet file)")
+    s.add_argument("--server", help="the server at its provider, when the machine does not say (vps.server in the fleet file)")
     s.add_argument("--yes", action="store_true", help="install: wipe the server's disk without asking")
     s.add_argument("--confirmed", help=argparse.SUPPRESS)     # the server, disks and install media in the question
     s.add_argument("--first-install", action="store_true", help=argparse.SUPPRESS)    # a plain next never reinstalls

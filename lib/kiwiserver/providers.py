@@ -1,9 +1,19 @@
 """One class per hosting provider. Only a login's file name crosses the boundary.
-The registry holds no sessions: two networks may use the same provider at once."""
+The registry holds no sessions: two networks may use the same provider at once.
+
+netcup is built in. The others are plug-ins: folders of the repository kiwi-providers, which this tree carries in
+providers/ at one reviewed commit (VENDORED, tools/vendor.sh). None is ever fetched while kiwi-server runs."""
 import copy
+import fcntl
 import functools
+import json
 import os
 import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 
 from . import netcup, util
 from .util import KiwiError
@@ -16,6 +26,8 @@ class Provider:
     numeric_ids = False
     list_fields = ("id", "name", "address", "label")
     login_lasts = ""
+    fields = ()         # what a person types to sign in: ({key, title, secret, help}, …). None: a page and a code in the browser
+    untested = False    # nobody has tried it with an account yet: said beside its name everywhere
 
     def is_id(self, word):
         # A provider with text ids that also accepts nicknames can say how to tell them apart.
@@ -36,6 +48,10 @@ class Provider:
 
     def sign_in(self, code=None):
         """First {show, code}, then {token} with the path of the saved login."""
+        raise NotImplementedError
+
+    def sign_in_with(self, keys):
+        """The login of a provider with `fields`: {key: text}, checked there and saved."""
         raise NotImplementedError
 
     def account(self):
@@ -109,6 +125,7 @@ class Provider:
         raise NotImplementedError
 
     def rescue_on(self, sid):
+        """Nothing, where rescue() names its password afterwards; else {password, note}: some name it only here."""
         raise NotImplementedError
 
     def rescue_off(self, sid):
@@ -272,13 +289,276 @@ class Netcup(Provider):
         self._api.rescue_off(int(sid))
 
 
+GROUPS = ("servers", "disks", "power", "media", "snapshots", "rescue", "create")
+KINDS = ("sign-in", "not-found", "busy", "refused", "away", "not-able")
+LONGEST = 3600          # seconds: a plug-in gives up on its own long before (15 minutes)
+WAITS = 120             # ...and a question waits so long for the one before it at the same login
+
+
+class Plugin(Provider):
+    """A folder of kiwi-providers: provider.yaml, and a program that answers one question per run. It gets the question and
+    its own login on standard input, nothing else: no fleet file, no other login, none of this process's environment."""
+    def __init__(self, folder, about):
+        self.id, self.name = str(about["name"]), str(about["title"])
+        self.can = tuple(g for g in GROUPS if g in about["can"])
+        self.fields = tuple(dict(f) for f in about["fields"])
+        self.untested = about["status"] != "ready"
+        self._ids = re.compile(about["ids"])
+        self._program = os.path.join(folder, "provider.py")
+
+    def is_id(self, word):
+        return bool(self._ids.fullmatch(str(word)))
+
+    def public(self, value):
+        if isinstance(value, str):
+            for secret in self._secrets:
+                value = value.replace(secret, "…")
+        return value
+
+    # ---- its login ----
+    _secrets = ()
+
+    def _login(self):
+        try:
+            login = json.loads(util.read_bytes(self.token_path).decode())["login"]
+        except (OSError, ValueError, KeyError, TypeError):
+            login = None
+        if not isinstance(login, dict):
+            raise self._error("sign-in", "No login of %s is here." % self.name)
+        self._know(login)
+        return login
+
+    def _know(self, login):
+        secret = {f["key"] for f in self.fields if f["secret"]}
+        self._secrets = tuple({*self._secrets, *(v for k, v in login.items() if k in secret and isinstance(v, str) and v)})
+
+    def _keep(self, login):
+        """At once: a login that was renewed, or that remembers an order, may not wait for the end of the command."""
+        self._know(login)
+        try:
+            if json.loads(util.read_bytes(self.token_path).decode())["login"] == login:
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        folder = os.path.dirname(os.path.abspath(self.token_path))
+        util.make_folder(folder)
+        # (when it was kept: two copies of a fleet keep the newer, merge.py)
+        util.write_bytes(self.token_path, json.dumps({"login": login, "at": int(time.time())}).encode(), 0o600)
+        if os.path.basename(folder) == "secrets":       # (a fleet's: into its sealed store too)
+            from . import store
+            st = store.Store(os.path.dirname(folder))
+            try:
+                if st.exists():
+                    st.sync()
+            except (KiwiError, OSError):
+                pass            # (the end of the command saves the store again, and says what is wrong)
+
+    # ---- one question ----
+    def _error(self, kind, text):
+        e = KiwiError("%s: %s" % (self.name, self.public(" ".join(str(text).split()))[:400]))
+        e.kind = kind if kind in KINDS else "refused"
+        return e
+
+    def _turn(self):
+        """One question at a time per login: the next one needs the login as this one leaves it."""
+        folder = os.path.dirname(os.path.abspath(self.token_path))
+        util.make_folder(folder)
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        until = time.monotonic() + WAITS
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if time.monotonic() > until:
+                    os.close(fd)
+                    raise self._error("busy", "Another request is still under way. Try again when it is done.") from None
+                time.sleep(0.2)
+            except OSError:
+                os.close(fd)
+                raise
+
+    def _ask(self, do, **args):
+        fd = self._turn()
+        try:
+            return self._run({"do": do, "args": args, "token": {} if do == "sign_in" else self._login()})
+        finally:
+            os.close(fd)
+
+    def _run(self, question):
+        if self.base:
+            question["api"] = self.base
+        with tempfile.TemporaryDirectory(prefix="kiwi-provider-") as work:
+            try:
+                proc = subprocess.Popen([sys.executable, "-I", "-B", self._program], cwd=work, text=True, encoding="utf-8", errors="replace",
+                                        env={k: os.environ[k] for k in ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR") if k in os.environ},
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            except OSError as e:
+                raise self._error("not-able", "Its plug-in did not start (%s)." % (e.strerror or e)) from e
+            stop = threading.Timer(LONGEST, proc.kill)
+            stop.daemon = True
+            stop.start()
+            answer = None
+            try:
+                try:
+                    proc.stdin.write(json.dumps(question) + "\n")
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass
+                for line in proc.stdout:
+                    try:
+                        said = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(said, dict):
+                        continue
+                    if isinstance(said.get("token"), dict):
+                        self._keep(said["token"])
+                    elif isinstance(said.get("say"), str):
+                        self._say("%s: %s" % (self.name, self.public(said["say"])))
+                    elif "ok" in said or "error" in said:
+                        answer = said
+            finally:
+                stop.cancel()
+                if proc.poll() is None:
+                    try:
+                        proc.wait(timeout=5 if answer else 0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                proc.wait()
+                proc.stdout.close()
+        if answer is None:
+            raise self._error("away", "Its plug-in ended without an answer. Check the server at %s before you try again." % self.name)
+        if "error" in answer:
+            e = answer["error"] if isinstance(answer["error"], dict) else {}
+            raise self._error(e.get("kind"), e.get("text") or "It gave no reason.")
+        return answer["ok"]
+
+    def _rows(self, value):
+        if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
+            raise self._error("away", "Its plug-in gave an answer of another form.")
+        return value
+
+    def _one(self, value):
+        d = self._rows([value])[0]
+        if not isinstance(d.get("id"), str) or not isinstance(d.get("addresses"), list):
+            raise self._error("away", "Its plug-in gave an answer of another form.")
+        return dict(d, addresses=[a for a in d["addresses"] if isinstance(a, str)])
+
+    # ---- the interface ----
+    def sign_in_with(self, keys):
+        self._know(keys)
+        got = self._ask("sign_in", **keys)
+        if not isinstance(got, dict) or not isinstance(got.get("token"), dict):
+            raise self._error("sign-in", "Its plug-in gave no login.")
+        self._keep(got["token"])
+
+    def account(self):
+        return self._ask("account")
+
+    def servers(self):
+        # One without an address stays in the list and says so. It is no server to install a master at yet.
+        return [dict(r, id=str(r.get("id")), address=r.get("address") or "",
+                     note=r.get("note") or ("" if r.get("address") else NO_ADDRESS)) for r in self._rows(self._ask("servers"))]
+
+    def server(self, sid):
+        d = self._one(self._ask("server", id=sid))
+        identity(None, self, str(sid), d)
+        return d
+
+    def find(self, word):
+        return self._one(self._ask("find", word=str(word)))
+
+    def disks(self, sid):
+        return self._rows(self._ask("disks", id=sid))
+
+    def format_disk(self, sid, name):
+        self._ask("format_disk", id=sid, name=name)
+
+    def state(self, sid):
+        return self._ask("state", id=sid)
+
+    def power(self, sid, on):
+        self._ask("power", id=sid, on=bool(on))
+
+    def boot_order(self, sid, order):
+        self._ask("boot_order", id=sid, order=list(order))
+
+    def upload(self, key, file, sha256):
+        self._ask("upload", key=key, file=os.path.abspath(file), sha256=sha256)
+
+    def stored(self):
+        return self._ask("stored")
+
+    def attach(self, sid, key):
+        self._ask("attach", id=sid, key=key)
+
+    def attached(self, sid):
+        return self._ask("attached", id=sid)
+
+    def detach(self, sid):
+        self._ask("detach", id=sid)
+
+    def delete_media(self, key):
+        self._ask("delete_media", key=key)
+
+    def snapshots(self, sid):
+        return self._rows(self._ask("snapshots", id=sid))
+
+    def snapshot(self, sid, name, description, online):
+        self._ask("snapshot", id=sid, name=name, description=description, online=bool(online))
+
+    def snapshot_problems(self, sid, online):
+        return self._ask("snapshot_problems", id=sid, online=bool(online))
+
+    def revert(self, sid, name):
+        self._ask("revert", id=sid, name=name)
+
+    def delete_snapshot(self, sid, name):
+        self._ask("delete_snapshot", id=sid, name=name)
+
+    def rescue(self, sid):
+        return self._ask("rescue", id=sid)
+
+    def rescue_on(self, sid):
+        got = self._ask("rescue_on", id=sid)
+        return got if isinstance(got, dict) else {}
+
+    def rescue_off(self, sid):
+        self._ask("rescue_off", id=sid)
+
+    def offers(self):
+        return self._rows(self._ask("offers"))
+
+
+NO_ADDRESS = "It has no IP address yet."
+
+
+def shipped(folder=None):
+    """{name: Plugin} of the plug-ins this release carries, in the order of their titles. A folder that is not as kiwi-providers'
+    own check wants it is left out: tests/test_provider_plugins.py finds that before a release."""
+    import yaml
+    folder = folder or os.path.join(util.home_dir(), "providers")
+    out = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        try:
+            about = yaml.safe_load(util.read_text(os.path.join(folder, name, "provider.yaml")))
+            if about["kind"] == "hosting" and about["status"] != "planned" and about["name"] == name:
+                out.append(Plugin(os.path.join(folder, name), about))
+        except (OSError, yaml.YAMLError, KeyError, TypeError, re.error):
+            continue
+    return {p.id: p for p in sorted(out, key=lambda p: p.name.lower())}
+
+
 PROVIDERS = {p.id: p for p in (Netcup(),)}
+PROVIDERS.update((k, p) for k, p in shipped().items() if k not in PROVIDERS)
 DEFAULT = Netcup.id             # vps.server without vps.provider, and a server named directly
 NEVER = netcup.NEVER
 INSTALL = ("servers", "power", "media", "disks")
 VPS = {"login": (), "list": ("servers",), "probe": ("servers",), "install": INSTALL, "detach": ("servers", "media"),
        "restart": ("servers", "power"), "snapshot": ("servers", "snapshots"), "snapshots": ("servers", "snapshots"),
-       "revert": ("servers", "snapshots"), "rescue": ("servers", "power", "rescue")}
+       "revert": ("servers", "snapshots"), "rescue": ("servers", "power", "rescue"),
+       "offers": ("create",)}
 
 
 def hosters():
@@ -328,7 +608,27 @@ def using(client, say=util.say):
     return p
 
 
-def login(p, show, code=None):
+def title(p):
+    """Its name in a list to choose from."""
+    return "%s (untested)" % p.name if p.untested else p.name
+
+
+def typed(p, keys):
+    """What a person typed to sign in, for `fields`: {key: text}, only what the provider asks for."""
+    keys = keys if isinstance(keys, dict) else {}
+    out = {f["key"]: str(keys.get(f["key"]) or "").strip() for f in p.fields}
+    if not any(out.values()):
+        raise KiwiError("%s asks for: %s" % (p.name, ", ".join(f["title"] for f in p.fields)))
+    if any(len(v) > 8192 or not v.isprintable() for v in out.values()):
+        raise KiwiError("%s: a key is one line of plain characters" % p.name)
+    return out
+
+
+def login(p, show, code=None, keys=None):
+    """`keys`: what a person typed, for a provider with `fields`. Any other shows a page and a code in the browser."""
+    if p.fields:
+        p.sign_in_with(typed(p, keys))
+        return
     first = p.sign_in()
     if code:
         code(first["code"])
@@ -347,8 +647,36 @@ def label(p, server):
 
 
 def choices(p):
-    rows = [public_row(p, s, ("id", "name", "address", "label")) for s in p.servers()]
+    rows = [public_row(p, s, ("id", "name", "address", "label", "login", "note")) for s in p.servers()]
     return [dict(s, id=netcup.server_id(s.get("id"))) for s in rows] if p.numeric_ids else rows
+
+
+def public_offer(p, o):
+    """What a provider rents, as its API gives it. None: the API does not name it."""
+    row = dict.fromkeys(("id", "title", "memory_mb", "disk_gb", "arch"))
+    row.update(public_row(p, o, tuple(row)))
+    plain = lambda v: p.public(v) if isinstance(v, (str, int, float)) and not isinstance(v, bool) else None        # noqa: E731
+    price = o.get("price")
+    row["price"] = ({str(k): plain(v) for k, v in price.items() if plain(v) is not None} or None) if isinstance(price, dict) else plain(price)
+    row["places"] = [x for x in map(plain, o.get("places") or []) if x is not None]
+    return row
+
+
+def offer_line(p, o):
+    """An offer for a person: (id, title, memory, disk, price). What the API does not name is said, never shown as 0."""
+    row = public_offer(p, o)
+    size = lambda v, words, per=1: words % round(v / per, 1) if isinstance(v, (int, float)) and v > 0 else ""       # noqa: E731
+    price = row["price"]
+    if isinstance(price, dict):         # by place
+        try:
+            low, high = min(map(float, price.values())), max(map(float, price.values()))
+            price = "%.2f" % low if low == high else "%.2f to %.2f by place" % (low, high)
+        except ValueError:
+            price = None
+    elif price is not None:
+        price = str(price)
+    return (str(row["id"] or ""), str(row["title"] or row["id"] or ""), size(row["memory_mb"], "%g GB RAM", 1024) or "RAM not named",
+            size(row["disk_gb"], "%g GB disk") or "disk not named", price + " a month" if price else "price not named")
 
 
 def off(sid):
@@ -474,10 +802,13 @@ def untouchable(server):
 def probe(p, s):
     """The public answer of vps probe, including the provider's own spelling of the state."""
     sid = s["id"]
-    disks = p.disks(sid) if "disks" in p.can else []
+    disks = p.disks(sid) if "disks" in p.can else [dict(d, mib=int(d["size_gb"] * 1024) if isinstance(d.get("size_gb"), (int, float)) else None)
+                                                   for d in s.get("disks") or [] if isinstance(d, dict)]
     details = {"id": int(sid) if p.numeric_ids else sid, "name": s.get("name"), "hostname": s.get("hostname"), "nickname": s.get("nickname"),
                "state": s.get("state_word", s.get("state")), "architecture": s.get("arch"), "uefi": s.get("uefi"), "rescue": s.get("rescue"),
                "cpus": s.get("cpus"), "memory_mib": s.get("memory_mb"), "iso": p.attached(sid) if "media" in p.can else None}
+    if s.get("login") or s.get("note") or not s.get("addresses"):
+        details.update(login=s.get("login"), note=s.get("note") or (None if s.get("addresses") else NO_ADDRESS))
     out = public_row(p, details, details)
     out["disks"] = [public_row(p, d, ("name", "mib", "driver", "device")) for d in disks]
     for k, default in (("bootorder", None), ("addresses", [])):

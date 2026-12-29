@@ -798,6 +798,13 @@ def _keeps_files(n):
     return any(x not in PLUMBING for x in machine_modules(n))
 
 
+def picked_words(row):
+    """What the pick of a server from the provider's list says. The page and Kiwi Server show the same."""
+    out = "%s: its address is %s" % (row["label"], row["address"]) if row.get("address") else "%s: %s" % (
+        row["label"], row.get("note") or providers.NO_ADDRESS)
+    return out + (". Its login user is %s" % row["login"] if row.get("login") not in (None, "", "root") else "")
+
+
 def questions(found=None):
     """The steps of a new fleet: what the terminal asks and what the app shows. A question
     marked `advanced` has an answer that works; it is asked only on request (`init --all`,
@@ -857,7 +864,7 @@ def questions(found=None):
              **({"help": "No master yet needs this machine's static IP address at home, and it could not find it here (it is "
                          "reached through a forwarded port): give it under On site."}
                 if os.environ.get("KIWI_STARTER") == "1" and not found.get("this") else {}),
-             "options": [{"value": p.id, "label": "A rented server at %s (%s)" % (p.name, "Kiwi Server installs it for you" if providers.installs(p.id) else "you start it from the install media")}
+             "options": [{"value": p.id, "label": "A rented server at %s (%s%s)" % (p.name, "untested: " if p.untested else "", "Kiwi Server installs it for you" if providers.installs(p.id) else "you start it from the install media")}
                          for p in hosters.values()] + [
                 {"value": "vps", "label": "A rented server somewhere else (you start it from the install media)"},
                 {"value": "home", "label": "A machine on site (your router must pass a port on to it)"},
@@ -865,7 +872,8 @@ def questions(found=None):
             {"id": "provider_server", "label": "Your server there", "type": "lookup", "lookup": "master_where",
              "when": "master_where in %s" % ",".join(hosters),
              "names": {p.id: p.name for p in hosters.values()},
-             "help": "Log in at the hosting provider in your browser. Kiwi Server then lists your servers and takes the address "
+             "keys": {p.id: [dict(f) for f in p.fields] for p in hosters.values() if p.fields},
+             "help": "Log in at the hosting provider, in your browser or with an API key. Kiwi Server then lists your servers and takes the address "
                      "of the one you pick; nothing is changed there yet. Without it, type the address below."},
             {"id": "master_address", "label": "Public IP address", "required": True, "when": "master_where in %s" % ",".join(list(hosters) + ["vps", "home"]),
              "help": "A rented server: a DNS name of yours that points at it, or the IPv4 address your hosting provider shows, "
@@ -1634,8 +1642,10 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                             pick = int(got) - 1
                             break
                         show("   A number from 1 to %d, please." % len(rows))
-                answers.update({q["id"]: rows[pick]["id"], "master_address": rows[pick]["address"], "provider_token": token})
-                show("   %s: its address is %s" % (rows[pick]["label"], rows[pick]["address"]))
+                answers.update({q["id"]: rows[pick]["id"], "provider_token": token})
+                if rows[pick]["address"]:       # (without one yet: the address is asked for below)
+                    answers["master_address"] = rows[pick]["address"]
+                show("   " + picked_words(rows[pick]))
                 continue
             if q["id"] in answers:              # a lookup gave the answer already
                 continue

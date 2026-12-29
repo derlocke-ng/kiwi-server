@@ -953,8 +953,10 @@ runtime() {
         with self.hearing(self.EVERY, self.EVERY):
             self.assertEqual(self.back(path)[1]["stage"], "standby")
         now = {k: v for k, v in self.files(path, "crumble").items() if "vpn-server/" in k}
-        # (the second one's own pages in the groups' rules: loaded as it runs, and the rules from before stay where they do not load)
-        self.assertEqual({k for k in set(was) | set(now) if was.get(k) != now.get(k)}, {"km-vpn-server/groups.rules"})
+        # (the second one's own pages in the groups' rules, their second copy and what holds when neither loads: all three are
+        # loaded as it runs, and the rules from before stay where they do not load)
+        self.assertEqual({k for k in set(was) | set(now) if was.get(k) != now.get(k)},
+                         {"km-vpn-server/" + x for x in ("groups.rules", "groups.spare", "groups.minimum")})
 
     def test_a_phone_keeps_its_internet_until_it_has_its_new_config(self):
         """A plain WireGuard app knows the config it scanned. While that one sends its Internet to the second master, that one stays."""

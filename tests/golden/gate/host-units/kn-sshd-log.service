@@ -2,6 +2,7 @@
 Description=sshd's log for fail2ban on gate.home
 Documentation=https://github.com/derlocke-ng/kiwi-server
 After=systemd-journald.service
+Before=kiwi-stack.service
 
 [Service]
 # sshd logs to the journal only (Debian 13, CoreOS); fail2ban's image reads files. The unit ends after a day and
@@ -21,3 +22,6 @@ RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
+
+[X-Kiwi]
+Gone=for t in iptables ip6tables; do "$t" -S INPUT 2>/dev/null | while read -r rule; do case "$rule" in "-A INPUT "*' --hashlimit-name kiwi_ssh '*'-j DROP') "$t" -D ${rule#-A } ;; esac; done; done

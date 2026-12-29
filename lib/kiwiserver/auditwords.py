@@ -116,6 +116,7 @@ WORDS = (
     (r"refused (.+), who asked to manage the network", "{0} refused", "It asked to join"),
     (r"refused (.+): another request with the same controller invite was allowed", "{0} refused", "Its invite let another one in"),
     (r"removed controller (.+?): refused from now on.*", "Controller {0} removed", "Refused. Its key goes when the store opens"),
+    (r"whose the controllers are could not be read in the network backup.*", "Controllers without persons", "Not readable in the network backup. Set each person again"),
     (r"removed controller (.+?): it gets nothing new.*", "Controller {0} removed", "", "What it saw before, it knows. See Recovery plan, Controller lost."),
     (r"(.+): person not set", "Controller {0}", "Belongs to nobody yet"),
     (r"(.+): shared, by the account logged in", "Controller {0}", "Shared, by the account logged in"),

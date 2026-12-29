@@ -26,6 +26,11 @@ SKEW = 300          # seconds a report's own time may be off the control node's
 LIMIT = 512 * 1024  # bytes of a report
 
 APPLY_LOCK = "/run/kiwi-apply.lock"     # held by whatever applies on the machine: an apply over SSH, the agent's pieces
+ENGINE = "/var/lib/kiwi-server/engine"  # the pieces the agent ran, and what became of the ones that did not apply
+# after an apply over SSH that went through: pieces of the agent's that had failed are tried anew, and `current` is what ran before that
+# apply, so pieces of that name count as others too (by-ssh). Without this a person's answer over SSH left the agent with its question,
+# and a change back to what it had run before was never made (29 Dec 2026)
+OVER_SSH = "if [ -s %(e)s/failed ]; then : > %(e)s/by-ssh; rm -f %(e)s/failed %(e)s/asks %(e)s/answer; fi" % {"e": ENGINE}
 ORDERS = ("restart", "start", "stop", "update", "held", "again", "answer")   # what the agent takes; nothing else, never a command
 ORDER_AGE = 900     # seconds an order counts; older ones are answered "too old" and not run
 
@@ -485,7 +490,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then return 0; fi
         mkdir -p "$eng" 2>/dev/null; chmod 0700 "$eng" 2>/dev/null
         echo "$window" > "$eng/window"
-        [ "$(cat "$eng/current" 2>/dev/null)" = "$plain $secret" ] && return 0        # it runs them
+        [ "$(cat "$eng/current" 2>/dev/null)" = "$plain $secret" ] && [ ! -e "$eng/by-ssh" ] && return 0        # it runs them
         # an effect of a change elsewhere: what restarts for it waits for this machine's update window. Not
         # its first pieces, and not a change a person made to this machine's own settings (how: now)
         [ "$how" = hold ] && [ -s "$eng/current" ] && hold=1
@@ -522,7 +527,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         if [ "$rc" = 0 ]; then
             rm -rf "$new"; mv "$new.new" "$new"
             echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current"
-            rm -f "$eng/failed" "$eng/asks"
+            rm -f "$eng/failed" "$eng/asks" "$eng/by-ssh"
             for x in "$eng"/*/; do      # the folder it runs and the one before, for a way back; older ones go
                 x=${x%/}               # (names: the network's zone, zone_take; site: its neighbours, near_take)
                 case ${x##*/} in "$plain-$secret"|"$prev"|names|site) ;; *) rm -rf "$x" ;; esac

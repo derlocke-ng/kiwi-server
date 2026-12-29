@@ -1104,7 +1104,8 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
     if undo:
         there, begun = certs.under_way(d), (state.get("ca") or {}).get("undo")
         # Only record an Undo that is starting or resuming. A stale request must leave Finish intact.
-        if there and not os.path.isfile(os.path.join(d, certs.OLD_PEM)) and not certs.undo_begun(d):
+        if there and not certs.undo_begun(d) and (not all(os.path.isfile(os.path.join(d, x)) for x in (certs.OLD_PEM, certs.OLD_KEY))
+                                                  or len(certs.certificates(util.read_text(os.path.join(d, "kiwiCA.pem")))) < 2):
             raise KiwiError("Finish was interrupted. Run Finish again.")
         if there or begun:
             state["ca"] = dict(state.get("ca") or {}, undo=int(time.time())) if there else None

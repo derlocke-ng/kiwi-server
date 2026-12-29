@@ -12267,6 +12267,28 @@ class TestUnlock(Base):
         self.assertEqual(seen[0][1], b"onetimekey")
         self.assertIn("StrictHostKeyChecking=accept-new", seen[0][0])
 
+    def test_whoever_answers_first_gets_the_one_time_key_only(self):
+        """A stranger that takes the first connection and drops it is no machine on record at the next try: the passwords the machine
+        had before never go there. The key goes on record when the password opened the disk."""
+        f, h = self.media_host()
+        write(luks.once_file(h), "onetimekey\n")
+        sent, ends = [], [255, 1]
+
+        def runner(argv, input=None, capture_output=True, timeout=None):
+            sent.append(input)
+            path = next(x.split("=", 1)[1] for x in argv if x.startswith("UserKnownHostsFile="))
+            if "StrictHostKeyChecking=yes" in argv and not os.path.isfile(path):
+                return subprocess.CompletedProcess(argv, 255, b"", b"Host key verification failed.")
+            util.write_text(path, "[192.0.2.9]:2222 ssh-ed25519 AAAAstranger\n")
+            return subprocess.CompletedProcess(argv, ends.pop(0) if ends else 0, b"", b"no")
+        with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), mock.patch.object(luks, "at_first_boot", lambda _h: True), \
+                mock.patch.object(luks, "earlier_keys", lambda _h: ["the one before"]), mock.patch.object(luks, "shown_key", luks.one_time_key):
+            for _ in range(2):
+                self.assertRaises(KiwiError, unlock.type_key, h, runner=runner, sleep=lambda s: None) if ends else unlock.type_key(h, runner=runner, sleep=lambda s: None)
+                self.assertEqual(os.path.isfile(unlock._known_hosts(h)), not ends and len(sent) > 2)
+        self.assertEqual(set(sent), {b"onetimekey"})
+        self.assertIn("AAAAstranger", util.read_text(unlock._known_hosts(h)))
+
     def test_after_the_first_apply_the_host_key_has_to_match(self):
         f, h = self.media_host()
         write(luks.once_file(h), "onetimekey\n")

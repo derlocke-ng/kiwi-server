@@ -3027,8 +3027,17 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             if (host.target == "debian" and "StrictHostKeyChecking=accept-new" in argv and os.path.isfile(_known_hosts(host))
                     and (luks.supplied_key(host) or luks.current_key(host) or luks.earlier_keys(host))):
                 argv[argv.index("StrictHostKeyChecking=accept-new")] = "StrictHostKeyChecking=yes"
-            sent = key
-            r = _send_password(host, runner, argv, sent)
+            sent, seen = key, []
+            if host.target == "debian" and "StrictHostKeyChecking=accept-new" in argv:
+                # Whoever answers first is only on record once this password opened the disk: else the next try would take a
+                # stranger for the machine and give it the others.
+                with tempfile.TemporaryDirectory() as d:
+                    met = os.path.join(d, "known_hosts")
+                    argv[argv.index("UserKnownHostsFile=%s" % _known_hosts(host))] = "UserKnownHostsFile=%s" % met
+                    r = _send_password(host, runner, argv, sent)
+                    seen = util.read_text(met).splitlines() if os.path.isfile(met) else []
+            else:
+                r = _send_password(host, runner, argv, sent)
             # Never give another password to a boot key that SSH just accepted for the first time.
             if host.target == "debian" and "StrictHostKeyChecking=yes" in argv and r.returncode not in (0, 255):
                 others = [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)]
@@ -3046,6 +3055,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 continue
             answered = True
             if took(r, a, sshport, via, sent):
+                record_boot_key(host, seen)
                 return True
         if strangers and not answered and (luks.one_time_key(host) or luks.supplied_key(host)):
             a, sshport = strangers.pop(0)

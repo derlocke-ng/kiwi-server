@@ -7223,7 +7223,7 @@ def cmd_apply(args):
                 try:
                     ended, why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []), lambda h=h: others_carry(h))
                 except renewmod.ImagesWaiting:
-                    continue        # healthy, still waiting, and no turn claimed yet
+                    continue        # healthy (as a master too: renew.py looked), still waiting, and no turn claimed yet
                 except renewmod.NotNow as e:
                     behind.append(h.name)
                     util.warn("%s: skipped: %s (OS image update postponed)" % (h.name, e))
@@ -7314,7 +7314,10 @@ def cmd_apply(args):
                     looks.append(carefulmod.unwell(h, remote.reach(h), own))
                     return looks[-1]
                 try:
-                    renewed = renew_image(args, fleet, roles, ms, r, h, send, well, lambda h=h: others_carry(h))
+                    try:
+                        renewed = renew_image(args, fleet, roles, ms, r, h, send, well, lambda h=h: others_carry(h))
+                    except renewmod.ImagesWaiting:
+                        renewed = True      # its new OS image runs, its container images wait: checked as any other
                     if renewed is None:
                         os_held.add(h.name)
                     if renewed:
@@ -7327,8 +7330,6 @@ def cmd_apply(args):
                 except renewmod.NotNow as e:
                     behind.append(h.name)
                     util.warn("%s: %s (OS image update postponed)" % (h.name, e))
-                except renewmod.ImagesWaiting:
-                    pass            # check the master and release its turn below
                 except renewmod.Stuck as e:
                     raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, str(e).rstrip("."), left))
                 except KiwiError as e:

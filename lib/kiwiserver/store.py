@@ -312,14 +312,14 @@ def _decrypted(r, what):
     # A container runtime can also report an unexpected EOF. Only age diagnoses the file.
     error = next((line.lower() for line in (r.stderr or b"").splitlines() if line.startswith(b"age: error:")), b"")
     if any(word in error for word in (b"no identity matched", b"malformed secret key", b"unknown identity type",
-                                      b"no secret keys found", b"failed to read identity file", b"invalid identity")):
+                                      b"no secret keys found", b"invalid identity")):
         raise WrongKey("that key does not open %s" % what)
     # What age 1.3 says of a file that was cut, changed or is empty (measured, 29 Dec 2026). A disk that cannot be read is no damaged file.
     if not any(word in error for word in (b"input/output error", b"permission denied", b"no such file", b"cannot allocate")) and any(
             word in error for word in (b"unexpected eof", b"bad header mac", b"failed to decrypt and authenticate payload", b"trailing data",
                                        b"invalid header", b"malformed", b"failed to read header", b"failed to read nonce", b"failed to parse", b"file is empty")):
         raise BrokenArchive("Cannot read the encrypted secret store. Check the copy that was sent.")
-    raise KiwiError("The age program could not open the file. Check that it can run.")
+    raise util.NamedError("age-failed", "The age program could not open the file. Check that it can run.")
 
 
 def _listed(recipients_file):
@@ -1817,7 +1817,7 @@ class Store:
                 try:
                     if not is_identity(key) or hashlib.sha256(self._decrypt(key, blob)).hexdigest() != self._saved_digest(self.runtime()):
                         return     # the usual conflict check stops the save
-                except WrongKey:
+                except (WrongKey, BrokenArchive):
                     return
             folder = tempfile.mkdtemp(prefix="before-save-", dir=self.dir)
             util.write_bytes(os.path.join(folder, FILE), blob, 0o600)

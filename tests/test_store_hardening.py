@@ -173,7 +173,7 @@ class TestTheStore(StoreBase):
                    "failed to parse X25519 recipient: illegal base64 data at input byte 4",
                    "failed to parse mlkem768x25519 recipient: illegal base64 data at input byte 4")
         for kind, lines in ((store.BrokenArchive, damaged), (store.WrongKey, ("no identity matched any of the recipients", "malformed secret key: x")),
-                            (KiwiError, ("failed to open input file \"x\": open x: permission denied", "failed to read header: read x: input/output error"))):
+                            (util.NamedError, ("failed to open input file \"x\": open x: permission denied", "failed to read header: read x: input/output error"))):
             for line in lines:
                 with self.subTest(line=line), self.assertRaises(KiwiError) as e:
                     store._decrypted(types.SimpleNamespace(returncode=1, stdout=b"", stderr=("age: error: %s\n" % line).encode()), "this secret store")
@@ -798,7 +798,7 @@ class TestAgeRefusals(unittest.TestCase):
                         with mock.patch.object(store, "_decrypt", return_value=subprocess.CompletedProcess([], 125, b"", message)):
                             with self.assertRaises(KiwiError) as failed:
                                 read(*args)
-                            self.assertIs(type(failed.exception), KiwiError)
+                            self.assertTrue(util.named(failed.exception, "age-failed"))
 
     def test_hybrid_commands_never_go_to_an_incapable_binary(self):
         if store.pq_possible():

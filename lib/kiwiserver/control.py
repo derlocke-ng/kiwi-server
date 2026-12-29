@@ -1543,7 +1543,8 @@ class Control:
             for name in FLEET_FILES:
                 path = self._fleet_file(name) + ".age"
                 if os.path.isfile(path):
-                    incoming[name] = storemod.decrypt_file(identity, path)
+                    # (its sum first: a file that is replaced meanwhile is taken in once more, never saved over)
+                    incoming[name] = util.sha256_file(path), storemod.decrypt_file(identity, path)
         self.store.unlock(identity, kept=kept)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
             self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
@@ -1560,13 +1561,13 @@ class Control:
                     if os.path.islink(path):
                         os.remove(path)
                     continue
-                data = incoming[name] if name in incoming else storemod.decrypt_file(identity, path + ".age")
+                sha, data = incoming[name] if name in incoming else (util.sha256_file(path + ".age"), storemod.decrypt_file(identity, path + ".age"))
                 util.write_bytes(os.path.join(ram, name), data, 0o600)
                 if os.path.islink(path) or os.path.exists(path):
                     os.remove(path)
                 os.symlink(os.path.join(ram, name), path)
                 self._saved[name] = hashlib.sha256(data).hexdigest()
-                self._age[name] = util.sha256_file(path + ".age")
+                self._age[name] = sha
         except (KiwiError, OSError):            # (OSError: a full RAM; the store does not stay open behind a failed login)
             if was_locked:              # (open already: reload_if_pushed closes it)
                 for name in self._saved:
@@ -3414,6 +3415,9 @@ class Control:
             if isinstance(e, util.LockBusy) or util.named(e, "store-in-use"):       # (says nothing about the password: no wrong try)
                 util.warn("login: %s" % e)
                 self._login_why.set("The secret store is busy. Try again in a minute.")
+                return None
+            if util.named(e, "age-failed"):         # (nor does this)
+                self._login_why.set(str(e))
                 return None
             self._failed(address)
             self.audit(who, "login failed", address=address)

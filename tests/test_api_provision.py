@@ -755,22 +755,22 @@ class TestProvisionApi(StoreBase):
             st, one, _h = self.call("GET", place["acts"][go]["href"], headers={"Accept": "application/json"})
             self.assertEqual(st, 200, one)
             text = json.dumps(one["place"])
-            for words in ("Generic SD/MMC", "C542CARD", "OLDBOOT", "rootfs", "Write the SD card?"):
+            for words in ("Generic SD/MMC", "C542CARD", "OLDBOOT", "rootfs", "Type sda"):       # (something is on it: its name is typed)
                 self.assertIn(words, text)
             do = "card:loquat:%s:%s:%s" % (node, sd["seen"], sd["id"])
             self.assertEqual(one["acts"][do], dict(one["acts"][do], post="/hosts/loquat/card",
                                                    fields={"on": node, "drive": sd["id"], "seen": sd["seen"]}))
             st, body, _c = self.page("/hosts/loquat/card?" + urllib.parse.urlencode({"on": node, "drive": sd["id"]}))
-            self.assertIn("Write the SD card?", body)
+            self.assertIn("Type sda", body)
         started = []
         with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts, kw)) or "j1"):
             req = urllib.request.Request(self.url + "/hosts/loquat/card", data=urllib.parse.urlencode(
-                {"on": node, "drive": sd["id"], "seen": sd["seen"]}).encode(), headers={"Authorization": "Bearer tok"})
+                {"on": node, "drive": sd["id"], "seen": sd["seen"], "typed": "sda"}).encode(), headers={"Authorization": "Bearer tok"})
             try:
                 urllib.request.urlopen(req).close()
             except urllib.error.HTTPError as e:
                 e.close()
-        self.assertEqual(started, [("card", ["loquat", node], {"user": "phone", "at": sd["id"], "module": "seen-" + sd["seen"]})])
+        self.assertEqual(started, [("card", ["loquat", node], {"user": "phone", "at": sd["id"], "module": "seen-%s,typed-sda" % sd["seen"]})])
         failed = {"id": "j1", "hosts": ["loquat", node], "action": "card", "state": "failed", "user": "phone", "ask": {}, "rc": 1}
         with mock.patch.object(self.c, "job", return_value=failed):
             st, page, _c = self.page("/jobs/j1")

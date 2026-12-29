@@ -190,11 +190,23 @@ its name: an account of the same name with another id is somebody else, however 
 that this person can do; an app hides by `may` and keeps no table. A refusal is 403 `{"error": "role", "needs":
 the least role that may}`; a bare 403 or 401 is an ended login. A place's `acts` that the role may not do are null.
 
+**Kiwi Server on a shared computer** (`lib/kiwiserver/nodeview.py`) is a client of the control page, no controller. It asks for a login
+with `"session": true`, the person logs in in the browser, and the answer is a login of the page, sealed to a key made for that one
+request. Key and login stay in the app's memory. The places come from the page as JSON and are drawn with the app's own parts;
+every button is one of the place's `acts`, so the role is checked at the control node.
+
+- On disk are the address, the CA certificate and up to five names last used (`~/.config/kiwi-server/shared`).
+- Lock is `POST /lock-page`. Log out, Switch user and closing the app are `POST /logout`; the next login starts after the answer.
+- A place without parts of its own opens in the browser: network settings, a machine's settings, the network map. Until these are drawn too,
+  shared controllers with *Admin here* stay.
+- A control node that does not answer cannot be told of a lock or a logout. The app forgets the login at once; the control node
+  locks it after its minutes unused and ends it after twelve hours.
+
 **Limits.**
 
 - Kiwi Server on a computer holds the network's data, the secret store's key and the SSH key. A role limits what
   it asks of the control node, not what that computer does with its copy. Operators and viewers use the control
-  page or Kiwi.
+  page, Kiwi, or Kiwi Server on a shared computer (below), which holds none of it.
 - What a controller read while its person was an admin, it knows, and a copy of the network's data from then opens with
   its key. After a role is taken away from somebody not trusted any more: *A controller was lost or stolen* under
   Recovery, as for a removed controller. An SSH certificate signed for it is good until it runs out.

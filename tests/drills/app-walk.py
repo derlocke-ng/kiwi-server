@@ -17,9 +17,12 @@ with it.
 import importlib.machinery
 import importlib.util
 import os
+import shutil
 import sys
+import tempfile
 import threading
 import traceback
+import types
 import madeup  # noqa: E402  (the made-up network the walk opens: its disks, below)
 
 if os.environ.get("KIWI_PRIVATE_SESSION") != "1" or os.environ.get("GDK_BACKEND") not in ("broadway", "wayland"):
@@ -298,6 +301,86 @@ def persons(win):
     yield from settled()
 
 
+JOINS = """#!/usr/bin/env python3
+# `kiwi-server control join PATH --login ADDRESS --porcelain`, as far as Kiwi Server sees it: its lines, and what it reads
+import json, os, sys
+def say(**kw):
+    print(json.dumps(kw), flush=True)
+with open(os.environ["KIWI_WALK_JOINS"], "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+if "--force" not in sys.argv:
+    print("kiwi-error: key-here\\nerror: this computer has a key for that network already", file=sys.stderr)
+    sys.exit(1)
+say(state="asked", page="https://control.example/join/x", name="desk", fingerprint="AB12-CD34")
+say(state="login")
+say(state="yes", by=["mira's phone", "admin", "recovery"])
+key = sys.stdin.readline()
+if not key:
+    sys.exit(1)
+with open(os.environ["KIWI_WALK_JOINS"], "a") as f:
+    f.write("typed %d\\n" % len(key.strip()))
+say(state="wrong-key")
+sys.stdin.readline()
+with open(os.environ["KIWI_WALK_JOINS"], "a") as f:
+    f.write("ended\\n")
+sys.exit(1)
+"""
+
+
+def joins_by_login(win):
+    """Join as controller by logging in: the command's states, the recovery key as its yes, Cancel, and Join again (backlog 670)."""
+    at("Join as controller by a login")
+    folder = tempfile.mkdtemp()
+    command, heard = os.path.join(folder, "kiwi-server"), os.path.join(folder, "heard")
+    with open(command, "w") as f:
+        f.write(JOINS)
+    os.chmod(command, 0o700)
+    os.environ["KIWI_WALK_JOINS"] = heard
+    launched, had_cli, had_launcher = [], win.cli, gui.Gtk.UriLauncher
+    gui.Gtk.UriLauncher = types.SimpleNamespace(new=lambda page: types.SimpleNamespace(launch=lambda *_: launched.append(page)))
+    win.cli = command
+
+    def log():
+        try:
+            with open(heard) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+    try:
+        dlg = gui.JoinDialog(win)
+        dlg.folder = os.path.join(folder, "kiwi")
+        dlg.present(win)
+        yield from settled()
+        if dlg.go.get_sensitive() or dlg.everybody.get_sensitive():
+            raise RuntimeError("Join, or Shared computer, can be pressed with no address")
+        dlg.where.set_text("control.example")
+        dlg.join()
+        yield from until(lambda: isinstance(win.get_visible_dialog(), Adw.AlertDialog), "Join again?")
+        if "--force" in log()[0] or launched:
+            raise RuntimeError("a key that is here was replaced without a question: %s" % log())
+        again = win.get_visible_dialog()
+        again.force_close()
+        dlg.join_by_login("control.example", force=True)        # (its button)
+        yield from until(lambda: dlg.key_group.get_visible(), "the recovery key's row")
+        if launched != ["https://control.example/join/x"] or "mira's phone or another admin" not in dlg.note.get_label().lower() \
+                or "AB12-CD34" not in dlg.note.get_label() or dlg.go.get_label() != "Cancel":
+            raise RuntimeError("the join says %r, its button %r, the browser got %s" % (dlg.note.get_label(), dlg.go.get_label(), launched))
+        dlg.key.set_text("  made up key ")
+        dlg.send_key()
+        yield from until(lambda: "not this network's" in dlg.note.get_label(), "the wrong key's answer")
+        if dlg.key.get_text() or "typed 9" not in log():
+            raise RuntimeError("the typed key stayed, or did not arrive: %s" % log())
+        dlg.join()                                              # (Cancel)
+        yield from until(lambda: "ended" in log(), "the request's end")
+        if dlg.go.get_label() != "Join" or dlg.key_group.get_visible() or dlg.asking:
+            raise RuntimeError("after Cancel the dialog still waits")
+        dlg.force_close()
+        yield from settled()
+    finally:
+        win.cli, gui.Gtk.UriLauncher = had_cli, had_launcher
+        shutil.rmtree(folder)
+
+
 def script(win):
     at("the welcome page")
     yield 1200
@@ -332,6 +415,7 @@ def script(win):
     yield from settled()
     if not FRESH:
         yield from persons(win)
+        yield from joins_by_login(win)
 
     for key, title, _picture, _group in gui.areasmod.keys():      # every area of the sidebar: a page of its own
         at("the area %s" % title)

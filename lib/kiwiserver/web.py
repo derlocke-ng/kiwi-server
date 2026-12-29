@@ -5273,6 +5273,14 @@ def make_app(control: Control):
         """Who logged in with this browser before, its own word alone: nothing here says which names there are (outside review, 29 Dec 2026)."""
         return [n for n in (request.cookies.get(BEEN) or "").split(".") if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", n)][:5]
 
+    def unfinished(request):
+        """The request to join (joinlogin.Asked) whose login this browser began and never brought back, or None. After a wrong password
+        Kanidm (1.12.4) forgets where the login came from: it ends at its list of apps, and that leads to this page."""
+        state = request.cookies.get(ACCOUNT_STATE) or ""
+        about = playmod.begun(control._session_key, state, state.partition("|")[0])[2] or ""
+        a = control.join_logins.at(about[5:], address(request)) if about.startswith("join:") else None
+        return a if a and control.join_logins.shown(a)["state"] in ("login", "elsewhere") else None
+
     def login_view(request, error=None, account=None, out=False, damage=None, typed=False):
         """After logout, end the accounts' sign-in too. Its cookie goes only to the same site. A network with one password shows it beside
         the accounts' login while Control.login would take it. `typed`: one was, and it was wrong."""
@@ -5281,7 +5289,7 @@ def make_app(control: Control):
         if account is None:
             account = accounts or control.account_login()
         here, there = (request.url.hostname or "").split("."), accounts_out()
-        r = page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=damage or control.damaged(), account_login=account,
+        r = page("login.html", joining=unfinished(request), locked=control.locked(), auto=control.auto_state(), damaged=damage or control.damaged(), account_login=account,
                     error=error, out=out, accounts_out=there, keys_wait=control.OPENING_DUE if control._opening_due() else "", names=names,
                     accounts=accounts, password=not account or not accounts and control.password_shown(),
                     emergency=account and not accounts and control.password_emergency(), typed=typed,
@@ -5620,7 +5628,8 @@ def make_app(control: Control):
     def index(request: Request):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
-        if not user(request):
+        # (from the accounts' list of apps, also in a browser that is logged in here: the login page goes on with the device)
+        if not user(request) or request.headers.get("sec-fetch-site") in ("cross-site", "same-site") and unfinished(request):
             return login_page()
         if not classic(request):
             return shared_home(request)

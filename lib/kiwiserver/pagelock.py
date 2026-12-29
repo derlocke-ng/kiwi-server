@@ -187,10 +187,12 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 <p><a href="/recover">Reset with the recovery key</a>.</p>
 <p class="muted">Or in Kiwi Server: <em>Controllers</em>, <em>Network password</em>.</p>
 <p class="muted">Recovery key lost too: <em>Controllers</em>, <em>Credential reset</em>, in Kiwi Server.</p></details>{% endset %}
+{% if joining %}<div class="card"><p>The login for <b>{{ joining.name }}</b> did not finish.</p>
+<a class="btn primary wide" href="/join/{{ joining.id }}">Continue</a></div>{% endif %}
 {% if folded %}<div class="card">
 {% if locked %}{{ closed }}<p>Open the store to log in with your account.</p>
 {% else %}{% if names %}<p class="lk-h muted">{% for name in names %}<b>{{ name }}</b>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
-<a class="btn primary wide" href="/login/account">Log in with account</a>{% endif %}
+<a class="btn {% if not joining %}primary {% endif %}wide" href="/login/account">Log in with account</a>{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}{% if ask_out %}{{ other_account }}{% endif %}</div>
 {% if not accounts %}{% if password %}<details{% if typed %} open{% endif %}><summary>Network password</summary>
 <form method="post" action="/login" class="card">

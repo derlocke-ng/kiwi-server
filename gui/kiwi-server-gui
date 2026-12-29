@@ -7614,6 +7614,9 @@ class JoinDialog(Adw.Dialog):
         box.append(g)
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
         box.append(self.note)
+        self.page_at = ""
+        self.anew = anew_button(win, lambda: self.page_at)
+        box.append(self.anew)
         self.key = Adw.PasswordEntryRow(title="Recovery key", show_apply_button=True)       # (a yes too, where nobody else can give one)
         self.key.connect("apply", lambda *_: self.send_key())
         self.key_group = Adw.PreferencesGroup(visible=False)
@@ -7706,8 +7709,9 @@ class JoinDialog(Adw.Dialog):
             return False
         state = got.get("state")
         if state == "asked":
-            self.fingerprint = got.get("fingerprint") or ""
+            self.fingerprint, self.page_at = got.get("fingerprint") or "", got["page"]
             Gtk.UriLauncher.new(got["page"]).launch(self.win, None, None)
+        self.anew.set_visible(state not in ("yes", "closed"))
         by = got.get("by") or []
         names = [n for n in by if n not in ("admin", "recovery")] + (["another admin"] if "admin" in by else [])
         self.key_group.set_visible(state == "yes" and "recovery" in by)
@@ -7742,6 +7746,7 @@ class JoinDialog(Adw.Dialog):
 
     def quiet_again(self):
         self.key_group.set_visible(False)
+        self.anew.set_visible(False)
         self.go.set_label("Join")
         self.go.add_css_class("suggested-action")
         self.go.set_sensitive(True)
@@ -7878,6 +7883,13 @@ def bare_page(content, subtitle=""):
     return tb
 
 
+def anew_button(win, page):
+    """Opens the browser's page once more while a login is waited for: after a wrong password the accounts forget where it came from."""
+    b = Gtk.Button(label="Open page again", halign=Gtk.Align.CENTER, css_classes=["flat"], visible=False)
+    b.connect("clicked", lambda *_: page() and Gtk.UriLauncher.new(page()).launch(win, None, None))
+    return b
+
+
 class AskingLogin:
     """A login asked of the control node (nodeview.Asking): the browser opens its page, and here it is asked every two seconds how
     that went. `said(words)`: what to show meanwhile. `came(login)`: on the main thread, once. `failed(words)`: it did not."""
@@ -7950,8 +7962,9 @@ class LockPage(Adw.Bin):
         self.label = "Unlock with account" if account else "Unlock"
         self.go = Gtk.Button(label=self.label, halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
         self.go.connect("clicked", lambda *_: self.with_account() if account else self.typed(password=self.entry.get_text()))
-        box.append(self.go)
-        box.append(self.note)
+        self.anew = anew_button(win, lambda: self.asking and self.asking.request and self.asking.request.page)
+        for w in (self.go, self.anew, self.note):
+            box.append(w)
         ends = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
         for label, then in (("Switch user", switch), ("Use recovery key", self.recovery if fleet_dir else None)):
             if then is not None:
@@ -8012,6 +8025,7 @@ class LockPage(Adw.Bin):
         self.go.remove_css_class("suggested-action")
         self.say("Log in in the browser")
         self.asking = AskingLogin(self.win, SHARED_DIR, lambda state: self.say(LOGIN_WAITS.get(state, "Log in in the browser")), self.came, self.failed)
+        self.anew.set_visible(True)
 
     def came(self, login):
         self.stop()
@@ -8028,6 +8042,7 @@ class LockPage(Adw.Bin):
         if self.asking:
             self.asking.stop()
         self.asking = None
+        self.anew.set_visible(False)
         self.go.set_label(self.label)
         self.go.add_css_class("suggested-action")
         self.say("")
@@ -8071,7 +8086,8 @@ class StartPage(Adw.Bin):
         self.rows = rows
         rows.set_visible(bool(people))
         self.people = bool(people)
-        for w in (rows, self.go, self.note, cant):
+        self.anew = anew_button(win, lambda: self.asking and self.asking.request and self.asking.request.page)
+        for w in (rows, self.go, self.anew, self.note, cant):
             box.append(w)
         if not shared:                  # (its own person, also while the control node is away: the recovery key unlocks there)
             back = Gtk.Button(label="Back", halign=Gtk.Align.CENTER, css_classes=["flat"])
@@ -8113,6 +8129,7 @@ class StartPage(Adw.Bin):
         self.go.remove_css_class("suggested-action")
         self.say("Log in in the browser")
         self.asking = AskingLogin(self.win, SHARED_DIR, self.waits, self.came, self.failed)
+        self.anew.set_visible(True)
 
     def waits(self, state):
         if state == "closed":               # nothing can be shown here before an admin's own device opened it
@@ -8136,6 +8153,7 @@ class StartPage(Adw.Bin):
         if self.asking:
             self.asking.stop()
         self.asking = None
+        self.anew.set_visible(False)
         self.still()
         self.say("")
 

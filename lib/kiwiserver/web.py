@@ -2685,7 +2685,7 @@ def picture_layout(machines, devices=0, per_row=4, linked=(), opened=None):
     rows = [dict(name=m["name"], state=seen(m), cap=cap(m), site=m.get("site") or "home", up=m["state"] in ("ok", "warn", "bad"))
             for m in others]
     if opened is not None:
-        rows = picmod.sites(rows, opened, per_row == 1)
+        rows = picmod.sites(rows, opened, picmod.room(340 if per_row == 1 else 1400, nets, opened))
     return picmod.layout(dict(name=master["name"], state=seen(master), cap=mcap), rows, standbys, nets,
                          width=340 if per_row == 1 else picmod.fit_width(rows, nets), narrow=per_row == 1), nets
 

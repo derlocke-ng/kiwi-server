@@ -371,7 +371,7 @@ def _facts():
     """This checkout's kiwiserver.facts: the made-up machines' problems in the real look's words."""
     lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
     if lib not in [os.path.normpath(p) for p in sys.path]:
-        sys.path.append(lib)
+        sys.path.insert(0, lib)          # (before an installed kiwi-server, which may be older)
     from kiwiserver import facts
     return facts
 

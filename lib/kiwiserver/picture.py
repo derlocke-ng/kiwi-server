@@ -30,7 +30,7 @@ TOP, BAR = 46, 34       # in a zone: where the first row starts, where the bar r
 
 
 FEW = 30                # so many machines stand in the picture one by one; of more, a box per site (the owner, 23 and 29 Dec 2026)
-MOST, MOST_NARROW = 48, 8       # so many sites' boxes, on a wide picture and on a phone's; the others are one box more
+ROWS, MOST_NARROW = 10, 8       # so many rows of sites' boxes, and so many of them on a phone; the others are one box more
 SITES = "sites:"        # the zone those boxes stand in
 WRONG = (("bad", "critical"), ("down", "unreachable"), ("warn", "with warnings"))
 
@@ -39,9 +39,17 @@ def _site_name(site):
     return "On site" if site in ("", "home") else str(site)[:1].upper() + str(site)[1:]
 
 
-def sites(machines, opened="", narrow=False):
-    """The machines as the picture shows them: one by one while they are few; else a box per site (`site`: how many, how many of
-    them unreachable; those with something wrong first where not all sites fit), and the machines of the site that is `opened`.
+def room(width, linked=(), opened=""):
+    """How many sites' boxes a picture of this width has room for: a phone's a few, a wide one ten in each column that the linked
+    networks' machines and the opened site leave."""
+    if width < 700:
+        return MOST_NARROW
+    return ROWS * max(1, int((width - 2 * PAD) // CW) - len(_partner_zones(list(linked))) - bool(opened))
+
+
+def sites(machines, opened="", most=MOST_NARROW):
+    """The machines as the picture shows them: one by one while they are few; else a box per site (how many, how many of
+    them unreachable; those with something wrong first where more than `most` sites are there: room()), and the machines of the site that is `opened`.
     A site's box has `opens`: its site ("" for the opened one: a click closes it), or `lists`: it has too many, or it is the box
     of the sites that did not fit: the Machines table lists them (of that site; "" all)."""
     machines = list(machines)
@@ -60,7 +68,6 @@ def sites(machines, opened="", narrow=False):
             own = ms
         way = {"lists": site} if len(ms) > FEW else {"opens": "" if site == opened else site}
         boxes.append((site, box("-".join(site.lower().split()), _site_name(site), ms, **way)))
-    most = MOST_NARROW if narrow else MOST
     if len(boxes) > most:
         order = {k: i for i, (k, _words) in enumerate(WRONG)}
         boxes.sort(key=lambda b: (b[1].get("opens") != "", order.get(b[1]["state"], len(order))))

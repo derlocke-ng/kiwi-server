@@ -82,6 +82,31 @@ class TestLogin(WebBase):
             self.login.post("/lock")
         self.assertFalse(self.c.locked())
 
+    def test_an_answer_after_the_end_brings_no_login_back(self):
+        """Switch user while a place still loads: its answer renews the cookie, after the login ended."""
+        login, real, fresh = self.login, self.api._connection, self.login._token
+
+        class Slow:
+            """The control node's answer comes when the login has ended."""
+            def __init__(self):
+                self.conn = real()
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def getresponse(self):
+                r = self.conn.getresponse()
+                self_api.stop()
+                login.end()
+                r.headers["set-cookie"] = "kiwi_session=%s; HttpOnly; Path=/" % fresh
+                return r
+        self_api = mock.patch.object(self.api, "_connection", Slow)
+        self_api.start()
+        login.place("/machines")
+        self.assertEqual((login._token, login.csrf), ("", ""))
+        with self.assertRaises(nodeview.Ended):
+            login.place("/machines")
+
     def test_locked_at_the_control_node(self):
         self.login.lock()
         self.assertTrue(self.login.locked())

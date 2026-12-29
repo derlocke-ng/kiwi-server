@@ -298,7 +298,7 @@ class Device(server.Base):
         fleet = config.Fleet.load(path)
         cli.change_state(fleet, lambda st: st.setdefault("rendered", {}).update(gate="v2:a", papaya="v2:b", lychee="v2:b"))
         self.run_cli("device", "groups", path, "anna", "staff")
-        self.assertEqual(cli.groups_waiting(fleet, ["gate"]), {"anna": {"machines": ["gate"], "was": ["family"]}})
+        self.assertEqual(cli.groups_waiting(fleet, ["gate"]), {"anna": {"machines": ["gate"], "less": ["family"]}})
         self.assertEqual(cli.groups_waiting(fleet, []), {})
         info = {"groups": {n: g["subnet"] for n, g in GROUPS.items()}, "member_of": config.Fleet.load(path).member_of(), "admin_groups": ["devices"],
                 "groups_wait": cli.groups_waiting(fleet, ["gate"])}

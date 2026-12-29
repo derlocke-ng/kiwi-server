@@ -235,7 +235,7 @@ def _block(fleet, h, first, prim, sb, subnet, endpoint):
     # (cli.master_address), so the first one's is not taken along
     if isinstance(rb.get("vpn-server"), dict):
         s, mine_s = dict(rb["vpn-server"]), own.get("vpn-server") if isinstance(own.get("vpn-server"), dict) else {}
-        for k in NOT_TAKEN + ("groups", "server_ip"):
+        for k in NOT_TAKEN + ("groups", "member_of", "server_ip"):
             if k not in mine_s:
                 s.pop(k, None)
         if "server_ip" not in mine_s:       # written down: it must not move when a machine or device comes or goes
@@ -389,6 +389,10 @@ def _change(fleet, name, subnet=""):
         if not pv.get("vpn-server"):
             del pv["vpn-server"]
     text = _texts(before, first.name, name, role, block, last, groups)
+    members = vs.get("member_of") if isinstance(vs, dict) else None
+    if members:             # the groups of single devices: beside the groups, for both masters
+        accessmod.put_members(want, first.name, role, members, everywhere=True)
+        text = text and accessmod.rewrite_members(text, first.name, role, members, everywhere=True)[0]
     try:
         kept = text is not None and yaml.safe_load(text) == want
     except yaml.YAMLError:

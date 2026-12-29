@@ -408,6 +408,24 @@ class TestMasters(Base):
         self.resolved(g, "crumble-b")
         self.assertEqual(g.hosts["crumble-b"].module_settings["vpn-server"]["groups"]["kids"]["subnet"], "10.10.7.0/24")
 
+    def test_the_groups_of_single_devices_go_along(self):
+        """vpn-server.member_of beside the groups (backlog 685): on one master only, a device in no group would reach everything over
+        the other."""
+        text = (FLEET % "").replace("      vpn-server: {wg_host: vpn.example.org, public_ip: 198.51.100.7}\n",
+                                    "      vpn-server:\n        wg_host: vpn.example.org\n"
+                                    "        groups:\n          kids: {subnet: 10.10.7.0/24, reach: [apps]}\n"
+                                    "        member_of:\n          tablet: [kids]\n          old: []\n")
+        f = self.network(text=text)
+        masters.in_use(f, "crumble-b")
+        g = config.Fleet.load(f.path)
+        self.assertEqual(g.raw["defaults"]["master"]["vpn-server"]["member_of"], {"tablet": ["kids"], "old": []})
+        for name in ("crumble", "crumble-b"):
+            self.assertNotIn("member_of", g.raw["hosts"][name]["master"]["vpn-server"])
+            self.resolved(g, name)
+            self.assertEqual(g.hosts[name].module_settings["vpn-server"]["member_of"], {"tablet": ["kids"], "old": []})
+        self.assertEqual(g.errors, [])
+        self.assertIn("this comment stays", util.read_text(f.path))
+
     def test_a_layout_the_text_edit_does_not_follow_is_written_anew(self):
         f = self.network(text=(FLEET % "").replace("    standby:\n      crumble-b:          # the second machine at the hoster\n"
                                                    "        target: debian\n        endpoint: 45.0.0.8\n",

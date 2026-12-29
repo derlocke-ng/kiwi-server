@@ -639,7 +639,7 @@ def device_rows(folder, names, info):
     groups = (info or {}).get("groups") or {}
     member_of, closed = (info or {}).get("member_of") or {}, (info or {}).get("no_group") or ""
     admin, never = set((info or {}).get("admin_groups") or []), set((info or {}).get("admin_blocked") or [])
-    waits = (info or {}).get("groups_wait") or {}
+    waits, ways = (info or {}).get("groups_wait") or {}, (info or {}).get("group_exits") or {}
     two = masters_in_use(info)
     # the master a device connects to (its Endpoint) and that master's site
     masters = {str(h.get("wg_host")): (h["name"], h.get("site") or "home") for h in (info or {}).get("hosts") or [] if h.get("wg_host")}
@@ -680,7 +680,8 @@ def device_rows(folder, names, info):
         wait = waits.get(n)
         row = {"name": n, "address": addr, "group": ", ".join(mine), "groups": mine, "reaches": reaches,
                "admin": reaches == "everything" or bool(admin & set(mine) and not never & set(mine)),
-               "waits": {"machines": wait["machines"], "less": [g for g in wait["was"] if g not in mine]} if wait else None, "master": at[0], "site": at[1],
+               "exit_from": next((g for g in mine if ways.get(g)), "") if len({ways[g] for g in mine if ways.get(g)}) > 1 else "",
+               "waits": {"machines": wait["machines"], "less": list(wait.get("less") or [])} if wait else None, "master": at[0], "site": at[1],
                "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
                "tunnel_choice": own.get(n),
                "own_key": wgconf.own_key(text)}         # its key made on the phone: nothing here to scan
@@ -692,7 +693,7 @@ def device_rows(folder, names, info):
                 except OSError:
                     pass
             row.update(places=device_places(configs, two),
-                       internet=internet_of(configs, two, groups, (info or {}).get("exits")))
+                       internet=internet_of(configs, two, groups, (info or {}).get("exits"), mine))
         out.append(row)
     return out
 
@@ -882,11 +883,11 @@ def internet_master(text, masters, owner=""):
     return peer_masters(text, masters)[0] or (owner if len(peers) == 1 else "")
 
 
-def internet_of(configs, masters, groups=None, exits=None):
+def internet_of(configs, masters, groups=None, exits=None, mine=None):
     """The master that carries a device's Internet, from its configs ({master: config text}, the network's first
     master's under its name). A phone's one config has a peer per master: its first peer says it (internet_master).
     A computer has a config per master, and its agent makes its first connection to its group's exit
-    (`exits`: {group: master}, `groups`: {group: subnet}), else to the network's first master."""
+    (`exits`: {group: master}, `groups`: {group: subnet}; `mine`: its groups where they are named), else to the network's first master."""
     first = (configs or {}).get(masters[0]["name"], "") if masters else ""
     if not first:
         return ""
@@ -894,7 +895,7 @@ def internet_of(configs, masters, groups=None, exits=None):
         return internet_master(first, masters)
     addr = (_addresses(first) or [""])[0]
     group = next((g for g, net in (groups or {}).items() if _in(addr, net)), "")
-    way = (exits or {}).get(group) or masters[0]["name"]
+    way = next((exits[g] for g in ([group] if mine is None else mine) if (exits or {}).get(g)), masters[0]["name"])
     if not configs.get(way):
         way = masters[0]["name"]
     return internet_master(configs[way], masters, way)

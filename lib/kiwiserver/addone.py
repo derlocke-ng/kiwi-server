@@ -92,7 +92,7 @@ def fields(way, groups=(), pick="", name=""):
     if groups:
         out.append(f("group", GROUP, "choice", GROUP_INFO, pick or None, choices=[
             {"value": g["name"], "label": g["name"], "sub": g.get("says") or "", "admin": g.get("admin") is True}
-            for g in groups]))
+            for g in groups] + [{"value": "none", "label": "No group", "sub": "Reaches nothing until it is in one", "admin": False}]))
     if way != "managed":
         out.append(f("manage", MANAGE, "check", MANAGE_INFO_PHONE if phone else MANAGE_INFO_PC, phone and opens_admin(groups, pick)))
     out.append(f("traffic", TRAFFIC, "choice", TUNNEL_INFO_PHONE if phone else TRAFFIC_INFO, traffic_default(way),

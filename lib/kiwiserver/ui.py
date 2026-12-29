@@ -772,8 +772,13 @@ def home(net):
     # changes not applied yet, as the control node judges them: a group of the place, so that Kiwi shows what the page
     # shows (owner, 13 Dec 2026: the page said crumble-b waits, Kiwi said all is well). Kiwi Server has its foot bar.
     waits = [m for m in net.get("machines") or [] if m.get("pending") == "Not applied"]
-    if waits:
-        parts.append(group("Not applied yet", [row(m["name"], "Changed since its last apply", dot="warn", go="/hosts/%s" % m["name"],
+    regrouped = [{"name": n, "waits": w} for n, w in sorted(((net.get("info") or {}).get("groups_wait") or {}).items())]
+    if regrouped:
+        parts.append(group("Not applied yet", [row(d["name"], groups_wait(d), dot="warn", go="device-group:%s" % d["name"]) for d in regrouped],
+                           key="groups-wait", where="app"))
+    if waits or regrouped:
+        parts.append(group("Not applied yet", [row(d["name"], groups_wait(d), dot="warn", go="/devices/%s/group" % d["name"])
+                                                for d in regrouped] + [row(m["name"], "Changed since its last apply", dot="warn", go="/hosts/%s" % m["name"],
                                                     buttons=[button("Apply", "apply:%s" % m["name"], "suggested")])
                                                 for m in waits], key="waiting", where="page"))
     # a machine that keeps itself current and does not stand where the network says: what failed or is on its way. What waits for
@@ -3386,7 +3391,7 @@ def unlock_order_hint(machines, names):
 
 
 # ---- Devices ----
-DEVICE_COLS = (("name", "DEVICE", ""), ("group", "GROUP", "Its VPN group: what it may reach (Access rules)"),
+DEVICE_COLS = (("name", "DEVICE", ""), ("group", "GROUPS", "Its VPN groups: what it may reach (Access rules)"),
                ("address", "VPN ADDRESS", ""), ("traffic", "TRAFFIC", "VPN traffic"), ("menu", "", ""))
 DESKTOP_COLS = (("name", "DESKTOP", ""), ("state", "STATE", ""), ("box", "VM HOST", ""), ("os", "OPERATING SYSTEM", ""),
                 ("vpn", "VPN", ""), ("disk", "DISK", ""), ("updates", "OS UPDATES", ""), ("menu", "", ""))
@@ -3401,38 +3406,79 @@ def cell(text, pill=None, tip="", mono=False, dim=False):
     return {"text": "–" if empty else str(text), "pill": pill, "tip": tip, "mono": mono and not empty, "dim": dim or empty}
 
 
-VPN_GROUP_INFO = "Access rules apply per group. Moved: a new VPN address in the group's subnet, the same WireGuard key."
+VPN_GROUP_INFO = "Several add up; what one of them blocks stays blocked. Without a group it reaches nothing. Its VPN address stays."
+NO_GROUP = {"nothing": "No group: nothing", "everything": "No group: everything", "": ""}
 
 
-def vpn_group_form(name, d, choices, desktop=False):
-    """The VPN group of a device or a desktop with a place on the VPN, changed (control.set_device_group, `enroll
-    --existing --group`): a choice of the groups and Move, asked first. `d`: its row (machtable.device_rows: address,
-    group, split); `choices`: addone.groups ([{name, says}]), the phones' one-time group never among them. None without
-    a group to choose."""
+def groups_words(d):
+    """A device's VPN groups in a cell or a line; without one, what it reaches (machtable.device_rows)."""
+    return ", ".join(machtable.device_groups(d or {})) or NO_GROUP.get((d or {}).get("reaches") or "", "")
+
+
+def groups_wait(d):
+    """What waits for an Apply at a device: its groups were changed, and these machines keep the rules from before. "" for nothing."""
+    w = (d or {}).get("waits")
+    if not w:
+        return ""
+    return "Still has the access of %s" % ", ".join(w["less"]) if w.get("less") else "New groups do not count yet"
+
+
+def vpn_group_form(name, d, choices, exits=None):
+    """The VPN groups of a device or a desktop with a place on the VPN (control.set_device_groups, `device groups`): a tick for
+    each, all that are ticked count. `d`: its row (machtable.device_rows); `choices`: addone.groups ([{name, says}]), the
+    phones' one-time group never among them; `exits`: {group: where its Internet leaves}: with two ticked that name different ones, which
+    counts. None without a group to choose."""
     from . import access
-    opts = [(c["name"], "%s: %s" % (c["name"], c["says"]) if c.get("says") else c["name"])
-            for c in choices or [] if c["name"] != access.JOIN_GROUP]
-    if not opts:
+    groups = [c for c in choices or [] if c["name"] != access.JOIN_GROUP]
+    if not groups:
         return None
-    now = (d or {}).get("group") or ""
-    if now not in [v for v, _l in opts]:
-        opts.insert(0, ("", "none"))
-    after = ("Its VPN is down until its machine agent has the new profile." if desktop
-             else "Its WireGuard config is made again; the one it has stops working.")
-    return {"kind": "form", "title": "VPN group", "key": "vpn-group", "do": "vpn-group:" + name, "info": VPN_GROUP_INFO,
-            "fields": [{"name": "group", "label": "VPN group", "kind": "choice", "value": now, "options": opts}],
-            "submit": dict(button("Move", "vpn-group:" + name, "suggested"),
-                           ask=["Move %s to another VPN group?" % name, "It gets a new VPN address. " + after, "Move"])}
+    mine = machtable.device_groups(d or {})
+    fields = [{"name": "in:" + c["name"], "label": c["name"], "kind": "check", "value": "1" if c["name"] in mine else "", "hint": c.get("says") or ""}
+              for c in groups]
+    ways = [g for g in mine if (exits or {}).get(g)]
+    if len({exits[g] for g in ways}) > 1:
+        fields.append({"name": "exit", "label": "Exit through", "kind": "choice", "value": ways[0],
+                       "options": [(g, "%s (%s)" % (exits[g], g)) for g in ways]})
+    # (from before, in no group: Save takes away what it reaches now, ticked or not)
+    ask = ["Save the VPN groups of %s?" % name, "It reaches everything now. After Save it reaches what its groups give, without a group nothing.",
+           "Save"] if (d or {}).get("reaches") == "everything" else None
+    return {"kind": "form", "title": "VPN groups", "key": "vpn-group", "do": "vpn-group:" + name, "info": VPN_GROUP_INFO,
+            "fields": fields, "submit": button("Save", "vpn-group:" + name, "suggested", ask=ask)}
 
 
-def vpn_group_place(name, d, choices):
-    """A device's VPN group, a page of its own (its ⋮ in the Devices table: VPN group…; docs/design/look.md, a form is a
-    page): its VPN address and group now, the groups, Move."""
-    form = vpn_group_form(name, d, choices)
-    now = row("Now", " · ".join(x for x in ((d or {}).get("address"), (d or {}).get("group") or "no group") if x),
-              property=True, lines=0)
-    return {"key": "vpn-group", "title": name, "sub": "VPN group", "back": {"to": "/devices", "label": "Devices"},
-            "parts": [group("", [now])] + ([form] if form else [
+def vpn_groups_typed(typed, d):
+    """The form's fields as sent, back into the device's groups: the ones it has keep their place, the new ones come after them, and the
+    one whose exit was chosen comes first."""
+    want = {k[3:] for k, v in typed.items() if k.startswith("in:") and v}
+    out = [g for g in machtable.device_groups(d or {}) if g in want]
+    out += sorted(want - set(out))
+    first = str(typed.get("exit") or "")
+    return sorted(out, key=lambda g: g != first) if first in out else out
+
+
+def vpn_group_waits(d):
+    """A group of the place with what waits for an Apply, and the button for it; [] when nothing does."""
+    if not (d or {}).get("waits"):
+        return []
+    todo = d["waits"]["machines"]
+    go = [button("Apply" if len(todo) == 1 else "Apply %s" % m, "apply:" + m, "suggested") for m in todo] if len(todo) < 4 \
+        else [button("Update network", "update-all", "suggested")]
+    less, on = ", ".join(d["waits"].get("less") or []), ", ".join(todo)
+    return [group("", [row("Waits for Apply", "Still has the access of %s until Apply on %s" % (less, on) if less else "New groups count after Apply on %s" % on,
+                           dot="warn", lines=0, buttons=go)], key="groups-wait")]
+
+
+def vpn_group_place(name, d, choices, exits=None):
+    """A device's VPN groups, a page of its own (its ⋮ in the Devices table: VPN groups…; docs/design/look.md, a form is a
+    page): its VPN address and groups now, what waits for an Apply, the groups."""
+    form = vpn_group_form(name, d, choices, exits)
+    d = d or {}
+    rows = [row("Now", " · ".join(x for x in (d.get("address"), groups_words(d) or "no group") if x), property=True, lines=0)]
+    if d.get("exit_from"):
+        rows.append(row("Exit", "%s, by the group %s" % (exits.get(d["exit_from"]) if exits else d.get("internet") or "", d["exit_from"]),
+                        property=True, info="Its groups name different exits: the first one counts."))
+    return {"key": "vpn-group", "title": name, "sub": "VPN groups", "back": {"to": "/devices", "label": "Devices"},
+            "parts": [group("", rows)] + vpn_group_waits(d) + ([form] if form else [
                 {"kind": "status", "icon": "network-vpn-symbolic", "title": "No VPN groups",
                  "desc": "Access rules makes them.", "buttons": [button("Access rules", "/access", "suggested")]}])}
 
@@ -3445,11 +3491,13 @@ def device_row(d, groups=False):
     address = ", ".join("%s %s" % (a or "–", " ".join(on)) for a, on in machtable.places_by(places)) if places else d.get("address")
     change = "full" if d.get("split") else "split"
     again = "" if d.get("own_key") else " It needs its new QR code or WireGuard config afterwards."
-    return {"name": d["name"], "sub": "", "tags": [], "go": None, "mark": ("device", d["name"]),
-            "cells": {"group": cell(d.get("group")), "address": cell(address, mono=True),
+    said = groups_words(d) or d.get("group")
+    return {"name": d["name"], "sub": "Waits for Apply" if d.get("waits") else "", "tags": [], "go": None, "mark": ("device", d["name"]),
+            "cells": {"group": cell(said, tip=groups_wait(d), dim=not machtable.device_groups(d)), "address": cell(address, mono=True),
                       "traffic": cell(("Split tunnel" if d.get("split") else "Full tunnel")
                                       + (" · exit %s" % d["internet"] if d.get("internet") else ""),
-                                      tip="Exit through %s: the first master in its WireGuard config" % d["internet"]
+                                      tip=("Exit through %s: " % d["internet"] + ("by its group %s" % d["exit_from"] if d.get("exit_from")
+                                                                                   else "the first master in its WireGuard config"))
                                       if d.get("internet") else "")},
             "menu": [{"label": "Show QR code", "line": "Its WireGuard config again, to scan or save", "do": "device-qr:%s" % d["name"]},
                      {"label": "%s tunnel…" % change.capitalize(),
@@ -3460,9 +3508,9 @@ def device_row(d, groups=False):
                                else "Only the network goes through the VPN; its own Internet stays as it is."
                                + (" " + addone.TUNNEL_LOCK if d.get("own_key") else "")) + again, "Change"]}]
             # (its exit, two masters in use, is its VPN group's: Exit through in Access rules, at that group; 514)
-            + ([{"label": "Exit through…", "line": "Set for its group under Access rules", "do": "/access#who-%s" % d["group"]}]
-               if d.get("internet") and d.get("group") else [])
-            + ([{"label": "VPN group…", "line": "A new VPN address in another group", "do": "device-group:%s" % d["name"]}]
+            + ([{"label": "Exit through…", "line": "Set for its group under Access rules", "do": "/access#who-%s" % (d.get("exit_from") or machtable.device_groups(d)[0])}]
+               if d.get("internet") and machtable.device_groups(d) else [])
+            + ([{"label": "VPN groups…", "line": "Access rights; its VPN address stays", "do": "device-group:%s" % d["name"]}]
                if groups and not d["name"].endswith("-join") else [])
             + ([{"label": "Lock tunnel" if d["tunnel_choice"] else "Allow tunnel change",
                  "line": "Only an admin changes it then" if d["tunnel_choice"] else "The person may choose full or split then",
@@ -4061,13 +4109,13 @@ def desk_apps(block):
 
 def desktop_settings(v):
     """A desktop's Settings, one form: This desktop (managed, its VPN), Tunnel, Disk (its Tang servers), Installation;
-    with a place on the VPN and VPN groups to choose, its VPN group above it (vpn_group_form: Move, a step of its own)."""
+    with a place on the VPN and VPN groups to choose, its VPN groups above it (vpn_group_form: a step of its own)."""
     name, block, inst = v["name"], v.get("block") or {}, v.get("install") or {}
     managed = block.get("kind") == "managed"
     place = v.get("vpn") if v.get("on_vpn") else None       # (its row as the Devices table reads it: address, group, split)
     rows = [field("Managed desktop", "managed", "switch", managed,
                   sub="Network accounts, no local admin"),
-            row("On the VPN", " · ".join(x for x in (place.get("address"), place.get("group")) if x) if place and place.get("address")
+            row("On the VPN", " · ".join(x for x in (place.get("address"), groups_words(place)) if x) if place and place.get("address")
                 else ("yes, as %s" % name) if v.get("on_vpn") else ("its report shows the tunnel %s" % v["links"])
                 if v.get("links") else "none", property=True, lines=0)]
     # Auto-connect (backlog 196, 18 Dec 2026): with a place on the VPN, or while it is off (to be turned on again)
@@ -4125,9 +4173,9 @@ def desktop_settings(v):
         field("Admin SSH key", "admin_key", "entry", inst.get("admin_key") or "", hint="logs in as kiwi",
               info="An SSH public key that may log in as the local admin user kiwi. Empty: none.")],
         desc="Its next install media are made with these.", key="install"))
-    # its VPN group: a step of its own beside the form (Move, asked first), as a device's VPN group page has it
-    moved = vpn_group_form(name, place, v.get("groups"), desktop=True) if place else None
-    return ([moved] if moved else []) + [sheet(inner, "desk-save:" + name,
+    # its VPN groups: a step of its own beside the form, as a device's VPN groups page has it
+    moved = vpn_group_form(name, place, v.get("groups"), v.get("exits")) if place else None
+    return (vpn_group_waits(place) + [moved] if moved else []) + [sheet(inner, "desk-save:" + name,
                                                note="Only what you change is saved. Apply profile brings it to the desktop.")]
 
 
@@ -4417,6 +4465,8 @@ ADMIN_INFO = ("Control page, Portainer, Pi-hole, backups. Not in All VPN without
 EXIT_INFO = ("The master its devices exit through to the Internet. When that master is unreachable, a desktop switches to the "
              "other. A phone with Kiwi fetches its new WireGuard config; a WireGuard app scans its new QR code.")
 ONION_DESC = ("Public via Tor; with client authorization, keyholders only. Exits at the master.")
+BLOCK_INFO = ("Machines, services like cloud.papaya, ports, internet, peers or admin. A block wins over what another group of the same "
+              "device gives.")
 KINDS = {"group": "VPN group", "lan": "LAN group", "network": "linked network"}
 
 
@@ -4479,12 +4529,19 @@ def access(rules, hidden=None, loose=(), error="", saved="", follow=False):
                                   options=[(x, x) for x in masters], info=EXIT_INFO))
         if is_group:
             rows.append(field("Admin services", "admin." + n, "switch", bool(w.get("admin")), info=ADMIN_INFO))
+            if kind == "group":
+                rows.append(field("Blocked", "b." + n, "entry", " ".join(w.get("block") or []), hint="like lychee:22 internet", info=BLOCK_INFO))
         else:
             rows.append(row("Allowed IPs, exit", "Under Linked networks", go="/federation"))
         devices = ", ".join(w.get("devices") or [])
-        desc, now = " · ".join(x for x in (KINDS.get(kind, kind), w["range"]) if x), "Now: %s." % w["says"]
-        fits = len(desc) + len(now) + 2 <= TEXT_LIMITS["desc"]
-        desc, more = "%s. %s" % (desc, now) if fits else desc, info_of("" if fits else now, ("Devices: " + devices) if devices else "")
+        desc = " · ".join(x for x in (KINDS.get(kind, kind), w["range"]) if x)
+        more = []                       # (what does not fit there is in its info)
+        for said in ["Now: %s." % w["says"]] + (["Blocked: %s." % w["blocks"]] if w.get("blocks") else []):
+            if more or len(desc) + len(said) + 2 > TEXT_LIMITS["desc"]:
+                more.append(said)
+            else:
+                desc = desc + (" " if desc.endswith(".") else ". ") + said
+        more = info_of(*more, ("Devices: " + devices) if devices else "")
         inner.append(group(n, rows, desc=desc, info=more, key="who:" + n, fold=len(who) > 2))
     if hidden is not None:
         rows = []
@@ -4526,7 +4583,7 @@ def access(rules, hidden=None, loose=(), error="", saved="", follow=False):
             info="Nothing: set access after saving. Every app: users. All VPN and admin: admins' devices.")],
         desc="A device goes into it under Devices, Add device."))
     parts.append(sheet(inner, "access-save"))
-    said = ["Devices in no group reach everything on the VPN"]
+    said = ["Devices in no group that reach everything on the VPN" if loose else "Devices in no group reach nothing"]
     for i, n in enumerate(loose or []):         # (each one's VPN group page, where it is moved into one: 514)
         said += [": " if not i else ", ", said_link(n, "device-group:%s" % n)]
     parts.append({"kind": "note", "text": said_plain(said + ["."]), "said": said + ["."]})
@@ -4556,6 +4613,8 @@ def access_changes(rules, typed):
         changes[n] = dict({"reach": reach}, **{k: "%s.%s" % (k, n) in typed for k in ("peers", "internet", "admin")})
         if typed.get("exit." + n):
             changes[n]["exit"] = str(typed["exit." + n])
+        if w["kind"] == "group" and "b." + n in typed:
+            changes[n]["block"] = str(typed["b." + n] or "").lower().split()
     return changes
 
 

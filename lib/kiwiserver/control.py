@@ -10513,6 +10513,7 @@ class Control:
             roles, ms, servers = rolesmod.discover(), cli.modset(fleet), []
             for m in fleet.masters():
                 rolesmod.resolve_settings(roles[m.role], m, ms)
+                fleet.fill_members(m.module_settings["vpn-server"])       # (the devices with groups of their own)
                 servers.append(m.module_settings["vpn-server"])
             groups = near.vpn_groups(servers)
         except (KiwiError, OSError, ValueError, TypeError, AttributeError, KeyError) as e:
@@ -13422,7 +13423,7 @@ class Control:
             said = 0
         return self._read_once("devices", read, also=(tuple(names), changed, said, tuple(sorted(groups.items())),
                                                       tuple(sorted(masters.items())), json.dumps(two, sort_keys=True),
-                                                      json.dumps([info.get(k) for k in ("exits", "member_of", "no_group", "groups_wait", "admin_groups",
+                                                      json.dumps([info.get(k) for k in ("exits", "group_exits", "member_of", "no_group", "groups_wait", "admin_groups",
                                                                                         "admin_blocked")], sort_keys=True)))
 
     def device_config(self, name):

@@ -313,6 +313,11 @@ def view(groups, partners, found, domain, device_addresses=None, member_of=None)
     return rows
 
 
+def loose_devices(rules):
+    """The devices in no group that reach everything, from before a new one had to be in a group (`access --porcelain`)."""
+    return sorted(n for n, d in ((rules or {}).get("devices") or {}).items() if d.get("reaches") == "everything")
+
+
 class Wrong(KiwiError):
     """What is wrong in a request, by its field ({"kids.admin": why}): the API answers 400 with `wrong`."""
 

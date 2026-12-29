@@ -1572,7 +1572,7 @@ class TestTheAgent(Harness):
         self.apply()
         self.w("state/exit", "b\n")
         f = network_folder(self)
-        f.exit_order = lambda address: list(reversed(f.masters()))
+        f.exit_order = lambda address, name="": list(reversed(f.masters()))
         self.give(clientagent.profile(f, "desk"))
         self.assertEqual(lines_of(self.body, "master"), ["a crumble-b 10.11.0.2 home 10.11.0.2 10.10.0.2", "b crumble 10.10.0.1 home 10.10.0.1 10.10.0.1"])
         self.apply()

@@ -2768,9 +2768,7 @@ class AccessDialog(Area):
         except (ValueError, KeyError, TypeError):
             self.hidden = None
         self.rules = data or None
-        grouped = {d for w in data.get("who") or [] for d in w.get("devices") or []}
-        loose = sorted(d for d in machtable.device_names(os.path.join(self.win.doc.dir, "secrets", "devices")) if d not in grouped) \
-            if data and not self.win.locked() else []
+        loose = accessmod.loose_devices(data) if data and not self.win.locked() else []
         place = uimod.access(self.rules, self.hidden, loose, "" if data else "The rules could not be read: %s" % (
             (err.strip().splitlines() or ["no answer"])[-1]))
         self.fields = {}
@@ -7247,18 +7245,6 @@ class DeviceDialog(Area):
         dlg.connect("response", resp)
         dlg.present(self)
 
-    def moved(self, rc, text, name, group):
-        """Its VPN group changed (Window.vpn_group): its new QR code and config, as after a change of its traffic."""
-        if rc != 0:
-            self.win.toast((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1], "warn")
-            return False
-        own = self.own_key(os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf"))
-        self.win.toast("%s is in the VPN group %s now%s" % (name, group, "" if own else ": scan its new QR code on the device"))
-        self.win.sync(after_save=True)
-        self.done(0, "", name)
-        self.fill()
-        return False
-
     def changed(self, rc, text, name):
         if rc != 0:
             self.note.set_label((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1])
@@ -7272,14 +7258,14 @@ class DeviceDialog(Area):
         return False
 
     def group_page(self, name):
-        """Its VPN group, a page of its own (kiwiserver.ui.vpn_group_place, as the control page's /devices/NAME/group): its
-        address and group now, the groups, Move (Window.vpn_group)."""
+        """Its VPN groups, a page of its own (kiwiserver.ui.vpn_group_place, as the control page's /devices/NAME/group): its
+        address and groups now, a tick for each group, Save (Window.vpn_group)."""
         folder = os.path.join(self.win.doc.dir, "secrets", "devices") if self.win.doc.path else ""
         row = next(iter(machtable.device_rows(folder, [name], self.win.fleet_info or {})), None) \
             if folder and os.path.isfile(os.path.join(folder, name + ".conf")) else None
         if row is None:
             return self.win.toast("%s has no place on the VPN here" % name)
-        place = uimod.vpn_group_place(name, row, self.win.vpn_choices())
+        place = uimod.vpn_group_place(name, row, self.win.vpn_choices(), (self.win.fleet_info or {}).get("group_exits"))
         col = Column()
         col.show(self.win.ui_draw(place["parts"]))
         self.nav.pop_to_tag("devices")
@@ -10650,9 +10636,9 @@ class Window(Adw.ApplicationWindow):
              "locked": self.locked(), "orders": None, "why": "Loading…" if not self.locked() and self.doc.path
              else "The secret store is closed: open it to ask the control node."}
         v["luks_kept"] = not self.locked() and clientagent.disk_by_network(block)
-        if v["on_vpn"] and not self.locked():       # its VPN group, and the ones it may be moved to (vpn_group_form)
+        if v["on_vpn"] and not self.locked():       # its VPN groups, and the ones there are (vpn_group_form)
             v.update(vpn=next(iter(machtable.device_rows(os.path.dirname(conf), [name], self.fleet_info or {})), None),
-                     groups=self.vpn_choices())
+                     groups=self.vpn_choices(), exits=(self.fleet_info or {}).get("group_exits"))
         place = uimod.desktop_place(v)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18, margin_start=4, margin_end=4)
         top = Gtk.Box(spacing=8)
@@ -10755,11 +10741,8 @@ class Window(Adw.ApplicationWindow):
         return known if [c["name"] for c in known] == names else addone.groups([], names, info.get("default_group") or "")
 
     def vpn_group(self, name, typed):
-        """Its VPN group, changed (kiwiserver.ui.vpn_group_form's Move, asked first; the control page's does the same through
-        control.set_device_group): every master gives it an address in the group's range and keeps its key, split or full
-        tunnel as it was (`enroll --existing --group`, as Devices' change of its traffic runs `enroll --existing`). A device
-        shows its new QR code; a desktop takes it with its next profile."""
-        group = str((typed or {}).get("group") or "").strip()
+        """Its VPN groups, changed (kiwiserver.ui.vpn_group_form; the control page's does the same through
+        control.set_device_groups): `device groups`. Its VPN address and config stay; the machines take it with their next Apply."""
         if not self.doc.path:
             return
         folder = os.path.join(self.doc.dir, "secrets", "devices")
@@ -10767,33 +10750,29 @@ class Window(Adw.ApplicationWindow):
             if os.path.isfile(os.path.join(folder, name + ".conf")) else {}
         if not row:
             return self.toast("%s has no place on the VPN here" % name)
-        if not group:
-            return self.toast("Pick a VPN group")
-        if group == row.get("group"):
-            return self.toast("%s is in the VPN group %s already" % (name, group))
+        groups = uimod.vpn_groups_typed(typed or {}, row)
+        if groups == machtable.device_groups(row) and row.get("reaches") != "everything":
+            return self.toast("%s: nothing changed" % name)
         desk, path, cli = name in self.clients_of(), self.doc.path, self.cli
-        self.toast("Moving %s to the VPN group %s…" % (name, group))
+        self.toast("Changing the VPN groups of %s…" % name)
 
         def work():
-            rc, out, err = run_cli(cli, ["enroll", path, name, "--existing", "--group", group] + (["--split"] if row.get("split") else []),
-                                   timeout=300)
+            rc, out, err = run_cli(cli, ["device", "groups", path, name] + (groups or [accessmod.NONE]), timeout=300)
             GLib.idle_add(done, rc, err or out)
 
         def done(rc, text):
-            if not desk:
-                self.area_do("devices", lambda a: a.moved(rc, text, name, group))
-                return False
             if rc != 0:
                 self.toast((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1], "warn")
                 return False
-            self.toast("%s is in the VPN group %s now. Its next profile brings the new VPN address." % (name, group))
+            self.toast("%s is in %s now. Apply brings it to the machines." % (name, ", ".join(groups)) if groups
+                       else "%s is in no group now. Apply brings it to the machines." % name)
             self.sync(after_save=True)
             holder = self.area_bins.get("devices")
             area = holder.get_child() if holder is not None else None
-            if isinstance(area, DeviceDialog):      # (moved from Devices: its group page is done)
+            if isinstance(area, DeviceDialog):      # (changed from Devices: its groups page is done)
                 area.nav.pop_to_tag("devices")
                 area.fill()
-            if self.desk_now() == name and self.doc.path == path:
+            if desk and self.desk_now() == name and self.doc.path == path:
                 self.render_desktop(name)
             return False
         threading.Thread(target=work, daemon=True).start()
@@ -12109,7 +12088,7 @@ class Window(Adw.ApplicationWindow):
                 os.path.join(self.doc.dir, "secrets", "devices", host + ".conf")))),
             "device-choice": lambda: self.spawn(["control", "device", path, host, "--tunnel-choice", rest.split(":")[0]], "Changing %s…" % host),
             "device-remove": lambda: self.area_do("devices", lambda a: a.ask_remove(host)),
-            # its VPN group: a page of its own in Devices; its Move (there, and on a desktop's Settings)
+            # its VPN groups: a page of its own in Devices; its Save (there, and on a desktop's Settings)
             "device-group": lambda: self.area_do("devices", lambda a: a.group_page(host)),
             "vpn-group": lambda typed: self.vpn_group(host, typed),
             # its local AI's Model row: the model chosen, loaded now and kept as ai.model (backlog 41, 18 Dec 2026)

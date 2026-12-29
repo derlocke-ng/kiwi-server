@@ -209,6 +209,14 @@ def well(hosts, said):
 GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.32.0/19" if LARGE else "10.9.8.0/22"))
 
 
+# KIWI_PREVIEW_GROUPS=1: a fifth group that blocks something, devices in several groups and in none, a change that waits for its Apply,
+# and with a second master two groups with an exit each (docs/design/vpn-groups.md)
+SEVERAL = bool(os.environ.get("KIWI_PREVIEW_GROUPS"))
+MEMBER_OF = {"annas-phone": ["family", "staff"], "tablet": ["guests", "contractors"], "new-phone": []} if SEVERAL else {}
+if SEVERAL:
+    GROUPS += (("contractors", "10.9.5.0/24"),)
+
+
 def devices():
     """[(name, its file's text)]: three at home; with KIWI_PREVIEW_MANY 350 more, most of them staff.
     The keys are words, not keys."""
@@ -221,6 +229,8 @@ def devices():
         return ("[Interface]\nPrivateKey = made-up\nAddress = %s/32\nDNS = 10.9.0.1\n\n[Peer]\nPublicKey = made-up\n"
                 "AllowedIPs = %s\nEndpoint = sorbet.example:51820\n" % (addr, "10.9.0.0/16" if split else "0.0.0.0/0, ::/0"))
     out = [("annas-phone", conf("10.9.3.2")), ("laptop", conf("10.9.3.3", True)), ("tablet", conf("10.9.4.2"))]
+    if SEVERAL:
+        out += [("new-phone", conf("10.9.239.2")), ("old-laptop", conf("10.9.0.44"))]
     if os.environ.get("KIWI_PREVIEW_MANY"):
         for i in range(4000 if LARGE else 350):
             kind = ("laptop", "phone", "desk", "tablet")[i % 4]
@@ -583,7 +593,10 @@ def answers():
                       "errors": [], "target": "armbian", "builder": "papaya", "provider": "", "address": "192.168.1.67/24",
                       "logins": [], "updates": dict(UPDATES), "at_boot": "automatic", "disk": None, "on_done": "",
                       "iso": image, "dir": os.path.dirname(image), "status": {"iso": True, "script": True}})
-    return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": {}, "default_group": "family",
+    exits = {"family": masters[0]["name"], "staff": masters[1]["name"]} if SEVERAL and masters[1:] else {}
+    return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": exits, "default_group": "family",
+             "group_exits": exits, "member_of": dict(MEMBER_OF), "no_group": "10.9.239.0/24", "admin_groups": ["admins"], "admin_blocked": [],
+             "groups_wait": {"annas-phone": {"machines": ["sorbet", "papaya"], "less": ["admins"]}} if SEVERAL else {},
              # (KIWI_SHOTS_PUBLIC=1: with the accounts for people from outside too)
              "accounts_at": dict({"accounts": "id.papaya.example"}, **({"accounts-public": "id.example.org"} if os.environ.get("KIWI_SHOTS_PUBLIC") else {})),
              "hosts": hosts, "module_sources": sources,
@@ -853,13 +866,17 @@ def access(listed):
               "guests": {"subnet": ranges["guests"], "reach": ["cloud.papaya", "photos.papaya"], "peers": False},
               "staff": {"subnet": ranges["staff"], "reach": ["all"]},
               "admins": {"subnet": ranges["admins"], "reach": ["all"], "admin": True}}
+    if SEVERAL:
+        groups["contractors"] = {"subnet": ranges["contractors"], "reach": ["cloud.papaya"], "peers": False, "internet": False, "block": ["photos.papaya", "internet"]}
     partners = {x["name"]: {"share": list(x["reach"]), "mesh": x["mesh"]} for x in listed.get("linked") or []}
     addresses = {}
     for name, text in devices():
         addresses[name] = next(line.split("=")[1].strip().split("/")[0] for line in text.splitlines() if line.startswith("Address"))
     master = next(m["name"] for m in found if m["master"])
     return {"master": master, "masters": [m["name"] for m in found if m["master"]],
-            "who": accessmod.view(groups, partners, found, listed["domain"], addresses), "machines": found}
+            "who": accessmod.view(groups, partners, found, listed["domain"], addresses, MEMBER_OF), "machines": found, "no_group": "10.9.239.0/24",
+            "devices": {n: dict(zip(("groups", "reaches"), accessmod.its_groups(groups, MEMBER_OF, n, a, "10.9.239.0/24")), address=a)
+                        for n, a in addresses.items()}}
 
 
 def staff():

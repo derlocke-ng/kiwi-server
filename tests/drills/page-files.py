@@ -12,6 +12,8 @@ kiwi-server answers `list`, `status`, `access`, `recovery`, `unlock` and `backup
 The pages in the page's own look (KIWI_UI=shared, as a control node serves them); -e KIWI_UI=classic for its
 former templates (the tests' default, which drew a machine's problems without their buttons: #761, 14 Dec 2026).
 -e KIWI_SHOTS_NET=first_run (or media_made): the pages of a network just made, nothing installed (tests/networks.py).
+-e KIWI_SHOTS_UNFOLD=ID: the folded group with that id, open (who-family on /access).
+-e KIWI_PREVIEW_GROUPS=1: devices in several VPN groups and in none, a group that blocks, a change that waits for its Apply.
 -e KIWI_SHOTS_DOWN=papaya: that machine restarts, as anna asked, and does not answer.
 -e KIWI_SHOTS_JOB=running|failed: an apply of every machine runs (6 of 9 through, kumquat failed), or ended so (the bar, 521 A).
 -e KIWI_PREVIEW_AWAY=1: guava, medlar and quince are off, and quince cannot be woken; -e KIWI_SHOTS_JOB=woken: Power on for the
@@ -83,6 +85,9 @@ def write(out, n, path, code, body):
         body = body.replace("</body>", "<script>%s.forEach(function(n){var b=document.querySelector('#mt input[value=\"'+n+'\"]');if(b)b.click()});%s</script></body>" % (
             json.dumps(tick.split(",")), {"menu": "document.querySelector('#mbx').open=true",
                                           "ask": "document.querySelector('#mbf button:not([hidden])').click()"}.get(what, "")))
+    fold = os.environ.get("KIWI_SHOTS_UNFOLD")
+    if fold:                    # (as a person's click on its title would)
+        body = body.replace("</body>", "<script>(function(){var e=document.getElementById(%s);if(e)e.open=true})()</script></body>" % json.dumps(fold))
     with open(os.path.join(out, name), "w") as fh:
         fh.write(body)
     print("wrote %s (%d)" % (name, code), flush=True)

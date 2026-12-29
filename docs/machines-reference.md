@@ -1327,7 +1327,7 @@ machine agent 44 this service did not run with Auto-connect off.
   down. Without kiwi-killswitch, the desktop stays
   as it was added: everything through the VPN, or only the network.
 - **The exit.** The exit is the master that the desktop's Internet traffic leaves through: the
-  one its VPN group names, else the network's first master. With two masters, the agent sends an
+  one its VPN groups name (the first of them that names one), else the network's first master. With two masters, the agent sends an
   ICMP echo to that master's own VPN address, through its VPN connection, every 2 seconds. After
   three echoes in a row without an answer, the other master gets the default route if it answers
   one. The first one gets it back when it answers again; the agent asks it every 30 seconds. Only

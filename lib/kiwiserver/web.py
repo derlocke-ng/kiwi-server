@@ -2660,16 +2660,23 @@ def stats(machines, devices):
     return out
 
 
-def picture_layout(machines, devices=0, per_row=4, linked=()):
+def map_state(m):
+    """A machine's state in the network map: one never installed is not down."""
+    return "new" if not m.get("seen") and machtable.state(m) == "new" else m["state"]
+
+
+def picture_layout(machines, devices=0, per_row=4, linked=(), opened=None, order=()):
     """The network map's layout (picture.layout: boxes, lines, zones), as the page draws it (picture) and Kiwi reads it
-    (/api/home's map): (layout, linked networks) or (None, []) without a master and another machine."""
+    (/api/home's map): (layout, linked networks) or (None, []) without a master and another machine. `opened`: a box per
+    site where there are many machines, and the machines of that site ("": of none; picture.sites), the sites in `order`;
+    None: each machine."""
     from . import picture as picmod
     masters = [m for m in machines if m["role"] == "master" and not m.get("standby_of")]
     rest = [m for m in machines if m["role"] and m["role"] != "master"]
     if not masters or not rest:
         return None, []
     master = masters[0]
-    seen = lambda m: "new" if not m.get("seen") and machtable.state(m) == "new" else m["state"]     # noqa: E731  (never installed: not down)
+    seen = map_state
     cap = lambda m: "not installed" if seen(m) == "new" else ", ".join(tags(m["modules"])[:2]) or ("master" if m["role"] == "master" else "node")   # noqa: E731,E501
     mcap = "not installed" if seen(master) == "new" else \
         "master" + (" · %d %s on its VPN" % (devices, "device" if devices == 1 else "devices") if devices else "")
@@ -2683,17 +2690,30 @@ def picture_layout(machines, devices=0, per_row=4, linked=()):
     others = [m for m in masters[1:]] + rest
     rows = [dict(name=m["name"], state=seen(m), cap=cap(m), site=m.get("site") or "home", up=m["state"] in ("ok", "warn", "bad"))
             for m in others]
+    if opened is not None:
+        rows = picmod.sites(rows, opened, picmod.room(340 if per_row == 1 else 1400, nets, opened), order)
     return picmod.layout(dict(name=master["name"], state=seen(master), cap=mcap), rows, standbys, nets,
                          width=340 if per_row == 1 else picmod.fit_width(rows, nets), narrow=per_row == 1), nets
 
 
-def picture(machines, devices=0, per_row=4, linked=()):
+def picture_goes(b):
+    """Where a click on a box of the network map leads."""
+    if b["kind"] in ("linked", "partner"):
+        return "/federation"
+    if b["kind"] == "site":             # (the map with its machines, or the table where they are too many)
+        if "lists" in b:
+            return "/machines" + ("?q=site:" + machtable.slug(b["lists"]) if b["lists"] else "")
+        return "/?" + urllib.parse.urlencode({"map": b["opens"]}) + "#map"
+    return "/hosts/%s" % b["name"]
+
+
+def picture(machines, devices=0, per_row=4, linked=(), opened=None, order=()):
     """The network as a family tree (SVG; the app draws the same, both from picture.layout): the
     masters on top, this network's with its standbys and the networks linked to it, the machines
     under it in a zone per site, a dotted line from each linked network to what it may reach here.
     Pointing at a machine or a linked network shows its lines and dims the rest. `per_row=1` is
     the narrow one for a phone: a list with a branch to each machine."""
-    lay, nets = picture_layout(machines, devices, per_row, linked)
+    lay, nets = picture_layout(machines, devices, per_row, linked, opened, order)
     if lay is None:
         return ""
     esc = markupsafe.escape
@@ -2714,7 +2734,9 @@ def picture(machines, devices=0, per_row=4, linked=()):
     for b in lay["boxes"]:
         kind = b["kind"]
         cls = {"master": "m", "standby": "sb", "linked": "ln", "partner": "pt"}.get(kind, "")
-        href = "/federation" if kind in ("linked", "partner") else "/hosts/%s" % esc(b["name"])
+        href, name = esc(picture_goes(b)), b.get("title") or b["name"]
+        if b.get("opens") == "":            # (the site whose machines stand beside: a click closes it)
+            cls = "m"
         cy = b["y"] + b["h"] // 2
         dot = ('<circle class="ring %s" cx="%d" cy="%d" r="9"/><circle class="%s" cx="%d" cy="%d" r="5"/>'
                % (esc(b["state"]), b["x"] + 20, cy, esc(b["state"]), b["x"] + 20, cy)
@@ -2725,7 +2747,7 @@ def picture(machines, devices=0, per_row=4, linked=()):
             what = shares.get(b["name"]) or []
             title = "%s — %s. May reach here: %s" % (b["name"], b["cap"], ", ".join(what) if what else "nothing")
         else:
-            title = "%s — %s%s" % (b["name"], b["cap"], ". Reached from: " + ", ".join(b["reached"]) if b["reached"] else "")
+            title = "%s — %s%s" % (name, b["cap"], ". Reached from: " + ", ".join(b["reached"]) if b["reached"] else "")
         chips, cx = [], b["x"] + b["w"] - 8
         for net in b["reached"] if kind not in ("linked", "partner") else []:
             cw = 10 + 6 * len(net)
@@ -2738,7 +2760,7 @@ def picture(machines, devices=0, per_row=4, linked=()):
         out.append('<g class="x" data-k="%s" data-h="%s" data-n="%s"><a href="%s"><title>%s</title><rect %sx="%d" y="%d" width="%d" '
                    'height="%d" rx="12"/>%s<text x="%d" y="%d">%s</text><text class="c" x="%d" y="%d">%s</text>%s</a></g>'
                    % (kind, esc(h), esc(n), href, esc(title), 'class="%s" ' % cls if cls else "", b["x"], b["y"], b["w"], b["h"], dot,
-                      b["x"] + 36, cy - 4, esc(b["name"]), b["x"] + 36, cy + 13, esc(b["line"]), "".join(chips)))
+                      b["x"] + 36, cy - 4, esc(name), b["x"] + 36, cy + 13, esc(b["line"]), "".join(chips)))
     return markupsafe.Markup('<svg viewBox="0 0 %d %d" style="max-width:%dpx" role="img" aria-label="Your network: the masters on top, '
                              'the machines under them, and what the linked networks may reach">%s</svg>%s'
                              % (lay["w"], lay["h"], lay["w"], "".join(out), PICTURE_JS))
@@ -3522,6 +3544,8 @@ def make_app(control: Control):
         place = kw.get("place") or {}
         secret = secret or place.get("shown_once") or any(
             p.get("once") or any(r.get("password") for r in p.get("rows", [])) for p in place.get("parts", []))
+        if 'data-list="' in str(kw.get("body") or ""):
+            kw["body"] += markupsafe.Markup(uihtml.LIST_JS)
         text = env.get_template(template).render(tok=tok, nav=nav, shell=frame, **kw)
         if limited:
             text = uihtml.only(text, lambda method, url, fields: not lacks(who, method, url, fields))
@@ -8734,14 +8758,16 @@ def make_app(control: Control):
     def api_home(request: Request):
         """Home as the page shows it, as data for Kiwi (ui.home_json): its first line, tiles, masters, services down,
         problems, Network card, shortcuts, and the phone-width network map's layout (`map`: picture.layout's
-        {w, h, boxes, lines, zones}, each box with `to`, or null). Only reads, as /api/status."""
+        {w, h, boxes, lines, zones}, each box with `to`, or null; with `lists=1` a box per site where there are many
+        machines, and with `map=SITE` that site's machines). Only reads, as /api/status."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         net, ms, _st, info = page_net()
-        lay, _nets = picture_layout(ms, net.get("device_count") or 0, 1, (info or {}).get("linked"))
+        opened = (request.query_params.get("map") or "") if request.query_params.get("lists") else None
+        lay, _nets = picture_layout(ms, net.get("device_count") or 0, 1, (info or {}).get("linked"), opened)
         if lay is not None:
             for b in lay["boxes"]:
-                b["to"] = "/federation" if b["kind"] in ("linked", "partner") else "/hosts/%s" % b["name"]
+                b["to"] = picture_goes(b)
         return uimod.home_json(net, lay)
 
     @app.get("/api/services")
@@ -8861,6 +8887,7 @@ def make_app(control: Control):
             place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable, export=True,
                                         shown=kw.get("shown")), now)
             ctx = PageCtx(request, page_net()[0], {}, "/accounts")
+            place = lists(request, "/accounts", place)
             body = uihtml.draw(place["parts"], ctx)
             resp = page("ui.html", request, "/accounts", adw=True, place=place, body=body, error=wrong,
                         acts_html=place_menu(place, ctx, "More for Accounts"))
@@ -9960,6 +9987,7 @@ def make_app(control: Control):
         if kw.get("tor_saved"):
             said.append(uimod.group("", [uimod.row("Saved", "The machine gets it with the next Apply", icon=ok, lines=0,
                                                    buttons=[uimod.button("Update network", "update-all", "suggested")])]))
+        place = lists(request, "/access", place)
         body = uihtml.draw(said + place["parts"], PageCtx(request, page_net()[0], {}, "/access"))
         resp = page("ui.html", request, "/access", adw=True, place=place, body=body, key=kw.get("key"),
                     error=kw.get("error"))
@@ -10384,7 +10412,7 @@ def make_app(control: Control):
         except (KiwiError, OSError) as e:
             rep, error = None, "The report could not be made: %s" % e
         if not classic(request):
-            return shared_place(request, "/recovery", uimod.recovery(rep, error or ""))
+            return shared_place(request, "/recovery", lists(request, "/recovery", uimod.recovery(rep, error or "")))
         return page("breaks.html", request, "/recovery", rep=rep, error=error)
 
     def try_page(request, status=200, **kw):
@@ -10481,7 +10509,7 @@ def make_app(control: Control):
             waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
             # (and the one just saved from its row: a setting of Disk unlock waits for Apply, unlock_set)
             pending = {m["name"] for m in listed if m.get("pending") or m["name"] == request.query_params.get("saved")}
-            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending))
+            return shared_place(request, "/unlock", lists(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending)))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
     @app.post("/unlock/pause")
@@ -10644,7 +10672,7 @@ def make_app(control: Control):
         if not classic(request):
             net, _ms, _st, _info = page_net()
             log = control.audit_tail(200, ssh="beside", addresses=allowed(request, "controllers"))
-            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=log), show)
+            place = lists(request, "/activity", uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=log), show))
             body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/activity"))
             return page("ui.html", request, "/activity", live=True, adw=True, place=place, body=body)
         show, days = audit_days(show, allowed(request, "controllers"))
@@ -11098,6 +11126,25 @@ def make_app(control: Control):
             if part.get("desc") else "")) if part.get("title") else ""
         return markupsafe.Markup('<section class="adw-group">%s%s</section>' % (head, inner))
 
+    def lists(request, here, place):
+        """The place with its long lists as they are looked at (uimod.long_lists): 50 rows, what is searched, what Show 50 more
+        asked for. A controller gets every row, as before; with `lists=1` it gets what the page shows."""
+        if wants_json(request) and not request.query_params.get("lists"):
+            return place
+        return uimod.long_lists(place, here, request.query_params if request.method == "GET" else None)
+
+    map_orders = {}                         # {who looks: the order the sites' boxes had when they opened Overview}
+
+    def map_order(request, ms):
+        """The order of the network map's sites (picture.site_order): worked out anew when a person opens Overview; it stays at the
+        page's own refresh (`auto`) and at a click in the map (`map`), so that no box moves under the pointer."""
+        from . import picture as picmod
+        who, stays = user(request), any(k in request.query_params for k in ("auto", "map"))
+        first = next((m["name"] for m in ms if m["role"] == "master" and not m.get("standby_of")), "")      # (it stands above them)
+        map_orders[who] = picmod.site_order([{"state": map_state(m), "site": m.get("site")} for m in ms if m["role"] and m["name"] != first
+                                             and not (m["role"] == "master" and m.get("standby_of"))], map_orders.get(who, ()) if stays else ())
+        return map_orders[who]
+
     def shared_home(request):
         net, ms, st, info = page_net()
         devs = control.devices()
@@ -11106,8 +11153,10 @@ def make_app(control: Control):
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         changed = [n for n in to_apply(ms, info) if n != os.environ.get("KIWI_CONTROL_HOST")] \
             + [n for n in to_apply(ms, info) if n == os.environ.get("KIWI_CONTROL_HOST")]
-        wide = picture(ms, len(devs), 4, (info or {}).get("linked"))
-        narrow = picture(ms, len(devs), 1, (info or {}).get("linked"))
+        opened = request.query_params.get("map") or ""      # (the site whose box was opened)
+        order = map_order(request, ms)
+        wide = picture(ms, len(devs), 4, (info or {}).get("linked"), opened, order)
+        narrow = picture(ms, len(devs), 1, (info or {}).get("linked"), opened, order)
         common = dict(machines=ms, tok=tok, gone=control.gone(), leftover=control.leftover_places(), silent=silent, now=time.time(),
                       emergencies=[], changed=changed, looking=control.looking, looked=st.get("time"), alone=alone(),
                       restored=restored_now(), persons_gone=control.persons_gone(),
@@ -11115,10 +11164,11 @@ def make_app(control: Control):
         # (changes not applied yet: Home's own group now, for Kiwi too; not twice)
         slots = {"notices": lambda _p: markupsafe.Markup(env.get_template("notices.html").render(**dict(common, changed=[], shared_home=True))),
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
-                 "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
+                 "picture": lambda p: slot_group(p, '<div class="card pic" id="map"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}
         place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved(),
                                 emergency_logins=emergency_seen(request)))
+        place = lists(request, "/", place)
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
         return page("ui.html", request, "/", live=True, adw=True, place=place, body=body)
 
@@ -11134,7 +11184,7 @@ def make_app(control: Control):
             net["titles"] = {m["name"]: m.get("title") or m["name"] for m in (control.schema() or {}).get("modules") or []}
         except (KiwiError, OSError, ValueError, KeyError):
             net["titles"] = {}
-        place = uimod.machines(net, request.query_params.get("q") or "")
+        place = lists(request, "/machines", uimod.machines(net, request.query_params.get("q") or ""))
         body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/machines"))
         return page("ui.html", request, "/machines", live=True, adw=True, place=place, body=body)
 
@@ -11143,7 +11193,7 @@ def make_app(control: Control):
         (up or down, its 90 days, its availability and response time)."""
         net, _ms, _st, _info = page_net()
         net["health"], net["onion"] = services_known(net), onion_or_none() or {}
-        place = uimod.services(net, time.time())
+        place = lists(request, "/services", uimod.services(net, time.time()))
         body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/services"))
         return page("ui.html", request, "/services", live=True, adw=True, place=place, body=body)
 
@@ -11175,7 +11225,7 @@ def make_app(control: Control):
     def shared_backups(request, **kw):
         """Backups from kiwiserver.ui: the network backup, then each machine's, as Kiwi Server has them."""
         net, _ms, _st, _info = page_net()
-        place = uimod.backups(net)
+        place = lists(request, "/backups", uimod.backups(net))
         body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/backups"))
         return page("ui.html", request, "/backups", live=True, adw=True, place=place, body=body, error=kw.get("error"))
 
@@ -11202,7 +11252,7 @@ def make_app(control: Control):
             clients = []
         net["devices"] = control.device_rows()
         net["desktops_seen"] = [{"name": c["name"], "kind": c.get("kind") or "", "report": c} for c in clients]
-        place = uimod.devices(net, q)
+        place = lists(request, "/devices", uimod.devices(net, q))
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         warning = kw.pop("say", "")
         common = dict(kw, tok=tok, leftover=control.leftover_places(), alone=alone(), now=time.time())
@@ -11232,7 +11282,7 @@ def make_app(control: Control):
             for c in net["controllers"]:
                 c["me"] = c["name"] == me
         net["spare"], net["reset"] = control.spare_state(), reset_state(request)
-        place = uimod.controllers(net)
+        place = lists(request, "/controllers", uimod.controllers(net))
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
                       show=request.query_params.get("show", ""))

@@ -758,7 +758,7 @@ def masters_now(masters, machines):
     up = [x["name"] for x in out if x["answers"]]
     gone = [x["name"] for x in out if x["state"] == "down"]
     line = ("%s %s unreachable: %s carries the network until %s back" % (
-        " and ".join(gone), "is" if len(gone) == 1 else "are", " and ".join(up), "it is" if len(gone) == 1 else "they are")
+        " and ".join(gone), "is" if len(gone) == 1 else "are", " and ".join(up) if len(up) < 4 else "one of the other %d" % len(up), "it is" if len(gone) == 1 else "they are")
         if gone and up else "")
     return out, line
 

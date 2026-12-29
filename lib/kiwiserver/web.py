@@ -10206,12 +10206,12 @@ def make_app(control: Control):
             # (and the one just saved from its row: a setting of Disk unlock waits for Apply, unlock_set)
             pending = {m["name"] for m in listed if m.get("pending") or m["name"] == request.query_params.get("saved")}
             return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending, ([{"name": "secure-dev", "open": True, "members": [
-                {"name": "dev-1", "kind": "PC", "line": "Tang on lychee or lime, when you allow", "chip": "Tang"},
-                {"name": "dev-2", "kind": "PC", "line": "Tang on lychee or lime, when you allow", "chip": "Tang"},
-                {"name": "dev-book", "kind": "laptop", "line": "At home by Tang, on the go its LUKS password", "chip": "Tang"}]},
+                {"name": "dev-1", "kind": "PC", "line": "", "chip": "Tang"},
+                {"name": "dev-2", "kind": "PC", "line": "", "chip": "Tang"},
+                {"name": "dev-book", "kind": "laptop", "line": "", "chip": "Tang"}]},
                 {"name": "office", "on": True, "until": time.time() + 8 * 3600, "by": "mira", "members": [
-                {"name": "desk-1", "kind": "PC", "line": "Tang on lychee", "chip": "Tang"},
-                {"name": "desk-2", "kind": "PC", "line": "Tang on lychee", "chip": "Tang"}]}] if os.environ.get("KIWI_DRAFT") else ())))
+                {"name": "desk-1", "kind": "PC", "line": "", "chip": "Tang"},
+                {"name": "desk-2", "kind": "PC", "line": "", "chip": "Tang"}]}] if os.environ.get("KIWI_DRAFT") else ())))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
     @app.post("/unlock/pause")

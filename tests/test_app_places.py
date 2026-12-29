@@ -65,7 +65,7 @@ class AppPlaces(unittest.TestCase):
         exec(compile(ast.Module([f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "person_menu"], []), APP, "exec"), self.env)
         self.env["threading"].Thread.side_effect = lambda target, daemon: types.SimpleNamespace(start=target)
         methods = [f.name for f in classes["Window"].body if isinstance(f, ast.FunctionDef)]
-        self.w = w = mock.Mock(spec=methods + ["doc", "split", "b_add"], ui_local=None, status={}, fleet_info={}, area_bins={}, store={}, generation=1)
+        self.w = w = mock.Mock(spec=methods + ["doc", "split", "b_add"], ui_local=None, status={}, fleet_info={}, me={}, area_bins={}, store={}, generation=1)
         w.doc.dir = self.enterContext(tempfile.TemporaryDirectory())
         w.doc.path = os.path.join(w.doc.dir, "fleet.yaml")
         w.doc.hosts.return_value = []
@@ -88,32 +88,25 @@ class AppPlaces(unittest.TestCase):
             dialog = w.write_card("loquat")
         return w.ui_draw.call_args.kwargs["local"], {"/hosts/loquat/card": back.connect.call_args.args[1], "/hosts/loquat/install-media": dialog.close}
 
-    def test_restore_asks_for_the_last_password_only_after_a_refusal(self):
+    def test_restore_from_a_machine_sends_both_lines_at_once(self):
+        """The recovery key and the network password as it was last, which stays empty where admins have accounts."""
         dlg = types.SimpleNamespace(win=mock.Mock(), restore=True, keyed=False, machine=mock.Mock(), pw1=mock.Mock(),
                                     page_pw=mock.Mock(), note=mock.Mock(), go=mock.Mock(), source=mock.Mock())
         dlg.source.get_selected.return_value = 0
         dlg.machine.get_text.return_value = "papaya"
         dlg.pw1.get_text.return_value = "recovery key"
-        dlg.page_pw.get_visible.return_value = False
         dlg.page_pw.get_text.return_value = ""
         run = mock.Mock(return_value=(1, "", util.said("error: No answer.\n", ["copy-unreachable"])))
         self.env.update(run_cli=run, split_names=util.said, told=util.told)
-        bind(dlg, self.env, "CopyDialog", "run", "done", "check", "fetches", "offsite", "forget_password")
+        bind(dlg, self.env, "CopyDialog", "run", "done", "check", "fetches", "offsite")
         dlg.check()
-        dlg.go.set_sensitive.assert_called_with(True)
+        dlg.go.set_sensitive.assert_called_with(True)       # (with the password empty)
         dlg.run()
-        self.assertEqual(run.call_args.kwargs["input"], "recovery key\n")
-        dlg.page_pw.set_visible.assert_not_called()
-        run.return_value = (1, "", util.said("error: Refused.\n", ["copy-login-refused"]))
-        dlg.run()
-        dlg.page_pw.set_visible.assert_called_once_with(True)
-        dlg.page_pw.get_visible.return_value = True
+        self.assertEqual(run.call_args.kwargs["input"], "recovery key\n\n")
         dlg.page_pw.get_text.return_value = "last password"
         dlg.run()
         self.assertEqual(run.call_args.kwargs["input"], "recovery key\nlast password\n")
-        dlg.forget_password()
-        dlg.page_pw.set_visible.assert_called_with(False)
-        dlg.page_pw.set_text.assert_called_with("")
+        self.assertEqual(run.call_count, 2)
 
     def test_every_shared_action_and_path_has_a_handler(self):
         w = self.w
@@ -331,6 +324,13 @@ class AppPlaces(unittest.TestCase):
             self.assertEqual((w.store_label.set_label.call_args.args[0], w.store_button.set_visible.call_args.args[0],
                               w.store_banner.set_revealed.call_args.args[0]), (line, close, banner), (mine, there, kind))
 
+    def test_who_is_logged_in_is_shown_where_there_is_a_control_node(self):
+        for me, there in ({"node": "none", "kind": "password"}, False), ({"node": "open", "kind": "password"}, True), ({"node": "", "kind": "accounts"}, True), ({}, False):
+            w = types.SimpleNamespace(doc=types.SimpleNamespace(path="/n/fleet.yaml"), me=me, person=mock.Mock(), person_name=lambda: "admin")
+            bind(w, self.env, "Window", "update_person")
+            w.update_person()
+            w.person.set_visible.assert_called_once_with(there)
+
     def test_a_device_that_waits_without_what_can_be_done(self):
         self.assertIn("pixel", str(ui.waiting_devices({"waiting": [{"name": "pixel", "fingerprint": "AB", "person": "", "kind": "", "since": 1, "from": ""}]})))
 
@@ -350,6 +350,83 @@ class AppPlaces(unittest.TestCase):
         for do in ("mine", "protect", "apply:papaya", "/machines"):
             self.assertIsNone(win.ui_action(do), do)
             self.assertIsNone(win.ui_then(do, "", ["A", "b", "c"]), do)
+
+    def test_a_file_of_somebodys_login(self):
+        """One that came with the place and one that is asked for; an error of the disk is the view's to say."""
+        saved, asked = [], []
+        win = types.SimpleNamespace(save_file=lambda *a, say=None: saved.append((*a, *([say] if say else []))))
+        login = types.SimpleNamespace(download=lambda path: asked.append(path) or ("report.md", b"# R"))
+        view = types.SimpleNamespace(win=win, login=login, touch=lambda: None, say="says", ask=lambda work, then=None, **_k: then(work()))
+        bind(view, self.env, "NodeView", "do")
+        view.do({"type": "download", "href": "data:text/plain,one%20line", "download": "key.txt"})
+        self.assertEqual((saved, asked), ([("key.txt", b"one line", "says")], []))
+        view.do({"type": "download", "href": "/report?lang=en"}, {"since": "2026-12-29 10:00"})
+        view.do({"type": "download", "download": "/audit.txt"})
+        self.assertEqual(asked, ["/report?lang=en&since=2026-12-29+10%3A00", "/audit.txt"])
+        self.assertEqual(saved[1], ("report.md", b"# R", "says"))
+
+    def test_a_switch_of_somebodys_login_asks_once(self):
+        """The row's own question, not the control node's beside it."""
+        asked, posted = [], []
+        win = types.SimpleNamespace(ui_ask=lambda q, then: asked.append(q[1]) or then())
+        view = types.SimpleNamespace(win=win, touch=lambda: None, went=None, acts={"account-disable:mira": {"post": "/x", "confirm": "Really?"}},
+                                     ask=lambda work, then=None, **_k: work(), login=types.SimpleNamespace(post=lambda p, f: posted.append(p)))
+        bind(view, self.env, "NodeView", "action", "do")
+        view.action("account-disable:mira", "Disable", [])()
+        self.assertEqual((asked, posted), ([], ["/x"]))
+        view.action("account-disable:mira", "Disable")()
+        self.assertEqual((asked, posted), (["Really?"], ["/x", "/x"]))
+
+    def test_a_join_that_ends_after_it_was_given_up(self):
+        """The yes came first: this computer is a controller, and it is said. Another network that is open stays open."""
+        for path in ("", "/other/fleet.yaml"):
+            win = mock.Mock(doc=types.SimpleNamespace(path=path))
+            dlg = types.SimpleNamespace(win=win, asking=None, close=mock.Mock(), say=mock.Mock(), quiet_again=mock.Mock())
+            bind(dlg, dict(self.env, tilde=str, told=util.told), "JoinDialog", "login_over")
+            dlg.login_over(object(), 0, "", self.w.doc.path, "x")
+            win.open_path.assert_not_called()                                   # (no such file: nothing came in)
+            util.write_text(self.w.doc.path, "")
+            dlg.login_over(object(), 1, "", self.w.doc.path, "x")
+            win.toast.assert_not_called()
+            dlg.login_over(object(), 0, "", self.w.doc.path, "x")
+            self.assertEqual(win.open_path.call_count, 0 if path else 1)
+            self.assertIn("had joined already", win.toast.call_args.args[0])
+            dlg.close.assert_not_called()
+            os.remove(self.w.doc.path)
+
+    def test_a_network_opened_while_a_shared_computer_is_set_up_stays_open(self):
+        """The control node's answer may take a while, and the window goes on."""
+        for meanwhile, shared in ((None, True), ("other", False), ("dirty", False), ("closed", False)):
+            keeps = []
+            env = dict(self.env, load_copies=lambda: [], nodeview=mock.Mock(), SHARED_DIR="/s", FleetDoc=mock.Mock(), gui_conf_set=lambda **k: keeps.append(k),
+                       threading=mock.Mock(Thread=lambda target, daemon: types.SimpleNamespace(start=lambda: keeps.append(target))))
+            had = types.SimpleNamespace(path="/a/folder/that/is/gone/fleet.yaml", dirty=False)
+            dlg = types.SimpleNamespace(win=types.SimpleNamespace(doc=had, show_start=mock.Mock()), go=mock.Mock(), say=mock.Mock(), close=mock.Mock(), gone=False)
+            bind(dlg, env, "JoinDialog", "set_up_shared")
+            dlg.set_up_shared("control.example")
+            work = keeps.pop()
+            if meanwhile == "other":
+                dlg.win.doc = types.SimpleNamespace(path="/n/fleet.yaml", dirty=False)
+            had.dirty, dlg.gone = meanwhile == "dirty", meanwhile == "closed"
+            work()
+            self.assertEqual(keeps, [{"shared": True}] if shared else [], meanwhile)
+            self.assertEqual(dlg.win.show_start.call_count, int(shared), meanwhile)
+
+    def test_a_copy_whose_settings_file_is_gone_is_still_a_copy(self):
+        """A computer with one is not made a shared one: its secret store and its key are still there."""
+        env = dict(self.env, gui_conf=lambda: {"recent": [self.w.doc.path, "/gone/fleet.yaml", 7]})
+        exec(compile(ast.Module([f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name in ("load_recent", "load_copies")], []), APP, "exec"), env)
+        self.assertEqual((env["load_recent"](), env["load_copies"]()), ([], []))
+        util.write_text(os.path.join(self.w.doc.dir, "secrets.age"), "x")
+        self.assertEqual((env["load_recent"](), env["load_copies"]()), ([], [self.w.doc.path]))
+
+    def test_new_keys_of_an_accounts_network_are_the_control_nodes(self):
+        for kind in ("accounts", "password"):
+            w = types.SimpleNamespace(me={"kind": kind}, on_page=mock.Mock())
+            env = dict(self.env, LockDialog=mock.Mock())
+            bind(w, env, "Window", "rekey")
+            w.rekey()
+            self.assertEqual((w.on_page.call_count, env["LockDialog"].call_count), (1, 0) if kind == "accounts" else (0, 1))
 
     def test_add_app_opens_the_machine_picker(self):
         w = self.w

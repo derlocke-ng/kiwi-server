@@ -195,9 +195,9 @@ def fetch(address, recovery, password=None, runner=subprocess.run):
         raise util.NamedError("copy-none", "%s keeps no network backup: try another machine of the network" % where)
     if r.returncode == 255 and re.search(r"^(?:root@.+: )?Permission denied(?: \([^)]+\))?\.?$", said[0]):
         if password is None:
-            raise util.NamedError("copy-login-refused", "This machine refused the recovery key alone.")
+            raise util.NamedError("copy-login-refused", "This machine refused the recovery key alone. Type the last network password too.")
         raise util.NamedError("copy-login-refused", "%s does not let this recovery key and this password in together. The password is the control "
-                              "page's, as it was last. If both are right, that machine keeps no network backup, or only one from before 2.370.0: "
+                              "page's, as it was last, and empty if admins log in with accounts. If both are right, that machine keeps no network backup, or only one from before 2.370.0: "
                               "try another machine of the network, or restore from a file" % where)
     raise util.NamedError("copy-unreachable", "%s does not answer on SSH port %d (%s). Is the address right, and the machine on?"
                           % (where, port, said[0][:160]))

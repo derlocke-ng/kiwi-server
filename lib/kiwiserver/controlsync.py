@@ -243,7 +243,7 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
               "[ ! -e \"$incoming/control/salt\" ] && [ \"$(kiwi_node_keys secrets.recipients)\" = \"$(kiwi_node_keys \"$incoming/secrets.recipients\")\" ] "
               "|| { echo 'Change the keys on the control node.' >&2; exit 1; }; way=; fi; "
               "for f in fleet.yaml.age secrets.age secrets.recipients $way; do [ -s \"$incoming/$f\" ] || { "
-              "echo 'the push came incomplete' >&2; exit 1; }; done; "
+              "echo '%(lacks)s' >&2; exit 1; }; done; "
               "if [ -z \"$way\" ] && ! (cmp -s secrets.age \"$incoming/secrets.age\" && cmp -s secrets.recipients \"$incoming/secrets.recipients\"); "
               "then touch control/open-due; sync -f control/open-due 2>/dev/null || sync; fi; "
               "for f in %(files)s; do if [ -f \"$incoming/$f\" ]; then mv -f \"$incoming/$f\" \"$f\"; else rm -f \"$f\"; fi; done; "
@@ -251,7 +251,8 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
               "for f in %(plain)s; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then rm -f \"$f\"; fi; done; "
               "rm -rf control/jobs control/status.json; %(known)s; "
               "sync -f \"$d\" 2>/dev/null || sync"
-              % {"d": shlex.quote(rdir), "files": " ".join(ON_NODE), "plain": " ".join(PLAIN), "now": now,
+              % {"lacks": "This control node has no network data. Restore a network backup on its control page." if by_accounts(fleet_dir)
+                 else "the push came incomplete", "d": shlex.quote(rdir), "files": " ".join(ON_NODE), "plain": " ".join(PLAIN), "now": now,
                  "known": _note_there(*[x for x in (then, d) if x])})
     if remote.run(tgt, script, pack(blobs)).strip() == b"changed":
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
@@ -539,7 +540,7 @@ class Api:
     def opening(self, path, key, network):
         status, reply = self.call("GET", path)
         if status != 200:
-            raise KiwiError("This device cannot open the store.")
+            raise util.NamedError("no-opening-key", "This device cannot open the store.")
         return storeopen.unwrap(reply, key, network)
 
     def open_store(self, key, network):
@@ -902,16 +903,18 @@ def take_over(api, password=None, anyway=False, *, recovery=None, key=None, netw
 def take_over_here(fleet_dir, api, key=None, anyway=False):
     """The same with this controller's own key, where admins have accounts. False: it is not the key of an admin's device."""
     r = remote_of(fleet_dir) or {}
-    key = key or (storemod.keyring_key(r["store"]) if r.get("store") else None)
+    if not (r.get("name") and r.get("store")):
+        return False
+    key = key or storemod.keyring_key(r["store"])
     if not key:
         return False
     try:
         api.login(r["name"], key, os.path.join(fleet_dir, "control"), spare=True)
+        take_over(api, anyway=anyway, key=key, network=r["store"])
     except KiwiError as e:
-        if util.error_name(e) != "unknown-controller":
+        if util.error_name(e) not in ("unknown-controller", "no-opening-key"):
             raise
         return False
-    take_over(api, anyway=anyway, key=key, network=r["store"])
     return True
 
 
@@ -1319,11 +1322,11 @@ def join_by_login(fleet_dir, where, name, address=None, key_file=None, said=lamb
                     raise
                 time.sleep(every)
                 continue
-            if over():                  # (given up while the answer came: nothing of the network is kept here)
-                break
-            if now["state"] == "in":
+            if now["state"] == "in":    # (also when it was given up while the answer came: it is a controller there, and only this key uses it)
                 done = joined = True
                 return _joined(fleet_dir, url, address, asked["name"], asked["store"], asked["key"], held, key_file)
+            if over():                  # (nothing of the network is kept here)
+                break
             if now != last:
                 said(now)
                 last = now
@@ -1926,13 +1929,13 @@ PERSON = "control/person"       # who this computer's person is, as the control 
 
 
 def kind_here(fleet_dir):
-    """The network's kind by this copy, also while its store is closed: with accounts there is no network password, so no salt."""
+    """The network's kind by this copy, also while its store is closed. The list of keys says it: a copy restored from a network backup has
+    no salt in either kind."""
     if os.path.isfile(os.path.join(fleet_dir, "control", "salt")):
         return "password"
-    st = storemod.Store(fleet_dir)
     try:
-        return "accounts" if st.exists() and "control" in dict(st.ways()) else "password"
-    except (KiwiError, OSError):        # (a damaged list of keys, or none: said where it is read)
+        return "accounts" if storemod.CONTROL_OWN in util.read_text(storemod.Store(fleet_dir).recipients) else "password"
+    except (OSError, UnicodeError):     # (none, or a damaged one: said where it is read)
         return "password"
 
 

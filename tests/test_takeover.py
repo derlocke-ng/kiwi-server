@@ -2,6 +2,7 @@
 systemctl and systemd-run are stand-ins, the command line, the store and the scripts are the real ones. A restart after each
 step leaves exactly one that can act (backlog 16, docs/design/control-twice.md)."""
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -1512,6 +1513,18 @@ class TestAController(Net):
             run("", False)
         self.assertEqual(run("", True, tty=True, accounts=False), [{"password": "typed at network password: ", "anyway": True}])
         self.assertEqual(run("pw", True, accounts=False), [{"password": "pw", "anyway": True}])
+        # a shared controller is known there, and has no key of its own to the store: the recovery key, as for one that is not known
+        given, api.opening = api.opening, mock.Mock(side_effect=util.NamedError("no-opening-key", "This device cannot open the store."))
+        self.assertEqual(run("", True, tty=True), [{"recovery": "typed at recovery key: ", "anyway": True}])
+        api.opening = given
+        os.remove(os.path.join(self.tmp, "control", "remote"))          # (a copy that belongs to no control node here, with --identity)
+        self.assertEqual(run("", True, tty=True), [{"recovery": "typed at recovery key: ", "anyway": True}])
+        with mock.patch.dict(os.environ, env), mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: False, readline=lambda: "AGE-SECRET-KEY-1X\n")), \
+                mock.patch.object(controlsync, "spare_way", return_value=api), mock.patch.object(controlsync, "spare_says", return_value={}):
+            asked.clear()
+            with self.assertRaisesRegex(util.KiwiError, "did not answer"):
+                cli.control_take_over(args, self.tmp, None)
+            self.assertEqual(asked, [])                                 # (which key it takes is not known: nothing goes there)
 
     def test_take_over_believes_only_the_spares_own_word(self):
         """The connection that breaks while it takes over is no success."""
@@ -1523,7 +1536,7 @@ class TestAController(Net):
         env = {"KIWI_SERVER_MODULES": modules_with_spare(self.tmp)} if spare.MODULE not in modmod.discover().modules else {}
         with mock.patch.dict(os.environ, env), mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: False, readline=lambda: "x\n")), \
                 mock.patch.object(controlsync, "spare_way"), mock.patch.object(controlsync, "take_over"), \
-                mock.patch.object(controlsync, "spare_says", return_value={}), mock.patch.object(cli.time, "sleep"), \
+                mock.patch.object(controlsync, "spare_says", side_effect=itertools.cycle([{"spare": True}, {}])), mock.patch.object(cli.time, "sleep"), \
                 mock.patch.object(cli.time, "monotonic", lambda: next(clock)), mock.patch.object(charge, "ask", lambda *a, **k: said):
             with self.assertRaisesRegex(util.KiwiError, "quince does not say that it is the control node"):
                 cli.control_take_over(args, self.tmp, None)
@@ -1746,6 +1759,30 @@ class TestTheSparesPage(unittest.TestCase):
         for accounts, field in ((True, ("Recovery key", None)), (False, ("Network password", True))):
             form = next(p for p in ui.spare_parts(dict(silent, accounts=accounts)) if p["kind"] == "form")
             self.assertEqual([(f["label"], f.get("required")) for f in form["fields"]], [field])
+
+    def test_a_challenge_is_made_for_four_at_once(self):
+        """Each one runs age for somebody who has proved nothing yet: the fifth waits its turn, and a take-over goes on."""
+        go, inside = threading.Event(), threading.Semaphore(0)
+        self.addCleanup(go.set)
+
+        def challenge(_name):
+            inside.release()
+            go.wait(10)
+            return b"sealed"
+        self.taker.challenge = challenge
+        got, body = [], json.dumps({"name": "laptop"})
+        threads = [threading.Thread(target=lambda: got.append(self.ask("POST", "/api/spare/hello", body)[0]), daemon=True) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for _ in threads:
+            self.assertTrue(inside.acquire(timeout=10))
+        self.assertEqual(self.ask("POST", "/api/spare/hello", body)[0], 429)
+        self.assertEqual(self.ask("POST", "/api/spare/take", json.dumps({"password": "x"}))[0], 202)
+        go.set()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(got, [200] * 4)
+        self.assertEqual(self.ask("POST", "/api/spare/hello", body)[0], 200)
 
     def test_over_the_api(self):
         for body in ({"recovery": "x"}, {"gen": "y", "key": "z"}):

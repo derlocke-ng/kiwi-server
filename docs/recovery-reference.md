@@ -316,10 +316,9 @@ To fetch the newest backup, enter the **Address of one of its machines**
 (add `:PORT` if SSH uses another port) and:
 
 - **With one network password**: that password, as it was last. The network keeps it. A found recovery key alone fetches nothing.
-- **Where admins have accounts**: a **New network password** twice. The recovery key alone is enough, so anyone with it and the
+- **Where admins have accounts**: leave the network password empty. The recovery key alone is enough, so anyone with it and the
   address can fetch and open the network backup.
 
-You need not know which it was: when the machine refuses the recovery key alone, the page asks for the last password.
 A machine learns the SSH key for this with each network backup, also after a change from one to the other. That key can
 only fetch the newest encrypted network backup. The report names the machine and its address.
 

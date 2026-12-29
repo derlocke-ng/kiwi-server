@@ -7826,6 +7826,8 @@ def offboard_lines(got):
         out.append("%-28s %-10s %s" % ("controllers", "none", uimod.OFFBOARD_NONE))
     out += ["%-28s %-10s %s" % ("controller:" + c, "stays", "without a person") for c in got.get("unset") or []]
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "stays", uimod.offboard_named(c)) for c in got.get("named") or []]
+    if got.get("mode") == "accounts" and got.get("warning"):
+        out.insert(0, "%-28s %-10s %s" % ("account", "warning", got["warning"].strip()))
     if got.get("last_admin") and got.get("mode") != "accounts":
         out.insert(0, "%-28s %-10s %s" % ("account", "last admin", uimod.OFFBOARD_LAST if got.get("emergency_only") else uimod.LAST_ADMIN))
     out += ["%-28s %-10s %s" % (s["key"], "rotate" if s["on"] else "stays", s["why"]) for s in got.get("steps") or []]
@@ -7955,12 +7957,15 @@ def control_take_over(args, fleet_dir, key):
     asks = sys.stdin.isatty()
     typed = "" if asks else sys.stdin.readline().rstrip("\n")
     api = controlsync.spare_way(fleet_dir, sparemod.url(fleet, ms), agentmod.places(h))
-    if controlsync.spare_says(api).get("accounts") is not True:
+    said = controlsync.spare_says(api)
+    if not said:                    # (which key it takes is not known: nothing is asked or sent)
+        raise util.NamedError("spare-silent", "the spare control node did not answer. Try again")
+    if said.get("accounts") is not True:
         controlsync.take_over(api, getpass.getpass("network password: ") if asks else typed, args.force)
-    elif typed or not controlsync.take_over_here(fleet_dir, api, key, args.force):
-        if not (typed or asks):
+    elif typed.strip() or not controlsync.take_over_here(fleet_dir, api, key, args.force):
+        if not (typed.strip() or asks):
             raise KiwiError("This controller is no admin's own device. Enter the recovery key.")
-        controlsync.take_over(api, anyway=args.force, recovery=typed or getpass.getpass("recovery key: "))
+        controlsync.take_over(api, anyway=args.force, recovery=typed.strip() or getpass.getpass("recovery key: "))
     was = None
     while True:
         got = controlsync.spare_says(api)
@@ -15956,9 +15961,12 @@ def restore_copy(args, name, data, into):
 
 
 def fetch_secrets(recovery_file):
-    """The recovery key, with a second line on stdin for a retry on an older machine."""
+    """(recovery key, the last network password or None) for `restore --fetch`: typed; or both on stdin, a line each (an app). No password
+    where admins log in with accounts."""
     if sys.stdin.isatty():
-        return backupmod.recovery_key(recovery_file, None), None
+        import getpass
+        return backupmod.recovery_key(recovery_file, None), getpass.getpass(
+            "network password (as it was last; empty if admins log in with accounts): ") or None
     lines = sys.stdin.read().splitlines() + ["", ""]
     if recovery_file or os.environ.get("KIWI_RECOVERY_KEY"):
         lines.insert(0, backupmod.recovery_key(recovery_file, None))
@@ -16045,14 +16053,7 @@ def cmd_restore(args):
     if args.fetch:
         from . import copylogin
         args.identity, pw = fetch_secrets(args.recovery_file)
-        try:
-            data = copylogin.fetch(args.fetch, args.identity, pw)
-        except KiwiError as e:
-            if not sys.stdin.isatty() or not util.named(e, "copy-login-refused"):
-                raise
-            import getpass
-            util.say(str(e))
-            data = copylogin.fetch(args.fetch, args.identity, getpass.getpass("Last network password: "))
+        data = copylogin.fetch(args.fetch, args.identity, pw)
         name = "the network backup of %s" % args.fetch
         util.say("fetched the newest network backup from %s" % args.fetch)
     elif args.archive:
@@ -17041,7 +17042,7 @@ options, where a command reads them (kiwi-server <command> --help says which):
 # 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
 # runs. tests/test_cli_common.py holds each row to what the command's handler reads.
 COMMON = {
-    "output_dir": "access adopt apply build bundle card check connect device list move mtu netboot next old-data onion openwrt power preview "
+    "output_dir": "access adopt apply build bundle card check connect device enroll list move mtu netboot next old-data onion openwrt power preview "
                   "ram-watch remove render renumber script status switchover take-in update vps",
     "cache": "adopt apply build desktop netboot ram-watch render take-in update",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "

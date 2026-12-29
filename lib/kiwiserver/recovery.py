@@ -938,6 +938,7 @@ def ways_in(fleet, roles, hosts):
         out.append({"id": "recovery", "title": "Recovery key", "line": "The network data and the network backups made with it",
                     "info": "Keep it on paper or in a password manager that does not run on this network. "
                             + ("Lost: the network password sets a new one." if password else
+                               "Lost: an admin makes a new one on the control page, under Controllers." if by_accounts(st) else
                                "Lost: a controller sets a new one.")})
         names_ = [n for n, _k in st.ways() if n not in storemod.OWN_WAYS]
         if password:
@@ -1134,7 +1135,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                    "Look whether all machines are there, press Publish network, then Set up on the card that says it takes the place "
                    "of %s. Never switch the lost machine on again after that. For the next time: a spare control node, a second "
                    "machine that has the network data and can take over." % (also, n))
-            how = [_how("Restore network", back, None, "restore-copy", "On a new machine, with the recovery key", _backup_at(fleet, state, kept)),
+            how = [_how("Restore network", back, None, "restore-copy", "On a new machine, with the recovery key%s" % also, _backup_at(fleet, state, kept)),
                    _how("Publish network", line="On its Overview, once all machines are there"),
                    _how("Set up %s" % n, line="On the card that says it takes its place", info="Never switch the lost machine on again after that.")]
             if sparemod.machine(fleet) is None and [x for x in sparemod.candidates(fleet, roles) if x not in new]:

@@ -335,7 +335,7 @@ def persons(win):
             if recent:
                 if asked or not isinstance(win.get_visible_dialog(), Adw.AlertDialog):
                     raise RuntimeError("a copy of a network stays here, and nothing says so")
-                win.get_visible_dialog().response("close")
+                win.get_visible_dialog().close()
                 yield from settled()
                 if asked:
                     raise RuntimeError("set up as shared beside a copy of a network")

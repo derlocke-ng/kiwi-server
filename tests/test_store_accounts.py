@@ -872,7 +872,9 @@ class Accounts(tk.StoreBase):
         self.f.defaults["backup"] = {"extra": ["control/open.json"]}
         self.assertNotIn(storeopen.FILE, dict((n, p) for p, n in backup.copy_files(self.f)))
         archive = backup.create_copy(self.f)
-        self.assertNotIn(b"control/open.json", archive)
+        manifest, members = backup.read_copy(archive)
+        self.assertEqual((manifest["without"], [n for n in dict(members) if "open.json" in n]), (["control/open.json"], []))     # (left out, and named)
+        self.assertNotIn(util.read_bytes(c.open_file), archive)
         rev, files = c.export()
         self.assertNotIn("control/salt", files)
         self.assertNotIn(storeopen.FILE, files)
@@ -1166,16 +1168,17 @@ class Accounts(tk.StoreBase):
         """With one password it comes back and the owners are given again, as before there were accounts (outside review, 29 Dec 2026).
         With accounts nobody could log in without them: refused, and the machine stays empty."""
         c = self.c
-        c.lock_store()
-        self.assertTrue(c.login(OLD))
-        record = os.path.join(c.store.link, "controllers.json")
         for accounts in (False, True):
+            c.lock_store()
+            self.assertTrue(c.login(OLD))
+            record = os.path.join(c.store.link, "controllers.json")
             if accounts:
                 c.switch_to_accounts()
             was = util.read_bytes(record)
             util.write_text(record, "{")
             archive = backup.create_copy(self.f)
             util.write_bytes(record, was)
+            c.lock_store()
             new = self.node(os.path.join(self.tmp, "restore-%s" % accounts))
             if accounts:
                 with self.assertRaises(storeopen.Damaged):
@@ -1186,7 +1189,7 @@ class Accounts(tk.StoreBase):
                 self.assertEqual(new.network_mode(), "password")
                 self.assertIn("assign them again", str(new.audit_tail(9)))
                 new.lock_store()
-                self.assertTrue(new.login(NEW))
+                self.assertTrue(new.login(NEW), new.login_why)
                 new.lock_store()
 
     def test_accounts_restore_undo(self):

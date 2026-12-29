@@ -29126,7 +29126,7 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual({subprocess.check_output(["ssh-keygen", "-y", "-f", mine], text=True).strip()}, self.lets_in)
             return subprocess.CompletedProcess(argv, 0, data, b"")
         with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)):
-            self.assertEqual(self.ask("/setup/fetch", form)[:2], (303, "/"))
+            self.assertEqual(self.ask("/setup/fetch", form)[:2], (303, "/login"))          # (a new password logs nobody in there)
         self.assertEqual(sorted(config.Fleet.load(c.fleet_path).hosts), machines)
         self.assertEqual(c.network_mode(), "accounts")
         c.lock_store()

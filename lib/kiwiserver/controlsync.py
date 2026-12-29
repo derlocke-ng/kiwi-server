@@ -1921,7 +1921,7 @@ def kind_here(fleet_dir):
     st = storemod.Store(fleet_dir)
     try:
         return "accounts" if st.exists() and "control" in dict(st.ways()) else "password"
-    except KiwiError:           # (a damaged list of keys: said where it is read)
+    except (KiwiError, OSError):        # (a damaged list of keys, or none: said where it is read)
         return "password"
 
 

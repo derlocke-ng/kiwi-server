@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -43,6 +44,27 @@ class TestTheLastCheck(Base):
         asked, noted, why = self.take([False])
         self.assertEqual((asked, noted), (4, [1]))              # noted as adopted: all of it is on the machine
         self.assertIn("does not let the admin SSH key in", why)
+
+
+class TestTheLogin(Base):
+    """The machine's own login may take the person's SSH key: a rented server is ordered with it."""
+
+    def test_the_persons_keys_are_offered_beside_the_networks(self):
+        f = self.fleet({"defaults": dict(self.base_defaults(target="debian"), disk=None), "hosts": {"sloe": {"role": "node", "quiet": ["disk-plain"]}}})
+        home, said = self.enterContext(tempfile.TemporaryDirectory()), []
+        os.makedirs(os.path.join(home, ".ssh"))
+        network = f.hosts["sloe"].fleet.resolve_path("secrets/admin_ed25519")
+        os.makedirs(os.path.dirname(network), exist_ok=True)
+        for key in (network, os.path.join(home, ".ssh", "id_ed25519")):
+            util.write_text(key, "a key\n")
+
+        def runner(argv, **kw):
+            said.append(argv)
+            return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
+        with mock.patch.object(adoptmod, "bundle", lambda host: b"bundle"), mock.patch.dict(os.environ, HOME=home), \
+                mock.patch.object(adoptmod.remote, "KNOWN_HOSTS", os.path.join(home, "known")), self.assertRaises(KiwiError):
+            adoptmod.run(f.hosts["sloe"], "root@192.168.1.33", runner=runner)
+        self.assertEqual([said[0][i + 1] for i, x in enumerate(said[0]) if x == "-i"], [network, os.path.join(home, ".ssh", "id_ed25519")])
 
 
 class TestTheNextStep(_Provision):

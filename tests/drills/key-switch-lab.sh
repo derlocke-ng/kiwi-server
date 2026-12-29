@@ -70,7 +70,7 @@ NFT
     check $? "the networks $N-out and $N-home and their NAT"; }
 
 vm() {          # NAME KEYS-FILE: a Debian 13 VM with its fixed address; the keys log in as root. ctl has a leg in both networks
-    local n=$1 a=${IP[$1]} net=out m2="" x2="" mac; mac=52:54:00:70:04:$(printf %02d "${a##*.}"); case $n in quince|medlar) net=home ;; esac
+    local n=$1 a=${IP[$1]} net=out m2="" x2="" mac; mac=52:54:00:70:04:$(printf %02d "${a##*.}"); case $n in quince|medlar) net=home ;; strudel) mac=${mac/:04:/:05:} ;; esac
     vh "$V dominfo $N-$n" >/dev/null 2>&1 && return 0
     room "$n"
     [ "$n" != ctl ] || { m2="  home:\n    match: {macaddress: \"52:54:00:70:04:99\"}\n    addresses: [10.88.1.5/24]\n"; x2="--network network=$N-home,model=virtio,mac=52:54:00:70:04:99"; }

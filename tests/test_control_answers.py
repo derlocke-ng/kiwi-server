@@ -262,6 +262,166 @@ class TestAnswersWhileAJobRuns(QueueBase):
         self.assertEqual(sorted(g[0] for g in got), [200] * self.c.lock.WAITERS + [503] * 4)
         self.assertEqual(self.c.lock._asks, 0)
 
+    def test_an_order_result_waits_until_it_is_written(self):
+        body = b"kiwi-done a1 0 done\n"
+        with mock.patch.object(self.c, "client_report", return_value=None), mock.patch.object(self.c, "client_at"), \
+                mock.patch.object(self.c, "_client_keys", return_value={"desk": {"answers": ["k"]}}), \
+                mock.patch.object(self.c, "_client_profile", return_value=(b"", "x")), mock.patch.object(self.c, "_client_near", return_value=""), \
+                mock.patch.object(self.c, "_client_tickets", return_value=[]), mock.patch.object(self.c, "_signed_for", return_value=(b"", "signed")), \
+                mock.patch.object(self.c, "report", return_value=None), mock.patch.object(self.c, "_agent_keys", return_value={"a": "key"}):
+            for name, path, headers in (("desk", "/api/client/report", {"X-Kiwi-Client": "desk", "X-Kiwi-Answers": "k"}),
+                                        ("a", "/api/report", {"X-Kiwi-Host": "a", "X-Kiwi-Sign": "sign"})):
+                headers["X-Kiwi-Orders"] = "1"
+                self.c._keep_orders([{"host": name, "client": name == "desk", "id": "a1", "what": "update", "target": "-", "at": self.c.clock(), "state": "sent"}])
+                with self.subTest(name=name, error="write"), mock.patch.object(self.c, "_keep_orders", side_effect=OSError("disk full")):
+                    self.assertEqual(self.call("POST", path, body, headers)[0], 503)
+                self.assertEqual(self.c.orders(name)[0]["state"], "sent")
+                orders = util.read_text(self.c.orders_path)
+                util.write_text(self.c.orders_path, "incomplete")
+                with self.subTest(name=name, error="read"):
+                    self.assertEqual(self.call("POST", path, body, headers)[0], 503)
+                util.write_text(self.c.orders_path, orders)
+                self.assertEqual(self.call("POST", path, body, headers)[0], 200)
+                self.assertEqual(self.c.orders(name)[0]["state"], "ok")
+
+    def test_the_machine_can_check_every_line_against_its_report(self):
+        fleet = config.Fleet.load(self.f.path)
+        key = agent.key(fleet, fleet.hosts["a"])
+        when, boot = int(time.time()), "0a1b2c3d"
+        replies = []
+        with mock.patch.object(self.c, "answer", side_effect=lambda *a: ["order a1"]), mock.patch.object(self.c, "want", return_value="want abc"), \
+                mock.patch.object(self.c, "near_line", return_value=None):
+            for body in (b"uptime=100\n", b"uptime=101\n"):
+                sign = agent.signature(key, "a", when, boot, body)
+                headers = {"X-Kiwi-Host": "a", "X-Kiwi-Boot": boot, "X-Kiwi-Time": str(when), "X-Kiwi-Sign": sign, "X-Kiwi-Orders": "1", "X-Kiwi-Engine": "1"}
+                with urllib.request.urlopen(urllib.request.Request(self.url + "/api/report", data=body, headers=headers)) as r:
+                    got, reply = r.read(), r.headers.get("X-Kiwi-Reply")
+                self.assertEqual(got, b"order a1\nwant abc\n")
+                self.assertTrue(reply)
+                self.assertEqual(reply, agent.reply_signature(key, "a", sign, got))
+                replies.append(reply)
+        self.assertNotEqual(*replies)
+
+    def test_a_long_desktop_update_still_reports_its_result(self):
+        self.c._keep_orders([{"host": "desk", "client": True, "id": "a1", "what": "update", "target": "-", "at": 1, "state": "sent"}])
+        self.c._orders_out("desk", b"", client=True)
+        self.assertEqual(self.c.orders("desk")[0]["state"], "gone")
+        self.c._orders_out("desk", b"kiwi-done a1 75 failed\n", client=True)
+        self.assertEqual(self.c.orders("desk")[0]["state"], "failed")
+
+    def test_the_desktop_can_check_the_whole_answer_to_its_own_request(self):
+        import desktop_keys
+        from kiwiserver import answers, clientagent
+        public = desktop_keys.pair("control")[1]
+        pem = os.path.join(self.tmp, "desk.pem")
+        util.write_text(pem, desktop_keys.pair()[0], 0o600)
+        with mock.patch.object(answers.Answers, "sign", side_effect=lambda key, text: desktop_keys.by_control(text)), \
+                mock.patch.object(self.c, "_client_keys", return_value={"desk": {"public": desktop_keys.pair()[1], "answers": [clientagent.held_sum(public)]}}), \
+                mock.patch.object(self.c, "_client_profile", return_value=(b"profile", "abc")), mock.patch.object(self.c, "_client_near", return_value="here"), \
+                mock.patch.object(self.c, "_client_tickets", return_value=["home here"]), mock.patch.object(self.c, "client_at"), \
+                mock.patch.object(clientagent, "install_script", return_value="installer"), mock.patch.object(self.c, "_modules", return_value={}), \
+                mock.patch.object(agent, "url", return_value="https://control.test"):
+            os.makedirs(os.path.join(self.c.fleet_dir, "secrets", "ca"), exist_ok=True)
+            util.write_text(os.path.join(self.c.fleet_dir, "secrets", "ca", "kiwiCA.pem"), "ca", 0o600)
+            for what in ("report", "profile", "near", "agent"):
+                body = b"agent 63\n" if what == "report" else None
+                when = int(time.time()) - 210
+                h = desktop_keys.headers(pem, what, "desk", when, public, body)
+                h["X-Kiwi-Orders"] = "1"
+                with self.subTest(what=what), urllib.request.urlopen(urllib.request.Request(self.url + "/api/client/" + what, data=body, headers=h)) as r:
+                    got, sig = r.read(), r.headers.get("X-Kiwi-Reply")
+                    if what != "report":
+                        self.assertTrue(clientagent.signed(public, clientagent.answer_text(what, "desk", got), r.headers["X-Kiwi-Sign"]))
+                    else:
+                        self.assertIn(b"home here", got)
+                    self.assertTrue(sig)
+                    self.assertTrue(clientagent.signed(public, clientagent.answer_text(what, "desk", got, h["X-Kiwi-Sign"]), sig))
+                    self.assertFalse(clientagent.signed(public, clientagent.answer_text(what, "desk", got, "another"), sig))
+
+    def test_a_hold_precedes_enrolment_and_downloads(self):
+        for method, paths in (("GET", ["pieces/plain", "bundle/near", "netboot/aa", "client/code/abc", "client/join/" + "a" * 20,
+                                      "desktops/enrol/" + "a" * 20, "client/profile", "client/near", "client/agent"]),
+                              ("POST", ["client/report", "desktops/report", "client-report", "client/first-key", "agent/first-key"])):
+            with mock.patch.object(self.c.charge, "holds", return_value="waiting"), mock.patch.object(self.c, "client_report", return_value=None) as report:
+                for path in paths:
+                    with self.subTest(path=path):
+                        self.assertEqual(self.call(method, "/api/" + path)[0], 503)
+                report.assert_not_called()
+
+    def test_desktop_enrolment_tries_the_next_address(self):
+        with mock.patch.object(self.c.charge, "over", (5, "other")):
+            self.assertEqual(self.call("POST", "/api/client/first-key")[0], 421)
+
+    def test_first_contacts_behind_the_proxy(self):
+        with mock.patch.dict(os.environ, KIWI_PROXY="127.0.0.1"), mock.patch.object(self.c, "first_key", return_value=("ok", None)) as first, \
+                mock.patch.object(self.c, "client_enrol", return_value=None) as enrol:
+            headers = {"X-Real-IP": "192.168.1.8"}
+            self.assertEqual(self.call("POST", "/api/agent/first-key", headers=headers)[0], 200)
+            with self.subTest(machine=True):
+                self.assertEqual(first.call_args.args[-1], "192.168.1.8")
+            with mock.patch("kiwiserver.web.DESKTOP_QUEUE", 0):
+                self.assertEqual(self.call("POST", "/api/client/first-key", headers=headers)[0], 429)
+                enrol.assert_not_called()
+            for _ in range(self.c.MEDIA_TRIES):
+                self.assertEqual(self.call("POST", "/api/client/first-key", headers=headers)[0], 200)
+            self.assertEqual(self.call("POST", "/api/client/first-key", headers=headers)[0], 429)
+            self.assertEqual(enrol.call_count, self.c.MEDIA_TRIES)
+            self.assertEqual(self.call("POST", "/api/client/first-key", headers={"X-Real-IP": "192.168.1.9"})[0], 200)
+
+    def test_one_desktops_reports_wait_for_its_answer(self):
+        first, release, second = threading.Event(), threading.Event(), threading.Event()
+
+        def report(name, when, held, sign, body):
+            if body == b"second":
+                second.set()
+
+        def answer(name, held, body):
+            if body == b"first":
+                first.set()
+                release.wait(5)
+            return []
+        def send(body, name="desk"):
+            return self.call("POST", "/api/client/report", body, {"X-Kiwi-Client": name, "X-Kiwi-Orders": "1"})[0]
+        with mock.patch.object(self.c, "client_report", report), mock.patch.object(self.c, "client_answer", answer), mock.patch.object(self.c, "client_at"), \
+                mock.patch.object(self.c, "_signed_for", return_value=(b"", "signature")):
+            one, two = [threading.Thread(target=send, args=(body,)) for body in (b"first", b"second")]
+            one.start()
+            self.assertTrue(first.wait(3))
+            two.start()
+            try:
+                self.assertEqual(send(b"other", "other"), 200)
+                self.assertFalse(second.wait(0.2))
+            finally:
+                release.set()
+                one.join(5)
+                two.join(5)
+            self.assertTrue(second.is_set())
+
+    def test_a_partial_character_in_an_update_does_not_hide_the_desktops_facts(self):
+        from kiwiserver import clientagent, rotate
+        body = b"agent 64\nkiwi-done a1 1 update failed \xc3\n"
+        folder = self.c.reports_dir
+        clientagent.keep(folder, "desk", body)
+        with self.subTest("page"):
+            self.assertEqual(clientagent.rows(folder, ["desk"])[0]["facts"]["agent"], "64")
+        with self.subTest("facts"):
+            self.assertEqual(self.c._desk_facts("desk")["agent"], "64")
+        with self.subTest("rotation"), mock.patch.object(clientagent, "names", return_value={"desk": {}}):
+            self.assertIn("failed �", rotate.agent_reports(config.Fleet.load(self.f.path), folder)[1]["desk"])
+        with self.subTest("next report"), mock.patch.object(self.c, "_client_asks", return_value=("key", None)), mock.patch.object(self.c, "_has_new"):
+            self.c._reported_at["client:desk"] = self.c.clock()
+            self.assertIsNone(self.c.client_report("desk", "", "", "", body))
+
+    def test_what_changed_in_the_next_desktop_report(self):
+        from kiwiserver import clientagent
+        with mock.patch.object(self.c, "_client_asks", return_value=("key", None)), mock.patch.object(self.c, "_has_new"):
+            body = b"agent 62\n"
+            for line in (b"", b"profile abc\n", b"killswitch stopped\n", b"network_mode full\n", b"agent 63\n", b"kiwi-done a1 0 updated\n"):
+                body += line
+                self.assertIsNone(self.c.client_report("desk", "", "", "", body))
+                with self.subTest(line=line):
+                    self.assertEqual(util.read_text(clientagent.report_path(self.c.reports_dir, "desk")), body.decode())
+
     def test_one_machines_reports_keep_their_order(self):
         """They run in threads: the second of one machine begins when the first has ended; another machine's goes beside."""
         log, first = [], threading.Event()

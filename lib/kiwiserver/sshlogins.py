@@ -27,7 +27,7 @@ import binascii
 import hashlib
 import re
 
-from . import sshca
+from . import facts, sshca
 
 LINE = "kiwi-login"
 CONTROL = "control"             # sshca.me on the control node
@@ -62,6 +62,7 @@ def parse(body):
     have is written with `?` for what does not belong there, and `?` stands for one that is missing; a time that is none
     is 0. A machine's report is what that machine says."""
     out = []
+    body = facts.directives(body or "")
     text = body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")
     for line in text.splitlines():
         w = line.split()

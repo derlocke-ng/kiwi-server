@@ -414,7 +414,7 @@ STUBS = {
     # a master's VPN address answers an echo, unless `silent` lists it (one a line): one that is gone, or about to stop
     "ping": 'echo "${@: -1}" >> T/pinged; echo "$*" >> T/ping-args; ! grep -qx "${@: -1}" T/silent 2>/dev/null',
     # the control node: the profile, signed, or the answer to a report; and the control page on the LAN (--interface)
-    "curl": r'''o=; h=; u=; check=; all="$*"
+    "curl": desktop_keys.REPLY + r'''o=; h=; u=; check=; all="$*"
 while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; -D) h=$2; shift ;; --interface) check=1 ;; https://*) u=$1 ;; esac; shift; done
 if [ -n "$check" ]; then
   echo "$all" >> T/curl-check; [ -s T/during-check ] && cp T/during-check T/sys/net/enp1s0/carrier_down_count
@@ -546,6 +546,7 @@ class Harness(unittest.TestCase):
         self.w("agent/conf", "URL=https://control.home\nNAME=desk\n")
         self.w("agent/answers.pub", KEY, 0o600)
         self.w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
+        self.w("control.pem", desktop_keys.pair("control")[0], 0o600)
         self.w("agent/salt", "s\n")
         self.w("agent/ca.pem", CA)
         self.w("agent/facts.sh", "echo os Test\n")

@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 import desktop_keys  # noqa: E402
+from test_orders import REPLY  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
 
 from kiwiserver import cli, clientagent, config, control as controlmod, facts, machineagent as agent, near, offboard, pieces, roles, util, wgconf  # noqa: E402
@@ -498,6 +499,41 @@ class TestAtHome(AtHome):
         self.assertIn("VPN groups cannot be read", warned.call_args_list[0][0][0])
         self.assertEqual((self.nodes_of(c)[1], self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))     # (not kept)
 
+    def test_a_change_between_the_report_and_the_fetch(self):
+        c = self.with_desk()
+        key = c._agent_keys()["lime"]
+        when = str(int(time.time()))
+        def fetch():
+            got, why = c.piece("lime", when, pieces.request_signature(key, "lime", when, "near"), "near")
+            self.assertIsNone(why)
+            return pieces.unseal(key, got[0]).decode()
+        with mock.patch.object(c, "_client_profile", return_value=(b"", "x")), mock.patch.object(c, "_client_asks", return_value=("k", None)), \
+                mock.patch.object(c, "_signed_for", side_effect=lambda key, what, name, body: (body, "signed")):
+            c.near_line("lime")
+            c.client_answer("desk", "", b"")
+            self.assertIn("desk ", fetch())
+            self.assertTrue(c.client_near("desk", when, "", "")[0])
+            with mock.patch.object(c, "_leaving", return_value={"desk"}):
+                self.assertIsNone(c.client_near("desk", when, "", "")[0])
+                self.assertNotIn("desk ", fetch())
+            data = yaml.safe_load(read(c.fleet_path))
+            data["clients"]["desk"].update(kind="managed", auto_connect=False)
+            write(c.fleet_path, yaml.safe_dump(data))
+            self.assertIsNone(c.client_near("desk", when, "", "")[0])
+            self.assertNotIn("desk ", fetch())
+
+    def test_a_changed_list_waits_for_the_next_report(self):
+        c = self.with_desk()
+        with mock.patch.object(c, "_client_profile", return_value=(b"", "x")), mock.patch.object(c, "_client_asks", return_value=("k", None)), \
+                mock.patch.object(c, "_signed_for", side_effect=lambda key, what, name, body: (body, "signed")), \
+                mock.patch.object(c, "_client_near", return_value="one\n") as nodes:
+            self.assertIn("near " + near.total("one\n"), c.client_answer("desk", "", b""))
+            c._gen += 1
+            nodes.return_value = "two\n"
+            self.assertIsNone(c.client_near("desk", "", "", "")[0])
+            self.assertIn("near " + near.total("two\n"), c.client_answer("desk", "", b""))
+            self.assertEqual(c.client_near("desk", "", "", "")[0], b"two\n")
+
     def test_a_removal_ends_it(self):
         c = self.with_desk()
         self.assertEqual((self.nodes_of(c)[1], self.told_to(c, "kumquat")), (["lime", "nashi"], ["desk"]))
@@ -851,7 +887,7 @@ class TestAgentTakesItsNeighbours(unittest.TestCase):
                  "ip": 'case "$*" in "-4 route show default table main") echo "default via 192.168.1.1 dev enp3s0 proto dhcp src 192.168.1.20 metric 100" ;;\n'
                        '    "-4 -o addr show dev enp3s0 scope global") echo "2: enp3s0    inet 192.168.1.20/24 brd 192.168.1.255 scope global dynamic enp3s0" ;;\nesac\n'}
         for name, body in stubs.items():
-            write(os.path.join(t, "bin", name), "#!/bin/bash\n" + body % {"t": t})
+            write(os.path.join(t, "bin", name), "#!/bin/bash\n" + (REPLY if name == "curl" else "") + body % {"t": t})
             os.chmod(os.path.join(t, "bin", name), 0o755)
         self.agent = os.path.join(t, "bin", "kiwi-agent")
         write(self.agent, agent.SCRIPT.replace("/etc/kiwi-server/agent", t + "/agent").replace("/var/lib/kiwi-server/agent", t + "/state")
@@ -941,7 +977,7 @@ class TestAgentTakesItsNeighbours(unittest.TestCase):
     def test_it_reports_where_the_machines_at_its_site_reach_it(self):
         self.run_agent()
         sent = self.read("report")
-        self.assertIn("kiwi-engine agent 11\n", sent)
+        self.assertIn("kiwi-engine agent 12\n", sent)
         self.assertNotIn("kiwi-engine site", sent)                                    # no mesh app that listens: nothing said
         write(os.path.join(self.t, "run/site"), "port 51830\nkumquat master\nnashi direct\nnot a line of it\n../x direct\n")
         self.run_agent()

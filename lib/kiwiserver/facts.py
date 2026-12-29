@@ -13,6 +13,7 @@ import time
 from . import atrest, bootopen, card, firmware, osimage, selfunlock, util
 
 MARK = "--- kiwi-facts ---"
+MARK_LINE = "^" + MARK + r"(?:\r?\n|\Z)"
 
 # what `kiwi-server status` has always printed for a person
 HUMAN = ("v=$(head -n1 /etc/kiwi-server/stack.env 2>/dev/null | sed -n 's/^# written by kiwi-server \\([^ ]*\\) .*/\\1/p'); "
@@ -503,12 +504,17 @@ def lasts(days):
     return util.count(days, "day") if days < 60 else util.count(days / 7, "week") if days < 730 else "years"
 
 
+def directives(body):
+    """Just the probe and agent lines. Some callers already have those, without the human output."""
+    return re.split(MARK_LINE.encode() if isinstance(body, bytes) else MARK_LINE, body, flags=re.M)[-1]
+
+
 def split(text):
     """(what `status` shows a person, the probe's lines). An answer that was cut off before those still says since when the
     role is applied: without it the page called a running machine one that was never set up (19 Dec 2026)."""
-    human, found, data = text.partition(MARK + "\n")
-    if found:
-        return human, data
+    parts = re.split(MARK_LINE, text, maxsplit=1, flags=re.M)
+    if len(parts) == 2:
+        return parts[0], parts[1]
     since = re.match(r"applied: (\d{4}-\d\S+)", text)
     return text, "applied=%s\n" % since.group(1) if since else ""
 
@@ -815,7 +821,7 @@ def parse(data, local_now=None):
     masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
     handshakes, addresses = [], []
     here_now = int(local_now if local_now is not None else time.time())
-    for line in data.splitlines():
+    for line in directives(data).splitlines():
         key, sep, value = line.partition("=")
         if not sep:
             if line.startswith("kiwi-engine near "):

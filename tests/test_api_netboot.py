@@ -310,13 +310,16 @@ class TestNetbootApi(StoreBase):
     def test_a_machine_from_install_media_asks_for_its_key_once(self):
         """POST /api/agent/first-key, as its agent asks: no login, signed with the media's own key; once per media
         (the security scan of 20 Dec 2026)."""
+        import hashlib
+        import hmac
         from kiwiserver import config, machineagent as agent
         fleet = config.Fleet.load(self.f.path)
         media, boot = "%08xabcd1234" % int(time.time()), "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
+        key = agent.media_key(fleet, fleet.hosts["fig"], media)
+        now = str(int(time.time()))
 
         def ask(boot):
-            now = str(int(time.time()))
-            sign = agent.first_key_signature(agent.media_key(fleet, fleet.hosts["fig"], media), "fig", now, boot, media)
+            sign = agent.first_key_signature(key, "fig", now, boot, media)
             req = urllib.request.Request(self.url + "/api/agent/first-key", data=b"", method="POST", headers={
                 "X-Kiwi-Host": "fig", "X-Kiwi-Time": now, "X-Kiwi-Boot": boot, "X-Kiwi-Media": media, "X-Kiwi-Sign": sign})
             try:
@@ -327,7 +330,11 @@ class TestNetbootApi(StoreBase):
                     return e.code, e.read().decode()
         st, text = ask(boot)
         self.assertEqual(st, 200, text)
-        self.assertRegex(text, r"^kiwi-key \d+ [0-9a-f]{64} \S+\n$")
+        self.assertRegex(text, r"^kiwi-key \d+ [0-9a-f]{64} \S+ [0-9a-f]{64}\n$")
+        _, at, old, sealed, bound = text.split()
+        self.assertEqual(old, hmac.new(key.encode(), ("kiwi-key\nfig\n%s\n%s" % (at, sealed)).encode(), hashlib.sha256).hexdigest())    # what older media read
+        nonce = agent.first_key_signature(key, "fig", now, boot, media)
+        self.assertEqual(bound, hmac.new(key.encode(), ("kiwi-key\nfig\n%s\n%s\n%s\n%s" % (at, boot, nonce, sealed)).encode(), hashlib.sha256).hexdigest())
         self.assertNotIn(agent.key(fleet, fleet.hosts["fig"]), text)          # sealed
         st, text = ask("ffffffff-4e5f-6071-8293-a4b5c6d7e8f9")
         self.assertEqual(st, 403)

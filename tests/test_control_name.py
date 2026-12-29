@@ -12,6 +12,7 @@ from unittest import mock
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_orders import REPLY  # noqa: E402
 from test_kiwiserver import Base, write  # noqa: E402
 
 from kiwiserver import access, cli, clientagent, control, controlsync, federation, fleetstate, machineagent as agent, names, pieces, util, zone  # noqa: E402
@@ -156,7 +157,7 @@ class TestAddresses(Net):
 
 class TestAgent(unittest.TestCase):          # (another name of the page than control.kiwi: "NAME/WAY" in `served` and in what it asked)
     """The agents' shell for real, against a stand-in of curl: `served` holds which way ("name" or an address) answers with what."""
-    CURL = r'''#!/bin/bash
+    CURL = "#!/bin/bash\n" + REPLY + r'''
 w=name; o=; r=; n=
 while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; --resolve) r=${2%:*}; w=${2##*:}; shift ;; https://*) n=${1#https://}; n=${n%%/*} ;; esac; shift; done
 [ -z "$r" ] || [ "$r" = "$n:443" ] || exit 9

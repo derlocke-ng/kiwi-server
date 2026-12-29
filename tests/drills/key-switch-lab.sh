@@ -329,6 +329,15 @@ t_cancel() {    # before the switch: forgotten. While the master's answer is los
     [ "$(running tarte)" = "$old" ] && [ "$(notes data)" = "$old" ] && [ -z "$(notes put)" ]; check $? "tarte, data and record are on the old key again ($((SECONDS - t)) s)"
     say "  Cancel now: $(page press cancel tarte)"; wait_for 60 eval '[ -z "$(notes new)" ]'; check $? "now it is forgotten"; }
 
+t_goback() {    # the switch is cut off for so long that everybody has turned to the new key; then Use old key, and Cancel right after it: the
+                # announcement is gone before anybody could turn back. Nobody may stay on the key that is forgotten
+    local old new t w left; helpers; announced; old=$(running tarte) new=$(notes new); cut_door; sleep 3; say "  Switch now: $(page press switch tarte)"; t=$SECONDS; until [ "$(running tarte)" = "$new" ] || [ $((SECONDS - t)) -gt 200 ]; do sleep 1; done; sleep 2
+    on quince "pkill -9 -f '[r]otate .*wireguard'" </dev/null; standing "cut off"; follow "$new" 420 quince medlar desk ph; standing "everybody has turned"
+    door_lifted; say "  Use old key: $(page press back tarte)"; wait_for 200 eval '[ "$(running tarte)" = "$old" ] && [ -z "$(notes put)" ]'; say "  Cancel: $(page press cancel tarte)"; wait_for 60 eval '[ -z "$(notes new)" ]'; check $? "back on the old key, and the new one is forgotten"
+    t=$SECONDS; left="quince medlar desk ph"; while [ -n "$left" ] && [ $((SECONDS - t)) -lt 900 ]; do for w in $left; do names_key $w "$new" || { say "  $w has left the forgotten key ($((SECONDS - t)) s)"; left=$(echo " $left " | sed "s/ $w / /;s/^ *//;s/ *$//"); }; done; [ -z "$left" ] || sleep 10; done
+    [ -z "$left" ]; check $? "nobody stays on the forgotten key${left:+ (STILL ON IT after $((SECONDS - t)) s: $left)}"; follow "$old" 60 quince medlar desk ph
+    wait_for 200 on desk "ping -c1 -W2 -I kiwi-lab 10.106.0.1" </dev/null; check $? "the desktop reaches tarte"; }
+
 only_way() {    # the way the control node takes to tarte
     on quince "podman exec kn-control python3 -c 'import sys; sys.path.insert(0, \"/opt/kiwi-server/lib\")
 from kiwiserver import cli, config, remote

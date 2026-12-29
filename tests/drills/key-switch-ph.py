@@ -85,7 +85,9 @@ def fetch(at=None, whole=False):
     if status != 200:
         raise OSError("%s %s" % (status, got))
     write("next", json.dumps(got.get("vpn_next") or []))
-    if whole and got.get("sum") != read("sum"):
+    # (Kiwi lays the announced key over its config: once nothing announces the key it has, the config's own counts again)
+    known = peers(got["config"]) + [k for x in got.get("vpn_next") or [] for k in (x["old"], x["new"])]
+    if whole and got.get("sum") != read("sum") or [k for k in peers(read("wg.conf")) if k not in known]:
         private = field("PrivateKey", read("wg.conf"))[0]
         was, conf = peers(read("wg.conf")), re.sub(r"(?m)^PrivateKey\s*=.*$", lambda m: "PrivateKey = " + private, got["config"])
         write("wg.conf", conf)

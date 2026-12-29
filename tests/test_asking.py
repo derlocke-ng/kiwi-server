@@ -114,6 +114,7 @@ class AskingTest(WebBase):
     def test_one_that_stays_silent_is_said_as_it_is_after_a_few_minutes(self):
         for x in self.names[1:]:
             self.report(x)
+        self.c.lock_after = lambda: 0           # (the page does not lock meanwhile: test_page_lock)
         self.now[0] += self.c.ASKING + 1
         self.assertEqual(self.c.asking(), [])
         self.assertIn(self.n, json.loads(self.ask("/api/machines")[1])["waiting"]["changed"])

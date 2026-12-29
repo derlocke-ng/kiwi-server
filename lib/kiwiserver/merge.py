@@ -185,10 +185,14 @@ WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: 
 OWN_KEY = "the control node's key"
 
 
+def _own_key(*trees):
+    """Is the control node's key its own in one of these trees' lists (storeopen.py), and not made by a network password?"""
+    return any(storemod.CONTROL_OWN in _text(t) for t in trees if t)
+
+
 def way_words(name, *trees):
     """A key of the list in words. `trees`: whose lists say whether the control node's key comes from a network password."""
-    own = any(storemod.CONTROL_OWN in _text(t) for t in trees if t)
-    return {"control": OWN_KEY if own else "the network password", "recovery": "the recovery key", storemod.EMERGENCY: "the emergency key"}.get(
+    return {"control": OWN_KEY if _own_key(*trees) else "the network password", "recovery": "the recovery key", storemod.EMERGENCY: "the emergency key"}.get(
         name, "the controller key of %s" % name)
 
 
@@ -216,7 +220,7 @@ def merge_ways(base, here, there, keep=None):
         for side, side_ways, its in ((here, h, hr), (there, t, tr)):
             if sorted(ways) == sorted(side_ways) and lines == its:
                 return side[WAYS]
-        return storemod.Store._ways_text(ways, storemod.list_id(texts[1]), lines).encode()
+        return storemod.Store._ways_text(ways, storemod.list_id(texts[1]), lines, _own_key(here, there)).encode()
 
     of = lambda ways, name: [k for n, k in ways if n == name]           # noqa: E731
 
@@ -338,7 +342,7 @@ def _finished(ways, removed, sides, here, there, before=()):
             text = x[WAYS]
             break
     else:
-        text = storemod.Store._ways_text(ways, storemod.list_id(_text(here)), lines).encode()
+        text = storemod.Store._ways_text(ways, storemod.list_id(_text(here)), lines, _own_key(here, there)).encode()
     return text, {name: sides[name] for name in NEVER_OUT if _keys_of(here, name) != _keys_of(there, name)}, []
 
 

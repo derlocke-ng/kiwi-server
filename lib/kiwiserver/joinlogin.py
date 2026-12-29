@@ -48,6 +48,7 @@ class Ask:
     key_yes: bool = False       # the recovery key said yes
     asked: str = ""             # the name it asked with: a taken one got a number
     replace: bool = False       # its person chose that it takes the place of their device of that name
+    old: dict | None = None     # that device, {name: sum of its key}, from the moment they were told of it; {}: there was none
     elsewhere: bool = False     # its person logs in on another device
     there: bool = False         # and did
     emergency: str = ""         # its emergency login, which has no name before the login
@@ -210,8 +211,12 @@ class JoinLogins:
     def named(self, a):
         """For a device whose person logged in, never before: the name it got, and which device of theirs has the name it asked with:
         {"name", "last": when it last came, 0: never}, or None. Several (two of one model): the one that has not come for longest."""
-        logins = self.c.controller_logins()
-        yours = min(({"name": n, "last": int(logins.get(n, {}).get("at", 0))} for n in self._same(a)), key=lambda x: (x["last"], x["name"]), default=None)
+        logins, same = self.c.controller_logins(), self._same(a)
+        if a.old is not None:           # (this one goes: never another in its place, whatever came in meanwhile)
+            same = {n: k for n, k in same.items() if {n: self.c._key_sum(k)} == a.old}
+        yours = min(({"name": n, "last": int(logins.get(n, {}).get("at", 0))} for n in same), key=lambda x: (x["last"], x["name"]), default=None)
+        if a.replace and a.old is None and a.person:
+            a.old = {yours["name"]: self.c._key_sum(same[yours["name"]])} if yours else {}
         return {"name": a.name, "yours": yours}
 
     def came_in(self, ident, name):
@@ -267,11 +272,11 @@ class JoinLogins:
             return "account-blocked"
         if a.person and not self.c.account_role(a.person):
             return "no-role"
-        return "" if a.session or a.key_yes or a.person not in self.kept()["stopped"] else "account-blocked"
+        return "" if a.key_yes or a.person not in self.kept()["stopped"] else "account-blocked"
 
     def _new_password(self, a):
         """The joins of this account go on when its password is another one than at "Not me"."""
-        stop = None if a.session else self.kept()["stopped"].get(a.person)
+        stop = self.kept()["stopped"].get(a.person)
         if stop and stop.get("credential") and a.credential and stop["credential"] != a.credential:
             self._lift(a.person)
             self.c.audit("control", "joins by login of %s go on: the password was changed" % a.person)
@@ -284,7 +289,7 @@ class JoinLogins:
         may = c._person_may(person, address, groups)
         if not may and c.locked():
             return a
-        factor = self.factor(person) if may and not a.session else (False, "")
+        factor = self.factor(person) if may and (not a.session or person in self.kept()["stopped"]) else (False, "")
         with self._lock:
             if a.state != "login" or not self._open(a):
                 return a
@@ -343,7 +348,8 @@ class JoinLogins:
         token = c.login(typed, address, look=True)
         if not token:
             return c.login_why or "Wrong password. After five tries, wait ten minutes."
-        if token.startswith(emergencylogin.PENDING):    # (an emergency: named after the device, and the person once they log in)
+        told = token.startswith(emergencylogin.PENDING)
+        if told:                        # (an emergency: named after the device, and the person once they log in)
             token = c.emergency_logins.enter(token, a.person or a.name, address)
             if not token:
                 return "That took too long. Try again."
@@ -357,7 +363,7 @@ class JoinLogins:
                 a.state = "yes"
         c.end_login(c._parts(token)[3])                 # (it was for this request, not for the page)
         if yes:
-            if a.person:
+            if a.person and not told:
                 c.emergency_logins.add("new-device", a.person, address)
             self._let_in(a, "the network password", a.name)
         return ""
@@ -563,7 +569,9 @@ class JoinLogins:
             raise util.NamedError("not-yours", "%s did not join by a login in the last seven days." % name)
         whose = r["person"]
         with self._lock:
-            kept = next(x for x in self.kept()["joined"] if x["name"] == name and self._here(x, dict(c.controllers())))
+            kept = next((x for x in self.kept()["joined"] if x["name"] == name and self._here(x, dict(c.controllers()))), None)
+        if kept is None:                        # (it went meanwhile)
+            raise util.NamedError("not-yours", "%s is no controller any more." % name)
         credential = kept.get("credential") or self.factor(whose)[1]
 
         def change(got):
@@ -574,8 +582,10 @@ class JoinLogins:
         self._keep(change)
         with self._lock:
             for a in self._asks.values():
-                if a.person == whose and not a.session and self._open(a):
+                if a.person == whose and (self._open(a) or a.token):
+                    self._end(a)
                     self._refuse(a, "account-blocked")
+        c.sessions_end(whose, "not me: %s" % name)          # (whoever has the password may be logged in too, on a shared computer or a page)
         c.audit(who, "put out %s: its person did not add it" % name, host=name, hosts=[name], address=address)
         # refused from this moment (barred). Its key goes after a job that runs: nobody waits here for that
         threading.Thread(target=self._after, args=(name, whose), daemon=True).start()
@@ -595,7 +605,8 @@ class JoinLogins:
             return
         try:
             self._remove_out(c)
-            self._remove_old(c)
+            if not c.cred_reset().waits():      # (whoever could stop the reset stays until it is over, as with every removal)
+                self._remove_old(c)
         finally:
             self._going.release()
 

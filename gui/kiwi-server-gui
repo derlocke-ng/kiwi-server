@@ -4717,6 +4717,12 @@ def load_recent():
     return [p for p in gui_conf().get("recent", []) if isinstance(p, str) and os.path.isfile(p)]
 
 
+def load_copies():
+    """The networks of which a copy is here, also where only its settings file is gone."""
+    return [p for p in gui_conf().get("recent", []) if isinstance(p, str) and any(
+        os.path.isfile(x) for x in (p, os.path.join(os.path.dirname(p), "secrets.age")))]
+
+
 def save_recent(paths):
     gui_conf_set(recent=paths[:8])
 
@@ -6172,7 +6178,7 @@ class CopyDialog(Adw.Dialog):
             self.source.connect("notify::selected", lambda *_: self.pick())
             g.add(self.source)
             self.machine = Adw.EntryRow(title="Address (IP[:port])")
-            self.machine.connect("changed", lambda *_: self.forget_password())
+            self.machine.connect("changed", lambda *_: self.check())
             g.add(self.machine)
             # a backup server's offsite copy holds the newest network backups: its login and the recovery key bring it back
             self.url = Adw.EntryRow(title="Offsite URL")
@@ -6186,14 +6192,14 @@ class CopyDialog(Adw.Dialog):
         self.where.connect("activated", lambda *_: self.choose())
         g.add(self.where)
         self.pw1 = Adw.PasswordEntryRow(title="Key or passphrase" if restore else "Backup passphrase")
-        self.pw1.connect("changed", lambda *_: self.forget_password())
+        self.pw1.connect("changed", lambda *_: self.check())
         if not self.keyed:
             g.add(self.pw1)
         if restore:
             self.page_pw = Adw.PasswordEntryRow(title="Last network password")
             self.page_pw.connect("changed", lambda *_: self.check())
             g.add(self.page_pw)
-        self.pw2 = None
+        self.group, self.pw2 = g, None
         if not restore and not self.keyed:
             self.pw2 = Adw.PasswordEntryRow(title="Repeat passphrase")
             self.pw2.connect("changed", lambda *_: self.check())
@@ -6228,17 +6234,11 @@ class CopyDialog(Adw.Dialog):
             self.note.set_visible(False)
         self.check()
 
-    def forget_password(self):
-        if self.page_pw and self.page_pw.get_visible():
-            self.page_pw.set_visible(False)
-            self.page_pw.set_text("")
-            self.note.set_visible(False)
-        self.check()
-
     def pick(self):
         there, away = self.fetches(), self.offsite()
         self.machine.set_visible(there)
-        self.forget_password()
+        self.page_pw.set_visible(there)
+        self.group.set_description("Leave the last network password empty if admins log in with accounts." if there else None)
         for w in (self.url, self.user, self.offsite_pw):
             w.set_visible(away)
         self.where.set_visible(not there and not away)
@@ -6268,8 +6268,7 @@ class CopyDialog(Adw.Dialog):
             return
         a = self.pw1.get_text()
         if self.fetches():
-            self.go.set_sensitive(bool(self.machine.get_text().strip() and a.strip() and
-                                       (not self.page_pw.get_visible() or self.page_pw.get_text())))
+            self.go.set_sensitive(bool(self.machine.get_text().strip() and a.strip()))
             return
         if self.offsite():
             self.go.set_sensitive(bool(self.url.get_text().strip() and self.user.get_text().strip() and a.strip() and self.offsite_pw.get_text()))
@@ -6298,7 +6297,7 @@ class CopyDialog(Adw.Dialog):
         # (on its stdin, kept nowhere)
         typed = None
         if self.fetches():
-            typed = pw + "\n" + (self.page_pw.get_text() + "\n" if self.page_pw.get_visible() else "")
+            typed = "%s\n%s\n" % (pw, self.page_pw.get_text())
         elif self.offsite():
             typed = "%s\n%s\n" % (pw, self.offsite_pw.get_text())
 
@@ -6313,15 +6312,6 @@ class CopyDialog(Adw.Dialog):
 
     def done(self, rc, out, into):
         lines = [ln.replace(":: ", "").replace("error: ", "") for ln in out.strip().splitlines() if ln.strip()]
-        if rc != 0 and self.fetches() and not self.page_pw.get_visible() and told(out, out, "copy-login-refused"):
-            self.page_pw.set_visible(True)
-            self.page_pw.grab_focus()
-            self.note.set_label(lines[-1])
-            self.note.set_css_classes([])
-            self.note.set_visible(True)
-            self.go.set_label("Restore")
-            self.check()
-            return False
         if rc != 0 and self.restore and self.offsite() and not self.host_key and told(out, out, "offsite-host-key", "--offsite-host-key"):
             # an SFTP server: its host key first, then the password goes there (to that one only)
             keys = re.findall(r"SHA256:[A-Za-z0-9+/=]+(?: \(\w+\))?", out)
@@ -7584,7 +7574,8 @@ class JoinDialog(Adw.Dialog):
                                    "Without a control node: name the synced folder the network is kept in.",
                              wrap=True, xalign=0))
         self.asking = None              # `control join --login` while it waits for the login in the browser
-        self.connect("closed", lambda *_: self.stop_asking())
+        self.gone = False
+        self.connect("closed", lambda *_: (setattr(self, "gone", True), self.stop_asking()))
         g = Adw.PreferencesGroup()
         self.go = Gtk.Button(label="Join", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
                              sensitive=False)
@@ -7760,7 +7751,11 @@ class JoinDialog(Adw.Dialog):
         self.go.set_sensitive(True)
 
     def login_over(self, p, rc, err, path, where):
-        if p is not self.asking:        # (given up)
+        if p is not self.asking:        # (given up; the yes may have come first, and then this computer is a controller)
+            if rc == 0 and os.path.isfile(path):
+                if not self.win.doc.path:
+                    self.win.open_path(path)
+                self.win.toast("This computer had joined already: %s" % tilde(os.path.dirname(path)))
             return False
         self.asking = None
         text = err.replace("error: ", "").replace(":: ", "").strip()
@@ -7784,6 +7779,8 @@ class JoinDialog(Adw.Dialog):
 
     def set_up_shared(self, where):
         """A shared computer: the control node's address and the network's CA, then the login."""
+        had = self.win.doc
+
         def begin():
             self.go.set_sensitive(False)
             self.say("Asking the control node…")
@@ -7798,7 +7795,11 @@ class JoinDialog(Adw.Dialog):
             threading.Thread(target=work, daemon=True).start()
 
         def done(why):
+            if self.gone:                           # (closed meanwhile: another network may be open by now, with changes)
+                return False
             self.go.set_sensitive(True)
+            if not why and (load_copies() or self.win.doc is not had or had.dirty):
+                why = "A network was opened here meanwhile. Nothing was set up."
             if why:
                 self.say(why, True)
                 return False
@@ -7807,7 +7808,7 @@ class JoinDialog(Adw.Dialog):
             self.close()
             self.win.show_start()
             return False
-        here = load_recent()        # (any network's: everybody at this computer has the same session, and with it that copy and its key)
+        here = load_copies()        # (any network's: everybody at this computer has the same session, and with it that copy and its key)
         if not here:
             return begin()
         dlg = Adw.AlertDialog(heading="Remove copy first", body="%s holds a copy of a network, and this computer has its key. A shared computer keeps "
@@ -7950,7 +7951,8 @@ class LockPage(Adw.Bin):
             self.entry.connect("entry-activated", lambda *_: self.typed(password=self.entry.get_text()))
             rows.add(self.entry)
             box.append(rows)
-        self.go = Gtk.Button(label="Unlock with account" if account else "Unlock", halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
+        self.label = "Unlock with account" if account else "Unlock"
+        self.go = Gtk.Button(label=self.label, halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
         self.go.connect("clicked", lambda *_: self.with_account() if account else self.typed(password=self.entry.get_text()))
         box.append(self.go)
         box.append(self.note)
@@ -8030,7 +8032,7 @@ class LockPage(Adw.Bin):
         if self.asking:
             self.asking.stop()
         self.asking = None
-        self.go.set_label("Unlock with account")
+        self.go.set_label(self.label)
         self.go.add_css_class("suggested-action")
         self.say("")
 
@@ -8075,6 +8077,10 @@ class StartPage(Adw.Bin):
         self.people = bool(people)
         for w in (rows, self.go, self.note, cant):
             box.append(w)
+        if not shared:                  # (its own person, also while the control node is away: the recovery key unlocks there)
+            back = Gtk.Button(label="Back", halign=Gtk.Align.CENTER, css_classes=["flat"])
+            back.connect("clicked", lambda *_: (self.stop(), win.lock_window()))
+            box.append(back)
         self.page = Adw.StatusPage(child=Adw.Clamp(child=box, maximum_size=420))
         self.set_child(bare_page(self.page, urllib.parse.urlsplit(kept.get("url") or "").hostname or ""))     # (the sidebar's second line too)
         self.still()
@@ -8438,7 +8444,7 @@ class NodeView:
         if not act:
             return None
         confirm = act.get("confirm")
-        question = ask or ([label or "Go on?", confirm, label or "OK"] if confirm else None)
+        question = ask or ([label or "Go on?", confirm, label or "OK"] if confirm and ask is None else None)     # ([]: asked already)
 
         def then(typed=None):
             if question:
@@ -8456,7 +8462,12 @@ class NodeView:
             fields = dict(act.get("fields") or {}, **(typed or {}))
             self.ask(lambda: self.login.post(act["post"], fields), self.went)
         elif act.get("type") == "download":
-            self.ask(lambda: self.login.download(where), lambda got: self.win.save_file(*got))
+            if where.startswith("data:"):       # (the file itself, sent with the place)
+                return self.win.save_file(act.get("download") or "download", urllib.parse.unquote_to_bytes(where.partition(",")[2]), self.say)
+            where = where or act.get("download") or ""
+            if typed:
+                where += ("&" if "?" in where else "?") + urllib.parse.urlencode(typed)
+            self.ask(lambda: self.login.download(where), lambda got: self.win.save_file(*got, say=self.say))
         elif where.startswith("https://"):
             Gtk.UriLauncher.new(where).launch(self.win, None, None)
         elif where:
@@ -12675,7 +12686,7 @@ class Window(Adw.ApplicationWindow):
         ca = getattr(self, "_sshca", None)
         ca = None if ca is None or ca[0] != self.doc.path else {
             "made": ca[1] == 0, "fingerprint": (ca[2].splitlines()[0].split()[-1] if ca[2] else "") if ca[1] == 0 else ""}
-        return {"side": "app", "invites": inv, "old_store": bool(s.get("old")), "rekey_pending": bool(s.get("move_pending")),
+        return {"side": "app", **({"mode": self.me["kind"]} if self.doc.path and self.me.get("kind") else {}), "invites": inv, "old_store": bool(s.get("old")), "rekey_pending": bool(s.get("move_pending")),
                 "keys": ("hybrid" if s.get("keys") == "post-quantum" else "classic") if s.get("store") else None,
                 "joined": bool(self.doc.path) and os.path.isfile(os.path.join(self.doc.dir, "control", "remote")),      # (to a control node)
                 "kept_on": self.kept_on() if self.doc.path else "", "synced": self.synced_when() if self.doc.path else "",
@@ -12744,6 +12755,8 @@ class Window(Adw.ApplicationWindow):
                 return lambda: self.open_settings("defaults", "base:Documents")
             if bits == ["status"] or bits[0] == "jobs" and len(bits) == 2:
                 return lambda: self.control_page(do)
+            if bits == ["controllers", "accounts"]:     # (it asks for a login of one's own there)
+                return lambda: self.on_page(do)
             if bits[0] == "machines" and len(bits) == 1:
                 def machines():
                     self.m_filter.set_text(urllib.parse.unquote_plus(q.get("q", "")))
@@ -12955,7 +12968,8 @@ class Window(Adw.ApplicationWindow):
             return self.toast(uimod.NO_CA)
         self.save_file("kiwiCA.pem", pem)
 
-    def save_file(self, name, data):
+    def save_file(self, name, data, say=None):
+        """`say`: who hears of an error, in place of the App log."""
         from kiwiserver import util
         dlg = Gtk.FileDialog(initial_name=name)
 
@@ -12969,7 +12983,7 @@ class Window(Adw.ApplicationWindow):
             try:
                 util.write_bytes(dest, data, 0o600)
             except (OSError, KiwiError) as e:
-                self.toast(str(e), "bad")
+                say(str(e)) if say else self.toast(str(e), "bad")
         dlg.save(self, None, chosen)
 
     def incident_report(self, typed):
@@ -13145,6 +13159,8 @@ class Window(Adw.ApplicationWindow):
 
     def rekey(self):
         """Rekey to hybrid…: the secret store's dialog, at its rekey."""
+        if self.me.get("kind") == "accounts":
+            return self.on_page("/controllers/move")
         d = LockDialog(self)
         d.present(self)
         d.move_keys()
@@ -13512,7 +13528,8 @@ class Window(Adw.ApplicationWindow):
             w.connect("clicked", lambda *_, row=row: row.set_expanded(not row.get_expanded()))
             suffix(w)
         sw = r.get("switch")
-        then = self.ui_action(sw["do"], r["title"]) if sw else None
+        view = getattr(self, "covered", None) == "view"         # (sw's own question is the one, not the control node's beside it)
+        then = None if not sw else self.node_view.action(sw["do"], r["title"], [] if sw.get("ask") else None) if view else self.ui_action(sw["do"], r["title"])
         if then is not None:
             w = Gtk.Switch(active=bool(sw.get("on")), valign=Gtk.Align.CENTER, tooltip_text=sw.get("tip") or None)
             if sw.get("ask") and sw["do"].split(":")[0] not in self.UI_ASKS_ITSELF:      # (Cancel: the switch as it was)
@@ -14820,7 +14837,7 @@ class Window(Adw.ApplicationWindow):
                            lock_page=self.lock_window, switch_user=self.switch_user, logout=self.log_out)
 
     def update_person(self):
-        self.person.set_visible(bool(self.doc.path and self.me))
+        self.person.set_visible(bool(self.doc.path and self.me and self.me.get("node") != "none"))      # (without a control node nobody logs in)
         if self.me:
             self.person.name_it(self.person_name(), uimod.ROLE_NAMES.get(self.me.get("role") or "", "") if self.me.get("kind") == "accounts" else "")
 

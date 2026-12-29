@@ -51,6 +51,8 @@ WORDS = (
     (r"the secret store's Clevis binding was not set up: .*", "Clevis binding failed", "Log in to open the store"),
     (r"a new recovery key", "New recovery key", ""),
     (r"the recovery key is kept: .*", "Recovery key kept", "Its last characters were typed back"),
+    (r"finished a change of the keys that a full disk had stopped", "Key change finished", "The disk has room again"),
+    (r"finished a change of the keys that a full disk had stopped; the secret store is closed", "Key change finished", "The secret store is closed"),
     (r"a new recovery key refused: .*", "Recovery key unchanged", "Wrong password"),
     (r"rekeyed the secret store to hybrid keys \(.*?\)(?:; to join as controller again: (.+))?", "Store rekeyed", "To hybrid keys",
      "To join as controller again: {0}."),

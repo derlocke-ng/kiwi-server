@@ -327,6 +327,50 @@ class SwitchJob(SwitchBase):
         self.assertEqual(self.ended(jid)["state"], "ok")
         self.assertEqual((bool(c.login(first)), bool(c.login(other))), (True, False))
 
+    def test_the_same_password_after_another_one_is_no_old_success(self):
+        c = self.c
+        self.ready()
+        self.assertEqual(self.ended(self.send())["state"], "ok")
+        token, first = c.login_person("mira", groups=["admins"]), "the first password"
+        ask = ("password", "account:mira", token, "here", "", first, first)
+        jid = c.admin_login.start(*ask)
+        self.assertEqual(self.ended(jid)["state"], "ok")
+        self.assertEqual(c.admin_login.start(*ask), jid)
+        c.change_password(first, "another password")
+        with self.assertRaisesRegex(util.KiwiError, "already uses"):
+            c.admin_login.start(*ask)
+
+    def test_another_changes_swap_decides_nothing_for_a_switch(self):
+        """The renewal of the opening keys before it failed in its last step: this switch did not happen."""
+        c = self.c
+        self.ready()
+
+        def other(_mode):
+            with mock.patch.object(c.store, "_swap_in", side_effect=OSError(28, "No space left on device")):
+                c.store.swap({os.path.join(c.dir, "other"): (b"x", 0o600)})
+        with mock.patch.object(c, "_switch_ready", other), mock.patch.object(util, "warn"):
+            jid = self.send()
+            self.assertEqual(self.ended(jid)["state"], "failed")
+        self.assertTrue(c.store.swap_begun())
+        c.finish_change()
+        self.assertEqual(c.network_mode(), "password")
+
+    def test_a_receipt_that_comes_after_the_start_is_found(self):
+        c = self.c
+        self.ready()
+        with mock.patch.object(c.admin_login, "retry"):
+            jid = self.send()
+            tk.eventually(lambda: jid in c.admin_login.pending)
+        c.admin_login.pending.clear()               # (as a process that started before the swap could be finished)
+        c.admin_login.retry()
+        self.assertEqual(self.ended(jid)["state"], "ok")
+        tk.eventually(lambda: not c.admin_login.pending)
+        c.admin_login.pending.add("20261229-120000-abcdef")
+        with mock.patch.object(util, "warn") as warn:
+            c.admin_login.retry()
+            warn.assert_not_called()                # (one whose receipt is gone is not looked for every minute)
+        self.assertEqual(c.admin_login.pending, set())
+
     def test_a_disk_that_fails_after_the_change_is_decided(self):
         c = self.c
         self.ready()
@@ -538,6 +582,15 @@ class WaysLeft(SwitchBase):
         self.assertEqual(ui.ways_in({"mira"}, {"mira"}, {}, 0, remove_factor="mira"), [])
         warnings = ui.recovery_warnings({"mira", "jonas"}, own, 0, {"mira"})
         self.assertIn("pad", warnings["remove_admin"]["mira"])
+        # an account logs in only while the store is open: without any admin's device it is the recovery key that opens it
+        left = "only the recovery key opens the secret store"
+        for tried in (0, 1700000000):
+            warnings = ui.recovery_warnings({"mira", "jonas"}, dict(pixel="mira"), tried, {"mira", "jonas"})
+            self.assertIn(left, warnings["remove_device"]["pixel"])
+            self.assertIn(left, warnings["remove_admin"]["mira"])
+            self.assertEqual(warnings["remove_admin"]["jonas"], "")
+        self.assertIn("only known way back in is the recovery key", ui.recovery_warnings({"mira"}, dict(pixel="mira"), 1700000000, set())["remove_device"]["pixel"])
+        warnings = ui.recovery_warnings({"mira", "jonas"}, own, 0, {"mira"})
         self.assertFalse(warnings["remove_device"]["pixel"])
 
     def test_one_warning_per_confirmation(self):
@@ -548,7 +601,7 @@ class WaysLeft(SwitchBase):
         admins = c.admins()
         warning = admins["remove_admin"]["mira"]
         self.assertIn("the recovery key (checked", warning)
-        self.assertEqual(admins["remove_device"]["pixel"], "")
+        self.assertIn("only the recovery key opens the secret store", admins["remove_device"]["pixel"])      # (the last one)
         v = dict(admins, people=admins["all"], available=True, invites=[], waiting=[])
         mira = next(r for g in ui.accounts(v)["parts"] if g.get("title") == "Accounts" for r in g["rows"] if r["title"] == "mira")
         asks = [mira["expand"][0]["switch"]["ask"]]

@@ -99,22 +99,21 @@ class TestOnAMachine(unittest.TestCase):
 class TestAsking(unittest.TestCase):
     KEY = "AGE-SECRET-KEY-1" + "Q" * 58
 
-    def test_only_a_refusal_asks_for_the_password(self):
+    def test_both_are_asked_for_at_once(self):
+        """As before there were accounts: no failed try first. Where admins log in with accounts the password stays empty."""
         args = types.SimpleNamespace(archive=None, ssh=None, fetch="papaya", recovery_file=None, into="/nowhere")
-        denied = util.NamedError("copy-login-refused", "This machine refused the recovery key alone.")
+        denied = util.NamedError("copy-login-refused", "refused")
         with mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch.object(backup, "recovery_key", return_value=self.KEY), \
                 mock.patch.object(backup, "kind", return_value="store"), mock.patch.object(cli, "restore_copy"), \
-                mock.patch("getpass.getpass", return_value="last password") as ask, contextlib.redirect_stdout(io.StringIO()) as out, \
-                mock.patch.object(copylogin, "fetch", side_effect=[b"copy", util.NamedError("copy-none", "none"), denied, b"copy"]) as fetch:
+                mock.patch("getpass.getpass", side_effect=["last password", "", "wrong"]) as ask, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(copylogin, "fetch", side_effect=[b"copy", b"copy", denied]) as fetch:
             cli.cmd_restore(args)
-            with self.assertRaisesRegex(KiwiError, "none"):
+            cli.cmd_restore(args)
+            with self.assertRaisesRegex(KiwiError, "refused"):
                 cli.cmd_restore(args)
-            ask.assert_not_called()
-            cli.cmd_restore(args)
-            ask.assert_called_once()
-            self.assertIn(str(denied), out.getvalue())
-            self.assertEqual(fetch.call_args_list, [mock.call("papaya", self.KEY, None)] * 3 +
-                             [mock.call("papaya", self.KEY, "last password")])
+            self.assertEqual([c.args[2] for c in fetch.call_args_list], ["last password", None, "wrong"])
+            self.assertEqual(ask.call_count, 3)
+            self.assertIn("empty if admins log in with accounts", ask.call_args.args[0])
 
     def test_one_line_on_stdin(self):
         with mock.patch.object(sys, "stdin", io.StringIO(self.KEY.lower() + "\n")):

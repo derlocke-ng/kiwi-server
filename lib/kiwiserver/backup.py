@@ -163,9 +163,10 @@ def _below(fleet, roots, skip):
 
     def held(real):
         real = storemod.unmoved(real)
-        top = os.path.relpath(real, home).split(os.sep)[0]
+        rel = os.path.relpath(real, home)
+        top = rel.split(os.sep)[0]
         return real in keys or top in (storemod.SWAP, ".restore-staging") or os.path.basename(real) in ("open.json", "auto.key", "auto.jwe") and (
-            top in ("spare", takeover.TAKING) or top.startswith("before-save-"))
+            top == takeover.TAKING or top.startswith("before-save-") or bool(re.match(r"spare/[^/]+/control/[^/]+$", rel)))      # (a spare's copies)
 
     for f in files:
         real, s = os.path.realpath(f), os.stat(f) if identities else None

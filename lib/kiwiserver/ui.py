@@ -5486,6 +5486,10 @@ def recovery_warnings(admins, own, tried, enrolled=None):
             ways = ways_in(admins, enrolled, own, tried, **change)
             if not ways:
                 return " No known way back in remains."
+            # (an account logs in only while the store is open, and these devices open it)
+            left = {n: p for n, p in own.items() if n != change.get("remove_device") and p != change.get("remove_admin")}
+            if own and not left and not (tried and len(ways) == 1):
+                return " No admin's device is left then: only the recovery key opens the secret store."
             return " The only known way back in is %s." % ways[0] if len(ways) == 1 else ""
         return {"remove_admin": {name: warn(remove_admin=name) for name in admins},
                 "remove_device": {name: warn(remove_device=name) for name in own}}

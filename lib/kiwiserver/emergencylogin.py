@@ -27,6 +27,7 @@ WHY = {"store-closed": ("the store was closed", "Store closed"), "accounts-down"
        "new-device": ("to let a device in", "New device")}
 SAID = "emergency login: "      # the audit log's sentence, then the reason
 TOLD = "Emergency login with the network password"
+TOLD_KEY = "Emergency login with the recovery key"
 DENIED = "denied an emergency login: "
 ANSWERS = ("mine", "not-mine", "dismiss")            # That was me, Not me, and another admin's Dismiss
 
@@ -46,7 +47,10 @@ def by_password(who):
 
 
 def clean(typed):
-    """A name as somebody typed it: letters, digits and what names have besides, 40 characters. "" when nothing is left."""
+    """A name as somebody typed it: letters, digits and what names have besides, 40 characters. "" when nothing is left, and for a key pasted
+    into the wrong field: it must never stand in a file or in Activity."""
+    if "AGE-SECRET-KEY" in "".join(str(typed or "").split()).upper():
+        return ""
     name = " ".join("".join(ch if ch.isalnum() or ch in "._-@'" else " " for ch in str(typed or "")).split())[:40].strip()
     return "" if name.lower() == NO_NAME else name
 
@@ -166,14 +170,14 @@ class EmergencyLogins:
     def _tell(self, row, key, event):
         if row.get("by_key"):
             args = ("Emergency login denied", "The person it names says: not me. Change the recovery key.") if key == "denied" else (
-                "Emergency login with the recovery key", "See Overview for the name and address.")
+                TOLD_KEY, "See Overview for the name and address.")
         else:
             args = ("Emergency login denied", "The person it names says: not me. Change the network password.") if key == "denied" else (
                 TOLD, "%s. Who it was: Overview." % WHY[row["why"]][1])
         return self.control.tell_all(*args, **({"only": event["ways"]} if event.get("ways") else {}))
 
     def _audit(self, row, key, event):
-        details = {"address": event["address"], "emergency_id": row["id"]}
+        details = {"address": event["address"], "emergency_id": row["id"], **({"by_key": True} if row.get("by_key") else {})}
         if key == "login":
             name = "" if "named" in row else row["name"]       # the opening, even if the name came before the retry
             mark = ", no name" if not name else "" if row["known"] else ", unknown name"
@@ -222,8 +226,7 @@ class EmergencyLogins:
 
     def enter(self, token, typed, address):
         """The login of who says to be `typed`: its token, or None when it took too long."""
-        # Someone pasting the key again at the name prompt must never put it in Activity.
-        name = "" if "AGE-SECRET-KEY-" in "".join(str(typed or "").split()).upper() else clean(typed)
+        name = clean(typed)
         with self._lock:
             if not self.waits(token):
                 return None

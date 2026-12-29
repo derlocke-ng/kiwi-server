@@ -29117,8 +29117,8 @@ class TestFirstRunPage(StoreBase):
         recovery, data, machines, _key = self.lost(accounts=True)
         c, _folder, self.url = self.another_machine()
         new = "a new password for this page"
-        form = dict(code=c.setup_code(), machine="papaya", recovery=recovery, new_password=new, again=new)
-        self.assertNotIn('id="f-pw"', self.ask("/setup")[1])
+        form = dict(code=c.setup_code(), machine="papaya", recovery=recovery, password="")
+        self.assertIn("Leave empty if admins log in with accounts", self.ask("/setup")[1])
         real = copylogin.fetch
 
         def machine(argv, **kw):
@@ -29135,7 +29135,7 @@ class TestFirstRunPage(StoreBase):
         c.lock_store()
 
     @needs_setup_keys
-    def test_the_first_page_asks_for_the_last_password_only_on_refusal(self):
+    def test_the_first_page_asks_for_both_at_once(self):
         from kiwiserver import copylogin
         form = dict(machine="papaya", recovery="AGE-SECRET-KEY-1X", code=self.c.setup_code())
         real = copylogin.fetch
@@ -29145,7 +29145,8 @@ class TestFirstRunPage(StoreBase):
                 return subprocess.CompletedProcess(argv, 255, b"", error)
             with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)):
                 body = self.ask("/setup/fetch", form)[1]
-            self.assertEqual('id="f-pw"' in body, asks)
+            self.assertIn('id="f-pw"', body)
+            self.assertNotIn('name="new_password"', body.partition('action="/setup/fetch"')[2].partition("</form>")[0])
             self.assertEqual("This machine refused the recovery key alone." in body, asks)
             self.assertNotIn(form["recovery"], body)
         self.assertEqual(len(self.c.failures["127.0.0.1"]), 1)

@@ -268,15 +268,14 @@ class TestWhoseThisComputerIs(WebBase):
                 self.assertEqual(controlsync.own_name(), name)
 
     def test_the_networks_kind_by_this_copy(self):
-        for salt, ways, kind in ((True, ["control"], "password"), (False, ["control"], "accounts"), (False, ["desktop"], "password")):
-            with mock.patch.object(storemod.Store, "exists", return_value=True), \
-                    mock.patch.object(storemod.Store, "ways", return_value=[(w, "age1x") for w in ways]):
-                path = os.path.join(self.here, "control", "salt")
-                if salt:
-                    util.write_text(path, "x")
-                elif os.path.exists(path):
-                    os.remove(path)
-                self.assertEqual(controlsync.kind_here(self.here), kind)
+        path, listed = [os.path.join(self.here, *n) for n in (("control", "salt"), ("secrets.recipients",))]
+        for salt, own, kind in ((True, False, "password"), (False, True, "accounts"), (False, False, "password")):      # (the last: a restored copy)
+            util.write_text(listed, storemod.Store._ways_text([("control", "age1x")], "id", None, own))
+            if salt:
+                util.write_text(path, "x")
+            elif os.path.exists(path):
+                os.remove(path)
+            self.assertEqual(controlsync.kind_here(self.here), kind)
 
 
 @unittest.skipUnless(READY, "age, fastapi or uvicorn not installed")
@@ -332,13 +331,21 @@ class TestJoinByLogin(WebBase):
         with self.assertRaisesRegex(util.KiwiError, "Nothing was joined"):
             self.join("login", over=lambda: len(self.said) > 6)
         self.assertEqual(self.cancelled, [ID])
-        gave_up = iter([False, True])   # (while the yes was on its way: outside review, 29 Dec 2026)
+        gave_up = iter([False, True])   # (while an answer was on its way: outside review, 29 Dec 2026)
         with self.assertRaisesRegex(util.KiwiError, "Nothing was joined"), \
                 mock.patch.object(controlsync, "_joined", side_effect=AssertionError):
-            self.join("in", over=lambda: next(gave_up))
+            self.join("yes", over=lambda: next(gave_up))
         self.assertFalse(os.path.exists(self.new))          # the next try joins into this folder again
         self.assertEqual(self.keyring, {})
         self.assertFalse(os.path.exists(os.path.join(self.new, controlsync.REMOTE)))
+
+    def test_given_up_when_it_was_in_already(self):
+        """The control node has it as a controller, and only the key made here uses it: thrown away it stood there for good, and the person
+        read that nothing was joined (outside review, 29 Dec 2026)."""
+        gave_up = iter([False, True, True])
+        self.assertEqual(self.join("in", over=lambda: next(gave_up)), "desk")
+        self.assertEqual(self.keyring, {self.c.store.store_id(): self.key})
+        self.assertEqual(self.cancelled, [])
 
     def test_a_key_that_is_here_already_is_replaced_only_when_asked(self):
         old = storemod.keygen(self.c.store.pq())[0]

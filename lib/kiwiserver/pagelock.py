@@ -177,17 +177,17 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 <em>Send this controller's data</em> at its next sync.</p>
 <p>Without a controller: start the control page anew, <em>Restore network…</em>, recovery key.</p></div>{% endif %}
 {% if keys_wait %}<p class="warn">{{ keys_wait }}</p>{% endif %}
-{% set ask_out = out and accounts_out and not same_site %}
+{% set folded = account_login and (accounts or not locked or not password) %}{% set ask_out = out and accounts_out and not same_site %}
 {% set other_account %}<p class="muted">Asked for another account? <a href="{{ accounts_out }}" target="_blank" rel="noopener">Log out there</a>.</p>{% endset %}
 {% set closed %}{% if locked %}<p class="warn"><strong>Secret store closed.</strong>{{ info("After a restart. No automation until it is open.") }}</p>
 {% if auto and auto.disk %}<p class="muted">Locked by hand, or the key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}{% endif %}{% endset %}
 {% set forgot %}<details><summary>{{ "Forgot the password?" if password else "Trouble logging in?" }}</summary>
-{% if account_login and accounts_out and not ask_out %}{{ other_account }}{% endif %}
+{% if folded and accounts_out and not ask_out %}{{ other_account }}{% endif %}
 {% if not password %}<p class="muted">Network password: for an emergency only.</p>{% endif %}
 <p><a href="/recover">Reset with the recovery key</a>.</p>
 <p class="muted">Or in Kiwi Server: <em>Controllers</em>, <em>Network password</em>.</p>
 <p class="muted">Recovery key lost too: <em>Controllers</em>, <em>Credential reset</em>, in Kiwi Server.</p></details>{% endset %}
-{% if account_login %}<div class="card">
+{% if folded %}<div class="card">
 {% if locked %}{{ closed }}<p>Open the store to log in with your account.</p>
 {% else %}{% if names %}<p class="lk-h muted">{% for name in names %}<b>{{ name }}</b>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
 <a class="btn primary wide" href="/login/account">Log in with account</a>{% endif %}
@@ -203,7 +203,7 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 <label for="pw">Network password</label><input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button></div></form>
-{{ forgot }}{% if help %}""" + HELP_LINK + """{% endif %}{% endif %}
+{{ forgot }}{% if help or account_login %}""" + HELP_LINK + """{% endif %}{% endif %}
 {% if reset %}<p class="warn"><strong>Credential reset under way.</strong> Any controller can stop it.</p>{% endif %}</div>
 {% if out %}<script>(function(){if(window.BroadcastChannel)new BroadcastChannel('kiwi-page').postMessage({t:'out'});
 {% if accounts_out %}fetch({{ accounts_out | tojson }},{mode:'no-cors',credentials:'include',cache:'no-store'}).catch(function(){}){% endif %}})()</script>{% endif %}{% endblock %}"""

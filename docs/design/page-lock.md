@@ -87,7 +87,7 @@ What the page shows (the owner, 28 December 2026: where every login has to belon
 | Network | The login page |
 |---|---|
 | No accounts | the network password only |
-| Accounts | *Log in with account*, under it *Network password*, folded |
+| Accounts | *Log in with account*, under it *Network password*, folded. While the secret store is closed: *Network password* alone, open |
 | Accounts, *Emergency only* | *Log in with account* alone. The network password appears only while it would be taken |
 
 The page decides this as the login does, by the same function, so nothing is hidden that would be accepted.

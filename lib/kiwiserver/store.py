@@ -1067,6 +1067,8 @@ class Store:
             was = util.read_text(self.recipients)
         except OSError:
             was = ""
+        # (a controller's copy has no opening file: the control node's own key stays that, while it is the same key)
+        accounts = accounts or CONTROL_OWN in was and dict(list_ways(was)).get("control") == dict(ways).get("control")
         return self._ways_text(ways, store_id, list_removals(list_ways(was), ways, list_removed(was)), accounts)
 
     def _write_ways(self, ways, store_id):
@@ -1672,6 +1674,13 @@ class Store:
         """Is a swap under way whose list was written? Then what it brings is what counts, and is still to be put in place."""
         return os.path.isfile(os.path.join(self.dir, SWAP, "list"))
 
+    def swap_brings(self, path):
+        """Is a swap under way that puts this file in place?"""
+        try:
+            return any(self._abs(f[0]) == os.path.abspath(path) for f in json.loads(util.read_text(os.path.join(self.dir, SWAP, "list"))))
+        except FileNotFoundError:
+            return False
+
     def _swap_in(self, folder):
         for i, (path, mode, *before) in enumerate(json.loads(util.read_text(os.path.join(folder, "list")))):     # (cut off before 2.449.0: without `before`)
             new, path = os.path.join(folder, str(i)), self._abs(path)
@@ -1717,12 +1726,17 @@ class Store:
                 return False
             done = os.path.isfile(os.path.join(folder, "list"))
             if done:
+                _MOVING.add(self.dir)
+                try:
+                    self._swap_in(folder)       # (first: a disk that is still full leaves the store open, and nothing is kept at each try)
+                finally:
+                    _MOVING.discard(self.dir)
                 if self.is_open():
                     data = snapshot(self.link) if self.changed() else None
                     if data is not None:
                         self.keep("secrets", data)
                     self.close_kept(data)
-                self._swap_in(folder)
+                self._swap_done(folder)
             shutil.rmtree(folder, ignore_errors=True)
         return done
 
@@ -1759,10 +1773,13 @@ class Store:
                 try:
                     self.swap(files)
                     # A restart with the old tree still in RAM must close it before it reads the new keys.
-                    self._refresh(original, data, blob)
-                    if installed:
-                        installed()
-                    self._swap_done(os.path.join(self.dir, SWAP))
+                    try:
+                        self._refresh(original, data, blob)
+                        if installed:
+                            installed()
+                        self._swap_done(os.path.join(self.dir, SWAP))
+                    except OSError as e:            # (memory is full: the new keys count, and finish_swap does the rest)
+                        raise util.NamedError("swap-begun", "the new keys are in place, and the control node's memory failed in the last step (%s)" % e)
                 finally:
                     _MOVING.discard(self.dir)
             finally:
@@ -2114,13 +2131,13 @@ class Store:
         """A push changed the recipients. Before giving up the open copy, let age distinguish a
         broken header from an ordinary key change. A disposable key cannot open the new store."""
         if not identity:
-            _decrypted(_decrypt(keygen()[0], self.file), "this secret store")
+            _decrypted(_decrypt(keygen(self.pq())[0], self.file), "this secret store")
             raise WrongKey("that key does not open this secret store")
 
     def _decrypt(self, identity, blob=None):
         if not identity:
             # A push replaced the control key. Let age check the header before calling it a change of password.
-            _decrypt_blob(keygen()[0], blob if blob is not None else util.read_bytes(self.file), self.ram)
+            _decrypt_blob(keygen(self.pq())[0], blob if blob is not None else util.read_bytes(self.file), self.ram)
             raise WrongKey("that key does not open this secret store")
         if blob is not None:
             return _decrypt_blob(identity, blob, self.ram)

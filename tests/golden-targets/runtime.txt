@@ -30,9 +30,17 @@ ks_ensure_docker() { # [ce|distro]
             *)      ks_die "docker is not installed and this is not Debian — install it first" ;;
         esac
     fi
-    # uCore ships docker but leaves the socket disabled
-    systemctl enable --now docker.socket 2>/dev/null || true
-    systemctl enable --now docker.service
+    if [[ ${KS_CHANGE:-} == podman && $KS_DOCKER_WAS != *active:docker.service* ]]; then
+        # (enabled where stack.env is written: after a power cut before that its firewall policy would hide the ports of the stack
+        # on Podman. A package that was just installed enables them itself)
+        systemctl disable docker.socket docker.service 2>/dev/null || true
+        systemctl start docker.socket 2>/dev/null || true
+        systemctl start docker.service
+    else
+        # uCore ships docker but leaves the socket disabled
+        systemctl enable --now docker.socket 2>/dev/null || true
+        systemctl enable --now docker.service
+    fi
     docker compose version >/dev/null 2>&1 || ks_compose_plugin
 }
 ks_ensure_podman() {

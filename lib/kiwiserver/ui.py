@@ -1529,6 +1529,9 @@ def machine_overview(m, first="", titles=None):
     # not in its Overview); a controller keeps it in no place (Kiwi asks /api/hosts/NAME/luks-password)
     details = [x for x in [opened_row(m) if m["ok"] else None] if x] + [note_row(n, name) for n in ([] if m["state"] in machtable.RESTS else m["details"])] \
         + [silenced_row(s) for s in (f or {}).get("silenced") or [] if s.get("name")]
+    if m.get("updates_skipped"):        # (only while it is so: Not this time itself stands with its maintenance window, under System)
+        details.insert(0, row("Update skipped", "Next one: %s" % day_clock(m["updates_next"]),
+                              buttons=[button("Undo", "updates-skip:off:%s" % name, "flat")]))
     if details:
         parts.append(group("Details", details))
     moved = site_row(m)
@@ -1609,6 +1612,15 @@ def window_days(days):
     return " ".join(d for d in DAY_NAMES if d in have) or " ".join(DAY_NAMES)
 
 
+SKIP_INFO = "Not this time leaves out one maintenance window: no OS update, no app update, no restart. 14 days at most."
+
+
+def day_clock(at):
+    """"Sunday 3 January, 03:30": a moment some days away."""
+    t = time.localtime(at)
+    return "%s %d %s, %s" % (time.strftime("%A", t), t.tm_mday, time.strftime("%B", t), util.at(at))
+
+
 def window_rows(m):
     """Automatic OS updates as a switch, and while they are on its maintenance window, a row that opens to its days, its
     start and its length, each chosen in place (the same three fields as OS updates in its Settings), its OS updates
@@ -1644,6 +1656,9 @@ def window_rows(m):
                         row("Length", choice={"value": str(length), "options": [(str(x), duration(x * 60)) for x in lengths],
                                               "do": set_here("updates.length_minutes", "%s", name)}),
                         row("OS updates settings", "All of them, on its Settings tab", go=settings_at(name, "base:OS updates"))]))
+    if m.get("updates_next"):       # (backlog 551, the owner's yes of 29 Dec 2026: one click, fourteen days at most)
+        rows.insert(1, row("Next update", day_clock(m["updates_next"]), mark=("set", "updates-next"), info=SKIP_INFO,
+                           buttons=[button("Not this time", "updates-skip:on:%s" % name)] if not m.get("updates_skip_full") else []))
     over = m.get("updates_overlap")
     if isinstance(over, dict) and over.get("title"):        # (its window stays where another one it needs restarts: windows.overlap_words)
         rows.append(row(over["title"], over.get("line") or "", icon=["dialog-warning-symbolic", "warn", ""], info=over.get("info") or "",

@@ -10423,6 +10423,8 @@ def make_app(control: Control):
             listed.update({k: (raw.get(m["name"]) or {}).get(k) for k in ("target", "disk", "updates", "updates_why", "updates_overlap", "vpn_open")})
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["mesh"] = ranges.get(m["name"], "")
+            if os.environ.get("KIWI_DRAFT"):
+                x["updates_next"], x["updates_skipped"] = 1798943400 + (604800 if m["name"] == "lime" else 0), m["name"] == "lime"
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
             x["logins"] = logins_of(info, m["name"])
@@ -10743,6 +10745,7 @@ def make_app(control: Control):
                 "switch-gone": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0], "gone": "1"}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
+                "updates-skip": {"post": "/updates/skip", "fields": {"on": "1" if rest.startswith("on:") else ""}},
                 "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},
                 "at-boot": {"post": "/unlock/at-boot", "fields": {"at": rest.split(":")[0], "name": host if ":" in rest else ""}},
                 "unlock-all": {"post": "/unlock/all", "fields": {"hosts": rest}},

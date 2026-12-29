@@ -86,23 +86,36 @@ def sealed(num, kind, key):
 
 
 # ---- the installed system's own number ----
-def number_path(host):
-    return host.fleet.resolve_path("secrets/first-login/" + host.name)
+def number_path(host, media=False):
+    """`media`: the one on its newest install media. Without: the one of the system that was just installed, until its first login."""
+    return host.fleet.resolve_path("secrets/first-login/" + host.name + (".media" if media else ""))
 
 
-def number_of(host):
+def number_of(host, media=False):
     try:
-        said = util.read_text(number_path(host)).strip()
+        said = util.read_text(number_path(host, media)).strip()
     except (OSError, ValueError):
         return ""
     return said if re.fullmatch(r"[0-9a-f]{64}", said) else ""
 
 
 def make_number(host):
-    """A new one for every ISO: the one before may lie on a disk of the company's."""
-    num = number()
-    util.write_text(number_path(host), num + "\n", 0o600)
+    """The one for its install media, the same until they are used: they can be rendered again without an install. Never one of an
+    install before, which may lie on a disk of the company's."""
+    num = number_of(host, media=True)
+    if not num:
+        num = number()
+        util.write_text(number_path(host, media=True), num + "\n", 0o600)
     return num
+
+
+def expect(host):
+    """The installer is done: from now on nothing goes to this machine before it has proven its host key. Media that only wait for a
+    later install ask that of nobody: the machine that runs has not got their number."""
+    num = number_of(host, media=True)
+    if not num:
+        raise KiwiError("%s: the number for its first login is gone. Make its install media again and install it again." % host.name)
+    os.replace(number_path(host, media=True), number_path(host))
 
 
 def first_login_files(num):
@@ -360,6 +373,7 @@ def install(client, host, server, iso_path, sha256, say, check=lambda: None, che
                                 % (RAM_WAIT / 60, client.name))
             sleep(15)
         say("installed: starting it from its disk")
+        expect(host)
         client.power(sid, True)
     except (KiwiError, OSError, KeyboardInterrupt, subprocess.SubprocessError):
         if at:

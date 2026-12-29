@@ -87,6 +87,11 @@ class TestFirstLogin(Case):
         h, known = self.host(), self.d + "/known_hosts"
         util.write_text(known, "203.0.113.7,203.0.113.8 %s\n203.0.113.9 %s\n" % (OTHER, OTHER))
         num = reinstall.make_number(h)
+        # Media made for later, for a machine that runs: it has no such number, and its next apply asks for none.
+        self.assertEqual((reinstall.number_of(h), reinstall.first_login(h, lambda: "203.0.113.7")), ("", ""))
+        self.assertEqual(reinstall.make_number(h), num)         # (rendered again: the number stays the one on the media)
+        reinstall.expect(h)
+        self.assertNotEqual(reinstall.make_number(h), num)      # the media made after this install have another
         self.assertEqual(os.stat(reinstall.number_path(h)).st_mode & 0o777, 0o600)
         with mock.patch.object(remote, "KNOWN_HOSTS", known), mock.patch.object(reinstall, "proven", return_value=KEY) as proven:
             self.assertEqual(reinstall.first_login(h, lambda: "203.0.113.7"), "203.0.113.7")
@@ -132,6 +137,8 @@ class TestInstall(Case):
         client.state.side_effect = ["on", "on", "off"]
         client.reinstall.side_effect = fails.get("reinstall")
         media = os.path.join(self.d, "quince.iso")
+        num = reinstall.make_number(self.host())
+        client.power.side_effect = lambda *a: self.assertEqual(reinstall.number_of(self.host()), num)      # expected before it can answer
         util.write_text(media, "x")
         look = "arch x86_64\nmemory 3900\ndisk /dev/sda 1\nfree 9000\nkexec yes\ndhcp yes\n"
 

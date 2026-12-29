@@ -1112,10 +1112,10 @@ def join(fleet_dir, link, name, address=None, key_file=None):
         raise KiwiError(got.get("error") if isinstance(got, dict) and got.get("error") not in (None, "refused") else
                         "the controller invite did not work: it is used, or older than fifteen minutes. Make a new one on the control page (Controllers, Add controller)")
     # only now is the key worth keeping
-    return _joined(fleet_dir, api, got["name"], out["store"], secret, held, key_file)
+    return _joined(fleet_dir, url, address, got["name"], out["store"], secret, held, key_file)
 
 
-def _joined(fleet_dir, api, name, store_id, secret, held=None, key_file=None):
+def _joined(fleet_dir, url, address, name, store_id, secret, held=None, key_file=None):
     """The control node let this computer in as `name`: its key is kept, then the network data comes. The name."""
     if key_file:
         util.write_text(key_file, secret + "\n", 0o600)
@@ -1123,9 +1123,9 @@ def _joined(fleet_dir, api, name, store_id, secret, held=None, key_file=None):
         raise KiwiError("joined as %s, but no keyring took the controller key (secret-tool): remove %s on the "
                         "control page (Controllers) and join again with --identity FILE, on a disk that is encrypted"
                         % (name, name))
-    remote = {"url": urllib.parse.urlunsplit(api.u), "name": name, "store": store_id}
-    if api.address:
-        remote["address"] = api.address
+    remote = {"url": url, "name": name, "store": store_id}
+    if address:
+        remote["address"] = address
     util.write_text(os.path.join(fleet_dir, REMOTE), json.dumps(remote) + "\n", 0o600)
     try:
         pull_api(fleet_dir, "fleet.yaml", key=secret)
@@ -1282,7 +1282,7 @@ def join_by_login(fleet_dir, where, name, address=None, key_file=None, said=lamb
                 continue
             if now["state"] == "in":
                 done = True
-                return _joined(fleet_dir, api, asked["name"], asked["store"], asked["key"], held, key_file)
+                return _joined(fleet_dir, url, address, asked["name"], asked["store"], asked["key"], held, key_file)
             if now != last:
                 said(now)
                 last = now

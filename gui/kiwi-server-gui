@@ -8230,8 +8230,8 @@ class StartPage(Adw.Bin):
     def at(when):
         if not when:
             return "This computer's person"
-        day = time.localtime(when)[:3]
-        words = "Today" if day == time.localtime()[:3] else "Yesterday" if day == time.localtime(time.time() - 86400)[:3] else timed(when, "%d %b")
+        day, now = timed(when, "%Y-%m-%d"), time.time()             # (the network's days, as every time the app says)
+        words = "Today" if day == timed(now, "%Y-%m-%d") else "Yesterday" if day == timed(now - 86400, "%Y-%m-%d") else timed(when, "%d %b")
         return "%s, %s" % (words, timed(when, "%H:%M"))
 
     def still_head(self):

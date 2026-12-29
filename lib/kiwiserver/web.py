@@ -5854,7 +5854,7 @@ def make_app(control: Control):
                 "boards": list(addflow.BOARDS),
                 "targets": [{"target": k, "text": x} for k, x in (schema.get("targets") or configmod.TARGETS).items()],
                 "providers": [{"provider": p.id, "name": p.name,
-                               "login_kept": os.path.isfile(os.path.join(control.fleet_dir, p.token_file()))}
+                               "login_kept": os.path.isfile(os.path.join(control.fleet_dir, p.token_file())), **({"untested": True} if p.untested else {})}
                               for p in providersmod.hosters().values()],
                 "sites": sites, "groups": groups, "default_group": default_group,
                 "default_gateway": router if router != "?" else "", "master": master}

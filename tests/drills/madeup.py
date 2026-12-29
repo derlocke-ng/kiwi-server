@@ -48,9 +48,9 @@ def facts(load, cpus, mem, disks, running, backup=None, up=400000, drives=None):
 
 PAPAYA_DRIVES = [
     {"name": "nvme0n1", "path": "/dev/nvme0n1", "id": "/dev/disk/by-id/nvme-Samsung_SSD_980_250GB_S64", "size": 250059350016,
-     "model": "Samsung SSD 980 250GB", "tran": "nvme", "usb": False, "is": "system", "mounts": ["/sysroot", "/var"]},
+     "model": "Samsung SSD 980 250GB", "tran": "nvme", "usb": False, "is": "system", "mounts": ["/sysroot", "/var"], "holds": [{"name": "", "type": "part", "fstype": "crypto_LUKS"}]},
     {"name": "sda", "path": "/dev/sda", "id": "/dev/disk/by-id/ata-ST2000DM008-2UB102_ZK20", "size": 2000398934016,
-     "model": "ST2000DM008-2UB102", "tran": "sata", "usb": False, "is": "data", "mounts": ["/var/mnt/data"]},
+     "model": "ST2000DM008-2UB102", "tran": "sata", "usb": False, "is": "data", "mounts": ["/var/mnt/data"], "holds": [{"name": "", "type": "part", "fstype": "crypto_LUKS"}]},
     {"name": "sdb", "path": "/dev/sdb", "id": "/dev/disk/by-id/ata-WDC_WD40EFPX-68C6CN0_WX12", "size": 4000787030016,
      "model": "WDC WD40EFPX-68C6CN0", "tran": "sata", "usb": False, "is": "empty", "mounts": []},
     {"name": "sdc", "path": "/dev/sdc", "id": "/dev/disk/by-id/usb-SanDisk_Ultra_4C53", "size": 32017047552,

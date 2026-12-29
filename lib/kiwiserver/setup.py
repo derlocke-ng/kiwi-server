@@ -8,6 +8,7 @@ questions: `init --questions` prints them as JSON with what this computer alread
 filled in, and `init --answers FILE` takes them back.
 """
 import fcntl
+import functools
 import ipaddress
 import json
 import os
@@ -59,6 +60,15 @@ def router_on_record(data):
     return next((str(n["gateway"]) for n in nets if isinstance(n, dict) and n.get("gateway")), "")
 
 
+def _adding(fn):
+    @functools.wraps(fn)
+    def add(path, *args, **kwargs):
+        with config.vpn_lock(path):
+            return fn(path, *args, **kwargs)
+    return add
+
+
+@_adding
 def add_home_machine(path, preset, address="", name="", target="", gateway="", dry=False, modules=None, as_is=False,
                      arch="", board="", accept_plain=False, builder="", dns=""):
     """A machine on site, added to the fleet file as the first run's questions add one: its name
@@ -211,6 +221,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     return name
 
 
+@_adding
 def add_standby(path, address, name=""):
     """A second rented server that stands by for the master (docs/design/standby.md): its block in the
     master's `standby:`, at the address its hoster gave it. Its name."""
@@ -492,6 +503,7 @@ def onto_the_vpn(path, said=None):
     return changed
 
 
+@_adding
 def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False, modules=None):
     """A new host block at the end of `hosts:`, written as text so the file's comments stay.
     `address`: a master's public address or name (its vpn-server.wg_host). `more`: further lines

@@ -180,7 +180,8 @@ class OwnDisk(unittest.TestCase):
         self.assertEqual(self.sh(post).stdout, "bind /dev/vda3\n")
 
     def test_no_script_goes_through_every_encrypted_disk(self):
-        """What lists them all may only look: the desktop's agent counts them, its installer takes the only one."""
+        """What lists them all may only look: the desktop's agent counts them, its installer takes the only one,
+        and the page draws a lock at the disks a machine reported (ui.py runs nothing anywhere)."""
         found = set()
         for base, _dirs, files in os.walk(LIB):
             for f in files:
@@ -188,7 +189,9 @@ class OwnDisk(unittest.TestCase):
                     with open(os.path.join(base, f), encoding="utf-8") as fh:
                         if re.search(r"TYPE=crypto_LUKS|\"crypto_LUKS\"", fh.read()):
                             found.add(f)
-        self.assertEqual(sorted(found), ["clientagent.py", "clientiso.py"])
+        self.assertEqual(sorted(found), ["clientagent.py", "clientiso.py", "ui.py"])
+        with open(os.path.join(LIB, "ui.py"), encoding="utf-8") as fh:
+            self.assertNotRegex(fh.read(), r"\bsubprocess\b|remote\.run|TYPE=crypto_LUKS")
 
 
 if __name__ == "__main__":

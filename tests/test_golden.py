@@ -84,7 +84,7 @@ class TestGolden(unittest.TestCase):
             yaml.safe_dump(FLEET, f, sort_keys=False)
         # the master's own VPN server key, made at its first render: always the same one here
         k = "Z29sZGVuLW1hc3Rlci1rZXktbm90LXJlYWwtMDAwMDA="
-        key = mock.patch.object(wgplain, "new_key", lambda: (k, wgconf.public_key(k)))
+        key = mock.patch.multiple(wgplain, new_key=lambda: (k, wgconf.public_key(k)), first_number=lambda: 1800000000)
         key.start()
         self.addCleanup(key.stop)
         self.fleet = config.Fleet.load(path)

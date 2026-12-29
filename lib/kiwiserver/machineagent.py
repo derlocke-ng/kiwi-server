@@ -693,11 +693,16 @@ wg_next() {
 }
 # ---- what a rotation waits for (docs/design/rotate-ca-vpn.md, "Finish"): the CA it checks the control node with (the
 # fingerprints of its certificates), the master keys its tunnels name, the new ones announced to it, and the key its
-# own VPN server answers with (a master). Public things only
+# own VPN server has in its file and runs with (a master). Public things only
 ca_prints() {   # FILE: the SHA-256 fingerprints of the certificates in it, lower case, without colons
     awk '/-----BEGIN CERTIFICATE-----/ {c = ""} {c = c $0 "\n"} /-----END CERTIFICATE-----/ {
         cmd = "openssl x509 -noout -fingerprint -sha256"; printf "%s", c | cmd; close(cmd) }' "$1" 2>/dev/null \
         | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f' | tr '\n' ' '
+}
+vpn_runs() {    # the key its VPN server runs with, which can be another one than the file's; off; nothing when neither is known
+    local rt=${STACK_RUNTIME:-podman} c=${STACK_PREFIX:-km}-vpn-server k
+    if k=$(timeout -k 2 10 "$rt" exec "$c" wg show wg0 public-key 2>/dev/null) && [ -n "$k" ]; then echo "$k"
+    elif k=$(timeout -k 2 10 "$rt" ps --format '{{.Names}}' 2>/dev/null) && ! printf '%s\n' "$k" | grep -qxF "$c"; then echo off; fi
 }
 rot_says() {
     local c k all="" nx="" f
@@ -719,7 +724,7 @@ rot_says() {
     echo "kiwi-engine next$nx"
     f="$STACK_DIR/${STACK_PREFIX:-km}-vpn-server/wg0.conf"
     k=$(sed -n 's/^# PublicKey = \([A-Za-z0-9+/=]*\)$/\1/p' "$f" 2>/dev/null | head -n 1)
-    if [ -n "$k" ]; then echo "kiwi-engine server $k"; fi
+    if [ -n "$k" ]; then echo "kiwi-engine server $k $(vpn_runs)"; fi
 }
 # ---- who logged in by SSH since the last report, and the programs they ran with sudo at a terminal (sshlogins.py), from the
 # journal. sshd's and logind's lines count only from root's processes (_UID 0, journald's own word: any user writes
@@ -837,7 +842,7 @@ else
     # where the machines at its site reach it, and takes its neighbours; agent 8: it says who logged in by SSH;
     # agent 9: it reports to the control page's address before while a new one does not take its reports;
     # agent 10: the WireGuard keys its tunnels run with)
-    echo "kiwi-engine agent 10" >> "$body"
+    echo "kiwi-engine agent 11" >> "$body"
     (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
@@ -1133,7 +1138,7 @@ def fresh_report(folder, name, now=None):
     return got[0] if got else None
 
 
-def fresh_report_at(folder, name, now=None):
+def fresh_report_at(folder, name, now=None, strict=False):
     """(text, when it came) of a machine's report if one came within FRESH seconds, else None. When
     it came is what its time is measured against: its clock is not off by the minute it waited. A report from before
     its last one ("it restarts") says nothing about now."""
@@ -1146,7 +1151,11 @@ def fresh_report_at(folder, name, now=None):
         if (now if now is not None else time.time()) - came > FRESH:
             return None
         return util.read_text(path), came
+    except FileNotFoundError:
+        return None
     except OSError:
+        if strict:
+            raise
         return None
 
 

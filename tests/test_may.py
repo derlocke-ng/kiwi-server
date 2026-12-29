@@ -283,8 +283,12 @@ class RoutesTest(WebBase):
                         word = may.job_needs(action, at)
                         with self.as_role(role):
                             del started[:]
-                            page = self.ask("/run", dict({"action": action, "at": at, "csrf": self.csrf}, **({"host": names[0]} if names else {})))
-                            api = self.call("POST", "/api/jobs", {"action": action, "hosts": names, "at": at})
+                            form = dict({"action": action, "at": at, "csrf": self.csrf}, **({"host": names[0]} if names else {}))
+                            body = {"action": action, "hosts": names, "at": at}
+                            if action == "peer-remove":
+                                form["peer_confirmed"], body["confirmed"] = "1", True
+                            page = self.ask("/run", form)
+                            api = self.call("POST", "/api/jobs", body)
                         if may.allows(role, word):
                             if action == "export":     # (its password shown once, then Open job)
                                 self.assertEqual(page[0], 200)
@@ -298,6 +302,48 @@ class RoutesTest(WebBase):
                             self.assertIn("Needs %s" % ui.ROLE_WORDS[may.needs(word)], page[1])
                             self.refused(api, may.needs(word))
                             self.assertEqual(started, [], "%s %s as %s" % (action, at, role))
+
+    def test_only_an_admin_can_confirm_one_unknown_vpn_peer_and_the_job_records_who(self):
+        self.assertIn("peer-remove", controlmod.ACTIONS)
+        self.assertEqual(may.job_needs("peer-remove", ""), "settings")
+        key = "abcdefgh" + "A" * 34 + "E="
+        self.info["hosts"][0]["role"] = "master"
+        peer = {"key": key, "address": "10.10.3.4", "handshake": 0}
+        status = {"hosts": [{"host": self.machine, "state": "ok", "ok": True, "facts": {"unknown_peers": [peer]}}]}
+        self.enterContext(mock.patch.object(self.c, "status", lambda: json.loads(json.dumps(status))))
+        form = {"action": "peer-remove", "at": key, "host": self.machine, "csrf": self.csrf}
+        body = {"action": "peer-remove", "at": key, "hosts": [self.machine]}
+        with mock.patch.object(self.c, "fleet_info", lambda fresh=False: self.info), mock.patch.object(self.c, "look"):
+            for role in may.ROLES:
+                with self.as_role(role):
+                    code, html = self.ask("/hosts/%s?look=shared" % self.machine)
+                    self.assertEqual(code, 200)
+                    self.assertTrue("10.10.3.4" in html, role)
+                    self.assertEqual('value="peer-remove"' in html, role == "admin")
+                    got = self.call("GET", "/api/status")[1]["hosts"][0]["facts"]["unknown_peers"][0]
+                    seen = self.call("GET", "/api/machines/" + self.machine)[1]["status"]["facts"]["unknown_peers"][0]
+                    for item in (got, seen):
+                        self.assertEqual(item.get("remove", True), role == "admin")
+                        self.assertEqual(item["key"], key if role == "admin" else key[:8])
+            with self.as_role("admin"):
+                self.assertTrue("Remove VPN peer abcdefgh from papaya?" in html)
+                self.assertTrue('name="at" value="%s"' % key in html)
+                with mock.patch.object(self.c, "start") as start:
+                    self.ask("/run", form)
+                    self.ask("/run", dict(form, csrf="bad", peer_confirmed="1"))
+                    self.assertEqual(self.call("POST", "/api/jobs", body)[0], 400)
+                    self.assertEqual(self.call("POST", "/api/jobs", dict(body, confirmed="false"))[0], 400)
+                    start.assert_not_called()
+                for bad in (dict(body, at=key[:8]), dict(body, hosts=["a", "b"])):
+                    self.assertEqual(self.call("POST", "/api/jobs", dict(bad, confirmed=True))[0], 400)
+                start = self.c.start
+                with mock.patch.object(self.c, "_run") as run, mock.patch.object(self.c, "start", lambda *a, **kw: start(*a, wait=True, **kw)):
+                    code, job = self.call("POST", "/api/jobs", dict(body, confirmed=True))
+                self.assertEqual(code, 200, job)
+                self.assertEqual(run.call_args.args[1][-4:], [self.machine, "--remove-peer", key, "--yes"])
+                line = next(e for e in self.c.audit_tail(20) if e["what"] == "peer-remove")
+                self.assertEqual((line["user"], line["hosts"], line["key"], line["job"]), ("pixel", [self.machine], key, job["job"]))
+                self.assertIsNone(self.c.retry(dict(self.c.job(job["job"]), state="failed")))
 
     def test_several_machines_and_the_ticked_desktops(self):
         ordered = []
@@ -735,7 +781,8 @@ class WhoHasWhichRoleTest(WebBase):
             self.assertEqual(self.get("/api/v1/ack", token, "POST", {"key": "machine:papaya"}), (403, {"error": "role", "needs": "operator"}))
         self.assertEqual(started, [])
         # made an operator, through this control node: at the next request
-        self.c.accounts("member", "operators", "vik", "on", user="admin")
+        with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], vik=["operators", "viewers"])):
+            self.c.accounts("member", "operators", "vik", "on", user="admin")
         self.assertEqual((self.me(cookie=vik)[1]["role"], self.me("pixel")[1]["role"]), ("operator", "operator"))
         self.c.accounts("member", "operators", "vik", "off", user="admin")
         self.assertEqual(self.me("pixel")[1]["may"], ["read"])
@@ -791,13 +838,17 @@ class WhoHasWhichRoleTest(WebBase):
         olga = self.login("olga", ["operators"])
         both = lambda: (self.me(cookie=olga)[1].get("role"), self.me("pixel")[1].get("role"))        # noqa: E731
         self.assertEqual(both(), ("operator", "operator"))
-        self.c.accounts("member", "admins", "olga", "on", user="admin")         # through this control node: at once
+        with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], olga=["admins", "operators"])):
+            self.c.accounts("member", "admins", "olga", "on", user="admin")     # through this control node: at once
         self.assertEqual(both(), ("admin", "admin"))
         self.assertEqual(self.get("/api/settings", {"Cookie": olga})[0] == 403, False)
         self.c.accounts("member", "admins", "olga", "off", user="admin")
         self.assertEqual(both(), ("operator", "operator"))
         self.assertEqual(self.get("/api/settings", {"Cookie": olga}), (403, {"error": "role", "needs": "admin"}))
         self.c.accounts("group", "admins", "add", "olga", "bert", user="scim")  # a directory's way (SCIM)
+        self.assertEqual((both(), self.c.account_role("bert")), (("operator", "operator"), ""))    # (a higher role: only the list says it)
+        with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], olga=["admins", "operators"], bert=["admins"])):
+            self.c.accounts("group", "admins", "add", "olga", "bert", user="scim")
         self.assertEqual((both(), self.c.account_role("bert")), (("admin", "admin"), "admin"))
         self.c.accounts("group", "admins", "remove", "olga", "bert", user="scim")
         self.assertEqual((both(), self.c.account_role("bert")), (("operator", "operator"), ""))
@@ -1297,6 +1348,7 @@ class WhoHasWhichRoleTest(WebBase):
         self.c.set_password_emergency(True)
         self.c.admin_client = lambda: {"client": "x", "secret": "y", "issuer": "z"}
         self.c.admin_back = lambda: "https://control.papaya.example/login/back"
+        self.c._password_put(lambda kept, been: been.add("anna"))
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
             with mock.patch.object(self.c, "accounts_read", lambda *a: people(anna=["admins"], olga=["operators"])):
                 self.assertIsNone(self.c.login(self.PW, "10.0.0.7"))             # anna logs in with her account
@@ -1313,6 +1365,7 @@ class WhoHasWhichRoleTest(WebBase):
         """Emergency only: the kept roles can be an hour old, so the accounts are asked before the password is refused."""
         self.read(people(anna=["admins"]))
         self.c.set_password_emergency(True)
+        self.c._password_put(lambda kept, been: been.add("anna"))
         with mock.patch.object(self.c, "accounts_answer", lambda: True):
             for listed, way_in in ((people(anna=["admins"]), False), (people(anna=["operators"]), True), ([], True)):
                 self.read(people(anna=["admins"]))
@@ -1332,7 +1385,7 @@ class WhoHasWhichRoleTest(WebBase):
                 "the role menu": lambda: self.c.accounts("role", "olga", "operator", user="admin"),
                 "a directory": lambda: self.c.accounts("group", "admins", "remove", "olga", user="scim"),
                 "read at the accounts": lambda: self.read(people(anna=["admins"], olga=["operators"]))}
-        silent, answers = self.c.kiwi, [sys.executable, "-c", """print('{"groups": ["operators"]}')"""]     # (as `accounts role`)
+        silent, answers = self.c.kiwi, [sys.executable, "-c", """import sys; "list" in sys.argv and sys.exit(1); print('{"groups": ["operators"]}')"""]     # (as `accounts role`)
         for way, change in ways.items():
             self.c.kiwi = silent
             self.read(people(anna=["admins"], olga=["admins", "operators"]))
@@ -1644,7 +1697,7 @@ class WhoHasWhichRoleTest(WebBase):
             ran = []
 
             def run(_target, script, **_kw):
-                words = [line.split()[-7:-3] for line in script.splitlines() if " member " in line]        # noqa: B023
+                words = [line.split(" || ")[0].split()[-4:] for line in script.splitlines() if " member " in line]        # noqa: B023
                 ran.extend(tuple(w[1:]) for w in words)                                                    # noqa: B023
                 self.assertLess(script.index(" members admins"), script.index(" member "))                 # (asked before it changes)
                 return ('{"group": "admins", "members": ["anna", "olga"]}\n' if want != "viewer" else "").encode() + "".join(   # noqa: B023

@@ -12019,6 +12019,8 @@ class Window(Adw.ApplicationWindow):
             return self.machine_ways(m).get(key) if key in [e[0] for e in uimod.machine_menu(m)] else None
         table = {
             "check": self.refresh, "preview": lambda: (self.select_scope(host), self.preview_host()),
+            "peer-remove": lambda: self.spawn(["masters", path, host, "--remove-peer", rest.partition(":")[0], "--yes"],
+                                              "Removing the VPN peer from every master…"),
             "netboot-cancel": lambda: (self.netboot_forget(host), self.spawn(
                 ["netboot", path, host, "--cancel"], "Cancelling the reinstall of %s…" % host)),
             "apply": lambda: self.confirm_apply(host), "apply-at": lambda: self.apply_at_dialog(host),
@@ -12695,6 +12697,11 @@ class Window(Adw.ApplicationWindow):
             setattr(row, "ks_" + mark[0], mark[1])
         if r.get("tag"):                    # ("this controller": a small tag, not words in the line)
             suffix(pill(r["tag"], "acc"))
+        if r.get("bar"):                    # how full it is, last, so that they stand under each other (uihtml: .ks-meter.wide)
+            bar = meter(r["bar"][0], tooltip_text="%d %%" % round(r["bar"][0] * 100))
+            bar.set_size_request(120, -1)
+            suffix(bar)
+            suffix(Gtk.Label(label="%d %%" % round(r["bar"][0] * 100), xalign=1, width_chars=5, css_classes=["dim-label", "numeric"]))
         if r.get("info"):
             suffix(info_button(r["info"]))
         entries = self.ui_menu(r.get("menu"))
@@ -15237,7 +15244,8 @@ class Window(Adw.ApplicationWindow):
 
         def worker():
             nonlocal secret
-            GLib.idle_add(self.append_log, "\n$ %s\n" % " ".join(shlex.quote(c) for c in cmd))
+            shown = [c[:8] if i and cmd[i - 1] == "--remove-peer" else c for i, c in enumerate(cmd)]
+            GLib.idle_add(self.append_log, "\n$ %s\n" % " ".join(shlex.quote(c) for c in shown))
             rc, lines, names, sign_in, sign_in_named = 1, [], [], False, False
             try:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=cli_env(),
@@ -15594,12 +15602,9 @@ class Window(Adw.ApplicationWindow):
         """A boot system that shows an SSH key not on record: its fingerprint, and on "It is my machine" that key on
         record (unlock --accept-boot-key), as the control page's Boot key place."""
         def got(rc, out, err):
-            try:
-                seen = json.loads(out) if rc == 0 else None
-            except ValueError:
-                seen = None
-            if not seen:
-                self.toast((err.strip().splitlines() or ["Its boot system shows no key that is not on record"])[-1])
+            seen = uimod.unlock_reply(out) if rc == 0 else {"error": (err.strip().splitlines() or ["It could not be asked for its boot key. Try again."])[-1]}
+            if not seen or seen.get("error"):
+                self.toast(seen.get("error") or "Its boot system shows no key that is not on record")
                 return False
             dlg = Adw.AlertDialog(heading="Accept the boot key of %s?" % name,
                                   body="%s, port %s shows\n%s\n\nAccept only a machine you installed anew. Unlock disk then "
@@ -15623,14 +15628,11 @@ class Window(Adw.ApplicationWindow):
         """A machine that waits at boot and dials from addresses its masters do not know: each beside what is known of it, and
         Allow once (unlock --allow-address), as the control page's New address place."""
         def got(rc, out, err):
-            try:
-                said = json.loads(out) if rc == 0 else {}
-            except ValueError:
-                said = {}
-            if not said.get("asks"):
-                self.toast((err.strip().splitlines() or ["It dials no master from an unknown address now"])[-1])
-                return False
+            said = uimod.unlock_reply(out, addresses=True) if rc == 0 else {"error": (err.strip().splitlines() or ["The masters could not be asked. Try again."])[-1]}
             place = uimod.new_address_place(name, said)
+            if not said.get("asks"):
+                self.toast(next((p["title"] for p in place["parts"] if p["kind"] == "banner"), "It dials no master from an unknown address now"))
+                return False
             asks = {x["address"]: x for x in said["asks"]}
             dlg = Adw.AlertDialog(heading="New address of %s" % name, body="\n".join(
                 [p["title"] + "." for p in place["parts"] if p["kind"] == "banner"]

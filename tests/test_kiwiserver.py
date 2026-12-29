@@ -12846,7 +12846,7 @@ class TestManage(Base):
         host = types.SimpleNamespace(name="sorbet")
         backup.end_key_at(host, "root@sorbet", "annas-pixel-join", own, 1765203300, runner=runner)
         backup.end_key_at(host, "root@sorbet", "annas-pixel-join", own, 1765203300, runner=runner, now=True)
-        for x in ("After=km-vpn-server.service", "Wants=km-vpn-server.service", "Restart=on-failure", "until ex true",
+        for x in ("After=km-vpn-server.service", "Wants=km-vpn-server.service", "Restart=on-failure", 'until ex wg set wg0 peer "$k" remove; do stopped && break;',
                   "systemctl stop kiwi-join-end-annas-pixel-join.timer"):
             self.assertIn(x, sent[0])
         self.assertTrue(sent[0].endswith("systemctl restart kiwi-join-end-annas-pixel-join.timer && echo ends"))
@@ -15899,6 +15899,7 @@ class FakeNetcup:
         self.snaps, self.snap_problems, self.reverted = [], [], None
         self.rescue = False
         self.disks, self.formatted = ["sda"], 0
+        self.stored, self.keeps = [], []            # (the ISOs in its storage; the ones it does not delete)
         fake = self
         AUTH, API = "/realms/scp/protocol/openid-connect", "/scp-core/api/v1"
         task = {"uuid": "t1", "state": "RUNNING"}
@@ -16002,6 +16003,11 @@ class FakeNetcup:
                     name = urllib.parse.unquote(self.path.split("/")[-1])
                     fake.snaps = [x for x in fake.snaps if x["name"] != name]
                     return self._send(202, task)
+                if self.path.startswith(API + "/users/94774/isos/"):
+                    name = urllib.parse.unquote(self.path.split("/")[-1])
+                    if name in fake.keeps:
+                        return self._send(500, {"message": "not now"})
+                    fake.stored = [x for x in fake.stored if x != name]
                 self._send(204)
 
             def do_GET(self):
@@ -16025,6 +16031,8 @@ class FakeNetcup:
                     return self._send(200, {"active": fake.rescue, "password": "rescue-pw-of-the-test" if fake.rescue else None})
                 if path == API + "/servers/7/disks":
                     return self._send(200, [{"name": d, "capacityInMiB": 40960, "storageDriver": fake.driver} for d in fake.disks])
+                if path == API + "/users/94774/isos":
+                    return self._send(200, [{"key": x} for x in fake.stored])
                 if path == API + "/servers/7/iso":
                     return self._send(200, {"isoAttached": bool(fake.attached), "iso": fake.attached})
                 if path == API + "/tasks/t1":
@@ -22168,7 +22176,9 @@ class TestWeb(WebBase):
             self.assertIn(words, body)
         for words in ("control.papaya.home", "all services", "Game servers"):         # no admin page, no second page, no games here
             self.assertNotIn(words, body)
-        code, body = self.ask("/start/public")
+        self.assertNotIn("Sign up", self.ask("/start/public")[1])       # (the store is closed: whether that link is one of the inside is not known)
+        with mock.patch.object(self.c, "fleet_info", lambda: {"domain": "home"}):
+            code, body = self.ask("/start/public")
         self.assertEqual(code, 200)
         for words in ("chat.example.org", "Run by people, not by a company", "Sign up"):
             self.assertIn(words, body)
@@ -29299,10 +29309,10 @@ class TestFirstRunPage(StoreBase):
         # its first pieces: the whole role, and the agent put in place with its key
         self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
         self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
-        self.assertEqual(reported()["agent"], 10)      # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
+        self.assertEqual(reported()["agent"], 11)      # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
         #        servers; 5: it takes the network's names; 6: its neighbours at its site; 8: it says who logged in by SSH;
         #        9: it reports to the control page's address before until a new one answers;
-        #        10: its WireGuard keys)
+        #        10: its WireGuard keys; 11: the key its VPN server runs with)
         self.assertGreaterEqual(reported()["agent"], pieces.WHOLE_AGENT)
         # and the network remembers what it has: an apply of that role script would have given it the same
         from kiwiserver import fleetstate

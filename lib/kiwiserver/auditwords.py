@@ -177,6 +177,7 @@ WORDS = (
     (r"(.+) on (\S+): (.+) stays? \(.*\): delete by hand", "Old data stays", "{0} on {1}: delete by hand", "{2}"),
     (r"kiwi-server (\S+) is out: .*", "Network update started", "kiwi-server {0} is out"),
     (r"the rotation of the CA finishes by itself: .*", "CA rotation finishes", "Every machine and desktop trusts the new CA"),
+    (r"undoing the CA rotation was cut off: it goes on", "CA rotation undone", "It was cut off and goes on"),
     (r"(\S+) switches to its new WireGuard key by itself.*", "New WireGuard key", "{0} switches to it"),
     (r"the rotation of (\S+)'s WireGuard key finishes by itself: .*", "Key rotation finishes", "WireGuard key of {0}"),
     (r"the rotation of the WireGuard keys of (.+) goes on by itself: .*", "Key rotation continues", "WireGuard keys of {0}"),

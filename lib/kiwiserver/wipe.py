@@ -229,13 +229,15 @@ echo looked
 # stays readable. Only where backup.py puts it (a boot partition of its own at /boot, of a kind it writes, its folder at the top) and only
 # its files there, by their names: never a folder, a link or another file system mounted there, which can be anybody's. A read-only /boot
 # is written in a mount namespace of its own, where only that mount's own flag is lifted (a bind remount): for everybody else it stays
-# read-only. backup.py's lock is held from here until the machine powers off, so that no new one is put there in between. Says:
+# read-only. Mounted `ro` (fstab's, on Debian and Armbian), the file system is read-only in itself too: that flag is lifted for the
+# deletion and put back, under the same terms and with the same mark as for the write (backup._BOOT_SCRIPT).
+# backup.py's lock is held from here until the machine powers off, so that no new one is put there in between. Says:
 #   copy gone | copy none (no file of it there) | copy stays (one of them could not be deleted) | copy unsure (deleted, but not known
 #   for good, or not known whether one is there) | copy unseen (no such boot partition at /boot, or something else at its folder: a
 #   boot partition that is not mounted, or what is beneath that, can still hold one)
 _OURS = ('"$F"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.age "$F"/.incoming.??????')     # (backup._BOOT_PUT's names)
 _COPY_DELETE = r'''B=$2; F=$3
-[ "$1" = rw ] || mount -o remount,bind,rw "$B" || exit 3
+[ "$1" = rw ] || mount -o "$1" "$B" || exit 3
 bad=0
 for p in @OURS@; do
     [ -f "$p" ] && [ ! -L "$p" ] || continue
@@ -247,9 +249,9 @@ exit $bad
 '''.replace("@OURS@", _OURS)
 BOOT_COPY = r'''
 boot_copy() {
-    B=@BOOT@; F=@COPY@
+    B=@BOOT@; F=@COPY@; lifted=@WORK@/kiwi-boot-copy-lifted
     mountpoint -q "$B" 2>/dev/null || { echo "copy unseen"; return; }
-    set -f; set -- $(findmnt -n -r -o FSTYPE,VFS-OPTIONS,FS-OPTIONS,FSROOT --mountpoint "$B" 2>/dev/null | tail -n 1); set +f
+    set -f; set -- $(findmnt -n -r -o FSTYPE,VFS-OPTIONS,FS-OPTIONS,FSROOT,MAJ:MIN --mountpoint "$B" 2>/dev/null | tail -n 1); set +f
     case "${1:-}" in @FS@) ;; *) echo "copy unseen"; return ;; esac
     [ "${4:-}" = / ] || { echo "copy unseen"; return; }
     if command -v flock >/dev/null 2>&1; then           # (before the folder is looked at: a writer may be making the first one)
@@ -260,14 +262,25 @@ boot_copy() {
     mountpoint -q "$F" 2>/dev/null; [ $? = 32 ] || { echo "copy unseen"; return; }
     ours() { for p in @OURS@; do [ -f "$p" ] && [ ! -L "$p" ] && return 0; done; return 1; }
     ours || { echo "copy none"; return; }
-    case ",${3:-}," in *,ro,*) echo "copy stays"; return ;; esac        # (the file system itself is read-only: nothing is written)
-    case ",${2:-}," in *,ro,*) w=ro ;; *) w=rw ;; esac
-    if [ "$w" = ro ]; then
-        unshare -m --propagation private sh -c '@DELETE@' _ ro "$B" "$F" </dev/null >/dev/null 2>&1
-    else
+    case ",${2:-},/,${3:-}," in
+        *,ro,*/*,ro,*)
+            case "${5:-}" in *[!0-9:]*|'') echo "copy stays"; return ;; esac
+            findmnt -n -r -o MAJ:MIN,VFS-OPTIONS | awk -v d="$5" '$1 == d { n = 1; if (("," $2 ",") !~ /,ro,/) x = 1 } END { exit x || !n }' \
+                && printf '%s\n' "$5" > "$lifted.new" && mv -f "$lifted.new" "$lifted" || { rm -f "$lifted.new"; echo "copy stays"; return; }
+            w=remount,rw ;;
+        */*,ro,*) echo "copy stays"; return ;;          # (read-only beneath a writable mount, as after an error: nothing is written)
+        *,ro,*/*) w=remount,bind,rw ;;
+        *) w=rw ;;
+    esac
+    if [ "$w" = rw ]; then
         sh -c '@DELETE@' _ rw "$B" "$F" </dev/null >/dev/null 2>&1
+    else
+        unshare -m --propagation private sh -c '@DELETE@' _ "$w" "$B" "$F" </dev/null >/dev/null 2>&1
     fi
     rc=$?
+    if [ "$w" = remount,rw ]; then          # (one that does not go back keeps the mark: the next network backup there puts it back)
+        for _try in 1 2 3 4 5; do mount -o remount,ro "$B" >/dev/null 2>&1 && { rm -f "$lifted"; break; }; sleep 1; done
+    fi
     if ours; then echo "copy stays"; elif [ $rc = 0 ]; then echo "copy gone"; else echo "copy unsure"; fi
 }
 '''.replace("@OURS@", _OURS).replace("@DELETE@", _COPY_DELETE).replace("@BOOT@", backup.BOOT) \
@@ -961,6 +974,7 @@ COPY_STAYS = ("Not deleted: the network backup on its boot partition (%s/%s), en
               % (backup.BOOT, backup.BOOT_FOLDER))
 COPY_UNKNOWN = ("Not known whether deleted: the network backup on its boot partition (%s/%s), encrypted for the secret store's keys. "
                 "Delete it yourself where it is there." % (backup.BOOT, backup.BOOT_FOLDER))
+ISO_STAYS = "Not deleted: its ISO %s at its hosting provider. Delete it there."
 
 
 def stays(host, ms):
@@ -1124,6 +1138,13 @@ def not_erased(kept):
     return "Not erased: %s" % "; ".join("data disk %s (%s)" % (d["disk"], d["why"]) for d in kept) if kept else ""
 
 
+def besides(got):
+    """What an erase left beside the disks, in sentences, from its note (KEPT): the network backup on its boot partition, and ISOs at
+    its hosting provider."""
+    copy = str(got.get("copy") or "")
+    return [COPY_STAYS] * (copy == "stays") + [COPY_UNKNOWN] * (copy == "unknown") + [ISO_STAYS % k for k in got.get("isos") or []]
+
+
 def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=False):
     """Erase it: [what is left somewhere, in sentences] when it is erased. A KiwiError says what stands instead: nothing was
     erased and it works on, or it was told to and did not confirm it, or its provider's part is still to do. The same
@@ -1154,6 +1175,7 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=Fals
     left = kept(found, None, False, luks.data_ids(host))           # (a rented server's: until its provider formatted its disks)
     done = rec.get("step") in (PART, ERASED)
     boot = (found or {}).get("booted") or was.get("boot") or ""         # (the start it is in, kept with the record)
+    stay = []                                                           # (its ISOs that are still at its provider)
     if found is not None and (found["ram"] or not cannot(host, found)):
         # how many key slots each disk had before the first try: with all of them it lost nothing
         slots = {d["uuid"]: d["slots"] for d in found["system"] + found["data"]}
@@ -1194,8 +1216,10 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=Fals
                          for d in found["data"] if d["uuid"] in got["left"]]
                 rest += ["Not known whether its LUKS keys are gone: the data disk at %s. Erase it yourself." % (d["at"] or d["dev"])
                          for d in found["data"] if d["uuid"] in got["unsure"]]
+                stay = isos(fleet_state(fleet), host)       # (nobody could ask its provider)
+                rest += [ISO_STAYS % k for k in stay]
             left = kept(found, got, False, luks.data_ids(host))
-            note(fleet, host, ERASED if server is None else PART, server, rest=rest, kept=left, boot=boot, copy=copy)
+            note(fleet, host, ERASED if server is None else PART, server, rest=rest, kept=left, boot=boot, copy=copy, isos=stay)
             done = True
             say("%s: the LUKS keys of %s are gone, it was told to power off" % (name, util.count(len(got["gone"]), "disk"))
                 if got["gone"] else "%s runs in RAM: it was told to power off" % name)
@@ -1211,7 +1235,9 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=Fals
             raise KiwiError("%s. %s, and it is still in the network: Remove and erase it again" % (
                 e, part_said(name, left) if done else "%s is not confirmed as erased" % name))
         left = formatted(left)
-        note(fleet, host, ERASED, server, provider=True, rest=rest, kept=left, boot=boot)
+        stay = isos_gone(host, client, server["id"], isos(fleet_state(fleet), host, server), say)
+        rest = rest + [ISO_STAYS % k for k in stay]
+        note(fleet, host, ERASED, server, provider=True, rest=rest, kept=left, boot=boot, isos=stay)
     return rest
 
 
@@ -1333,3 +1359,45 @@ def at_provider(host, client, server, say=util.say, wait=True):
         say("%s: disk %s formatted at the provider" % (host.name, d["name"]))
     another()
     return done
+
+
+def isos(state, host, server=None):
+    """The names of the ISOs that Kiwi put at the provider for this server and that can still be there, by the network's own record of
+    its install: a RAM master starts from its ISO every time, and an install that broke off leaves its own. Another one there is nobody's
+    here. `server` None (its provider was not asked): the server its settings or the record name."""
+    from . import install, renew
+    sid = server["id"] if server is not None else install.number(state, host.name, str((host.cfg.get("vps") or {}).get("server") or ""))
+    rec, out = (state.get("server_installs") or {}).get("netcup:%s" % sid) or {}, []
+    if rec.get("name", host.name) == host.name and (rec.get("pending") or rec.get("target") == "coreos-ram" or rec.get("updated")):
+        out = [rec.get("key"), rec.get("replaces")] + [(rec.get(k) or {}).get("key") for k in ("updated", "fallback", "finished")]
+    new = renew.record(state, host.name)            # (an update of its OS image that broke off)
+    if sid is not None and str(new.get("server")) == str(sid):
+        out += [new.get("uploaded")] + [k for k in new.get("drop") or []        # (Renewal.clean: ours by the name alone)
+                                        if re.fullmatch(r"kiwi-%s-[0-9]+(?:-[0-9a-f]{16})?\.iso" % re.escape(host.name), str(k))]
+    return list(dict.fromkeys(k for k in out if k))
+
+
+def isos_gone(host, client, sid, ours, say=util.say):
+    """Its ISOs (`ours`) out of its drive and out of the provider's storage: [the ones that stay]. Its disks are erased by now, so what the
+    provider refuses here is said and stops nothing."""
+    if not ours:
+        return []
+    try:
+        attached, stored = client.attached_iso(sid), client.stored_isos()
+    except KiwiError as e:
+        say("%s: %s" % (host.name, e))
+        return list(ours)
+    stay = []
+    for key in ours:
+        try:
+            if key == attached:
+                client.detach_iso(sid)
+            if key in stored:
+                client.delete_iso(key)
+        except KiwiError as e:
+            say("%s: %s" % (host.name, e))
+            stay.append(key)
+            continue
+        if key == attached or key in stored:
+            say("%s: its ISO %s deleted at the provider" % (host.name, key))
+    return stay

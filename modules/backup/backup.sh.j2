@@ -523,6 +523,9 @@ service() { # stop|start SERVICE...   stop: 1 when one of them still runs
 {% if runtime != 'podman' %}
         docker container inspect "$s" >/dev/null 2>&1 || continue       # left out of the stack while it was kept down: stack_up makes it
 {% endif %}
+{% if runtime == 'podman' %}
+        if [[ $verb == start ]] && masked "$s"; then continue; fi        # a person's mask (ours are gone before a start): it is not to run
+{% endif %}
         if [[ $verb == start ]]; then ask start "$s" || return 1; continue; fi
         ask stop "$s"
         # a start that somebody else asks for in that moment cancels the stop (systemd's "Job canceled": a machine that was just
@@ -574,14 +577,35 @@ keep_down() { # MODULE
     mkdir -p "$DIR/not-back" || return 1
     # a second try of one that broke off: whatever fails now, the mark of the first stays (its app has half of its data)
     [[ ! -e $f ]] || again=1
+{% if runtime == 'podman' %}
+    # The masks of ours, written down before the mark: only these go again, one a person set stays. A mark without that list is
+    # from before there was one, when all of them were ours
+    local pending=$DIR/not-back/.$1.unmask ours=()
+    if [[ -e $pending ]]; then mapfile -t ours < "$pending" || return 1
+    elif [[ -e $f ]]; then mapfile -t ours < "$f" || return 1; ours+=("${list[@]}"); fi
+    for s in "${list[@]}"; do
+        [[ " ${ours[*]} " != *" $s "* ]] || continue
+        # (one until the next start of the machine only, masked-runtime, is none that would hold it down after a power cut)
+        [[ $(systemctl is-enabled "$s.service" 2>/dev/null) == masked ]] || ours+=("$s")
+    done
+    set_down "$pending" "$1" "${ours[@]}" || return 1
+{% endif %}
     # each written beside its place first: a second try on a full disk keeps the mark of the first
-    if [[ $REPO_HOST != "$HOST" ]]; then set_down "$from" "$1" "$REPO_HOST" || return 1; fi
-    set_down "$f" "$1" "${list[@]}" || return 1
+    # Not written: what the first try said of its machine stays too (a second name for the same file takes no room)
+    rm -f "$from.was"; [[ ! -e $from ]] || ln "$from" "$from.was" || return 1
+    if ! { [[ $REPO_HOST == "$HOST" ]] || set_down "$from" "$1" "$REPO_HOST"; } || ! set_down "$f" "$1" "${list[@]}"; then
+        if [[ -e $from.was ]]; then mv -f "$from.was" "$from"; else rm -f "$from"; fi
+        [[ -n $again ]] || rm -f "$DIR/not-back/.$1.unmask"
+        return 1
+    fi
+    rm -f "$from.was"
     [[ $REPO_HOST != "$HOST" ]] || rm -f "$from" || return 1
     # the mark's name in its folder on the disk before the first file is put back (set_down syncs only the file)
     if ! sync "$DIR/not-back" "$DIR"; then [[ -n $again ]] || let_up "$1"; return 1; fi
 {% if runtime == 'podman' %}
-    for s in "${list[@]}"; do systemctl mask "$s.service" >/dev/null 2>&1 || { [[ -n $again ]] || let_up "$1"; return 1; }; done
+    for s in "${ours[@]}"; do
+        [[ -z $s ]] || systemctl mask "$s.service" >/dev/null 2>&1 || { [[ -n $again ]] || let_up "$1"; return 1; }
+    done
 {% endif %}
 }
 
@@ -590,7 +614,7 @@ set_down() { # FILE MODULE LINE...: in one step, or not at all
     { printf '%s\n' "${@:3}" > "$new" && [[ -s $new ]] && sync "$new" && mv -fT "$new" "$1"; } 2>/dev/null || { rm -f "$new" 2>/dev/null; return 1; }
 }
 
-moving_from() { [[ -e $DIR/not-back/$1 && -s $DIR/not-back/.$1.from ]] && head -n 1 "$DIR/not-back/.$1.from"; } # MODULE
+moving_from() { [[ -e $DIR/not-back/$1 && -s $DIR/not-back/.$1.from ]] && { head -n 1 "$DIR/not-back/.$1.from" 2>/dev/null || echo "another machine (which one cannot be read)"; }; } # MODULE
 
 again() { # MODULE: how its restore is done again. Never the command for an app that was moving here: it takes the older copy
     local from
@@ -605,8 +629,10 @@ let_up() { # MODULE: may start again
     local mark=$DIR/not-back/$1
     [[ -e $mark ]] || return 0
 {% if runtime == 'podman' %}
-    local s units
+    local units
     units=$(cat "$mark") || { echo "backup: $1: could not read its restore mark" >&2; return 1; }
+    if [[ -e $DIR/not-back/.$1.unmask ]]; then units=$(cat "$DIR/not-back/.$1.unmask") || return 1
+    else units+=" ${SERVICES[$1]:-}"; fi            # (a mark from before that list)
 {% endif %}
     # Keep the units masked until the mark is gone on disk. A power cut must not bring it back over new work.
     rm -f "$mark" || { echo "backup: $1: could not remove its restore marks" >&2; return 1; }
@@ -615,11 +641,39 @@ let_up() { # MODULE: may start again
         rm -f "$DIR/not-back/.$1.from" && sync "$DIR/not-back" || { echo "backup: $1: could not remove its source mark from the disk" >&2; return 1; }
     fi
 {% if runtime == 'podman' %}
-    for s in $units ${SERVICES[$1]:-}; do
-        systemctl unmask "$s.service" >/dev/null 2>&1 || { echo "backup: $1: could not unmask $s" >&2; return 1; }
-    done
+    unmask "$1" $units
 {% endif %}
 }
+
+{% if runtime == 'podman' %}
+unmask() { # MODULE SERVICE...
+    local s
+    for s in "${@:2}"; do
+        [[ -z $s ]] || systemctl unmask "$s.service" >/dev/null 2>&1 || { echo "backup: $1: could not unmask $s" >&2; return 1; }
+    done
+    rm -f "$DIR/not-back/.$1.unmask" && sync "$DIR/not-back"
+}
+
+masked() { [[ $(systemctl is-enabled "$1.service" 2>/dev/null) == masked* ]]; } # SERVICE
+
+# The power went after the mark was gone and before the last unmask: the app's data is back, and nobody could start it. Its list
+# goes once every one of them was asked to start: until then the next check tries again
+unmask_left() {
+    local f m s bad units=()
+    for f in "$DIR"/not-back/.*.unmask; do
+        [[ -f $f ]] || continue
+        m=${f##*/.}; m=${m%.unmask} bad=''
+        [[ ! -e $DIR/not-back/$m ]] || continue
+        mapfile -t units < "$f" || continue
+        for s in "${units[@]}"; do
+            [[ -z $s ]] || { systemctl unmask "$s.service" && { masked "$s" || systemctl start --no-block "$s.service"; }; } >/dev/null 2>&1 || bad=1
+        done
+        if [[ -n $bad ]]; then echo "backup: $m: could not start it after its restore, which the power cut short: tried again" >&2; continue; fi
+        rm -f "$f" && sync "$DIR/not-back"
+        echo "backup: $m: started again (the power went at the end of its restore)"
+    done
+}
+{% endif %}
 
 release() { # MODULE SERVICE...: also for start-anyway, which keeps what is there. 2: its data is back, and it did not start yet
     local m=$1 from
@@ -839,16 +893,15 @@ restore() { # [--at TIME] MODULE...
     # every snapshot is found before anything stops: a time with nothing to restore changes nothing,
     # and a server that does not answer stops it all here (nothing stopped, nothing marked restored:
     # the next try asks again)
-    local got found ANY
+    local got found ANY from
     for m; do
         ANY=''
-        if [[ ${KIWI_RESTORE_ALL:-} == 1 ]]; then
-            came_back "$m" say && continue
-            if moving_from "$m" >/dev/null && [[ $REPO_HOST == "$HOST" ]]; then
-                echo "backup: $m stays down: $(again "$m")" >&2
-                rc=1
-                continue
-            fi
+        if [[ ${KIWI_RESTORE_ALL:-} == 1 ]]; then came_back "$m" say && continue; fi
+        # A move that broke off can only go on from the machine that has its data.
+        if from=$(moving_from "$m") && [[ $REPO_HOST != "$from" ]]; then
+            echo "backup: $m stays down: $(again "$m")" >&2
+            rc=1
+            continue
         fi
         if [[ -n ${FROZEN[$m]} && -n ${BULK[$m]} ]]; then
             run=$(freshest_run "$m" "$at"); found=$?
@@ -1490,10 +1543,16 @@ case "${1:-}" in
     set-secrets)
                 # (never in the way of the backup after it; a restore that runs now does it itself)
                 flock -n 9 || exit 0
+{% if runtime == 'podman' %}
+                unmask_left
+{% endif %}
                 set_secrets "${KIWI_SET_WAIT:-120}" "${MODULES[@]}" || true ;;
     thaw)       flock -w 120 9 || exit 0; thaw_left ;;
     backup)     test_yield || exit 1
                 if [[ ${2:-} == --new ]]; then rm -f "$DIR/held" "$DIR/came-back"; touch "$DIR/new-history"; fi
+{% if runtime == 'podman' %}
+                unmask_left
+{% endif %}
                 gone_apps
                 if held; then
                     [[ $AUTO_RESTORE == yes && -z ${WAITING:-} ]] || exit 1

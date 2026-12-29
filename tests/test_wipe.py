@@ -2,6 +2,7 @@
 cryptsetup, lsblk, findmnt and blkid, which keep what a disk holds in a file; the command against a machine and a hosting
 provider that are both made up. No disk is ever touched."""
 import contextlib
+import html
 import io
 import json
 import os
@@ -81,6 +82,8 @@ elif me == "unshare":          # (a mount namespace of its own: here the command
     rest = a[a.index("private") + 1:]
     os.execvp(rest[0], rest)
 elif me == "mount":
+    if a[:2] == ["-o", "remount,rw"] and not os.path.exists(os.environ["FAKE_COPY"] + "-lifted"):
+        sys.exit(9)         # (lifted without the mark that a killed run leaves)
     sys.exit(32 if s.get("mount_fails") else 0)
 elif me == "mountpoint":        # (the boot partition, and what is mounted at its folder: "bootcopy")
     sys.exit(0 if a[-1] in s.get("mountpoints", ["/boot"]) or a[-1].endswith("/bootcopy") and "bootcopy" in s.get("mountpoints", []) else 32)
@@ -88,7 +91,11 @@ elif me == "sync":
     sys.exit(1 if s.get("sync_fails") else 0)
 elif me == "findmnt":
     if any("VFS-OPTIONS" in x for x in a):
-        print("%s %s %s" % (s.get("bootfs", "ext4"), s.get("bootopts", "rw,relatime rw,seclabel"), s.get("bootroot", "/")))
+        opts = s.get("bootopts", "rw,relatime rw,seclabel")
+        if "--mountpoint" in a:
+            print("%s %s %s 254:3" % (s.get("bootfs", "ext4"), opts, s.get("bootroot", "/")))
+        else:
+            print("\n".join(["254:3 " + opts.split()[0]] + s.get("bootmounts", [])))
     elif "FSTYPE" in a:
         print("tmpfs" if s.get("ram") else "xfs")
     elif "SOURCE,TARGET" in a:
@@ -171,7 +178,7 @@ class Machine:
             write(os.path.join(self.tmp, "ostree"), "")
         write(os.path.join(self.tmp, "boot_id"), self.boot + "\n")
         script = script.replace("exec sleep 300", "exec true").replace("flock -w 60 ", "flock -w %d " % self.lock_wait)
-        for a, b in (("/boot/kiwi-network-backup", "bootcopy"), ("/run/kiwi-boot-copy.lock", "bootcopy.lock"), ("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
+        for a, b in (("/boot/kiwi-network-backup", "bootcopy"), ("/run/kiwi-boot-copy.lock", "bootcopy.lock"), ("/run/kiwi-boot-copy-lifted", "bootcopy-lifted"), ("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
                      ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose"),
                      ("/etc/kiwi-server/disks/table", "table")):
             script = script.replace(a, os.path.join(self.tmp, b))
@@ -616,7 +623,7 @@ class OnMachine(unittest.TestCase):
 
     def test_a_read_only_boot_partition_is_written_only_where_that_mount_alone_is_read_only(self):
         # (VFS-OPTIONS, FS-OPTIONS: Fedora CoreOS 45 has "ro,nosuid,nodev,relatime rw,seclabel", the lab VM, 26 Dec 2026)
-        for opts, mounted, said in (("ro,nosuid,nodev,relatime rw,seclabel", True, "gone"), ("ro ro", False, "stays")):
+        for opts, mounted, said in (("ro,nosuid,nodev,relatime rw,seclabel", True, "gone"), ("rw ro", False, "stays")):
             m = self.machine(bootopts=opts)
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(m.path + ".log")          # (what the one before ran)
@@ -629,6 +636,22 @@ class OnMachine(unittest.TestCase):
         self.copy_on_boot()
         self.assertEqual(self.erase()["copy"], "stays")
         self.assertEqual(m.slots()[SYS], 0)                 # (it is said, and the erase goes on)
+
+    def test_a_boot_partition_mounted_read_only_is_lifted_for_the_deletion_and_put_back(self):
+        """Backlog 646, 2.3: the network backup is written on a /boot with fstab's `ro` (backup._BOOT_SCRIPT), and an erase left it there."""
+        m, copy = self.machine(bootopts="ro,relatime ro"), self.copy_on_boot()
+        mark = os.path.join(self.tmp, "bootcopy-lifted")
+        self.assertEqual(self.erase()["copy"], "gone")
+        self.assertEqual([x[1:] for x in m.ran("mount")], [["-o", "remount,rw", "/boot"], ["-o", "remount,ro", "/boot"]])
+        self.assertEqual((os.path.exists(copy), os.path.exists(mark)), (False, False))
+        # mounted once more, writable: it would be written through that one too, so nothing is lifted (as for the backup)
+        m, copy = self.machine(bootopts="ro ro", bootmounts=["254:3 rw,relatime"]), self.copy_on_boot()
+        os.unlink(m.path + ".log")
+        self.assertEqual((self.erase()["copy"], m.ran("mount"), os.path.exists(copy), os.path.exists(mark)), ("stays", [], True, False))
+        # it cannot be lifted, nor put back: it stays, and so does the mark that the next network backup there reads
+        m = self.machine(bootopts="ro ro", mount_fails=True)
+        self.assertEqual((self.erase()["copy"], os.path.exists(copy), util.read_text(mark)), ("stays", True, "254:3\n"))
+        self.assertEqual(m.slots()[SYS], 0)
 
     def test_only_its_own_files_go_from_the_boot_partition(self):
         """Review of #1268: the folder went with everything in it (rm -rf). Only backup.py's files go, by their names; what else is in
@@ -1227,7 +1250,7 @@ class TestRemoveAndErase(Base):
         self.assertEqual(cli.boot_copy_of(cli.fleet_state(f), "quince"), "")
         f = self.net()
         d = self.on_boot(f)
-        self.m.set(disks(bootopts="ro ro"))         # (a file system that is read-only for everybody: not written)
+        self.m.set(disks(bootopts="rw ro"))         # (a file system that is read-only after an error: not written)
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertTrue(os.path.exists(d))
@@ -1447,6 +1470,65 @@ class TestRemoveAndErase(Base):
         self.assertEqual((self.m.slots()[SYS], api.snaps, api.formatted), (0, [], 1))
         self.assertIn("quince is erased and out of", said)
 
+    def started_from(self, f, key="kiwi-quince-1-aa.iso", **more):
+        """quince starts from an ISO that Kiwi put at its provider (netcup.boot_live), as the network's state has it."""
+        image = {"name": "quince", "target": "coreos-ram", "disk": "", "scratch": "", "key": key, "media": "0123456789abcdef", "ref": "7",
+                 "pending": False}
+        cli.change_state(f, lambda s: s.setdefault("server_installs", {}).__setitem__("netcup:7", dict(image, **more)))
+
+    def test_the_iso_that_a_server_starts_from_goes_with_it_and_no_other(self):
+        """Backlog 646, 2.2: a RAM master's ISO stayed attached and stored at netcup, and the erased server started from it again."""
+        f, api = self.rented()
+        self.started_from(f, updated={"key": "kiwi-quince-2-bb.iso"})
+        api.attached, api.stored = "kiwi-quince-2-bb.iso", ["kiwi-quince-1-aa.iso", "kiwi-quince-2-bb.iso", "kiwi-quince-3-cc.iso", "my-rescue.iso"]
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertEqual((api.attached, api.stored, api.formatted), (None, ["kiwi-quince-3-cc.iso", "my-rescue.iso"], 1))    # (on no record: a person's)
+        self.assertNotIn("Not deleted", said)
+        self.assertNotIn("quince", cli.fleet_state(f).get(wipe.KEPT) or {})
+
+    def test_an_iso_on_another_machines_record_is_not_its_own(self):
+        f, _api = self.rented()
+        h = f.hosts["quince"]
+        self.started_from(f)
+        self.assertEqual(wipe.isos(cli.fleet_state(f), h, {"id": 7}), ["kiwi-quince-1-aa.iso"])
+        self.started_from(f, name="fig")            # (installed anew as another machine since)
+        self.assertEqual(wipe.isos(cli.fleet_state(f), h, {"id": 7}), [])
+
+    def test_a_persons_iso_in_its_drive_stays_there(self):
+        f, api = self.rented()
+        self.started_from(f)
+        api.attached, api.stored = "my-rescue.iso", ["kiwi-quince-1-aa.iso", "my-rescue.iso"]
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, api.attached, api.stored), (0, "my-rescue.iso", ["my-rescue.iso"]), said)
+
+    def test_an_iso_that_its_provider_keeps_is_named_and_stops_nothing(self):
+        f, api = self.rented()
+        self.started_from(f)
+        api.attached, api.stored, api.keeps = "kiwi-quince-1-aa.iso", ["kiwi-quince-1-aa.iso"], ["kiwi-quince-1-aa.iso"]
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, api.attached, self.there(f)), (0, None, False), said)
+        self.assertIn("quince: " + wipe.ISO_STAYS % "kiwi-quince-1-aa.iso", said)
+        self.assertEqual(cli.fleet_state(f)[wipe.KEPT]["quince"]["isos"], ["kiwi-quince-1-aa.iso"])
+        self.assertIn("Not deleted: its ISO", ui.job_ended("Erasing and removing quince…", True, said))
+
+    def test_an_iso_is_named_where_nobody_can_ask_the_provider(self):
+        f, api = self.rented()
+        self.started_from(f)
+        os.remove(f.resolve_path("secrets/netcup.token"))
+        api.attached, api.stored = "kiwi-quince-1-aa.iso", ["kiwi-quince-1-aa.iso"]
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, api.stored), (0, ["kiwi-quince-1-aa.iso"]), said)
+        self.assertIn(wipe.ISO_STAYS % "kiwi-quince-1-aa.iso", said)
+
+    def test_only_an_install_that_broke_off_left_the_iso_of_a_disk_install(self):
+        f, _api = self.rented()
+        self.started_from(f, target="debian")
+        self.assertEqual(wipe.isos(cli.fleet_state(f), f.hosts["quince"], {"id": 7}), [])
+        self.started_from(f, target="debian", pending=True, replaces="kiwi-quince-0-99.iso")
+        self.assertEqual(wipe.isos(cli.fleet_state(f), f.hosts["quince"], {"id": 7}), ["kiwi-quince-1-aa.iso", "kiwi-quince-0-99.iso"])
+        self.assertEqual(wipe.isos(cli.fleet_state(f), f.hosts["quince"], {"id": 8}), [])
+
     def test_a_rented_servers_data_disk_that_keeps_its_keys_is_formatted_by_its_provider(self):
         f, api = self.rented()
         self.m.set(disks(refuse=["/dev/sdb1"]))
@@ -1618,8 +1700,22 @@ class TestRemoveAndErase(Base):
         self.assertEqual(rc, 0, said)
         self.assertNotIn("quince is erased", said)
         self.assertIn(wipe.PART_STAYS, said)
+        self.assertNotIn("Not deleted: its ISO", said)
         kept = f.resolve_path("secrets/luks/removed")
         self.assertTrue(os.path.isdir(kept) and any("quince.key" in n for _d, _s, names in os.walk(kept) for n in names))
+
+    def test_remove_alone_after_a_half_erase_names_its_iso_and_keeps_its_console_passwords(self):
+        """Its provider's part is not done, so nobody asked for its ISOs there; and it may have been installed anew since."""
+        f, _api = self.half()
+        self.started_from(f)
+        console = [f.resolve_path("secrets/%s" % p) for p in ("admin.quince.password", "rescue/quince.password")]
+        for p in console:
+            write(p, "x")
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertIn(wipe.ISO_STAYS % "kiwi-quince-1-aa.iso", said)
+        self.assertEqual(cli.fleet_state(f)[wipe.KEPT]["quince"]["isos"], ["kiwi-quince-1-aa.iso"])
+        self.assertEqual([os.path.exists(p) for p in console], [True, True])
 
     def test_a_provider_that_is_away_then_is_said_and_nothing_counts_as_erased(self):
         f, _api = self.half()
@@ -2245,6 +2341,28 @@ class TestTheJobsEnd(WebBase):
                          "Erasing and removing quince: Not erased: data disk /mnt/data (still opens with its LUKS key)")
         self.assertEqual(ui.job_ended("Erasing and removing quince…", True, ":: quince is erased and out of fleet.yaml\n"),
                          "Erasing and removing quince: done")
+
+    def test_what_is_left_beside_the_disks_is_named_where_the_job_is_read(self):
+        """Backlog 646: the job page said "Done." while its ISO stayed at the provider."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.left_is_named({"isos": ["kiwi-quince-1-aa.iso"]}, "Not deleted: its ISO kiwi-quince-1-aa.iso at its hosting provider. Delete it there.")
+        self.left_is_named({"copy": "stays"}, wipe.COPY_STAYS)
+        self.left_is_named({"copy": "unknown"}, wipe.COPY_UNKNOWN)
+
+    def left_is_named(self, left, words):
+        cli.change_state(self.f, lambda s: s.__setitem__(wipe.KEPT, {"quince": dict({"at": 1, "disks": []}, **left)}))
+        jid = self.c.start("remove-erase", ["quince"], user="test", at="quince", module="seen-0123456789abcdef")
+        for _i in range(200):
+            if self.c.job(jid)["state"] not in ("waiting", "running"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.c.job(jid)["state"], "ok")
+        body = html.unescape(self.ask("/jobs/" + jid)[1])
+        self.assertIn("quince is erased and out of the network. " + words, body)
+        self.assertNotIn(">Done.<", body)
+        from kiwiserver import timeline
+        entry = next(e for e in self.c.audit_tail(20) if e.get("what") == "remove-erase" and e.get("result"))
+        self.assertIn(words, timeline._logged(entry)["info"])
 
 
 class TestTheJob(unittest.TestCase):

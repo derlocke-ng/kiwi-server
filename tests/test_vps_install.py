@@ -637,6 +637,34 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(client.attached_iso.return_value, ran)
         self.assertEqual(client.power.call_args_list, [mock.call(7, False), mock.call(7, True)], said)
 
+    def test_an_install_onto_the_disk_takes_the_iso_of_the_ram_system_before_it(self):
+        """Backlog 649: its record went with the install's end, and the ISO stayed in the provider's storage on no record."""
+        text = util.read_text(self.path)
+        util.write_text(self.path, text.replace("ucore", "coreos-ram"))
+        self.fresh()
+        client = provider()
+        self.assertEqual(run(client, "vps", "install", self.path, "gate", "--yes")[0], 0)
+        ran = client.attached_iso.return_value
+        cli.change_state(self.f, lambda st: st["server_installs"]["netcup:7"].update(pending=False))
+        util.write_text(self.path, text)
+        self.fresh()
+        client.stored_isos.return_value, asked = [ran, "my-rescue.iso"], []
+
+        def state(_sid):            # (on until it is switched off; then the installer runs for two looks and powers it off)
+            if not client.power.call_args or not client.power.call_args.args[1]:
+                return "SHUTOFF" if client.power.call_args else "RUNNING"
+            asked.append(1)
+            return "RUNNING" if len(asked) < 3 else "SHUTOFF"
+        client.power.reset_mock()
+        client.state.side_effect = state
+        client.delete_iso.reset_mock()
+        rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+        self.assertEqual(rc, 0, said)
+        gone = [c.args[0] for c in client.delete_iso.call_args_list]
+        self.assertIn(ran, gone)
+        self.assertNotIn("my-rescue.iso", gone)
+        self.assertNotIn("fallback", cli.fleet_state(self.f)["server_installs"]["netcup:7"])
+
     def test_a_restart_after_an_install_by_the_servers_number(self):
         util.write_text(self.path, util.read_text(self.path).replace("ucore", "coreos-ram").replace("server: 7", "server: west"))
         self.fresh()

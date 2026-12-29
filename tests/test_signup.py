@@ -191,6 +191,32 @@ class TestSignup(unittest.TestCase):
         self.assertEqual(ask("/display-name", form)[1]["Location"], "/display-name")
         self.assertEqual(self.k.calls, [])
 
+    def test_a_disabled_account_changes_nothing_with_a_cookie_from_before(self):
+        entry, puts = {"displayname": ["Anna"]}, []
+        self.s.kanidm = lambda method, path, body=None: puts.append(body) if method == "PUT" else {"attrs": entry}
+        self.assertEqual(self.s.set_display_name("anna", "Anna Berg"), "Anna Berg")
+        entry["account_expire"] = ["1970-01-01T00:00:00Z"]
+        for ask in (lambda: self.s.set_display_name("anna", "Somebody"), lambda: self.s.display_name("anna")):
+            with self.assertRaisesRegex(KiwiError, "disabled"):
+                ask()
+        entry.clear()                               # (gone at the accounts, or an answer without it)
+        with self.assertRaisesRegex(KiwiError, "disabled"):
+            self.s.set_display_name("anna", "Somebody")
+        self.assertEqual(puts, [["Anna Berg"]])
+        for name in ("system_bot", "domain_admins", "kiwi_not_admin"):
+            with self.assertRaisesRegex(KiwiError, "kept for the network"):
+                self.s.check_name(name)
+
+    def test_an_ipv6_connection_is_one_address(self):
+        self.assertEqual(signupmod.near("2001:db8:1:2:3:4:5:6"), signupmod.near("2001:db8:1:2::9"))
+        self.assertNotEqual(signupmod.near("2001:db8:1:2::9"), signupmod.near("2001:db8:1:3::9"))
+        self.assertEqual([signupmod.near(a) for a in ("::ffff:192.0.2.7", "192.0.2.7", "")], ["192.0.2.7", "192.0.2.7", ""])
+        for i in range(signupmod.ASK_PER_HOUR):
+            self.s.ask("anna%d" % i, "I would like to join you all.", "2001:db8::%d" % i)
+        with self.assertRaisesRegex(KiwiError, "from here"):
+            self.s.ask("berta", "I would like to join you all.", "2001:db8::ffff")
+        self.s.ask("berta", "I would like to join you all.", "2001:db8:0:1::1")
+
     def test_the_name_of_a_deleted_account_is_taken(self):
         """accounts.sh notes it in a folder the sign-up page only reads: Forgejo and Immich keep it for that person."""
         noted = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "used-names")
@@ -393,6 +419,14 @@ class TestJabberSignup(unittest.TestCase):
         with self.assertRaisesRegex(KiwiError, "did not match"):
             self.s.open_join(pid, text, "anna", "a long password")
         self.assertEqual(self.e.calls, [])
+
+    def test_one_address_does_not_take_every_picture(self):
+        with mock.patch.object(signupmod, "PICTURES_MAX", 6), mock.patch.object(signupmod, "PICTURES_EACH", 3):
+            first = self.s.picture_test("2001:db8::1")[0]
+            for i in range(20):
+                last = self.s.picture_test("2001:db8::%d" % (i + 2))[0]
+            other = self.s.picture_test("192.0.2.7")[0]
+        self.assertEqual([bool(self.s.picture_text(p)) for p in (first, last, other)], [False, True, True])
 
     def test_only_live_pictures_take_up_space(self):
         now = [1_800_000_000.0]

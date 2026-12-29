@@ -661,14 +661,17 @@ def _theirs(fleet, servers, names):
 
 def let(fleet, servers, names, minutes, person=True, until=None):
     """These machines are answered for some minutes, by every Tang server of theirs that can be reached now:
-    {name: [the machines whose Tang servers answer for it]}. `person`: Unlock disk or "Unlock it too", which opens the emergency
-    key as well (where more than one Tang server is required, one is then enough); a planned restart needs them all."""
+    {name: [the machines whose Tang servers answer for it]}. For a planned restart (`until`), count the Tang servers themselves:
+    two can run on one machine. `person`: Unlock disk or "Unlock it too", which opens the emergency key as well."""
     done = {n: set() for n in names}
 
     def call(r, s, who):
         ask(s, r, "open" if until is None else "open:%s" % until, who + (["%s.now" % n for n in who] if person else []), max(1, min(int(minutes), 1440)))
         for n in who:
-            done[n].add(s.name)
+            if until is None:
+                done[n].add(s.name)
+            elif str(r) in [str(x) for x in fleet.hosts[n].cfg["unlock"]["rings"]]:     # a server from an older binding may still answer too
+                done[n].add(r)
     _each(_theirs(fleet, servers, names), call)
     return {n: sorted(v) for n, v in done.items()}
 

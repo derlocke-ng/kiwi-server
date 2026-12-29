@@ -1398,12 +1398,19 @@ class PlacesTest(unittest.TestCase):
                   {"name": "sda", "size": 2000398934016, "model": "ST2000DM008", "tran": "sata", "is": "data", "mounts": ["/var/mnt/data"]},
                   {"name": "sdb", "size": 4000787030016, "model": "", "tran": "sata", "is": "empty", "mounts": []},
                   {"name": "sdc", "size": 32017047552, "model": "SanDisk Ultra", "tran": "usb", "is": "usb", "mounts": []}]
-        g = ui.disks_group(drives)
-        self.assertEqual([(r["title"], r["sub"], r["pills"][0][0]) for r in g["rows"]],
-                         [("Samsung SSD 980 250GB", "250 GB · NVMe · nvme0n1", "system"),
-                          ("ST2000DM008", "2.0 TB · SATA · sda", "data disk"),
-                          ("sdb", "4.0 TB · SATA", "no filesystem")])
-        self.assertEqual(g["rows"][1]["info"], "Mounted at /var/mnt/data.")
+        drives[1]["holds"] = [{"name": "sda1", "type": "part", "fstype": "crypto_LUKS"}]
+        # how full (backlog 636): /sysroot and /var are one filesystem, counted once; sizes come in KiB
+        filesystems = [{"mount": "/sysroot", "size": 200 << 20, "used": 50 << 20}, {"mount": "/var", "size": 200 << 20, "used": 50 << 20},
+                       {"mount": "/var/mnt/data", "size": 1000 << 20, "used": 960 << 20}]
+        g = ui.disks_group(drives, "", filesystems)
+        self.assertEqual([(r["title"], r["sub"], [p[0] for p in r["pills"]], r.get("bar")) for r in g["rows"]],
+                         [("System disk", "54 GB of 215 GB used\nSamsung SSD 980 250GB · 250 GB · NVMe", [], (.25, "ok")),
+                          ("Data disk", "1.0 TB of 1.1 TB used\nST2000DM008 · 2.0 TB · SATA · encrypted", [], (.96, "bad")),
+                          ("Not used", "sdb · 4.0 TB · SATA", ["no filesystem"], None)])
+        self.assertEqual(g["rows"][1]["info"], "Mounted at /var/mnt/data. Device sda.")
+        page = str(uihtml.draw([g], SheetCtx()))
+        self.assertIn('<span class="ks-meter wide" title="96 %"><span class="bad" style="width:96%">', page)
+        self.assertEqual([r.get("bar") for r in ui.disks_group(drives)["rows"]], [None] * 3)       # (it did not say)
         self.assertEqual(ui.disks_group([])["rows"][0]["title"], "No disk reported yet")
 
     def test_compliance_says_per_rule_how_much_holds_and_what_is_open_first(self):

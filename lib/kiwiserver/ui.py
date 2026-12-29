@@ -379,7 +379,7 @@ def job_failed(job):
     return "Failed: %s%s" % (job["error"], "" if job["error"].endswith((".", "?", "!")) else ".")
 
 
-JOB_KEPT = ("Not erased: data disk ", "Not deleted: the network backup", "Not known whether deleted: the network backup")      # (wipe's words)
+JOB_KEPT = ("Not erased: data disk ", "Not deleted: the network backup", "Not known whether deleted: the network backup", "Not deleted: its ISO")      # (wipe's words)
 
 
 def job_ended(what, ok, said=""):
@@ -1452,6 +1452,16 @@ def machine_overview(m, first="", titles=None):
         parts += [first_step(m, first), {"kind": "slot", "name": "next-step", "title": "Next step"}]
     if problems:
         parts.append(group("Problems", problem_rows([(name, p) for p in problems], False)))
+    peers = f.get("unknown_peers") if m["role"] == "master" and not m["standby_of"] and m["ok"] else []
+    if peers:
+        rows = []
+        for peer in peers:
+            key = peer["key"]
+            ask = ["Remove VPN peer %s from %s?" % (key[:8], name),
+                   "%s. This removes the VPN peer from every master. Its connection stops now. Keep it if you added it by hand." % facts.peer_line(peer), "Remove"]
+            rows.append(row("WireGuard key " + key[:8], facts.peer_line(peer), lines=0,
+                            buttons=[button("Remove", "peer-remove:%s:%s" % (key, name), "destructive", ask)] if peer.get("remove", True) else []))
+        parts.append(group("VPN server", [row(util.count(len(rows), "unknown VPN peer"), dot="warn", expand=rows)], key="unknown-peers"))
     if standby_app_rows(m):
         parts.append(group("Warm standby", standby_app_rows(m), desc="Its apps another machine keeps ready", key="standby"))
     if m.get("engine") and m["engine"]["state"] != "current":
@@ -1507,7 +1517,7 @@ def machine_overview(m, first="", titles=None):
         if tiles:
             parts.append({"kind": "tiles", "tiles": tiles, "most": 4})
     if f and f.get("drives"):
-        parts.append(disks_group(f["drives"], name))
+        parts.append(disks_group(f["drives"], name, f.get("disks")))
     # (each action once: the row is its button, the UX review of 8 Dec 2026; its Settings are its tab; Preview only where
     # it can work)
     rows = []
@@ -1648,26 +1658,40 @@ def size_word(n):
     return "%.1f TB" % (n / 1e12) if n >= 1e12 else "%.0f GB" % (n / 1e9) if n >= 1e9 else "%.0f MB" % (n / 1e6)
 
 
-def disks_group(drives, host=""):
-    """A machine's Disks: each whole disk it reported, with its model, size, connection and what it is (system, data
-    disk, empty, has data). USB sticks are not listed: they are no disk for data. An empty disk and one that has
-    data: Use for data… (docs/design/disks.md), which opens the machine's disks as it has them now (`host`)."""
+def disk_fill(drive, filesystems):
+    """How full a disk is: (used, size) in bytes of what is mounted from it, or None where the machine did not say. Several mounts of
+    one filesystem (/sysroot and /var of a system disk) are one."""
+    seen = {(f["used"], f["size"]) for f in filesystems or [] if f.get("size") and f.get("mount") in (drive.get("mounts") or [])}
+    return (1024 * sum(u for u, _s in seen), 1024 * sum(s for _u, s in seen)) if seen else None      # (reported in KiB)
+
+
+def disks_group(drives, host="", filesystems=()):
+    """A machine's Disks: each whole disk it reported by what it is for (System disk, Data disk NAME, not used), how full it is
+    (`filesystems`: facts' disks), with its model, size and connection, and whether it is encrypted. USB sticks are not listed:
+    they are no disk for data. An empty disk and one that has data: Use for data… (docs/design/disks.md), which opens the
+    machine's disks as it has them now (`host`)."""
     rows = []
     for d in drives:
         if d.get("is") == "usb":
             continue
-        pill = DISK_IS.get(d.get("is")) or (d.get("is") or "?", "dim")
-        where = ", ".join(m for m in d.get("mounts") or [] if d.get("is") == "data")
-        # an empty disk: Use for data…; a data disk: Disks…, where its mount is changed (the setting Data disks'
-        # own button opens the same; 514 step 2)
-        rows.append(row(d.get("model") or d.get("name") or "Disk", " · ".join(x for x in (
-            size_word(d.get("size")), TRAN.get(d.get("tran") or "", (d.get("tran") or "").upper()) if d.get("tran") not in (None, "", "usb") else "",
-            d.get("name") if d.get("model") else "") if x), pills=[pill], lines=0, info=info_of("Mounted at %s" % where if where else ""),
-            buttons=[button("Use for data…", "disks:" + host)] if host and d.get("is") in ("empty", "has-data") else
-            [button("Disks…", "disks:" + host, "flat")] if host and d.get("is") == "data" else []))
+        kind, mounts = d.get("is"), d.get("mounts") or []
+        where = ", ".join(mounts) if kind == "data" else ""
+        title = "System disk" if kind == "system" else facts.disk_word(mounts[0]) if kind == "data" and mounts else "Not used"
+        fill = disk_fill(d, filesystems)
+        used = fill[0] / fill[1] if fill else None
+        locked = any(x.get("fstype") == "crypto_LUKS" for x in d.get("holds") or [])
+        said = [d.get("model") or d.get("name") or "", size_word(d.get("size")) if d.get("size") else "",
+                TRAN.get(d.get("tran") or "", (d.get("tran") or "").upper()) if d.get("tran") not in (None, "", "usb") else "",
+                "encrypted" if locked else ""]
+        rows.append(row(title, ("%s of %s used\n" % (size_word(fill[0]), size_word(fill[1])) if fill else "") + " · ".join(x for x in said if x),
+            pills=[] if kind in ("system", "data") else [DISK_IS.get(kind) or (kind or "?", "dim")], lines=0,
+            # (a data disk's mount is changed at Disks…: the setting Data disks' own button opens the same; 514 step 2)
+            **({"bar": (used, "bad" if used > .95 else "warn" if used > .85 else "ok")} if fill else {}),
+            info=info_of(". ".join(x for x in ("Mounted at %s" % where if where else "", "Device %s" % d["name"] if d.get("name") else "") if x)),
+            buttons=[button("Use for data…", "disks:" + host)] if host and kind in ("empty", "has-data") else
+            [button("Disks…", "disks:" + host, "flat")] if host and kind == "data" else []))
     return group("Disks", rows or [row("No disk reported yet")],
                  info="From the last status report. A data disk separates app data from the system.")
-
 
 
 # a machine's Disks place (/hosts/NAME/disks) and its Use for data… (/hosts/NAME/disks/use), as data for a controller: the
@@ -1806,8 +1830,9 @@ def load_of(f):
     core), RAM and the fullest disk, always the three in that order (each under its word); [] when it reported none."""
     cpu = min(1, f["load"][0] / f["cpus"]) if f.get("load") and f.get("cpus") else None
     ram = 1 - f["memory"]["available"] / f["memory"]["total"] if (f.get("memory") or {}).get("total") else None
-    disks = [d["used"] / d["size"] for d in f.get("disks") or [] if d.get("size")]
-    use = [("CPU", cpu), ("RAM", ram), ("SSD", max(disks) if disks else None)]
+    disks = [(d["used"] / d["size"], d.get("mount") or "") for d in f.get("disks") or [] if d.get("size")]
+    # (of several disks the fullest, by its name: the machine's page has them all)
+    use = [("CPU", cpu), ("RAM", ram), (facts.disk_word(max(disks)[1]) if len(disks) > 1 else "SSD", max(disks)[0] if disks else None)]
     return use if any(x is not None for _w, x in use) else []
 
 
@@ -2811,6 +2836,40 @@ def new_address_ask(name, x):
 
 
 NEW_ADDRESS_OTHER = "Read at its site (a page that shows your IP address) and not listed here. Allowed only if %s dials from there now."
+
+
+def unlock_reply(text, addresses=False):
+    """The live answer to Boot key or New address. Only the complete answer can say there is nothing to do."""
+    import json
+    from . import bootrelay
+
+    def words(values):
+        return isinstance(values, list) and all(isinstance(v, str) and v.strip() for v in values)
+
+    def place(x):
+        return isinstance(x["machine"], str) and x["machine"] and bootrelay._an_address(x["address"])
+
+    def until(x):
+        return place(x) and type(x["until"]) is int and 0 <= x["until"] < 10**10
+
+    def ask(x):
+        return (place(x) and all(words(x[k]) for k in ("masters", "was", "let", "beside", "others"))
+                and all(type(x[k]) is bool for k in ("copied", "changes", "here"))
+                and all(type(x[k]) is int for k in ("first", "last", "more")) and x["near"] in ("", "same", "range")
+                and isinstance(x["site"], list) and all(place(y) for y in x["site"]) and (x["wait"] is None or until(x["wait"])))
+
+    try:
+        got = json.loads(text)
+        if addresses:
+            if (words(got["silent"]) and isinstance(got["asks"], list) and all(ask(x) for x in got["asks"])
+                    and isinstance(got["allowed"], list) and all(until(x) and words(x["masters"]) for x in got["allowed"])):
+                return got
+        elif got == {} or (words([got["address"], got["key"]]) and type(got["port"]) is int and 0 < got["port"] <= 65535
+                           and re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", got["fingerprint"])):
+            return got
+    except (ValueError, KeyError, TypeError):
+        pass
+    return {"error": "The masters' answer could not be read. Try again." if addresses else "The answer about its boot key could not be read. Try again."}
 
 
 def new_address_place(name, got, now=None):
@@ -5661,14 +5720,28 @@ def rotate_job(rest):
                 "argv": ["ca"] + (["--key-type", step] if step else []), "busy": "Rotating the CA…"}
     if what == "wireguard" and arg:
         step = arg[1] if len(arg) > 1 else ""
-        if step not in ("", "switch", "cancel", "finish", "back"):
+        if step not in ("", "switch", "switch-anyway", "cancel", "finish", "back"):
             return None
-        return {"fields": dict({"action": "rotate-wireguard", "module": arg[0]}, **({"at": step} if step else {})),
-                "argv": ["wireguard", arg[0]] + (["--" + step] if step else []),
+        # (switch-anyway:NAME,NAME: whom its question named; somebody else who is behind by then is named again)
+        named = arg[2] if step == "switch-anyway" and len(arg) > 2 else ""
+        return {"fields": dict({"action": "rotate-wireguard", "module": arg[0]}, **({"at": ":".join(arg[1:])} if step else {})),
+                "argv": ["wireguard", arg[0]] + (["--switch"] + (["--named=" + named] if named else ["--anyway"]) if step == "switch-anyway"
+                                                 else ["--" + step] if step else []),
                 "busy": {"": "Announcing a new WireGuard key…", "switch": "Switching to the new WireGuard key…",
+                         "switch-anyway": "Switching to the new WireGuard key…",
                          "cancel": "Forgetting the new WireGuard key…", "finish": "Finishing the WireGuard key's rotation…",
                          "back": "Back to the old WireGuard key…"}[step]}
     return None
+
+
+def switch_names(w):
+    """Whom a switch now would cut off, by a master's row of `rotation`."""
+    return [str(x.get("name")) for x in w.get("switch_waits") or []]
+
+
+def not_fetched_words(names):
+    """The question of a switch while these have not fetched the new key: each is named, for each the answer counts."""
+    return "Not fetched yet: %s. They are cut off from the VPN until they have it." % ", ".join(names)
 
 
 def _day(t):
@@ -5793,24 +5866,27 @@ def rotate_keys(net, rot):
         rows = []
         for w in masters:
             m, do = w["name"], "rotate:wireguard:%s" % w["name"]
+            old = {"label": "Use old key…", "line": "Machines and desktops revert automatically",
+                   "do": do + ":back", "ask": ["Put the old WireGuard key on %s again?" % m, "Machines and desktops go back by themselves.",
+                                               "Use old key"]}
             if not w.get("begun"):
                 rows.append(row(m, ("Last rotated %s" % _day(w.get("last"))) if w.get("last") else "Its VPN server's key",
                                 buttons=[button("Announce new key…", do, "", [
                                     "Announce a new WireGuard key for %s?" % m, "Every machine and desktop learns it; "
                                     "nothing changes until it switches.", "Announce"])]))
-            elif not w.get("switched"):
-                said = ("The switch waits for %s" % _waiting(w["switch_waits"])) if w.get("switch_waits") else \
+            elif not w.get("switched") or w.get("cut_off"):
+                behind = switch_names(w)
+                said = "The last change did not end" if w.get("cut_off") else ("The switch waits for %s" % _waiting(w["switch_waits"])) if w.get("switch_waits") else \
                     ("Switch: %s%s" % ("window, " if w.get("window") else "", w["switches_words"])
                      if w.get("switches_words") else "Announced %s" % _day(w.get("begun")))
-                rows.append(row(m, said, info=info_of(_who_why(w.get("switch_waits") or [])), buttons=[button("Switch now…", do + ":switch", "suggested", [
-                    "Switch %s to its new WireGuard key now?" % m, "Its VPN server starts again; machines and desktops lose "
-                    "their tunnel to it for a few minutes and follow by themselves.", "Switch"])],
-                    menu=[{"label": "Cancel…", "line": "The new key is forgotten", "do": do + ":cancel",
+                rows.append(row(m, said, info=info_of(_who_why(w.get("switch_waits") or [])), buttons=[button(
+                    "Switch now…", do + (":switch-anyway:" + ",".join(behind) if behind else ":switch"), "suggested", [
+                        "Switch %s to its new WireGuard key now?" % m, not_fetched_words(behind) if behind else "Machines and desktops lose "
+                        "their tunnel to it for a few minutes and follow by themselves.", "Switch"])],
+                    menu=[old] if w.get("cut_off") else [{"label": "Cancel…", "line": "The new key is forgotten", "do": do + ":cancel",
                            "ask": ["Forget the new WireGuard key of %s?" % m, "Nothing has switched yet.", "Forget"]}]))
             else:
-                back = [{"label": "Use old key…", "line": "Machines and desktops revert automatically",
-                         "do": do + ":back", "ask": ["Put the old WireGuard key on %s again?" % m, "Its VPN server starts "
-                                                     "again; machines and desktops go back by themselves.", "Use old key"]}]
+                back = [old]
                 if w.get("waits"):
                     rows.append(row(m, "Switched; finish waits for %s" % _waiting(w["waits"]), info=info_of(_who_why(w["waits"])), menu=back))
                 else:

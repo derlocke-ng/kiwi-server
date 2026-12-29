@@ -1513,8 +1513,9 @@ class Renderer:
                          "proxy_ssl": bool(e.get("proxy_ssl", proxy_pass.startswith("https://"))),
                          "extra_directives": [self.expand(x, ctx, what) for x in (e.get("extra_directives") or [])],
                          "extra_locations": [{"path": self.expand(x["path"], ctx, what),
-                                              "config": self.expand(x["config"], ctx, what),
-                                              "proxy": bool(x.get("proxy")),
+                                              "config": self.expand(x.get("config") or "", ctx, what),
+                                              # true: to the site's own proxy_pass; an address: there, with the same headers
+                                              "proxy": self.expand(x["proxy"], ctx, what) if isinstance(x.get("proxy"), str) else bool(x.get("proxy")),
                                               # an admin area inside a site: refused to the VPN groups without the admin pages
                                               "admin": bool(x.get("admin"))}
                                              for x in (e.get("extra_locations") or [])

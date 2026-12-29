@@ -4,7 +4,7 @@ module:
   name: backup-server
   title: Backup server (restic)
   summary: "Keeps the backups of your machines"
-  version: 1.7.1
+  version: 1.7.3
   description: "Where the backup client of other machines stores its backups: restic's REST server behind the reverse proxy at backup.<hostname>. Each backup client reaches only its own repository, and can add to it but not delete."
   category: storage
   node_types: [node]
@@ -24,8 +24,8 @@ firewall:
 validate:
   - when: "offsite_url and not (offsite_user and offsite_password)"
     error: "backup-server.offsite_url needs offsite_user and offsite_password (the account at the other place)"
-  - when: "offsite_url and '.gone' in clients"
-    error: "The offsite copy keeps deleted backups in .gone, so a client cannot have that name."
+  - when: "offsite_url and clients | select('match', '[.]') | list"
+    error: "The offsite copy keeps deleted backups in .gone and leaves out other names that start with a dot: rename that backup client."
 
 templates:
   compose: docker-compose.yml.j2

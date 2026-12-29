@@ -185,8 +185,7 @@ def _read(path):
 def _make(path, length, chosen=""):
     """A LUKS password into its file: the one a person chose, else a generated one."""
     util.there(path)                    # a file that is there and empty: the disk may have the password it held
-    util.guard_store_dir(os.path.dirname(path))
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    util.make_folder(os.path.dirname(path))
     key = chosen or "".join(secrets.choice(ALPHABET) for _ in range(length))
     util.write_bytes(path, key.encode(), 0o600)
     return key
@@ -356,8 +355,7 @@ def note_data(host, uuids, gone=()):
     if now == have:
         return
     if now:
-        util.guard_store_dir(os.path.dirname(path))
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        util.make_folder(os.path.dirname(path))
         util.write_bytes(path, ("\n".join(now) + "\n").encode(), 0o600)
     else:
         os.remove(path)

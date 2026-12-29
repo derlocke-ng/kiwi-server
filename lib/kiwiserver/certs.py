@@ -159,7 +159,7 @@ def _ensure_ca(ca_dir, days=DAYS, name_constraints=(), key_type=None):
         raise KiwiError("%s: only one of kiwiCA.key / kiwiCA.pem exists — restore the other or remove both" % ca_dir)
     util.guard_store_dir(ca_dir)        # a locked store: no new CA in a folder on disk (23 Nov 2026)
     kind, domains = ca_key_kind(key_type), constraint_domains(name_constraints)        # refused before a key is made
-    os.makedirs(ca_dir, mode=0o700, exist_ok=True)
+    util.make_folder(ca_dir)
     util.say("creating the network's CA in %s (keep kiwiCA.key private, import kiwiCA.pem on your devices)" % ca_dir)
     _new_key(key + ".new", kind)
     argv = _ca_argv(key + ".new", CA_SUBJECT, days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else [])

@@ -1558,6 +1558,10 @@ class Control:
         self.store.unlock(identity, kept=kept)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
             self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
+        if self.store.taken:
+            self.audit("control", "files stood where the closed secret store belongs: they are kept in secrets/%s: %s"
+                       % (self.store.taken[0], ", ".join(self.store.taken[1][:20])))
+            self.store.taken = None
         try:
             ram = os.path.join(self.store.runtime(), "fleet")
             os.makedirs(ram, mode=0o700, exist_ok=True)

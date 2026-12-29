@@ -1335,7 +1335,7 @@ class Fleet:
                 # (found: a watch run whose store was locked under it made one in a plain secrets/)
                 raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open %s" % util.typed_path(self.path),
                                       page=util.STORE_CLOSED)
-            os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+            util.make_folder(os.path.dirname(p))
             util.write_bytes(p, os.urandom(32), 0o600)
             # stderr: `script` and --porcelain keep stdout for their payload
             print(":: made %s — the generated secrets (database passwords and the like) derive from it; "

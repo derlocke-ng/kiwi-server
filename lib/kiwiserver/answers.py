@@ -168,7 +168,7 @@ class Answers:
         data, state = self._made(state, to)
         for which, path in self._paths().items() or [("store", self.file)]:
             if not only or which in only:
-                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                util.make_folder(os.path.dirname(path))
                 util.write_bytes(path, data, 0o600)
                 state["files"][which] = hashlib.sha256(data).hexdigest()
         return state

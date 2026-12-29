@@ -5,6 +5,7 @@ may read."""
 import contextlib
 import errno
 import io
+import glob
 import json
 import os
 import re
@@ -179,14 +180,19 @@ class TestTheStore(StoreBase):
                     store._decrypted(types.SimpleNamespace(returncode=1, stdout=b"", stderr=("age: error: %s\n" % line).encode()), "this secret store")
                 self.assertIs(type(e.exception), kind, line)
 
-    def test_a_store_that_cannot_be_linked_is_not_decrypted(self):
-        """A plain secrets/ where its link goes: refused before any secret is in memory."""
+    def test_a_store_that_cannot_be_linked_stays_closed(self):
+        """Its link cannot be made (a full disk, say): no secret stays in memory, and what stood there stays."""
         st, recovery = self.opened()
         st.lock()
+        os.remove(st.link)
         os.makedirs(st.link)
-        with self.assertRaisesRegex(KiwiError, "not the secret store's link"):
+        util.write_text(os.path.join(st.link, "mine"), "kept", 0o600)
+        with mock.patch.object(st, "_point", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):
             st.unlock(recovery)
         self.assertEqual(left_in(self.run_dir, "kiwi-server-"), [])
+        self.assertFalse(st.is_open())
+        st.unlock(recovery)                 # the next time: open, and the file is in the store
+        self.assertEqual([util.read_text(p) for p in glob.glob(st.link + "/left-*/mine")], ["kept"])
 
     def test_an_opening_that_fails_halfway_leaves_nothing_in_memory(self):
         st, recovery = self.opened()
@@ -940,7 +946,8 @@ class TestFailedStoreWrites(StoreBase):
     def test_unlock_replaces_a_dangling_store_link(self):
         st = self.st
         st.lock()
-        os.symlink(st._tree(), st.link)
+        os.remove(st.link)
+        os.symlink(st._tree(), st.link)     # (as a restart of the machine leaves it)
         st.unlock(self.recovery)
         self.assertTrue(st.is_open())
 
@@ -983,17 +990,19 @@ class TestFailedStoreWrites(StoreBase):
             store.extract(st._decrypt(self.recovery), tree)
             self.assertEqual(util.read_text(os.path.join(tree, "new")), "keep this")
 
-    def test_lock_after_ram_is_lost_only_removes_the_dangling_link(self):
+    def test_lock_after_ram_is_lost_leaves_a_link_that_leads_nowhere(self):
         st = self.st
         shutil.rmtree(st.runtime())
         with mock.patch.object(st, "sync", side_effect=AssertionError("no open tree to save")):
             st.lock()
-        self.assertFalse(os.path.lexists(st.link))
+        self.assertEqual(os.readlink(st.link), store.CLOSED)
+        self.assertFalse(os.path.exists(st.link))
 
     def test_a_runtime_must_name_this_store_and_its_secrets(self):
         st = self.st
         real = st.runtime()
         st.lock()
+        os.remove(st.link)
         for folder, leaf in ((os.path.basename(real), "other"), ("kiwi-server-another", "secrets")):
             target = os.path.join(self.tmp, "other-run", folder, leaf)
             os.makedirs(target)

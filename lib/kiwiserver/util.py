@@ -210,8 +210,7 @@ def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the
             yield
             return
         if not read and not os.path.isdir(d):
-            guard_store_dir(d)
-            os.makedirs(d, mode=0o700, exist_ok=True)
+            make_folder(d)
         path = os.path.join(d, name) if name else d
         wait = LOCK_WAIT if timeout is None else min(LOCK_WAIT, timeout)
         with contextlib.ExitStack() as stack:
@@ -392,7 +391,7 @@ def guard_store_dir(d):
     a write into secrets/ made a plain folder beside secrets.age (an apply that outlived the
     idle lock, 23 Nov 2026). Any folder still to be made whose name plus .age exists is it."""
     d = os.path.abspath(d)
-    while d and not os.path.lexists(d):
+    while d and not os.path.exists(d):      # (the closed store's link is there and leads nowhere)
         if os.path.exists(d + ".age"):
             raise NamedError("store-locked", "the secret store is closed: kiwi-server secrets open <network> "
                              "(nothing was written to %s)" % d, page=STORE_CLOSED + " (nothing was written)")
@@ -400,6 +399,16 @@ def guard_store_dir(d):
         if parent == d:
             break
         d = parent
+
+
+def make_folder(d, mode=0o700):
+    """The folder `d` and those above it, but never the closed secret store's (guard_store_dir)."""
+    guard_store_dir(d)
+    try:
+        os.makedirs(d, mode=mode, exist_ok=True)
+    except (FileExistsError, FileNotFoundError):
+        guard_store_dir(d)                  # closed since the look: its link leads nowhere, so nothing was made
+        raise
 
 
 def there(path):
@@ -421,8 +430,7 @@ def there(path):
 def ssh_key(path, comment):
     """The SSH key at path (path.pub beside it), made on first use. The path."""
     if not there(path):
-        guard_store_dir(os.path.dirname(path))      # a closed store: no key in a folder on the disk
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        make_folder(os.path.dirname(path))
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path], check=True)
     return path
 
@@ -432,8 +440,7 @@ def _write(path, data, mode, binary):
         path = os.path.realpath(path)   # link into RAM, and a copy beside the link would be on disk
     d = os.path.dirname(path)
     if d:
-        guard_store_dir(d)
-        os.makedirs(d, exist_ok=True)
+        make_folder(d, 0o777)
     tmp = tmp_name(path)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     try:

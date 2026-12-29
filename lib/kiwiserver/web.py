@@ -47,6 +47,42 @@ DESKTOP_WAIT = 10                   # desktops in an office often all ask from o
 DESKTOP_QUEUE = 200                 # as many wait at once: more are told to come back
 DESKTOP_BODY = 15                   # seconds for a report to arrive: a computer that went to sleep in the middle holds no place
 HELLO_WAIT = 10                     # seconds a controller's hello waits for its turn before it is told to come back
+
+
+class Hellos:
+    """The hellos that are answered now, here and on the spare control node. An `age` of its own each time, for anyone on the
+    controllers' network: a few at a time for one address, and not more of them than leave threads for the pages. One too many waits for
+    its turn: Kiwi up to 0.1.340 took any refusal here for "this phone is not known, join again"."""
+
+    def __init__(self):
+        self.now, self.waiting = {}, 0      # address -> its hellos being answered now
+
+    async def turn(self, who):
+        """Wait for one. False: too many for too long."""
+        until = time.monotonic() + HELLO_WAIT
+        while self.now.get(who, 0) >= 4 or sum(self.now.values()) >= 12:
+            if time.monotonic() > until or self.waiting >= 200:
+                return False
+            self.waiting += 1
+            try:
+                await asyncio.sleep(0.1)
+            finally:
+                self.waiting -= 1
+        return True
+
+    @contextlib.contextmanager
+    def going(self, who):
+        self.now[who] = self.now.get(who, 0) + 1
+        try:
+            yield
+        finally:
+            self.now[who] -= 1
+            if not self.now[who]:
+                del self.now[who]
+
+    @staticmethod
+    def refused():
+        return JSONResponse({"error": "too many at once: try again"}, status_code=429, headers={"Retry-After": "2"})
 RESTORE_HELD_LONG = 5               # an upload that held the one place this long and then broke off locks its address out
 
 # the kiwi icon (data/icons), inline: the pages answer under many names, a path of its own might not pass
@@ -12575,8 +12611,7 @@ def make_app(control: Control):
             return {"name": name, "waits": True, "fingerprint": fp}
         return {"name": name}
 
-    hellos = {}                 # address -> its hellos being answered now
-    waiting_hellos = [0]
+    hellos = Hellos()
 
     @app.post("/api/controller/hello")
     async def api_hello(request: Request):
@@ -12587,18 +12622,9 @@ def make_app(control: Control):
         over = control.charge.over
         if over is not None and not (isinstance(body, dict) and body.get("again") is True):     # (again: to say that the other one is gone)
             return JSONResponse(chargemod.refusal(over[1], await run_in_threadpool(control.pages), request.headers.get("host")), status_code=409)
-        # an `age` of its own each time, for anyone on the controllers' network: not in the loop every page waits for, a few
-        # at a time for one address, and not more of them than leave threads for the pages. One too many waits for its turn:
-        # Kiwi up to 0.1.340 took any refusal here for "this phone is not known, join again"
-        who, until = address(request), time.monotonic() + HELLO_WAIT
-        while hellos.get(who, 0) >= 4 or sum(hellos.values()) >= 12:
-            if time.monotonic() > until or waiting_hellos[0] >= 200:
-                return JSONResponse({"error": "too many at once: try again"}, status_code=429, headers={"Retry-After": "2"})
-            waiting_hellos[0] += 1
-            try:
-                await asyncio.sleep(0.1)
-            finally:
-                waiting_hellos[0] -= 1
+        who = address(request)
+        if not await hellos.turn(who):
+            return Hellos.refused()
         asked = str(body.get("name") or "") if isinstance(body, dict) else ""
         ident, own = body.get("join") if isinstance(body, dict) else None, None
         if isinstance(ident, str) and ident:        # (a device that joins by a login: how its request stands is for its id alone)
@@ -12613,17 +12639,12 @@ def make_app(control: Control):
         state = control.join_state(asked)          # a joining device asks until a controller answered its request
         if state is not None:
             return JSONResponse({"error": state[0], "fingerprint": state[1]} if state[1] else {"error": state[0]}, status_code=403)
-        hellos[who] = hellos.get(who, 0) + 1
-        try:
+        with hellos.going(who):
             can = body.get("can") if isinstance(body, dict) else None
             if can:
                 blob = await run_in_threadpool(control.challenge, asked, can)
             else:
                 blob = await run_in_threadpool(control.challenge, asked)
-        finally:
-            hellos[who] -= 1
-            if not hellos[who]:
-                del hellos[who]
         if blob is None:
             return JSONResponse({"error": "unknown"}, status_code=404)
         # (`page`: the control page's address by the network's settings. A controller keeps the one it joined at until it knows this)

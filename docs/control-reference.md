@@ -755,6 +755,15 @@ The audit log, jobs and planned restarts then name the person, and the controlle
 behind the ⓘ. Entries from before keep the controller's name. On the command line:
 `kiwi-server control controllers <fleet> --person NAME=ACCOUNT` (or `shared`, `nobody`).
 
+**Waiting devices.** A device can also join by the login of its person, without a code
+([how it goes](design/controllers.md#joining-is-logging-in-29-december-2026-the-control-nodes-half-is-built-kiwis-is-not)).
+With *Require 2FA* and a second factor on the account it is in after the login. Without, it waits up to 15 minutes
+under **Waiting devices** on *Controllers* and the Overview: compare the fingerprint, then **Allow** or
+**Refuse**, on a device of that person or as another admin. **New devices** lists what joined by a login in the
+last seven days. **Not me…** puts one out and stops joins by that login until the password is changed or another
+admin allows them. On the command line: `kiwi-server control joins <fleet>` lists them, then
+`allow NAME`, `refuse NAME`, `not-me NAME` or `again ACCOUNT` after it.
+
 **SSH logins.** The audit log also records who logged in to a machine by SSH and which
 programs they ran there with `sudo` (*Logged in by SSH*, *Ran with sudo*), named the same
 way: see [SSH logins in the audit log](security-reference.md#ssh-logins-in-the-audit-log).

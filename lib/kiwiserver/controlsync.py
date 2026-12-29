@@ -399,6 +399,8 @@ class Api:
             raise KiwiError("the control node at %s is starting: try again in a moment" % self.u.netloc)
         if r.status == 409 and said == "not-in-charge":
             raise util.NamedError("not-in-charge", "%s is the control node now%s" % (got.get("charge") or "another machine", ": " + got["url"] if got.get("url") else ""))
+        if r.status == 403 and said == "role" and got.get("closed") is True:    # (it cannot read whose this controller is: no matter of roles)
+            got["error"] = "its secret store is closed: open it first"
         return r.status, got
 
     def fetch(self, path, dest, progress=None, tries=4):

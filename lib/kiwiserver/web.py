@@ -3320,9 +3320,9 @@ def make_app(control: Control):
         that (a bare 403 or 401 is one). A browser gets the same as a page."""
         needs = maymod.needs(exc.word)
         if wants_json(request) or request.url.path.startswith("/api/") or "authorization" in request.headers:
-            if not exc.role and control.locked():       # (nobody's role can be read then. A stranger never gets here: Refused is for a login)
-                return JSONResponse({"error": util.STORE_CLOSED, "closed": True}, status_code=409, headers={"Cache-Control": "no-store"})
-            return JSONResponse({"error": "role", "needs": needs}, status_code=403, headers={"Cache-Control": "no-store"})
+            # `closed`: nobody's role can be read while the store is closed. A stranger never gets here: Refused is for a login
+            closed = {"closed": True} if not exc.role and control.locked() else {}
+            return JSONResponse(dict({"error": "role", "needs": needs}, **closed), status_code=403, headers={"Cache-Control": "no-store"})
         try:
             r = await run_in_threadpool(shared_place, request, "/", uimod.refused_place(needs, exc.role))
         except (KiwiError, OSError, ValueError):

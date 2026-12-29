@@ -936,9 +936,9 @@ def goodbye_lines(folder):
     """A master's step before its stack: a linked network that the new stack has no more is told so while the link is there
     (linkinfo.GOODBYE)."""
     from . import linkinfo
-    read = 'cat "$KS_BUNDLE_DIR/$new" 2>/dev/null || true' if folder else 'printf %s "${KS_FILES[stack/$new]:-}" | base64 -d'
+    read = 'cat "$KS_BUNDLE_DIR/$fed" 2>/dev/null || true' if folder else 'printf %s "${KS_FILES[stack/$fed]:-}" | base64 -d'
     return linkinfo.GOODBYE.strip("\n").split("\n") + [
-        "ks_goodbye() {", "    local new=$KS_STACK_PREFIX-vpn-server/fed-link/fed-link.json",
+        "ks_goodbye() {", "    local fed=$KS_STACK_PREFIX-vpn-server/fed-link/fed-link.json",
         '    { %s; } | link_goodbye "$KS_STACK_DIR" "$KS_STACK_PREFIX" "$KS_STACK_RUNTIME" || true' % read, "}", ""]
 
 

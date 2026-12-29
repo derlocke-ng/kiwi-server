@@ -439,13 +439,18 @@ class TestTheControlNode(test_unsaved.Restarted):
         """The command `link` said "refused (role)" while the control node's secret store was closed (lab, 29 Dec 2026)."""
         with mock.patch.object(self.c, "locked", lambda: True), mock.patch.object(self.c, "role_of", lambda *a, **k: ""):
             status, out = self.call("GET", "/api/fleet/revision")
-            self.assertEqual((status, out.get("error"), out.get("closed")), (409, util.STORE_CLOSED, True))
+            self.assertEqual((status, out.get("error"), out.get("closed")), (403, "role", True))      # (an older app reads what it read)
+            api = controlsync.Api(self.url)
+            api.token = "tok"
+            with mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None), mock.patch.object(controlsync, "logged_in", lambda: ""):
+                status, out = api.call("GET", "/api/fleet/revision")
+            self.assertEqual((status, out["error"]), (403, "its secret store is closed: open it first"))
             status, out = self.stranger("/api/fleet/revision")
             self.assertEqual(status, 401)
             self.assertNotIn("closed", out)
         with mock.patch.object(self.c, "role_of", lambda *a, **k: ""):  # an open one: it is the role
             status, out = self.call("GET", "/api/fleet/revision")
-            self.assertEqual((status, out["error"]), (403, "role"))
+            self.assertEqual((status, out["error"], "closed" in out), (403, "role", False))
 
     def stranger(self, path):
         import urllib.error

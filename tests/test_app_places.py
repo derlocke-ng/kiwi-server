@@ -334,6 +334,13 @@ class AppPlaces(unittest.TestCase):
     def test_a_device_that_waits_without_what_can_be_done(self):
         self.assertIn("pixel", str(ui.waiting_devices({"waiting": [{"name": "pixel", "fingerprint": "AB", "person": "", "kind": "", "since": 1, "from": ""}]})))
 
+    def test_back_up_to_opens_its_list(self):
+        went = []
+        win = types.SimpleNamespace(doc=types.SimpleNamespace(path="/n/fleet.yaml"), back_up_to=went.append)
+        bind(win, dict(self.env), "Window", "ui_action")
+        win.ui_action("/backups/papaya/to")()
+        self.assertEqual(went, ["papaya"])
+
     def test_a_place_of_somebodys_login_goes_by_its_own_acts(self):
         """Nothing a shared computer shows may fall back to this window's own commands."""
         did = []

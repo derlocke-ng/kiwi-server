@@ -10395,6 +10395,16 @@ def make_app(control: Control):
             got = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
         return shared_place(request, "/machines", uimod.new_address_place(name, got))
 
+    @app.get("/backups/{name}/to")
+    def back_up_to(request: Request, name: str):
+        """Back up to… (a machine's ⋮ in a network of many): kiwiserver.ui.backup_to_place."""
+        if not user(request):
+            return login_page()
+        net = page_net()[0]
+        if not any(m["name"] == name for m in net["machines"]):
+            raise HTTPException(404)
+        return shared_place(request, "/backups", lists(request, "/backups/%s/to" % name, uimod.backup_to_place(net, name)))
+
     @app.get("/backups/{name}")
     def snapshots(request: Request, name: str):
         if not user(request):

@@ -3399,8 +3399,8 @@ class Control:
         return self._login_why.get()
 
     def login(self, password, address="?", who="admin", look=False):
-        """A session token, or None; in an emergency what the page then asks the name with (emergencylogin.PENDING). The password is right when the key it makes opens the
-        store (locked) or is the store's control key (open). Five wrong ones from one address
+        """A session token, or None; in an emergency what the page then asks the name with (emergencylogin.PENDING).
+        The password is right when the key it makes opens the store (locked) or is the store's control key (open). Five wrong ones from one address
         in ten minutes: it waits until the oldest is ten minutes old. `who`: whom the audit log
         names (a controller that opens the store with the network password: open_store)."""
         self._login_why.set("")

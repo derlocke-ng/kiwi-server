@@ -15250,6 +15250,10 @@ def cmd_unlock(args):
     if getattr(args, "settle", False):  # every Tang server told whom it may answer for now (Control._settle_tang)
         _settle(fleet.path, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
         return
+    if getattr(args, "group", None):    # a VPN group's PCs and laptops (backlog 460)
+        return unlock_group(args, fleet, roles, ms)
+    if getattr(args, "hours_for", None) or getattr(args, "stop", False):
+        raise KiwiError("--for and --stop go with --group: which VPN group?")
     if getattr(args, "pause", None) or getattr(args, "at_boot", None):     # the settings of when (docs/design/unlock.md)
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         names = [args.host] + list(getattr(args, "more", None) or []) if args.host else []
@@ -15271,10 +15275,11 @@ def cmd_unlock(args):
         args.host, args.more = waits[0], waits[1:]
     if not args.host:                   # who opens whom (docs/design/unlock.md)
         rows = unlock.picture(fleet, roles, ms, new=not_installed(fleet))
+        groups = unlock_groups(fleet, roles, ms)
         if args.porcelain:
-            print(json.dumps({"machines": rows, "summary": list(unlock.summary(rows))}, indent=2))
+            print(json.dumps({"machines": rows, "summary": list(unlock.summary(rows)), "groups": groups}, indent=2))
         else:
-            unlock.say_picture(rows)
+            unlock.say_picture(rows, groups)
         return
     names = [args.host] + [n for n in getattr(args, "more", None) or [] if n != args.host]
     if getattr(args, "data", False):    # it runs, and a data disk of it is locked: its Tang servers are away
@@ -15302,6 +15307,83 @@ def cmd_unlock(args):
     unlock_disks(fleet, servers, names, planned=getattr(args, "planned", False), minutes=getattr(args, "minutes", None),
                  ring=args.ring, address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels,
                  person=not getattr(args, "no_emergency", False))
+
+
+def unlock_groups(fleet, roles, ms):
+    """The VPN groups with PCs or laptops, as Disk unlock shows them (unlock.groups_now): from the control node where this copy has one,
+    which knows what runs now; else, or while it does not answer, by what this copy has. In the control node's own command without
+    what runs: the page adds that itself (Control.unlock_groups)."""
+    from . import controlsync, tangkeys
+    if not (fleet.raw or {}).get("clients"):
+        return []
+    if to_control_node(fleet.dir):
+        try:
+            return controlsync.unlock_groups_api(fleet.dir)
+        except (KiwiError, OSError) as e:
+            util.warn("the control node does not answer: the VPN groups as this computer knows them (%s)" % str(e).splitlines()[-1][:120])
+    try:
+        rows = unlock.group_rows(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+    except KiwiError as e:              # (the machines show all the same)
+        util.warn(str(e))
+        return []
+    return unlock.groups_now(rows, tangkeys.group_times(fleet))
+
+
+def group_hours(text):
+    """--for: 8h or 8, 1 to 24; `on`: until it is stopped (0)."""
+    m = re.fullmatch(r"(\d{1,2})h?", str(text))
+    if text != "on" and not (m and 1 <= int(m.group(1)) <= 24):
+        raise KiwiError("--for: 1h to 24h, or on (until --stop)")
+    return 0 if text == "on" else int(m.group(1))
+
+
+def unlock_group(args, fleet, roles, ms):
+    """`--group NAME` with --for, --stop or --at-boot: a VPN group's PCs and laptops Automatic for some hours, no longer, or their At
+    boot. The control node does it where there is one: it keeps the time and its Activity says who."""
+    from . import controlsync, tangkeys
+    group = args.group
+    if args.host or sum(1 for x in (args.hours_for, args.stop, args.at_boot) if x) != 1:
+        raise KiwiError("--group takes one of --for HOURS, --stop and --at-boot, and no machine")
+    if not args.stop and not any(group in (its or []) for its in tangkeys.computers(fleet).values()):
+        raise KiwiError("there is no VPN group %s with a PC or laptop" % group)
+    if args.at_boot:
+        if not forward_to_control(fleet, "at-boot", [], group, at=args.at_boot):
+            set_group_at_boot(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)), group, args.at_boot)
+        return
+    hours = None if args.stop else group_hours(args.hours_for)
+    if to_control_node(fleet.dir):
+        got = controlsync.unlock_group_api(fleet.dir, group, hours)
+    else:
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+        rows = {g["name"]: g for g in unlock.groups_now(unlock.group_rows(fleet, servers), {})}
+        if hours is None:
+            if not tangkeys.stop_group_time(fleet, group):
+                raise KiwiError("%s: no time is running" % group)
+        elif not rows[group]["can"]:
+            raise KiwiError("%s: %s" % (group, unlock.group_cannot(rows[group])))
+        else:
+            import getpass
+            tangkeys.set_group_time(fleet, group, hours, getpass.getuser())
+        _settle(fleet.path, servers)
+        got = next((g for g in unlock.groups_now(list(unlock.group_rows(fleet, servers)), tangkeys.group_times(fleet)) if g["name"] == group), {})
+    from . import ui
+    util.say("%s: %s" % (group, ui.unlock_group_line(got) if got.get("members") else "stopped"))
+
+
+def set_group_at_boot(fleet, servers, group, value):
+    """At boot of a VPN group's PCs and laptops (defaults.unlock.groups). A computer's own At boot counts before it and stays as it is."""
+    import yaml
+    from . import fleettext
+    text = util.read_text(fleet.path)
+    raw = yaml.safe_load(text) or {}
+    block = dict((raw.get("defaults") or {}).get("unlock") or {})
+    block["groups"] = dict(block.get("groups") if isinstance(block.get("groups"), dict) else {}, **{group: value})
+    text = fleettext.put(text, ("defaults", "unlock"), block)
+    if not text:
+        raise KiwiError("defaults.unlock could not be written into the fleet file")
+    _write_checked(fleet, text)
+    util.say("%s: %s" % (group, {v: label for v, label, _line in unlock.AT_BOOT}[value]))
+    _settle(fleet.path, servers)
 
 
 FIRST_MINUTE = "its Tang servers get a minute first"
@@ -17654,6 +17736,10 @@ def build_parser():
                         "planned ones, or never")
     s.add_argument("--pause", choices=("on", "off"),
                    help="Pause automatic unlock, the whole network's: Automatic acts as Planned restarts while it is on")
+    s.add_argument("--group", metavar="NAME", help="the PCs and laptops of this VPN group, with --for, --stop or --at-boot")
+    s.add_argument("--for", dest="hours_for", metavar="HOURS",
+                   help="with --group: they are Automatic for so long, 1h to 24h, or `on`: until --stop")
+    s.add_argument("--stop", action="store_true", help="with --group: they are Automatic no longer")
     s.add_argument("--minutes", type=int, metavar="N", help="how long its Tang servers answer for it (default: unlock.minutes, 5)")
     s.add_argument("--planned", action="store_true", help="the control node's own, before a planned restart: no emergency key")
     s.add_argument("--no-emergency", action="store_true",

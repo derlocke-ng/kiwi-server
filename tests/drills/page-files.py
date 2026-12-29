@@ -59,7 +59,7 @@ elif what == "backups" and "--porcelain" in sys.argv:
     print(json.dumps(madeup.snapshots(sys.argv[3])))
 elif what == "unlock" and "--porcelain" in sys.argv:
     sys.path.insert(0, %(lib)r)
-    print(json.dumps({"machines": madeup.nbde()}))
+    print(json.dumps({"machines": madeup.nbde(), "groups": madeup.unlock_groups()}))
 elif what in ("roles", "targets") and "--porcelain" in sys.argv:
     # what the program itself knows (roles, modules, their settings): the real CLI's answer, no network, no fleet,
     # so Add machine shows its presets and apps (a preview without them showed an empty Preset, 12 Dec 2026)
@@ -146,6 +146,7 @@ def main():
     case.c.accounts = madeup.accounts                       # people, requests, codes (as page-preview.py has them)
     case.c.onion = lambda: {"%s.%s" % (x["service"], x["host"]): x for x in madeup.hidden()["services"]}
     case.c.has_jabber_join = lambda: True
+    case.c.unlock_groups = madeup.unlock_groups
     case.ask("/login", {"password": case.PW})               # the store opens: the devices go into it, not beside it
     if os.environ.get("KIWI_PREVIEW_BOARD"):                # loquat's image, made up (madeup.py): its file here, its sum taken
         image = os.path.join(case.c.media_dir(), "loquat", "loquat.img.xz")

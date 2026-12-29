@@ -3700,7 +3700,44 @@ def _either_and(names):
     return _either(names, "and")
 
 
-def nbde(machines, said, error="", waiting=(), pending=()):
+UNLOCK_GROUP_INFO = "Its computers are Automatic until the time is over. Their own setting stays On demand."
+
+
+def unlock_group_until(g):
+    """"Automatic until 17:12", "Automatic" (until somebody stops it), or "": no time runs."""
+    if g.get("until") is None:
+        return ""
+    return "Automatic until %s" % clock_at(g["until"]) if g["until"] else "Automatic"
+
+
+def unlock_group_line(g):
+    """The line of a VPN group's row, the same on the command line: its computers, how they unlock, and who started its time. 50
+    characters: a long name is cut."""
+    from . import unlock
+    many = [(sum(1 for m in g["members"] if m["kind"] == k), k) for k in ("PC", "laptop")]
+    line = " · ".join(x for x in (", ".join(util.count(n, k) for n, k in many if n), unlock_group_until(g) or unlock.group_acts(g)) if x)
+    if g.get("until") is None or not g.get("by"):
+        return line
+    left = 50 - len(line) - 3
+    return line + " · " + (g["by"] if len(g["by"]) <= left else g["by"][:max(1, left - 1)] + "…")
+
+
+def unlock_group(g):
+    """A VPN group on Disk unlock (backlog 460; unlock.groups_now): its PCs and laptops unlock by themselves for some hours, or until
+    Stop. Inside, each by name and one chip."""
+    inside = [row(m["name"], "", lines=0, pills=[(m["chip"], "acc" if m["chip"] == "Tang" else "dim")]) for m in g["members"]]
+    more = dict(lines=0, expand=inside, mark=("group", g["name"]))
+    if g.get("until") is not None:
+        return row(g["name"], unlock_group_line(g), buttons=[button("Stop", "unlock-group:off:%s" % g["name"], "flat")], **more)
+    menu = [{"label": label, "do": "unlock-group:%d:%s" % (h, g["name"])} for h, label in
+            ((1, "1 hour"), (4, "4 hours"), (24, "24 hours"), (0, "Until I switch it off"))] if g.get("can") else []
+    if any(m["acts"] not in ("", "on-demand") for m in g["members"]):       # (else there is nothing its hours would change)
+        menu.append({"label": "On demand", "do": "at-boot-group:on-demand:%s" % g["name"]})
+    return row(g["name"], unlock_group_line(g), menu=menu,
+               buttons=[button("Automatic for 8 h", "unlock-group:8:%s" % g["name"])] if g.get("can") else [], **more)
+
+
+def nbde(machines, said, error="", waiting=(), pending=(), groups=()):
     """Disk unlock as page and apps have it (`unlock --porcelain`, unlock.picture; docs/design/unlock.md): on top the machines
     that wait now with Unlock disk (Unlock all for several), else what a restart does; Pause automatic unlock; each machine
     with its line and chip (unlock.by) and every way inside it; the Tang servers with their switches; Rotate keys.
@@ -3729,8 +3766,7 @@ def nbde(machines, said, error="", waiting=(), pending=()):
         top.append(row("After a restart", words, lines=0, info=info_of(then),
                        icon=["dialog-warning-symbolic", "warn", ""] if state in ("bad", "warn") else None))
     paused = any(m.get("paused") for m in machines)
-    top.append(row("Pause automatic unlock", "Automatic machines unlock after planned restarts" if paused
-                   else "Automatic machines unlock after every restart", lines=0,
+    top.append(row("Pause automatic unlock", "Planned restarts only" if paused else "", lines=0,
                    info="For when you are away: no machine's setting changes. Unlock disk still works.",
                    switch={"on": paused, "do": "unlock-pause:%s" % ("off" if paused else "on"), "tip": "Pause automatic unlock"}))
     parts = [group("", top)]
@@ -3743,6 +3779,8 @@ def nbde(machines, said, error="", waiting=(), pending=()):
             "Tang", "%s can unlock %s" % (listed(sorted({b for by in could.values() for b in by})), listed(could)),
             lines=0, buttons=[button("Set up", "run:nbde-tang:", "suggested")],
             info="A Tang server runs on each of them, and the disks are bound to it once it answers. Their LUKS passwords stay."))
+    if groups:
+        parts.append(group("VPN groups", [unlock_group(g) for g in groups], info=UNLOCK_GROUP_INFO))
     rows, none = [], []
     for m in machines:
         if m.get("new"):            # (what its disk will do is seen once it is installed)
@@ -3765,7 +3803,7 @@ def nbde(machines, said, error="", waiting=(), pending=()):
             r["tag"] = "Self-unlock until %s" % clock_at(m["self_unlock"]["until"])
         rows.append(r)
     if rows:
-        parts.append(group("Each machine", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
+        parts.append(group("Machines", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
     if none:
         # (a machine in RAM: who sets it up again, as the summary says it; nothing does: said, and a warning)
         by = {}

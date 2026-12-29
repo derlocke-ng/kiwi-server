@@ -3568,7 +3568,7 @@ def make_app(control: Control):
 
     # These API changes take the page's login too. The others ask for their own token or proof.
     PAGE_WRITES = ("/api/controllers/accounts", "/api/controllers/waiting/{name}", "/api/controllers/joined/{name}", "/api/controllers/stopped/{person}",
-                   "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}")
+                   "/api/emergency-logins/{ident}/{what}", "/api/jobs/{jid}/stop", "/api/jobs/{jid}/again", "/api/client/invite", "/api/credential-reset", "/api/credential-reset/{what}", "/api/unlock/group")
 
     @app.middleware("http")
     async def own_pages_only(request: Request, call_next):
@@ -10945,7 +10945,9 @@ def make_app(control: Control):
             waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
             # (and the one just saved from its row: a setting of Disk unlock waits for Apply, unlock_set)
             pending = {m["name"] for m in listed if m.get("pending") or m["name"] == request.query_params.get("saved")}
-            return shared_place(request, "/unlock", lists(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending)))
+            groups = [] if error else control.unlock_groups_shown()
+            return shared_place(request, "/unlock", lists(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending,
+                                                                                         groups)))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
     @app.post("/unlock/pause")
@@ -10960,21 +10962,54 @@ def make_app(control: Control):
             return went(request, "/unlock", error=e)
         return went(request, "/unlock", "Automatic unlock is paused." if on else "Automatic unlock is on again.")
 
+    @app.post("/unlock/group")
+    def unlock_group(request: Request, group: str = Form(""), hours: str = Form(""), csrf: str = Form("")):
+        """A VPN group's PCs and laptops are Automatic for `hours` (0: until switched off), or no longer (off): backlog 460."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            if hours != "off" and not re.fullmatch(r"\d{1,2}", hours, re.A):
+                raise KiwiError("For how many hours?")
+            got = control.unlock_group(group, 0 if hours == "off" else int(hours), user=u, stop=hours == "off")
+        except (KiwiError, OSError) as e:
+            return went(request, "/unlock", error=e)
+        if hours == "off":
+            return went(request, "/unlock", "%s: stopped." % group)
+        return went(request, "/unlock", "%s: %s." % (group, uimod.unlock_group_until(got)))
+
+    @app.post("/api/unlock/group")
+    async def api_unlock_group(request: Request):
+        """{group, hours: 1 to 24, or 0 until it is switched off} or {group, stop: true} -> {group: the group as GET /api/unlock has it}:
+        the PCs and laptops of a VPN group are Automatic for so long, or no longer. At once, no job."""
+        who = user(request) or bearer(request)
+        if not who:
+            return JSONResponse({"error": "log in"}, status_code=401)
+        body = await api_body(request)
+        group, hours, stop = ((body or {}).get(k) for k in ("group", "hours", "stop"))
+        if not isinstance(group, str) or not group or stop not in (None, True, False) or (hours is None) != (stop is True) \
+                or not (hours is None or isinstance(hours, int) and not isinstance(hours, bool)):
+            return JSONResponse({"error": "a JSON object: {group, hours: 1 to 24, or 0 until it is switched off} or {group, stop: true}"}, status_code=400)
+        try:
+            return {"group": await run_in_threadpool(control.unlock_group, group, hours or 0, who, stop is True)}
+        except (KiwiError, OSError) as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+
     @app.post("/unlock/at-boot")
-    def unlock_at_boot(request: Request, at: str = Form(""), name: str = Form(""), csrf: str = Form("")):
-        """At boot of one machine or PC, or the network's (no name): Automatic, Planned restarts or On demand. Nothing on a disk
-        changes: its Tang servers are told at once."""
+    def unlock_at_boot(request: Request, at: str = Form(""), name: str = Form(""), group: str = Form(""), csrf: str = Form("")):
+        """At boot of one machine or PC, of a VPN group's PCs and laptops (`group`), or the network's (neither): Automatic, Planned
+        restarts or On demand. Nothing on a disk changes: its Tang servers are told at once."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
             if at not in ("automatic", "planned", "on-demand"):
                 raise KiwiError("At boot: Automatic, Planned restarts or On demand?")
-            control.start("at-boot", [name] if name else [], user=u, at=at)
+            control.start("at-boot", [name] if name else [], user=u, at=at, module=group)
         except KiwiError as e:
             return went(request, "/unlock", error=e)
         from . import unlock as unlockmod
-        return went(request, "/unlock", "%s: %s." % (name or "Every machine", next(lab for v, lab, _l in unlockmod.AT_BOOT if v == at)))
+        return went(request, "/unlock", "%s: %s." % (name or group or "Every machine", next(lab for v, lab, _l in unlockmod.AT_BOOT if v == at)))
 
     @app.post("/unlock/set")
     def unlock_set(request: Request, name: str = Form(""), what: str = Form(""), value: str = Form(""), csrf: str = Form("")):
@@ -11024,7 +11059,7 @@ def make_app(control: Control):
         try:
             # (for who may allow one, POST /api/jobs {action: "address-allow", hosts: [machine], at: address}: the machines
             # that dial a master from an address it does not know, as the last look had it)
-            out = dict({"machines": control.unlock_picture()}, **(control.dials_seen() if allowed(request, "controllers") else {}))
+            out = dict({"machines": control.unlock_picture(), "groups": control.unlock_groups_shown()}, **(control.dials_seen() if allowed(request, "controllers") else {}))
             who = bearer(request)
             if who:                     # a controller: how its unlock kit stands (docs/design/unlock-kit.md)
                 out["kit"] = control.unlock_kit_state(who)
@@ -11504,6 +11539,8 @@ def make_app(control: Control):
                 "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},
                 "at-boot": {"post": "/unlock/at-boot", "fields": {"at": rest.split(":")[0], "name": host if ":" in rest else ""}},
                 "unlock-all": {"post": "/unlock/all", "fields": {"hosts": rest}},
+                "unlock-group": {"post": "/unlock/group", "fields": {"hours": rest.partition(":")[0], "group": rest.partition(":")[2]}},
+                "at-boot-group": {"post": "/unlock/at-boot", "fields": {"at": rest.partition(":")[0], "group": rest.partition(":")[2]}},
                 # a machine's Tang servers, Required responses, Boot SSH … from its row (unlockset.py): its Settings tab's fields
                 "unlock-set": {"post": "/unlock/set", "fields": dict(zip(("what", "value", "name"), unlocksetmod.parts(rest)))},
                 "ring": dict({"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},

@@ -35,6 +35,7 @@ VERBS = {"admin-login": "Admin login changed", "peer-remove": "Removed a VPN pee
          "ring-off": "Turned a Tang server off:", "ring-on": "Turned a Tang server on:",
          "nbde-tang": "Set up network unlock", "nbde-bind": "Bound a disk to its Tang servers:",
          "at-boot": "Set At boot:", "unlock-pause": "Paused or resumed automatic unlock",
+         "unlock-group": "Automatic unlock for a VPN group", "unlock-group-stop": "Stopped automatic unlock of a VPN group",
          "self-unlock-on": "Turned self-unlock on:", "self-unlock-off": "Turned self-unlock off:", "self-unlock over": "Self-unlock ended:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
@@ -244,6 +245,11 @@ def _set(a, e):
     if a in ("ring-off", "ring-on", "rotate-ring") and e.get("tang"):
         return "Tang server %s" % e["tang"]
     word = SET.get(a, {}).get(str(e.get("at") or ""), "")
+    if a in ("unlock-group", "unlock-group-stop") and e.get("group"):
+        till = e.get("until")
+        return "%s · until %s" % (e["group"], util.at(till, "%-d %b %H:%M")) if isinstance(till, int) and till else str(e["group"])
+    if a == "at-boot" and word and e.get("group"):
+        return "%s for the VPN group %s" % (word, e["group"])
     if a == "at-boot" and word and not e.get("hosts"):
         return "%s for the network" % word
     return word

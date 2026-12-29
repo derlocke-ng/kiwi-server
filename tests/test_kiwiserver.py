@@ -20057,7 +20057,8 @@ class TestControl(StoreBase):
         write(os.path.join(self.tmp, "notes", "router.txt"), "192.168.1.1\n")
         f = self.fleet({"defaults": self.base_defaults(backup={"extra": ["notes"]}), "hosts": {"a": {}}})
         self.control().set_password(self.PW)        # and the page of a node that is gone: control
-        write(os.path.join(self.tmp, ".kiwi-state.json"), '{"applied": {"a": 1700000000}}')   # what was set up: it travels too
+        write(os.path.join(self.tmp, ".kiwi-state.json"),        # what was set up: it travels too. A VPN group's time does not
+              '{"applied": {"a": 1700000000}, "unlock_groups": {"office": {"until": 0, "hours": 0, "by": "mira"}}}')
         copy = backup.create_copy(f)
         with open(f.path, "rb") as fh:
             fleet_file = fh.read()
@@ -32580,13 +32581,13 @@ class TestRecovery(Base):
         rc, out, err = self.run_cli("unlock", self.network().path)
         self.assertEqual(rc, 0, err)
         # (in the owner's words of 25 Dec 2026, docs/design/unlock.md: the machines, not the rings, and the method)
-        self.assertIn("papaya  Tang on lychee  [Tang]", out)
+        self.assertIn("papaya  via lychee  [Tang]", out)
         self.assertIn("After a restart: Tang unlocks 1.", out)
         self.assertEqual(unlock.line({"way": "by itself", "rings": [{"ring": "a", "server": "x", "path": "the LAN"},
                                       {"ring": "b", "server": "y", "path": "the LAN"}], "threshold": 2, "auto": True}),
-                         "Tang on x and y, both needed")
+                         "via x and y")
         self.assertEqual(unlock.line({"way": "by itself", "at_boot": "on-demand", "acts": "on-demand",
-                                      "rings": [{"ring": "a", "server": "x", "path": "the LAN"}]}), "Tang on x, when you allow")
+                                      "rings": [{"ring": "a", "server": "x", "path": "the LAN"}]}), "On demand · via x")
         rc, out, err = self.run_cli("unlock", self.network().path, "--porcelain")
         self.assertEqual(sorted(m["name"] for m in json.loads(out)["machines"]), ["lychee", "papaya", "quince", "sorbet"])
 
@@ -32621,7 +32622,7 @@ class TestRecovery(Base):
         self.assertTrue(unlock.waits_for_a_person(h))
         rows = {r["name"]: r for r in unlock.picture(f, self.roles, self.ms)}
         self.assertEqual((rows["papaya"]["acts"], rows["papaya"]["power_cut"]), ("on-demand", "you"))
-        self.assertEqual(rows["papaya"]["line"], "Tang on lychee, when you allow")
+        self.assertEqual(rows["papaya"]["line"], "On demand · via lychee")
         self.assertEqual([x["ring"] for x in rows["papaya"]["rings"]], ["infra"])          # still named
         self.assertFalse(unlock.waits_for_a_person(self.network().hosts["papaya"]))      # the default: Automatic
         bad = self.network(papaya=dict(pap, unlock=dict(pap["unlock"], at_boot="sometimes")))

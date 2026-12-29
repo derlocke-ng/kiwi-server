@@ -162,7 +162,7 @@ class TestTheRows(unittest.TestCase):
 
     def fig(self, rows, pending=()):
         place = ui.nbde(rows, unlock.summary(rows), "", {}, pending)
-        each = next(p for p in place["parts"] if p.get("title") == "Each machine")
+        each = next(p for p in place["parts"] if p.get("title") == "Machines")
         return {r["title"]: r for r in next(r for r in each["rows"] if r["title"] == "fig")["expand"]}
 
     def test_tang_opens_to_its_servers_and_their_settings(self):
@@ -184,7 +184,7 @@ class TestTheRows(unittest.TestCase):
         rows = self.rows()
         papaya = next(r for r in rows if r["name"] == "papaya")
         place = ui.nbde(rows, unlock.summary(rows), "", {})
-        each = next(p for p in place["parts"] if p.get("title") == "Each machine")
+        each = next(p for p in place["parts"] if p.get("title") == "Machines")
         tang = next(r for r in next(r for r in each["rows"] if r["title"] == "papaya")["expand"] if r["title"] == "Tang")
         own = next(r for r in tang["expand"] if r["title"] == "papaya")
         self.assertEqual((own["sub"], own.get("off"), own.get("switch")), ("This machine: it cannot unlock itself", True, None))

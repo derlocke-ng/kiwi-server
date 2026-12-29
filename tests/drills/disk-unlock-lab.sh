@@ -12,6 +12,7 @@
 #   tests/drills/disk-unlock-lab.sh up       the VMs and the network's folder (about 10 minutes the first time)
 #   tests/drills/disk-unlock-lab.sh prove    every step; one PASS or FAIL line each, the number of FAILs as exit status
 #   tests/drills/disk-unlock-lab.sh STEP     one step of `prove` (its names: `steps`)
+#   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
 #
@@ -188,7 +189,7 @@ YAML
 kpy() {
     lab python3 - "$L/fleet.yaml" "$P" <<PY
 import argparse, sys
-sys.path.insert(0, "$top/lib")
+sys.path.insert(0, "${KPY_TOP:-$top}/lib")
 from kiwiserver import cli, config, remote, rings, roles as rolesmod, tangkeys, unlock, util  # noqa
 fleet, roles, ms = cli.load(argparse.Namespace(fleet=sys.argv[1]))
 P = sys.argv[2]
@@ -299,8 +300,8 @@ down() {
 # A power cut is the VM destroyed and started again. "Waits" means: its boot system answers at Boot SSH's port (2222) and its
 # system does not, for so long; "opens": its system answers. The Tang servers' word on whom they answer for: kiwi-tang-keys `said`.
 said() { on "${1:-$T1}" "/usr/local/sbin/kiwi-tang-keys podman kn-tang-${2:-t1} 0 said" 2>/dev/null; }
-always() { said "$@" | grep -q "always:\([^ ]*,\)\?$P-m,"; }         # it answers for the machine after every restart
-now_open() { said "$@" | grep -q "now:\([^ ]*,\)\?$P-m,"; }           # its key is in the Tang server's memory now
+always() { said "$@" | grep -q "always:\([^ ]*,\)\?${WHO:-$P-m},"; }         # it answers for the machine after every restart
+now_open() { said "$@" | grep -q "now:\([^ ]*,\)\?${WHO:-$P-m},"; }           # its key is in the Tang server's memory now
 boot_waits() { host "timeout 4 bash -c 'exec 3<>/dev/tcp/$M/2222; head -c 4 <&3' 2>/dev/null" | grep -q SSH; }
 up_now() { on $M true 2>/dev/null; }
 cut() { host "$V destroy $P-$1 >/dev/null 2>&1; $V start $P-$1 >/dev/null"; }
@@ -360,7 +361,127 @@ closed_again() { # SECONDS: its minutes are over within, and no key of it is in 
     while [ $(($(date +%s) - t0)) -lt "$1" ]; do now_open || return 0; sleep 5; done; return 1
 }
 
-STEPS="bound automatic on_demand unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two rotate rotate_one removed data_disk"
+# ---- a VPN group's PCs (docs/design/unlock.md, "A VPN group for some hours"; backlog 460): the encrypted VM is the PC PREFIX-pc then, its
+# disk bound as Kiwi Agent binds one (clientagent.unlock_tree). A second PC, PREFIX-auto, has only its key on t1 and is Automatic. No
+# control node runs: what one would do, this computer does. "Its answer" is what Control.tang_lines gives for t1's report, handed to
+# kiwi-tang-keys as the machine agent hands it on
+OLD_REF=${OLD_REF:-v2.449.0}            # the last release whose Tang host script knows no times
+group() { kiwi unlock "$L/fleet.yaml" --group secure-dev "$@" 2>&1 | sed 's/^/    /'; }
+answer() {      # the control node's answer to t1's report, as the release in $KPY_TOP writes it; the kinds of its lines
+    kpy "
+from kiwiserver import control as controlmod
+key = open('$L/secrets/agent-tang.key').read().strip()
+c = controlmod.Control(fleet.path, run_dir='$L/run')
+c._agent_keys, c._tang_peers = (lambda: {P + '-tang': key}), (lambda: {})
+print('\n'.join(c.tang_lines(P + '-tang')))" > "$L/answer" || return 1
+    on $T1 "cat > /run/kiwi-answer; /usr/local/sbin/kiwi-tang-keys take /run/kiwi-answer; rm -f /run/kiwi-answer" < "$L/answer" 2>&1 | sed 's/^/    /'
+    kinds < "$L/answer"
+}
+kinds() { awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $4 } END { print "" }'; }
+short_time() {  # SECONDS: a time of 1 hour that a person started so long ago that only this much of it is left. Its end
+    kpy "
+import time
+print(tangkeys.set_group_time(fleet, 'secure-dev', 1, 'drill', now=time.time() - 3600 + $1)['until'])"
+}
+tang_again() {  # t1's machine loses its power and starts; its Tang server answers
+    local b0 i; b0=$(on $T1 "cat /proc/sys/kernel/random/boot_id")
+    cut tang; sleep 5
+    for i in $(seq 40); do on $T1 "curl -sf -o /dev/null http://127.0.0.1:7500/adv" 2>/dev/null && break; sleep 3; done
+    [ "$(on $T1 "cat /proc/sys/kernel/random/boot_id")" != "$b0" ]; check $? "t1's machine started again after a power cut ($(said))"
+}
+groups_network() {      # the network with a master (no VM), a VPN group and the two PCs; the encrypted VM's own unlock block goes
+    cp "$L/fleet.yaml" "$L/fleet.before-groups"
+    mkdir -p "$L/secrets/devices"
+    printf '[Interface]\nPrivateKey = x\nAddress = 10.8.20.2/32\n' > "$L/secrets/devices/$P-pc.conf"
+    printf '[Interface]\nPrivateKey = x\nAddress = 10.8.30.2/32\n' > "$L/secrets/devices/$P-auto.conf"
+    kpy "
+import yaml
+raw = yaml.safe_load(open(fleet.path))
+raw['hosts'][P + '-m'].pop('unlock', None)
+raw['hosts'].pop(P + '-tang2')          # (not needed here, and with ONE_TANG=1 it does not run)
+raw['hosts'][P + '-master'] = {'role': 'master', 'target': 'debian', 'network': {'dhcp': True}, 'master': {'vpn-server': {
+    'wg_host': '198.51.100.7', 'groups': {'secure-dev': {'subnet': '10.8.20.0/24'}, 'office': {'subnet': '10.8.30.0/24'}}}}}
+raw['clients'] = {P + '-pc': {'unlock': {'rings': ['t1'], 'at_boot': 'on-demand'}}, P + '-auto': {'unlock': {'rings': ['t1'], 'at_boot': 'automatic'}}}
+util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"
+}
+
+step_groups() {
+    say "== A VPN group's PC: Automatic for an hour, Stop, the end without a control node, a Tang host that restarts, one with the script from before"
+    local o w end t n i ran
+    local WHO=$P-pc
+    unlocked || true
+    groups_network; check $? "the network has the VPN group secure-dev with the PC $P-pc, and $P-auto in another one"
+    kpy "
+import json
+from kiwiserver import clientagent
+adv = cli._pc_adv(fleet)
+adv(servers['t1'][0], 't1', P + '-auto')
+print(json.dumps(clientagent.unlock_tree(P + '-pc', fleet.raw['clients'][P + '-pc'], servers, adv)))" > "$L/pc.json" && grep -q '"url"' "$L/pc.json"
+    check $? "its policy, as Kiwi Agent gets it"
+    { printf '%s\n' "$PW"; cat "$L/pc.json"; } | on $M 'set -e; IFS= read -r pw; cfg=$(cat); d=$(lsblk -pnlo NAME,FSTYPE | awk "\$2 == \"crypto_LUKS\" { print \$1; exit }")
+        for s in $(clevis luks list -d "$d" | cut -d: -f1); do clevis luks unbind -d "$d" -s "$s" -f >/dev/null 2>&1; done
+        printf %s "$pw" | clevis luks bind -y -k - -d "$d" sss "$cfg" >/dev/null 2>&1; update-initramfs -u -k all >/dev/null 2>&1; clevis luks list -d "$d" | cut -c1-60; sync' 2>&1 | sed 's/^/    /'
+    kiwi unlock "$L/fleet.yaml" --settle --quiet
+    ! now_open && WHO=$P-auto always; check $? "t1 answers for $P-auto and not for $P-pc ($(said))"
+    cut m; w=$(waits 60); check $? "On demand, a power cut: the PC waits ($w)"
+
+    say "-- 1 hour"
+    group --for 1h
+    o=$(opens 90); check $? "the PC that waited runs by itself ($o)"
+    cut m; o=$(opens 150); check $? "it restarts and unlocks by itself ($o)"
+    KEY=$P-pc asked 200; check $? "...by its own key on t1"
+    ! said | grep -q "now:[^ ]*$P-pc.now"; check $? "its emergency key is not in t1's memory"
+
+    say "-- Stop"
+    group --stop
+    ! now_open && WHO=$P-auto now_open; check $? "t1 no longer answers for the PC, and goes on for $P-auto ($(said))"
+    cut m; w=$(waits 75); check $? "it restarts and waits ($w)"
+
+    say "-- the end while the control node is off, on a Tang host whose clock is three hours behind"
+    on $T1 "systemctl stop systemd-timesyncd chrony 2>/dev/null; date -s @$(($(date +%s) - 10800)) >/dev/null"
+    ran=$(on $T1 "cut -d. -f1 /proc/uptime"); ran=$(($(date +%s) - ran))
+    end=$(short_time 300); kiwi unlock "$L/fleet.yaml" --settle --quiet
+    o=$(opens 90); check $? "$((end - $(date +%s))) s before the end the PC runs by itself ($o)"
+    while now_open && [ "$(date +%s)" -lt $((end + 200)) ]; do sleep 2; done; t=$(date +%s)
+    [ $((end - t)) -ge 0 ] && [ $((end - t)) -le 75 ]; check $? "t1 ended it $((end - t)) s before its end, told by nobody ($(said))"
+    i=$(($(date +%s) - $(on $T1 "cut -d. -f1 /proc/uptime") - ran))
+    [ "$i" -le 3 ] || say "     ($VMHOST paused t1's VM for $i s meanwhile, which its uptime does not count: this case again)"
+    [ "$(date +%s)" -ge "$end" ] || sleep $((end - $(date +%s) + 1))
+    cut m; w=$(waits 75); check $? "after the end it restarts and waits ($w)"
+    on $T1 "date -s @$(date +%s) >/dev/null; systemctl start systemd-timesyncd 2>/dev/null"
+
+    say "-- t1's machine restarts while a time runs"
+    group --for 1h; o=$(opens 90); check $? "a new hour: the PC runs ($o)"
+    tang_again
+    for i in $(seq 50); do said | grep -q "^always:" && break; sleep 4; done
+    ! now_open && WHO=$P-auto now_open; check $? "without the control node, by its own list: $P-auto, not the PC ($(said))"
+    cut m; w=$(waits 60); check $? "the PC restarts and waits ($w)"
+    n=$(answer); check $? "the control node's answer comes ($n)"
+    o=$(opens 90); check $? "the PC that waited runs by itself ($o)"
+    tang_again; n=$(answer); now_open; check $? "t1 restarted again, the answer comes within its first minute: it answers for the PC ($n)"
+    cut m; o=$(opens 150); check $? "the PC restarts and unlocks by itself ($o)"
+
+    say "-- t1's machine still has the script of $OLD_REF, a time runs"
+    [ -d "$L/old/lib" ] || { mkdir -p "$L/old"; git -C "$top" archive "$OLD_REF" lib roles modules bin | tar -x -C "$L/old"; }
+    KPY_TOP=$L/old kpy "rings.after_apply(h('tang'), tgt('tang'), fleet, servers)" && ! on $T1 "grep -q '^timed()' /usr/local/sbin/kiwi-tang-keys"
+    check $? "it has it, and its own release's list"
+    answer > "$L/kinds"; n=$(awk 'NR == 1 { print $4 }' "$L/answer")
+    [ "$(wc -l < "$L/answer")" = 2 ] && said | grep -q " n:$n\$" && WHO=$P-auto now_open && ! now_open
+    check $? "it takes the first line of the answer ($(cat "$L/kinds")): $P-auto, not the PC ($(said))"
+    kiwi unlock "$L/fleet.yaml" --settle --quiet; WHO=$P-auto now_open && ! now_open; check $? "over SSH the same ($(said))"
+    tang_again; answer >/dev/null; WHO=$P-auto now_open && ! now_open; check $? "after its restart the answer counts: $P-auto, not the PC ($(said))"
+    cut m; w=$(waits 60); check $? "the PC restarts and waits ($w)"
+    kpy "rings.after_apply(h('tang'), tgt('tang'), fleet, servers)"; o=$(opens 90); check $? "t1's machine gets its apply: the PC that waited runs by itself ($o)"
+
+    say "-- the other way round: the script of now, a control node of $OLD_REF"
+    n=$(KPY_TOP=$L/old answer); [ "$(wc -l < "$L/answer")" = 1 ] && WHO=$P-auto now_open && ! now_open
+    check $? "its list counts, and it has no times ($n; $(said))"
+    group --stop
+    cp "$L/fleet.before-groups" "$L/fleet.yaml"; rm -f "$L/fleet.before-groups"
+    unlocked; kiwi unlock "$L/fleet.yaml" $P-m --bind --quiet 2>&1 | sed 's/^/    /'
+}
+
+STEPS="bound automatic on_demand unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two rotate rotate_one removed data_disk groups"
 
 # ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
 # role writes it; the network's settings name it. Its binding is made by data_disks, as an apply makes it
@@ -727,8 +848,8 @@ step_two() {
 case ${1:-} in
 up)
     fleet_up && vmhost_up || exit 1
-    vm_make tang $T1 1536 && vm_make tang2 $T2 1536 && vm_make m $M 2048 8 || exit 1
-    tang_host tang $T1 t1 && tang_host tang2 $T2 t2 && machine_up || exit 1
+    vm_make tang $T1 1536 && { [ -n "${ONE_TANG:-}" ] || vm_make tang2 $T2 1536; } && vm_make m $M 2048 8 || exit 1
+    tang_host tang $T1 t1 && { [ -n "${ONE_TANG:-}" ] || tang_host tang2 $T2 t2; } && machine_up || exit 1
     say "the lab is up: $P-tang $T1, $P-tang2 $T2, $P-m $M (the network's folder: $L)" ;;
 down) down ;;
 again)          # a running lab after a change of the checkout: apply's step for each Tang host again (kiwi-tang-keys as it is now)

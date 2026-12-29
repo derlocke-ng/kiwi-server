@@ -369,7 +369,10 @@ through the master: the master only forwards the Tang port over the VPN (a Tang 
 forward) and keeps no Tang keys, and it lets in only the addresses the network's machines
 last connected from. kiwi-server sets that up automatically (`vpn-server.unlock_relay` and the
 machine's `unlock.via`); apply the master once after the machine is on the VPN. A Tang
-server at home is no help to it directly: its initramfs has no VPN yet.
+server at home is no help to it directly: its initramfs has no VPN yet. With two masters the
+machine reaches its Tang server through either of them, as long as one response is enough
+(*Required responses* 1). With more, both ways do not fit into a LUKS header, and it goes
+through the first master.
 
 When a home gets a new address from its provider in a power cut, its machines wait at boot
 without the VPN, and none of them is an address the master knows yet. Give the master the

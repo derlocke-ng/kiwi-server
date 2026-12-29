@@ -845,6 +845,8 @@ class Renderer:
                     ip = ipaddress.ip_address(address.strip("[]"))
                     lan = any(ip in net for net in mastersmod.LANS)
                 for c in e["clients"]:
+                    if int(c.cfg["unlock"].get("threshold") or 1) > 1:
+                        continue        # both ways of two servers and the emergency key: 24 KB, a LUKS header takes 12 (the lab, 29 Dec 2026)
                     missing = [h.name for h in (c, servers[ring][0]) if "mesh" not in (h.modules or []) or not h.module_files.get("mesh/config_b")
                                or lan and site_of(h) != site_of(master)]
                     if not missing:

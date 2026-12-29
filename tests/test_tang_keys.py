@@ -1200,22 +1200,32 @@ class TestTheNewBindingFirst(unittest.TestCase):
     """The outside review of 25 Dec 2026 (3.4): BIND_SCRIPT took the old binding out without trying the new one, and where
     the header had no room it took it out first without a word."""
 
-    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\n"):
+    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n"):
+        """`room`: True, "swap" (for one binding only, as CoreOS' headers) or False (the new one fits nowhere)."""
         from kiwiserver import unlock
         d = tempfile.mkdtemp(prefix="bind-")
         self.addCleanup(shutil.rmtree, d, True)
         log = os.path.join(d, "log")
         stub = ('#!/bin/sh\necho "$(basename "$0") $*" >> %s\n' % log)
-        bind = "touch %s/bound" % d if room else "echo 'No free key slot.' >&2; exit 1"
+        slots = os.path.join(d, "slots")
+        os.mkdir(slots)
+        util.write_text(os.path.join(slots, "1"), "")
+        bind = {True: "touch $at/2", "swap": "[ -z \"$(ls $at)\" ] && touch $at/1 || { echo 'No free key slot.' >&2; exit 1; }",
+                False: "echo 'No free key slot.' >&2; exit 1"}[room]
         tools = {
-            "clevis": stub + """case "$1" in encrypt|decrypt) cat; exit ;; esac
+            # (the disk's header is the folder `slots`, and the copy one of its own beside it)
+            "clevis": stub + """for last; do case ${before:-} in -d) [ "$last" = /dev/vda3 ] && at=%s || at=$last ;; esac; before=$last; done
 case "$1 $2" in
 "luks bind") %s ;;
-"luks list") echo "1: sss '{}'"; [ ! -e %s/bound ] || echo "2: sss '{}'" ;;
+"luks list") for s in $(ls "$at"); do echo "$s: sss '{}'"; done ;;
 "luks pass") printf %s ;;
+"luks unbind") rm "$at/$last" ;;
 esac
-""" % (bind, d, "real" if passes else "wrong"),
-            "cryptsetup": stub + 'for a; do case $a in --key-file=*) grep -Eq "^(real|k)$" "${a#*=}"; exit ;; esac; done; exit 1\n',
+""" % (slots, bind, "real" if passes else "wrong"),
+            "cryptsetup": stub + """for last; do :; done
+if [ "$1" = luksHeaderBackup ]; then cp -r %s "$last"; exit; fi
+for a; do case $a in --key-file=*) grep -Eq "^(real|k)$" "${a#*=}"; exit ;; esac; done; exit 1
+""" % slots,
             "timeout": '#!/bin/sh\nshift; exec "$@"\n', "mktemp": '#!/bin/sh\nmkdir -p %s/t; echo %s/t\n' % (d, d)}
         for n, text in tools.items():
             with open(os.path.join(d, n), "w") as f:
@@ -1223,12 +1233,33 @@ esac
             os.chmod(os.path.join(d, n), 0o755)
         got = subprocess.run(["bash", "-c", unlock.BIND_SCRIPT], input=data, capture_output=True,
                              env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
+        self.at, self.slots = slots, sorted(os.listdir(slots))
         return got, util.read_text(log) if os.path.exists(log) else ""
+
+    def test_a_header_with_room_for_one_lets_them_change_places(self):
+        """CoreOS: Ignition's binding fills the header. Such a machine could never get other Tang keys."""
+        got, log = self.run_bind(True, room="swap")
+        self.assertEqual((got.returncode, self.slots), (0, ["1"]), got.stderr)
+        order = [log.index(x) for x in ("luksHeaderBackup", "luks pass", "--key-slot 1", "luks unbind -f -d /dev/vda3")]
+        self.assertEqual(order, sorted(order))      # (all of it on the copy first)
+        self.assertLess(order[-1], log.rindex("luks bind -y -k %s/t/key -d /dev/vda3" % os.path.dirname(self.at)))
+        for passes, room, status in ((False, "swap", 3), (True, False, 4)):
+            with self.subTest(passes=passes, room=room):
+                got, log = self.run_bind(passes, room=room)
+                self.assertEqual((got.returncode, self.slots), (status, ["1"]), got.stderr)
+                self.assertNotIn("luks unbind -f -d /dev/vda3", log)
+                self.assertIn(b"The binding before stays.", got.stderr)
+
+    def test_tang_servers_that_cannot_be_asked_now_need_no_proof(self):
+        """The controller's own Tang server and one behind a tunnel do not answer the machine during an Apply."""
+        got, log = self.run_bind(False, data=b"k\n/dev/vda3\n{}\n1\n\n")
+        self.assertEqual((got.returncode, self.slots), (0, ["2"]), got.stderr)
+        self.assertNotIn("luks pass", log)
 
     def test_the_old_one_goes_only_after_the_new_one_gave_the_key(self):
         got, log = self.run_bind(passes=True)
         self.assertEqual(got.returncode, 0, got.stderr)
-        self.assertLess(log.index("clevis luks pass -d /dev/vda3 -s 2"), log.index("cryptsetup open --test-passphrase"))
+        self.assertLess(log.index("clevis luks pass -d /dev/vda3 -s 2"), log.index("cryptsetup open --test-passphrase --key-slot 2"))
         self.assertLess(log.index("cryptsetup open"), log.index("clevis luks unbind -f -d /dev/vda3 -s 1"))
         got, log = self.run_bind(False)
         self.assertEqual(got.returncode, 3)
@@ -1286,12 +1317,12 @@ esac
             self.assertFalse(self.apply(before, room=True, passes=False))
             self.assertNotIn("unbind -f -d /dev/vda3 -s 1", self.log)
 
-    def test_required_servers_and_rotation_wait_on_a_full_header(self):
+    def test_required_servers_and_rotation_that_fit_nowhere_leave_the_old_binding(self):
         for url, required, force in (("first", 2, False), ("removed", 1, False), ("first", 1, True)):
-            with self.subTest(url=url, required=required, force=force), self.assertRaisesRegex(KiwiError, "room"):
+            with self.subTest(url=url, required=required, force=force), self.assertRaisesRegex(KiwiError, "does not fit the LUKS header"):
                 self.apply({"t": 1, "pins": {"tang": [{"url": "http://" + url}]}}, False, required=required, force=force)
-            self.assertNotIn("luks unbind", self.log)
-            self.assertNotIn("clevis encrypt", self.log)
+            self.assertEqual(self.slots, ["1"])
+            self.assertNotIn("luks unbind -f -d /dev/vda3", self.log)
 
 
 class TestWhenATangServerOpened(unittest.TestCase):

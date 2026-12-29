@@ -11892,7 +11892,7 @@ class TestUnlock(Base):
         with a, b:
             self.assertTrue(unlock.bind(f.hosts["lychee"], "core@lychee", self.servers(f)))
         script, data = [(c[1], c[2].decode().splitlines()) for c in calls if c[1] == unlock.BIND_SCRIPT][-1]
-        self.assertEqual(data[3:], ["2"])          # the new one proven before the old one goes (the review, 3.4)
+        self.assertEqual(data[3:], ["2", "prove", ""])          # the new one proven before the old one goes (the review, 3.4)
         self.assertLess(script.index("luks bind"), script.index("luks unbind"))
 
     def test_the_disk_key_never_lands_on_a_command_line(self):

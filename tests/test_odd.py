@@ -351,16 +351,15 @@ class TestOdd(StoreBase):
         self.assertEqual(self.texts(), ["lime restarted, not planned"])
         self.assertEqual(sum(e["what"] == "restarted unasked" for e in self.c.audit_tail(30)), 1)
 
-    def test_unlocking_with_a_password_does_not_hide_a_restart(self):
+    def test_unlocking_with_a_password_is_no_second_message(self):
+        """Kiwi has said that the machine waits. The restart itself stays in the list of what is odd."""
         self.say("lime", "one")
         self.say("lime", "two")
         self.c.opened()["lime"] = {"boot": "two", "how": "password"}
         util.write_text(self.c.run + "/status.json", json.dumps({"time": self.now, "hosts": []}))
         self.c.tell()
-        self.assertEqual([x["host"] for x in self.c.restarted()], ["lime"])
-        self.assertEqual(self.c._restarts_due(), [])
-        self.now += self.c.RESTART_TOLD_KEEP + 1
-        self.assertEqual(self.c.restarted(), [])
+        self.assertEqual((self.c.restarted(), self.c._restarts_due()), ([], []))
+        self.assertEqual(self.texts(), ["lime restarted, not planned"])
 
 
 if __name__ == "__main__":

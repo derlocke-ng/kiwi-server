@@ -612,6 +612,7 @@ class Control:
         self._boots_path = os.path.join(self.dir, "boots.json")
         self._boots, self._boot_seen, self._sent = {}, {}, {}  # boot id, receipt time and signed report time
         self._planned, self._goodbye, self._report_locks = {}, {}, {}
+        self._boots_saved = 0                    # when boots.json was written last
         try:
             kept = json.loads(util.read_text(self._boots_path))
             if kept.get("control") == os.environ.get("KIWI_CONTROL_HOST", ""):
@@ -11970,7 +11971,9 @@ class Control:
             kept = {"control": os.environ.get("KIWI_CONTROL_HOST", ""), "boots": self._boots, "reported": self._boot_seen,
                     "planned": self._planned, "goodbye": self._goodbye, "sent": self._sent}
             self._put(self._boots_path, json.dumps(kept, sort_keys=True) + "\n")
+            self._boots_saved = self.clock()
         except OSError as e:
+            self._boots_saved = 0
             util.warn("control: could not save the last boots: %s" % e)
 
     TOGETHER = 300
@@ -11982,7 +11985,6 @@ class Control:
             before = self._boots.get(name)
             self._sent[name] = sent
             if not boot:
-                self._keep_boots()
                 return before
             seen = self._boot_seen.get(name)
             self._boots[name], self._boot_seen[name] = boot, now
@@ -11992,9 +11994,11 @@ class Control:
             elif goodbye and before == boot:
                 self._down.pop(name, None)
             plan = self._planned.get(name)
-            if before != boot or plan and now > plan["until"]:
+            over = before != boot or plan and now > plan["until"]
+            if over:
                 self._planned.pop(name, None)
-            self._keep_boots()
+            if over or reason or goodbye or not 0 <= now - self._boots_saved < 600:     # (every machine reports every minute)
+                self._keep_boots()
             if not before or before == boot:
                 return before
             echo = re.search(rb"^kiwi-goodbye (\S+) \S+(?: (.*))?$", body, re.M)
@@ -12940,13 +12944,16 @@ class Control:
                     continue
             elif not how and self.clock() - r["since"] < bootopen.WAIT:
                 continue
+            if how == "password" and not r.get("why"):      # opened through Kiwi: its wait was told already
+                del self._restart_news[name]
+                continue
             out.append(dict(r, host=name, how=how or ""))
         return out
 
     RESTART_TOLD_KEEP = 86400   # seconds a restart nobody planned stays in restarted() after it was told
 
     def restarted(self):
-        """[{host, at, how}] of the machines back from a restart nobody planned, as the
+        """[{host, at, how}] of the machines back from a restart nobody planned and unlocked without a person, as the
         message after a look told them (tell, _restarts_due), for a day after: a closed Kiwi asks /api/watch and says each
         once by host and `at` (527). `at`: when it started; `how`: who opened its disk (bootopen: tang, tpm, ...; "" not
         known). Not kept beyond a restart of this node, as the message's news is not."""

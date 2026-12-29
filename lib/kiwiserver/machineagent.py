@@ -299,7 +299,7 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 # One sum and retry time per disk. Only a full header needs an Apply.
 ring_bind() {   # DEV FILE SUM
     local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u have_t have_u want_s have_s tmp fresh
-    local tried=${3%.sum}.tried last delay full="The disk header is full. The old binding stays. Make room and run Apply."
+    local tried=${3%.sum}.tried last delay why
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
     listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
@@ -316,16 +316,16 @@ ring_bind() {   # DEV FILE SUM
         rm -f "$tried"
         return 0
     fi
-    ring_why="The disk kept its binding. The agent will try again."
-    apply_lock || return 1
-    read -r last delay 2>/dev/null < "$tried" || delay=
-    [ "$last" = "$want_s" ] || delay=
-    if [ "$delay" = full ]; then ring_why=$full; return 1; fi
+    read -r last delay why 2>/dev/null < "$tried" || delay=
+    [ "$last" = "$want_s" ] || { delay=; why=; }
+    ring_why=${why:-The disk keeps its old Tang binding for now. The agent tries again.}
+    [ "$delay" != full ] && apply_lock || return 1
     if [ -n "$delay" ]; then
         [ -z "$(find "$tried" -mmin "-$delay")" ] || return 1
         delay=$((delay < 720 ? delay * 2 : 1440))
     fi
-    echo "$want_s ${delay:-15}" > "$tried"
+    delay=${delay:-15}
+    echo "$want_s $delay $ring_why" > "$tried"
     tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || return 1
     chmod 0700 "$tmp"
     for slot in $slots; do
@@ -333,13 +333,15 @@ ring_bind() {   # DEV FILE SUM
         clevis luks pass -d "$dev" -s "$slot" 2>/dev/null > "$tmp/said" && tail -n 1 "$tmp/said" > "$tmp/key" && [ -s "$tmp/key" ] && break
         : > "$tmp/key"
     done
-    if [ ! -s "$tmp/key" ]; then rm -rf "$tmp"; return 1; fi
+    if [ ! -s "$tmp/key" ]; then
+        ring_why="Its new Tang binding waits: the Tang servers of the old one do not answer now."
+        rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
+    fi
     if ! LC_ALL=C clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$(cat "$f")" > "$tmp/log" 2>&1; then
         if grep -Eiq 'no free (key|token) ?slot|all key ?slots (are )?full|header (is )?full|no space for (a )?new keyslot|not enough space in (the )?(LUKS )?(header|metadata)' "$tmp/log"; then
-            echo "$want_s full" > "$tried"
-            ring_why=$full
-        fi
-        rm -rf "$tmp"; return 1
+            delay=full; ring_why="The disk's header has no room for a second binding. The old one stays. Run Apply."
+        else ring_why="The new Tang binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-120)"; fi
+        rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
     fresh=                          # (the old bindings go only when the new one gave the key, as unlock.DATA_SCRIPT)
     for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p'); do
@@ -348,7 +350,8 @@ ring_bind() {   # DEV FILE SUM
     if [ -z "$fresh" ] || ! clevis luks pass -d "$dev" -s "$fresh" 2>/dev/null > "$tmp/said" || ! tail -n 1 "$tmp/said" > "$tmp/key" \
         || ! cryptsetup open --test-passphrase --key-slot "$fresh" --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
         [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
-        rm -rf "$tmp"; return 1
+        ring_why="Its new Tang binding waits: the new Tang servers do not open the disk from this machine now."
+        rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
     echo "$want_s" > "$sum"
     rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
@@ -360,7 +363,7 @@ ring_bind() {   # DEV FILE SUM
     logger -t kiwi-agent "$dev is bound to the Tang servers its pieces name: $want_u"
 }
 rings() {
-    local f dev devs uuid name at way ring_bound= ring_why table=${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}
+    local f dev devs uuid name at way ring_bound= ring_why late= want table=${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}
     [ -s "$eng/current" ] || return 0
     f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/unlock/tree.json"
     [ -s "$f" ] || { rm -f "$eng/rings" "$eng"/rings*.tried; return 0; }
@@ -376,14 +379,17 @@ rings() {
         return 0
     fi
     ring_bind "$1" "$f" "$eng/rings.sum" || { echo "waits $ring_why" > "$eng/rings"; return 0; }
+    # its data disks follow the same tree. The Tang servers before keep answering while one of them still needs them
+    want=$(tr -d '\n' < "$f" | sha256sum | cut -c1-32)
     if [ -s "$table" ]; then
         while read -r name uuid at way; do
             [ "$way" = tang ] || continue
-            ring_why="A data disk is missing. Its old Tang servers will keep answering."
-            dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null </dev/null) && ring_bind "$dev" "$f" "$eng/rings.$uuid.sum" </dev/null \
-                || { echo "waits $ring_why" > "$eng/rings"; return 0; }
+            if ! dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null </dev/null); then
+                [ "$(cat "$eng/rings.$uuid.sum" 2>/dev/null)" = "$want" ] || late="The data disk at $at is missing. Its old Tang servers keep answering."
+            elif ! ring_bind "$dev" "$f" "$eng/rings.$uuid.sum" </dev/null; then late="$ring_why ($at)"; fi
         done < "$table"
     fi
+    if [ -n "$late" ]; then echo "waits $late" > "$eng/rings"; return 0; fi
     if [ -n "$ring_bound" ]; then echo "bound $(date +%s)" > "$eng/rings"
     else [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"; fi
 }

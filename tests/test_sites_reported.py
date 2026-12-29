@@ -316,17 +316,19 @@ class LanUnlockTest(Base):
         for master in ("gate", "gate2"):
             self.assertEqual(self.binding(broken=master)[1], both)
 
-    def test_two_masters_are_still_one_response(self):
+    def test_two_required_servers_have_one_way_each(self):
+        """Both ways of two servers and the emergency key take 24 KB; a LUKS header has room for 12."""
         h, tree = self.binding(both=True, target="ucore")
+        self.assertFalse(getattr(h, "relay_urls", None))
 
         def opens(t, answers):
             pins = t["pins"]
             count = sum((p["adv"]["key"], urlsplit(p["url"]).hostname) in answers for p in pins.get("tang", []))
             return count + sum(opens(s, answers) for s in pins.get("sss", [])) >= t["t"]
-        second = "198.51.100.8"
-        self.assertFalse(opens(tree, {("lime/home", "vpn.example.org"), ("lime/home", second)}))
-        self.assertTrue(opens(tree, {("lime/home", second), ("lime/other", second)}))
-        self.assertTrue(opens(tree, {("lime.now/home", second)}))
+        first = "vpn.example.org"
+        self.assertFalse(opens(tree, {("lime/home", first)}))
+        self.assertTrue(opens(tree, {("lime/home", first), ("lime/other", first)}))
+        self.assertTrue(opens(tree, {("lime.now/home", first)}))
         install = cli.coreos_t.build_butane(h, "true\n")["boot_device"]["luks"]
         self.assertEqual((install["threshold"], len(install["tang"])), (2, 2))   # Ignition has a flat list
 

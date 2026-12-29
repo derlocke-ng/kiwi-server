@@ -612,6 +612,10 @@ class TestTheAgent(OnTheMachine):
         self.assertEqual(self.disk("fresh")["clevis"], {})                      # one not bound yet: the control node's (its first binding)
         self.table((self.p("new"), "uuid-fresh", "tang"))
         self.assertTrue(self.rings([b]).startswith("waits "))
+        self.table((self.p("gone"), "uuid-gone", "tang"))                       # not there: it matters only with an older binding
+        self.assertEqual(self.rings([b]), "waits The data disk at %s is missing. Its old Tang servers keep answering." % self.p("gone"))
+        shutil.copy(os.path.join(self.t, "engine", "rings.sum"), os.path.join(self.t, "engine", "rings.uuid-gone.sum"))
+        self.assertFalse(self.rings([b]).startswith("waits "))
         os.remove(os.path.join(self.t, "keys", "table"))                        # no data disk of this network's: never touched
         self.assertTrue(self.rings([a]).startswith("bound "))
         self.assertEqual((self.urls("system"), self.urls("data")), ([a], [b]))

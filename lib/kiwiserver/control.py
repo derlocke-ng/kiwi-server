@@ -4045,6 +4045,9 @@ class Control:
                 if row.get("runs_new"):
                     self.audit("control", "%s has its new WireGuard key already: the switch that was cut off is finished" % master)
                     why = "finished by the control node: the switch was cut off, and the master has its new key"
+                elif ((state.get("wireguard") or {}).get(master) or {}).get("put"):      # (at once, not in the window; which key it has nobody knows)
+                    self.audit("control", "%s goes on with the switch to its new WireGuard key that was cut off" % master)
+                    why = "the switch was cut off: the control node goes on with it"
                 else:
                     self.audit("control", "%s switches to its new WireGuard key by itself%s: every machine and desktop with a "
                                           "tunnel to it has the key" % (master, " in its maintenance window (%s)" % row["window"]

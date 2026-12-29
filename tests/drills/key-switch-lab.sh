@@ -337,6 +337,27 @@ t_only() {      # the control node reaches tarte through tarte's own VPN alone
     look; follow "$new" 420 quince medlar desk ph; sleep 30; ways gaps "only$RUN" "$t0"; ways stop
     vh "nft flush chain ip kl_keys kl_door"; on crostata 'systemctl start km-vpn-server' </dev/null; }
 
+t_standby() {   # strudel, tarte's standby master, and the nodes that know of it
+    keys_for strudel; vm strudel "$K/keys-strudel"; k control pull $F > "$LOGS/standby.log" 2>&1 </dev/null
+    as "python3 - $F" <<'PY'
+import re, sys
+p = sys.argv[1]; t = open(p).read()
+if "strudel" not in t:
+    t = re.sub(r"(?m)^  tarte:$", "  tarte:\n    standby:\n      strudel:\n        target: debian\n        quiet: [disk-plain]\n"
+               "        network: { dhcp: false, address: 198.51.100.11/24, gateway: 198.51.100.1 }", t, count=1)
+    open(p, "w").write(t)
+PY
+    k validate $F >> "$LOGS/standby.log" 2>&1 </dev/null; check $? "the network has a standby master of tarte"; k control push $F >> "$LOGS/standby.log" 2>&1 </dev/null; adopted strudel
+    k apply $F tarte crostata quince medlar >> "$LOGS/standby.log" 2>&1 </dev/null; check $? "the masters and the nodes know it"; }
+at_strudel() { on "$1" 'wg show kiwi-mesh-a endpoints | grep -q 198.51.100.11 && t=$(wg show kiwi-mesh-a latest-handshakes | cut -f2) && [ $(($(date +%s) - t)) -lt 150 ]' </dev/null; }
+t_takeover() {  # the switch reaches the standby master; tarte goes, and its standby master carries on with the new key
+    local new t t0 n; helpers; announced; new=$(notes new); k rotate $F wireguard tarte --switch > "$LOGS/takeover$RUN.log" 2>&1 </dev/null; check $? "switched"; grep -h strudel "$LOGS/takeover$RUN.log"
+    [ "$(on strudel "sed -n 's/^PrivateKey *= *//p' /home/user/docker/km-vpn-server/wg0.conf | podman exec -i km-vpn-server wg pubkey" </dev/null)" = "$new" ]; check $? "strudel's wg0.conf has the new key"; say "  strudel runs: $(running strudel | cut -c1-8)"
+    follow "$new" 420 quince medlar desk; ways start "take$RUN"; sleep 12; t0=$(ctl 'date +%s'); vh "$V destroy $N-tarte" >/dev/null; t=$SECONDS; say "  tarte is off"
+    for n in quince medlar; do wait_for 600 at_strudel $n; check $? "$n's tunnel goes to strudel, with the new key ($((SECONDS - t)) s after tarte went)"; done
+    on medlar "ping -c2 -W2 -I kiwi-mesh-a 10.106.0.1" </dev/null >/dev/null; check $? "tarte's VPN address answers there"; ways gaps "take$RUN" "$t0"
+    vh "$V start $N-tarte" >/dev/null; t=$SECONDS; wait_for 1500 eval '! at_strudel medlar && ! at_strudel quince && on medlar "ping -c2 -W2 -I kiwi-mesh-a 10.106.0.1"'; check $? "tarte is back, and the nodes are on it again ($((SECONDS - t)) s after its start)"; [ "$(running tarte)" = "$new" ]; check $? "tarte runs with the new key"; ways stop; }
+
 t_status() { vh "$V list --all | grep -E 'Id|$N-'; du -sh $D; du -sh $D/* | sort -h | tail -8"; "$HOME/kiwi-dev/tools/lemroom.sh" 1 1; }
 
 case ${1:-} in

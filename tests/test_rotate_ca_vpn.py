@@ -675,6 +675,24 @@ class TestWireguardRotation(Base):
         rotate.wireguard(self.f, "gate", say=said.append)
         self.assertIn("after the switch, devices with a plain WireGuard app need their new WireGuard config: phone", said)
 
+    def test_a_phone_that_kiwi_carries_is_no_device_with_a_plain_wireguard_app(self):
+        path = self.f.resolve_path("secrets/kiwi-phones.json")
+        self.assertEqual(rotate.carried_by_kiwi("", self.f), [])
+        write(path, json.dumps({"phone": {"unsure": time.time()}}))         # (a lost list: it only may be one)
+        self.assertEqual(rotate.carried_by_kiwi(path, self.f), [])
+        write(path, json.dumps({"phone": {"seen": time.time(), "told": []}}))
+        kiwi, said = rotate.carried_by_kiwi(path, self.f), []
+        self.assertEqual(kiwi, ["phone"])
+        self.assertEqual(self.rotate(say=said.append, kiwi=kiwi), [])
+        self.assertEqual(self.rotate(switch=True, say=said.append, kiwi=kiwi), [])
+        self.assertEqual([x for x in said if "plain WireGuard app" in x], [])
+        self.assertEqual(self.rotate(switch=True), ["phone"])
+
+    def test_the_words_before_a_switch_leave_out_whom_the_control_node_does_not_list(self):
+        self.rotate()
+        self.assertIn("phone has a plain WireGuard app", rotate.new_key_words(self.f, "gate", ["phone"]))
+        self.assertEqual(rotate.new_key_words(self.f, "gate", []), "")
+
     def test_manual_configs_still_need_attention_if_the_desktop_list_is_invalid(self):
         self.f.raw["clients"] = ["invalid"]
         self.assertIn("phone", rotate.plain_devices(self.f, self.old))
@@ -1686,6 +1704,8 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         rotate._save(self.f, st)
         self.now += 6 * 3600
         self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][4], "the switch was cut off: the control node goes on with it")       # (no window is open now)
+        self.assertIn("gate goes on with the switch to its new WireGuard key that was cut off", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
         st = rotate.load(self.f)
         st["wireguard"]["gate"]["put"] = None
         rotate._save(self.f, st)

@@ -8375,7 +8375,7 @@ class Control:
         page has or had: the Host is not in what the desktop signs."""
         from . import config, fleetstate, machineagent, names
         at = names.host_in(address)
-        if not at or self._seen_at.get((who, name)) == at:
+        if not at or self._seen_at.get((who, name)) == at or self.locked():     # (closed: noted once it is open, no line at each request)
             return
         try:
             state = fleetstate.read(self.fleet_dir)

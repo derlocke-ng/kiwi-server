@@ -755,6 +755,8 @@ the controller asking, the control node's own key, *Recovery key (paper)* or *Em
 `{"error": "role", "needs": "operator"}` (or `"admin"`) for what takes another role ([what each role may
 do](security.md#what-each-role-may-do)); a place it reads has null in `acts` for such a button, and a job null in `retry`.
 
+**Closed secret store.** A request that needs the open store gets 403 with `closed: true`.
+
 **Whose a controller is.** With the accounts app, each controller has a person: ⋮,
 **Person…**, or **Set person…** in its row until it is set. Choose an account, *Shared*
 (a computer several people use: it names the account that is logged in there) or *Nobody*.

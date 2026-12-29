@@ -3417,9 +3417,27 @@ def make_app(control: Control):
 
     @app.middleware("http")
     async def asks(request: Request, call_next):
-        """What this request runs in the page's threads waits for the lock in line (control.ASKS, Gate.WAITERS)."""
+        """What this request runs in the page's threads waits for the lock in line (control.ASKS, Gate.WAITERS). A route that found the
+        network's files gone while the secret store is closed, or was closed under it, says that it is closed: no error of the
+        server's (30 Dec 2026: 500 for GET /devices and GET /api/control/where)."""
         ASKS.set(True)
-        return await call_next(request)
+        try:
+            return await call_next(request)
+        except Exception as e:      # noqa: BLE001 -- with the store open it stays the server's own
+            if not await run_in_threadpool(control.locked):
+                raise
+            util.warn("control: %s %s: the secret store is closed (%s)" % (
+                request.method, getattr(request.scope.get("route"), "path", ""), type(e).__name__))
+            return await run_in_threadpool(store_closed, request)
+
+    def store_closed(request):
+        """The answer while the secret store is closed: 403 with `closed` for a program, the page's own closed place in a browser."""
+        if request.url.path.startswith(("/api/", "/scim/")) or wants_json(request) or "authorization" in request.headers:
+            return JSONResponse({"error": util.STORE_CLOSED, "closed": True}, status_code=403, headers={"Cache-Control": "no-store"})
+        try:
+            return closed_page(request) if control.network_mode() == "accounts" else login_page()
+        except storeopen.Damaged as e:
+            return login_view(request, damage=[e.file])
 
     @app.middleware("http")
     async def api_v1(request: Request, call_next):
@@ -9308,7 +9326,7 @@ def make_app(control: Control):
     def devices(request: Request):
         if not user(request):
             return login_page()
-        return devices_page(request)
+        return store_closed(request) if control.locked() else devices_page(request)
 
     @app.get("/devices/use")
     def devices_use(request: Request):
@@ -13330,6 +13348,8 @@ def make_app(control: Control):
         gives no connection; TLS keeps the name). The research of 13 Dec 2026, B6."""
         if not user(request):
             return JSONResponse({"error": "log in first"}, status_code=401)
+        if control.locked():            # (Kiwi asks after every login, also of one that opened no store)
+            return store_closed(request)
         return JSONResponse(control.where(), headers={"Cache-Control": "no-store"})
 
     @app.post("/api/invite")

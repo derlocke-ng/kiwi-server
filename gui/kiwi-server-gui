@@ -1612,6 +1612,9 @@ def enter_in_dialogs():
     present = Adw.Dialog.present
 
     def presented(dialog, parent=None):
+        if getattr(parent, "covered", None) and not getattr(dialog, "ks_over", False):
+            parent.held.append(dialog)          # (the window is locked, or somebody else's: it comes when its person is back)
+            return
         present(dialog, parent)
 
         def wire():
@@ -4907,6 +4910,7 @@ from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, 
 from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, machtable, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
+from kiwiserver import controlsync, nodeview  # noqa: E402  (whose window it is: Lock, Switch user, a shared computer)
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402
 # The job strip with the filling kiwi, and the output pane: kiwi-template's kit (gui/kit/, a copy
 # pinned in VENDORED, never edited here). Without it the app keeps its plain progress bar.
@@ -7715,7 +7719,8 @@ def join_asks(out):
 
 
 class JoinDialog(Adw.Dialog):
-    """Join a fleet that exists: paste the invite link from its control page. One field."""
+    """Join a network that exists: with the link from its control page, by logging in there (the login is the yes), or through a synced
+    folder. A shared computer only logs in: nothing of the network comes to it."""
 
     def __init__(self, win):
         super().__init__(title="Join as controller", content_width=520)
@@ -7723,8 +7728,11 @@ class JoinDialog(Adw.Dialog):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="With a link: on the network's control page, Controllers, Add controller. Paste the "
-                                   "link here.\nWithout a control node: name the synced folder the network is kept in.",
+                                   "link here.\nWithout a link: type the control page's address and log in there.\n"
+                                   "Without a control node: name the synced folder the network is kept in.",
                              wrap=True, xalign=0))
+        self.asking = None              # `control join --login` while it waits for the login in the browser
+        self.connect("closed", lambda *_: self.stop_asking())
         g = Adw.PreferencesGroup()
         self.go = Gtk.Button(label="Join", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
                              sensitive=False)
@@ -7742,6 +7750,12 @@ class JoinDialog(Adw.Dialog):
             if "/#join=" in text and "\n" not in text and not self.link.get_text():
                 self.link.set_text(text)
         win.get_clipboard().read_text_async(None, from_clipboard)
+        self.where = Adw.EntryRow(title="Control page (https://control.…)")
+        self.where.connect("entry-activated", lambda *_: self.join())
+        self.where.connect("changed", lambda *_: self.ready())
+        g.add(self.where)
+        self.everybody = Adw.SwitchRow(title="Shared computer", subtitle="Everybody logs in. No network data stays here.", sensitive=False)
+        g.add(self.everybody)
         self.shared = Adw.EntryRow(title="Synced folder")
         if os.path.isfile(os.path.join(likely_folder(), "kiwi-fleet.json")):
             self.shared.set_text(tilde(likely_folder()))          # a network is waiting there
@@ -7761,6 +7775,11 @@ class JoinDialog(Adw.Dialog):
         box.append(g)
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
         box.append(self.note)
+        self.key = Adw.PasswordEntryRow(title="Recovery key", show_apply_button=True)       # (a yes too, where nobody else can give one)
+        self.key.connect("apply", lambda *_: self.send_key())
+        self.key_group = Adw.PreferencesGroup(visible=False)
+        self.key_group.add(self.key)
+        box.append(self.key_group)
         if asked:
             self.shared.set_text(tilde(asked))
             self.note.set_css_classes([])
@@ -7781,10 +7800,15 @@ class JoinDialog(Adw.Dialog):
             self.link.set_text(text)
 
     def ready(self):
-        self.go.set_sensitive("#join=" in self.link.get_text() or bool(self.shared.get_text().strip()))
+        self.everybody.set_sensitive(bool(self.where.get_text().strip()))
+        self.go.set_sensitive(any(("#join=" in self.link.get_text(), self.where.get_text().strip(), self.shared.get_text().strip())))
 
     def join(self):
-        link, shared = self.link.get_text().strip(), os.path.expanduser(self.shared.get_text().strip())
+        if self.asking:                 # (the button is Cancel meanwhile)
+            return self.stop_asking()
+        link, shared, where = self.link.get_text().strip(), os.path.expanduser(self.shared.get_text().strip()), self.where.get_text().strip()
+        if "#join=" not in link and where:
+            return self.set_up_shared(where) if self.everybody.get_active() else self.join_by_login(where)
         if "#join=" not in link and not shared:
             return
         self.go.set_sensitive(False)
@@ -7807,6 +7831,139 @@ class JoinDialog(Adw.Dialog):
                 rc, out, asked = 1, str(e), None
             GLib.idle_add(self.done, rc, out, path, asked)
         threading.Thread(target=work, daemon=True).start()
+
+    # ---- by logging in ----
+    def say(self, words, bad=False):
+        self.note.set_css_classes(["error"] if bad else [])
+        self.note.set_label(words)
+        self.note.set_visible(bool(words))
+
+    def join_by_login(self, where, force=False):
+        """`control join --login`: it says the page to log in at, then how it goes, a JSON line each."""
+        path = os.path.join(self.folder, "fleet.yaml")
+        try:
+            os.makedirs(self.folder, mode=0o700, exist_ok=True)
+            p = subprocess.Popen([self.win.cli, "control", "join", path, "--login", where, "--porcelain"] + (["--force"] if force else []),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=cli_env())
+        except OSError as e:
+            return self.say(str(e), True)
+        self.asking = p
+        self.go.set_label("Cancel")
+        self.go.remove_css_class("suggested-action")
+        self.say("Asking the control node…")
+
+        def follow():
+            for line in p.stdout:
+                try:
+                    GLib.idle_add(self.heard, p, json.loads(line))
+                except ValueError:
+                    pass
+            err = split_names(p.stderr.read())
+            GLib.idle_add(self.login_over, p, p.wait(), err, path, where)
+        threading.Thread(target=follow, daemon=True).start()
+
+    def heard(self, p, got):
+        if p is not self.asking:
+            return False
+        state = got.get("state")
+        if state == "asked":
+            self.fingerprint = got.get("fingerprint") or ""
+            Gtk.UriLauncher.new(got["page"]).launch(self.win, None, None)
+        by = got.get("by") or []
+        names = [n for n in by if n not in ("admin", "recovery")] + (["another admin"] if "admin" in by else [])
+        self.key_group.set_visible(state == "yes" and "recovery" in by)
+        self.say({"asked": "Log in in the browser. This computer's fingerprint: %s" % self.fingerprint,
+                  "yes": "Logged in. %s says yes to this computer, when it shows the fingerprint %s." % (
+                      uimod.capital(" or ".join(names)) if names else "The recovery key", self.fingerprint),
+                  "closed": "The secret store is closed. An admin's phone or computer opens it.",
+                  "wrong-key": "That is not this network's recovery key."}.get(state) or self.note.get_label(), state == "wrong-key")
+        return False
+
+    def send_key(self):
+        key = "".join(self.key.get_text().split())
+        self.key.set_text("")
+        if key and self.asking:
+            try:
+                self.asking.stdin.write(key + "\n")
+                self.asking.stdin.flush()
+            except OSError:
+                pass
+
+    def stop_asking(self):
+        """Nobody waits for the login any more: the command takes its request back when its input ends."""
+        p, self.asking = self.asking, None
+        if p is None:
+            return
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+        self.quiet_again()
+        self.say("")
+
+    def quiet_again(self):
+        self.key_group.set_visible(False)
+        self.go.set_label("Join")
+        self.go.add_css_class("suggested-action")
+        self.go.set_sensitive(True)
+
+    def login_over(self, p, rc, err, path, where):
+        if p is not self.asking:        # (given up)
+            return False
+        self.asking = None
+        text = err.replace("error: ", "").replace(":: ", "").strip()
+        self.quiet_again()
+        if rc == 0 and os.path.isfile(path):
+            self.close()
+            self.win.open_path(path)
+            self.win.toast("Joined: this controller keeps in sync with the network by itself")
+        elif told(err, text, "key-here"):
+            dlg = Adw.AlertDialog(heading="Join again?", body=text)
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("go", "Join again")
+            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_close_response("cancel")
+            dlg.connect("response", lambda _d, r: r == "go" and self.join_by_login(where, force=True))
+            dlg.present(self)
+            self.say("")
+        else:
+            self.say((text.splitlines() or ["The control node did not let this computer in."])[-1], not told(err, text, "not-an-admin"))
+        return False
+
+    def set_up_shared(self, where):
+        """A shared computer: the control node's address and the network's CA, then the login."""
+        def begin():
+            self.go.set_sensitive(False)
+            self.say("Asking the control node…")
+
+            def work():
+                try:
+                    nodeview.set_up(SHARED_DIR, where)
+                    why = ""
+                except (KiwiError, OSError) as e:
+                    why = uimod.capital(str(e))
+                GLib.idle_add(done, why)
+            threading.Thread(target=work, daemon=True).start()
+
+        def done(why):
+            self.go.set_sensitive(True)
+            if why:
+                self.say(why, True)
+                return False
+            gui_conf_set(shared=True)
+            self.close()
+            self.win.show_start()
+            return False
+        here = load_recent()
+        if not here:
+            return begin()
+        dlg = Adw.AlertDialog(heading="Copy stays here", body="%s holds a copy of a network, and this computer has its key. A shared computer keeps "
+                              "neither: delete that folder, and remove this computer under Controllers." % tilde(os.path.dirname(here[0])))
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Go on")
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and begin())
+        dlg.present(self)
 
     def done(self, rc, out, path, asked=None):
         text = out.replace("error: ", "").replace(":: ", "").strip()
@@ -7832,6 +7989,676 @@ class JoinDialog(Adw.Dialog):
 
 
 # ---------------------------------------------------------------------------
+# whose window it is (backlog 670): the person at the foot of the sidebar, the lock, the login of a shared computer
+# ---------------------------------------------------------------------------
+SHARED_DIR = os.path.join(os.path.dirname(RECENT), "shared")
+ROLE_WORDS = {"admin": "Admin", "operator": "Operator", "viewer": "Viewer"}
+
+
+def person_button(fill):
+    """The person at the foot of the sidebar, in one line: picture, name, role, and the menu. `name_it(name, role)` says who."""
+    line = Gtk.Box(spacing=8)
+    face = Adw.Avatar(size=24, show_initials=True)
+    who = Gtk.Label(xalign=0, ellipsize=3, css_classes=["heading"])
+    role = Gtk.Label(xalign=0, hexpand=True, ellipsize=3, css_classes=["caption", "dim-label"])
+    more = Gtk.Image(icon_name="pan-up-symbolic", css_classes=["dim-label"])
+    for w in (face, who, role, more):
+        line.append(w)
+    b = Gtk.MenuButton(child=line, popover=PopMenu(fill), css_classes=["flat"], margin_start=4, margin_end=4, margin_bottom=4,
+                       direction=Gtk.ArrowType.UP)
+
+    def name_it(name, words):
+        face.set_text(name)
+        who.set_label(name)
+        role.set_label(words)
+        b.set_tooltip_text("Logged in as %s" % name)
+        entries = bool(fill())
+        more.set_visible(entries)
+        b.set_can_target(entries)
+        b.set_focusable(entries)
+    b.name_it = name_it
+    return b
+
+
+def bare_page(content, subtitle=""):
+    """A screen in place of the whole window (the lock, the login): a header bar and one thing in the middle."""
+    tb = Adw.ToolbarView(content=content)
+    tb.add_top_bar(Adw.HeaderBar(title_widget=Adw.WindowTitle(title="Kiwi Server", subtitle=subtitle)))
+    return tb
+
+
+class AskingLogin:
+    """A login asked of the control node (nodeview.Asking): the browser opens its page, and here it is asked every two seconds how
+    that went. `said(words)`: what to show meanwhile. `came(login)`: on the main thread, once. `failed(words)`: it did not."""
+
+    def __init__(self, win, folder, said, came, failed):
+        self.win, self.over, self.request = win, threading.Event(), None
+        self.said, self.came, self.failed = said, came, failed
+        threading.Thread(target=self.work, args=(folder,), daemon=True).start()
+
+    def tell(self, then, *what):
+        GLib.idle_add(lambda: (None if self.over.is_set() else then(*what), False)[1])
+
+    def work(self, folder):
+        login = None
+        try:
+            self.request = nodeview.Asking(nodeview.api_of(folder), socket.gethostname().split(".")[0].lower())
+            self.tell(lambda: Gtk.UriLauncher.new(self.request.page).launch(self.win, None, None))
+            last, silent = "", 0
+            while not self.over.wait(2):
+                try:
+                    got, login = self.request.look()
+                    silent = 0
+                except controlsync.util.NamedError as e:
+                    silent += 1
+                    if silent > 10 or controlsync.util.error_name(e) != "control-node-silent":
+                        raise
+                    continue
+                if login:
+                    break
+                if got["state"] in ("refused", "over"):
+                    return self.tell(self.failed, controlsync.join_why(got["reason"]) if got["state"] == "refused" else "Nobody logged in within the time.")
+                if got["state"] != last:
+                    last = got["state"]
+                    self.tell(self.said, last)
+        except KiwiError as e:
+            return self.tell(self.failed, uimod.capital(str(e)))
+
+        def arrived():
+            if self.over.is_set():          # (given up while it came: nobody has it, so it ends)
+                threading.Thread(target=login.end, daemon=True).start()
+            else:
+                self.over.set()
+                self.came(login)
+            return False
+        if login:
+            GLib.idle_add(arrived)
+        elif self.request:
+            self.request.cancel()
+
+    def stop(self):
+        """Nobody waits for it any more: the request ends at the control node too."""
+        self.over.set()
+
+
+class LockPage(Adw.Bin):
+    """This window is locked: who is logged in, and what ends it. In a network with one password that password, else a login in the
+    browser. The recovery key ends it too, also while the control node is away. `account`: how that login is asked."""
+
+    def __init__(self, win, name, account, unlock, switch, fleet_dir=""):
+        super().__init__()
+        self.win, self.name, self.asking, self.fleet_dir, self.unlock = win, name, None, fleet_dir, unlock
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.note = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, visible=False)
+        rows = Adw.PreferencesGroup()
+        if not account:
+            self.entry = Adw.PasswordEntryRow(title="Network password")
+            self.entry.connect("entry-activated", lambda *_: self.typed(password=self.entry.get_text()))
+            rows.add(self.entry)
+            box.append(rows)
+        self.go = Gtk.Button(label="Unlock with account" if account else "Unlock", halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
+        self.go.connect("clicked", lambda *_: self.with_account() if account else self.typed(password=self.entry.get_text()))
+        box.append(self.go)
+        box.append(self.note)
+        ends = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+        for label, then in (("Switch user", switch), ("Use recovery key", self.recovery if fleet_dir else None)):
+            if then is not None:
+                b = Gtk.Button(label=label, css_classes=["flat"])
+                b.connect("clicked", lambda _b, then=then: then())
+                ends.append(b)
+        box.append(ends)
+        self.set_child(bare_page(Adw.StatusPage(icon_name="changes-prevent-symbolic", title="Locked", description="Logged in as %s" % name,
+                                                child=Adw.Clamp(child=box, maximum_size=420))))
+
+    def say(self, words, bad=False):
+        self.note.set_css_classes(["error"] if bad else ["dim-label"])
+        self.note.set_label(words)
+        self.note.set_visible(bool(words))
+
+    def typed(self, **what):
+        """A password or the recovery key, checked on this computer."""
+        if hasattr(self, "entry"):
+            self.entry.set_text("")
+        self.go.set_sensitive(False)
+
+        def work():
+            ok = nodeview.unlocks(self.fleet_dir, **what)
+            GLib.idle_add(done, ok)
+
+        def done(ok):
+            self.go.set_sensitive(True)
+            if ok:
+                self.unlock(None)
+            else:
+                self.say("That did not unlock it.", True)
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
+    def recovery(self):
+        dlg = Adw.AlertDialog(heading="Recovery key", body="It starts with AGE-SECRET-KEY-.")
+        entry = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True)
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("open", "Unlock")
+        dlg.set_response_appearance("open", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("open")
+        dlg.set_close_response("cancel")
+
+        def answer(_d, r):
+            key = entry.get_text()
+            entry.set_text("")
+            if r == "open" and key.strip():
+                self.typed(recovery=key)
+        dlg.connect("response", answer)
+        self.win.over(dlg)
+
+    def with_account(self):
+        if self.asking:
+            self.stop()
+            return
+        self.go.set_label("Cancel")
+        self.go.remove_css_class("suggested-action")
+        self.say("Log in in the browser")
+        self.asking = AskingLogin(self.win, SHARED_DIR, lambda state: self.say(LOGIN_WAITS.get(state, "Log in in the browser")), self.came, self.failed)
+
+    def came(self, login):
+        self.stop()
+        if login.name != self.name:
+            threading.Thread(target=login.end, daemon=True).start()
+            return self.say("That was %s. %s locked this window." % (login.name, self.name), True)
+        self.unlock(login)
+
+    def failed(self, words):
+        self.stop()
+        self.say(words, True)
+
+    def stop(self):
+        if self.asking:
+            self.asking.stop()
+        self.asking = None
+        self.go.set_label("Unlock with account")
+        self.go.add_css_class("suggested-action")
+        self.say("")
+
+
+LOGIN_WAITS = {"login": "Log in in the browser", "yes": "Logged in. Waits for a yes.", "closed": "The secret store is closed."}
+
+
+class StartPage(Adw.Bin):
+    """Nobody is logged in here: the names used last, and one button. The login itself is in the browser. `shared`: the computer is
+    everybody's; else it is one person's, and somebody else logs in at it (Switch user)."""
+
+    def __init__(self, win, shared, own="", another=False):
+        super().__init__()
+        self.win, self.shared, self.own, self.asking = win, shared, own, None
+        kept = nodeview.kept(SHARED_DIR)
+        people = kept.get("people") or []
+        if own:
+            people = [{"name": own, "at": 0}] + [p for p in people if p["name"] != own]
+        rows, first, self.names = Adw.PreferencesGroup(title="Last used here"), None, {}
+        for name, line in [(p["name"], self.at(p["at"])) for p in people] + [("", "Typed in the browser")]:
+            row = Adw.ActionRow(use_markup=False, title=name or "Another name", subtitle=line)
+            radio = Gtk.CheckButton(valign=Gtk.Align.CENTER)
+            if first is None:
+                first = radio
+            else:
+                radio.set_group(first)
+            row.add_prefix(Adw.Avatar(size=32, text=name, show_initials=True) if name else
+                           Gtk.Image(icon_name="list-add-symbolic", width_request=32, css_classes=["dim-label"]))
+            row.add_prefix(radio)
+            row.set_activatable_widget(radio)
+            rows.add(row)
+            self.names[name] = radio
+        (self.names[""] if another else first).set_active(True)
+        self.go = Gtk.Button(halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
+        self.go.connect("clicked", lambda *_: self.log_in())
+        self.note = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, visible=False)
+        cant = Gtk.Button(label="Can't log in?", halign=Gtk.Align.CENTER, css_classes=["flat"])
+        cant.connect("clicked", lambda *_: self.help())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.rows = rows
+        rows.set_visible(bool(people))
+        self.people = bool(people)
+        for w in (rows, self.go, self.note, cant):
+            box.append(w)
+        self.page = Adw.StatusPage(child=Adw.Clamp(child=box, maximum_size=420))
+        host = urllib.parse.urlsplit(kept.get("url") or "").hostname or ""
+        self.set_child(bare_page(self.page, "." + host.partition(".")[2] if "." in host and not host.replace(".", "").isdigit() else host))
+        self.still()
+
+    @staticmethod
+    def at(when):
+        if not when:
+            return "This computer's person"
+        day = time.localtime(when)[:3]
+        words = "Today" if day == time.localtime()[:3] else "Yesterday" if day == time.localtime(time.time() - 86400)[:3] else timed(when, "%d %b")
+        return "%s, %s" % (words, timed(when, "%H:%M"))
+
+    def still_head(self):
+        self.page.set_icon_name("avatar-default-symbolic")
+        self.page.set_title("Log in")
+        self.page.set_description("Shared computer" if self.shared else "Somebody else at this computer")
+        self.rows.set_visible(self.people)
+
+    def still(self):
+        self.still_head()
+        self.go.set_label("Log in with account")
+        self.go.add_css_class("suggested-action")
+
+    def say(self, words, bad=False):
+        self.note.set_css_classes(["error"] if bad else ["dim-label"])
+        self.note.set_label(words)
+        self.note.set_visible(bool(words))
+
+    def log_in(self):
+        if self.asking:
+            self.stop()
+            return
+        self.go.set_label("Cancel")
+        self.go.remove_css_class("suggested-action")
+        self.say("Log in in the browser")
+        self.asking = AskingLogin(self.win, SHARED_DIR, self.waits, self.came, self.failed)
+
+    def waits(self, state):
+        if state == "closed":               # nothing can be shown here before an admin's own device opened it
+            self.page.set_icon_name("changes-prevent-symbolic")
+            self.page.set_title("The secret store is closed")
+            self.page.set_description("An admin's phone or computer opens it")
+            self.rows.set_visible(False)
+            return self.say("This screen goes on once it is open.")
+        self.still_head()
+        self.say(LOGIN_WAITS.get(state, ""))
+
+    def came(self, login):
+        self.stop()
+        self.win.logged_in(login)
+
+    def failed(self, words):
+        self.stop()
+        self.say(words, True)
+
+    def stop(self):
+        if self.asking:
+            self.asking.stop()
+        self.asking = None
+        self.still()
+        self.say("")
+
+    def help(self):
+        """The three ways back in, as the control page's Can't log in? has them, and the way out of a network that is gone."""
+        dlg = Adw.Dialog(title="Can't log in?", content_width=460)
+        page = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup()
+        for title, line in (("Another admin", "Sends you a reset link"), ("Your own device", "Kiwi or Kiwi Server makes the link")):
+            g.add(Adw.ActionRow(title=title, subtitle=line))
+        row = Adw.ActionRow(title="Recovery key", subtitle="On the control page", activatable=True)
+        row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
+        row.connect("activated", lambda *_: Gtk.UriLauncher.new(nodeview.kept(SHARED_DIR).get("url", "") + "/login/help").launch(self.win, None, None))
+        g.add(row)
+        page.add(g)
+        if self.shared:
+            g = Adw.PreferencesGroup(title="This computer")
+            row = Adw.ActionRow(title="Forget network", subtitle="Its address and the names go from here")
+            b = Gtk.Button(label="Forget…", valign=Gtk.Align.CENTER, css_classes=["destructive-action"])
+            b.connect("clicked", lambda *_: (dlg.close(), self.forget()))
+            row.add_suffix(b)
+            g.add(row)
+            page.add(g)
+        tb = Adw.ToolbarView(content=page)
+        tb.add_top_bar(Adw.HeaderBar())
+        dlg.set_child(tb)
+        self.win.over(dlg)
+
+    def forget(self):
+        dlg = Adw.AlertDialog(heading="Forget network?", body="Nothing changes at the control node. This computer then belongs to no network.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Forget")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.win.end_shared())
+        self.win.over(dlg)
+
+
+class NodeView:
+    """The control page's places in this window, with the login of whoever is here (kiwiserver.nodeview). Nothing of the network is
+    kept: each place is asked when it is opened, drawn by the window's own rows (ui_draw), and gone with the login."""
+    LOOK = 20           # seconds between two looks whether the control node locked this login; every third asks the place again
+
+    def __init__(self, win, login, shared):
+        self.win, self.login, self.shared, self.gone, self.acts = win, login, shared, False, {}
+        self.where, self.trail, self.typing, self.count, self.copied, self.job = "/", [], False, 0, "", ""
+        self.areas = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["navigation-sidebar"])
+        self.areas.set_header_func(win.section_header)
+        self.areas.connect("row-activated", lambda _l, row: self.open(row.ks_to, fresh=True))
+        side = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=self.areas, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        host = login.api.u.hostname or ""
+        side.add_top_bar(Adw.HeaderBar(title_widget=Adw.WindowTitle(title="Kiwi Server", subtitle=host)))
+        self.person = person_button(self.entries)
+        self.person.name_it(login.name, ROLE_WORDS.get(login.role, "") if login.person else "")
+        side.add_bottom_bar(self.person)
+        self.title, self.column = Adw.WindowTitle(title=""), Column()
+        bar = Adw.HeaderBar(title_widget=self.title)
+        self.back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Back", visible=False)
+        self.back.connect("clicked", lambda *_: self.go_back())
+        again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Check now")
+        again.connect("clicked", lambda *_: self.load())
+        bar.pack_start(self.back)
+        bar.pack_start(again)
+        self.menu, self.menu_entries = menu_button(lambda: self.menu_entries, "More", visible=False), []
+        bar.pack_end(self.menu)
+        self.find = Gtk.SearchEntry(hexpand=True)
+        self.find.connect("activate", lambda *_: self.open("%s?q=%s" % (self.where.partition("?")[0], urllib.parse.quote_plus(self.find.get_text())), stay=True))
+        content = Adw.ToolbarView(content=self.column.widget)
+        content.add_top_bar(bar)
+        self.split = Adw.NavigationSplitView(sidebar=Adw.NavigationPage(title="Network", child=side), min_sidebar_width=250, max_sidebar_width=340,
+                                             sidebar_width_fraction=.27, content=Adw.NavigationPage(title="Overview", child=content),
+                                             collapsed=win.compact)
+        for make, signal in ((Gtk.EventControllerKey, "key-pressed"), (Gtk.GestureClick, "pressed")):
+            c = make(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            c.connect(signal, lambda *_: self.touch())
+            self.split.add_controller(c)
+        self.timer = GLib.timeout_add_seconds(self.LOOK, self.look)
+        self.ask(lambda: login.get("/api/areas"), self.draw_areas)
+        self.load()
+
+    # ---- the control node asked, never on the main thread
+    def ask(self, work, then=None, quiet=False):
+        def run():
+            try:
+                got = work()
+            except nodeview.Locked:
+                GLib.idle_add(self.ended, self.win.node_locked)
+            except nodeview.Ended:
+                GLib.idle_add(self.ended, self.win.node_ended)
+            except KiwiError as e:
+                if not quiet:
+                    GLib.idle_add(self.say, uimod.capital(str(e)))
+            else:
+                if then is not None:
+                    GLib.idle_add(lambda: (None if self.gone else then(got), False)[1])
+        threading.Thread(target=run, daemon=True).start()
+
+    def ended(self, then):
+        if not self.gone:
+            then()
+        return False
+
+    def say(self, words):
+        """Not into the App log: that is a file."""
+        if not self.gone and words:
+            self.win.toasts.add_toast(Adw.Toast(title=words[:300], use_markup=False))
+        return False
+
+    def touch(self):
+        if not self.gone and time.monotonic() - getattr(self, "touched", -99) > nodeview.USED_EVERY:
+            self.touched = time.monotonic()
+            self.ask(self.login.used, quiet=True)
+        return False
+
+    def look(self):
+        if self.gone:
+            return False
+        self.count += 1
+        self.ask(self.login.locked, lambda locked: locked and self.win.node_locked(), quiet=True)
+        if self.job:
+            self.show_job(self.job)
+        elif self.count % 3 == 0 and not self.typing:        # (what is being typed is not taken away)
+            self.load(by_itself=True)
+        return True
+
+    def drop(self):
+        """Off the screen: nothing of this login stays in the window or on the clipboard."""
+        self.gone = True
+        GLib.source_remove(self.timer) if self.timer else None
+        self.timer = 0
+        self.column.show([])
+        self.acts, self.trail, self.menu_entries = {}, [], []
+        if self.copied:
+            self.win.get_clipboard().set("")
+            self.copied = ""
+
+    # ---- places
+    def entries(self):
+        name = self.login.name
+        return [(None, "Lock", "This window, until %s logs in again" % name, self.win.lock_window),
+                (None, "Switch user", "Ends %s's login on this computer" % name, self.win.switch_user),
+                (None, "Log out", "Nothing stays on this computer", self.win.log_out)]
+
+    def draw_areas(self, got):
+        dark = Adw.StyleManager.get_default().get_dark()
+        while (row := self.areas.get_row_at_index(0)) is not None:
+            self.areas.remove(row)
+        for x in got.get("nav") or []:
+            box = Gtk.Box(spacing=10, margin_top=7, margin_bottom=7, margin_start=4, margin_end=4)
+            pic = area_icon(x["icon"], dark)
+            if pic:
+                box.append(pic)
+            box.append(Gtk.Label(label=x["title"], xalign=0, hexpand=True, ellipsize=3))
+            row = Gtk.ListBoxRow(child=box)
+            row.ks_to, row.group = x["to"], x["group"].upper() if x.get("group") else None
+            self.areas.append(row)
+        self.mark_area()
+
+    def mark_area(self):
+        """The area one is in; a machine's or a desktop's page is under Machines."""
+        head = "/" + self.where.partition("?")[0].strip("/").split("/")[0]
+        head = "/machines" if head in ("/hosts", "/desktops") else "/activity" if head == "/jobs" else head
+        i = 0
+        while (row := self.areas.get_row_at_index(i)) is not None:
+            if row.ks_to == head:
+                self.areas.select_row(row)
+            i += 1
+
+    def open(self, path, fresh=False, stay=False):
+        path = path.partition("#")[0] or "/"
+        if fresh:
+            self.trail = []
+            self.find.set_text("")
+            self.split.set_show_content(True)
+        elif not stay and path != self.where:
+            self.trail.append(self.where)
+        self.where = path
+        self.load()
+
+    def go_back(self):
+        if self.trail:
+            self.where = self.trail.pop()
+            self.load()
+
+    def load(self, by_itself=False):
+        path = self.where
+        self.job = ""
+        job = re.fullmatch(r"/jobs/([A-Za-z0-9_-]+)", path.partition("?")[0])
+        if job:
+            self.job = job.group(1)
+            return self.show_job(self.job)
+        self.ask(lambda: (path, self.login.place(path, by_itself)), self.arrived, quiet=by_itself)
+
+    def arrived(self, got):
+        path, answer = got
+        if path != self.where:              # (somebody went on meanwhile)
+            return
+        if answer is None or not answer.get("place"):
+            if answer and answer.get("shown_once"):
+                return self.once(answer["shown_once"])
+            return self.on_the_page()
+        self.show(answer)
+
+    def show(self, answer):
+        place, self.acts = answer["place"], answer.get("acts") or {}
+        self.where = answer.get("here") or self.where
+        self.title.set_title(place.get("title") or "")
+        self.title.set_subtitle(place.get("sub") or "")
+        self.back.set_visible(bool(self.trail))
+        self.mark_area()
+        self.typing = False
+        out = [self.win.ui_hero(place["hero"])] if place.get("hero") else []
+        if place.get("tabs"):
+            line, first = Gtk.Box(css_classes=["linked"], halign=Gtk.Align.CENTER), None
+            for t in place["tabs"]:
+                b = Gtk.ToggleButton(label=t["title"], active=t["key"] == place.get("tab"))
+                if first is None:
+                    first = b
+                else:
+                    b.set_group(first)
+                b.connect("toggled", lambda b, t=t: b.get_active() and t["key"] != place.get("tab") and self.open(t["to"], stay=True))
+                line.append(b)
+            out.append(line)
+        drawn = self.draw(place.get("parts") or [])
+        out += drawn or [self.page_link()]
+        self.menu_entries = self.win.ui_menu(place.get("menu"))
+        self.menu.set_visible(bool(self.menu_entries))
+        self.column.show(out)
+        for words in (answer.get("said"), answer.get("error")):
+            self.say(words or "")
+        if answer.get("shown_once"):
+            self.once(answer["shown_once"])
+
+    def draw(self, parts):
+        out = []
+        for p in parts:
+            if p["kind"] == "sheet":
+                fields = {}
+                out += self.win.ui_draw(p["parts"], entry=self.find, fields=fields)
+                then = self.action(p["do"])
+                if then is not None:
+                    b = Gtk.Button(label=p["buttons"][0]["label"], halign=Gtk.Align.START, css_classes=["pill", "suggested-action"])
+                    b.connect("clicked", lambda _b, then=then, fields=fields: then({k: get() for k, get in fields.items()}))
+                    out.append(b)
+                self.typing = True
+            elif p["kind"] == "table" and not p.get("widths"):          # Machines: its rows, without the ticks of the window's own
+                cols = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for k, _h, _t in p["cols"] if k != "name"}
+                for g in p["groups"]:
+                    out.append(self.win.ui_site(dict(g, machines=[], desktops=[], rows=[dict(r, tick=False) for r in g["rows"]]), p, cols))
+                if p.get("empty"):
+                    out.append(caption(p["empty"]))
+            else:
+                self.typing = self.typing or p["kind"] == "form"
+                out += self.win.ui_draw([p], entry=self.find)
+        return out
+
+    def page_link(self):
+        """A place the app has no drawing for (settings): on the control page, in the browser."""
+        page = Adw.StatusPage(icon_name="web-browser-symbolic", title="On the control page", description="Opens in the browser")
+        b = Gtk.Button(label="Open", halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
+        b.connect("clicked", lambda *_: Gtk.UriLauncher.new(self.address(self.where)).launch(self.win, None, None))
+        page.set_child(b)
+        return page
+
+    def on_the_page(self):
+        self.title.set_subtitle("")
+        self.back.set_visible(bool(self.trail))
+        self.column.show([self.page_link()])
+
+    def address(self, path):
+        return urllib.parse.urlunsplit(self.login.api.u) + path
+
+    def once(self, codes):
+        """What is shown once (an invite, a device's configuration), with its QR code. Kept nowhere."""
+        dlg = Adw.Dialog(title=codes[0]["title"][:60], content_width=480)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=18, margin_start=18, margin_end=18)
+        for c in codes:
+            box.append(Gtk.Label(label=c.get("text") or "", wrap=True, xalign=0))
+            pic = svg_picture(c.get("qr") or "", 260)
+            if pic:
+                box.append(pic)
+            box.append(Gtk.Label(label=c["code"], selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR, xalign=0, css_classes=["monospace"]))
+            b = Gtk.Button(label="Copy", halign=Gtk.Align.CENTER, css_classes=["pill"])
+            b.connect("clicked", lambda _b, code=c["code"]: self.copy(code))
+            box.append(b)
+            if c.get("note"):
+                box.append(caption(c["note"]))
+        tb = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=box, propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        tb.add_top_bar(Adw.HeaderBar())
+        dlg.set_child(tb)
+        self.win.over(dlg)
+
+    def copy(self, text):
+        self.copied = text
+        self.win.get_clipboard().set(text)
+        self.say("Copied")
+
+    # ---- what a button does: as the control node said it with the place (its `acts`)
+    def action(self, do, label="", ask=None):
+        """What a `do` of the place on show means, or None where this login has no way for it."""
+        if not do:
+            return None
+        act = self.acts.get(do)
+        if act is None and do.startswith("https://"):
+            act = {"href": do, "type": "page"}
+        if not act:
+            return None
+        confirm = act.get("confirm")
+        question = ask or ([label or "Go on?", confirm, label or "OK"] if confirm else None)
+
+        def then(typed=None):
+            if question:
+                self.win.ui_ask(question, lambda: self.do(act, typed))
+            else:
+                self.do(act, typed)
+        return then
+
+    def do(self, act, typed=None):
+        self.touch()
+        where = act.get("href") or act.get("get") or ""
+        if "copy" in act:
+            self.copy(act["copy"])
+        elif "post" in act:
+            fields = dict(act.get("fields") or {}, **(typed or {}))
+            self.ask(lambda: self.login.post(act["post"], fields), self.went)
+        elif act.get("type") == "download":
+            self.ask(lambda: self.login.download(where), lambda got: self.win.save_file(*got))
+        elif where.startswith("https://"):
+            Gtk.UriLauncher.new(where).launch(self.win, None, None)
+        elif where:
+            self.open(where)
+
+    def went(self, got):
+        """After a form: the place it leads to, or what came back at once."""
+        if isinstance(got, str):
+            return self.open(got, stay=got.partition("?")[0] == self.where.partition("?")[0])
+        if got.get("place"):
+            return self.show(got)
+        if got.get("shown_once"):
+            return self.once(got["shown_once"])
+        self.load()
+
+    def show_job(self, jid):
+        self.ask(lambda: (jid, self.login.get("/api/jobs/" + jid), self.log_of(jid)), self.draw_job)
+
+    def log_of(self, jid):
+        """What the job said, for whoever may read it."""
+        try:
+            return str(self.login.get("/api/jobs/%s/log" % jid).get("text") or "")
+        except (nodeview.Locked, nodeview.Ended):
+            raise
+        except KiwiError:
+            return ""
+
+    def draw_job(self, got):
+        jid, j, log = got
+        if self.job != jid:
+            return
+        self.title.set_title("Job %s" % jid)
+        self.title.set_subtitle(", ".join(j.get("hosts") or []))
+        self.back.set_visible(bool(self.trail))
+        self.menu.set_visible(False)
+        g = Adw.PreferencesGroup()
+        words = {"ok": "Done", "running": "Running", "waiting": "Waiting", "failed": "Failed"}
+        g.add(plain_row("%s: %s" % (j.get("action") or "Job", words.get(j.get("state"), str(j.get("state")))), str(j.get("error") or "")))
+        out = [g]
+        if log:
+            tv = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=8, left_margin=8)
+            tv.get_buffer().set_text(log[-60000:])
+            out.append(Gtk.ScrolledWindow(child=tv, min_content_height=380, css_classes=["card"]))
+        self.column.show(out)
+        if j.get("state") in ("running", "waiting"):
+            GLib.timeout_add_seconds(3, lambda: (not self.gone and self.job == jid and self.show_job(jid), False)[1])
+        else:
+            self.job = ""
+
+
+# ---------------------------------------------------------------------------
 # the window
 # ---------------------------------------------------------------------------
 # the areas that ask kiwi-server themselves: made when one goes there, not at every look
@@ -7854,6 +8681,9 @@ def whole_choice(row):
 
 
 class Window(Adw.ApplicationWindow):
+    STORE_CLOSED = "The secret store is closed: nothing can be built, applied or asked until it is open"
+    NODE_CLOSED = "The control node's secret store is closed: its jobs wait until it is open"
+
     def __init__(self, app, cli):
         super().__init__(application=app, title="Kiwi Server")
         self.set_icon_name(APP_ID)
@@ -7886,6 +8716,9 @@ class Window(Adw.ApplicationWindow):
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
         self.silent = []          # the control node's services that do not answer: [{host, site, label, since}]
         self.down, self.node_away = ({}, 0), False      # what goes down on purpose ({down, say}, heard when); the node is silent
+        # whose window it is: control me; what covers it (lock, start, view, view-lock), the login of somebody at the control node,
+        # the dialogs that wait until its person is back
+        self.me, self.covered, self.node_view, self.held = {}, None, None, []
         self.busy = False
         self.saving = False       # a save on its way to the control node (save_on_node)
         self.settings_wrong = {}  # scope -> {field: why}: what the control node refused, shown on its field
@@ -8007,12 +8840,14 @@ class Window(Adw.ApplicationWindow):
         self.store_button.connect("clicked", lambda *_: self.toggle_store())
         foot.append(self.store_button)
         side_tb.add_bottom_bar(foot)
+        self.person = person_button(self.person_entries)
+        self.person.set_visible(False)
+        side_tb.add_bottom_bar(self.person)
         self.side_page = Adw.NavigationPage(title="Network", child=side_tb)
 
         # ---- content ----
-        self.store_banner = Adw.Banner(revealed=False, button_label="Open",
-                                       title="The secret store is closed: nothing can be built, applied or asked until it is open")
-        self.store_banner.connect("button-clicked", lambda *_: self.toggle_store())
+        self.store_banner = Adw.Banner(revealed=False, button_label="Open secret store", title=self.STORE_CLOSED)
+        self.store_banner.connect("button-clicked", lambda *_: self.open_store())
         self.down_banner = Adw.Banner(revealed=False, use_markup=False)     # the control node restarts, as planned (ui.going)
         # a deletion that was cut off (the app closed, the computer off): said until it is finished, or the rest is kept
         self.delete_banner = Adw.Banner(revealed=False, button_label="Go on…", title="Deleting this network is not finished")
@@ -8201,6 +9036,7 @@ class Window(Adw.ApplicationWindow):
         ctrl.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("<Control>k"),
                                            Gtk.CallbackAction.new(lambda *_: (self.find_focus(), True)[1])))
         self.add_controller(ctrl)
+        self.shortcuts, self.body = ctrl, body
         self.connect("close-request", self.on_close)
         self.connect("notify::is-active", lambda *_: self.on_focus())
         GLib.timeout_add_seconds(POLL_SECONDS, self.tick)
@@ -8729,6 +9565,7 @@ class Window(Adw.ApplicationWindow):
             self.saved_at, self.settings_wrong = {}, {}
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
             self.checked = self.reset = self.unsaved = self.emergency_logins = self._last_live = None
+            self.me = controlsync.me_kept(os.path.dirname(path))
             self._control_said = 0
             self.down, self.node_away = ({}, 0), False
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
@@ -8754,6 +9591,8 @@ class Window(Adw.ApplicationWindow):
         self.set_actions_sensitive()
         if (self.doc.data or {}).get("module_sources"):     # their modules belong in the settings too
             self.load_schema()
+        if path in (gui_conf().get("window_locked") or []) and self.me.get("locks") and not self.covered:
+            return self.lock_window()
         self.poll()
         if sync:
             self.sync()
@@ -9103,6 +9942,7 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def on_close(self, *_):
+        self.end_login()
         if self.busy:
             self.toast("A build is running — wait for it to finish")
             return True
@@ -9430,6 +10270,8 @@ class Window(Adw.ApplicationWindow):
 
     def set_compact(self, compact):
         self.compact = compact
+        if self.node_view is not None:
+            self.node_view.split.set_collapsed(compact)
         self.host_tabs.set_policy(Adw.ViewSwitcherPolicy.NARROW if compact else Adw.ViewSwitcherPolicy.WIDE)
         self.m_update.set_visible(not compact)
         self.m_bar.set_orientation(Gtk.Orientation.VERTICAL if compact else Gtk.Orientation.HORIZONTAL)
@@ -11974,6 +12816,8 @@ class Window(Adw.ApplicationWindow):
         path = self.doc.path
         if not do:
             return None
+        if getattr(self, "covered", None) == "view":          # (a place of the control page, with somebody's login: as it said with the place)
+            return self.node_view.action(do, label)
         verb, _c, rest = do.partition(":")
         own = (getattr(self, "ui_local", None) or {}).get(verb)
         if own:                             # (the area being drawn has its own way: taken now, it is gone after the drawing)
@@ -12404,6 +13248,8 @@ class Window(Adw.ApplicationWindow):
         d.move_keys()
 
     def ui_then(self, do, label="", ask=None):
+        if getattr(self, "covered", None) == "view":
+            return self.node_view.action(do, label, ask)
         then = self.ui_action(do, label)
         if then is None or not ask or do in self.UI_ASKS_ITSELF or do.split(":")[0] in self.UI_ASKS_ITSELF:
             return then
@@ -12593,6 +13439,7 @@ class Window(Adw.ApplicationWindow):
                                     else Adw.ResponseAppearance.SUGGESTED)
         dlg.set_close_response("cancel")
         dlg.connect("response", lambda _d, r: r == "go" and then())
+        dlg.ks_over = getattr(self, "covered", None) == "view"
         dlg.present(self)
         return dlg
 
@@ -12797,7 +13644,7 @@ class Window(Adw.ApplicationWindow):
 
     def ui_parts(self, parts, slots, entry, local):
         out = []
-        for p in uimod.for_side(parts, "app"):
+        for p in uimod.for_side(parts, ("page", "controller") if getattr(self, "covered", None) == "view" else "app"):
             if p["kind"] == "table" and p.get("widths"):
                 out.append(self.ui_grid(p, entry))
             elif p["kind"] == "form":
@@ -13940,7 +14787,13 @@ class Window(Adw.ApplicationWindow):
     def update_store(self):
         s = self.store
         known = bool(self.doc.path and s)
-        self.store_banner.set_revealed(known and self.locked())
+        # with accounts the control node's store is opened from here too, by this computer's key. (With one password it is as it was:
+        # the banner is about this computer's own.)
+        accounts, there = self.me.get("kind") == "accounts", self.me.get("node") == "closed"
+        self.store_banner.set_title(self.STORE_CLOSED if self.locked() or not accounts else self.NODE_CLOSED)
+        self.store_banner.set_button_label("Open secret store" if self.locked() or self.me.get("opens") else "")
+        self.store_banner.set_revealed(known and (self.locked() or accounts and there))
+        self.update_person()
         rec = (fleetstate.read(self.doc.dir).get("delete") or {}) if self.doc.path else {}
         self.delete_banner.set_revealed(bool(rec) and not rec.get("done") and not self.busy)
         self.store_icon.set_visible(known)
@@ -13953,10 +14806,11 @@ class Window(Adw.ApplicationWindow):
             self.store_label.set_tooltip_text("The secret store lies on this controller as plain files. Protect "
                                               "encrypts it; this controller then opens it by itself when you log in.")
             self.store_button.set_label("Protect")
-        elif self.locked():
+        elif self.locked() or accounts and there:
             self.store_icon.set_from_icon_name("changes-prevent-symbolic")
             self.store_label.set_label("Secret store closed")
             self.store_button.set_label("Open")
+            self.store_button.set_visible(not accounts)         # (one button for it: the banner's)
         else:
             self.store_icon.set_from_icon_name("changes-allow-symbolic")
             detail = self.store_detail()
@@ -13965,6 +14819,232 @@ class Window(Adw.ApplicationWindow):
                                                                     ", ".join(s.get("opens_with") or [])))
             self.store_button.set_label("Close")
         self.store_button.set_sensitive(not self.busy)
+
+    # ---- whose window it is ----
+    def person_name(self):
+        """Who is logged in at this computer's own copy: the account its key belongs to; with one password "admin"."""
+        return "admin" if self.me.get("kind") != "accounts" else self.me.get("person") or "No person"
+
+    def person_entries(self):
+        """The person's menu. Without anything that could end a lock (a network with neither password nor control node) there is none."""
+        name = self.person_name()
+        if not self.me.get("locks") or self.me.get("kind") == "accounts" and not self.me.get("person"):
+            return []                       # (no login could end the lock of a computer that is nobody's)
+        if self.me.get("kind") != "accounts":
+            return [(None, "Lock", "This window, until the network password", self.lock_window),
+                    (None, "Log out", "Locks, and closes this computer's store", self.log_out)]
+        return [(None, "Lock", "This window, until %s logs in again" % name, self.lock_window),
+                (None, "Switch user", "Ends %s's login on this computer" % name, self.switch_user),
+                (None, "Log out", "Locks, and closes this computer's store", self.log_out)]
+
+    def update_person(self):
+        self.person.set_visible(bool(self.doc.path and self.me))
+        if self.me:
+            self.person.name_it(self.person_name(), ROLE_WORDS.get(self.me.get("role") or "", "") if self.me.get("kind") == "accounts" else "")
+
+    def ask_me(self):
+        """`control me`: beside the look, which waits for no control node that is away."""
+        path = self.doc.path
+        if getattr(self, "_asking_me", None) == path:
+            return
+        self._asking_me = path
+
+        def answer(rc, out, _err):
+            self._asking_me = None
+            if rc == 0 and self.doc.path == path:
+                try:
+                    got = json.loads(out)
+                except ValueError:
+                    return
+                if got != self.me:
+                    self.me = got
+                    self.update_store()
+        run_cli_then(self.cli, ["control", "me", path, "--porcelain"], answer, timeout=90)
+
+    def open_store(self):
+        """The banner's button: this computer's store, and with accounts the control node's too, with this computer's key."""
+        path = self.doc.path
+        if self.locked():
+            self.toggle_store()
+        if not self.me.get("opens"):
+            return
+        self.store_banner.set_sensitive(False)
+
+        def done(rc, out, err):
+            self.store_banner.set_sensitive(True)
+            if self.doc.path != path:
+                return
+            if rc != 0:
+                return self.alert("Store not opened", app_words((err or out).replace("error: ", "").strip()))
+            self.me = dict(self.me, node="open", opens=False)
+            self.update_store()
+            self.toast("The secret store is open", "ok")
+            self.poll()
+        run_cli_then(self.cli, ["control", "open-store", path], done, timeout=120)
+
+    def cover(self, page, how):
+        """`page` in place of all this window shows. What it showed stays as it was, without looks, keys, dialogs or messages
+        until uncover()."""
+        if self.covered is None:
+            self.stop_watch()
+        before = self.toasts.get_child()
+        if hasattr(before, "stop"):
+            before.stop()
+        while (dlg := self.get_visible_dialog()) is not None:
+            dlg.force_close()
+        self.covered = how
+        self.shortcuts.set_propagation_phase(Gtk.PropagationPhase.NONE)
+        for name in self.list_actions():
+            self.lookup_action(name).set_enabled(False)
+        self.toasts.set_child(page)
+
+    def uncover(self):
+        page = self.toasts.get_child()
+        if hasattr(page, "stop"):
+            page.stop()
+        self.covered = None
+        self.shortcuts.set_propagation_phase(Gtk.PropagationPhase.BUBBLE)
+        for name in self.list_actions():
+            self.lookup_action(name).set_enabled(True)
+        self.toasts.set_child(self.body)
+        self.set_actions_sensitive()
+        self.render_current()
+        held, self.held = self.held, []
+        for dlg in held:
+            dlg.present(self)
+        self.poll()
+
+    def over(self, dlg):
+        """A dialog of the lock, the login or somebody's places."""
+        dlg.ks_over = True
+        dlg.present(self)
+
+    def note_locked(self, on):
+        """Kept in the app's own settings: a window closed while it was locked opens locked."""
+        path = os.path.abspath(self.doc.path)
+        gui_conf_set(window_locked=[p for p in gui_conf().get("window_locked") or [] if p != path] + ([path] if on else []))
+
+    def lock_window(self):
+        if self.node_view is not None:
+            view = self.node_view
+            threading.Thread(target=lambda: self.quietly(view.login.lock), daemon=True).start()
+            return self.node_locked()
+        accounts = self.me.get("kind") == "accounts"
+        if accounts:
+            self.quietly(lambda: nodeview.from_copy(SHARED_DIR, self.doc.dir))
+        self.note_locked(True)
+        self.cover(LockPage(self, self.person_name(), accounts, self.own_again, self.switch_user if accounts else None, self.doc.dir), "lock")
+
+    @staticmethod
+    def quietly(what):
+        try:
+            what()
+        except (KiwiError, OSError):
+            pass
+
+    def own_again(self, login):
+        """The person of this computer is back: with a login at the control node, which has done its work and ends, or a key."""
+        if login is not None:
+            threading.Thread(target=login.end, daemon=True).start()
+        self.note_locked(False)
+        self.uncover()
+        self.sync()
+        if getattr(self, "_closed_here", False):
+            self._closed_here = False
+            self.toggle_store()
+
+    def close_here(self):
+        """This computer's open copy of the secret store goes from its memory (Log out, Switch user)."""
+        if (self.store or {}).get("store") and not self.locked():
+            path, self._closed_here = self.doc.path, True
+            self.store = dict(self.store, open=False)
+            run_cli_then(self.cli, ["secrets", "lock", path], lambda *_: None)
+
+    def log_out(self):
+        if self.node_view is not None:
+            return self.leave(lambda: self.show_start())
+        self.lock_window()
+        self.close_here()
+
+    def switch_user(self):
+        if self.node_view is not None:
+            return self.leave(lambda: self.show_start(another=True))
+        self.quietly(lambda: nodeview.from_copy(SHARED_DIR, self.doc.dir))
+        self.note_locked(True)
+        self.close_here()
+        self.show_start(another=True)
+
+    def show_start(self, another=False, said=""):
+        """The login: of a shared computer, or for somebody else at an own one."""
+        own = self.person_name() if self.doc.path else ""
+        page = StartPage(self, not own, own, another)
+        self.cover(page, "start")
+        page.say(said)
+
+    def logged_in(self, login):
+        if self.doc.path and login.name == self.person_name():
+            return self.own_again(login)
+        self.quietly(lambda: nodeview.note_person(SHARED_DIR, login.name))
+        self.show_view(login)
+
+    def show_view(self, login):
+        self.covered = "view"
+        self.node_view = NodeView(self, login, not self.doc.path)
+        self.cover(self.node_view.split, "view")
+
+    def leave(self, then):
+        """The login on show ends, here at once and at the control node, before anybody else's begins."""
+        view, self.node_view = self.node_view, None
+        view.drop()
+        self.cover(bare_page(Adw.StatusPage(title="Logging out…")), "start")
+        view.login.api.timeout = 10
+
+        def work():
+            view.login.end()
+            GLib.idle_add(lambda: (then(), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def node_locked(self):
+        """The login on show is locked: by its person, or by the control node after its minutes unused."""
+        view, self.node_view = self.node_view, None
+        if view is None:
+            return
+        view.drop()
+        self.locked_view = view
+
+        def again(login):
+            self.locked_view = None
+            threading.Thread(target=view.login.end, daemon=True).start()        # (the locked one: the new one takes its place)
+            self.show_view(login)
+            self.node_view.open(view.where, stay=True)
+
+        def other():
+            self.locked_view, self.node_view = None, view
+            self.leave(lambda: self.show_start(another=True))
+        self.cover(LockPage(self, view.login.name, True, again, other), "view-lock")
+
+    def node_ended(self):
+        view, self.node_view = self.node_view, None
+        if view is not None:
+            view.drop()
+            self.show_start(said="The login ended.")
+
+    def end_login(self):
+        """The app closes: the login ends at the control node, also a locked one. A few seconds at most."""
+        views = [v for v in (self.node_view, getattr(self, "locked_view", None)) if v is not None]
+        self.node_view = self.locked_view = None
+        for v in views:
+            v.gone = True
+            v.login.api.timeout = 5
+            t = threading.Thread(target=v.login.end, daemon=True)
+            t.start()
+            t.join(6)
+
+    def end_shared(self):
+        """Forget network: this computer is no shared one any more."""
+        nodeview.forget(SHARED_DIR)
+        gui_conf_set(shared=False)
+        self.uncover()
 
     def protect(self, then=None):
         """The network's keys into the encrypted store, and the recovery key shown once."""
@@ -14234,9 +15314,10 @@ class Window(Adw.ApplicationWindow):
 
     def poll(self):
         """Ask again: the store, the fleet (quick), then the machines. Reads only."""
-        if not self.doc.path or self.polling or self.busy:
+        if not self.doc.path or self.polling or self.busy or getattr(self, "covered", None):
             return
         self.last_poll = time.time()
+        self.ask_me()
         self.watch_control()
         self.polling = True
         self.b_refresh.set_sensitive(False)
@@ -14908,6 +15989,8 @@ class Window(Adw.ApplicationWindow):
 
     # ---- actions ----
     def set_actions_sensitive(self):
+        if getattr(self, "covered", None):
+            return
         ok = bool(self.doc.path) and not self.busy and not self.locked()
         host = self.is_host()
         for name in ("render-all", "build-all"):
@@ -15610,6 +16693,8 @@ class Window(Adw.ApplicationWindow):
 
     def toast(self, text, kind=None, hint=""):
         text = uimod.node_silent(text, self.node_goes())
+        if getattr(self, "covered", None):            # (nothing of the network on a locked window: in the App log, for its person)
+            return self.remember(text, kind, hint) if self.doc.path else None
         # (plain text: a line of kiwi-server with "<fleet>" or "&" in it came up empty as markup)
         self.toasts.add_toast(Adw.Toast(title=text, use_markup=False))
         self.remember(text, kind, hint)
@@ -15954,6 +17039,12 @@ class Application(Adw.Application):
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
+    def do_shutdown(self):
+        for win in self.get_windows():
+            if isinstance(win, Window):
+                win.end_login()
+        Adw.Application.do_shutdown(self)
+
     def do_open(self, files, _n, _hint):
         self.path = files[0].get_path()
         self.do_activate()
@@ -15974,7 +17065,9 @@ class Application(Adw.Application):
                 return
             win = Window(self, cli)
             recent = load_recent()
-            if self.path or recent:
+            if gui_conf().get("shared") and nodeview.kept(SHARED_DIR) and not self.path:
+                win.show_start()
+            elif self.path or recent:
                 win.open_path(self.path or recent[0])
         win.present()
 
@@ -15982,5 +17075,6 @@ class Application(Adw.Application):
 if __name__ == "__main__":
     import signal
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (Gio.Application.get_default() and Gio.Application.get_default().quit(), False)[1])
     os.environ["KIWI_FROM_APP"] = "1"       # what its commands say names its buttons, not commands (util.from_an_app)
     sys.exit(Application().run(sys.argv))

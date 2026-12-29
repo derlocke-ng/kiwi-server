@@ -192,13 +192,13 @@ class TestWhoseThisComputerIs(WebBase):
 
     def test_the_person_is_known_while_the_control_node_is_away(self):
         with mock.patch.object(self.c, "person_of", return_value="mira"), mock.patch.object(self.c, "role_of", return_value="admin"):
-            self.assertEqual(self.me(), {"kind": "accounts", "person": "mira", "role": "admin", "node": "open", "opens": False})
+            self.assertEqual(self.me(), {"kind": "accounts", "person": "mira", "role": "admin", "node": "open", "opens": False, "locks": True})
             self.c.lock_store()
             self.assertEqual({k: self.me()[k] for k in ("node", "opens")}, {"node": "closed", "opens": True})
             self.assertFalse(self.me("password")["opens"])          # (there the network password opens it, as before)
         self.server.should_exit = True
         with mock.patch.object(controlsync, "api_for", side_effect=util.NamedError("control-node-silent", "does not answer")):
-            self.assertEqual(self.me(), {"kind": "accounts", "person": "mira", "role": "admin", "node": "away", "opens": False})
+            self.assertEqual(self.me(), {"kind": "accounts", "person": "mira", "role": "admin", "node": "away", "opens": False, "locks": True})
         kept = json.loads(util.read_text(os.path.join(self.here, controlsync.PERSON)))
         self.assertEqual(kept, {"person": "mira", "role": "admin"})
 
@@ -206,6 +206,29 @@ class TestWhoseThisComputerIs(WebBase):
         with mock.patch.object(self.c, "person_of", return_value="kai"), mock.patch.object(self.c, "role_of", return_value="operator"):
             self.c.lock_store()
             self.assertEqual((self.me()["node"], self.me()["opens"]), ("closed", False))
+
+    def test_what_ends_a_lock_is_checked_on_this_computer(self):
+        copy = self.c.store.dir                     # (a copy with the salt and the list of keys: as every admin's computer has)
+        self.server.should_exit = True              # the control node is away
+        self.assertTrue(nodeview.unlocks(copy, password=self.PW))
+        for no in ({"password": "another password"}, {"password": ""}, {}, {"recovery": ""}, {"recovery": self.key}, {"recovery": "AGE-SECRET-KEY-1"}):
+            self.assertFalse(nodeview.unlocks(copy, **no), no)
+        key, public = storemod.keygen(self.c.store.pq())
+        ways = [(n, public if n == "recovery" else k) for n, k in self.c.store.ways()]
+        with mock.patch.object(storemod.Store, "ways", return_value=ways):
+            self.assertTrue(nodeview.unlocks(copy, recovery=" %s\n" % key))
+        self.assertFalse(nodeview.unlocks(self.here, password=self.PW))
+
+    def test_somebody_else_logs_in_with_the_address_alone(self):
+        shared = os.path.join(self.tmp, "shared")
+        nodeview.from_copy(shared, self.here)
+        nodeview.note_person(shared, "jonas")
+        nodeview.from_copy(shared, self.here)       # (each Switch user: the names stay)
+        self.assertEqual(nodeview.kept(shared)["people"][0]["name"], "jonas")
+        self.assertEqual(os.listdir(shared), ["shared.json"])
+        self.assertNotIn("pixel", util.read_text(os.path.join(shared, "shared.json")))
+        with self.assertRaisesRegex(util.KiwiError, "no control node"):
+            nodeview.from_copy(shared, self.tmp)
 
     def test_the_networks_kind_by_this_copy(self):
         for salt, ways, kind in ((True, ["control"], "password"), (False, ["control"], "accounts"), (False, ["desktop"], "password")):

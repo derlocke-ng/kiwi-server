@@ -11,7 +11,7 @@ import ssl
 import time
 import urllib.parse
 
-from . import controlsync, util
+from . import controlsync, store as storemod, util
 from .util import KiwiError
 
 COOKIE = "kiwi_session"
@@ -80,6 +80,34 @@ def forget_person(folder, name):
         _keep(folder, dict(got, people=[p for p in got["people"] if p["name"] != name]))
 
 
+def from_copy(folder, fleet_dir):
+    """Somebody else logs in at an own computer (Switch user): the address and the CA come from its person's copy of the network,
+    nothing else does."""
+    r = controlsync.remote_of(fleet_dir)
+    if not r:
+        raise KiwiError("This network has no control node to log in at.")
+    ca = controlsync.network_ca(fleet_dir, r["url"])
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    if os.path.isfile(ca):
+        util.write_text(os.path.join(folder, CA), util.read_text(ca), 0o644)
+    had = kept(folder)
+    _keep(folder, {"url": r["url"], "address": r.get("address"), "people": had["people"] if had and had["url"] == r["url"] else []})
+
+
+def unlocks(fleet_dir, password=None, recovery=None):
+    """Does what was typed on the lock screen belong to this copy's network? Checked here, so also while the control node is away."""
+    st = storemod.Store(fleet_dir)
+    ways = dict(st.ways()) if st.exists() else {}
+    try:
+        if recovery is not None:
+            key = "".join(recovery.split())
+            return storemod.is_identity(key) and storemod.public_of(key) == ways.get("recovery")
+        salt = util.read_text(os.path.join(fleet_dir, "control", "salt")).strip()
+        return bool(password) and storemod.public_of(storemod.password_identity(password, salt, st.pq())) == ways.get("control")
+    except (OSError, ValueError, KiwiError):
+        return False
+
+
 def api_of(folder):
     got = kept(folder)
     if not got:
@@ -132,8 +160,8 @@ class Login:
             raise Ended("Nobody is logged in.")
         if not re.fullmatch(r"/(?![/\\])[^\s\\]*", path):
             raise KiwiError("That is no place of the control page.")
-        api = self.api
-        headers = {"Host": api.u.netloc, "Accept": accept, "Cookie": "%s=%s" % (COOKIE, self._token)}
+        api, sent = self.api, self._token
+        headers = {"Host": api.u.netloc, "Accept": accept, "Cookie": "%s=%s" % (COOKIE, sent)}
         data = None
         if method == "POST":
             data = urllib.parse.urlencode([(k, x) for k, v in dict(fields or {}, csrf=self.csrf).items() if v is not None
@@ -150,8 +178,8 @@ class Login:
             conn.close()
         for line in r.headers.get_all("set-cookie") or []:
             name, _is, value = line.split(";", 1)[0].partition("=")
-            if name.strip() == COOKIE and controlsync.SESSION_TOKEN.fullmatch(value.strip()):
-                self._token = value.strip()
+            if name.strip() == COOKIE and controlsync.SESSION_TOKEN.fullmatch(value.strip()) and self._token == sent:
+                self._token = value.strip()         # (an answer that comes after end() brings no login back)
         if r.status == 423:
             raise Locked("Locked at the control node.")
         if r.status == 401 or r.status in (302, 303) and (r.headers.get("location") or "").partition("?")[0] == "/login":

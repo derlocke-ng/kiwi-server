@@ -1883,20 +1883,32 @@ PERSON = "control/person"       # who this computer's person is, as the control 
 
 def kind_here(fleet_dir):
     """The network's kind by this copy, also while its store is closed: with accounts there is no network password, so no salt."""
+    if os.path.isfile(os.path.join(fleet_dir, "control", "salt")):
+        return "password"
     st = storemod.Store(fleet_dir)
-    return "password" if os.path.isfile(os.path.join(fleet_dir, "control", "salt")) or not st.exists() or "control" not in dict(st.ways()) else "accounts"
-
-
-def me_api(fleet_dir, key=None):
-    """Whose this computer is: {kind: accounts or password, person, role, node: open, closed, away or none, opens}. `node`: the control
-    node's secret store; `opens`: this computer's key can open it now (Api.open_store). While it is away: the person as it said last."""
-    out = {"kind": kind_here(fleet_dir), "person": "", "role": "", "node": "none", "opens": False}
-    path = os.path.join(fleet_dir, PERSON)
     try:
-        kept = json.loads(util.read_text(path))
+        return "accounts" if st.exists() and "control" in dict(st.ways()) else "password"
+    except KiwiError:           # (a damaged list of keys: said where it is read)
+        return "password"
+
+
+def me_kept(fleet_dir):
+    """me_api without asking the control node: the person as it said last."""
+    out = {"kind": kind_here(fleet_dir), "person": "", "role": "", "node": "none", "opens": False,
+           "locks": os.path.isfile(os.path.join(fleet_dir, "control", "salt")) or bool(remote_of(fleet_dir))}
+    try:
+        kept = json.loads(util.read_text(os.path.join(fleet_dir, PERSON)))
         out.update({k: str(kept[k]) for k in ("person", "role") if isinstance(kept, dict) and kept.get(k)})
     except (OSError, ValueError):
         pass
+    return out
+
+
+def me_api(fleet_dir, key=None):
+    """Whose this computer is: {kind: accounts or password, person, role, node: open, closed, away or none, opens, locks}. `node`: the
+    control node's secret store. `opens`: this computer's key can open that now (open_there). `locks`: a lock of Kiwi Server's window has
+    something here that ends it. While the control node is away: the person as it said last."""
+    out = me_kept(fleet_dir)
     if not remote_of(fleet_dir):
         return out
     try:
@@ -1911,7 +1923,7 @@ def me_api(fleet_dir, key=None):
     if not (closed and me.get("why") == "store-closed"):        # (closed and not even in its copy: it does not know, we may)
         new = {"person": str(me.get("person") or ""), "role": str(me.get("role") or "")}
         if new != {k: out[k] for k in new}:
-            util.write_text(path, json.dumps(new) + "\n", 0o600)
+            util.write_text(os.path.join(fleet_dir, PERSON), json.dumps(new) + "\n", 0o600)
         out.update(new)
     return dict(out, node="closed" if closed else "open", opens=closed and out["kind"] == "accounts" and out["role"] == "admin")
 

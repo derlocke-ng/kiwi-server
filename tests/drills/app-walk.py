@@ -214,6 +214,90 @@ def never_waits():
     gui.run_cli = run_cli
 
 
+def labels(w):
+    """Every word on a screen."""
+    return [x.get_label() for x in walk(w) if isinstance(x, Gtk.Label) and x.get_mapped() and x.get_label()]
+
+
+def persons(win):
+    """The person at the foot of the sidebar, the lock, the login of a shared computer and somebody's places (backlog 670)."""
+    at("the person's menu")
+    yield from until(lambda: win.me.get("kind"), "whose computer this is")
+    if win.person_name() != "admin" or [e[1] for e in win.person_entries()] != ["Lock", "Log out"]:
+        raise RuntimeError("with one password the person is %r, with %s" % (win.person_name(), win.person_entries()))
+    if [w for w in labels(win.person) if "ccount" in w or "mergency" in w]:
+        raise RuntimeError("a network with one password speaks of accounts: %s" % labels(win.person))
+    win.person.popup()
+    yield from settled()
+    win.person.popdown()
+    at("the locked window")
+    before = win.get_content().get_child()
+    win.lock_window()
+    yield from settled()
+    if win.get_content().get_child() is before or win.lookup_action("open").get_enabled() or "Locked" not in labels(win.get_content()):
+        raise RuntimeError("the locked window still shows the network, or takes its keys")
+    win.toast("a message of the network")
+    win.alert("Held", "while it is locked")
+    if win.get_visible_dialog() is not None or len(win.held) != 1:
+        raise RuntimeError("a dialog of the network came over the lock")
+    win.held.clear()
+    win.own_again(None)
+    yield from settled()
+    if win.get_content().get_child() is not before or not win.lookup_action("open").get_enabled():
+        raise RuntimeError("the window did not come back as it was")
+    at("a computer of a person with an account")
+    had, win.me = win.me, {"kind": "accounts", "person": "mira", "role": "admin", "node": "closed", "opens": True, "locks": True}
+    win.update_store()
+    if [e[1] for e in win.person_entries()] != ["Lock", "Switch user", "Log out"] or not win.store_banner.get_revealed() \
+            or win.store_banner.get_button_label() != "Open secret store" or win.pages.get_visible_child_name() == "empty":
+        raise RuntimeError("the control node's closed store: the banner over the area, with one button")
+    at("the login of a shared computer")
+    os.makedirs(gui.SHARED_DIR, exist_ok=True)
+    gui.nodeview._keep(gui.SHARED_DIR, {"url": "https://control.example", "address": None, "people": [{"name": "jonas", "at": 1}]})
+    win.show_start()
+    yield from settled()
+    seen = labels(win.get_content())
+    for w in ("Log in", "Last used here", "jonas", "Another name", "Log in with account", "Can't log in?"):
+        if w not in seen:
+            raise RuntimeError("the login lacks %r: %s" % (w, seen))
+    win.get_content().get_child().help()
+    yield from settled()
+    close_dialogs(win)
+    at("somebody's places")
+    login = madeup.Login(gui, win)
+    win.logged_in(login)
+    yield from settled(900)
+    view = win.node_view
+    if view.title.get_title() != "Overview" or "Switch user" not in [e[1] for e in view.entries()]:
+        raise RuntimeError("the control page's Overview is not drawn: %s" % view.title.get_title())
+    for path in ("/machines", "/services", "/hosts/papaya", "/settings", "/jobs/7"):
+        view.open(path)
+        yield from settled(700)
+        if not labels(view.column.widget):
+            raise RuntimeError("%s is empty" % path)
+    view.go_back()
+    yield from settled()
+    view.do({"post": "/run", "fields": {"action": "check"}, "type": "job"}, {"at": "x"})
+    yield from settled()
+    if login.posted != [("/run", {"action": "check", "at": "x"})] or view.where != "/jobs/7":
+        raise RuntimeError("a button's form went as %s, to %s" % (login.posted, view.where))
+    at("somebody's login ends")
+    win.lock_window()
+    yield from settled()
+    if win.node_view is not None or labels(view.column.widget) or "jonas" not in " ".join(labels(win.get_content())):
+        raise RuntimeError("the locked login's place is still there")
+    win.locked_view, win.node_view = None, view
+    win.switch_user()
+    yield from until(lambda: win.covered == "start" and login.ended, "the login's end")
+    yield from settled()
+    if any("papaya" in w for w in labels(win.get_content())):
+        raise RuntimeError("something of the login before is on the screen")
+    gui.nodeview.forget(gui.SHARED_DIR)
+    win.me = had
+    win.own_again(None)
+    yield from settled()
+
+
 def script(win):
     at("the welcome page")
     yield 1200
@@ -246,6 +330,8 @@ def script(win):
             raise RuntimeError("Overview of a network nobody has installed yet has no Setup steps: %s" % titles)
     at("Overview")
     yield from settled()
+    if not FRESH:
+        yield from persons(win)
 
     for key, title, _picture, _group in gui.areasmod.keys():      # every area of the sidebar: a page of its own
         at("the area %s" % title)

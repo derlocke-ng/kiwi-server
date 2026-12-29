@@ -449,7 +449,7 @@ if [ -w /run/kiwi-server ]; then
 fi
 """
 
-SCRIPT = HUMAN + "\necho '" + MARK + "'\n" + PROBE
+SCRIPT = HUMAN + "\necho\necho '" + MARK + "'\n" + PROBE
 
 _HEALTH = re.compile(r"\((?:health: )?(healthy|unhealthy|starting)\)")
 # podman's healthchecks are transient units named after their container: <64 hex>-<16 hex> (podman 4.6 to 5),

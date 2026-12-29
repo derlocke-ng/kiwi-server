@@ -450,7 +450,8 @@ it needs, is for your data protection officer to decide.
 
 ## The machine agents' reports
 
-Use agents and install media from the same release as your control node.
+Build your install media again after this update.
+An updated agent waits for the control node to be updated before it accepts replies.
 
 The machine agent on each machine (the background service that reports to the control node)
 signs its report with a key of its own,

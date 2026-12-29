@@ -1068,6 +1068,13 @@ def ca_skip(fleet, names, say=util.say):
     say("the finish does not wait for %s: it needs a new link file to know the new CA" % ", ".join(names))
 
 
+def ca_finishing(fleet, state):
+    """Finish removed the cross certificate and only the record still needs to be saved."""
+    ca = state.get("ca") or {}
+    return bool(isinstance(ca, dict) and isinstance(ca.get("begun"), str) and ca["begun"] and not ca.get("undo")
+                and certs.finished_rotation(ca_dir(fleet)))
+
+
 def ca_undoes(fleet, state):
     """Since when the way back of the CA's rotation is under way (0: begun before it was noted), or None."""
     began = (state.get("ca") or {}).get("undo")
@@ -1096,9 +1103,12 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
         raise KiwiError("not finished: it waits for %s. Finishing now would cut them off" % waits_words(waits))
     if undo:
         there, begun = certs.under_way(d), (state.get("ca") or {}).get("undo")
-        # (first, so that the control node goes on with one that is cut off)
-        state["ca"] = dict(state.get("ca") or {}, undo=int(time.time())) if there else None
-        _save(fleet, state)
+        # Only record an Undo that is starting or resuming. A stale request must leave Finish intact.
+        if there and not os.path.isfile(os.path.join(d, certs.OLD_PEM)) and not certs.undo_begun(d):
+            raise KiwiError("Finish was interrupted. Run Finish again.")
+        if there or begun:
+            state["ca"] = dict(state.get("ca") or {}, undo=int(time.time())) if there else None
+            _save(fleet, state)
         labels = certs.undo_rotation(d) if there or not begun else []       # (else only its note was left)
         if there:
             state["ca"] = None
@@ -1106,7 +1116,9 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
         say("the old CA signs again and is the only one trusted; %d certificates of the machines issued again by it" % len(labels))
         return labels
     if finish:
-        if certs.under_way(d) or not state.get("ca"):       # (else a finish was cut off before its note)
+        if (state.get("ca") or {}).get("undo"):
+            raise KiwiError("Undo was interrupted. Run Undo again.")
+        if not ca_finishing(fleet, state):
             certs.finish_rotation(d)
         _finished(state, "ca", (state.get("ca") or {}).get("begun"))
         state["ca"] = None
@@ -1118,6 +1130,8 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
         say("a rotation of the CA is under way since %s: both CAs are trusted. Finish it (--finish) once every machine, "
             "desktop and linked network has the new one; --undo goes back" % timeline.said_at((state.get("ca") or {}).get("begun") or "?"))
         return []
+    if ca_finishing(fleet, state):
+        raise KiwiError("Finish was interrupted. Run Finish again.")
     kind = certs.ca_key_kind(key_type or tls.get("ca_key"))
     labels = certs.begin_rotation(d, kind, int(tls.get("days") or certs.DAYS), tls.get("name_constraints"))
     state["ca"] = {"begun": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why, "kind": kind}
@@ -1170,7 +1184,7 @@ def overview(fleet, ms=None, unknown=()):
     d = ca_dir(fleet)
     ca = None
     if os.path.isfile(os.path.join(d, "kiwiCA.pem")):
-        ca = {"under_way": certs.under_way(d), "begun": (state.get("ca") or {}).get("begun"),
+        ca = {"under_way": certs.under_way(d), "finishing": ca_finishing(fleet, state), "begun": (state.get("ca") or {}).get("begun"),
               "kind": (state.get("ca") or {}).get("kind"), "last": last.get("ca")}
     wg_dir = fleet.resolve_path("secrets/wg-easy")
     masters = []
@@ -1738,7 +1752,7 @@ def phones_kept(path, fleet, now):
     """What kiwi-phones.json says: {name: {seen, told, near, ...}}, {"unsure": when it was lost} for a device it may have named. `fleet`: or
     what loads it, asked only then."""
     got = _said(path, agents=False)
-    good = {n: e for n, e in (got or {}).items() if isinstance(e, dict) and isinstance(e.get("told", []), list)
+    good = {n: e for n, e in (got or {}).items() if isinstance(e, dict) and (e.get("told") is None or isinstance(e["told"], list))
             and all(e.get(k) is None or _time(e[k]) for k in ("seen", "near", "unsure")) and any(e.get(k) for k in ("seen", "near", "unsure"))}
     if got is not None and good == got:
         return got

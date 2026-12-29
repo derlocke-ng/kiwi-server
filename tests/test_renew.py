@@ -1027,6 +1027,17 @@ class TestTheChange(Base):
                 r.clean(["new.iso"], force=True)
                 self.assertEqual("new.iso" in w.store, there, (r.said, r.rec()))
 
+    def test_a_hold_on_return_also_checks_health(self):
+        r = self.w.begin()
+        r.note(phase="return", started=True, off=False, images_left=True, tries=0)
+        r.role = mock.Mock(side_effect=renew.ImagesWaiting("trifle"))
+        r.well = mock.Mock(side_effect=[[], ["ring:7500"]])
+        self.assertRaises(renew.ImagesWaiting, r.step)
+        with self.assertRaisesRegex(renew.Stuck, "ring:7500"):
+            r.step()
+        self.assertEqual(r.well.call_count, 2)
+        self.assertEqual(r.rec()["phase"], "return")
+
     def test_waiting_containers_do_not_restart_the_only_master_that_went_back(self):
         w = self.w
         r = w.begin()
@@ -1443,6 +1454,38 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual([x.split()[0] for x in second["images"]], ["music"])
         self.assertIn("music", second["error"])
         self.assertEqual(set(self.w["gate-b"].store.values()), {OLD, NEW})
+
+    def test_only_the_missing_image_can_release_the_rollback_image(self):
+        self.answers = {"gate": ["photo=held music=back", "photo=current", "photo=current", "music=current"]}
+        self.assertEqual(self.update("gate")[0], 75)
+        self.look(1)
+        self.assertIn(GATE, self.w["gate"].store)
+        self.look(1)
+        self.assertNotIn(GATE, self.w["gate"].store)
+
+    def test_missing_images_survive_another_update_and_the_watch(self):
+        self.answers = {"gate": ["photo=held music=back", "photo=current", "photo=current", "photo=current", "music=new"]}
+        with mock.patch.object(careful, "unclaim") as release:
+            rc, out, err = self.update()
+            self.assertEqual(rc, 75, out + err)
+            self.assertEqual([call.args[0].name for call in release.call_args_list], ["gate", "gate-b"])
+            self.assertIn("gate-b: update complete", out)
+        rc, out, err = self.update()
+        self.assertEqual(rc, 75, out + err)
+        self.assertIn("gate-b: update complete", out)
+        self.assertIn("music", out)
+        self.look(1)
+        self.assertIn(GATE, self.w["gate"].store)
+        self.look(1)
+        self.assertNotIn(GATE, self.w["gate"].store)
+
+    def test_a_held_container_does_not_prevent_rollback(self):
+        w = self.w["gate"]
+        self.answers = {"gate": ["photo=current"] + ["photo=held"] * renew.TRIES + ["photo=current"]}
+        with mock.patch.object(careful, "unwell", lambda *a, **kw: ["ring:7500"] if w.runs == NEW else []):
+            rc, out, err = self.update()
+        self.assertEqual((rc, w.runs), (1, OLD), out + err)
+        self.assertNotIn("gate-b: role", self.log)
 
     def test_a_held_image_that_was_updated_after_the_reboot_is_done(self):
         self.answers = {"gate": ["photo=held", "photo=new"]}

@@ -1443,23 +1443,24 @@ class Renderer:
         if host.target != "armbian" and not host.cfg.get("disk"):
             raise KiwiError("%s: disk: is required to build an ISO (it is wiped on boot)" % host.name)
         builder = host.target == "armbian" and host.cfg["armbian"].get("encrypt") and host.cfg["armbian"].get("builder")
-        if builder:
-            armbian_build.check_builder_dir(host)        # before removing the last image and its checksum
         os.makedirs(o.media, exist_ok=True)
         isomod.room_for(os.path.dirname(o.media), host.name, isomod.THIN_ROOM if thin.wanted() and host.target in ("coreos", "ucore") else isomod.MEDIA_ROOM)
-        thin.drop(o.iso)        # made anew, and maybe the other way than before (another operating system)
+        if builder:
+            # The builder verifies the download before replacing the old image.
+            armbian_build.image(host, o.iso)
+        else:
+            thin.drop(o.iso)        # made anew, and maybe the other way than before (another operating system)
         if host.target == "armbian":        # (a board's image of the other kind, encrypted or not, would be found first)
             for end in (".img", ".img.xz"):
                 previous = os.path.join(o.media, host.name + end)
+                if builder and previous == o.iso:
+                    continue
                 thin.drop(previous)
                 if os.path.isfile(previous + ".sha256"):
                     os.unlink(previous + ".sha256")
-        if builder:
-            # encrypted: built with Armbian's framework on its builder; the rest comes with adopt and apply
-            armbian_build.image(host, o.iso)
-        elif host.target == "armbian":       # the board's own image, the first boot written in
-            base = armbian_t.base_image(self.tc, host.cfg["armbian"], cache_dir)
-            armbian_t.image(self.tc, host, util.read_text(o.script), base, o.iso, o.work)
+            if not builder:        # the board's own image, the first boot written in
+                base = armbian_t.base_image(self.tc, host.cfg["armbian"], cache_dir)
+                armbian_t.image(self.tc, host, util.read_text(o.script), base, o.iso, o.work)
         elif host.target == "debian":
             base = isomod.debian_base_iso(self.tc, host.cfg["debian"], cache_dir)
             isomod.debian_iso(self.tc, host, o.preseed, o.files, o.iso, base, o.work)
@@ -4520,7 +4521,9 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
                 return None
             if not kept:
                 util.write_text(base + ".renewal", "made for a change of its OS image\n", 0o600)
-            renewal.begin(server["id"], thin.find(r.build(h, cache).iso), _iso_key(h), version, had, update=r.updating or h.name in getattr(r, "catch_up", ()))
+            renewal.begin(server["id"], thin.find(r.build(h, cache).iso), _iso_key(h), version, had,
+                          update=r.updating or h.name in getattr(r, "catch_up", ()),
+                          pending_images=getattr(r, "pending_images", {}).get(h.name))
         except (KiwiError, OSError) as e:
             raise renewmod.NotNow("its OS image stays as it is: %s" % (str(e).splitlines() or ["?"])[-1])
         finally:
@@ -6755,7 +6758,7 @@ def cmd_apply(args):
     failed = []
     waiting = set()
     os_held = set()        # a release that failed before: no automatic retry at every status check
-    image_lines, images_held = {}, set()
+    r.pending_images, images_held = {}, set()
     checking = os.urandom(16).hex()
     missed = {n for n, action in (remembered.get("apply_waiting") or {}).items() if action == "update"}
     # A setup over SSH and the watch that sends a blank master its role cannot do a careful update.
@@ -6801,10 +6804,18 @@ def cmd_apply(args):
             if not os.environ.get("KIWI_CONTROL_JOB"):
                 change_state(fleet, lambda state: state.setdefault("apply_waiting", {}).update({name: "update"}))
 
-    def image_result(name, rc, lines):
+    def image_result(name, rc, lines, after_boot=False):
         # A master in RAM gets its role again after the reboot. Only a later answer for the same image replaces one.
-        image_lines.setdefault(name, []).extend(lines)
-        missing = jobsummary.image_waits("\n".join(image_lines[name]))
+        rec = renewmod.record(remembered, name)
+        previous = r.pending_images.get(name, rec.get("pending_images") or {})
+        pending = r.pending_images[name] = dict(previous)
+        missing = jobsummary.image_waits("\n".join(lines), pending=pending)
+        if pending != previous and (after_boot or getattr(args, "watching", False) and rec.get("images_left")):
+            def save(state):
+                current = (state.get(renewmod.KEY) or {}).get(name)
+                if current and current.get("images_left"):
+                    current["pending_images"] = pending
+            change_state(fleet, save)
         images_held.discard(name)
         for what in missing:
             util.say("%s: image waits: %s" % (name, what))
@@ -7047,7 +7058,7 @@ def cmd_apply(args):
                     util.say("%s: applying itself and updating its container images" % h.name)
                     rc, tgt = remote.run_apart(tgt, self_apply(True, address=address, follow=True), prefix=prefix,
                                                again=lambda: remote.reach(h), images=lines, unit="kiwi-self-apply")
-                    image_result(h.name, rc, lines)
+                    image_result(h.name, rc, lines, after_boot)
                     if rc not in (0, 75):
                         raise KiwiError("its own apply or update failed")
                 else:
@@ -7095,7 +7106,7 @@ def cmd_apply(args):
             if update:      # an apply fetches newer images; this brings them into use (only what changed restarts)
                 util.say("%s: newer container images into use" % h.name)
                 image_rc, tgt = remote.run_apart(tgt, UPDATE_IMAGES, prefix=prefix, again=anew, images=lines)
-                image_result(h.name, image_rc, lines)
+                image_result(h.name, image_rc, lines, after_boot)
             if unlock.wanted(h):
                 try:
                     unlock.bind(h, tgt, servers)
@@ -7211,6 +7222,8 @@ def cmd_apply(args):
                 # a change of its OS image that broke off: first to its end, whatever state the machine is in
                 try:
                     ended, why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []), lambda h=h: others_carry(h))
+                except renewmod.ImagesWaiting:
+                    continue        # healthy, still waiting, and no turn claimed yet
                 except renewmod.NotNow as e:
                     behind.append(h.name)
                     util.warn("%s: skipped: %s (OS image update postponed)" % (h.name, e))
@@ -7315,7 +7328,7 @@ def cmd_apply(args):
                     behind.append(h.name)
                     util.warn("%s: %s (OS image update postponed)" % (h.name, e))
                 except renewmod.ImagesWaiting:
-                    raise
+                    pass            # check the master and release its turn below
                 except renewmod.Stuck as e:
                     raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, str(e).rstrip("."), left))
                 except KiwiError as e:
@@ -11287,6 +11300,8 @@ def _rotation_waits(args, fleet, what, master=None):
     reports = os.environ.get("KIWI_AGENT_REPORTS")
     fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
     if reports is not None:
+        if what == "ca" and rotate.ca_finishing(fleet, rotate.load(fleet)):
+            return []
         seen = os.environ.get("KIWI_AGENTS_SEEN") or ""
         machines, desktops = rotate.agent_reports(fleet, reports, rotate.agents_seen(seen, fleet, time.time()), sure=True)
         # (the apps each machine's containers are of: the pieces' sums beside the reports, in the control node's memory)

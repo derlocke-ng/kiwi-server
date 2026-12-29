@@ -411,6 +411,60 @@ class Restarted(WebBase):
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         self.assertTrue(self.has("devices/probe-eight.conf"))
 
+    def test_an_unchanged_older_opening_can_be_locked_by_hand(self):
+        st = self.c.store
+        os.remove(st._file_digest_path())
+        os.remove(os.path.join(st.runtime(), storemod.RECIPIENTS))
+        self.c.lock_store()
+        self.assertTrue(self.c.locked())
+
+    def test_a_password_change_needs_no_copy_of_unchanged_files(self):
+        st = self.c.store
+        _, public = storemod.keygen(st.pq())
+        util.write_bytes(st.file, storemod.encrypt_to(public, storemod.snapshot(st.link)), 0o600)
+        # Even a stale recipients file cannot turn an unmatched identity into a damaged archive.
+        with self.assertRaises(storemod.WrongKey):
+            st.unlock(self.c._identity)
+        util.write_text(st.recipients, st._ways_text([("control", public)], st.store_id()))
+        with mock.patch.object(st, "keep", side_effect=OSError("full")):
+            self.assertEqual(self.c.reload_if_pushed(), "locked")
+        self.assertTrue(self.c.locked())
+
+    def test_a_failed_age_command_leaves_the_store_open(self):
+        st = self.c.store
+        self.pushed_over_ssh()
+        real = storemod._decrypt
+        for file in ("fleet", "secrets"):
+            def fail(key, path):
+                if ("kiwi-blob-" in path) == (file == "secrets"):
+                    return mock.Mock(returncode=125, stderr=b"container not running")
+                return real(key, path)
+            with self.subTest(file=file), mock.patch.object(storemod, "_decrypt", fail), self.assertRaises(util.KiwiError):
+                self.c.reload_if_pushed()
+            self.assertTrue(st.is_open() and os.path.exists(self.c.fleet_path))
+
+    def test_spare_cleanup_preserves_a_replaced_store_during_a_push(self):
+        from kiwiserver import takeover
+        st = self.c.store
+        data = storemod.snapshot(st.link)
+        util.write_bytes(st.file, util.read_bytes(st.file)[:-1], 0o600)
+        with mock.patch.object(storemod.Store, "closing", return_value=contextlib.nullcontext(False)):
+            takeover.tidy(st.dir)
+        saved, = [f for f in os.listdir(self.c.dir) if f.startswith("secrets.age.unsaved-")]
+        self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)), data)
+
+    def test_an_older_opening_with_local_edits_and_a_store_only_push(self):
+        st = self.c.store
+        os.remove(st._file_digest_path())
+        pushed = storemod.encrypt_bytes(st.recipients, storemod.with_files(storemod.snapshot(st.link), {"other": b"remote"}))
+        util.write_bytes(st.file, pushed, 0o600)
+        util.write_text(os.path.join(st.link, "mine"), "mine")
+        self.restart()
+        self.assertEqual(util.read_bytes(st.file), pushed)
+        self.assertTrue(self.has("other"))
+        kept, = [f for f in os.listdir(self.c.dir) if f.startswith("secrets.age.unsaved-")]
+        self.assertIn(b"mine", storemod.decrypt_file(self.secret, os.path.join(self.c.dir, kept)))
+
     def test_open_when_the_control_node_updated(self):
         st = self.c.store
         os.remove(st._file_digest_path())
@@ -552,7 +606,7 @@ class Restarted(WebBase):
         st = self.c.store
         before = storemod.snapshot(st.link)
         other = storemod.encrypt_to(storemod.keygen()[1], before)
-        for data in (util.read_bytes(st.file)[:-8], other, other[:60]):
+        for data in (util.read_bytes(st.file)[:-8], other[:60]):
             with self.subTest(size=len(data)):
                 util.write_bytes(st.file, data, 0o600)
                 if data == other[:60]:         # even with another list, the header has to open
@@ -589,6 +643,14 @@ class Restarted(WebBase):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         self.assertTrue(self.has("pushed.conf"))
 
+    def test_a_damaged_archive_does_not_count_as_a_password_attempt(self):
+        self.c.lock_store()
+        with mock.patch.object(self.c, "_open", side_effect=storemod.BrokenArchive("damaged")):
+            for _ in range(5):
+                self.assertIsNone(self.c.login(self.PW, "192.168.1.7"))
+        self.assertIn("damaged", self.c.login_why)
+        self.assertTrue(self.c.login(self.PW, "192.168.1.7"))
+
     def test_a_busy_store_is_no_wrong_password(self):
         """Six logins while another process held the store locked the person out for ten minutes."""
         c = self.c
@@ -609,16 +671,9 @@ class Restarted(WebBase):
         fleet = util.read_bytes(c.fleet_path + ".age")
         util.write_bytes(c.fleet_path + ".age", fleet[:-9], 0o600)          # cut on its way
         util.write_text(c.fleet_path, "changed")
-        real, seen = storemod.decrypt_file, []
-
-        def damaged(key, path):
-            if path == c.fleet_path + ".age":
-                seen.append(path)
-                raise util.KiwiError("the file is damaged")
-            return real(key, path)
-        with mock.patch.object(storemod, "decrypt_file", damaged), self.assertRaisesRegex(util.KiwiError, "damaged"):
+        with self.assertRaises(storemod.BrokenArchive):
             c.reload_if_pushed()
-        self.assertTrue(seen and c.locked())
+        self.assertTrue(c.locked())
         self.assertFalse(os.path.lexists(c.fleet_path) or os.path.lexists(st.link))
         saved, = [f for f in os.listdir(c.dir) if f.startswith("fleet.yaml.age.unsaved-")]
         self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(c.dir, saved)), b"changed")

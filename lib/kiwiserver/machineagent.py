@@ -60,7 +60,7 @@ by() {          # SEND: a function that asks $URL with "${lan_opt[@]}" and print
     way "$was"; out=$first
 }
 kiwi_header() {      # FIELD HEADERS: HTTP field names ignore case, and spaces and tabs around the value do not count
-    LC_ALL=C awk -v field="x-kiwi-$1:" 'index(tolower($0), field) == 1 { sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t]*\r?$/, ""); print }' "$2"
+    LC_ALL=C awk -v field="x-kiwi-$1:" 'index(tolower($0), field) == 1 { sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t]*\r?$/, ""); value=$0 } END { print value }' "$2"
 }
 '''
 
@@ -188,7 +188,7 @@ fetch() {       # KIND CHECKSUM FILE: one piece from the control node, signed fo
     code=$(curl -sS "${lan_opt[@]}" --max-time 300 --cacert "$d/ca.pem" -o "$out.got" -D "$out.head" -w '%{http_code}' \
         -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $when" -H "X-Kiwi-Sign: $s" "$URL/api/pieces/$kind" 2>/dev/null)
     if [ "$code" != 200 ]; then engine_said="the control node did not give the $kind piece ($code): $(head -c 160 "$out.got" 2>/dev/null | tr '\n' ' ')"; return 1; fi
-    told=$(tr -d '\r' < "$out.head" | sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' | tail -n 1)
+    told=$(kiwi_header sign "$out.head")
     have=$(sig < "$out.got")
     if [ -z "$told" ] || [ "$told" != "$have" ]; then engine_said="the $kind piece is not signed by the control node"; return 1; fi
     if [ "$kind" = secret ] || [ "$kind" = near ]; then
@@ -843,6 +843,7 @@ else
     exec 9>"${KIWI_AGENT_RUN:-/run}/kiwi-agent.lock"; flock -n 9 || exit 0
     (wg_next) || true               # (in a subshell: the stack's settings it reads stay there)
     timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
+    echo >> "$body" || exit 1
     # Keep the results until the control node takes them. An update that ends meanwhile goes with the next report.
     updates=()
     for f in "$st"/update-*.done; do

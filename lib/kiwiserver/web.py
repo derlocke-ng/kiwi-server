@@ -1832,7 +1832,7 @@ onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until 
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><input type="hidden" name="host" value="{{ n }}">
 <button class="small">Skip {{ n }}</button></form>{% endfor %}</div>{% endfor %}</div></details>{% endif %}
 {% set n0 = 3 if rot.rings else 2 %}
-{% if rot.ca %}<details class="lf"{% if rot.ca.under_way %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ said_at(rot.ca.begun, "%Y-%m-%d") }}: the old and the new CA are trusted
+{% if rot.ca %}<details class="lf"{% if rot.ca.under_way or rot.ca.finishing %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ said_at(rot.ca.begun, "%Y-%m-%d") }}: the old and the new CA are trusted
 {%- elif rot.ca.finishing %}Finish was interrupted{% elif rot.ca.last %}Last rotated {{ said_at(rot.ca.last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">A new CA beside the old one. Every machine gets a certificate from the new CA at once; machines, desktops and
 controllers trust both with their next update, and a device that has only the old CA certificate still reaches every machine.
@@ -7500,6 +7500,8 @@ def make_app(control: Control):
             return await agent_reported(request, body)
 
     async def agent_reported(request, body):
+        if control.charge.holds():
+            return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         h = request.headers
         # (in a thread: what a report sets going may wait for the network's lock, and the page waits for nothing)
         why = await run_in_threadpool(control.report, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
@@ -7511,7 +7513,14 @@ def make_app(control: Control):
         if control.charge.holds():
             return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         if h.get("x-kiwi-orders") == "1":       # an agent that takes orders: its orders, one line each
-            lines = await run_in_threadpool(control.answer, h.get("x-kiwi-host") or "", body)
+            name = h.get("x-kiwi-host") or ""
+            try:
+                keys = await run_in_threadpool(control._agent_keys)
+            except (KiwiError, OSError, ValueError):
+                return JSONResponse({"error": "waiting for the control node"}, status_code=503)
+            if name not in keys:
+                return JSONResponse({"error": "no such machine"}, status_code=403)
+            lines = await run_in_threadpool(control.answer, name, body)
             if lines is None:
                 return JSONResponse({"error": "could not record the jobs. Try again."}, status_code=503)
             if h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
@@ -7548,12 +7557,8 @@ def make_app(control: Control):
                     lines += await run_in_threadpool(control.tang_lines, h.get("x-kiwi-host") or "")
                 except (KiwiError, OSError, ValueError, KeyError):
                     pass
-            name = h.get("x-kiwi-host")
             answer = "".join(line + "\n" for line in lines).encode()
-            keys = await run_in_threadpool(control._agent_keys)
-            if name not in keys:
-                return JSONResponse({"error": "no such machine"}, status_code=403)
-            reply = machineagent.reply_signature(keys[name], name, h.get("x-kiwi-sign"), answer)
+            reply = machineagent.reply_signature(keys[name], name, (h.get("x-kiwi-sign") or "").strip().lower(), answer)
             return PlainTextResponse(answer, headers={"X-Kiwi-Reply": reply, "Cache-Control": "no-store"})
         return JSONResponse({"ok": True})
 

@@ -69,7 +69,7 @@ LIMIT = 64 * 1024
 # 62: the watch stays awake when the bus goes just as a round ends
 # 64: each answer signed for its request, and the result of an update once it ends
 # 65: read the answer's headers in any case and keep whole letters in the result of an update
-VERSION = 65        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+VERSION = 66        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -2686,6 +2686,7 @@ esac
 # does not run (written only when that changes it; review of 18 Dec 2026)
 ks_again
 d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
+echo >> "$body" || exit 1
 # Only those results that went with this report can go once the control node answers.
 updates=()
 for f in "$st"/update-*.done; do

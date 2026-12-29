@@ -393,10 +393,9 @@ def job_ended(what, ok, said=""):
         return what + (": " + kept if kept else ": done")
     why = jobsummary.reason(lines)
     if not why:
-        for line in lines:
-            name, held, reason = line.removeprefix(":: ").partition(": update held: ")
-            if held:
-                return "Update unfinished on %s: %s" % (name, reason)
+        for step in jobsummary.summarize([], lines, "failed", update=True)["steps"]:
+            if step.get("said") == "Update unfinished":
+                return "Update unfinished on %s: %s" % (step["name"], step["error"])
         why = jobsummary.plain(lines[-1] if lines else "")
     return what + ": failed" + (": " + why if why else "")
 

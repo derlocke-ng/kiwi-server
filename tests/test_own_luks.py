@@ -188,12 +188,39 @@ class TestOwnLuks(Base):
         self.assertFalse(luks.at_first_boot(h))       # only a one-time password goes to an unknown boot system
         self.assertEqual((luks.shown_key(h), logins.disk(h)[0]["password"]), (OWN, OWN))
 
-    def test_the_twelve_newest_passwords_in_a_single_history_are_tried(self):
+    def test_a_known_debian_boot_can_use_an_earlier_installer(self):
+        h = self.machine(once="generated")
+        h.cfg["unlock"]["ssh"] = True
+        write(unlock._known_hosts(h), "[192.168.1.23]:2222 ssh-ed25519 OLD\n")
+        for password, setting in (("first", ""), ("second", "first"), ("third", "third"), ("", "")):
+            h.cfg["debian"]["passphrase"] = password
+            luks.install_key(h)
+            h.cfg["debian"]["passphrase"] = setting
+            sent = []
+
+            def boot(argv, input, **kw):
+                self.assertIn("StrictHostKeyChecking=yes", argv)
+                sent.append(input)
+                return subprocess.CompletedProcess(argv, int(input != b"first"), b"", b"rejected")
+            with mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(unlock, "_unlock_key", return_value="id"):
+                self.assertTrue(unlock.type_key(h, runner=boot, ways=[("192.168.1.23", 2222, None)]))
+            self.assertEqual(len(set(sent)), len(sent))
+
+    def test_the_only_password_after_a_rebuild_is_shown_even_if_we_met(self):
+        h = self.machine()
+        h.cfg["debian"]["passphrase"] = OWN
+        luks.install_key(h)
+        write(h.fleet.resolve_path("secrets/known_hosts"), remote.addresses(h)[0] + " ssh-ed25519 OLD\n")
+        h.cfg["debian"].pop("passphrase")
+        once = luks.install_key(h)
+        self.assertEqual(logins.disk(h)[0]["password"], once)
+
+    def test_all_passwords_in_a_single_history_are_tried(self):
         h = self.machine()
         for i in range(13):
             luks.keep_earlier(h, str(i))
         luks.forget_earlier(h)
-        self.assertEqual(luks.aside_keys(h), [str(i) for i in range(12, 0, -1)])
+        self.assertEqual(luks.aside_keys(h), [str(i) for i in range(12, -1, -1)])
 
     def test_debian_passphrase_set_after_the_install_media_were_made(self):
         h = self.machine()

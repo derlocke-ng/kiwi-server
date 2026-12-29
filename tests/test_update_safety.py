@@ -119,6 +119,27 @@ class Update(unittest.TestCase):
         self.assertEqual((bar["title"], bar["count"]), ("Update unfinished", "1 of 2"))
         self.assertIn("repo/photo went back", ui.job_ended("Updating the network…", False, "\n".join(lines)))
 
+    def test_an_earlier_hold_that_finished_is_not_the_failed_machine(self):
+        from kiwiserver import ui
+        lines = [":: gate: update held: photo", ":: gate: update complete", ":: desk: update held: music"]
+        self.assertEqual(ui.job_ended("Updating…", False, "\n".join(lines)), "Update unfinished on desk: music")
+
+    def test_an_unreadable_queue_is_not_replaced_by_a_new_order(self):
+        c = self.node()
+        c._agent_keys = lambda: {"lime": "key"}
+        util.write_text(c.orders_path, "[")
+        with self.assertRaisesRegex(util.KiwiError, "list of jobs"):
+            c.order("lime", "update")
+        self.assertEqual(util.read_text(c.orders_path), "[")
+
+    def test_a_result_after_losing_the_queue_is_kept_once(self):
+        c = self.node()
+        for client in (False, True):
+            for _ in range(2):
+                c._orders_out("lime", b"kiwi-done a1 1 failed\n", client=client)
+            row, = [o for o in c.orders("lime") if bool(o.get("client")) == client]
+            self.assertEqual((row["id"], row["rc"], row["said"]), ("a1", 1, "failed"))
+
     def test_an_update_order_says_what_waits(self):
         c = self.node()
         c._agent_keys = lambda: {"lime": "key"}

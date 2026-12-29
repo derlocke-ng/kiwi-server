@@ -7,6 +7,12 @@ from kiwiserver import control, facts, fleetstate, machineagent, near, netboot, 
 
 
 class TestReportLines(unittest.TestCase):
+    def test_a_status_line_cut_short_cannot_hide_the_probe(self):
+        import subprocess
+        script = facts.SCRIPT.replace(facts.HUMAN, "printf starting").replace(facts.PROBE, "echo uptime=7")
+        out = subprocess.check_output(["sh", "-c", script], text=True)
+        self.assertEqual(facts.split(out)[1], "uptime=7\n")
+
     def test_a_message_can_end_with_the_mark(self):
         lines = "kiwi-done a 0 ok\nkiwi-done b 1 note: %s\n" % facts.MARK
         for prefix in ("", facts.MARK + "\n", "old\n" + facts.MARK + "\n"):

@@ -1537,6 +1537,13 @@ class Control:
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there. Both or none: a change of the
         password cut off between the two leaves files that this key does not open, and the recovery key opens both."""
         was_locked = self.locked()
+        # A tool failure reading the pushed settings must leave the previous RAM tree and its links intact.
+        incoming = {}
+        if not was_locked:
+            for name in FLEET_FILES:
+                path = self._fleet_file(name) + ".age"
+                if os.path.isfile(path):
+                    incoming[name] = storemod.decrypt_file(identity, path)
         self.store.unlock(identity, kept=kept)
         if os.path.isfile(self.disk_key_file) and not self.answers.held():
             self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
@@ -1553,7 +1560,7 @@ class Control:
                     if os.path.islink(path):
                         os.remove(path)
                     continue
-                data = storemod.decrypt_file(identity, path + ".age")
+                data = incoming[name] if name in incoming else storemod.decrypt_file(identity, path + ".age")
                 util.write_bytes(os.path.join(ram, name), data, 0o600)
                 if os.path.islink(path) or os.path.exists(path):
                     os.remove(path)
@@ -1625,7 +1632,7 @@ class Control:
         with self.store.alone():
             # A store can stay open through an update. Only take the list beside the file we opened.
             if not os.path.lexists(self.store._file_digest_path()) and not self._fleet_pushed():
-                self.store._keep_unrecorded()
+                self.store._keep_unrecorded(self._key())
             if not self._pushed() and not os.path.exists(os.path.join(self.store.runtime(), storemod.RECIPIENTS)):
                 self.store._remember_file(self.store.written())
         if self._pushed():
@@ -2022,7 +2029,7 @@ class Control:
                 kept = self.store.keep_if_replaced(self._identity)
             # Leave the links in place until the save or the encrypted copy has succeeded.
             with self.answers.steady(), self._key_lock:
-                if kept is not None or not free:
+                if kept is not None or not free or rescued:
                     self.store.close_kept(kept)
                 else:
                     self.store.lock()
@@ -2735,12 +2742,17 @@ class Control:
             state = self.rotation_state()
         if not state:
             return {}
+        out = {}
         try:
             fleet = config.Fleet.load(self.fleet_path)
+            if rotatemod.ca_finishing(fleet, state):
+                out["ca"] = {"waits": [], "finishing": True}
+                if not any((state.get("wireguard") or {}).values()):
+                    return out
             machines, desktops = rotatemod.agent_reports(fleet, self.reports_dir, rotatemod.agents_seen(self._seen_path(), fleet, now), sure=True)
         except (KiwiError, OSError, ValueError):
-            return {}
-        mem, out = self._rotation_memory(), {}
+            return out
+        mem = self._rotation_memory()
 
         def when(t):
             return "" if t is None else util.at(t, "%Y-%m-%d %H:%M")
@@ -2758,10 +2770,6 @@ class Control:
                          "finishes": None if rotatemod.ca_undoes(fleet, state) is not None else
                          ready("ca", (state.get("ca") or {}).get("begun") or "?", waits)}
             out["ca"]["finishes_words"] = when(out["ca"]["finishes"])
-        elif state.get("ca") and isinstance(state["ca"].get("begun"), str) and state["ca"]["begun"] and not state["ca"].get("undo"):
-            # Finish removes the cross certificate last. A cut before saving rotation.json leaves only that step.
-            if rotatemod.certs.finished_rotation(rotatemod.ca_dir(fleet)):
-                out["ca"] = {"waits": [], "finishing": True}
         out["wireguard"] = {}
         for master, e in sorted((state.get("wireguard") or {}).items()):
             if not e or master not in fleet.hosts:
@@ -3275,7 +3283,7 @@ class Control:
         state = self.rotation_state()
         self._keep_lists(self.clock() if now is None else now)
         started = self._machine_keys_tick(state, self.clock() if now is None else now)
-        ca_on = os.path.isfile(os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.cross.pem")) or (state.get("ca") or {}).get("undo")
+        ca_on = os.path.isfile(os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.cross.pem")) or state.get("ca")
         if not ca_on and not any((state.get("wireguard") or {}).values()):
             if os.path.isfile(os.path.join(self.dir, "rotation-steps.json")):
                 os.remove(os.path.join(self.dir, "rotation-steps.json"))
@@ -3298,6 +3306,8 @@ class Control:
         if undoes is not None and now >= undoes + 900 and due("ca"):        # (a person's own may still run)
             self.audit("control", "undoing the CA rotation was cut off: it goes on")
             started.append(self.start("rotate-ca", [], user="control", at="undo", why="undoing it was cut off: the control node goes on"))
+        elif ca.get("finishing") and due("ca"):
+            started.append(self.start("rotate-ca", [], user="control", at="finish"))
         elif ca.get("finishes") and now >= ca["finishes"] and due("ca"):
             self.audit("control", "the rotation of the CA finishes by itself: every machine and desktop has trusted the new CA "
                                   "for %s" % _hours(self.finish_after))
@@ -3398,6 +3408,9 @@ class Control:
             elif storemod.public_of(identity) != self._control_key():
                 raise KiwiError("wrong password")
         except KiwiError as e:
+            if isinstance(e, storemod.BrokenArchive):
+                self._login_why.set("The encrypted network data is damaged. Check the copy that was sent.")
+                return None
             if isinstance(e, util.LockBusy) or util.named(e, "store-in-use"):       # (says nothing about the password: no wrong try)
                 util.warn("login: %s" % e)
                 self._login_why.set("The secret store is busy. Try again in a minute.")
@@ -11591,7 +11604,7 @@ class Control:
             return []
         except (OSError, ValueError):
             if strict:
-                raise
+                raise KiwiError("The list of jobs could not be read. No jobs were changed.")
             return []
 
     def _keep_orders(self, orders):
@@ -11634,7 +11647,7 @@ class Control:
         if client:
             o["client"] = True
         with self._orders_lock:
-            self._keep_orders(self._orders() + [o])
+            self._keep_orders(self._orders(strict=True) + [o])
         self.audit(user, "asked %s on %s to %s%s" % ("Kiwi Agent" if client else "the machine agent", host, what, "" if target == "-" else " " + target), host=host)
         return o
 
@@ -11688,7 +11701,7 @@ class Control:
                 if "done" in o:
                     continue
                 update = not client and o["what"] == "update"
-                if o["id"] in done and (o.get("state") in ("waiting", "sent") or o["what"] == "update" and o.get("state") == "gone"):
+                if o["id"] in done and o.get("state") in ("waiting", "sent", "gone"):
                     rc, said = done[o["id"]]
                     state = "ok" if rc == 0 else "failed"
                     if update:
@@ -11713,7 +11726,13 @@ class Control:
                     lines.append(o)         # its answer got lost: sent again (the agent runs an id once)
                 if o in lines:
                     o["sent"] = now
-            if lines or told:
+            # A restart can lose the order in RAM. Record its result before the agent discards it.
+            missing = done.keys() - {o["id"] for o in orders if o.get("host") == name and bool(o.get("client")) == client}
+            for oid in missing:
+                rc, said = done[oid]
+                orders.append(dict(id=oid, host=name, client=client, what="job", target="-", at=now, done=now,
+                                   state="failed" if rc else "ok", rc=rc, said=said[:200]))
+            if lines or told or missing:
                 self._keep_orders(orders)
         for o in told:
             self.audit("control", "%s's %s: %s%s %s%s" % (

@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import io
 import json
+import lzma
 import os
 import re
 import shutil
@@ -26,6 +27,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import zlib
 
 from . import util
 from .util import KiwiError
@@ -301,12 +303,23 @@ def _decrypt_blob(identity, blob, ram=None):
     finally:
         with contextlib.suppress(OSError):
             os.remove(path)
-    if r.returncode != 0:
-        # Only after reading the header can age say that none of its recipients match.
-        if b"no identity matched" not in (r.stderr or b""):
-            raise BrokenArchive("Cannot read the encrypted secret store. Check the copy that was sent")
-        raise WrongKey("that key does not open this secret store")
-    return r.stdout
+    return _decrypted(r, "this secret store")
+
+
+def _decrypted(r, what):
+    if not r.returncode:
+        return r.stdout
+    # A container runtime can also report an unexpected EOF. Only age diagnoses the file.
+    error = next((line.lower() for line in (r.stderr or b"").splitlines() if line.startswith(b"age: error:")), b"")
+    if any(word in error for word in (b"no identity matched", b"malformed secret key", b"unknown identity type",
+                                      b"no secret keys found", b"failed to read identity file", b"invalid identity")):
+        raise WrongKey("that key does not open %s" % what)
+    if any(word in error for word in (b"unexpected eof", b"bad header mac", b"failed to decrypt and authenticate payload",
+                                      b"trailing data", b"invalid header", b"malformed header")) or (
+            b"failed to read header" in error or b"failed to read nonce" in error) and any(
+                word in error for word in (b"eof", b"malformed", b"unexpected intro", b"invalid", b"illegal base64")):
+        raise BrokenArchive("Cannot read the encrypted secret store. Check the copy that was sent.")
+    raise KiwiError("The age program could not open the file. Check that it can run.")
 
 
 def _listed(recipients_file):
@@ -416,10 +429,7 @@ def encrypt_to(public, data):
 
 
 def decrypt_file(identity, path):
-    r = _decrypt(identity, path)
-    if r.returncode != 0:
-        raise WrongKey("that key does not open %s" % os.path.basename(path))
-    return r.stdout
+    return _decrypted(_decrypt(identity, path), os.path.basename(path))
 
 
 def snapshot(root):
@@ -485,19 +495,38 @@ def _extract(data, target):
     os.makedirs(target, mode=0o700, exist_ok=True)
     root = os.path.realpath(target)
     left = []                           # the links that point out of it, not made
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
-        members = tar.getmembers()
-        # tarfile takes a bad header after a file for the end too. Our writer ends with two zero blocks
-        # and fills the last record with zeros. Check all of it before writing even the first file.
-        if len(data) % tarfile.RECORDSIZE or len(data) - tar.offset < 2 * tarfile.BLOCKSIZE or any(data[tar.offset:]):
+    raw = io.BytesIO(data)
+    with tarfile.open(fileobj=raw, mode="r:*") as tar:
+        try:
+            members = tar.getmembers()
+            if tar.fileobj is not raw:
+                tar.fileobj.seek(0)
+                data = tar.fileobj.read()
+        except (OSError, lzma.LZMAError, zlib.error):
             raise tarfile.ReadError("incomplete secret store")
-        for m in members:
-            end = m.offset_data + m.size
-            if any(data[end:end + (-m.size % tarfile.BLOCKSIZE)]):
-                raise tarfile.ReadError("damaged padding after a file")
+        # A tar ends in two zero blocks. The writer chooses the record size.
+        block = tarfile.BLOCKSIZE
+        if len(data) % block or len(data) - tar.offset < 2 * block or any(data[tar.offset:]):
+            raise tarfile.ReadError("incomplete secret store")
         for m in members:
             if os.path.isabs(m.name) or ".." in m.name.split("/"):
                 raise KiwiError("the secret store holds a path that is not allowed: %s" % m.name)
+            if not (m.isdir() or m.issym() or m.isreg()):
+                raise KiwiError("the secret store holds something that is not a file: %s" % m.name)
+            # GNU long names and pax attributes have their own headers and padding.
+            pos = m.offset
+            while pos + block < m.offset_data and data[pos + 156:pos + 157] in (b"L", b"K", b"x", b"g"):
+                size = tarfile.nti(data[pos + 124:pos + 136])
+                if size < 0:
+                    raise tarfile.ReadError("invalid name size")
+                end = pos + block + size
+                pos = end + (-end % block)
+                if any(data[end:pos]):
+                    raise tarfile.ReadError("damaged padding after a name")
+            end = m.offset_data + m.size
+            if any(data[end:end + (-m.size % block)]):
+                raise tarfile.ReadError("damaged padding after a file")
+        for m in members:
             dest = os.path.join(target, m.name)
             name = os.path.normpath(m.name)
             if any(name == n or name.startswith(n + "/") for n in left) or \
@@ -520,8 +549,6 @@ def _extract(data, target):
                 with os.fdopen(fd, "wb") as out:
                     shutil.copyfileobj(tar.extractfile(m), out)
                 os.chmod(dest, m.mode & 0o777)
-            else:
-                raise KiwiError("the secret store holds something that is not a file: %s" % m.name)
 
 
 def _unused(folder, original=None):
@@ -1779,12 +1806,20 @@ class Store:
         except (OSError, UnicodeError):
             return None
 
-    def _keep_unrecorded(self):
+    def _keep_unrecorded(self, identity=None):
         # An opening without a file note cannot tell what arrived while it was open. Keep that whole revision
         # before saving. An unreadable or damaged note still stops a save.
         if not self.written() and not os.path.lexists(self._file_digest_path()):
-            folder = tempfile.mkdtemp(prefix="before-save-", dir=self.dir)
             blob = util.read_bytes(self.file)
+            # Never adopt a replacement as the base of local edits. Older openings kept the tree digest.
+            if self.changed():
+                key = identity or keyring_get(self.store_id())
+                try:
+                    if not is_identity(key) or hashlib.sha256(self._decrypt(key, blob)).hexdigest() != self._saved_digest(self.runtime()):
+                        return     # the usual conflict check stops the save
+                except WrongKey:
+                    return
+            folder = tempfile.mkdtemp(prefix="before-save-", dir=self.dir)
             util.write_bytes(os.path.join(folder, FILE), blob, 0o600)
             util.write_bytes(os.path.join(folder, RECIPIENTS), util.read_bytes(self.recipients), 0o600)
             util.warn("The open secret store has no record of the file it opened. The encrypted files from before this save are in %s" % folder)
@@ -1821,6 +1856,8 @@ class Store:
         try:
             self._unchanged_on_disk()
         except KiwiError:
+            if not identity and not os.path.isfile(os.path.join(self.runtime(), RECIPIENTS)) and not self.changed():
+                return None     # an older opening has no trusted recipients for a copy
             data = snapshot(self.link)
             self.keep("secrets", data, identity=identity)
             return data
@@ -1988,10 +2025,7 @@ class Store:
     def _decrypt(self, identity, blob=None):
         if blob is not None:
             return _decrypt_blob(identity, blob, self.ram)
-        r = _decrypt(identity, self.file)
-        if r.returncode != 0:
-            raise KiwiError("that key does not open this secret store")
-        return r.stdout
+        return _decrypted(_decrypt(identity, self.file), "this secret store")
 
     def private_copy(self, identity):
         """The store decrypted into a directory of its own for one process: the shared link, and
@@ -2211,13 +2245,7 @@ class Store:
             blob = util.read_bytes(self.file)
         except OSError as e:
             raise KiwiError("%s could not be read: %s" % (self.file, e.strerror or e))
-        try:
-            data = self._decrypt(identity, blob)
-        except WrongKey:
-            # age hides the recipients' names. A push that still lists this key should have opened with it.
-            if self.is_open() and public_of(identity) in _listed(self.recipients):
-                raise BrokenArchive("Cannot open the secret store with a key on its list. Check the copy that was sent")
-            raise
+        data = self._decrypt(identity, blob)
         pairs = answers.Answers(self)
         had = pairs._state()
         home = self._open(data, kept)
@@ -2615,7 +2643,7 @@ def schedule_lock(store, fleet_path, after, asked=False):
 
     def stop(name):
         try:
-            return subprocess.run(util.on_host(["systemctl", "--user", "stop", name + ".timer"]), capture_output=True).returncode == 0
+            return subprocess.run(util.on_host(["systemctl", "--user", "stop", name + ".timer"]), capture_output=True).returncode in (0, 5)
         except OSError:
             return False
     warning = "Could not stop the earlier timer. Check when the secret store closes before going on."

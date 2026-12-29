@@ -3022,7 +3022,22 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 continue
             if via and _not_sure(host, a, sshport, doubts, clock):
                 continue
-            r = _send_password(host, runner, _initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via), key)
+            argv = _initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via)
+            # With more than one installer, try the known boot key first. A new one gets only its one-time password below.
+            if (host.target == "debian" and "StrictHostKeyChecking=accept-new" in argv and os.path.isfile(_known_hosts(host))
+                    and (luks.supplied_key(host) or luks.current_key(host) or luks.earlier_keys(host))):
+                argv[argv.index("StrictHostKeyChecking=accept-new")] = "StrictHostKeyChecking=yes"
+            sent = key
+            r = _send_password(host, runner, argv, sent)
+            # Never give another password to a boot key that SSH just accepted for the first time.
+            if host.target == "debian" and "StrictHostKeyChecking=yes" in argv and r.returncode not in (0, 255):
+                others = [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)]
+                for other in dict.fromkeys(others + luks.earlier_keys(host)[::-1]):
+                    if r.returncode in (0, 255) or "Timeout reached" in _last_words(r, sent):
+                        break
+                    if other and other != key:
+                        sent = other
+                        r = _send_password(host, runner, argv, sent)
             if _key_not_on_record(r):
                 # (through a tunnel only the boot key on record: a stranger there gets nothing, not even the one-time key)
                 wrong[(a, sshport)] = via or a
@@ -3030,7 +3045,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 util.warn("%s: at %s an SSH host key that is not on record answers: nothing sent there" % (host.name, via or a))
                 continue
             answered = True
-            if took(r, a, sshport, via):
+            if took(r, a, sshport, via, sent):
                 return True
         if strangers and not answered and (luks.one_time_key(host) or luks.supplied_key(host)):
             a, sshport = strangers.pop(0)

@@ -103,6 +103,19 @@ class TestAgentOrders(unittest.TestCase):
         with open(os.path.join(self.t, "run", "sent.%d" % n), "rb") as f:
             return f.read()
 
+    def test_piece_headers_use_the_last_signature_regardless_of_case(self):
+        fetch = agent.SCRIPT[agent.SCRIPT.index("fetch() {"):agent.SCRIPT.index("\nin_window() {")]
+        code = agent.WAYS + fetch + r"""
+sig() { cat >/dev/null; echo signed; }
+curl() {
+    printf 'X-Kiwi-Sign: earlier\r\nX-KIWI-SIGN:\tsigned \r\n' > "$out.head"
+    echo ok > "$out.got"
+    printf 200
+}
+fetch plain "$(echo ok | sha256sum | cut -d' ' -f1)" "$1"
+"""
+        subprocess.run(["bash", "-c", code, "test", self.t + "/piece"], check=True)
+
     def test_the_answer_to_another_report_cannot_take_results_or_give_orders(self):
         self.w("answer", self.order("new", "restart", "kn-vault"))
         self.w("state/told", "kiwi-done old 0 ok\n")
@@ -118,6 +131,7 @@ class TestAgentOrders(unittest.TestCase):
         self.assertFalse(os.path.exists(self.t + "/state/update-u.done"))
 
     def test_a_hold_keeps_both_kinds_of_result_until_the_next_report(self):
+        self.w("agent/facts.sh", "printf uptime=7")
         self.w("state/told", "kiwi-done old 0 ok\n")
         self.w("state/update-u.done", "kiwi-done u 1 failed\n")
         self.w("hold", "")

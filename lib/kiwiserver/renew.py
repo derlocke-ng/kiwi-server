@@ -227,7 +227,7 @@ class Renewal:
         self.change(do)
 
     # -- while it runs --
-    def begin(self, server, iso, key, version, had, update=True):
+    def begin(self, server, iso, key, version, had, update=True, pending_images=None):
         """The new image into the provider's storage, what the machine holds in RAM into the network's data; then `step`.
         Until the end of this the machine runs as before, and whatever fails here leaves nothing behind."""
         rec = self.rec()
@@ -266,7 +266,8 @@ class Renewal:
         # A name chosen for the upload is no receipt. The provider can still refuse it because somebody else got there first.
         until = os.environ.get("KIWI_UNTIL") or ""      # (kept with it: also for whoever goes on with it later)
         self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()),
-                  attached=attached, before=[careful.which(x) for x in before], image=dict(image, key=key, ref=install.reference(self.host)),
+                  pending_images=pending_images or {}, attached=attached, before=[careful.which(x) for x in before],
+                  image=dict(image, key=key, ref=install.reference(self.host)),
                   **({"until": int(until)} if own and until.isdigit() else {}))
         made = True             # (its name is a random one: whatever is there under it came from here, also when the reply was lost)
         try:
@@ -484,12 +485,19 @@ class Renewal:
     def _settle(self, apply):
         """Its role, and whether all is well. What is not, "" when nothing."""
         try:
+            waiting = None
             if apply:
-                self._apply()
+                try:
+                    self._apply()
+                except ImagesWaiting as e:
+                    waiting = e
             from . import careful
             before, now = self.rec().get("before") or [], self.well()
             self.left = [x for x in now if careful.which(x) in before]
-            return ", ".join(x for x in now if x not in self.left)
+            bad = ", ".join(x for x in now if x not in self.left)
+            if waiting and not bad:
+                raise waiting
+            return bad
         except ImagesWaiting:
             raise
         except (KiwiError, OSError) as e:
@@ -665,6 +673,9 @@ class Renewal:
                     try:
                         self._apply()
                     except ImagesWaiting:
+                        bad = self._settle(False)
+                        if bad:
+                            raise Stuck("%s is back on its previous OS image but is still unwell (%s)." % (self.host.name, bad))
                         raise
                     except (KiwiError, OSError) as e:
                         self.say("its role failed: %s" % (str(e).splitlines() or ["?"])[-1][:160])

@@ -147,7 +147,7 @@ def _aside(path, name):
 _KEYS = ("before", "key", "renew", "next", "once", "install")
 
 
-def aside_keys(host, most=12):
+def aside_keys(host, most=None):
     """LUKS passwords set aside under this machine's name, the newest first: a data disk that was not among its data disks
     when they went, or was the data disk of a machine of its name that was removed, still opens with one
     (unlock.open_data)."""
@@ -308,7 +308,7 @@ def shown_key(host):
     """What a person types at the machine now. A setting changed after making the installer is not on it."""
     if host.target == "debian":
         once, supplied = on_media(host)
-        return (once or supplied) if _unasked(host, once or supplied) else current_key(host)
+        return (once or supplied) if _unasked(host, once or supplied) else current_key(host) or once or supplied
     return one_time_key(host) if at_first_boot(host) or unasked(host) else current_key(host)
 
 

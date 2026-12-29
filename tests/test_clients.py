@@ -132,6 +132,12 @@ class TestClientProfileAndOrders(unittest.TestCase):
         except FileNotFoundError:
             return ""
 
+    def test_a_cut_facts_line_does_not_swallow_results(self):
+        self.w("agent/facts.sh", "printf uptime=7")
+        self.w("state/update-a.done", "kiwi-done a 0 done\n")
+        self.run_agent()
+        self.assertIn("kiwi-done a 0 done", self.read("run/sent.0").splitlines())
+
     def test_only_the_answer_to_this_report_can_drop_the_nodes(self):
         self.w("state/near", "old\n")
         self.answer("near -")
@@ -150,7 +156,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         import hashlib
         curl = self.read("bin/curl")
         self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
-        for field in ("X-KIWI-REPLY: %s", "X-Kiwi-Reply:\t%s \t"):
+        for field in ("X-Kiwi-Reply: earlier\\r\\nX-KIWI-REPLY: %s", "X-Kiwi-Reply:\t%s \t"):
             with self.subTest(field=field):
                 self.w("bin/curl", curl.replace("X-Kiwi-Reply: %s", field).replace("X-Kiwi-Sign: %s", "X-KIWI-SIGN:\t%s "), 0o755)
                 self.run_agent()

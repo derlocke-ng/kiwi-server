@@ -284,6 +284,16 @@ class TestAnswersWhileAJobRuns(QueueBase):
                 self.assertEqual(self.call("POST", path, body, headers)[0], 200)
                 self.assertEqual(self.c.orders(name)[0]["state"], "ok")
 
+    def test_a_hold_precedes_a_machine_report_and_key_errors_are_retryable(self):
+        headers = {"X-Kiwi-Host": "a", "X-Kiwi-Orders": "1", "X-Kiwi-Sign": "sign"}
+        with mock.patch.object(self.c, "report", return_value=None) as report, mock.patch.object(self.c, "answer", return_value=[]) as answer:
+            with mock.patch.object(self.c.charge, "holds", return_value=True):
+                self.assertEqual(self.call("POST", "/api/report", b"facts", headers)[0], 503)
+                report.assert_not_called()
+            with mock.patch.object(self.c, "_agent_keys", side_effect=OSError("busy")):
+                self.assertEqual(self.call("POST", "/api/report", b"facts", headers)[0], 503)
+                answer.assert_not_called()
+
     def test_the_machine_can_check_every_line_against_its_report(self):
         fleet = config.Fleet.load(self.f.path)
         key = agent.key(fleet, fleet.hosts["a"])
@@ -293,7 +303,7 @@ class TestAnswersWhileAJobRuns(QueueBase):
                 mock.patch.object(self.c, "near_line", return_value=None):
             for body in (b"uptime=100\n", b"uptime=101\n"):
                 sign = agent.signature(key, "a", when, boot, body)
-                headers = {"X-Kiwi-Host": "a", "X-Kiwi-Boot": boot, "X-Kiwi-Time": str(when), "X-Kiwi-Sign": sign, "X-Kiwi-Orders": "1", "X-Kiwi-Engine": "1"}
+                headers = {"X-Kiwi-Host": "a", "X-Kiwi-Boot": boot, "X-Kiwi-Time": str(when), "X-Kiwi-Sign": sign.upper() + " ", "X-Kiwi-Orders": "1", "X-Kiwi-Engine": "1"}
                 with urllib.request.urlopen(urllib.request.Request(self.url + "/api/report", data=body, headers=headers)) as r:
                     got, reply = r.read(), r.headers.get("X-Kiwi-Reply")
                 self.assertEqual(got, b"order a1\nwant abc\n")

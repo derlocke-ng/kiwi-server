@@ -797,6 +797,7 @@ class TestRotationRowsOnThePage(WebBase):
         certs.finish_rotation(rotate.ca_dir(self.f))
         page = self.ask("/controllers")[1]
         self.assertIn("Finish was interrupted", page)
+        self.assertRegex(page, r'<details class="lf" open><summary class="li"><span><b>\d+\. CA certificate</b>')
         self.assertIn('name="at" value="finish"', page)
         self.assertNotIn('name="at" value="undo"', page)
 
@@ -1331,6 +1332,59 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.assertEqual(self.c.rotation_tick(), [])
         self.assertIsNone(self.c.rotation()["ca"]["finishes"])
         self.assertIn("desk1", [w["name"] for w in self.c.rotation()["ca"]["waits"]])
+
+    def test_only_the_finish_record_waits_even_with_an_unreadable_inventory(self):
+        from kiwiserver import cli, ui
+        certs.finish_rotation(rotate.ca_dir(self.f))
+        local = rotate.overview(self.f)
+        self.assertIn("rotate:ca:finish", json.dumps(ui.rotate_keys({}, local)))
+        with self.assertRaises(KiwiError):
+            rotate.ca(self.f)
+        write(self.f.resolve_path(".kiwi-state.json"), '{"applied":[]}')
+        with mock.patch.object(rotate, "agent_reports", side_effect=AssertionError("inventory was read")):
+            self.assertIn("--finish", self.c.argv("rotate-ca", [], "finish", ""))
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.reports):
+            self.assertEqual(cli._rotation_waits(mock.Mock(fleet=self.f.path, waive=[]), self.f, "ca"), [])
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][:2], ("rotate-ca", "finish"))
+        self.assertEqual(self.c.rotation_tick(), [])
+
+    def test_an_undo_just_before_cross_removal_also_preserves_finish(self):
+        d = rotate.ca_dir(self.f)
+        before = rotate.load(self.f)
+        os.remove(os.path.join(d, certs.OLD_PEM))
+        os.remove(os.path.join(d, certs.OLD_KEY))
+        with self.assertRaises(KiwiError):
+            rotate.ca(self.f, undo=True)
+        self.assertEqual(rotate.load(self.f), before)
+        rotate.ca(self.f, finish=True, say=lambda *a: None)
+        self.assertFalse(rotate.load(self.f)["ca"])
+
+    def test_undo_cannot_erase_a_finish_or_finish_without_a_key(self):
+        certs.finish_rotation(rotate.ca_dir(self.f))
+        before = rotate.load(self.f)
+        with self.assertRaises(KiwiError):
+            rotate.ca(self.f, undo=True)
+        self.assertEqual(rotate.load(self.f), before)
+        os.remove(self.f.resolve_path("secrets/ca/kiwiCA.key"))
+        with self.assertRaises(KiwiError):
+            rotate.ca(self.f, finish=True)
+        self.assertEqual(rotate.load(self.f), before)
+
+    def test_finish_cannot_claim_an_interrupted_undo(self):
+        state = rotate.load(self.f)
+        state["ca"]["undo"] = self.now
+        rotate._save(self.f, state)
+        certs.undo_rotation(rotate.ca_dir(self.f))
+        with self.assertRaises(KiwiError):
+            rotate.ca(self.f, finish=True)
+        self.assertEqual(rotate.load(self.f), state)
+
+    def test_null_told_means_no_keys_yet(self):
+        kept = {"phone": {"seen": self.now, "told": None}}
+        write(self.c._phones_path(), json.dumps(kept))
+        write(self.f.resolve_path("secrets/devices/other.conf"), "other")
+        self.assertEqual(rotate.phones_kept(self.c._phones_path(), self.f, self.now), kept)
 
     def test_a_finish_cut_off_after_the_cross_certificate_can_be_retried(self):
         from kiwiserver import ui

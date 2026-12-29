@@ -43,19 +43,20 @@ _DEFERRED = re.compile(r"^([a-z0-9-]+): (?:skipped: )?(its OS image .+)$")
 AGAIN = "The machine tries again in six hours."
 
 
-def image_waits(said, most=140):
-    """The last answer for each image. The role may have held one that kiwi-stack update does not fetch."""
-    waits, results = [], {}
+def image_waits(said, most=140, pending=None):
+    """Update the last answer for each image. Keep only unresolved names in pending across boots."""
+    waits, results = [], pending if pending is not None else {}
     for line in said.splitlines():
         if not line.startswith("images: "):
             continue
         for pair in line.split()[1:]:
             name, _, result = pair.partition("=")
             if name and result:
-                results[name] = result
+                if result in ("new", "current", "here"):
+                    results.pop(name, None)
+                else:
+                    results[name] = result
     for name, result in results.items():
-        if result in ("new", "current", "here"):
-            continue
         why = {"network": "could not reach the image server", "rate-limit": "the image server limits downloads",
                "no-space": "needs more disk space", "unavailable": "the earlier image is unavailable",
                "held": "kept the earlier image because the new one failed before",
@@ -151,7 +152,8 @@ def summarize(hosts, lines, state="running", update=None):
         if m:
             at(m.group(1)).update(state="ok", step="", error="")
             at(m.group(1)).pop("images", None)
-            applied.pop(m.group(1), None)
+            if "Some apps still wait." not in applied.get(m.group(1), ""):
+                applied.pop(m.group(1), None)
             waits.pop(m.group(1), None)
             continue
         m = _IMAGE.match(line)
@@ -182,6 +184,7 @@ def summarize(hosts, lines, state="running", update=None):
             s = at(m.group(1))
             # A second pass lists all images still waiting, including those it did not fetch again.
             s.pop("images", None)
+            waits.pop(m.group(1), None)
             applied.pop(m.group(1), None)
             if s["state"] in ("waiting", "running"):
                 s.update(state="running", step=STEP["running"])

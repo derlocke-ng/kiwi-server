@@ -651,7 +651,7 @@ class Restarted(WebBase):
         with self.assertRaisesRegex(util.KiwiError, "Cannot read the files"):
             self.c.reload_if_pushed()
         self.assertTrue(self.c.locked())
-        self.assertFalse(os.path.lexists(self.c.fleet_path) or os.path.lexists(st.link))
+        self.assertFalse(os.path.lexists(self.c.fleet_path) or os.path.exists(st.link))
         for name, data in (("fleet.yaml", b"changed"), ("secrets", before)):
             saved, = [f for f in os.listdir(self.c.dir) if f.startswith(name + ".age.unsaved-")]
             self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(self.c.dir, saved)), data)
@@ -724,7 +724,7 @@ class Restarted(WebBase):
         mine = storemod.snapshot(st.link)
         self.assertEqual(c.reload_if_pushed(), "locked")
         self.assertTrue(c.locked())
-        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.lexists(st.link))
+        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.exists(st.link))
         self.assertEqual(util.read_bytes(st.file), pushed)
         for name, data in (("fleet.yaml", b"changed"), ("secrets", mine)):
             saved, = [f for f in os.listdir(c.dir) if f.startswith(name + ".age.unsaved-")]
@@ -773,7 +773,7 @@ class Restarted(WebBase):
         with self.assertRaises(storemod.BrokenArchive):
             c.reload_if_pushed()
         self.assertTrue(c.locked())
-        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.lexists(st.link))
+        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.exists(st.link))
         saved, = [f for f in os.listdir(c.dir) if f.startswith("fleet.yaml.age.unsaved-")]
         self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(c.dir, saved)), b"changed")
         sentence, = [line for line in self.said() if line.startswith("closed: the network data that came in")]

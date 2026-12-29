@@ -255,7 +255,8 @@ class EmergencyLoginTest(EmergencyBase):
         self.assertEqual(self.told, [emergencylogin.TOLD])
         log = [e["what"] for e in self.c.audit_tail(20)]
         self.assertIn("the recovery key was right: asked for a name", log)
-        self.assertIn("emergency login: with the recovery key", log)
+        self.assertIn("emergency login: with the recovery key, no name", log)       # written before the name, which follows
+        self.assertIn("named the emergency login on 127.0.0.1", log)
         self.assertEqual(log.count("recovery failed"), 5)
         self.assertTrue(self.c.login(self.PW))
 

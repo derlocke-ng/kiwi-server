@@ -47,7 +47,7 @@ import threading
 import time
 import yaml
 
-from . import VERSION, remote, store as storemod, util
+from . import VERSION, remote, store as storemod, storeopen, util
 from .util import KiwiError
 
 REMOTE_DIR = "/var/lib/kiwi-server/backups"
@@ -384,6 +384,7 @@ def _copy_files(fleet):
     from . import federation
     st = storemod.Store.for_fleet(fleet.path)
     inside, own = os.path.realpath(st.link) + os.sep, {os.path.realpath(st.file), os.path.realpath(st.recipients)}
+    own.add(os.path.realpath(os.path.join(fleet.dir, storeopen.FILE)))
     cfg = fleet.defaults.get("backup") or {}
     tls = fleet.defaults.get("tls") or {}
     # (and the fleet's state: what was set up and applied, names and times; a control node restored from the copy
@@ -723,14 +724,14 @@ def roles_restored(fleet_path, st):
         if not isinstance(controllers, dict) or roles not in (True, False, None):
             raise ValueError
     except FileNotFoundError:
-        controllers, roles = {}, None
+        got, controllers, roles = {}, {}, None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return "again"          # (there but unreadable: no controller has a role by it)
     if roles is not None:
         return roles
     if not _with_accounts(fleet_path):
         return False
-    util.write_text(path, json.dumps({"roles": True, "controllers": controllers}, sort_keys=True) + "\n", 0o600)
+    util.write_text(path, json.dumps(dict(got, roles=True, controllers=controllers), sort_keys=True) + "\n", 0o600)
     st.sync()
     return "again"
 

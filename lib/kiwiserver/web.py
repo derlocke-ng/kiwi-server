@@ -3054,6 +3054,11 @@ def make_app(control: Control):
         rule = maymod.route_rule(request.method, getattr(route, "path", ""), request.path_params)
         if rule in (maymod.OPEN, maymod.SELF, maymod.JOB, maymod.ORDER):    # (a job, an order: the route, by what is asked)
             return
+        if getattr(route, "path", "") == "/api/store/open":
+            if request.method == "POST" and bearer(request) and control.network_mode() == "password":
+                return
+            if not allowed(request, rule):
+                control._failed(address(request))
         if rule == maymod.WATCH:            # its watch token is no login: the controller it belongs to may read
             auth = request.headers.get("authorization") or ""
             who = control.watch_of(auth[7:]) if auth.startswith("Bearer ") else None
@@ -3282,6 +3287,8 @@ def make_app(control: Control):
             token = auth.startswith("Bearer ")
             if not independent and not (path in LAN_SIGNED and "x-kiwi-sign" in request.headers) and not bearer(request):
                 # (an open route answers an old token as it answers none: the login itself, controller/hello, is one)
+                if token and path == "/api/store/open" and control.network_mode() == "accounts":
+                    control._failed(address(request))
                 if token and path and path not in LAN_OPEN and path != "/recover" and not path.startswith(("/login", "/setup", "/api/setup")):
                     return JSONResponse({"error": "who?"}, status_code=401)
                 if path not in LAN_OPEN and path not in LAN_SIGNED:
@@ -8108,6 +8115,17 @@ def make_app(control: Control):
             return JSONResponse({"error": "the page has no way for %s" % do}, status_code=404)
         return got
 
+    @app.get("/api/store/open")
+    def api_store_blob(request: Request):
+        who = bearer(request)
+        if not who:
+            control._failed(address(request))
+            return JSONResponse({"error": "who?"}, status_code=401)
+        blob = control.open_blob(who, address(request))
+        if not blob:
+            return JSONResponse({"error": "This device cannot open the store."}, status_code=403)
+        return JSONResponse(blob, headers={"Cache-Control": "no-store"})
+
     @app.post("/api/store/open")
     async def api_store_open(request: Request):
         """{password, person?}: the secret store opened with the network password by a controller (Kiwi, when the control node
@@ -8118,8 +8136,14 @@ def make_app(control: Control):
         `emergency` has reason: person-missing (then POST /api/emergency-logins/{id}/name)."""
         who = bearer(request)
         if not who:
+            if control.network_mode() == "accounts":
+                control._failed(address(request))
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
+        if control.network_mode() == "accounts":
+            if not await run_in_threadpool(control.open_with_key, who, (body or {}).get("gen"), (body or {}).get("key"), address(request)):
+                return JSONResponse({"error": "The store did not open."}, status_code=403)
+            return {"open": True}
         password = str((body or {}).get("password") or "")
         if not password:
             return JSONResponse({"error": "a JSON object: {password}"}, status_code=400)

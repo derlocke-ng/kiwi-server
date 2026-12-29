@@ -139,6 +139,8 @@ class CredentialReset:
         who closed it first and asked then would be told of nowhere."""
         self.look()
         c, mine = self.control, self._admin(name)
+        if c.network_mode() != "password":
+            raise KiwiError("This network has no password to reset.")
         if c.locked():
             self._its_key(mine, key)
             try:
@@ -298,6 +300,8 @@ class CredentialReset:
         from . import control as controlmod
         c, st, password = self.control, self.control.store, (password or "").strip()
         self.look()
+        if c.network_mode() != "password":
+            raise KiwiError("This network has no password to reset.")
         if len(password) < controlmod.MIN_PASSWORD:
             raise KiwiError("the network password needs %d characters at least: it guards every secret of the network" % controlmod.MIN_PASSWORD)
         if not storemod.is_public(recovery) or not re.fullmatch(r"[0-9a-f]{64}", str(copy_key or "")):

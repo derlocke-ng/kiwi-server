@@ -3,6 +3,7 @@
 An app of its own, not the control page's: nothing of that runs here, no timer, no job, no login. An agent that asks this
 machine for the control node gets 421 and asks at its next address; a person's program gets who is in charge, and where
 (charge.refusal)."""
+import base64
 import hmac
 import ipaddress
 import os
@@ -92,7 +93,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
     async def lan(request: Request, call_next):
         """The page and its password on the VPN only, as the control page (web.make_app, lan_token_only)."""
         path = plain(request)
-        if from_lan(request) and path != "/healthz" and (path == "/api/spare/take" or not path.startswith("/api/")):
+        if from_lan(request) and path != "/healthz" and (path in ("/api/spare/take", "/api/spare/hello") or not path.startswith("/api/")):
             return JSONResponse({"error": "on the VPN only"}, status_code=403)
         return await call_next(request)
 
@@ -167,6 +168,30 @@ def make_app(fleet_path, clock=time.time, taker=None):
             return screen_of({"error": str(e)[:1].upper() + str(e)[1:]}, code(e))
         return RedirectResponse("/", status_code=303)
 
+    def bearer(request):
+        auth = request.headers.get("authorization") or ""
+        return auth[7:] if auth.startswith("Bearer ") else ""
+
+    @app.post("/api/spare/hello")
+    @app.post("/api/v1/spare/hello")
+    async def api_hello(request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        challenge = await run_in_threadpool(taker.challenge, body.get("name")) if isinstance(body, dict) else None
+        if not challenge:
+            return JSONResponse({"error": "unknown"}, status_code=404)
+        return {"challenge": base64.b64encode(challenge).decode()}
+
+    @app.get("/api/spare/take")
+    @app.get("/api/v1/spare/take")
+    def api_blob(request: Request):
+        blob = taker.blob(bearer(request))
+        if not blob:
+            return JSONResponse({"error": "This device cannot take over."}, status_code=403)
+        return JSONResponse(blob, headers={"Cache-Control": "no-store"})
+
     @app.post("/api/spare/take")
     @app.post("/api/v1/spare/take")
     async def api_take(request: Request):
@@ -179,10 +204,18 @@ def make_app(fleet_path, clock=time.time, taker=None):
             body = await request.json()
         except ValueError:
             body = None
-        if not isinstance(body, dict) or not isinstance(body.get("password"), str):
-            return JSONResponse({"error": "a JSON object: {password, anyway}"}, status_code=400)
+        body = body if isinstance(body, dict) else {}
+        anyway = body.get("anyway") is True
         try:
-            await run_in_threadpool(take, request, body["password"], body.get("anyway") is True)
+            if isinstance(body.get("password"), str):
+                await run_in_threadpool(take, request, body["password"], anyway)
+            elif isinstance(body.get("recovery"), str):
+                await run_in_threadpool(taker.start, address=util.client_address(request), anyway=anyway, recovery=body["recovery"])
+            elif "gen" in body and "key" in body:
+                await run_in_threadpool(taker.start, address=util.client_address(request), anyway=anyway,
+                                        token=bearer(request), gen=body["gen"], key=body["key"])
+            else:
+                return JSONResponse({"error": "a JSON object: {password, anyway}"}, status_code=400)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=code(e))
         ticket[0] = pysecrets.token_urlsafe(32)

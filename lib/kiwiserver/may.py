@@ -142,8 +142,7 @@ ROUTES.update(_routes(
     "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/offsite POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
     "GET:/api/setup POST:/api/setup POST:/api/setup/code POST:/api/setup/restore POST:/api/setup/hoster GET:/api/setup/hoster/{handle}",
     "POST:/api/setup/fetch POST:/api/setup/offsite",
-    # (store/open: a controller with the network password, an admin's login, also while nobody can say whose it is)
-    "POST:/api/join-me POST:/api/adopt POST:/api/recover POST:/api/store/open",
+    "POST:/api/join-me POST:/api/adopt POST:/api/recover",
     # for everyone on the network, and for the Internet where the network says so
     "GET:/healthz GET:/status GET:/start GET:/status/public GET:/start/public GET:/api/registry GET:/api/registry/public",
     "GET:/api/ca GET:/api/client/ca GET:/ack GET:/audit",
@@ -270,6 +269,8 @@ ROUTES.update(_routes(
     "GET:/accounts/offboard/{name} POST:/accounts/offboard/{name} POST:/accounts/offboard/{name}/{what}",
     "GET:/api/accounts/offboard POST:/api/accounts/offboard/{name}",
     # the secret store
+    # An admin's own device. On a password network the password itself proves the admin on POST.
+    "GET:/api/store/open POST:/api/store/open",
     "POST:/lock POST:/api/store/lock POST:/api/store/close GET:/api/store POST:/api/store/delete-old",
     "POST:/api/store/move GET:/api/store/move/{move_id} POST:/api/store/move/{move_id}/cancel POST:/api/store/rekey POST:/api/store/recovery",
     "GET:/api/store/rekey/{move_id} POST:/api/store/rekey/{move_id}/cancel"))
@@ -308,7 +309,7 @@ KEPT = frozenset(["/api/credential-reset", "/api/credential-reset/{what}", "/cre
 # ...but the reset itself, what takes the network password or the recovery key (it ends the reset), removing the controller
 # that asked (the route checks the name), and what is no change by a person
 UNFROZEN = frozenset([("POST", "/api/credential-reset", ""), ("POST", "/api/credential-reset/{what}", ""), ("POST", "/credential-reset/{what}", ""),
-                      ("POST", "/api/control/password", ""), ("POST", "/api/store/recovery", ""), ("POST", "/recovery-kept", ""),
+                      ("POST", "/api/control/password", ""), ("POST", "/api/store/open", ""), ("POST", "/api/store/recovery", ""), ("POST", "/recovery-kept", ""),
                       ("POST", "/recovery/try", ""), ("POST", "/api/recovery/try", ""), ("DELETE", "/api/controllers/{name}", ""),
                       ("POST", "/api/v1/state", ""), ("POST", "/api/charge/again", ""), ("POST", "/controllers/act-again", "")]
                      + [("POST", "/controllers/{what}", w) for w in ("password", "recovery", "recovery-key", "remove")])

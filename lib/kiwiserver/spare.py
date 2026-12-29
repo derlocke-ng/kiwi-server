@@ -2,7 +2,7 @@
 
 It runs the control node's container (the module control-spare), which waits. The control node sends it what changed as it
 lies on its own disk: the secret store, fleet.yaml and federation.yaml encrypted, and the small files of its control
-folder (all but STAYS) encrypted for the same keys. Nothing on the spare opens any of it; the network password does.
+folder (all but STAYS) encrypted for the same keys. The spare cannot open a copy on its own.
 
 On the spare, in <docker_dir>/kn-control:
 
@@ -22,7 +22,7 @@ import stat
 import tarfile
 import time
 
-from . import VERSION, controlsync, remote, selfupdate, shape as shapemod, store as storemod, util
+from . import VERSION, controlsync, remote, selfupdate, shape as shapemod, store as storemod, storeopen, util
 from .util import KiwiError
 
 MODULE = "control-spare"
@@ -30,10 +30,13 @@ FOLDER = "spare"
 ABOUT = "about.json"
 SUMS = "SUMS"
 STATE_FILE = "state.age"
+TAKE = "take.json"
+DATA = "take.age"
 # What the control node knows besides the network's settings (who did what, what waits, who is refused) goes along: these two and
 # every file in its folder control/ and the folders there, also one that only a later release writes. But not these, because:
 KNOWN = (".kiwi-state.json", ".kiwi-state-times.json", storemod.CHANGING)
 STAYS = {
+    "open.json": "It travels with the store itself. A second copy in state.age could be out of date.",
     "auto.key": "opens the store at boot, on this machine alone", "auto.jwe": "opens the store at boot, on this machine alone",
     "auto.jwe.json": "opens the store at boot, on this machine alone",
     "charge": "each machine's own role", "spares.json": "who has this machine's data", "spare-has": "what this machine's spare has",
@@ -159,7 +162,7 @@ def _read(folder, names):
     for name in names:
         path = os.path.join(folder, name)
         if os.path.isfile(path):
-            out[name] = util.read_bytes(path)
+            out[name] = storeopen.read(folder, raw=True) if name == storeopen.FILE else util.read_bytes(path)
     return out
 
 
@@ -193,11 +196,19 @@ def net_files(folder):
     return _read(folder, controlsync.ON_NODE)
 
 
+def needed(files):
+    return NEEDED if storeopen.FILE not in files else NEEDED[:-1] + (storeopen.FILE,)
+
+
 def bundle(fleet_dir, work, now=None, files=None):
     """({name: bytes} as the spare keeps them, their digest) of the network data on this control node's disk. `files`: its
     net_files, read before."""
     files = dict(net_files(fleet_dir) if files is None else files)
-    lacking = [n for n in NEEDED if n not in files]
+    if storeopen.FILE in files:
+        storeopen.checked(files[storeopen.FILE])
+        if "control/salt" in files:
+            raise KiwiError("The network data has both a salt and an opening file.")
+    lacking = [n for n in needed(files) if not files.get(n)]
     if lacking:
         raise KiwiError("the network data here is not whole: %s" % ", ".join(lacking))
     net = hashlib.sha256(_sums(files)).hexdigest()
@@ -237,21 +248,42 @@ for d in spare/*/; do d=${d%%/}; case ${d#spare/} in %(digest)s|"$was") ;; *) rm
 echo kept'''
 
 
-def stage(fleet_dir, work, identity=None, now=None, files=None):
+def stage(fleet_dir, work, identity=None, now=None, files=None, devices=None):
     """The network data as it goes to the spare, laid out in `work` (RAM): its digest. `identity`, the control page's key,
     has to open every encrypted file of it: a state caught in the middle of a change of the store's keys, or saved for other
     keys, would be a spare nobody can use, and the one before stays."""
     out = os.path.join(work, "out")
     files, digest = bundle(fleet_dir, work, now, files)
-    if os.path.isfile(os.path.join(out, SUMS)) and util.sha256_file(os.path.join(out, SUMS)) == digest:
-        return digest
+    devices = devices if "control/salt" in files else None
+    if os.path.isfile(os.path.join(out, SUMS)):
+        was = util.read_bytes(os.path.join(out, SUMS))
+        if not devices and hashlib.sha256(was).hexdigest() == digest:
+            return digest
+        if devices and os.path.isfile(os.path.join(out, TAKE)):
+            previous = _read(out, (TAKE, DATA))
+            if _sums({**files, **previous}) == was and set(storeopen.checked(previous[TAKE])["for"]) == set(devices):
+                return hashlib.sha256(was).hexdigest()
     fresh = out + ".new"
     shutil.rmtree(fresh, ignore_errors=True)
+    plain = {}
     for name, data in files.items():
         os.makedirs(os.path.dirname(os.path.join(fresh, name)), mode=0o700, exist_ok=True)
         util.write_bytes(os.path.join(fresh, name), data, 0o600)
         if identity and name.endswith(".age"):
-            storemod.decrypt_file(identity, os.path.join(fresh, name))
+            data = storemod.decrypt_file(identity, os.path.join(fresh, name))
+            if devices:
+                plain[name] = data
+    if devices and identity:
+        # Never give a device the password's identity. This key opens only this spare copy.
+        listed = files[storemod.RECIPIENTS].decode()
+        secret, public = storemod.keygen(storemod.is_pq(identity))
+        plain[SUMS] = files[SUMS]
+        files[TAKE] = storeopen.make(storemod.list_id(listed), secret, devices)
+        files[DATA] = storemod.encrypt_to(public, _tar(plain))
+        files[SUMS] = _sums(files)
+        digest = hashlib.sha256(files[SUMS]).hexdigest()
+        for name in (TAKE, DATA, SUMS):
+            util.write_bytes(os.path.join(fresh, name), files[name], 0o600)
     shutil.rmtree(out, ignore_errors=True)
     os.rename(fresh, out)
     return digest
@@ -322,12 +354,16 @@ def wrong(folder, digest):
         for name, sha in listed.items():
             if util.sha256_file(os.path.join(folder, name)) != sha:
                 return "%s is damaged" % name
-        lacking = [n for n in NEEDED if n not in listed]
+        if storeopen.FILE in listed:
+            if "control/salt" in listed:
+                return "The network data has both a salt and an opening file."
+            storeopen.read(folder)
+        lacking = [n for n in needed(listed) if n not in listed]
         if lacking:
             return "%s is missing" % lacking[0]
         if not re.search(r"^# control\b", util.read_text(os.path.join(folder, storemod.RECIPIENTS)), re.M):
             return "the network password does not open it"
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, KiwiError) as e:
         return "it is not whole (%s)" % (getattr(e, "strerror", None) or e)
     return ""
 

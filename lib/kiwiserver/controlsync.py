@@ -5,7 +5,7 @@ last sync; two sides that both changed become one copy file by file (merge.py), 
 file both changed is for a person: --keep says which side counts for it. A copy with no last
 sync to go by keeps everything of both sides and names what only one had.
 
-What travels: the encrypted store (secrets.age, secrets.recipients), control/salt, and the
+What travels: the encrypted store (secrets.age, secrets.recipients), control/salt or control/open.json, and the
 fleet file and federation.yaml encrypted for the store's recipients (fleet.yaml.age): the
 fleet file names every machine and may hold passwords. Nothing rests on the node in the
 clear; it opens all of it into RAM with its password (control.py). Not output/, not the
@@ -30,11 +30,11 @@ import tarfile
 import threading
 import urllib.parse
 
-from . import fleetstate, remote, store as storemod, util
+from . import fleetstate, remote, store as storemod, storeopen, util
 from .util import KiwiError
 
 PLAIN = ("fleet.yaml", "federation.yaml")                    # encrypted on the way: <name>.age on the node
-AS_IS = ("secrets.age", "secrets.recipients", "control/salt")
+AS_IS = ("secrets.age", "secrets.recipients", "control/salt", storeopen.FILE)
 ON_NODE = tuple(n + ".age" for n in PLAIN) + AS_IS
 STAMP = "control/synced"
 CHANGED_NOW = "the control node's network data changed just now: %s again"
@@ -163,7 +163,13 @@ def _store(fleet_dir):
     if not st.exists():
         raise KiwiError("the control node takes the secrets only as the secret store: %s first" % util.do("Protect", "kiwi-server secrets init"))
     st.sync()               # what the open tree holds is in secrets.age now
-    if not os.path.isfile(os.path.join(fleet_dir, "control", "salt")):
+    opening = os.path.lexists(os.path.join(fleet_dir, storeopen.FILE))
+    salt = os.path.isfile(os.path.join(fleet_dir, "control", "salt"))
+    if opening and salt or st.is_open() and opening != (storeopen.mode(st) == "accounts"):
+        raise KiwiError("The opening file does not match the network.")
+    if opening:
+        storeopen.read(fleet_dir)
+    elif not salt:
         raise KiwiError("no network password yet: %s" % util.do("set it first", "kiwi-server serve <network> --set-password"))
     return st
 
@@ -213,7 +219,11 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
               # forced to the disk before a file takes its name, and the folder after: a power cut
               # a moment after a push left every file here empty
               "find \"$d/.incoming\" -type f -exec sync {} + 2>/dev/null || sync; %(now)scd \"$d\"; "
-              "for f in fleet.yaml.age secrets.age secrets.recipients control/salt; do [ -s \".incoming/$f\" ] || { rm -rf .incoming; "
+              "if [ -e control/open.json ] || [ -e .incoming/control/open.json ]; then "
+              "cmp -s control/open.json .incoming/control/open.json && cmp -s secrets.recipients .incoming/secrets.recipients "
+              "&& [ ! -e .incoming/control/salt ] || { echo 'Change the keys on the control node.' >&2; exit 1; }; "
+              "way=control/open.json; else way=control/salt; fi; "
+              "for f in fleet.yaml.age secrets.age secrets.recipients $way; do [ -s \".incoming/$f\" ] || { rm -rf .incoming; "
               "echo 'the push came incomplete' >&2; exit 1; }; done; "
               "for f in %(files)s; do if [ -f \".incoming/$f\" ]; then mv -f \".incoming/$f\" \"$f\"; else rm -f \"$f\"; fi; done; "
               # nothing of an older layout stays in the clear: a plain fleet file, job logs on disk
@@ -472,12 +482,13 @@ class Api:
         finally:
             conn.close()
 
-    def login(self, name, key, scratch_dir):
+    def login(self, name, key, scratch_dir, *, spare=False):
         """Open the node's challenge with this controller's key; the token in it is the pass. `self.again`: to say that
         the other control node is gone (gone_api), which one that was replaced takes too."""
         self.token = None           # a new hello after a 401 must not bring the expired token along
+        path = "/api/spare/hello" if spare else "/api/controller/hello"
         for wait in (1, 2, 4, 0):
-            code, out = self.call("POST", "/api/controller/hello", dict({"name": name}, **({"again": True} if self.again else {})))
+            code, out = self.call("POST", path, dict({"name": name}, **({"again": True} if self.again else {})))
             if code != 429 or not wait:
                 break
             time.sleep(wait)                # too many ask at this moment: it knows us all the same
@@ -491,10 +502,26 @@ class Api:
         os.makedirs(scratch_dir, mode=0o700, exist_ok=True)
         try:
             util.write_bytes(tmp, base64.b64decode(out["challenge"]), 0o600)
-            self.token = storemod.decrypt_file(key, tmp).decode().strip()
+            token = storemod.decrypt_file(key, tmp)
+            if not re.fullmatch(rb"[A-Za-z0-9_-]+", token):
+                raise KiwiError("The controller login challenge is invalid.")
+            self.token = token.decode()
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)
+
+    def opening(self, path, key, network):
+        status, reply = self.call("GET", path)
+        if status != 200:
+            raise KiwiError("This device cannot open the store.")
+        return storeopen.unwrap(reply, key, network)
+
+    def open_store(self, key, network):
+        path = "/api/store/open"
+        status, reply = self.call("POST", path, self.opening(path, key, network))
+        if status != 200 or reply.get("open") is not True:
+            raise KiwiError("The store did not open.")
+        return True
 
 
 def remote_of(fleet_dir):
@@ -827,9 +854,11 @@ def spare_says(api):
     return got if status == 200 and got.get("spare") else {}
 
 
-def take_over(api, password, anyway=False):
+def take_over(api, password=None, anyway=False, *, recovery=None, key=None, network=None):
     """The spare takes over, in the background there; `api` may ask how it goes from then on. KiwiError: why it does not."""
-    status, got = api.call("POST", "/api/spare/take", {"password": password, "anyway": bool(anyway)}, timeout=120)
+    path = "/api/spare/take"
+    body = api.opening(path, key, network) if key else {"recovery": recovery} if recovery else {"password": password}
+    status, got = api.call("POST", path, dict(body, anyway=bool(anyway)), timeout=120)
     if status != 202:
         raise KiwiError((got or {}).get("error") or "the spare control node refused (%d)" % status)
     api.token = got.get("ticket")
@@ -1147,6 +1176,10 @@ def _received(got, whole=True):
     if not isinstance(got, dict) or not all(isinstance(got.get(n), bytes) and got[n]
                                             for n in ("secrets.age", "fleet.yaml.age", "secrets.recipients") if whole or n == "secrets.age" or n in got):
         raise KiwiError("The network data is incomplete. Check the fleet file, the secret store and its list of keys")
+    if storeopen.FILE in got:
+        storeopen.checked(got[storeopen.FILE])
+        if "control/salt" in got:
+            raise KiwiError("The network data has two ways to open the store.")
     if "secrets.recipients" not in got:
         return ""
     try:
@@ -1184,7 +1217,7 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
 
     def nothing_here():
         # A request to join through a folder leaves just its list of keys here. No first pull owns existing settings.
-        for name in (*PLAIN, "secrets", "control/salt", "secrets.recipients"):
+        for name in (*PLAIN, "secrets", "control/salt", storeopen.FILE, "secrets.recipients"):
             path = _local(fleet_dir, fleet_name, name)
             if name == "secrets.recipients" and folder_of(fleet_dir) and os.path.isfile(path) and st.store_id() == storemod.list_id(listed):
                 continue
@@ -1204,7 +1237,7 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
         if os.path.exists(tmp):
             os.remove(tmp)
     from . import merge
-    merge.store_tree(got["secrets.age"], key)
+    record = merge.store_tree(got["secrets.age"], key).get("secrets/controllers.json")
     with st.alone():
         # A save while the files were opening belongs with the next sync. It must not disappear under this one.
         original = here_digest(fleet_dir, fleet_name)
@@ -1238,6 +1271,15 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
                 dest, content = dest + ".age", got[name + ".age"]
             os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
             files[os.path.realpath(dest) if os.path.islink(dest) else dest] = (content, 0o644 if name == "secrets.recipients" else 0o600)
+        opening = os.path.join(fleet_dir, storeopen.FILE)
+        salt = os.path.join(fleet_dir, "control/salt")
+        if storeopen.FILE in got or "control/salt" in got and os.path.exists(opening):
+            if storeopen.FILE in got and not record:
+                raise KiwiError("The controller records are missing.")
+            files[os.path.join(fleet_dir, storeopen.COPY)] = (record, 0o600)
+            other = salt if storeopen.FILE in got else opening
+            if os.path.exists(other):
+                files[other] = (None, 0o600)
         files[os.path.join(fleet_dir, way + UNFINISHED)] = (b"", 0o600)
         if came is not None:
             keys = [k for _n, k in storemod.list_ways(listed)]
@@ -1487,7 +1529,12 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
                 "with --identity FILE (the recovery key) the two become one, with push --force this controller's replaces it")))
         there = _there_tree(fleet_dir, got, old)
     here = _tree(fleet_dir, fleet_name, key)
+    opening = os.path.join(fleet_dir, storeopen.FILE)
+    if not folder and (storeopen.FILE in got) != os.path.exists(opening):
+        raise KiwiError("The way this network opens changed. Keep your local changes and take a fresh copy first.")
     if there == here:       # the same content, only encrypted anew there: nothing to merge
+        if not folder and storeopen.FILE in got:
+            util.write_bytes(opening, got[storeopen.FILE], 0o600)
         return []
     ways = merge.folder_ways(here, there, (base or {}).get(merge.WAYS, b"")) if folder else None
     late, alone = merge.late(here, there), back or base is None        # (alone: nothing says what was removed)
@@ -1550,6 +1597,8 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
             st.sync()               # (and what the note says)
         elif other_keys:
             os.remove(st.changing)
+        if not folder and storeopen.FILE in got:
+            util.write_bytes(opening, got[storeopen.FILE], 0o600)
     # (a file with comments of its own is not merged: it comes whole from the side that counts)
     lost = [x for tree in (here, there) for x in merge.one_sided(tree, merged, base or {})] if keep else []
     left = "Left out by that answer: %s. " % ", ".join(lost) if lost else ""

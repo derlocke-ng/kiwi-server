@@ -7,15 +7,9 @@
 #   start.sh          a start
 #   start.sh closed   before wg0 is there (run.sh): closed, and nothing else
 #   start.sh again    a start, unless one came to its end meanwhile (run.sh, after one that did not)
-{# the client groups: the legacy isolated_subnet is one more group; reach entries
-   may name a host by its full name or its first label #}
-{% set all_groups = {} %}
-{% for gname, g in (groups or {}).items() %}{% set _ = all_groups.update({gname: g}) %}{% endfor %}
-{% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
-{% set dns_records = dns_records | selectattr(0, 'ipv4') | list %}
-{% set lookup = vpn_records | default(dns_records) | vpn_names(domain) %}
-{% set control_ips = [control_ip] if control_ip and control_ip != server_ip else [] %}
-{% for ip, name in dns_records if not control_ip and name.split('.')[0] == 'control' and ip != server_ip and ip not in control_ips %}{% set _ = control_ips.append(ip) %}{% endfor %}
+{% import 'vpn-server/groups.rules.j2' as policy with context %}
+{% set all_groups = policy.all_groups | vpn_known(wg_subnet if admin_from_mesh else "") %}
+{% set control_ips, lookup = policy.control_ips | unique | list, policy.lookup %}
 {# where VPN clients come in: wg0, and the link to the other master in use, which hands on whom only that one hears. What is
    said of the one for this master's own ports is said of the other #}
 {% set maps = (federation or {}).values() | selectattr('seen_as') | selectattr('seen_as.mesh') | list %}
@@ -165,7 +159,7 @@ features() {
 }
 
 whole_file() {
-    awk 'NR == 1 { bad = $2 != "groups:"; for (i = 3; i <= NF; i++) want[$i] }
+    awk -v kind="$1" 'NR == 1 { bad = $2 != "groups:"; for (i = 3; i <= NF; i++) want[$i] }
         end && NF { bad = 1 }
         /^# sum / { sum[$3] = $4 }
         /^#/ || !NF || /^:KIWI_GROUPS_(IN|FWD) - \[0:0\]$/ { next }
@@ -176,7 +170,19 @@ whole_file() {
             if ($3 == "-d" && $NF == "ACCEPT" && "answers" in sum) next
         }
         { bad = 1 }
-        END { for (net in want) if (!want[net] || !(net in sum)) bad = 1; exit bad || !end }'
+        END {
+            for (net in want) if (!want[net] || !(net in sum)) bad = 1
+{# A complete file can still be from before the device override or block. Check only the sources built into this script. #}
+{% set full, least = policy.rules | vpn_sums, policy.minimum | vpn_sums %}
+{% for name, g in all_groups.items() %}
+{% if g.block or name == '-none-' or ('of' in g and g.admin) %}
+            if (kind != "live" && sum["{{ g.subnet }}"] != (kind == "minimum" ? "{{ least[g.subnet] }}" : "{{ full[g.subnet] }}")) bad = 1
+{% elif 'of' in g %}
+            if (!want["{{ g.subnet }}"]) bad = 1
+{% endif %}
+{% endfor %}
+            exit bad || !end
+        }'
 }
 check_groups() {        # Only the source with a missing or damaged rule is closed.
     printf '%s\n' "$1" | awk '/^# sum / { print $3, $4 }' | while read -r net expected; do
@@ -209,10 +215,14 @@ from_spare() {          # Keep the primary order and checksums, including the tr
 read_groups() {
     groups=$(cat "$rules_file" 2>/dev/null) || groups=''
     shut='' rights='' have=''
-    if printf '%s\n' "$groups" | whole_file; then
+    if printf '%s\n' "$groups" | whole_file "$1"; then
         bad=$(check_groups "$groups") || return 1
         if [ -z "$bad" ]; then have=$(printf '%s\n' "$groups" | sha256sum) || return 1; fi
-    else shut=all; bad=all; groups=''; fi
+    else
+        shut=all; bad=all; groups=''
+        # The spare can be older than the last successful live update.
+        if [ "$1" = live ] && [ -n "$allowed" ]; then rights=$allowed; return 0; fi
+    fi
     if [ -n "$bad" ]; then
         backup=$(cat "$spare" 2>/dev/null) || backup=''
         if printf '%s\n' "$backup" | whole_file; then
@@ -231,14 +241,14 @@ read_groups() {
         source=$(cat /etc/wireguard/groups.minimum 2>/dev/null) || source=''
         # A previous minimum can give back a right the new file took away.
         if [ -n "$groups" ] && [ "$(printf '%s\n' "$groups" | grep '^# minimum ')" != "$(printf '%s\n' "$source" | grep '^# minimum ')" ]; then source=''; fi
-        if ! printf '%s\n' "$source" | whole_file || ! missing=$(check_groups "$source") || [ -n "$missing" ]; then
+        if ! printf '%s\n' "$source" | whole_file minimum || ! missing=$(check_groups "$source") || [ -n "$missing" ]; then
             leave group:rights
             return 0
         fi
     else source=$groups; fi
     rights=$(printf '%s\n' "$source" | awk '
         $2 == "KIWI_GROUPS_FWD" && $3 == "-s" && !/ -o | icmp / {
-            $2 = "KIWI_SHUT_MAY"; print "filter " $0
+            $2 = "KIWI_SHUT_MAY"; sub(/^RETURN$/, "ACCEPT", $NF); print "filter " $0
         } END { print "filter -A KIWI_SHUT_MAY -j ACCEPT" }')
 }
 cut_off() {
@@ -258,8 +268,10 @@ filter -A KIWI_FORWARD -i eth0 -s {{ net }} -j DROP
 {% endfor %}
 {% endif %}
 {% endmacro %}
-{% set plain_admins = [wg_subnet] if admin_from_mesh else [] %}
+{% set plain_admins = wg_subnet | link_ranges({}, exclude=no_group_subnet) if admin_from_mesh else [] %}
 {% set subnets = all_groups.values() | map(attribute='subnet') | list %}
+{% set singles = all_groups.values() | selectattr('of', 'defined') | list %}
+{% set ranges = all_groups.values() | selectattr('of', 'undefined') | map(attribute='subnet') | list %}
 {% set boot = mesh_subnet | boot_range %}
 # What works while it is closed, and for a group whose rules are refused: the names; for the control node and the admin groups the way to the
 # control node and SSH, as far as the groups' own rules (read_groups: $rights) give it. So closed never gives what open refuses
@@ -300,6 +312,9 @@ filter -A KIWI_SHUT_VPN -d {{ ip }} -j KIWI_SHUT_WHO
 {% endfor %}
 filter -A KIWI_SHUT_VPN -d {{ mesh_subnet }} -p tcp --dport 22 -j KIWI_SHUT_WHO
 filter -A KIWI_SHUT_VPN -j DROP
+{% for g in singles if not g.admin %}
+filter -A KIWI_SHUT_WHO -s {{ g.subnet }} -j DROP
+{% endfor %}
 {% for net in control_ips + (all_groups.values() | selectattr('admin', 'defined') | selectattr('admin') | map(attribute='subnet') | list) + plain_admins %}
 filter -A KIWI_SHUT_WHO -s {{ net }} -j KIWI_SHUT_MAY
 {% endfor %}
@@ -309,14 +324,28 @@ RULES
     printf '%s\n' "$rights" || return 1
     cat <<'RULES'
 else
-# with no good file at all: only those whom, as this script knows, no group's rules refuse any of it
-{% for net in control_ips + plain_admins if not subnets | select('overlapping', net) | list %}
-filter -A KIWI_SHUT_MAY -s {{ net }} -j ACCEPT
+# No usable file. Decide each device before its range, including the plain VPN subnet.
+{% for name, g in all_groups.items() %}
+{% if g.admin and ('of' in g or ranges | select('overlapping', g.subnet) | list | length == 1) %}
+{% if g.block or 'of' in g %}
+{# Reuse the same destination and port restrictions as groups.minimum. Only these admins need them built into start.sh. #}
+{% set prefix = '-A KIWI_GROUPS_FWD -s ' ~ g.subnet ~ ' ' %}
+{% for rule in policy.minimum.partition(prefix ~ '-j RETURN')[0].splitlines() if rule.startswith(prefix) %}
+filter {{ rule | replace('KIWI_GROUPS_FWD', 'KIWI_SHUT_MAY') }}
 {% endfor %}
-{% for g in all_groups.values() if g.admin and 'all' in (g.get('reach', ['all']) or []) and subnets | select('overlapping', g.subnet) | list | length == 1 %}
+filter -A KIWI_SHUT_MAY -s {{ g.subnet }} -d {{ mesh_subnet }} -j ACCEPT
+{% elif 'all' in (g.get('reach', ['all']) or []) %}
 {% for to in ([mesh_subnet] if g.get('peers', true) else control_ips) %}
 filter -A KIWI_SHUT_MAY -s {{ g.subnet }} -d {{ to }} -j ACCEPT
 {% endfor %}
+{% endif %}
+{% endif %}
+{% if 'of' in g %}
+filter -A KIWI_SHUT_MAY -s {{ g.subnet }} -j DROP
+{% endif %}
+{% endfor %}
+{% for net in control_ips + plain_admins if not ranges | select('overlapping', net) | list %}
+filter -A KIWI_SHUT_MAY -s {{ net }} -j ACCEPT
 {% endfor %}
 filter -A KIWI_SHUT_MAY -j DROP
 part
@@ -368,7 +397,7 @@ RULES
 {% set exits = (federation or {}).values() | selectattr('exit') | list %}
 {# (only these groups leave by it, or all of the VPN) #}
 {% set exit_from = [] %}
-{% for g in (exits[0].exit if exits and exits[0].exit is not sameas true else []) %}{% set _ = exit_from.append(all_groups[g].subnet) %}{% endfor %}
+{% for g in (exits[0].exit if exits and exits[0].exit is not sameas true else []) %}{% set _ = exit_from.extend(all_groups[g].get("leaves", [all_groups[g].subnet])) %}{% endfor %}
 own_rules() {
     cat <<'RULES'
 {{ eth0() }}
@@ -398,9 +427,10 @@ part
 # a linked network is the exit: with the link down its clients have no internet, they do not fall back to this master's own connection
 {% for source in exit_from %}
 filter -A KIWI_FORWARD -i wg0 -s {{ source }} -o eth0 ! -d {{ docker_subnet }} -j DROP
-{% else %}
-filter -A KIWI_FORWARD -i wg0 -o eth0 ! -d {{ docker_subnet }} -j DROP
 {% endfor %}
+{% if exits[0].exit is sameas true %}
+filter -A KIWI_FORWARD -i wg0 -o eth0 ! -d {{ docker_subnet }} -j DROP
+{% endif %}
 {% endif %}
 {% if t_ports %}
 # A name while it waits (kiwi-server docs/design/one-address.md, NAME-boot; unlock-kit.md): a machine that waits at boot dials
@@ -411,6 +441,9 @@ filter -A KIWI_FORWARD -i wg0 -o eth0 ! -d {{ docker_subnet }} -j DROP
 # key. Only the ports given out ({{ t_ports | join(', ') }}), and the master's own firewall lets nothing but this container
 # reach them.
 part boot
+{% for g in singles if not g.admin %}
+nat -A KIWI_BOOT -s {{ g.subnet }} -j RETURN
+{% endfor %}
 {% for port in t_ports %}
 {% set at = port | boot_address(mesh_subnet) %}
 {% if at %}
@@ -422,7 +455,7 @@ nat -A KIWI_BOOT -p tcp -d {{ (at | parallel([mesh_subnet, phones_subnet]))[1] }
 # port {{ port }}: no place in {{ boot }}, left out
 {% endif %}
 {% endfor %}
-{% set t_from = control_ips + (all_groups.values() | selectattr('admin', 'defined') | selectattr('admin') | map(attribute='subnet') | list) + ([wg_subnet] if admin_from_mesh else []) %}
+{% set t_from = control_ips + (all_groups.values() | selectattr('admin', 'defined') | selectattr('admin') | map(attribute='subnet') | list) + plain_admins %}
 {% for src in t_from | unique %}
 nat -A KIWI_PREROUTING -i wg0 -s {{ src }} -d {{ boot }} -p tcp --dport 22 -j KIWI_BOOT
 {% if boot_phones %}
@@ -603,7 +636,7 @@ RULES
 group_rules() {
     if [ "$shut" = all ]; then cat <<'RULES'
 {% for i in vpn_in %}
-{% for source in (subnets | select('overlapping', wg_subnet) | list) + ['! ' ~ wg_subnet] %}
+{% for source in (subnets | select('overlapping', wg_subnet | network) | list) + ['! ' ~ wg_subnet] %}
 {% set from = '! -s ' ~ source[2:] if source.startswith('!') else '-s ' ~ source %}
 filter -A KIWI_GROUPS_IN -i {{ i }} {{ from }} -j KIWI_SHUT_IN
 filter -A KIWI_GROUPS_FWD -i {{ i }} {{ from }} -j KIWI_SHUT
@@ -974,9 +1007,10 @@ peer_{{ loop.index }}() {
 {% for source in exit_from %}
     # only these groups; the other clients leave by this master's own way
     way peer rule 111 iif wg0 from {{ source }} table 202 || return 1
-{% else %}
-    way peer rule 111 iif wg0 table 202 || return 1
 {% endfor %}
+{% if p.exit is sameas true %}
+    way peer rule 111 iif wg0 table 202 || return 1
+{% endif %}
 {% endif %}
 {% if seen or p.exit %}
     return 0
@@ -1032,7 +1066,7 @@ filter_chains="KIWI_INPUT KIWI_FORWARD KIWI_CUT{{ ' KIWI_OUTPUT' if federation e
 shut_down() { closed | load filter $filter_chains || { leave group:rights; closed | load filter $filter_chains; }; }
 features && read_groups && gone=$(cut_off) || exit 1
 tidy
-if [ "$again" = closed ]; then shut_down; exit; fi
+if [ "$again" = closed ]; then : > /run/kiwi-start && shut_down; exit; fi
 {% if unlock_relay or local_rings %}
 relay_look
 {% endif %}
@@ -1138,7 +1172,8 @@ group_load() { put filter KIWI_GROUPS_IN KIWI_GROUPS_FWD KIWI_CUT; }
 load_groups() {
     old=$left previous=$groups was=$shut allowed=$rights
     left=$(but 'group:*')
-    if read_groups && rules=$(minimum && group_rules && echo whole) && { group_load || { sift; group_load; }; }; then
+    if [ -n "$have" ]; then live=live; fi
+    if read_groups "$live" && rules=$(minimum && group_rules && echo whole) && { group_load || { sift; group_load; }; }; then
         case "$left" in *group:*) have='' ;; esac
     else
         left=$old groups=$previous shut=$was rights=$allowed have=''
@@ -1196,7 +1231,7 @@ try_again() {       # Only add missing parts. The working rules, links and defau
 {% endfor %}
 }
 watch() {
-    n=0
+    n=0 live=''
     case "$left" in *group:*) have='' ;; esac
     while sleep 5 && current; do
         n=$((n + 1))

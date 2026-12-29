@@ -169,7 +169,7 @@ Reporting, Away or Not enrolled, with its operating system; one at a place no
 machine stands at is under *elsewhere*. Desktops have tick boxes, as machines do: the
 ticked ones get *Update OS*, *Restart* (managed desktops only) and *Apply profile*. A click opens its own page:
 *Overview* (state, site, operating system, the hardware it runs on, VPN, disk,
-updates, machine agent), *Settings* (*VPN group*, *Managed desktop*), *Jobs* (updates and profiles).
+updates, machine agent), *Settings* (*VPN groups*, *Managed desktop*), *Jobs* (updates and profiles).
 The ⋮ menu offers *Enrolment code…*, *Make install media…*, *Install settings*, *New LUKS password…* where available and *Remove…*.
 Install media support Bluefin Classic, Bluefin Classic DX, Fedora Silverblue and Phoenix Desktop.
 *Add desktop…* adds a new one. `role:desktop` shows the desktops
@@ -244,7 +244,7 @@ The same five tabs appear on the control page.
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; onion addresses; *Logins…* |
-| Devices | *Add device…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Split tunnel…* or *Full tunnel…*, *VPN group…* (a page with the groups and *Move*), *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop…*; *This controller* |
+| Devices | *Add device…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Split tunnel…* or *Full tunnel…*, *VPN groups…* (a page with a tick for each group and *Save*), *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop…*; *This controller* |
 | Accounts | the accounts of the people who use the network's services |
 | Access rules | access per group of devices and per linked network: each with its current access, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |

@@ -104,7 +104,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | VPN peer | the entry of a machine, desktop or device on the VPN | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | VPN address | an IP address on the VPN | |
 | VPN subnet | an address block on the VPN: a master's, a group's, a linked network's | [RFC 4632](https://www.rfc-editor.org/rfc/rfc4632) |
-| Group | a block of VPN addresses with its access rules | |
+| Group | a block of VPN addresses with its access rules; a device may be in several | |
 | LAN group | a subnet or VLAN at a site with its own access | IEEE 802.1Q |
 | Access rules | what each group may reach | |
 | Every app | an access rule: every service, but no admin services | |

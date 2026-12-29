@@ -2,7 +2,9 @@
 
 There are two kinds of "who". A group is a range of VPN client addresses on the master
 (`vpn-server.groups` in the fleet file); a device belongs to the group whose range its
-address is in. A linked network is a partner in federation.yaml. Both are given the same
+address is in, unless `vpn-server.member_of` names its groups: {lea-phone: [family, staff]}. It keeps
+its one address then. What its groups give is added up, and what one of them blocks (`block`, in the
+same words, and internet, peers, admin) stays blocked. In no group ([]) it reaches nothing. A linked network is a partner in federation.yaml. Both are given the same
 things, in the same words:
 
     all             everything on the VPN (a group only)
@@ -37,13 +39,15 @@ import re
 from .util import KiwiError
 
 FLAGS = ("peers", "internet", "admin")
+NONE = "none"           # the word for no group, where a device's groups are named
 # the group of the phones' one-time places on the VPN (docs/design/phone-vpn.md, One QR code): it reaches the
 # control page and nothing else; made when the first phone code needs it, never a new device's choice
 JOIN_GROUP = "kiwi-join"
 FLAG_DEFAULT = {"peers": True, "internet": True, "admin": False}
+DEVICE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 # what a rule's words mean (canon, words): a group with such a name could not be told from it
-RESERVED = ("all", "nodes", "nothing", "apps")
+RESERVED = ("all", "nodes", "nothing", "apps", NONE) + FLAGS
 WORD = re.compile(r"^[a-z0-9][a-z0-9.-]{0,120}(:[0-9]{1,5})?$")
 
 
@@ -65,6 +69,9 @@ def machines(fleet, roles, records, admin=None, words=None):
         out.append({"name": h.name, "hostname": h.hostname, "ip": ip, "master": roles[h.role].node_type == "master",
                     "services": sorted({short(n) for a, n in records if a == ip} - {None}),
                     "admin": sorted({short(n) for n in (admin or {}).get(h.hostname, [])} - {None})})
+        custom = {n: words[n] for a, n in records if a == ip and n in words and not n.endswith(tail)}
+        if custom:
+            out[-1]["words"] = custom
     return out
 
 
@@ -119,6 +126,12 @@ def canon(entry, found, domain, group=True, partners=()):
     raise KiwiError("no machine called %s (there is: %s)" % (machine or host, have))
 
 
+def canon_block(entry, found, domain, partners=()):
+    """One thing a group blocks: the words of `canon`, and the switches (internet, peers, admin)."""
+    e = str(entry).strip().lower()
+    return e if e in FLAGS else canon(e, found, domain, True, partners)
+
+
 def shape(reach, found):
     """A reach list as a page shows it: {all, machines: {name: {whole, services, ports}}, other}."""
     out = {"all": "all" in reach, "apps": "apps" in reach,
@@ -166,14 +179,22 @@ def group_words(row):
     when its peers switch is off; a group that reaches nothing of the network says where its Internet
     goes. `row`: a "group" row of `view` (reach, admin, peers, internet)."""
     reach = list(row.get("reach") or [])
+    blocks = "; blocked: " + row["blocks"] if row.get("blocks") else ""
     if not reach:
-        return "nothing of the network" + (", only the Internet through the VPN" if row.get("internet", True) else "")
+        return "nothing of the network" + (", only the Internet through the VPN" if row.get("internet", True) else "") + blocks
     out = [words(reach)]
     if row.get("admin"):
         out.append("admin pages")   # tests/drills/app-walk.py looks for these words
     if not row.get("peers", True):
         out.append("not the other devices")
-    return ", ".join(out)
+    return ", ".join(out) + blocks
+
+
+def block_words(block):
+    """What a group blocks, in a few words; "" for nothing."""
+    said = {"all": "everything on the VPN", "nodes": "every node", "apps": "every app", "internet": "the Internet", "peers": "other devices",
+            "admin": "admin services"}
+    return ", ".join(said.get(e, e) for e in block or [])
 
 
 def _loose(reach, found, domain, group, partners=()):
@@ -181,7 +202,7 @@ def _loose(reach, found, domain, group, partners=()):
     out = []
     for e in reach or []:
         try:
-            e = canon(e, found, domain, group, partners)
+            e = canon_block(e, found, domain, partners) if group else canon(e, found, domain, False)
         except KiwiError:
             e = str(e)
         if e not in out:
@@ -189,9 +210,121 @@ def _loose(reach, found, domain, group, partners=()):
     return out
 
 
-def view(groups, partners, found, domain, device_addresses=None):
+def _network(text):
+    try:
+        return ipaddress.ip_network(str(text), strict=False)
+    except ValueError:
+        return None
+
+
+def closed_range(groups, mesh, others=()):
+    """The /24 of the VPN subnet where a new device without a group gets its address: the one below the boot names' range, or
+    the next one below it that no group and none of `others` (the plain range, the isolated subnet) uses. "" in a VPN subnet
+    that has no such place (/20 and smaller). Every master refuses it everything from its first apply (vpn-server.no_group_subnet)."""
+    from . import bootrelay
+    net = _network(mesh)
+    if net is None or net.version != 4 or net.prefixlen >= bootrelay.BOOT_BITS:
+        return ""
+    used = [n for n in [_network((g or {}).get("subnet")) for g in (groups or {}).values()] + [_network(x) for x in others if x]
+            if n is not None and n.version == 4]
+    at = int(list(net.subnets(new_prefix=bootrelay.BOOT_BITS))[-1].network_address) - 256
+    while at > int(net.network_address):        # (the first /24 is the masters' and machines')
+        sub = ipaddress.ip_network((at, 24))
+        if not any(sub.overlaps(u) for u in used):
+            return str(sub)
+        at -= 256
+    return ""
+
+
+def closed_of(vs, mesh):
+    """closed_range from a master's vpn-server settings."""
+    return closed_range(vs.get("groups"), mesh, [vs.get("wg_subnet") or "10.8.0.0/24", vs.get("isolated_subnet")])
+
+
+def its_groups(groups, member_of, name, address, closed=""):
+    """The VPN groups of a device: (their names, the first one first; what a device in none reaches: "" with a group, "nothing" or,
+    for one from before, "everything"). `member_of` counts first, then the range its address is in."""
+    ip = ipaddress.IPv4Address(checked_address(name, address))
+    named = (member_of or {}).get(name)
+    if isinstance(named, list):
+        return [str(g) for g in named], "" if named else "nothing"
+    for g, v in (groups or {}).items():
+        net = _network(v if isinstance(v, str) else (v or {}).get("subnet"))
+        if net is not None and ip in net:
+            return [g], ""
+    net = _network(closed) if closed else None
+    return [], "nothing" if net is not None and ip in net else "everything"
+
+
+def exit_group(groups, names, partners=None):
+    """The first of a device's groups that names an exit, "" for none: a master (vpn-server.groups.NAME.exit), or a linked network
+    that is the exit of some groups (`partners`, federation.yaml). That one's counts."""
+    linked = {str(g) for p in (partners or {}).values() if isinstance((p or {}).get("exit"), list) for g in p["exit"]}
+    return next((n for n in names if n in linked or ((groups or {}).get(n) or {}).get("exit")), "")
+
+
+def blocks_admin(g, control=None):
+    """Does this group veto another group's way to the control page?"""
+    block = _blocks(g)
+    return bool(block & {"admin", "all", "apps", "nodes"}) or bool(control and
+        (_blocks_web(block, *control) or block & {"control." + n for n in control[:2]}))
+
+
+def opens_admin(groups, names, control=None):
+    """An admin group must itself reach the control node. No other group may block it."""
+    have = [(groups or {}).get(n) or {} for n in names]
+    if any(blocks_admin(g, control) for g in have):
+        return False
+    return any(g.get("admin") and g.get("reach", ["all"]) and
+               (not control or _may_open([g], "control", True, *control)) for g in have)
+
+
+class DeviceError(KiwiError):
+    """An unreadable device must stop the render even when scanning a different machine."""
+
+
+def check_device(name, temporary=False):
+    if not isinstance(name, str) or not DEVICE.fullmatch(name) or (not temporary and name.endswith("-join")):
+        raise DeviceError("%r is not a device name." % name)
+
+
+def checked_address(name, address):
+    try:
+        return str(ipaddress.IPv4Address(str(address)))
+    except ValueError:
+        raise DeviceError("The VPN address of %s could not be read." % name) from None
+
+
+def member_problems(member_of, groups):
+    """What is wrong with vpn-server.member_of, in sentences. `groups`: None where the file names none (the module's own then)."""
+    if member_of in (None, {}):
+        return []
+    if not isinstance(member_of, dict):
+        return ["vpn-server.member_of: a device and its groups, like {lea-phone: [family, staff]}"]
+    bad = []
+    for name, names in member_of.items():
+        try:
+            check_device(name)
+        except DeviceError as e:
+            bad.append(str(e))
+            continue
+        if not isinstance(names, list) or not all(isinstance(g, str) for g in names):
+            bad.append("vpn-server.member_of.%s: a list of VPN groups, like [family, staff]; [] is none" % name)
+            continue
+        gone = [g for g in names if groups is not None and g not in groups]
+        if gone:
+            bad.append("vpn-server.member_of.%s: there is no VPN group %s (there is: %s)" % (name, ", ".join(gone), ", ".join(groups) or "none"))
+        if len(set(names)) != len(names):
+            bad.append("vpn-server.member_of.%s: a group is named twice" % name)
+        if JOIN_GROUP in names:
+            bad.append("vpn-server.member_of.%s: %s is for one-time VPN keys, no device's group" % (name, JOIN_GROUP))
+    return bad
+
+
+def view(groups, partners, found, domain, device_addresses=None, member_of=None):
     """Everyone a rule can be about: [{kind: group|network, name, range, reach, open, devices, …}]."""
     rows = []
+    its = {n: its_groups(groups, member_of, n, a)[0] for n, a in (device_addresses or {}).items()}
     for name, g in (groups or {}).items():
         g = g or {}
         reach = _loose(g.get("reach", ["all"]), found, domain, True)
@@ -200,17 +333,20 @@ def view(groups, partners, found, domain, device_addresses=None):
         for k in FLAGS:
             row[k] = bool(g.get(k, FLAG_DEFAULT[k]))
         row["exit"] = str(g.get("exit") or "")      # the master its Internet goes through; "": the network's first
-        try:
-            net = ipaddress.ip_network(row["range"], strict=False)
-            row["devices"] = sorted(n for n, a in (device_addresses or {}).items() if ipaddress.ip_address(a) in net)
-        except ValueError:
-            pass
+        row["block"] = _loose(g.get("block"), found, domain, True, partners)
+        row["blocks"] = block_words(row["block"])
+        row["devices"] = sorted(n for n, names in its.items() if name in names)
         rows.append(row)
     for name, p in (partners or {}).items():
         reach = _loose(p.get("share"), found, domain, False)
         rows.append({"kind": "network", "name": name, "range": str((p.get("seen_as") or {}).get("mesh") or p.get("mesh") or ""), "reach": reach,
                      "open": shape(reach, found), "says": words(reach), "devices": [], "from": list(p.get("from") or [])})
     return rows
+
+
+def loose_devices(rules):
+    """The devices in no group that reach everything, from before a new one had to be in a group (`access --porcelain`)."""
+    return sorted(n for n, d in ((rules or {}).get("devices") or {}).items() if d.get("reaches") == "everything")
 
 
 class Wrong(KiwiError):
@@ -250,6 +386,13 @@ def api_changes(rules, who, new="", new_lan=""):
         else:
             changes[name] = dict({"reach": [str(e) for e in c["reach"]] if "reach" in c else now[name]["reach"]},
                                  **{k: (c[k] is True) if k in c else bool(now[name].get(k)) for k in FLAGS})
+        if "block" in c:
+            if not isinstance(c["block"], list) or not all(isinstance(e, str) for e in c["block"]):
+                wrong["%s.block" % name] = "block: a list of what the group refuses"
+            elif (name in now and now[name]["kind"] != "group") or (name == new and new_lan):
+                wrong["%s.block" % name] = "only a VPN group blocks something"
+            else:
+                changes[name]["block"] = list(c["block"])
         if c.get("exit"):
             changes[name]["exit"] = str(c["exit"])
         if c.get("subnet") and name in now:
@@ -290,6 +433,14 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
                 raise KiwiError("%r is not a machine, a service like cloud.papaya or a port like papaya:22" % e)
         return reach
 
+    def block_of(c):
+        block = [str(e) for e in c.get("block") or []]
+        for e in block:
+            if e.lower() == "nothing" or not (WORD.match(e) or _address(e)) or e.startswith("-"):
+                raise KiwiError("%r is nothing a group can block: a machine, a service like cloud.papaya, a port like papaya:22, internet, "
+                                "peers or admin" % e)
+        return ["--block"] + (block or ["nothing"])
+
     def subnet_of(text):
         if not _address(str(text)) or str(text).startswith("-"):
             raise KiwiError("%r is not a subnet on site, like 192.168.20.0/24" % text)
@@ -308,7 +459,8 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
             way = str(c.get("exit") or "")
             if way and way not in in_use:
                 raise KiwiError("%s: %s is not a master in use (there is: %s)" % (new, way, ", ".join(in_use)))
-            todo.append((new, [new, "--new"] + lan + reach_of(new, c) + flags + (["--exit", way] if way else [])))
+            todo.append((new, [new, "--new"] + lan + reach_of(new, c) + flags + (["--exit", way] if way else [])
+                         + (block_of(c) if c.get("block") else [])))
         # else what a new group starts with: nothing, every app, or everything with the admin pages
         elif new_lan:
             todo.append((new, [new, "--new"] + lan + {"apps": ["apps"], "all": ["all", "--admin", "yes"]}.get(new_as, [])))
@@ -346,6 +498,8 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
             if x["kind"] != "lan":
                 raise KiwiError("%s: only a LAN group has a subnet on site to change" % name)
             last = (last or [name, "--add"]) + ["--lan", subnet_of(c["subnet"])]
+        if x["kind"] == "group" and "block" in c and sorted(map(str, c["block"])) != sorted(x.get("block") or []):
+            last = (last or [name, "--add"]) + block_of(c)
         todo += [(name, argv) for argv in argvs + ([last] if last else [])]
     return todo
 
@@ -534,18 +688,113 @@ def gateway_lan(lan, machines):
     return out
 
 
-def node_rules(groups, name, hostname, admin=(), words=None):
+def _less(ranges, devices, refused):
+    """The refused ranges of a web server's `deny` lines, with the single devices worked in: out of a range that is refused goes a
+    device (its address) whose own groups are not; one that is refused, in no refused range, comes to them."""
+    if not devices:
+        return sorted(ranges)
+    nets = [_network(r) for r in ranges]
+    for a in sorted(set(devices) - set(refused)):
+        ip = _network(a)
+        nets = [x for n in nets for x in (n.address_exclude(ip) if ip != n and ip.subnet_of(n) else [] if ip == n else [n])]
+    out = list(nets)
+    for a in sorted(refused):
+        if not any(_network(a).subnet_of(n) for n in nets):
+            out.append(_network(a))
+    return [str(n) for n in sorted(out)]
+
+
+def entries(groups):
+    """`groups` as cli gives them to a node (kiwimodules.modules.vpn_devices): (the ranges {name: group}, the single devices
+    {address: [their groups]}, each with what it blocks)."""
+    ranges = {n: g or {} for n, g in (groups or {}).items() if "of" not in (g or {})}
+    single = {str(g["subnet"]): [ranges[n] for n in g["of"] if n in ranges] for g in (groups or {}).values() if "of" in (g or {})}
+    return ranges, single
+
+
+def _blocks(g):
+    return {str(e).lower() for e in g.get("block") or []}
+
+
+def _blocks_web(block, name, hostname, ip):
+    return bool(block & {"all", "nodes", "apps", name, hostname, name + ":443", hostname + ":443", name + ":80", hostname + ":80"}
+                or (ip and any(_holds(e, ip) for e in block)))
+
+
+def _node_open(g, name, hostname, ip=""):
+    """What a group gives of one node, past its own blocks: (the whole web server, the services it names, does it open admin services
+    here). A port or an address can lead to the web server too."""
+    block, reach = _blocks(g), [str(e).lower() for e in (g.get("reach", ["all"]) or [])]
+    if _blocks_web(block, name, hostname, ip):
+        return False, set(), False
+    mine = {e.rsplit(".", 1)[0] for e in reach if ":" not in e and e.endswith("." + name)}
+    mine |= {e[:-len(hostname) - 1] for e in reach if ":" not in e and e.endswith("." + hostname)}
+    whole = bool({"all", "nodes", "apps", name, hostname, name + ":443", hostname + ":443"} & set(reach)) \
+        or bool(ip and any(_address(e) and _holds(e, ip) for e in reach))
+    return whole, mine, bool(g.get("admin", FLAG_DEFAULT["admin"])) and "admin" not in block
+
+
+def _holds(text, ip):
+    net, address = _network(text), _network(ip)
+    return net is not None and address is not None and net.version == address.version and address.subnet_of(net)
+
+
+def _may_open(of, service, is_admin, name, hostname, ip=""):
+    """May a device in the groups `of` open this service of a node (its word; None: no rule can name it)? One of them gives it, and none blocks
+    it. An admin service counts by group: from one with admin that gives it, or one that names it."""
+    said = {service + "." + name, service + "." + hostname} if service else set()
+    if any(_blocks(g) & (said | ({"admin"} if is_admin else set())) or _blocks_web(_blocks(g), name, hostname, ip) for g in of):
+        return False
+    for g in of:
+        whole, mine, admin = _node_open(g, name, hostname, ip)
+        if service in mine or (whole and (admin or not is_admin)):
+            return True
+    return False
+
+
+def node_rules(groups, name, hostname, admin=(), words=None, ip=""):
     """reverse-proxy's `access` for one node: which client ranges it refuses where. names:
     site -> the ranges refused there; others: the ranges refused at every site not listed.
     Two reasons to refuse. A group that reaches the node for some services only is refused
     the others. And an admin page (`admin`: their full names) is refused to every group
     that has not the admin switch, whatever else it reaches here, unless the page is named
     for it. `words`: {full name: word} of the pages of this node that are not named after it (names.words: a rule says
-    paste.papaya, the page is paste.home). Empty when nothing is refused."""
+    paste.papaya, the page is paste.home). Empty when nothing is refused. A device in several groups is refused by its own address what
+    they do not give together (_may_open; `ip`: this node's VPN address)."""
+    ranges, single = entries(groups)
+    tail = "." + hostname
+    full = {w: n for n, w in (words or {}).items()}         # a service's word -> its page's name
+    rules, blocked = _range_rules(ranges, name, hostname, admin, words, ip)
+    if not single and not blocked:
+        return rules
+    everywhere = blocked.pop("", set())
+    # the pages that need a line of their own: those with one already, the admin pages, and what a group names or blocks here
+    said = {e[:-len(t)] for g in ranges.values() for e in list(_blocks(g)) + [str(e).lower() for e in g.get("reach", ["all"]) or []]
+            for t in ("." + name, tail) if ":" not in e and e.endswith(t)}
+    pages = set((rules.get("names") or {})) | set(admin) | {full.get(s) or s + tail for s in said}
+    shut = lambda service, is_admin: [a for a, of in single.items() if not _may_open(of, service, is_admin, name, hostname, ip)]     # noqa: E731
+    names = {}
+    for page in sorted(pages):
+        s = page[:-len(tail)] if page.endswith(tail) else (words or {}).get(page)
+        refused = set((rules.get("names") or {}).get(page, rules.get("others") or [])) | blocked.get(s, set()) | everywhere
+        names[page] = _less(refused, single, shut(s, page in admin))
+    # (a page without a line is no admin page and nobody names it: "" is a word that no rule has)
+    others = _less(set(rules.get("others") or []) | everywhere, single, shut("", False))
+    return {"names": names, "others": others} if others or any(names.values()) else {}
+
+
+def _range_rules(groups, name, hostname, admin=(), words=None, ip=""):
+    """node_rules for the groups' ranges as such, and what they block here: {service: ranges, "": the ranges that are refused all of it}."""
     limited, plain = {}, []     # range -> the services of this node it has; ranges without the admin pages
     named = {}                  # range -> the sites of this node named for it
+    blocked = {"": set()}
     for g in (groups or {}).values():
         g = g or {}
+        for e in _blocks(g) if g.get("subnet") else ():
+            if _blocks_web({e}, name, hostname, ip):
+                blocked[""].add(str(g["subnet"]))
+            elif ":" not in e and (e.endswith("." + hostname) or e.endswith("." + name)):
+                blocked.setdefault(e[:-len(hostname if e.endswith("." + hostname) else name) - 1], set()).add(str(g["subnet"]))
         reach = [str(e).lower() for e in (g.get("reach", ["all"]) or [])]
         if not g.get("subnet"):
             continue
@@ -554,8 +803,10 @@ def node_rules(groups, name, hostname, admin=(), words=None):
         named[str(g["subnet"])] = mine
         whole = "all" in reach or "nodes" in reach or name in reach or hostname in reach
         # A port or an address can lead here too. The admin pages have the same rule however the group gets here.
-        if not g.get("admin", FLAG_DEFAULT["admin"]):
+        if not g.get("admin", FLAG_DEFAULT["admin"]) or "admin" in _blocks(g):
             plain.append(str(g["subnet"]))
+        if "admin" in _blocks(g):
+            named[str(g["subnet"])] = mine - {(p[:-len(hostname) - 1] if p.endswith("." + hostname) else (words or {}).get(p)) for p in admin}
         if mine and not whole and "apps" not in reach:
             limited[str(g["subnet"])] = mine
     tail = "." + hostname
@@ -567,8 +818,8 @@ def node_rules(groups, name, hostname, admin=(), words=None):
         s = page[:-len(tail)] if page.endswith(tail) else (words or {}).get(page)       # (None: no rule can name it)
         names[page] = sorted(r for r in set(plain) | set(limited) if s is None or s not in named.get(r, ()))
     if not limited and not any(names.values()):
-        return {}
-    return {"names": names, "others": sorted(limited)}
+        return {}, (blocked if len(blocked) > 1 or blocked[""] else {})
+    return {"names": names, "others": sorted(limited)}, (blocked if len(blocked) > 1 or blocked[""] else {})
 
 
 def default_group(groups):
@@ -581,36 +832,45 @@ def default_group(groups):
     return next((n for n in sorted(groups) if not (groups[n] or {}).get("admin", FLAG_DEFAULT["admin"])), None)
 
 
-def suggested_group(groups, folder):
+def suggested_group(groups, folder, member_of=None, closed="", control=None, mesh=""):
     """The group the pages suggest for a new device: default_group, but for the first one of a network a group that
     opens the admin pages (`devices`). It is the device of the person who makes the network; in `family` it could not
     open the control page, and nothing else could either (the first-use walk, 15 Dec 2026)."""
     import os
-    import re
+    from . import machtable, util
     usual = default_group(groups)
-    admin = {n: g for n, g in (groups or {}).items() if n != JOIN_GROUP and (g or {}).get("admin", FLAG_DEFAULT["admin"])}
-    first = "devices" if "devices" in admin else next(iter(sorted(admin)), None)
+    admin = [n for n in groups or {} if n != JOIN_GROUP and opens_admin(groups, [n], control)]
+    first = "devices" if "devices" in admin else min(admin, default=None)
     if not first:
         return usual
-    nets = [ipaddress.ip_network(str(g["subnet"]), strict=False) for g in groups.values() if (g or {}).get("subnet")]
-    ours = [ipaddress.ip_network(str(g["subnet"]), strict=False) for g in admin.values() if (g or {}).get("subnet")]
-    for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-        if not f.endswith(".conf") or f.endswith("-join.conf"):
+    for name in machtable.device_names(folder):
+        if name.endswith("-join"):
             continue
-        with open(os.path.join(folder, f), encoding="utf-8", errors="replace") as fh:
-            m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", fh.read(), re.M)
-        ip = ipaddress.ip_address(m.group(1)) if m else None
-        if ip and (any(ip in n for n in ours) or not any(ip in n for n in nets)):       # (in no group: reaches everything)
+        try:
+            address = checked_address(name, device_address(util.read_text(os.path.join(folder, name + ".conf")), mesh))
+        except (OSError, UnicodeError, DeviceError):
+            continue            # (nobody can say what it opens)
+        names, reaches = its_groups(groups, member_of, name, address, closed)
+        if reaches == "everything" or opens_admin(groups, names, control):
             return usual
     return first
 
 
-def admin_ranges(groups):
+def admin_ranges(groups, name="", hostname="", ip=""):
     """The client ranges of the VPN groups without the admin switch: refused the admin areas
     inside a site (ejabberd's /admin, Vaultwarden's /admin), whatever else they reach there.
-    A site that is an admin page as a whole goes by node_rules (it may be named for a group)."""
-    return sorted(str(g["subnet"]) for g in (groups or {}).values()
-                  if g and g.get("subnet") and not g.get("admin", FLAG_DEFAULT["admin"]))
+    A site that is an admin page as a whole goes by node_rules (it may be named for a group).
+    A device in several groups: refused unless one with the switch gives it this node (`name`; "": a master, whose
+    admin pages the switch alone opens)."""
+    ranges, single = entries(groups)
+    refused = [str(g["subnet"]) for g in ranges.values()
+               if g and g.get("subnet") and (not g.get("admin", FLAG_DEFAULT["admin"]) or _blocks(g) & {"admin", "all"})]
+
+    def opens(of):
+        if any(_blocks(g) & {"admin", "all"} for g in of):
+            return False
+        return any(g.get("admin", FLAG_DEFAULT["admin"]) and (not name or _node_open(g, name, hostname, ip)[0]) for g in of)
+    return _less(refused, single, [a for a, of in single.items() if not opens(of)])
 
 
 def next_range(groups, mesh, reserved=()):
@@ -623,6 +883,9 @@ def next_range(groups, mesh, reserved=()):
         raise KiwiError("check the VPN and isolated subnets: %s" % e)
     if net.version == 4 and net.prefixlen < bootrelay.BOOT_BITS:        # where machines that wait at boot answer (NAME-boot)
         used.append(list(net.subnets(new_prefix=bootrelay.BOOT_BITS))[-1])
+    closed = closed_range(groups, mesh, reserved)       # where a new device without a group is
+    if closed:
+        used.append(ipaddress.IPv4Network(closed))
     for g in (groups or {}).values():
         try:
             used.append(ipaddress.IPv4Network(str((g or {}).get("subnet")), strict=False))
@@ -635,8 +898,8 @@ def next_range(groups, mesh, reserved=()):
 
 
 def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new=False, flags=None, partners=(), exit=None,
-           masters=(), reserved=()):
-    """The groups with one of them changed (a copy). `reach` replaces what it has; `add`
+           masters=(), reserved=(), block=None):
+    """The groups with one of them changed (a copy). `block`: what it blocks from now on, all of it. `reach` replaces what it has; `add`
     and `remove` change it by entries; `new` makes the group with the next free range. `exit`:
     the master its Internet goes through, one of `masters` (the masters in use, the network's
     first first); the first master is the one without it, so naming it takes `exit` away."""
@@ -665,6 +928,11 @@ def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new
     if "all" in have:
         have = ["all"]
     g["reach"] = have
+    if block is not None:
+        blocked = list(dict.fromkeys(canon_block(e, found, domain, partners) for e in block))
+        g.pop("block", None)
+        if blocked:
+            g["block"] = blocked
     for k, v in (flags or {}).items():
         if v is not None:
             g[k] = bool(v)
@@ -739,6 +1007,55 @@ def put(data, master, role, groups, everywhere=False):
     if not isinstance(block.get("vpn-server"), dict):
         block["vpn-server"] = {}
     block["vpn-server"]["groups"] = groups
+
+
+def put_members(data, master, role, member_of, everywhere=False):
+    """vpn-server.member_of into the fleet file's data, beside the groups: in the defaults when they are there, or with
+    several masters in use (every master needs the same), else in the master's own settings. {}: the key goes."""
+    d = data.get("defaults") if isinstance(data.get("defaults"), dict) else {}
+    hosts = {n: h for n, h in (data.get("hosts") or {}).items() if isinstance(h, dict)}
+
+    def of(block):
+        vs = (block.get(role) or {}).get("vpn-server") if isinstance(block.get(role), dict) else None
+        return vs if isinstance(vs, dict) else {}
+    own, shared = of(hosts.get(master) or {}), of(d)
+    to_defaults = everywhere or "member_of" in shared or ("groups" in shared and "groups" not in own)
+    for vs in [of(h) for n, h in hosts.items() if n == master or everywhere] + [shared]:
+        vs.pop("member_of", None)
+    if not member_of:
+        return
+    top = data
+    for k in (("defaults",) if to_defaults else ("hosts", master)) + (role, "vpn-server"):
+        if not isinstance(top.get(k), dict):
+            top[k] = {}
+        top = top[k]
+    top["member_of"] = {k: list(v) for k, v in member_of.items()}
+
+
+def rewrite_members(text, master, role, member_of, everywhere=False):
+    """The fleet file's text with vpn-server.member_of as given; (text, comments kept) as rewrite."""
+    import yaml
+
+    from . import fleettext, form
+    doc = form.Doc.parse(text)
+    put_members(doc.data, master, role, member_of, everywhere)
+    want = yaml.safe_load(doc.dump())
+    if want == yaml.safe_load(text):
+        return text, True
+    places = (["defaults", role, "vpn-server"], ["hosts", master, role, "vpn-server"])
+    for path in places:
+        out = text
+        for p in places:
+            if out is not None and _block(out.split("\n"), p + ["member_of"]) and (p != path or not member_of):
+                out = fleettext.drop(out, p + ["member_of"])
+        if out is not None and member_of:
+            out = fleettext.put(out, path + ["member_of"], {k: list(v) for k, v in member_of.items()})
+        try:
+            if out is not None and yaml.safe_load(out) == want:
+                return out, True
+        except yaml.YAMLError:
+            pass
+    return doc.dump(), False
 
 
 def _block(lines, path):

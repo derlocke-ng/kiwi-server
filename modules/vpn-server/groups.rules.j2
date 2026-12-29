@@ -4,9 +4,7 @@
    rules a kernel refuses at a start stays closed, and the others work #}
 {# the client groups: the legacy isolated_subnet is one more group; reach entries
    may name a host by its full name or its first label #}
-{% set all_groups = {} %}
-{% for gname, g in (groups or {}).items() %}{% set _ = all_groups.update({gname: g}) %}{% endfor %}
-{% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
+{% set all_groups = groups | vpn_devices(member_of, device_ips, federation, no_group_subnet, isolated_subnet, isolated_allow) | vpn_blocked %}
 {# (the first line: start.sh takes the file only with a rule for each of these ranges) #}
 # groups: {{ all_groups.values() | map(attribute='subnet') | join(' ') }}
 # kiwi-server: who on the VPN may reach what ({{ hostname }}). Loaded by start.sh, and again whenever this file changes
@@ -34,9 +32,10 @@
 {% set ours = p.mesh | link_ranges(federation, mesh_subnet) %}
 {% for g in all_groups.values() %}
 {% set reach = g.get('reach', ['all']) or [] %}
+{% set gives = (pname in reach or ('all' in reach and g.get('internet', true) and 'outside' not in (g.apart or []))) and pname not in (g.block or []) %}
 {% for net in ours %}
--A KIWI_GROUPS_FWD -s {{ g.subnet }} -o wg-fed -d {{ net }} {{ '-m connmark ! --mark ' ~ mark ~ ' ' if pname in reach or 'all' in reach else '' }}-j DROP
-{% if pname in reach or 'all' in reach %}
+-A KIWI_GROUPS_FWD -s {{ g.subnet }} -o wg-fed -d {{ net }} {{ '-m connmark ! --mark ' ~ mark ~ ' ' if gives else '' }}-j DROP
+{% if gives %}
 {# The marked connection goes to the partner. A refusal of a local machine at the same address does not apply. Group by group:
    the first that has a device decides, for a group inside another as well #}
 -A KIWI_GROUPS_FWD -s {{ g.subnet }} -o wg-fed -d {{ net }} -m connmark --mark {{ mark }} -j ACCEPT
@@ -57,6 +56,8 @@
 {% set peers = g.get('peers', true) %}
 {% set internet = g.get('internet', true) %}
 {% set admin = g.get('admin', false) %}
+{% set block = g.block or [] %}
+{% set apart = g.apart or [] %}
 {# this master itself in the group's reach: all of it (all, its name, an address or a range holding its
    mesh address) or single ports of it (gate:22) #}
 {% set mine = namespace(whole='all' in reach, ports=[]) %}
@@ -70,9 +71,40 @@
 {% elif not rport and rs is holding(server_ip) %}{% set mine.whole = true %}
 {% endif %}
 {% endfor %}
+{# what is blocked, before anything that is given: here (ports of this master; all of it), and behind it (no: address, port) #}
+{% set shut = namespace(here=false, ports=([pihole_port, '80', '443'] if 'admin' in block or 'all' in block else [])
+                        + ([tor_port] if 'internet' in block else [])
+                        + (['5222', '5223'] if has_xmpp and ('apps' in block or 'nodes' in block) else [])) %}
+{% set no = [] %}
+{% for r in block if r not in ['all', 'internet', 'peers', 'admin'] %}
+{% set rhost, _, rport = r.partition(':') %}
+{% set full = rhost if rhost.endswith('.' ~ domain) else rhost ~ '.' ~ domain %}
+{% set ip, machine = lookup(rhost, rport) %}
+{% if r == 'nodes' %}{% for ip in mesh_ips %}{% set _ = no.append((ip, '')) %}{% endfor %}
+{% elif r == 'apps' %}{% for ip in mesh_ips %}{% set _ = no.append((ip, '80')) %}{% set _ = no.append((ip, '443')) %}{% endfor %}
+{% elif r in (federation or {}) %}{% set via = '-o wg-fed ' if federation[r].mesh | link_ranges(federation, mesh_subnet) else '' %}
+{% for net in federation[r].mesh | link_ranges(federation) %}{% set _ = no.append((via ~ '-d ' ~ net, '')) %}{% endfor %}
+{% elif not rport and r is ipv4 %}{% set _ = no.append((r, '')) %}{% if r is holding(server_ip) %}{% set shut.here = true %}{% endif %}
+{% elif full == hostname or ip == server_ip %}{% if rport %}{% set _ = shut.ports.append(rport) %}{% elif machine or full == hostname %}{% set shut.here = true %}{% endif %}
+{% elif ip and rport %}{% set _ = no.append((ip, rport)) %}
+{% elif ip and machine %}{% set _ = no.append((ip, '')) %}
+{# (one service of a machine: the machine's own web server refuses its name) #}
+{% endif %}
+{% endfor %}
+{% if shut.here %}{% set mine.whole = false %}{% set mine.ports = [] %}{% set admin = false %}{% endif %}
 
-# group {{ gname }} ({{ subnet }}): reach {{ reach | join(', ') if reach else 'nothing' }}; other clients {{ 'yes' if peers else 'no' }}; internet {{ 'yes' if internet else 'no' }}; admin pages {{ 'yes' if admin else 'no' }}
+# group {{ gname }} ({{ subnet }}): reach {{ reach | join(', ') if reach else 'nothing' }}; other clients {{ 'yes' if peers else 'no' }}; internet {{ 'yes' if internet else 'no' }}; admin pages {{ 'yes' if admin else 'no' }}{{ '; blocked ' ~ block | join(', ') if block else '' }}
 -A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ server_ip }} -j ACCEPT
+{% for port in shut.ports | select | reject('equalto', '53') | unique %}
+{% for proto in ['tcp', 'udp'] %}
+-A KIWI_GROUPS_IN -s {{ subnet }} -p {{ proto }} --dport {{ port }} -j DROP
+{% endfor %}
+{% endfor %}
+{% for ip, port in no | unique if ip != server_ip %}
+{% for proto in (['tcp', 'udp'] if port else ['']) %}
+-A KIWI_GROUPS_FWD -s {{ subnet }} {{ ip if ' ' in ip else '-d ' ~ ip }} {{ '-p ' ~ proto ~ ' --dport ' ~ port ~ ' ' if port else '' }}-j DROP
+{% endfor %}
+{% endfor %}
 {# the admin pages here: the web server and Pi-hole's own #}
 {% set pages = (['80', '443'] + ([pihole_port] if pihole_port else [])) | unique | list %}
 {# open with the switch, and Pi-hole's also as a port that the reach names (NAME:8081). By name for a group with all of this
@@ -91,7 +123,7 @@
 {% if not mine.whole %}
 {# what of this master the group has: Tor is a way to the Internet; Jabber here is one of the apps (a group
    with every app or every node used it before); the admin pages with the switch; the ports its reach names #}
-{% set open = ([tor_port] if tor_port and internet else []) + (['5222', '5223'] if has_xmpp and ('apps' in reach or 'nodes' in reach) else [])
+{% set open = ([tor_port] if tor_port and internet and not shut.here else []) + (['5222', '5223'] if has_xmpp and not shut.here and ('apps' in reach or 'nodes' in reach) else [])
               + (pages if admin else []) + mine.ports %}
 # this master itself, at each of its own addresses: answers, the names (DNS) and ping{{ (', and ' ~ (open | unique | join(', '))) if open else '' }}
 -A KIWI_GROUPS_IN -s {{ subnet }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
@@ -105,16 +137,25 @@
 {% endif %}
 {# A link named by the group is neither a local peer nor the Internet. Inside our own range only packets
    going over the link count. The marks of translated links were checked above. #}
-{% for pname, p in (federation or {}).items() if pname in reach %}
+{% for pname, p in (federation or {}).items() if pname in reach and pname not in block %}
 {% set via = '-o wg-fed ' if p.mesh | link_ranges(federation, mesh_subnet) else '' %}
 {% for net in p.mesh | link_ranges(federation) %}
 -A KIWI_GROUPS_FWD -s {{ subnet }} {{ via }}-d {{ net }} -j ACCEPT
 {% endfor %}
 {% endfor %}
-{% if not peers %}
--A KIWI_GROUPS_FWD -s {{ subnet }} -p icmp --icmp-type echo-request -d {{ mesh_subnet }} -j DROP
--A KIWI_GROUPS_FWD -s {{ subnet }} -p icmp --icmp-type echo-reply -d {{ mesh_subnet }} -j DROP
+{% set quiet = [] if peers else [mesh_subnet] %}
+{% if peers and g.ping is defined and 'all' not in g.ping and 'nodes' not in g.ping %}
+{% set loud = [] %}
+{% for r in g.ping if ':' not in r %}
+{% set ip, machine = lookup(r, '') %}
+{% if machine %}{% set _ = loud.append(ip) %}{% endif %}
+{% endfor %}
+{% for ip in mesh_ips if ip not in loud and not g.ping | select('holding', ip) | list %}{% set _ = quiet.append(ip) %}{% endfor %}
 {% endif %}
+{% for net in quiet %}
+-A KIWI_GROUPS_FWD -s {{ subnet }} -p icmp --icmp-type echo-request -d {{ net }} -j DROP
+-A KIWI_GROUPS_FWD -s {{ subnet }} -p icmp --icmp-type echo-reply -d {{ net }} -j DROP
+{% endfor %}
 {% if 'all' in reach %}
 {% if not peers %}
 {% for ip in mesh_ips | reject('equalto', server_ip) | unique %}
@@ -138,6 +179,9 @@
 {% elif rs == 'apps' %}{% for ip in mesh_ips %}{% set _ = parts.append((ip, '80')) %}{% set _ = parts.append((ip, '443')) %}{% endfor %}
 {% elif rport %}
 {% if ip and rport.isdigit() and 0 < rport | int < 65536 %}{% set _ = parts.append((ip, rport)) %}{% else %}{% set _ = unknown.append(rs) %}{% endif %}
+{% elif rs is ipv4 and 'peers' in block %}
+{% set _ = allowed.extend(rs | link_ranges({}, exclude=mesh_subnet)) %}
+{% for ip in mesh_ips if rs is holding(ip) %}{% set _ = allowed.append(ip) %}{% endfor %}
 {% elif rs is ipv4 %}{% set _ = allowed.append(rs) %}
 {% elif ip and ('.' in full[:-(domain | length + 1)] or not machine) %}{% set _ = parts.append((ip, '80')) %}{% set _ = parts.append((ip, '443')) %}
 {% elif ip %}{% set _ = allowed.append(ip) %}
@@ -162,9 +206,12 @@
 {% else %}
 -A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ mesh_subnet }} -j DROP
 {% endif %}
+{% endif %}
+{% if 'all' not in reach or 'outside' in apart %}
 {# the linked networks: only those the group's reach names (everything else stays theirs to refuse too) #}
 {% for pname, p in (federation or {}).items() if pname not in reach %}
-{% for net in p.mesh | link_ranges(federation) %}
+{# (a translated one's addresses can be ours too: those are refused above, over the link only: here they are this network's devices) #}
+{% for net in p.mesh | link_ranges(federation, exclude=mesh_subnet if (p.seen_as or {}).get('mesh') else none) %}
 -A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ net }} -j DROP
 {% endfor %}
 {% endfor %}
@@ -175,14 +222,20 @@
 {# the Internet is the Internet: not this server's own containers and its host beside them, whose admin pages the group may not
    open (only a group with all of it and the admin pages had them by name), and where its traffic leaves here without an exit not
    the LAN or the hosting provider's internal addresses either. With an exit those go into its tunnel (Mullvad's proxies) #}
-{% if not ('all' in reach and admin) %}
+{# (apart: a device in several groups, none of which alone has everything and the Internet, and for the containers the admin pages) #}
+{% if not ('all' in reach and admin) or 'containers' in apart %}
 -A KIWI_GROUPS_FWD -s {{ subnet }} -o eth0 -d {{ docker_subnet }} -j DROP
 {% endif %}
-{% if 'all' not in reach and not has_vpn_client %}
+{% if ('all' not in reach or 'outside' in apart) and not has_vpn_client %}
 {% for net in ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16'] %}
 -A KIWI_GROUPS_FWD -s {{ subnet }} -o eth0 -d {{ net }} -j DROP
 {% endfor %}
 {% endif %}
+{% endif %}
+{% if g.of is defined %}
+{# what was not refused to one device is given, as at the end of a range's rules: never on to the rules of the range it is in #}
+-A KIWI_GROUPS_IN -s {{ subnet }} -j RETURN
+-A KIWI_GROUPS_FWD -s {{ subnet }} -j RETURN
 {% endif %}
 {% endfor %}
 {% endset %}

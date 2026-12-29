@@ -499,6 +499,21 @@ class TestAtHome(AtHome):
         self.assertIn("VPN groups cannot be read", warned.call_args_list[0][0][0])
         self.assertEqual((self.nodes_of(c)[1], self.told_to(c, "lime")), (["lime", "nashi"], ["desk"]))     # (not kept)
 
+    def test_a_desktop_with_groups_of_its_own_goes_by_them(self):
+        """vpn-server.member_of (backlog 685): direct connections by the groups it is named in, not by its address: in none, or in one
+        that gives no machine whole, it has no node of its own, and none in a group that blocks something."""
+        groups = {"all": {"subnet": "10.8.6.0/24", "reach": ["all"], "admin": True}, "few": {"subnet": "10.8.7.0/24", "reach": ["apps"]},
+                  "careful": {"subnet": "10.8.8.0/24", "reach": [], "block": ["lime"]}}
+        for mine, direct in ((None, ["lime", "nashi"]), ([], []), (["few"], []), (["few", "all"], ["lime", "nashi"]), (["all", "careful"], [])):
+            c = self.with_desk(groups=groups)
+            if mine is not None:
+                data = yaml.safe_load(read(c.fleet_path))
+                data["hosts"]["gate"]["master"]["vpn-server"]["member_of"] = {"desk": mine}
+                write(c.fleet_path, yaml.safe_dump(data, sort_keys=False))
+                c._gen += 1
+            self.assertEqual(self.nodes_of(c)[1], direct, mine)
+            self.assertEqual(self.told_to(c, "lime"), ["desk"] if "lime" in direct else [], mine)
+
     def test_a_change_between_the_report_and_the_fetch(self):
         c = self.with_desk()
         key = c._agent_keys()["lime"]

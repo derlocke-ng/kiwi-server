@@ -315,7 +315,7 @@ def _decrypted(r, what):
                                       b"no secret keys found", b"invalid identity")):
         raise WrongKey("that key does not open %s" % what)
     # What age 1.3 says of a file that was cut, changed or is empty (measured, 29 Dec 2026). A disk that cannot be read is no damaged file.
-    if not any(word in error for word in (b"input/output error", b"permission denied", b"no such file", b"cannot allocate")) and any(
+    if not any(word in error for word in (b"failed to read identity file", b"input/output error", b"permission denied", b"no such file", b"cannot allocate")) and any(
             word in error for word in (b"unexpected eof", b"bad header mac", b"failed to decrypt and authenticate payload", b"trailing data",
                                        b"invalid header", b"malformed", b"failed to read header", b"failed to read nonce", b"failed to parse", b"file is empty")):
         raise BrokenArchive("Cannot read the encrypted secret store. Check the copy that was sent.")

@@ -12326,7 +12326,7 @@ class TestUnlock(Base):
         def runner(argv, input=None, capture_output=True, timeout=None):
             sent.append(input)
             path = next(x.split("=", 1)[1] for x in argv if x.startswith("UserKnownHostsFile="))
-            if "StrictHostKeyChecking=yes" in argv and not os.path.isfile(path):
+            if next(x for x in argv if x.startswith("StrictHostKeyChecking=")).endswith("yes") and not os.path.isfile(path):
                 return subprocess.CompletedProcess(argv, 255, b"", b"Host key verification failed.")
             util.write_text(path, "[192.0.2.9]:2222 ssh-ed25519 AAAAstranger\n")
             return subprocess.CompletedProcess(argv, ends.pop(0) if ends else 0, b"", b"no")
@@ -12337,6 +12337,28 @@ class TestUnlock(Base):
                 self.assertEqual(os.path.isfile(unlock._known_hosts(h)), not ends and len(sent) > 2)
         self.assertEqual(set(sent), {b"onetimekey"})
         self.assertIn("AAAAstranger", util.read_text(unlock._known_hosts(h)))
+
+    def test_a_key_on_record_is_what_ssh_checks(self):
+        """The options for the running system come after the boot system's and name accept-new again: only the first counts, and with a
+        key on record (a machine of before, a tunnel through a master) ssh gets the file with that key."""
+        f, h = self.media_host()
+        write(luks.once_file(h), "onetimekey\n")
+        pinned = unlock._known_hosts(h)
+        util.write_text(pinned, "[192.0.2.9]:2222 ssh-ed25519 AAAAmine\n")
+        for via, earlier, first in ((None, ["the one before"], "yes"), ("lychee.boot", [], "yes"), (None, [], "accept-new")):
+            seen = []
+
+            def runner(argv, input=None, capture_output=True, timeout=None, seen=seen):
+                path = next(x.split("=", 1)[1] for x in argv if x.startswith("UserKnownHostsFile="))
+                seen.append((next(x for x in argv if x.startswith("StrictHostKeyChecking=")).split("=")[1], util.read_text(path)))
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+            with self.subTest(via=via, earlier=earlier), mock.patch.object(remote, "KNOWN_HOSTS", "/nowhere/known_hosts"), \
+                    mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), mock.patch.object(luks, "at_first_boot", lambda _h: True), \
+                    mock.patch.object(luks, "earlier_keys", lambda _h: earlier), mock.patch.object(luks, "shown_key", luks.one_time_key), \
+                    mock.patch.object(unlock, "ways_in", lambda *_a, **_k: [("192.0.2.9", 2222, via)]), mock.patch.object(unlock, "_not_sure", lambda *_a: False):
+                self.assertTrue(unlock.type_key(h, runner=runner, sleep=lambda s: None))
+            self.assertEqual(seen, [(first, "[192.0.2.9]:2222 ssh-ed25519 AAAAmine\n")])
+            self.assertEqual(util.read_text(pinned), "[192.0.2.9]:2222 ssh-ed25519 AAAAmine\n")
 
     def test_after_the_first_apply_the_host_key_has_to_match(self):
         f, h = self.media_host()

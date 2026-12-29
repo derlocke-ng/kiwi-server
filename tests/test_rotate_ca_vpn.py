@@ -1371,6 +1371,20 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
             rotate.ca(self.f, finish=True)
         self.assertEqual(rotate.load(self.f), before)
 
+    def test_a_finish_that_was_cut_off_ends_whoever_waits(self):
+        """The old CA is gone from what the machines trust already: a device that came since must not hold it half done for ever."""
+        d = rotate.ca_dir(self.f)
+        certs.ensure_ca(d)
+        rotate.ca(self.f, say=lambda *a: None)
+        with self.assertRaisesRegex(KiwiError, "waits for"):
+            rotate.ca(self.f, finish=True, waits=[("pixel", "no new profile yet")], say=lambda *a: None)
+        with mock.patch.object(certs, "_rechain", side_effect=OSError("cut")), self.assertRaises(OSError):
+            rotate.ca(self.f, finish=True, say=lambda *a: None)
+        with self.assertRaisesRegex(KiwiError, "Run Finish again"):
+            rotate.ca(self.f, undo=True, say=lambda *a: None)
+        rotate.ca(self.f, finish=True, waits=[("pixel", "no new profile yet")], say=lambda *a: None)
+        self.assertTrue(certs.finished_rotation(d))
+
     def test_finish_cannot_claim_an_interrupted_undo(self):
         state = rotate.load(self.f)
         state["ca"]["undo"] = self.now

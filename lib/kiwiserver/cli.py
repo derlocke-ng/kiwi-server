@@ -7198,6 +7198,12 @@ def cmd_apply(args):
                 if not alone_asked:
                     raise
                 util.warn("%s. The VPN is down until it is back" % e)        # (a person named it: their word)
+        def fell_back(h, left):
+            """Only its container images wait: is it also back on the OS image before? The next master must not get the one that failed."""
+            rec = renewmod.record(fleet_state(fleet), h.name) or {}
+            if rec.get("phase") == "return":
+                raise KiwiError("%s is on the OS image before: the newer one did not work there (%s). Stopped here. Not touched: %s"
+                                % (h.name, rec.get("why") or "no reason noted", left))
         for i, h in enumerate(todo):
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
             mine = h.name in [m.name for m in in_use]
@@ -7219,6 +7225,7 @@ def cmd_apply(args):
                 try:
                     ended, why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []), lambda h=h: others_carry(h))
                 except renewmod.ImagesWaiting:
+                    fell_back(h, left)
                     continue        # healthy (as a master too: renew.py looked), still waiting, and no turn claimed yet
                 except renewmod.NotNow as e:
                     behind.append(h.name)
@@ -7313,6 +7320,7 @@ def cmd_apply(args):
                     try:
                         renewed = renew_image(args, fleet, roles, ms, r, h, send, well, lambda h=h: others_carry(h))
                     except renewmod.ImagesWaiting:
+                        fell_back(h, left)
                         renewed = True      # its new OS image runs, its container images wait: checked as any other
                     if renewed is None:
                         os_held.add(h.name)

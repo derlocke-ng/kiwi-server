@@ -794,7 +794,8 @@ class TestAgeRefusals(unittest.TestCase):
                 for read, args in ((store.decrypt_file, (key, path)), (store._decrypt_blob, (key, data, d))):
                     with self.subTest(error=error, read=read), self.assertRaises(error):
                         read(*args)
-                    for message in (b"", b"podman: cannot start container", b"podman: unexpected EOF"):
+                    for message in (b"", b"podman: cannot start container", b"podman: unexpected EOF",
+                                    b'age: error: failed to read identity file "/dev/fd/3": unexpected EOF'):
                         with mock.patch.object(store, "_decrypt", return_value=subprocess.CompletedProcess([], 125, b"", message)):
                             with self.assertRaises(KiwiError) as failed:
                                 read(*args)

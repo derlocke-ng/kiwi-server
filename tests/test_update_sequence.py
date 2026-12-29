@@ -237,6 +237,23 @@ class RamApply(Sequence):
         self.assertIn("Not touched: gate-b", err)
         self.assertEqual(self.net.log, [])
 
+    def test_a_master_back_on_the_old_image_stops_the_update_while_its_containers_wait(self):
+        """ImagesWaiting says nothing about the OS image: the one that did not work on this master must not reach the other one."""
+        def fell_back(args, fleet, *_a, **_k):
+            cli.change_state(fleet, lambda s: s.setdefault(renew.KEY, {}).__setitem__("gate", {"phase": "return", "why": "no VPN"}))
+            raise renew.ImagesWaiting("gate")
+
+        for name in ("renew_image", "finish_image"):
+            with self.subTest(name), mock.patch.object(cli, name, fell_back):
+                if name == "finish_image":
+                    self.net.broken_off()
+                self.net.log.clear()
+                rc, _, err = self.net.update()
+                self.assertEqual(rc, 1)
+                self.assertIn("no VPN", err)
+                self.assertIn("Not touched: gate-b", err)
+                self.assertFalse([x for x in self.net.log if x.startswith("gate-b")], self.net.log)
+
     def test_new_outage_after_image_check_stops_next_master(self):
         def switch(args, fleet, roles, modules, renderer, host, send, well, ready):
             well()
@@ -265,8 +282,9 @@ class RamApply(Sequence):
 
     def test_cached_image_is_older_than_advertised(self):
         with mock.patch.object(renew, "stock_version", return_value=images.OLD):
-            rc, _, err = self.net.update("gate")
-        self.assertEqual(rc, 0, err)
+            rc, out, err = self.net.update("gate")
+        self.assertEqual(rc, 75, err)       # (its OS image waits: "waits", not "done" and not "failed")
+        self.assertIn("cannot be fetched yet", out + err)
         self.assertEqual(self.net.log, ["gate: role"])
 
 

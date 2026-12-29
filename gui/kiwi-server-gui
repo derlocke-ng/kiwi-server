@@ -8582,6 +8582,7 @@ def whole_choice(row):
 class Window(Adw.ApplicationWindow):
     STORE_CLOSED = "The secret store is closed: nothing can be built, applied or asked until it is open"
     NODE_CLOSED = "The control node's secret store is closed: its jobs wait until it is open"
+    ACCOUNTS_SILENT = "Accounts has not answered for 7 days. This admin's computer can still log in: the other admins are told"
 
     def __init__(self, app, cli):
         super().__init__(application=app, title="Kiwi Server")
@@ -14932,9 +14933,10 @@ class Window(Adw.ApplicationWindow):
         # with accounts the control node's store is opened from here too, by this computer's key. (With one password it is as it was:
         # the banner is about this computer's own.)
         accounts, there = self.me.get("kind") == "accounts", self.me.get("node") == "closed"
-        self.store_banner.set_title(self.STORE_CLOSED if self.locked() or not accounts else self.NODE_CLOSED)
-        self.store_banner.set_button_label("Open secret store" if self.locked() or self.me.get("opens") else "")
-        self.store_banner.set_revealed(known and (self.locked() or accounts and there))
+        late = accounts and not there and bool(self.me.get("opens"))        # (its person's role is over: the accounts are silent)
+        self.store_banner.set_title(self.STORE_CLOSED if self.locked() or not accounts else self.ACCOUNTS_SILENT if late else self.NODE_CLOSED)
+        self.store_banner.set_button_label("Open secret store" if self.locked() or self.me.get("opens") and not late else "Emergency login" if late else "")
+        self.store_banner.set_revealed(known and (self.locked() or accounts and (there or late)))
         self.update_person()
         rec = (fleetstate.read(self.doc.dir).get("delete") or {}) if self.doc.path else {}
         self.delete_banner.set_revealed(bool(rec) and not rec.get("done") and not self.busy)
@@ -15015,9 +15017,10 @@ class Window(Adw.ApplicationWindow):
                 return
             if rc != 0:
                 return self.alert("Store not opened", app_words((err or out).replace("error: ", "").strip()))
+            late = self.me.get("node") != "closed"
             self.me = dict(self.me, node="open", opens=False)
             self.update_store()
-            self.toast("The secret store is open", "ok")
+            self.toast("Admin until Accounts answers" if late else "The secret store is open", "ok")
             self.poll()
         run_cli_then(self.cli, ["control", "open-store", path], done, timeout=120)
 

@@ -14,7 +14,7 @@ import jinja2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_page_lock as locks  # noqa: E402
 from test_kiwiserver import eventually  # noqa: E402
-from kiwiserver import pagelock, play, store, util  # noqa: E402
+from kiwiserver import pagelock, play, store, storeopen, util  # noqa: E402
 
 
 class LoginChecks(unittest.TestCase):
@@ -271,6 +271,35 @@ class AccountsLogin(locks.LockBase):
         self.assertFalse(self.send("/healthz")[1]["locked"])
         self.assertEqual(self.by_account(), (303, "/"))
         self.assertEqual(self.get("/machines?q=one")[0], 200)
+
+    def test_an_admins_device_while_the_accounts_are_silent(self):
+        """Its role is over after seven days: the store is open, and its own key makes it an admin's again, as an emergency login."""
+        c, clock = self.c, self.c.clock
+        key, public = store.keygen(c.store.pq())
+        with c.lock:
+            c.store.add("tablet", public)
+        c.set_person("tablet", "mira")
+        c.set_person("phone", "jonas")
+        self.assertNotIn("opens", self.send("/api/me", who="tablet")[1])
+        c.tell_all = mock.Mock(return_value=[])
+        with mock.patch.object(c, "accounts_read", side_effect=util.KiwiError("down")):
+            c.clock = lambda: clock() + (c.ADMIN_KEPT_HOURS + 1) * 3600
+            me = self.send("/api/me", who="tablet")[1]
+            self.assertEqual((me["role"], me["opens"]), (None, True))
+            self.assertEqual(self.send("/api/controllers", who="tablet")[0], 403)
+            for _ in range(6):                      # (asking for it counts as no wrong key)
+                status, blob, _headers = self.send("/api/store/open", who="tablet")
+                self.assertEqual(status, 200)
+            opening = storeopen.unwrap(blob, key, c.store.store_id())
+            status, got, _headers = self.send("/api/store/open", opening, "tablet")
+            self.assertEqual((status, got["open"], got["emergency"]["name"], got["emergency"]["known"]), (200, True, "mira", True))
+            me = self.send("/api/me", who="tablet")[1]
+            self.assertEqual((me["role"], me.get("opens")), ("admin", None))
+            self.assertEqual(self.send("/api/controllers", who="tablet")[0], 200)
+            self.assertEqual(self.send("/api/controllers", who="phone")[0], 403)
+            c.role_note("jonas")
+            self.assertNotIn("opens", self.send("/api/me", who="phone")[1])
+            self.assertEqual(self.send("/api/store/open", who="phone")[0], 403)
 
     def start_change(self, what="recovery", typed=None):
         url = "/controllers/" + what

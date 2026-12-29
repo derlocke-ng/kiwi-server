@@ -24,10 +24,11 @@ TRIES = 300                     # of a notification, one a minute: a channel tha
 # why the password was taken: (in the audit log, on the page)
 WHY = {"store-closed": ("the store was closed", "Store closed"), "accounts-down": ("the accounts were down", "Accounts down"),
        "no-admin": ("no admin with an account", "No admin account"), "recovery-key": ("with the recovery key", "Recovery key"),
-       "new-device": ("to let a device in", "New device")}
+       "new-device": ("to let a device in", "New device"), "own-device": ("the accounts were silent for 7 days", "Admin device")}
 SAID = "emergency login: "      # the audit log's sentence, then the reason
 TOLD = "Emergency login with the network password"
 TOLD_KEY = "Emergency login with the recovery key"
+TOLD_DEVICE = "Emergency login with an admin's device"
 DENIED = "denied an emergency login: "
 ANSWERS = ("mine", "not-mine", "dismiss")            # That was me, Not me, and another admin's Dismiss
 
@@ -171,6 +172,9 @@ class EmergencyLogins:
         if row.get("by_key"):
             args = ("Emergency login denied", "The person it names says: not me. Change the recovery key.") if key == "denied" else (
                 TOLD_KEY, "See Overview for the name and address.")
+        elif row["why"] == "own-device":
+            args = ("Emergency login denied", "The person it names says: not me. Remove the controller %s." % row["controller"]) if key == "denied" else (
+                TOLD_DEVICE, "%s, while Accounts has not answered for 7 days." % row["controller"])
         else:
             args = ("Emergency login denied", "The person it names says: not me. Change the network password.") if key == "denied" else (
                 TOLD, "%s. Who it was: Overview." % WHY[row["why"]][1])
@@ -280,6 +284,13 @@ class EmergencyLogins:
             self.retry([row])
         return row
 
+    def refused(self, controller):
+        """Its person said Not me to this controller's emergency login: it gets none again until another admin has dismissed that."""
+        try:
+            return any(r["state"] == "not-me" and r["why"] == "own-device" and r["controller"] == controller for r in self.rows())
+        except OSError:
+            return True
+
     # ---- afterwards ----
     def seen_by(self, person="", admin=False, controller=""):
         """The ones nobody confirmed, newest first, as who looks sees them: `person`, an account ("": none), `admin`: with that role by an
@@ -320,6 +331,8 @@ class EmergencyLogins:
             login = self._tokens.pop(ident, None)
             if login and what == "not-mine":        # whoever it was is out at once, as a device is after its Not me
                 self.control.logout(login)
+            if row["why"] == "own-device" and what == "not-mine":
+                self.control.stand_in_ends(row["controller"])
             rows = self.rows()
             saved = next(r for r in rows if r["id"] == ident)
             answer = {"by": by, "address": address, "audited": False}

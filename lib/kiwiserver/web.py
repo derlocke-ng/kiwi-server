@@ -3284,6 +3284,9 @@ def make_app(control: Control):
             if bearer(request) and control.network_mode() == "password" and request.method == "POST":
                 return
             if not allowed(request, rule):
+                # an admin's own device whose role is over, since the accounts are silent: the route checks its key (Control.stand_in)
+                if bearer(request) and await run_in_threadpool(control.opens_it, bearer(request)):
+                    return
                 control._failed(address(request))
         if rule == maymod.WATCH:            # its watch token is no login: the controller it belongs to may read
             auth = request.headers.get("authorization") or ""
@@ -8902,7 +8905,7 @@ def make_app(control: Control):
         if control.network_mode() == "accounts":
             if not await run_in_threadpool(control.open_with_key, who, (body or {}).get("gen"), (body or {}).get("key"), address(request)):
                 return JSONResponse({"error": "The store did not open."}, status_code=403)
-            return {"open": True}
+            return dict({"open": True}, **emergency_said(await run_in_threadpool(control.stand_in, who, address(request))))
         password = str((body or {}).get("password") or "")
         if not password:
             return JSONResponse({"error": "a JSON object: {password}"}, status_code=400)
@@ -12978,8 +12981,9 @@ def make_app(control: Control):
         controller that waits for its person, `may` is empty then); `may`: every word of may.MAY that role has, all that this person can do
         here (an app hides by it and keeps no table); `name`: the controller, or the page's login; `person`: the
         account behind it, or "". `why`: "store-closed" when there is no role because whose the controllers are is in the
-        closed secret store and in no copy: POST /api/store/open first. `opens`: while the store is closed, whether this controller's
-        own key opens it there. `csrf`: only for a login of the page, what its forms send
+        closed secret store and in no copy: POST /api/store/open first. `opens`: while the store is closed, or the accounts have not
+        answered for so long that an admin's role is over, whether this controller's own key opens the store: that makes it an
+        admin's again (Control.stand_in). `csrf`: only for a login of the page, what its forms send
         along. 401 when nobody is logged in."""
         who = asking(request)
         if not who:
@@ -13002,6 +13006,8 @@ def make_app(control: Control):
         if not controller:              # (for a program that posts the page's forms with this login: Kiwi Server on a shared computer)
             shown["csrf"] = control.csrf(request.cookies.get(COOKIE))
         return JSONResponse(dict({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person, **shown},
+        elif controller and not mine and control.may_stand_in(name):
+            shown["opens"] = True
                                  **({"why": "store-closed"} if closed else {})),
                             headers={"Cache-Control": "no-store"})
 

@@ -8337,14 +8337,19 @@ def cmd_control(args):
             print(json.dumps(out))
             return
         util.say("%s%s" % (out["person"] or ("admin" if out["kind"] == "password" else "nobody"), ", " + out["role"] if out["role"] else ""))
-        util.say({"open": "the control node's secret store is open", "away": "the control node does not answer",
+        util.say({"open": "the control node's secret store is open%s" % (
+                      ". Accounts has not answered for 7 days. To go on as an admin: kiwi-server control open-store %s" % typed_path(args.fleet) if out["opens"] else ""),
+                  "away": "the control node does not answer",
                   "closed": "the control node's secret store is closed%s" % (": kiwi-server control open-store %s" % typed_path(args.fleet) if out["opens"] else ""),
                   "none": "this network has no control node"}[out["node"]])
         return
     if args.action == "open-store":
-        controlsync.open_there(fleet_dir, key)
+        late = controlsync.open_there(fleet_dir, key)
         util.say("the control node's secret store is open")
         return
+        if late:
+            util.say("Accounts has not answered for 7 days: this controller is an admin's until it answers. It is an emergency login, and the "
+                     "other admins are told")
     if args.action == "settings":   # Kiwi Server's Save: what a person changed, as the page's Settings sends it
         control_settings(args, fleet_dir, fleet_name, key)
         return

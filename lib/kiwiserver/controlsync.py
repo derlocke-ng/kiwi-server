@@ -550,7 +550,7 @@ class Api:
         status, reply = self.call("POST", path, self.opening(path, key, network))
         if status != 200 or reply.get("open") is not True:
             raise KiwiError("The store did not open.")
-        return True
+        return reply.get("emergency") or {}
 
 
 def remote_of(fleet_dir):
@@ -2009,7 +2009,8 @@ def me_kept(fleet_dir):
 
 def me_api(fleet_dir, key=None):
     """Whose this computer is: {kind: accounts or password, person, role, node: open, closed, away or none, opens, locks}. `node`: the
-    control node's secret store. `opens`: this computer's key can open that now (open_there). `locks`: a lock of Kiwi Server's window has
+    control node's secret store. `opens`: this computer's key can open that now, or, where it is open, its person's role is over since
+    the accounts are silent, and opening it with this key makes this computer an admin's again (open_there). `locks`: a lock of Kiwi Server's window has
     something here that ends it. While the control node is away: the person as it said last."""
     out = me_kept(fleet_dir)
     if not remote_of(fleet_dir):
@@ -2028,11 +2029,12 @@ def me_api(fleet_dir, key=None):
         if new != {k: out[k] for k in new}:
             util.write_text(os.path.join(fleet_dir, PERSON), json.dumps(new) + "\n", 0o600)
         out.update(new)
-    return dict(out, node="closed" if closed else "open", opens=closed and me.get("opens") is True)
+    return dict(out, node="closed" if closed else "open", opens=me.get("opens") is True)
 
 
 def open_there(fleet_dir, key=None):
-    """The control node's secret store opened with this computer's key (storeopen.py): an admin's own device, no password."""
+    """The control node's secret store opened with this computer's key (storeopen.py): an admin's own device, no password.
+    Its emergency login {id, name, known} where the accounts are silent for so long that this made it an admin's again, else {}."""
     api, key = api_for(fleet_dir, key)
     return api.open_store(key, remote_of(fleet_dir)["store"])
 

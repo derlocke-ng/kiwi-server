@@ -272,6 +272,12 @@ every button is one of the place's `acts`, so the role is checked at the control
 - A role changed at the accounts app directly counts up to ten minutes late while that person is at work, up to an
   hour late when nobody was; while the accounts do not answer, a viewer or operator keeps it twelve hours at most
   and an admin seven days. After that the network password and the recovery key are the way in.
+- Where admins have accounts there is no network password, and somebody who lost the recovery key too would get in nowhere. So
+  after the seven days an admin's own controller that opens the secret store with its key counts as an admin's
+  (`Control.stand_in`): it can read every secret anyway. The accounts are asked first. It is an emergency login (`own-device`):
+  in the audit log, on Overview until its person confirms it, and the other admins are told. The role ends with the accounts' next answer, with
+  *Not me*, and with a restart of the control node. Who may is what this node knew last: not a shared controller, not one
+  whose person is offboarded, disabled or stopped, not a key that was replaced.
 - The switch for the roles is part of the network's data. A network backup made before the first person was set says
   nothing about it, so a restore from one turns the roles on where the network has the accounts app: no controller has
   a role until its person is set again, with the network password. The control page and the audit log say so. A network

@@ -5591,7 +5591,7 @@ LAST_ADMIN = "The last admin: only the network password logs in then"
 
 
 # (beside a new recovery key where admins have accounts. The days: Control.ADMIN_KEPT_HOURS)
-KEY_ALONE = "Only this key opens the closed secret store without an admin's device, or lets you in when Accounts has not answered for 7 days."
+KEY_ALONE = "Without an admin's device only this key opens the closed secret store, or lets you in when Accounts has not answered for 7 days."
 
 
 def ways_in(admins, enrolled, own, tried, remove_admin="", remove_device="", remove_factor=""):

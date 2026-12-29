@@ -68,8 +68,12 @@ without a person only gives a warning.
 The network password and logins made with it end. Controller roles apply. After a restart,
 an admin's own device or the recovery key opens the store unless it opens automatically.
 While only one device of the only admin is left, *Overview* shows *One admin device*: once that device is lost, only the
-recovery key opens the closed secret store. Add a second phone or computer, or mute the warning. The recovery key also
-lets you in when the Accounts app has not answered for 7 days.
+recovery key opens the closed secret store. Add a second phone or computer, or mute the warning.
+
+When the Accounts app has not answered for 7 days, nobody's role counts any more. The recovery key still lets you in. So
+does an admin's own phone or computer that opens the secret store: **Emergency login** in Kiwi Server. It is an admin's
+until Accounts answers. *Activity* names it, and the other admins are told. A shared computer, and the device of somebody
+who was offboarded, disabled or stopped, does not get it.
 
 To go back, select **Admins log in with accounts → Use a password…** and enter a new
 network password twice.

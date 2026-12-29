@@ -29,7 +29,7 @@ WORDS = (
     (r"the network password was right: asked for a name", "Emergency login begun", "Asked for a name"),
     *((r"emergency login: %s%s%s" % (why, mark, on), "Emergency login", mark[2:].capitalize() or word, " ".join(x for x in (word + "." if mark else "", "On {0}." if on else "") if x))
       for why, word in (("the store was closed", "Store closed"), ("the accounts were down", "Accounts down"), ("no admin with an account", "No admin account"),
-                        ("with the recovery key", "Recovery key"), ("to let a device in", "New device")) for mark in ("", ", unknown name", ", no name") for on in ("", ", on (.+)")),
+                        ("with the recovery key", "Recovery key"), ("to let a device in", "New device"), ("the accounts were silent for 7 days", "Admin device")) for mark in ("", ", unknown name", ", no name") for on in ("", ", on (.+)")),
     (r"emergency login: (.+)", "Emergency login", "{0}"),
     (r"named the emergency login with the recovery key", "Emergency login named", "With the recovery key"),
     (r"named the emergency login on (.+)", "Emergency login named", "On {0}"),

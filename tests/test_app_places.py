@@ -212,6 +212,18 @@ class AppPlaces(unittest.TestCase):
             w.open_store()
             self.assertEqual(ran, what)
 
+    def test_the_banner_while_the_accounts_are_silent(self):
+        w = types.SimpleNamespace(doc=types.SimpleNamespace(path="/n/fleet.yaml", dir="/n"), store={"store": True}, store_banner=mock.Mock(), locked=lambda: False,
+                                  STORE_CLOSED="here", NODE_CLOSED="there", ACCOUNTS_SILENT="silent", update_person=mock.Mock(), delete_banner=mock.Mock(),
+                                  busy=False, store_icon=mock.Mock(), store_button=mock.Mock(), store_label=mock.Mock(), store_detail=lambda: "")
+        bind(w, dict(self.env, fleetstate=mock.Mock(**{"read.return_value": {}})), "Window", "update_store")
+        for node, opens, title, label, shown in (("open", True, "silent", "Emergency login", True), ("closed", True, "there", "Open secret store", True),
+                                                 ("closed", False, "there", "", True), ("open", False, "there", "", False)):
+            w.me = {"kind": "accounts", "node": node, "opens": opens}
+            w.update_store()
+            self.assertEqual([getattr(w.store_banner, x).call_args.args[0] for x in ("set_title", "set_button_label", "set_revealed")],
+                             [title, label, shown])
+
     def locked_window(self, *names, **more):
         w = types.SimpleNamespace(covered=None, held=[], file_dialogs=[], endings=[], busy=False, doc=types.SimpleNamespace(dirty=False, path="/n/fleet.yaml"),
                                   area_dirty={}, toasts=mock.Mock(), node_view=None, locked_view=None, store={}, cli="cli", ran=[], stop_watch=mock.Mock(),

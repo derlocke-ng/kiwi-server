@@ -4359,6 +4359,57 @@ class Control:
         self._arm_after_open()
         return True
 
+    _stood_lock = threading.Lock()
+    _stood_in = {}              # {controller: _stand_mark}: an admin's own devices that count as admin while the accounts are silent
+    ACCOUNTS_ASKED = 15         # seconds they get to answer before that
+
+    def _stand_mark(self, who, whose=None):
+        """(its key, when the accounts last answered) for an admin's own controller that opens the secret store, as this node knew its person
+        last; None for any other: a shared one, a person who is offboarded, disabled or stopped, a key that was replaced."""
+        try:
+            key = self._open_devices(whose).get(who) if self.network_mode() == "accounts" else None
+            if not key or key != dict(self.store.ways()).get(who) or self.join_logins.stops(self.controller_persons(whose).get(who)):
+                return None
+        except (KiwiError, OSError):
+            return None
+        return self._key_sum(key), self._roles_read
+
+    def stands_in(self, who, whose=None):
+        got = self._stood_in.get(who)
+        return got is not None and got == self._stand_mark(who, whose)
+
+    def may_stand_in(self, who):
+        return not self.locked() and self._stand_mark(who) is not None and not self.role_of(who, controller=True) \
+            and not self.emergency_logins.refused(who)
+
+    def stand_in(self, who, address="?"):
+        """After `who` opened the secret store with its own key (open_with_key): its role is over where the accounts have not answered for
+        ADMIN_KEPT_HOURS, and who can read every secret is needed to mend them. It is an admin's until they answer again, and an emergency
+        login: in the audit log, and the others are told. The login's row; None where nothing of that was needed or may be."""
+        if not self.may_stand_in(who):
+            return None
+        done, got = threading.Event(), []       # (asked first: the store may have been closed for days while they answered)
+
+        def ask():
+            try:
+                got.append(self.roles_read())
+            except (KiwiError, OSError, ValueError):
+                pass
+            finally:
+                done.set()
+        threading.Thread(target=ask, daemon=True).start()
+        done.wait(self.ACCOUNTS_ASKED)
+        mark = None if any(got) or not self.may_stand_in(who) else self._stand_mark(who)
+        with self._stood_lock:
+            if not mark or self._stood_in.get(who) == mark:
+                return None
+            self._stood_in = dict(self._stood_in, **{who: mark})
+        return self.controller_emergency("own-device", who, address)
+
+    def stand_in_ends(self, who):
+        with self._stood_lock:
+            self._stood_in = {n: m for n, m in self._stood_in.items() if n != who}
+
     def _note_open(self, who, address):
         self._held_closed = False
         try:
@@ -6511,7 +6562,7 @@ class Control:
         role = self.account_role(person, kept)
         if person in self._roles_limited and self._key_sums(whose).get(who) not in self._roles_limited[person]:
             return ""
-        return role
+        return role or ("admin" if self.stands_in(who, whose) else "")
 
     # ---- audit ----------------------------------------------------------------------
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days

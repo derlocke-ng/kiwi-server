@@ -95,6 +95,8 @@ A person has the role, a controller is a device of theirs. So a device joins by 
    fifteen minutes. Nobody is told of it before the login (but see 8).
 2. `/join/ID` leads to the accounts, which always ask anew. Then it says *Add this phone?* with name and fingerprint. The page
    works only from the address the request came from, and gives that browser no login of the control page.
+   After a wrong password Kanidm 1.12.4 forgets where the login came from: the right one then ends at its list of apps. The entry
+   *Control page* there leads to the login page, which offers *Continue* for that device. Kiwi Server has *Open page again*.
 3. With a second factor the login is the yes: *Require 2FA* is on for that person, and their account has one. Kanidm 1.12.4 goes
    on letting in an account that had a password alone before the rule was switched on, so the rule alone does not count
    (`accounts.sh login NAME`, tried on 29 December 2026). When it cannot be read, it does not count either.

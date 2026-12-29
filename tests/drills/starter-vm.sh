@@ -38,7 +38,7 @@
 # VMHOST=NAME (an ssh name): the VM runs on that machine, not on this computer. The image is
 # built here (the toolchain is here); this checkout's code, the image and this script go to
 # VD there (default /mnt/nvme_2tb/share/virt/kiwi-starter) and the step runs there. That
-# machine needs QEMU, swtpm, python3 and curl, nothing of kiwi-server's. When it cannot make a
+# machine needs QEMU, swtpm, python3, curl and openssl, nothing of kiwi-server's. When it cannot make a
 # Windows disk (sgdisk, mkfs.ntfs), the one for `windows` and `typed` is made here and sent;
 # `first-node` runs on this computer only (it needs the hoster's token).
 #
@@ -325,7 +325,7 @@ install)
     t0=$(date +%s)
     vm serial-install.log disk disk.qcow2
     wait_log serial-install.log 'kiwi: installing on vda' 300; check $? "the live system installs on vda, not on the stick or the USB disk"
-    wait_log serial-install.log 'kiwi: installed: take the starter stick out' 600; check $? "Kiwi asked to remove the starter stick after $(( $(date +%s) - t0 )) seconds."
+    wait_log serial-install.log 'kiwi: installed: take the starter stick out' 600; check $? "it says: installed: take the stick out ($(( $(date +%s) - t0 )) s)"
     up_checks serial-install.log
     if [ "${TPM:-1}" = 1 ]; then
         grep -aq 'everything on it is erased, encrypted' serial-install.log; check $? "it installs encrypted: the machine has a TPM 2.0"
@@ -353,7 +353,7 @@ again)
     ! grep -aq 'kiwi: installing on' serial-again.log; check $? "it did not install again"
     up_checks serial-again.log
     sh_vm 'stat -c %i /var/lib/kiwi-starter/id_ed25519; cat /var/lib/kiwi-starter/id_ed25519.pub' > second-boot.txt
-    cmp -s first-boot.txt second-boot.txt; check $? "the same system: the starter key file has the same inode and key ($(head -1 second-boot.txt))"
+    [ -s second-boot.txt ] && [ "$(< first-boot.txt)" = "$(< second-boot.txt)" ]; check $? "the same system: the starter key file has the same inode and key ($(head -1 second-boot.txt))"
     ;;
 two-disks)
     stop; blank two-a.qcow2 20G; blank two-b.qcow2 20G; rm -f vars.fd

@@ -770,6 +770,14 @@ class TestStarter(Base):
                 r = subprocess.run(["shellcheck", "-S", "warning", path], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout)
 
+    def test_the_vm_drill_waits_for_what_the_stick_says(self):
+        # (it waited ten minutes for "take the stick out" after the text had changed)
+        said = re.sub(r"\$\{[^}]*\}|\$\w+", "@", starter.install_script())
+        waits = re.findall(r"wait_log \S+ '(kiwi: [^']+)'", util.read_text(os.path.join(HERE, "drills", "starter-vm.sh")))
+        self.assertGreater(len(waits), 5)
+        for text in waits:
+            self.assertIn(re.sub(r"\bvda\b|\b\d+\b", "@", text), said)
+
     def test_installed_system(self):
         bu = starter.installed_butane()
         self.assertNotIn("passwd", bu)                  # no password, no key but the starter key

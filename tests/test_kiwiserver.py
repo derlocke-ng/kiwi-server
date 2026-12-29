@@ -30921,7 +30921,7 @@ class TestFirstRunPage(StoreBase):
         cookie, _csrf = self.made()
         a = sorted(self.data()["hosts"])[0]
         snaps = {"snapshots": [{"name": "kiwi-20261213-1400", "creationTime": "2026-12-13T14:00:00Z", "description": "before"}],
-                 "rescue_password": True}
+                 "rescue_password": True, "confirmed": "netcup:7"}      # (its permanent id, as its provider said it with them)
         with mock.patch.object(self.c, "vps_server", return_value=snaps), \
                 mock.patch.object(self.c, "rescue_password", return_value="hunter-rescue"):
             body = self.ask("/hosts/%s/server" % a, cookie=cookie)[1]

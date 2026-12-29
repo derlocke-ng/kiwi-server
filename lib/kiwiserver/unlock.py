@@ -3431,43 +3431,47 @@ def by(r):
     if r.get("later"):
         return (TANG if r["rings"] else SSH), "Once %s installed" % ("%s is" % r["later"][0] if len(r["later"]) == 1 else "%s are" % _either(r["later"], "and"))
     # what acts, not what is set: with the pause on an Automatic machine unlocks after planned restarts only, and says so
-    when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(r.get("acts") or r.get("at_boot") or "automatic", "")
-    if when == "when you allow" and (r.get("self_unlock") or {}).get("updates"):
+    # (the setting's own word, before who does it; the chip says Tang or Boot SSH already: the owner, 29 Dec 2026, on "when you allow")
+    acts = r.get("acts") or r.get("at_boot") or "automatic"
+    when = {"planned": "Planned restarts", "on-demand": CHIPS["on-demand"]}.get(acts, "")
+    if acts == "on-demand" and (r.get("self_unlock") or {}).get("updates"):
         # On demand and Self-unlock for updates both: Self-unlock wins for an update's restart, its TPM opens it; every other
         # restart waits for Unlock disk (the owner, 25 Dec 2026: "self-unlock should win in that case", a rare case at all)
-        when = "when you allow; updates: TPM"
+        when += ", updates by TPM"
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
     if who:
         n = int(r.get("threshold") or 1)
         if r.get("off"):           # (the ones switched off, not every one it has: lime off said "lime and medlar is off")
             off = list(dict.fromkeys(x["server"] for x in r["rings"] if x["server"] and x.get("on") is False)) or who
-            return TANG, ("Tang on %s %s off: it waits for you" % (_either(off, "and"), "are" if len(off) > 1 else "is"))[:50]
-        text = "Tang on " + needed(who, n, short=bool(when))
+            return TANG, ("%s off: waits for Unlock disk" % _either(off, "and"))[:50]
+        text = "via " + needed(who, n, short=True)
         if r.get("tunnel") and not when:
             text += ", by tunnel"
-        text += ", " + when if when else ""
-        # (50 characters; then "Tang, after planned restarts": the same words as the pause's row and At boot, never shortened)
-        return TANG, text if len(text) <= 50 else ("Tang, " + when)[:50]
+        text = when + " · " + text if when else text
+        # (50 characters; then how many there are)
+        few = "%d Tang servers%s" % (len(who), ", %d needed" % n if n > 1 else "")
+        return TANG, text if len(text) <= 50 else (when + " · " + few if when else few)[:50]
     if r.get("by_control"):
         if when:            # (50 characters)
-            return SSH, "LUKS password from %s, %s" % (r.get("refill") or "the control node", when)
-        text = "%s sends its LUKS password" % (r.get("refill") or "The control node")
+            return SSH, ("%s · via %s" % (when, r.get("refill") or "the control node"))[:50]
+        text = "via %s" % (r.get("refill") or "the control node")
         if r.get("internet"):
-            text = text + ", over the Internet" if len(text) <= 31 else text.replace("its LUKS password", "it over the Internet")
+            text += ", over the Internet"
         return SSH, text[:50]
     if r.get("over_ssh", True):
-        return SSH, ("No Tang yet: you unlock it in Kiwi" if r.get("is_control") or not r.get("refill")
-                     else "Unlock disk sends its LUKS password")
+        return SSH, when or "Manual"
     return PASSWORD, "Typed at its screen"
 
 
 def needed(who, n, short=False):
     """The machines whose Tang servers unlock a disk, and how many of them it takes: "lychee or lime", "lime and medlar, both
-    needed" (`short`: "(both)", beside more words)."""
+    needed" (`short`, a row's line: "lime and medlar", "2 of lychee, lime and medlar")."""
     if n <= 1 or len(who) <= 1:
         return _either(who, "or")
     count = ("both" if len(who) == 2 else "all") if n >= len(who) else "%d" % n
-    return "%s (%s)" % (_either(who, "and"), count) if short else "%s, %s needed" % (_either(who, "and"), count)
+    if short:
+        return ("" if n >= len(who) else "%d of " % n) + _either(who, "and")
+    return "%s, %s needed" % (_either(who, "and"), count)
 
 
 def line(r):

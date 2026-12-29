@@ -3290,8 +3290,7 @@ def _either_and(names):
     return _either(names, "and")
 
 
-UNLOCK_GROUP_INFO = ("For the time you choose, the computers of this VPN group unlock by themselves at every restart. "
-                     "Each one's own setting stays.")
+UNLOCK_GROUP_INFO = "Its computers are Automatic until the time is over. Their own setting stays On demand."
 
 
 def unlock_group(g):
@@ -3300,12 +3299,13 @@ def unlock_group(g):
     kinds = ", ".join(k for k in kinds if not k.startswith("0 "))
     inside = [row(m["name"], m["line"], lines=0, pills=[(m["chip"], "acc")]) for m in g["members"]]
     if g.get("on"):
-        till = "Automatic until %s" % clock_at(g["until"]) if g.get("until") else "Automatic until switched off"
-        return row(g["name"], "%s · %s, by %s" % (kinds, till[0].lower() + till[1:], g["by"]), lines=0, expand=inside, open=g.get("open"),
+        till = "Automatic until %s" % clock_at(g["until"]) if g.get("until") else "Automatic"
+        return row(g["name"], "%s · %s · %s" % (kinds, till, g["by"]), lines=0, expand=inside, open=g.get("open"),
                    buttons=[button("Stop", "unlock-group:off:%s" % g["name"], "flat")])
-    return row(g["name"], "%s · on demand" % kinds, lines=0, expand=inside, open=g.get("open"),
-               buttons=[button("Allow 8 hours", "unlock-group:8:%s" % g["name"])],
-               menu=[{"label": "Until switched off", "line": "Its machines unlock by themselves until you stop it", "do": "unlock-group:0:%s" % g["name"]}])
+    return row(g["name"], "%s · On demand" % kinds, lines=0, expand=inside, open=g.get("open"),
+               buttons=[button("Automatic for 8 h", "unlock-group:8:%s" % g["name"])],
+               menu=[{"label": label, "do": "unlock-group:%d:%s" % (h, g["name"])} for h, label in
+                     ((1, "1 hour"), (4, "4 hours"), (24, "24 hours"), (0, "Until I switch it off"))])
 
 
 def nbde(machines, said, error="", waiting=(), pending=(), groups=()):
@@ -3337,8 +3337,7 @@ def nbde(machines, said, error="", waiting=(), pending=(), groups=()):
         top.append(row("After a restart", words, lines=0, info=info_of(then),
                        icon=["dialog-warning-symbolic", "warn", ""] if state in ("bad", "warn") else None))
     paused = any(m.get("paused") for m in machines)
-    top.append(row("Pause automatic unlock", "Automatic machines unlock after planned restarts" if paused
-                   else "Automatic machines unlock after every restart", lines=0,
+    top.append(row("Pause automatic unlock", "Planned restarts only" if paused else "", lines=0,
                    info="For when you are away: no machine's setting changes. Unlock disk still works.",
                    switch={"on": paused, "do": "unlock-pause:%s" % ("off" if paused else "on"), "tip": "Pause automatic unlock"}))
     parts = [group("", top)]
@@ -3375,7 +3374,7 @@ def nbde(machines, said, error="", waiting=(), pending=(), groups=()):
             r["tag"] = "Self-unlock until %s" % clock_at(m["self_unlock"]["until"])
         rows.append(r)
     if rows:
-        parts.append(group("Each machine", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
+        parts.append(group("Machines", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
     if none:
         # (a machine in RAM: who sets it up again, as the summary says it; nothing does: said, and a warning)
         by = {}

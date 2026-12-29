@@ -491,6 +491,15 @@ def answers():
                                         "health": "", "stack": True},
                                        {"name": "kn-game-doom", "state": "inactive", "running": False, "asleep": True, "status": "", "image": "",
                                         "health": "", "stack": True}]
+    if os.environ.get("KIWI_PREVIEW_ASKS"):     # what the last apply asked (applyask.py): papaya's backup, quince's data (several: of two apps)
+        data = {"app": "vault", "now": "docker", "sides": {"docker": {"size": "212.4 MB", "last": "2026-12-28 21:14"},
+                                                           "podman": {"size": "3.1 MB", "last": "2026-10-02 08:40"}}}
+        more = [dict(data, app="paste")] if os.environ["KIWI_PREVIEW_ASKS"] == "several" else []
+        for name, asks in (("papaya", {"by": "", "had": "", "data": [], "backup": [{"app": "immich", "why": "no backup server answers", "stops": False}]}),
+                           ("quince", {"by": "", "had": "", "data": [data] + more, "backup": []})):
+            w = next(w for w in said if w["host"] == name)
+            w["facts"] = dict(w["facts"], asks=asks)
+            w["problems"] = _facts().asked_of(asks) + w["problems"]
     if os.environ.get("KIWI_PREVIEW_SELF"):     # Self-unlock (selfunlock.py) on quince, as its report says it
         w = next(w for w in said if w["host"] == "quince")
         on = {"stuck": {"stuck": True}, "update": {"until": self_until(1), "why": "update"}}.get(

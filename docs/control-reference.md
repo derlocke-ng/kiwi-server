@@ -857,6 +857,7 @@ and its next proved login clears any earlier capabilities.
 | `GET /api/machines/{name}/history?show=KEY` | a machine's *Audit log* tab: the same as `/api/timeline`, for that machine, with what the machine remembers itself of the last 30 days, and `own_answered`: `false` when the machine did not answer and that part is missing (the page says so). It asks the machine, so it takes a moment; 409 while the secret store is closed. `/api/hosts/{name}/history` is the same |
 | `GET /api/v1/events` | changes as they happen (server-sent events): `change` with `{"mark": …}` at once and whenever the last status check, a job, the audit log, the network data or a waiting apply changed; then ask for what you show. `applying` with `{"bar": …}`: the bar of a job on the control node as `GET /api/applying` gives it, or `null`, whenever it changed. `waiting` lists machines waiting for unlock. `down` reports planned shutdowns and restarts. A comment every 20 seconds keeps the stream open through proxies; `gone` when the login ended |
 | `POST /api/jobs` | starts an action as a job, as the page's buttons do: `{action, hosts}` (apply, update, status, plan, check, backup …) gives `{job}`; the audit log names the controller. `reboot` with several `hosts` reboots them one after the other, in the order of [the table's *Reboot*](#the-machines-table), with a `summary` as an update has it. `desk-build` is made as the desktop's page makes it, with its enrolment code. `adopt-debian` and `router` need a password: they answer 400 and name the route that takes one. `setup` takes `only` (set up, never install) or `again`: a rented server is installed again although it was installed before, as *Install at …* asks for it; without `again` it is never installed a second time. For a job that can install a rented server, show `confirm` from `GET /api/steps?machine=NAME` and send its `job` with `confirmed` unchanged. The answer covers that server, system, disks and install media. If they change before the job starts, fetch the step and ask again. Both `only` and `again` take `true` or `false`. Leaving one out means `false`. Other values give 400. `true` goes with neither `only` nor `at`. A job starts as it was asked for or not at all: more than 1000 `hosts`, or a machine, `at` or `module` that the action does not take, is answered with 400 and the reason `rotate-wireguard` with `at: switch` while somebody has not fetched the master's new WireGuard key: status 400 with `{error, reason: "switch-waits", waits: [{name, why}]}`; `at: switch-anyway` switches for those who are behind at that moment, `at: switch-anyway:NAME,NAME` for these only |
+| `POST /api/answer` | what the last apply of a machine [asked](#when-an-apply-asks-a-question), answered for one more apply of it: `{host, without_backup: [APP], data_from: {APP: "docker"}}` gives `{job}`, or `{order}` where its machine agent's own apply asked. 400 when the machine does not ask it any more. It takes an admin |
 | `POST /api/jobs/{job}/again` | *Retry* of a job that did not end well: `{}` gives `{job}`, the new job. It asks for the same: the app, the backup's time. A retry never installs a server: of a `setup` it only sets the machine up, also after *Install at …*, and `ask` says so where the first job could install; on the machines that failed or were not reached, or with `{"skip": true}` only on the ones not reached. `retry` of `GET /api/jobs/{job}` says beforehand what it would do: `{hosts, skip, ask}`, with the question to ask first in `ask`; null where a job cannot be run again. A restore to the newest backup means the newest one there was when it was asked for |
 | `GET /api/applying?job=ID` | the bar of a running job as the page draws it: `bar` (`level` run or bad, `title`, `count`, `failed`, `fraction`, `go`, `button`, `job`) or `null`, `html`, and `toast`: what to say once the job `ID` ended well (or, without `ID`, once every machine took a saved change: ask without it only while a bar without a job is shown, for the sentence comes whenever there is none) |
 | `GET /api/jobs/{job}/log?offset=N` | the job's log from `offset` on: `text`, `offset`, `state` (waiting, running, ok, failed), and `waits` while it waits ("2 jobs before it") |
@@ -1628,7 +1629,8 @@ of the control node. One that was off for all of that time joins again. Kiwi on 
 The machine agent of every machine reports to the control node once a minute. The control
 node can ask it to start, stop or restart a container, update container images
 (`kiwi-stack update`), restart containers waiting for the maintenance window
-(`held`, **Restart now**) or retry failed changes (`again`).
+(`held`, **Restart now**), retry failed changes (`again`) or apply them with
+[an answer](#when-an-apply-asks-a-question) (`answer`).
 The job is signed with the machine's own signing key, which only the machine and the control
 node have; the machine agent runs a job once, refuses one older than fifteen minutes, and says
 what came of it with its next report. So a machine is told without a login, also where no SSH
@@ -1639,11 +1641,33 @@ kiwi-server control order ~/kiwi/fleet.yaml quince restart kn-vault
 kiwi-server control order ~/kiwi/fleet.yaml quince update
 kiwi-server control order ~/kiwi/fleet.yaml quince held       # restart now what waits for its window
 kiwi-server control order ~/kiwi/fleet.yaml quince again      # try a failed change again
+kiwi-server control order ~/kiwi/fleet.yaml quince answer without-backup:immich
 kiwi-server control orders ~/kiwi/fleet.yaml
 ```
 
 `order` waits for the answer (up to three minutes); every such job and its answer is in the
 audit log (*Activity*).
+
+## When an apply asks a question
+
+Two things need a person's decision. The machine's row on *Overview*, its page and the page of the
+job show the question with a button, on the control page and in Kiwi Server:
+
+| What happened | Button | Command |
+| --- | --- | --- |
+| The backup before the new version of an app failed. The app stays on its version. | **Update without backup…** | `kiwi-server apply NETWORK MACHINE --without-backup APP` |
+| The container runtime changes, and Docker and Podman both have data of an app. The apply stops before it changes the stack. | **Choose data…** | `kiwi-server apply NETWORK MACHINE --data-from APP:docker` (or `:podman`) |
+
+**Choose data…** shows the size of each side's data and when it was last written, the runtime
+in use first. The data you do not choose is kept. With several apps you choose for each of them.
+
+An answer counts for one apply of that one machine. The network's data does not keep it, *Retry*
+does not repeat it, and other machines of the same apply run without it. When the next apply stops
+for the same reason, the question is there again. If an apply with an answer stops at the other
+question, its button gives both answers.
+
+It takes an admin. *Activity* shows who answered and what. If the machine agent's own
+apply asked, the answer goes to it as a signed job, and it applies the same bundle again.
 
 ## One admin: applies run on the control node
 

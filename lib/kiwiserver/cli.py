@@ -6905,12 +6905,12 @@ def cmd_apply(args):
                             % (part, m, a, "it goes on in a few minutes" if os.environ.get("KIWI_CONTROL_HOST") else
                                "kiwi-server control pull %s" % typed_path(fleet.path) if to_control_node(fleet.dir) else
                                "kiwi-server switchover %s %s --gone --yes goes on with it" % (typed_path(fleet.path), part)))
+    check(fleet, roles, ms, hosts)
     # what a person answered to a question of the apply before: each for its one machine, for this apply (applyask.py)
     given = applyask.of_options(getattr(args, "without_backup", None), getattr(args, "data_from", None))
     given = applyask.shared_out(given, {h.name: h.modules for h in hosts})
     if given and args.no_run:
         raise KiwiError("--without-backup and --data-from are for an apply that runs now: leave out --no-run")
-    check(fleet, roles, ms, hosts)
     if not args.no_run:
         own_keys_again(args, fleet, hosts, roles, ms)
     newer_secrets(args, fleet, hosts)

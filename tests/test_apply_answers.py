@@ -13,7 +13,7 @@ from unittest import mock
 
 import test_kiwiserver as tk
 import test_orders
-from kiwiserver import applyask, auditwords, cli, facts, machineagent, may, pieces, remote, ui, util
+from kiwiserver import applyask, auditwords, cli, connect, facts, machineagent, may, pieces, remote, ui, util
 from kiwiserver.control import Control, not_taken
 from kiwiserver.util import KiwiError
 
@@ -402,7 +402,8 @@ class TestTheCommand(tk.Base):
             sent[tgt.split("@")[1].split(".")[0]] = script
             return rc
         with mock.patch.object(remote, "run", lambda tgt, script, *a, **k: says if script.endswith("apply_asks") else b""), \
-                mock.patch.object(remote, "run_apart", tk.apart(role)), mock.patch.object(remote, "answering", lambda h: remote.target(h)):
+                mock.patch.object(remote, "run_apart", tk.apart(role)), mock.patch.object(remote, "answering", lambda h: remote.target(h)), \
+                mock.patch.object(connect, "resolves", lambda name, s: True):
             return self.run_cli("apply", *args), sent
 
     def test_it_goes_with_its_machine_alone_and_only_this_time(self):

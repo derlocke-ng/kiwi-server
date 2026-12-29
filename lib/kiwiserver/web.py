@@ -10247,7 +10247,7 @@ def make_app(control: Control):
 
     @app.get("/hosts/{name}/server")
     def server_page(request: Request, name: str):
-        """A rented machine at its provider (kiwiserver.ui.server_place): its server snapshots and its rescue system.
+        """A rented machine at its provider (kiwiserver.ui.server_place): its server snapshots, its rescue system and its restart there.
         A place: the page draws it, Kiwi reads it (a controller's token, Accept: application/json)."""
         if not user(request):
             return login_page()
@@ -10257,7 +10257,7 @@ def make_app(control: Control):
             server = control.vps_server(name)
         except (KiwiError, OSError) as e:
             server = {"error": str(e)}
-        if "provider" in server and not providersmod.allows(server["provider"], "server"):
+        if "provider" in server and not (providersmod.allows(server["provider"], "server") or providersmod.allows(server["provider"], "restart")):
             return JSONResponse({"error": "No server snapshots or rescue system here."}, status_code=404) if wants_json(request) else RedirectResponse("/hosts/" + name, status_code=303)
         shown = None
         if request.query_params.get("show") == "rescue" and server.get("rescue_password") and not wants_json(request):
@@ -11503,11 +11503,14 @@ def make_app(control: Control):
                 # Every snapshot button on this page is about the same server.
                 if host not in servers:
                     try:
-                        servers[host] = (listed, listed) if listed else providersmod.named(control.fleet_path, host)
-                    except (OSError, KiwiError):        # (the job says why)
+                        key = listed or providersmod.known(control.fleet_path, host)
+                        servers[host] = key and providersmod.called(control.fleet_path, host, key), key
+                    except (OSError, KiwiError):        # (its page says why)
                         servers[host] = "", ""
                 server, key = servers[host]
-                machine = "%s (%s)" % (host, server) if server else host
+                if not key:         # which server that is only its provider says: its page asks it, and comes back with the question
+                    return {"href": "/hosts/%s/server" % host}
+                machine = "%s (%s)" % (host, server)
                 fields = dict(action=action, host=host, confirmed=key)
                 if action == "vps-snapshot":
                     ask = "Take a snapshot of %s?" % machine
@@ -13003,11 +13006,11 @@ def make_app(control: Control):
                  "password": {"taken": bool(why), "why": why}, "lock_after": control.lock_after()}
         if controller and control.locked():
             shown["opens"] = control.opens_it(name)
+        elif controller and not mine and control.may_stand_in(name):
+            shown["opens"] = True
         if not controller:              # (for a program that posts the page's forms with this login: Kiwi Server on a shared computer)
             shown["csrf"] = control.csrf(request.cookies.get(COOKIE))
         return JSONResponse(dict({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person, **shown},
-        elif controller and not mine and control.may_stand_in(name):
-            shown["opens"] = True
                                  **({"why": "store-closed"} if closed else {})),
                             headers={"Cache-Control": "no-store"})
 

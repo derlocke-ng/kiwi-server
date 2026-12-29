@@ -4940,7 +4940,7 @@ def cmd_vps(args):
         label = providers.label(client, server)
         key = providers.server_key(client.id, server["id"])
         if args.action != "install" and args.confirmed is not None:
-            if not providers.agrees(fleet.path, h.name if h else None, args.confirmed, key):
+            if not providers.agrees(args.confirmed, key):
                 raise KiwiError("The server changed. Check %s again." % args.target)
         if args.action not in ("probe", "snapshots") or args.delete:
             providers.protect(server)
@@ -7078,6 +7078,7 @@ def cmd_apply(args):
             remote.put(tgt, script.encode(), "/var/lib/kiwi-server/role.sh", "0700")
             if args.no_run:
                 util.say("%s: in place at /var/lib/kiwi-server/role.sh — run it with: sudo bash /var/lib/kiwi-server/role.sh --force" % h.name)
+                util.say("%s: it holds this machine's passwords and keys and only root can read it. The next apply deletes it" % h.name)
                 return
             def follow_ups(tgt):
                 """What an apply does after the role script, over SSH, that the pieces do not carry yet (one-time
@@ -8346,10 +8347,10 @@ def cmd_control(args):
     if args.action == "open-store":
         late = controlsync.open_there(fleet_dir, key)
         util.say("the control node's secret store is open")
-        return
         if late:
             util.say("Accounts has not answered for 7 days: this controller is an admin's until it answers. It is an emergency login, and the "
                      "other admins are told")
+        return
     if args.action == "settings":   # Kiwi Server's Save: what a person changed, as the page's Settings sends it
         control_settings(args, fleet_dir, fleet_name, key)
         return
@@ -17428,7 +17429,7 @@ def build_parser():
                    help="this apply only: APP gets its new version although the backup before it failed (several: once each)")
     s.add_argument("--data-from", action="append", metavar="APP:docker|podman",
                    help="this apply only: which data APP goes on with when Docker and Podman both have some (several: once each)")
-    s.add_argument("--no-run", action="store_true", help="only put the script in place")
+    s.add_argument("--no-run", action="store_true", help="upload the role script, with the machine's passwords and keys in it, and do not run it")
     s.add_argument("--new-host-key", action="store_true",
                    help="with --ssh: the machine was installed anew, forget the SSH host key it showed before")
     s.add_argument("--update", action="store_true", help="afterwards, restart the containers a newer container image came for (kiwi-stack update)")

@@ -6803,7 +6803,7 @@ class Control:
             if h:
                 providers.require(h.provider() or providers.DEFAULT, action[4:])
                 key = providers.server_key(*providers.identity(h, providers.for_host(h), providers.reference(h)))
-                if confirmed is not None and not providers.agrees(self.fleet_path, hosts[0], confirmed, key):
+                if confirmed is not None and not providers.agrees(confirmed, key):
                     raise KiwiError("The server changed. Check %s again." % hosts[0])
                 argv.append("--confirmed=" + key)
             elif job or confirmed is not None:
@@ -10301,7 +10301,7 @@ class Control:
         return {"text": r.stdout}
 
     def vps_server(self, name):
-        """Only the snapshots need the provider. The page comes back for them, also when the first look failed."""
+        """Its permanent id and its snapshots, from its provider. The page comes back for them, also when the first look failed."""
         from . import config, providers
         if self.locked():
             return {"error": "the secret store is closed: log in"}
@@ -10316,7 +10316,7 @@ class Control:
                 return {"error": "No such machine."}
             at = fleet.hosts[name].provider() or providers.DEFAULT
             rescue = providers.allows(at, "rescue") and os.path.isfile(kept)
-            if not providers.allows(at, "snapshots"):
+            if not (providers.allows(at, "snapshots") or providers.allows(at, "restart")):
                 return {"provider": at, "rescue_password": rescue}
             look = self._vps_looks.get(name)
             if not look:
@@ -10325,7 +10325,7 @@ class Control:
                 def work():
                     try:
                         key = providers.confirmed(self.fleet_path, name)
-                        result = dict(self._vps_snapshots(name, key), confirmed=key)
+                        result = dict(self._vps_snapshots(name, key) if providers.allows(at, "snapshots") else {}, confirmed=key)
                     except subprocess.TimeoutExpired:
                         result = {"error": "Its provider took too long to answer."}
                     except Exception as e:      # even a bad reply must end the page's wait

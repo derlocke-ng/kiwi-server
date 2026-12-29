@@ -1294,7 +1294,7 @@ def as_line(bits, most=TEXT_LIMITS["line"]):
 
 
 def server_title(at):
-    return "Server snapshots" if providers.allows(at, "snapshots") else "Rescue system"
+    return "Server snapshots" if providers.allows(at, "snapshots") else "Rescue system" if providers.allows(at, "rescue") else "Restart at provider"
 
 
 def machine_menu(m):
@@ -3318,13 +3318,13 @@ def boot_key_place(name, seen):
 
 def server_place(name, server, shown=None):
     """A rented machine at its hosting provider (its ⋮, Server snapshots…): its server snapshots, Take, Go back… per
-    snapshot (asked first), its provider's rescue system on and off, its root password shown once on asking. `server`:
+    snapshot (asked first), its provider's rescue system on and off, off and on there, its root password shown once on asking. `server`:
     control.vps_server; `shown`: the rescue password, the page's after its Show (Kiwi asks the group's `secret`)."""
     parts = []
     if server.get("error"):
         parts.append({"kind": "banner", "title": server["error"], "level": "bad"})
     elif server.get("waiting"):
-        parts.append({"kind": "note", "text": "Waiting for the server snapshots from the hosting provider."})
+        parts.append({"kind": "note", "text": "Waiting for the hosting provider."})
     rows = [row("New server snapshot", "A copy of its disk now, while it runs", buttons=[button("Take", "run:vps-snapshot:%s" % name)])]
     for s in server.get("snapshots") or []:
         when = timeline.said_at(s.get("creationTime"))
@@ -3339,6 +3339,8 @@ def server_place(name, server, shown=None):
                   buttons=[button("Leave" if on else "Start…", "vps-rescue:%s:%s" % ("off" if on else "on", name))])]
     if providers.allows(at, "rescue"):
         parts.append(group("Rescue system", rescue))
+    if providers.allows(at, "restart"):
+        parts.append(group("", [row("Restart at provider", "Off and on at its hosting provider", buttons=[button("Restart…", "machine:vps-restart:%s" % name)])]))
     if on and providers.allows(at, "rescue"):      # (a group of its own: a group with a secret gives Kiwi only that address)
         parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0, password=True) if shown else
                                              row("Show", "Each time in the audit log", buttons=[button("Show", "rescue:%s" % name)])],

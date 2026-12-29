@@ -17116,10 +17116,17 @@ class Window(Adw.ApplicationWindow):
     def vps_restart_ask(self, name):
         """A rented server that hangs: off and on at its hosting provider, as the control page's ⋮ does."""
         path = self.doc.path
-        try:
-            server, key = providersmod.named(path, name)
-        except (OSError, KiwiError) as e:
-            self.toast(str(e), "bad")
+
+        def look():         # (which server that is only its provider can say, where the settings have its address or name)
+            try:
+                key = providersmod.known(path, name) or providersmod.confirmed(path, name)
+                GLib.idle_add(self.vps_restart_question, path, name, providersmod.called(path, name, key), key)
+            except (OSError, KiwiError) as e:
+                GLib.idle_add(self.toast, str(e), "bad")
+        threading.Thread(target=look, daemon=True).start()
+
+    def vps_restart_question(self, path, name, server, key):
+        if self.doc.path != path:
             return
         dlg = Adw.AlertDialog(heading="Restart %s at %s?" % (name, server),
                               body="It is switched off and on: what it was doing stops, as with a power cut.")
